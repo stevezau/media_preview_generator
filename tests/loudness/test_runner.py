@@ -14,6 +14,7 @@ from media_preview_generator.markers import job_runner as markers_runner
 from media_preview_generator.processing.retry_queue import scaled_backoff_delay
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library
+from media_preview_generator.web.job_gate import format_wait_message
 from media_preview_generator.web.jobs import Job, JobManager, JobStatus
 from tests.retry_slot_fakes import retry_slot_of
 
@@ -21,9 +22,11 @@ from tests.retry_slot_fakes import retry_slot_of
 @pytest.fixture
 def run(monkeypatch, tmp_path):
     """run_loudness_job with its collaborators faked; returns what they saw."""
-    jm = MagicMock()
+    jm = MagicMock(spec=JobManager)
     jm.retry_slot = retry_slot_of(jm)
+    # Instance attributes, which a class spec doesn't know.
     jm.config_dir = str(tmp_path)
+    jm._storage = None
     jm.get_job.return_value = SimpleNamespace(
         id="j1",
         priority=3,
@@ -273,8 +276,7 @@ def test_a_last_retry_queues_no_more(run):
     assert run["retries"] == []
     run["gate"].release.assert_called_once()
     error = run["jm"].complete_job.call_args.kwargs["error"]
-    assert "1 file(s) still waiting for Plex or the disk after 3 retries. Check the Files panel." in error
-    assert "not tried again" not in error
+    assert error == "1 file(s) still waiting for Plex or the disk after 3 retries. Check the Files panel."
 
 
 def test_a_job_cancelled_waiting_for_its_slot_holds_none(run):
@@ -377,8 +379,8 @@ def test_failed_and_missing_files_are_counted_apart(run):
     run["jm"].get_job.return_value.config["source"] = "manual"
     run["outcomes"] = {"/m/a.mkv": job.FILE_NOT_FOUND, "/m/b.mkv": job.FAILED}
     job.run_loudness_job("j1")
-    error = run["jm"].fail_job.call_args or run["jm"].complete_job.call_args
-    assert "1 file(s) failed. Check the Files panel. 1 file(s) aren't on disk. Check the Files panel." in str(error)
+    error = run["jm"].complete_job.call_args.kwargs["error"]
+    assert error == "1 file(s) failed. Check the Files panel. 1 file(s) aren't on disk. Check the Files panel."
 
 
 def test_a_revived_job_rechecks_files_finished_before_the_restart(run):
@@ -429,8 +431,10 @@ def test_waiting_for_a_slot_and_listing_files_show_on_the_job(run, monkeypatch):
     run["outcomes"] = {"/m/a.mkv": job.WRITTEN}
     job.run_loudness_job("j1")
     messages = [c.kwargs.get("current_item") for c in run["jm"].update_progress.call_args_list]
-    assert "Listing" in messages and len(messages) >= 2
-    run["jm"].note_slot_wait.assert_called()
+    assert "Listing" in messages
+    assert format_wait_message(1) in messages
+    # Once before asking for the slot, once more when told it has to wait.
+    assert run["jm"].note_slot_wait.call_count == 2
 
 
 def test_a_missing_server_configuration_fails_the_job(run, monkeypatch):
@@ -468,6 +472,14 @@ def test_an_error_fails_the_job_stops_its_files_and_still_cleans_up(run):
     assert run["jm"].complete_job.call_args.kwargs["error"] == "RuntimeError: boom"
     run["dispatcher"].cancel_job.assert_called_once_with("j1")
     run["jm"].clear_active_worker_pool.assert_called_once_with("j1")
+
+
+def test_an_error_stopping_the_jobs_files_still_fails_the_job_with_the_first_error(run):
+    run["dispatcher"].submit_items.side_effect = RuntimeError("boom")
+    run["dispatcher"].cancel_job.side_effect = RuntimeError("gone")
+    job.run_loudness_job("j1")
+    run["dispatcher"].cancel_job.assert_called_once_with("j1")
+    assert run["jm"].complete_job.call_args.kwargs["error"] == "RuntimeError: boom"
 
 
 def test_an_error_marking_the_job_failed_is_only_logged(run, monkeypatch):
@@ -554,10 +566,8 @@ def _cancelled(tracker):
     return tracker
 
 
-def test_unreadable_earlier_results_and_a_failed_retry_fail_unfinished_job(run, monkeypatch):
-    run["jm"].get_file_results.side_effect = RuntimeError("jsonl unreadable")
+def test_a_retry_that_cant_be_created_fails_the_unfinished_job(run, monkeypatch):
     monkeypatch.setattr(job, "create_loudness_job", MagicMock(side_effect=RuntimeError("store full")))
-    run["dispatcher"].cancel_job.side_effect = RuntimeError("gone")
     run["outcomes"] = {"/m/b.mkv": job.NOT_IN_LIBRARY}
     job.run_loudness_job("j1")
     assert "1 file(s) still waiting for Plex or the disk" in run["jm"].complete_job.call_args.kwargs["error"]
@@ -599,7 +609,7 @@ def follow_up(monkeypatch):
     jm.get_job.return_value = SimpleNamespace(priority=1, library_name="Show S01E01")
     monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
     created = []
-    monkeypatch.setattr(job, "create_loudness_job", lambda **kw: created.append(kw))
+    monkeypatch.setattr(job, "create_loudness_job", lambda **kw: created.append(kw) or SimpleNamespace(id="ld-1"))
     return triggers, created
 
 
@@ -621,8 +631,8 @@ def test_follow_up_drops_a_known_non_plex_originator_pin_and_keeps_a_plex_pin(fo
         "media_preview_generator.loudness.settings.loudness_enabled_anywhere",
         lambda configs: any(c.id == "plex-1" for c in configs),
     )
-    triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", "jellyfin-1")
-    triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", "plex-1")
+    assert triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", "jellyfin-1") == ["ld-1"]
+    assert triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", "plex-1") == ["ld-1"]
     assert [c["server_id"] for c in created] == [None, "plex-1"]
     assert created[0]["follows_job_id"] == "p1" and created[0]["file_paths"] == ["/m/a.mkv"]
 
@@ -663,7 +673,8 @@ def test_follow_up_never_broadens_an_explicit_plex_or_unknown_pin(
         ]
     ]
     monkeypatch.setattr(triggers, "_server_configs", lambda: configs)
-    triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", pin)
+    job_ids = triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", pin)
+    assert job_ids == (["ld-1"] if should_create else [])
     if not should_create:
         assert created == []  # The enabled second Plex server cannot receive this pinned request.
     else:
@@ -694,7 +705,7 @@ def test_a_failing_loudness_job_never_costs_the_webhooks_intro_job(monkeypatch):
 def test_follow_up_runs_at_normal_and_skips_paths_already_queued_for_the_preview(follow_up, monkeypatch):
     triggers, created = follow_up
     monkeypatch.setattr("media_preview_generator.loudness.settings.loudness_enabled_anywhere", lambda configs: True)
-    triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", None)
+    assert triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", None) == ["ld-1"]
     assert created[0]["priority"] == triggers.PRIORITY_NORMAL  # never ahead of its High preview, nor below Normal
     assert created[0]["library_name"] == "Plex loudness · Show S01E01"
     earlier = SimpleNamespace(
@@ -703,7 +714,7 @@ def test_follow_up_runs_at_normal_and_skips_paths_already_queued_for_the_preview
         config={"follows_job_id": "p1", "file_paths": ["/m/a.mkv"], "source": "sonarr"},
     )
     triggers.get_job_manager().get_all_jobs.return_value = [earlier]
-    triggers._submit_loudness_follow_up("p1", ["/m/a.mkv", "/m/b.mkv"], "sonarr", None)
+    assert triggers._submit_loudness_follow_up("p1", ["/m/a.mkv", "/m/b.mkv"], "sonarr", None) == ["ld-1"]
     assert created[1]["file_paths"] == ["/m/b.mkv"]
     triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", None)
     assert len(created) == 2
@@ -738,7 +749,7 @@ def test_different_preview_always_gets_its_own_follow_up(follow_up, monkeypatch,
     jm = triggers.get_job_manager()
     getattr(jm, "get_running_jobs" if state == "running" else "get_pending_jobs").return_value = [earlier]
     jm.get_all_jobs.return_value = [earlier]
-    triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", incoming_pin)
+    assert triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", incoming_pin) == ["ld-1"]
     assert created == [
         {
             "library_name": "Plex loudness · Show S01E01",
@@ -765,7 +776,7 @@ def test_different_preview_preserves_mapped_sender_retries(follow_up, monkeypatc
             config={"follows_job_id": "previous", "file_paths": ["/remote/a.mkv"], "source": existing_source},
         )
     ]
-    triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", "plex-1")
+    assert triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", "plex-1") == ["ld-1"]
     assert len(created) == 1
     assert created[0]["file_paths"] == ["/m/a.mkv"]
     assert created[0]["server_id"] == "plex-1"
@@ -783,7 +794,7 @@ def test_marker_follow_up_cannot_cover_loudness(follow_up, monkeypatch):
             config={"follows_job_id": "p1", "file_paths": ["/m/a.mkv"], "source": "sonarr"},
         )
     ]
-    triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", None)
+    assert triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", None) == ["ld-1"]
     assert created[0]["file_paths"] == ["/m/a.mkv"]
     assert created[0]["follows_job_id"] == "p1"
 
@@ -818,7 +829,6 @@ def test_failed_file_keeps_pending_publisher_retries_scoped_and_bounded(run, pin
     )
     if attempt == 3:
         assert run["retries"] == []
-        # One sentence for the file's state; the removed second warning ("not tried again") doesn't come back.
         assert run["jm"].complete_job.call_args.kwargs["error"] == "1 file(s) failed. Check the Files panel."
     else:
         (retried,) = run["retries"]
@@ -894,6 +904,8 @@ def test_a_success_with_a_server_still_waiting_is_left_for_revival_while_the_app
     else:
         run["jm"].leave_for_revive.assert_not_called()
         assert len(run["retries"]) == (1 if attempt == 0 else 0)
+        # A queued retry keeps the chain open; the last attempt ends it and says how many retries it had.
+        assert ended == ([] if attempt == 0 else [3])
 
 
 @pytest.mark.parametrize("handler", ["check_fn", "process_fn"])

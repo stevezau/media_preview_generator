@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -160,24 +161,28 @@ def test_create_job_retry_and_api_carry_redo_older(monkeypatch):
     assert jm.create_job.call_args.kwargs["config"]["results_versions_redo"] == "loudness"
 
     created = []
-    monkeypatch.setattr(job, "create_loudness_job", lambda **kw: created.append(kw))
+    monkeypatch.setattr(
+        job, "create_loudness_job", lambda **kw: created.append(kw) or SimpleNamespace(id="retry-1", config={})
+    )
     monkeypatch.setattr(audio_runner, "retry_policy", lambda _sm: (3, 10))
     monkeypatch.setattr(audio_runner, "get_job_manager", lambda: NoLiveRetryJobManager())
     monkeypatch.setattr(audio_runner, "_chain_state", lambda *a, **k: None)
     parent = MagicMock(id="j1", priority=3)
-    audio_runner._queue_retry(
+    queued = audio_runner._queue_retry(
         parent, {"redo_older": True, "source": "manual"}, ["/m/a.mkv"], {}, spec=job.LOUDNESS_KIND
     )
+    assert queued == ["/m/a.mkv"]
     assert created[0]["redo_older"] is True
     assert "results_versions_redo" not in created[0]
 
-    audio_runner._queue_retry(
+    queued = audio_runner._queue_retry(
         parent,
         {"redo_older": True, "results_versions_redo": "loudness", "source": "manual"},
         ["/m/a.mkv"],
         {},
         spec=job.LOUDNESS_KIND,
     )
+    assert queued == ["/m/a.mkv"]
     assert created[1]["results_versions_redo"] == "loudness"
 
 

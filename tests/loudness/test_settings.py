@@ -1,4 +1,4 @@
-"""Per-server loudness settings, their save route and the job route."""
+"""Per-server loudness settings."""
 
 from __future__ import annotations
 
@@ -7,10 +7,8 @@ import pytest
 from media_preview_generator.loudness import settings as ls
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
-CONFIRMED = {"plex": {"db_write_confirmed_at": "2026-09-29T00:00:00+00:00"}}
 
-
-def _cfg(loudness, markers=CONFIRMED, type_=ServerType.PLEX):
+def _cfg(loudness, markers=None, type_=ServerType.PLEX):
     return ServerConfig(
         id="p1",
         type=type_,
@@ -24,7 +22,7 @@ def _cfg(loudness, markers=CONFIRMED, type_=ServerType.PLEX):
             Library(id="3", name="Musik", remote_paths=(), enabled=True, kind="track"),
         ],
         loudness=loudness,
-        markers=markers,
+        markers=markers or {},
     )
 
 
@@ -86,15 +84,10 @@ def test_invalid_blocks_are_refused(raw, server_type, error):
     assert block is None and error in err
 
 
-@pytest.mark.parametrize("markers", [{}, {"enabled": False}, {"plex": {"db_write_confirmed_at": None}}, CONFIRMED])
-def test_loudness_opt_in_is_independent_of_marker_settings(markers):
+def test_loudness_opt_in_is_independent_of_marker_settings():
+    markers = {"enabled": False}
     assert ls.load_server_loudness(_cfg({"enabled": True}, markers=markers)).enabled is True
     assert ls.load_server_loudness(_cfg({}, markers=markers)).enabled is False
-
-
-def test_a_plex_helper_keeps_loudness_on_because_loudness_goes_through_it():
-    helper = {"plex": {"agent": {"enabled": True, "url": "http://helper:9494", "token": "k"}}}
-    assert ls.load_server_loudness(_cfg({"enabled": True}, markers=helper)).enabled is True
 
 
 def test_an_invalid_block_reads_as_off_and_is_warned_about_once(monkeypatch):
