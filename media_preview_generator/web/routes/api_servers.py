@@ -1460,31 +1460,17 @@ def set_vendor_extraction(server_id: str):
         return failed
 
     ok_count = sum(1 for v in results.values() if v == "ok")
-    skipped_count = sum(1 for v in results.values() if v.startswith("skipped"))
     error_count = sum(1 for v in results.values() if v.startswith("error"))
     total = len(results)
 
-    # Skipped libraries (Plex custom-agent sections, in particular) are
-    # not errors per se, but for a TARGETED call they mean "the thing the
-    # user just asked us to toggle did not actually toggle". Reporting
-    # ok=true purely on the absence of errors would make the frontend
-    # show a green "Setting updated" toast while the row stays unchanged
-    # — exactly the silent-success symptom that was reported. When
-    # library_ids was supplied, demand that every requested library
-    # produced a real "ok" result; surface the per-library reason as the
-    # error so the toast tells the user WHY (typically: custom-agent
-    # library, toggle manually in Plex web UI). Server-wide calls keep
-    # the lenient semantics: skipped custom-agent libraries co-existing
-    # with successfully-toggled built-ins is still a partial success.
+    # A targeted call must have toggled every library it named: one the server doesn't have is missing from
+    # ``results``, and reporting ok then would show "Setting updated" over an unchanged row.
     response_error: str | None = None
     if library_ids is not None:
-        requested = set(library_ids)
-        fulfilled = {k for k, v in results.items() if v == "ok"}
-        unfulfilled = sorted(requested - fulfilled)
+        unfulfilled = sorted(set(library_ids) - {k for k, v in results.items() if v == "ok"})
         response_ok = error_count == 0 and not unfulfilled
         if unfulfilled:
-            reasons = [results.get(key) or f"library {key} not found on server" for key in unfulfilled]
-            response_error = "; ".join(reasons)
+            response_error = "; ".join(results.get(key) or f"library {key} not found on server" for key in unfulfilled)
     else:
         response_ok = error_count == 0
 
@@ -1492,7 +1478,6 @@ def set_vendor_extraction(server_id: str):
         "ok": response_ok,
         "results": results,
         "ok_count": ok_count,
-        "skipped_count": skipped_count,
         "error_count": error_count,
         "total": total,
         "scan_extraction": request_body["scan_extraction"],
