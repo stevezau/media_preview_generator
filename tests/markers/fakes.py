@@ -177,22 +177,22 @@ def read_count(path: pathlib.Path) -> int:
         return 0
 
 
-def poll_until(condition, *, within_s: float = 5.0) -> bool:
-    """Poll ``condition`` until it holds or ``within_s`` passes; returns whether it held."""
-    deadline = time.monotonic() + within_s
-    while not condition() and time.monotonic() < deadline:
-        time.sleep(0.02)
-    return condition()
-
-
 def wait_for(predicate, timeout: float = 10.0, poll: float = 0.01) -> bool:
-    """Poll ``predicate`` every ``poll`` seconds until it is true or ``timeout`` passes; returns whether it was."""
+    """Poll ``predicate`` every ``poll`` seconds until it is true or ``timeout`` passes; returns whether it was.
+
+    It is checked once more at the deadline, so a sleep that overshoots it on a busy host can't fail a test.
+    """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():
             return True
         time.sleep(poll)
-    return False
+    return bool(predicate())
+
+
+def poll_until(condition, *, within_s: float = 5.0) -> bool:
+    """:func:`wait_for` with a 5 second default."""
+    return wait_for(condition, within_s, poll=0.02)
 
 
 class SettableClock:
