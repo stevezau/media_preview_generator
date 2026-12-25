@@ -1,20 +1,25 @@
 """Shared helpers for route modules.
 
-Provides path validation, GPU cache, and utility functions used across
+Provides request parsing, path validation, GPU cache, and utility functions used across
 the routes package.
 """
 
+import functools
 import itertools
 import os
 import threading
 import time
 from collections.abc import Callable
+from typing import NoReturn
 
+from flask import Response, abort, current_app, g, jsonify, make_response, request
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from loguru import logger
 
 from ...gpu.ffmpeg_capabilities import FFmpegNoAnswerError, no_answer_wait_s
+from ...utils import redact_secrets, redacted_traceback
+from ..jobs import PRIORITY_FROM_LABEL, PRIORITY_LABELS
 
 # One wording per failure, reused by every route that can hit it.
 SERVER_NOT_FOUND = "Server not found. Check the Servers page."
@@ -41,6 +46,46 @@ limiter = Limiter(
     storage_uri=os.environ.get("RATELIMIT_STORAGE_URL", "memory://"),
 )
 
+# Wrong tokens a minute from one network connection address, over both sign-in routes. A client is stopped by its own
+# limit first (5 on the page, 10 on the API), so this is four of them: one can't lock out the rest behind their proxy.
+_FAILED_SIGN_INS_PER_PEER = "60 per minute"
+
+
+def _connection_peer() -> str:
+    """The address that opened the connection. A client can't change it, as it can the ``X-Forwarded-For`` header."""
+    before_proxy_headers = request.environ.get("werkzeug.proxy_fix.orig") or {}
+    return before_proxy_headers.get("REMOTE_ADDR") or get_remote_address()
+
+
+def _sign_in_failed(_response: Response) -> bool:
+    return bool(g.get("sign_in_failed"))
+
+
+def note_failed_sign_in() -> None:
+    """Count this request against the limits of :func:`limit_failed_sign_ins`."""
+    g.sign_in_failed = True
+
+
+def limit_failed_sign_ins(per_client: str) -> Callable[[Callable], Callable]:
+    """Answer 429 once a sign-in route has seen too many wrong tokens; a right one is never counted.
+
+    Args:
+        per_client: The route's own limit for each client address (``"5 per minute"``).
+
+    Returns:
+        A decorator for the route, which reports each wrong token with :func:`note_failed_sign_in`.
+    """
+    client_limit = limiter.limit(per_client, methods=["POST"], deduct_when=_sign_in_failed)
+    peer_limit = limiter.shared_limit(
+        _FAILED_SIGN_INS_PER_PEER,
+        scope="failed-sign-ins",
+        key_func=_connection_peer,
+        methods=["POST"],
+        deduct_when=_sign_in_failed,
+    )
+    return lambda view: client_limit(peer_limit(view))
+
+
 # GPU detection cache (GPUs don't change at runtime).
 # Detection runs once on first access; call clear_gpu_cache() to force re-scan.
 _gpu_cache: dict = {"result": None}
@@ -57,6 +102,64 @@ _gpu_retry_running = False
 _gpu_check_error = ""
 
 
+def config_unwritable_response() -> tuple[Response, int] | None:
+    """The 503 for starting a job while the config folder can't be written; None when it can.
+
+    FFmpeg would burn CPU while every job-state save fails and the Jobs page looks frozen.
+    """
+    from ..config_health import probe_config_health
+
+    health = probe_config_health(current_app.config.get("CONFIG_DIR", "/config"))
+    if health["writable"]:
+        return None
+    logger.error("Refusing to start a job: {} {}", health["detail"], health["hint"])
+    return jsonify({"error": health["detail"], "hint": health["hint"], "config_health": health}), 503
+
+
+def log_failure(level: str, what: str, exc: BaseException) -> None:
+    """Log an unexpected error with its type, message and traceback, secrets masked.
+
+    Args:
+        level: The loguru level name.
+        what: What failed.
+        exc: The error.
+    """
+    logger.opt(depth=1).log(
+        level, "{}: {}: {}\n{}", what, type(exc).__name__, redact_secrets(str(exc)), redacted_traceback(exc)
+    )
+
+
+def redacted(value):
+    """``value`` with secrets masked in every text it holds: a client's result can quote a URL or header it failed on."""
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, dict):
+        return {key: redacted(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return type(value)(redacted(item) for item in value)
+    return value
+
+
+def saved_server(server_id: str) -> dict | None:
+    """The saved ``media_servers`` entry with this id, or None."""
+    from ..settings_manager import get_settings_manager
+
+    servers = get_settings_manager().get("media_servers")
+    if not isinstance(servers, list):
+        return None
+    return next((s for s in servers if isinstance(s, dict) and s.get("id") == server_id), None)
+
+
+def require_writable_config(view: Callable) -> Callable:
+    """Answer 503 instead of running a route while :func:`config_unwritable_response` has one."""
+
+    @functools.wraps(view)
+    def wrapper(*args, **kwargs):
+        return config_unwritable_response() or view(*args, **kwargs)
+
+    return wrapper
+
+
 def _param_to_bool(value, default: bool) -> bool:
     """Coerce a request parameter (query-string or JSON) to bool.
 
@@ -67,6 +170,58 @@ def _param_to_bool(value, default: bool) -> bool:
     if isinstance(value, bool):
         return value
     return str(value).strip().lower() in ("true", "1", "yes")
+
+
+def refuse(message: str, status: int = 400) -> NoReturn:
+    """End this request with ``{"error": message}``."""
+    abort(make_response(jsonify({"error": message}), status))
+
+
+def read_json_object(*, may_be_empty: bool = False, needs: str = "") -> dict:
+    """The request's JSON body, which has to be an object; anything else ends the request with a JSON 400.
+
+    Not for webhook receivers: other apps send those bodies, with and without a JSON content type.
+
+    Args:
+        may_be_empty: Read an empty body as ``{}``, for a route that has a default for every field.
+        needs: What the object has to hold ("a path"), named when the body isn't an object.
+
+    Returns:
+        The body.
+    """
+    data = request.get_json(silent=True)
+    if isinstance(data, dict):
+        return data
+    if data is not None:
+        refuse(f"The request body must be a JSON object{f' with {needs}' if needs else ''}")
+    # get_json answers None both for no body and for a body it can't read (no JSON content type, a trailing comma).
+    # The length covers a form body that something already read.
+    if may_be_empty and not request.content_length and not request.get_data(cache=True):
+        return {}
+    refuse("The request body must be JSON")
+
+
+def read_priority(data: dict, default: int) -> int:
+    """The body's ``priority`` (1, 2, 3, high, normal or low); a JSON 400 for anything else.
+
+    ``web.jobs.parse_priority`` reads stored values and falls back to Normal; a caller asking for a priority that
+    doesn't exist has to hear about it.
+
+    Args:
+        data: The request body.
+        default: The priority when the body names none.
+    """
+    if "priority" not in data:
+        return default
+    raw = data["priority"]
+    priority = None
+    if isinstance(raw, str):
+        priority = PRIORITY_FROM_LABEL.get(raw.strip().lower())
+    elif type(raw) is int and raw in PRIORITY_LABELS:  # a bool is an int too, and true isn't a priority
+        priority = raw
+    if priority is None:
+        refuse("priority must be 1, 2, 3, high, normal or low")
+    return priority
 
 
 def resolve_plex_credentials(url: str | None, token: str | None, settings) -> tuple[str | None, str | None]:
@@ -124,6 +279,20 @@ def _safe_resolve_within(user_path: str, allowed_root: str) -> str | None:
         return None
 
     return resolved
+
+
+def user_path_within(user_path: str, allowed_root: str) -> str | None:
+    """A user's path to work on, made absolute, with its symlinks kept; None when it leaves *allowed_root*.
+
+    ``_safe_resolve_within`` makes the check, on the path the links lead to. The path itself is returned as it was
+    given because libraries are matched by folder: a show folder that links to another disk is in its library, and
+    the place it links to is in none.
+    """
+    if _safe_resolve_within(user_path, allowed_root) is None:
+        return None
+    absolute = os.path.abspath(user_path)
+    # POSIX keeps two leading slashes, and "//media/TV" is in no library either.
+    return absolute[1:] if absolute.startswith("//") else absolute
 
 
 def _ensure_gpu_cache() -> list[dict]:

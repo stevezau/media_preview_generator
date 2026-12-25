@@ -6,6 +6,7 @@ import pytest
 
 from media_preview_generator.nodes.registry import STATE_OFFLINE, set_registry
 from media_preview_generator.web.settings_manager import get_settings_manager
+from tests.helpers.worker_groups import group, member
 
 from .test_settings_save_keeps_pause import (  # noqa: F401
     MODULE_APP_ENV,
@@ -14,7 +15,7 @@ from .test_settings_save_keeps_pause import (  # noqa: F401
     _reset_singletons,
     app,
 )
-from .test_worker_group_nodes import NODE_GPU, FakeRegistry, group, member
+from .test_worker_group_nodes import NODE_GPU, FakeRegistry
 
 LOCAL_GPU = {"device": "cuda:0", "name": "NVIDIA RTX 4090", "type": "nvidia", "status": "ok"}
 
@@ -197,7 +198,7 @@ class TestIdleWorkers:
             ("ngpu", "Tower box · GPU Worker 1 (Quadro P5000)", {"id": "tower", "name": "Tower box"}, "ready"),
             ("ngpu", "Tower box · GPU Worker 2 (Quadro P5000)", {"id": "tower", "name": "Tower box"}, "ready"),
             ("ncpu", "Tower box · CPU Worker 1", {"id": "tower", "name": "Tower box"}, "ready"),
-            ("lgpu", "night 1", None, None),
+            ("lgpu", "GPU Worker 1 (NVIDIA RTX 4090)", None, None),
         ]
         assert rows[0]["group_resource"] == "node:tower:gpu:cuda:0"
         # The same keys as the dispatcher's rows: a ready node has no offline cause, this app's worker no node.

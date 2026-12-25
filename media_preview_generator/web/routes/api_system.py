@@ -6,6 +6,7 @@ import pathlib
 import re as _re
 import threading
 import time
+from collections.abc import Iterator
 from typing import Any
 
 from flask import current_app, jsonify, request
@@ -18,6 +19,7 @@ from . import api
 from ._helpers import (
     _ensure_gpu_cache,
     gpu_check_unfinished,
+    read_json_object,
     rescan_gpu_cache,
 )
 
@@ -96,15 +98,21 @@ _NODE_NOTIFICATION_ID_RE = _re.compile(r"node:[0-9a-f]{1,64}:[a-z_]{1,32}")
 
 
 def _is_known_notification_id(notification_id: str) -> bool:
-    """Whether ``build_active_notifications`` can emit this id (fixed ids, a per-GPU or a per-node card id)."""
+    """Whether ``build_active_notifications`` can emit this id (fixed ids, a per-GPU or a per-node card id).
+
+    A permanently dismissed id is stored in ``settings.json``, so the open-ended ids are held to a length and a
+    character set.
+    """
     from ...jobs.gpu_fallback import is_gpu_notification_id
     from ..notifications import (
+        CREDITS_ON_CPU_ID_PREFIX,
         DEPRECATED_IMAGE_ID,
         LIBRARY_HEALTH_CHECK_FAILED_ID,
         LIBRARY_HEALTH_NOT_SHOWING_ID,
         MEDIA_MOUNT_UNHEALTHY_ID,
         NODE_CARD_KINDS,
         NODE_UNCONFIRMED,
+        NVIDIA_DRIVER_MISSING_ID,
         RESULTS_VERSIONS_ID,
         SCHEMA_MIGRATION_ID,
         TIMEZONE_MISCONFIGURED_ID,
@@ -116,6 +124,7 @@ def _is_known_notification_id(notification_id: str) -> bool:
         LIBRARY_HEALTH_CHECK_FAILED_ID,
         LIBRARY_HEALTH_NOT_SHOWING_ID,
         MEDIA_MOUNT_UNHEALTHY_ID,
+        NVIDIA_DRIVER_MISSING_ID,
         RESULTS_VERSIONS_ID,
         SCHEMA_MIGRATION_ID,
         TIMEZONE_MISCONFIGURED_ID,
@@ -125,7 +134,8 @@ def _is_known_notification_id(notification_id: str) -> bool:
         return True
     if _NODE_NOTIFICATION_ID_RE.fullmatch(notification_id):
         return notification_id.rsplit(":", 1)[1] in {*NODE_CARD_KINDS, NODE_UNCONFIRMED}
-    return is_gpu_notification_id(notification_id) and _GPU_NOTIFICATION_ID_RE.fullmatch(notification_id) is not None
+    per_gpu = is_gpu_notification_id(notification_id) or notification_id.startswith(CREDITS_ON_CPU_ID_PREFIX)
+    return per_gpu and _GPU_NOTIFICATION_ID_RE.fullmatch(notification_id) is not None
 
 
 @api.route("/system/notifications/<notification_id>/dismiss", methods=["POST"])
@@ -361,7 +371,7 @@ def dismiss_config_health_warning():
     from ..config_health import DISMISSED_WARNINGS_SETTING, DISMISSIBLE_WARNING_KINDS
     from ..settings_manager import get_settings_manager
 
-    kind = (request.get_json(silent=True) or {}).get("kind")
+    kind = read_json_object().get("kind")
     # isinstance first: ``x in frozenset`` raises TypeError on an unhashable
     # body value (``{"kind": ["network_fs"]}``), and this route is reachable
     # unauthenticated before setup — a 500 there is a bad-input bug, not a 400.
@@ -393,6 +403,7 @@ def _probe_media_server_entry(entry: dict) -> dict:
     ``status`` + ``error`` so a single bad server can't break the dashboard.
     """
     from ...servers import server_config_from_dict
+    from ...utils import redact_secrets
     from .api_servers import _instantiate_for_probe
 
     summary = {
@@ -411,25 +422,21 @@ def _probe_media_server_entry(entry: dict) -> dict:
         cfg = server_config_from_dict(entry)
     except Exception as exc:
         summary["status"] = "misconfigured"
-        summary["error"] = str(exc)
+        summary["error"] = redact_secrets(str(exc))
         return summary
 
     try:
         live = _instantiate_for_probe(cfg)
     except Exception as exc:
         summary["status"] = "misconfigured"
-        summary["error"] = str(exc)
-        return summary
-    if live is None:
-        summary["status"] = "misconfigured"
-        summary["error"] = "no probe client available for this server type"
+        summary["error"] = redact_secrets(str(exc))
         return summary
 
     try:
         result = live.test_connection()
     except Exception as exc:
         summary["status"] = "unreachable"
-        summary["error"] = str(exc)
+        summary["error"] = redact_secrets(str(exc))
         return summary
 
     if result.ok:
@@ -444,7 +451,7 @@ def _probe_media_server_entry(entry: dict) -> dict:
     else:
         summary["status"] = "unreachable"
     if getattr(result, "message", ""):
-        summary["error"] = result.message
+        summary["error"] = redact_secrets(result.message)
     return summary
 
 
@@ -700,52 +707,53 @@ _MAX_HISTORY_LINES = 2000
 _READ_CHUNK = 64 * 1024  # 64 KB chunks for reverse reading
 
 
-def _read_tail_lines(path: str, max_lines: int) -> list[str]:
-    """Read the last *max_lines* lines from *path* efficiently.
-
-    Reads backwards in fixed-size chunks to avoid loading the entire file.
-    Returns lines in chronological (oldest-first) order.
-    """
+def _iter_lines_newest_first(path: str) -> Iterator[str]:
+    """Yield the lines of *path* from last to first, reading it backwards in chunks. Nothing when it can't be read."""
     try:
-        size = os.path.getsize(path)
+        f = open(path, "rb")
     except OSError:
-        return []
+        return
 
-    lines: list[str] = []
-    with open(path, "rb") as f:
-        offset = size
+    with f:
+        offset = f.seek(0, os.SEEK_END)
         partial = b""
-        while offset > 0 and len(lines) < max_lines:
+        while offset > 0:
             read_size = min(_READ_CHUNK, offset)
             offset -= read_size
             f.seek(offset)
-            chunk = f.read(read_size) + partial
-            chunk_lines = chunk.split(b"\n")
+            chunk_lines = (f.read(read_size) + partial).split(b"\n")
             partial = chunk_lines[0]
             for raw in reversed(chunk_lines[1:]):
                 if raw:
-                    lines.append(raw.decode("utf-8", errors="replace"))
-                if len(lines) >= max_lines:
-                    break
-        if partial and len(lines) < max_lines:
-            lines.append(partial.decode("utf-8", errors="replace"))
+                    yield raw.decode("utf-8", errors="replace")
+        if partial:
+            yield partial.decode("utf-8", errors="replace")
 
-    lines.reverse()
-    return lines
+
+def _parse_log_entry(raw: str) -> dict | None:
+    """The log entry on one line of app.log, or None for a traceback line or anything else that isn't an entry."""
+    try:
+        entry = _json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(entry, dict) or not isinstance(entry.get("ts"), str) or not isinstance(entry.get("level"), str):
+        return None
+    return entry
 
 
 @api.route("/logs/history")
 @setup_or_auth_required
 def get_log_history() -> Any:
-    """Return recent log entries from the persistent app.log file.
+    """Return log entries from the persistent app.log file, newest page first.
 
     Query params:
-        limit: Max lines to return (default 500, max 2000).
-        level: Minimum log level filter (default: configured log_level).
-        before: ISO timestamp cursor — only return entries older than this.
+        limit: Entries to return (default 500, max 2000). A page also takes every further entry that shares its
+            oldest timestamp, because the next page's cursor would skip them.
+        level: Minimum log level filter (default: no filter).
+        before: ISO timestamp cursor: only return entries older than this.
     """
     try:
-        limit = min(int(request.args.get("limit", 500)), _MAX_HISTORY_LINES)
+        limit = max(1, min(int(request.args.get("limit", 500)), _MAX_HISTORY_LINES))
     except (ValueError, TypeError):
         limit = 500
     min_level = (request.args.get("level") or "").upper()
@@ -756,47 +764,48 @@ def get_log_history() -> Any:
     # typo'd the URL. Reject with 400 so the bug is visible.
     if before and not _re.match(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}", before):
         return jsonify({"error": f"Invalid 'before' cursor: {before!r}: expected ISO 8601 timestamp"}), 400
+    # app.log separates date and time with a space, which sorts before "T".
+    before = before.replace("T", " ", 1)
 
-    if min_level not in LEVEL_ORDER:
-        min_level = ""
     min_level_val = LEVEL_ORDER.get(min_level, 0)
 
-    log_path = get_app_log_path()
-    raw_lines = _read_tail_lines(log_path, max_lines=limit * 3)
-
-    result: list[dict] = []
-    for raw in raw_lines:
-        try:
-            entry = _json.loads(raw)
-        except (ValueError, TypeError):
+    newest_first: list[dict] = []
+    has_more = False
+    for raw in _iter_lines_newest_first(get_app_log_path()):
+        entry = _parse_log_entry(raw)
+        if entry is None:
             continue
-        entry_level = entry.get("level", "")
-        if min_level_val and LEVEL_ORDER.get(entry_level, 0) < min_level_val:
+        if min_level_val and LEVEL_ORDER.get(entry["level"], 0) < min_level_val:
             continue
-        if before and entry.get("ts", "") >= before:
+        if before and entry["ts"] >= before:
             continue
-        result.append(entry)
+        if len(newest_first) >= limit and entry["ts"] != newest_first[-1]["ts"]:
+            has_more = True
+            break
+        newest_first.append(entry)
 
-    # Trim to the requested limit (keep the newest entries)
-    if len(result) > limit:
-        result = result[-limit:]
-
-    oldest_ts = result[0]["ts"] if result else ""
+    result = newest_first[::-1]
     return jsonify(
         {
             "lines": result,
-            "has_more": len(raw_lines) >= limit * 3,
-            "oldest_ts": oldest_ts,
+            "has_more": has_more,
+            "oldest_ts": result[0]["ts"] if result else "",
         }
     )
 
 
 _GITHUB_RELEASES_URL = "https://api.github.com/repos/stevezau/media_preview_generator/releases"
-_RELEASES_CACHE: dict = {"result": None, "fetched_at": 0.0}
+_RELEASES_CACHE: dict = {"result": None, "fetched_at": 0.0, "ttl": 0}
 _RELEASES_CACHE_TTL = 3600
-# gthread worker → N concurrent dashboard loads can race the cache populate;
-# the lock keeps two threads from both parsing the 50KB bundle (or worse,
-# both firing the 5s GH request) on a cold start.
+# Long enough that an unreachable GitHub costs one Dashboard load its 5 s timeout, short enough to recover soon.
+_RELEASES_FAILURE_TTL = 300
+# GitHub's largest page, and how many of the app's own releases are kept from it: plugin and node releases share the
+# list, so asking for only as many as are kept would return fewer.
+_RELEASES_PAGE_SIZE = 100
+_RELEASES_KEPT = 30
+# App releases are bare version tags; plugin and node releases have their own prefixes.
+_APP_TAG_RE = _re.compile(r"^v?\d+\.\d+\.\d+$")
+# gthread worker: concurrent dashboard loads race to fill the cache.
 _RELEASES_CACHE_LOCK = threading.Lock()
 _RELEASE_NOTES_BUNDLE = pathlib.Path(__file__).resolve().parents[2] / "release_notes.json"
 
@@ -824,81 +833,113 @@ def _load_bundled_releases() -> list[dict] | None:
     return data
 
 
-def _fetch_github_releases(limit: int = 10) -> list:
-    """Return recent release entries, preferring the in-image bundle.
+def _store_releases(releases: list[dict], ttl: int) -> None:
+    _RELEASES_CACHE.update(result=releases, fetched_at=time.monotonic(), ttl=ttl)
+
+
+def _cached_releases() -> list[dict] | None:
+    cached = _RELEASES_CACHE["result"]
+    if cached is None or time.monotonic() - _RELEASES_CACHE["fetched_at"] >= _RELEASES_CACHE["ttl"]:
+        return None
+    return cached
+
+
+def _fetch_github_releases() -> list[dict]:
+    """Return the app's recent releases, preferring the in-image bundle.
 
     Resolution order:
 
-    1. **In-memory cache** with ``_RELEASES_CACHE_TTL``-second TTL — once
-       warm, neither the bundle read nor any network call happens for an
-       hour.
+    1. **In-memory cache**: an hour for a list that loaded, a few minutes after a failed fetch.
     2. **Bundled JSON** (``media_preview_generator/release_notes.json``,
-       refreshed by ``scripts/refresh_release_notes.py`` at release prep)
-       — zero network, instant.
-    3. **Live GitHub API** — 5s timeout fallback for older containers
-       built before the bundle existed and for source checkouts where the
-       maintainer hasn't run the refresh script yet.
+       refreshed by ``scripts/refresh_release_notes.py`` at release prep):
+       zero network, instant.
+    3. **Live GitHub API**, 5s timeout, for images and source checkouts without the bundle.
 
-    Thread-safety: ``_RELEASES_CACHE_LOCK`` serialises cache populates so
-    concurrent dashboard loads (gthread worker, N threads) only do the
-    bundle parse / GH fetch once. Cache reads happen outside the lock
-    after the double-check, since the GIL makes the dict ``result`` read
-    atomic.
-
-    Args:
-        limit: Max releases to return.
+    The request is made outside ``_RELEASES_CACHE_LOCK``: callers that arrive while it runs get the previous list
+    (empty on a cold start) instead of queueing behind it.
 
     Returns:
         List of dicts with version, name, date, body (markdown), url.
     """
-    now = time.monotonic()
-    cached = _RELEASES_CACHE["result"]
-    if cached is not None and (now - _RELEASES_CACHE["fetched_at"]) < _RELEASES_CACHE_TTL:
-        return cached[:limit]
+    cached = _cached_releases()
+    if cached is not None:
+        return cached
 
     with _RELEASES_CACHE_LOCK:
-        # Re-check inside the lock — another thread may have populated
-        # while we were waiting.
-        now = time.monotonic()
-        cached = _RELEASES_CACHE["result"]
-        if cached is not None and (now - _RELEASES_CACHE["fetched_at"]) < _RELEASES_CACHE_TTL:
-            return cached[:limit]
+        cached = _cached_releases()
+        if cached is not None:
+            return cached
 
         bundled = _load_bundled_releases()
         if bundled is not None:
-            _RELEASES_CACHE["fetched_at"] = now
-            _RELEASES_CACHE["result"] = bundled
-            return bundled[:limit]
+            _store_releases(bundled, _RELEASES_CACHE_TTL)
+            return bundled
 
-        import requests as req
+        # Stored as a failure before asking: that is what others get meanwhile, and what stays if the request fails.
+        stale = _RELEASES_CACHE["result"] or []
+        _store_releases(stale, _RELEASES_FAILURE_TTL)
 
+    import requests as req
+
+    try:
+        resp = req.get(
+            _GITHUB_RELEASES_URL,
+            headers={"User-Agent": "media-preview-generator"},
+            params={"per_page": _RELEASES_PAGE_SIZE},
+            timeout=5,
+        )
+        resp.raise_for_status()
+        entries = [
+            {
+                "version": rel["tag_name"].lstrip("v"),
+                "name": rel.get("name") or rel["tag_name"],
+                "date": rel.get("published_at") or "",
+                "body": rel.get("body") or "",
+                "url": rel.get("html_url") or "",
+            }
+            for rel in resp.json()
+            if not rel.get("draft") and _APP_TAG_RE.match(rel.get("tag_name") or "")
+        ][:_RELEASES_KEPT]
+    except Exception as e:
+        logger.debug("Failed to fetch GitHub releases: {}", e)
+        return stale
+    _store_releases(entries, _RELEASES_CACHE_TTL)
+    return entries
+
+
+# ``get_current_version``'s "version unknown" fallbacks. They parse, so storing one would make every release look new.
+_UNKNOWN_VERSIONS = ("0.0.0", "0.0.0.dev0")
+
+
+def _version_to_mark_seen(current: str) -> str | None:
+    """The ``last_seen_version`` to store for a user who has seen everything the running build contains.
+
+    Args:
+        current: The running build's version.
+
+    Returns:
+        ``current`` when it is a version number; for a build that isn't one (``dev@sha``, ``PR-42``,
+        ``local build``) the newest known release, so the stored value can always be compared. None when the version
+        is unknown or no release is known: store nothing and try again later.
+    """
+    from ...version_check import parse_version
+
+    if not current or current in _UNKNOWN_VERSIONS:
+        return None
+    try:
+        parse_version(current)
+        return current
+    except ValueError:
+        pass
+
+    parsed: list[tuple[tuple[int, int, int], str]] = []
+    for entry in _fetch_github_releases():
+        version = (entry or {}).get("version") or ""
         try:
-            resp = req.get(
-                _GITHUB_RELEASES_URL,
-                headers={"User-Agent": "media-preview-generator"},
-                params={"per_page": limit},
-                timeout=5,
-            )
-            resp.raise_for_status()
-            entries = []
-            for rel in resp.json():
-                if rel.get("draft"):
-                    continue
-                entries.append(
-                    {
-                        "version": (rel.get("tag_name") or "").lstrip("v"),
-                        "name": rel.get("name") or rel.get("tag_name") or "",
-                        "date": rel.get("published_at") or "",
-                        "body": rel.get("body") or "",
-                        "url": rel.get("html_url") or "",
-                    }
-                )
-            _RELEASES_CACHE["fetched_at"] = time.monotonic()
-            _RELEASES_CACHE["result"] = entries
-            return entries[:limit]
-        except Exception as e:
-            logger.debug("Failed to fetch GitHub releases: {}", e)
-            return []
+            parsed.append((parse_version(version), version))
+        except ValueError:
+            continue
+    return max(parsed)[1] if parsed else None
 
 
 @api.route("/system/whats-new")
@@ -908,7 +949,7 @@ def get_whats_new():
 
     Compares the current running version against ``last_seen_version``
     stored in settings.  On first install (no ``last_seen_version``),
-    silently sets it to the current version and returns nothing.
+    silently marks the running build as seen and returns nothing.
     """
     from ..settings_manager import get_settings_manager
 
@@ -916,13 +957,15 @@ def get_whats_new():
     version_info = _get_version_info()
     current = version_info.get("current_version", "")
 
-    if not current or current in ("0.0.0", "0.0.0.dev0", "local build"):
+    if not current or current in (*_UNKNOWN_VERSIONS, "local build"):
         return jsonify({"has_new": False, "entries": []})
 
     last_seen = settings.get("last_seen_version", "")
 
     if not last_seen:
-        settings.update({"last_seen_version": current})
+        baseline = _version_to_mark_seen(current)
+        if baseline:
+            settings.update({"last_seen_version": baseline})
         return jsonify({"has_new": False, "entries": []})
 
     if last_seen == current:
@@ -930,20 +973,15 @@ def get_whats_new():
 
     from ...version_check import parse_version
 
-    # Pre-fix dev/PR-build images and direct settings.json edits could leave
-    # an unparseable ``last_seen_version`` (``dev@SHA``, ``PR-42``,
-    # ``local build``). Treat that as the "very old" baseline so the user
-    # actually sees the modal after upgrading to a real release — the prior
-    # behaviour was to silently swallow the ValueError per-entry and return
-    # an empty list every time.
+    # A stored value that isn't a version number (``dev@sha``, a hand edit) counts as older than every release, so
+    # the notes still show after an upgrade.
     try:
         last_seen_parsed = parse_version(last_seen)
     except ValueError:
         last_seen_parsed = parse_version("0.0.0")
 
-    releases = _fetch_github_releases(limit=10)
     unseen = []
-    for entry in releases:
+    for entry in _fetch_github_releases():
         v = entry["version"]
         if not v:
             continue
@@ -959,68 +997,15 @@ def get_whats_new():
 @api.route("/system/whats-new/dismiss", methods=["POST"])
 @setup_or_auth_required
 def dismiss_whats_new() -> Any:
-    """Mark the current version's changelog as seen.
+    """Mark the running build's changelog as seen (:func:`_version_to_mark_seen`).
 
-    Two flows:
-
-    1. ``current_version`` is parseable semver (release build) → persist
-       it directly. ``last_seen_version`` becomes the build the user just
-       dismissed, and any future release > that is shown.
-
-    2. ``current_version`` is non-semver (dev@SHA, PR-42, local build —
-       issue #237) → persist the MAX parseable release version returned
-       by ``_fetch_github_releases`` instead. Pre-fix this branch was a
-       silent no-op: the dismiss POST returned 200 but didn't write
-       anything, so the next ``/whats-new`` call recomputed the same
-       unseen list and the modal re-rendered on every Dashboard visit.
-       Writing the max release keeps ``last_seen_version`` always
-       semver-parseable and lets the comparison short-circuit on the
-       next visit. If we can't reach GitHub and no releases are bundled,
-       we still no-op — better than writing garbage.
-
-    0.0.0 / 0.0.0.dev0 are version-unknown sentinels from
-    ``get_current_version``'s fallback path; writing them would make
-    every real release look "newer" forever, so they stay a no-op
-    regardless.
+    A build without a version number stores the newest release, so the notes don't come back on every visit.
     """
-    from ...version_check import parse_version
     from ..settings_manager import get_settings_manager
 
-    settings = get_settings_manager()
-    version_info = _get_version_info()
-    current = version_info.get("current_version", "")
-    if not current:
-        return jsonify({"ok": True})
-    if current in ("0.0.0", "0.0.0.dev0"):
-        return jsonify({"ok": True})
-
-    try:
-        parse_version(current)
-        # Semver release build — store the current version directly.
-        settings.update({"last_seen_version": current})
-        return jsonify({"ok": True})
-    except ValueError:
-        pass
-
-    # Issue #237: non-semver current (dev@SHA, PR-42, local build).
-    # Persist the highest parseable release version among recent
-    # releases so ``last_seen_version`` stays semver-parseable for the
-    # GET handler's comparison. _fetch_github_releases is cached
-    # (1 h TTL) so this costs the same as the readiness GET above.
-    releases = _fetch_github_releases(limit=10)
-    max_release: str | None = None
-    max_parsed: tuple[int, int, int] | None = None
-    for entry in releases:
-        v = (entry or {}).get("version") or ""
-        try:
-            parsed = parse_version(v)
-        except ValueError:
-            continue
-        if max_parsed is None or parsed > max_parsed:
-            max_release = v
-            max_parsed = parsed
-    if max_release:
-        settings.update({"last_seen_version": max_release})
+    seen = _version_to_mark_seen(_get_version_info().get("current_version", ""))
+    if seen:
+        get_settings_manager().update({"last_seen_version": seen})
     return jsonify({"ok": True})
 
 
@@ -1106,7 +1091,8 @@ def browse_directories():
                 if not show_hidden and entry.name.startswith("."):
                     continue
                 try:
-                    is_dir = entry.is_dir(follow_symlinks=False)
+                    is_dir = entry.is_dir()
+                    is_link = entry.is_symlink()
                 except OSError:
                     continue
                 if not is_dir:
@@ -1119,6 +1105,9 @@ def browse_directories():
                         continue
                 child = os.path.join(canonical, entry.name)
                 if _is_in_denylist(child):
+                    continue
+                # A link is listed only when it leads somewhere browsable.
+                if is_link and (not os.path.exists(child) or _is_in_denylist(os.path.realpath(child))):
                     continue
                 entries.append({"name": entry.name, "path": child, "is_dir": is_dir})
     except PermissionError:

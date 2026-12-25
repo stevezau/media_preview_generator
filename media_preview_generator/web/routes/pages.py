@@ -16,7 +16,21 @@ from ..auth import (
     validate_token,
 )
 from . import main
-from ._helpers import limiter
+from ._helpers import limit_failed_sign_ins, note_failed_sign_in
+
+
+def _redirect_with_query(endpoint: str, params: list[tuple[str, str]], anchor: str = ""):
+    """Redirect an old page address to ``endpoint``, carrying the link's query.
+
+    The query is encoded here, not passed to url_for: a key such as ``_external``, ``_anchor`` or ``endpoint`` would
+    steer url_for itself.
+    """
+    target = url_for(endpoint)
+    if params:
+        target += f"?{urlencode(params)}"
+    if anchor:
+        target += f"#{anchor}"
+    return redirect(target, code=302)
 
 
 @main.route("/")
@@ -31,15 +45,16 @@ def index():
 
 
 @main.route("/login", methods=["GET", "POST"])
-@limiter.limit("5 per minute", methods=["POST"])
+@limit_failed_sign_ins("5 per minute")
 def login():
-    """Login page. Rate limited to 5 POST requests per minute."""
+    """Sign-in page."""
     if request.method == "POST":
         token = request.form.get("token", "")
         if validate_token(token):
             start_signed_in_session()
             logger.info("User signed in successfully")
             return redirect(url_for("main.index"))
+        note_failed_sign_in()
         return render_template("login.html", error="Invalid access token")
 
     if is_authenticated():
@@ -115,14 +130,7 @@ def webhooks_page():
     Kept so existing bookmarks, shared links, and any internal
     `url_for('main.webhooks_page')` calls keep resolving.
     """
-    return redirect(
-        url_for(
-            "main.automation_page",
-            _anchor="webhooks",
-            **request.args.to_dict(flat=True),
-        ),
-        code=302,
-    )
+    return _redirect_with_query("main.automation_page", list(request.args.items(multi=True)), anchor="webhooks")
 
 
 @main.route("/schedules")
@@ -133,12 +141,10 @@ def schedules_page():
     Preserves the query string so `?editSchedule=<id>` deep links still fire
     the edit modal on the new page.
     """
-    params = request.args.to_dict(flat=True)
-    params.setdefault("tab", "schedules")
-    return redirect(
-        url_for("main.automation_page", _anchor="schedules", **params),
-        code=302,
-    )
+    params = list(request.args.items(multi=True))
+    if "tab" not in request.args:
+        params.append(("tab", "schedules"))
+    return _redirect_with_query("main.automation_page", params, anchor="schedules")
 
 
 @main.route("/inspector")
@@ -165,10 +171,8 @@ def bif_viewer():
 
     ``?tab=markers`` (the old Intro & Credits entry) has nothing to choose any more and is dropped.
     """
-    # Encoded here, not passed to url_for: a query key such as "_external" or "endpoint" would steer url_for itself.
     params = [(k, v) for k, v in request.args.items(multi=True) if k != "tab"]
-    query = urlencode(params)
-    return redirect(url_for("main.inspector") + (f"?{query}" if query else ""), code=302)
+    return _redirect_with_query("main.inspector", params)
 
 
 @main.route("/servers")

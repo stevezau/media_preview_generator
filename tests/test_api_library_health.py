@@ -21,6 +21,8 @@ class FakeRunner:
         self.reread_result: tuple[bool, object] = (False, RereadRefusal("Nothing to re-read", 400))
         self.running: CheckProgress | None = None
         self.failed: list[tuple[str, str, str, str]] = []
+        self.calls: list[tuple] = []
+        self.busy = False
 
     def server_error(self, server_id: str) -> str:
         return "boom" if server_id == "b" else ""
@@ -35,12 +37,16 @@ class FakeRunner:
         return "last"
 
     def start_check(self, reason: str = "manual"):
+        self.calls.append(("start_check", reason))
+        if self.busy:
+            return False, self.running
         return True, CheckProgress(kind="check", started_at=1.0, reason=reason)
 
     def cancel(self) -> bool:
         return True
 
     def start_reread(self, server_id: str):
+        self.calls.append(("start_reread", server_id))
         return self.reread_result
 
 
@@ -118,13 +124,31 @@ def test_get_adds_stub_for_failed_server_without_stored_row(client, auth_headers
     assert (stub["name"], stub["type"], stub["error"], stub["libraries"]) == ("Fresh", "emby", "unreachable", [])
 
 
-def test_get_reports_configured_server_count(client, auth_headers, fakes, monkeypatch):
+def test_get_counts_only_the_servers_that_are_switched_on(client, auth_headers, fakes, monkeypatch):
     from media_preview_generator.web.routes import api_library_health as mod
+    from media_preview_generator.web.settings_manager import get_settings_manager
 
     monkeypatch.setattr(mod, "job_next_run", lambda _id: None)
-    monkeypatch.setattr(mod, "_configured_server_count", lambda: 0)
+    get_settings_manager().set(
+        "media_servers",
+        [{"id": "on", "type": "plex", "enabled": True}, {"id": "off", "type": "emby", "enabled": False}],
+    )
+
     body = client.get("/api/library-health", headers=auth_headers).get_json()
-    assert body["servers_configured"] == 0
+
+    assert body["servers_configured"] == 1
+
+
+def test_the_server_count_is_unknown_when_the_settings_cannot_be_read(monkeypatch):
+    from media_preview_generator.web import settings_manager
+    from media_preview_generator.web.routes import api_library_health as mod
+
+    def unreadable():
+        raise OSError("settings.json")
+
+    monkeypatch.setattr(settings_manager, "get_settings_manager", unreadable)
+
+    assert mod._configured_server_count() is None
 
 
 def test_get_reports_next_nightly_with_timezone(client, auth_headers, fakes, monkeypatch):
@@ -137,10 +161,24 @@ def test_get_reports_next_nightly_with_timezone(client, auth_headers, fakes, mon
     assert body["next_nightly_at"] == "2026-10-11T03:00:00+00:00"
 
 
-def test_check_returns_202(client, auth_headers, fakes):
+def test_check_starts_a_manual_check(client, auth_headers, fakes):
+    runner, _ = fakes
     resp = client.post("/api/library-health/check", headers=auth_headers)
     assert resp.status_code == 202
     assert resp.get_json()["started"] is True
+    # "nightly" would also start the catch-up jobs.
+    assert runner.calls == [("start_check", "manual")]
+
+
+def test_check_while_one_runs_reports_the_running_one(client, auth_headers, fakes):
+    runner, _ = fakes
+    runner.busy = True
+    runner.running = CheckProgress(kind="check", started_at=7.0, reason="nightly")
+    resp = client.post("/api/library-health/check", headers=auth_headers)
+    assert resp.status_code == 202
+    body = resp.get_json()
+    assert body["started"] is False
+    assert (body["progress"]["started_at"], body["progress"]["reason"]) == (7.0, "nightly")
 
 
 def test_cancel(client, auth_headers, fakes):
@@ -151,14 +189,21 @@ def test_cancel(client, auth_headers, fakes):
 def test_files_returns_page(client, auth_headers, fakes):
     _, store = fakes
     resp = client.get(
-        "/api/library-health/files?server_id=s&library_id=1&feature=previews&q=a&not_showing=1",
+        "/api/library-health/files?server_id=s&library_id=1&feature=previews&q=a&offset=5&not_showing=1",
         headers=auth_headers,
     )
     assert resp.get_json() == {"total": 1, "files": [{"path": "/m/a.mkv", "title": "A"}]}
-    call = store.calls[0]
-    assert call["feature"] == Feature("previews")
-    assert call["not_showing"] is True
-    assert call["limit"] == 100
+    assert store.calls == [
+        {
+            "server_id": "s",
+            "library_id": "1",
+            "feature": Feature.PREVIEWS,
+            "q": "a",
+            "offset": 5,
+            "limit": 100,
+            "not_showing": True,
+        }
+    ]
 
 
 @pytest.mark.parametrize(
@@ -169,6 +214,7 @@ def test_files_returns_page(client, auth_headers, fakes):
         "server_id=s&feature=previews",
         "server_id=s&library_id=1&feature=previews&offset=-1",
         "server_id=s&library_id=1&feature=previews&offset=x",
+        "server_id=s&library_id=1&feature=previews&limit=x",
         "server_id=s&library_id=1&feature=previews&not_showing=2",
         "server_id=s&library_id=1&feature=previews&q=" + "a" * 201,
     ],
@@ -206,6 +252,14 @@ def test_reread_started(client, auth_headers, fakes):
     runner.reread_result = (True, CheckProgress(kind="reread", started_at=1.0, reason="manual"))
     resp = client.post("/api/library-health/plex-reread", json={"server_id": "p1"}, headers=auth_headers)
     assert resp.status_code == 202
+    assert runner.calls == [("start_reread", "p1")]
+
+
+def test_reread_without_a_server_is_refused(client, auth_headers, fakes):
+    runner, _ = fakes
+    resp = client.post("/api/library-health/plex-reread", json={}, headers=auth_headers)
+    assert resp.status_code == 400
+    assert runner.calls == []
 
 
 @pytest.fixture

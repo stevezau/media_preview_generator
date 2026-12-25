@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
-from flask import Response, current_app, jsonify, request, session
+from flask import Response, jsonify, request, session
 from loguru import logger
 
 from ...config import MAX_CPU_THREADS
@@ -31,7 +31,6 @@ from ..jobs import (
     chapter_artifact_statuses,
     get_job_manager,
     is_user_visible_job,
-    parse_priority,
 )
 from . import api
 from ._helpers import (
@@ -40,8 +39,16 @@ from ._helpers import (
     SERVER_NOT_FOUND,
     _ensure_gpu_cache,
     _param_to_bool,
-    _safe_resolve_within,
+    limit_failed_sign_ins,
     limiter,
+    log_failure,
+    note_failed_sign_in,
+    read_json_object,
+    read_priority,
+    refuse,
+    require_writable_config,
+    saved_server,
+    user_path_within,
 )
 from .job_runner import _start_job_async
 
@@ -50,29 +57,17 @@ if TYPE_CHECKING:
     from ..jobs import Job
 
 
-def _json_object() -> dict:
-    """Return the request's JSON body, or ``{}`` when it is empty or not an object (e.g. a list)."""
-    data = request.get_json()
-    return data if isinstance(data, dict) else {}
-
-
 def _parse_worker_request(data: dict) -> tuple[str, int] | tuple[None, tuple]:
     """Parse worker_type + count from a worker-scaling request body.
 
     Returns ``(worker_type, count)`` on success, or ``(None, (error_body, status))``
-    on validation failure. Handles non-string/non-numeric inputs without
-    raising — returning a 400 response shape instead so a malformed UI POST
-    doesn't surface as an opaque 500.
+    on validation failure.
     """
-    raw_type = data.get("worker_type", "CPU")
+    worker_type = str(data.get("worker_type", "CPU")).upper()
     raw_count = data.get("count", 1)
     try:
-        worker_type = str(raw_type).upper()
-    except Exception:
-        return None, ({"error": "worker_type must be a string"}, 400)
-    try:
         count = int(raw_count)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None, ({"error": f"count must be an integer (got {raw_count!r})"}, 400)
     if count <= 0:
         return None, ({"error": "count must be greater than 0"}, 400)
@@ -81,26 +76,17 @@ def _parse_worker_request(data: dict) -> tuple[str, int] | tuple[None, tuple]:
     return worker_type, count
 
 
-def _resolve_server_context(server_id: str | None) -> tuple[str | None, str | None, str | None]:
-    """Look up a configured media-server by id and return (id, name, type).
+def _requested_server(server_id: str | None) -> tuple[str | None, str | None, str | None]:
+    """The ``(id, name, type)`` of the server a request names, or three Nones when it names none (every server).
 
-    Returns (None, None, None) when ``server_id`` is missing or unknown — the
-    job is then treated as "all servers" (legacy behaviour). Used by job
-    creation endpoints to attribute the job to the right server.
+    An id that isn't configured ends the request with a 400: without its pin the job would publish to servers the
+    caller didn't ask for.
     """
     if not server_id:
         return None, None, None
-    try:
-        from ..settings_manager import get_settings_manager
-
-        raw = get_settings_manager().get("media_servers") or []
-    except Exception:
-        return None, None, None
-    if not isinstance(raw, list):
-        return None, None, None
-    entry = next((e for e in raw if isinstance(e, dict) and e.get("id") == server_id), None)
+    entry = saved_server(server_id)
     if entry is None:
-        return None, None, None
+        refuse(SERVER_NOT_FOUND)
     return (
         entry.get("id"),
         entry.get("name") or entry.get("id"),
@@ -115,15 +101,12 @@ def _infer_server_from_library_id(library_id: str) -> tuple[str | None, str | No
     when the id matches no configured library OR when two or more
     enabled servers share the same library id (Plex assigns library
     ids sequentially per-server starting at "1", so multi-Plex installs
-    almost always have id collisions — silently picking the first
-    match was the cause of issue #244's wrong-server scans).
+    almost always have id collisions, and picking the first match would
+    scan the wrong server).
 
-    Used by the manual job creation path to attribute single-library
-    jobs to their server even when the caller didn't pass server_id
-    (older /Start New Job submissions and any external API caller
-    that sends only library_ids). Modern UI sends ``server_id``
-    explicitly; the inference is a fallback for un-updated clients and
-    must refuse rather than guess when it can't disambiguate.
+    Used to attribute a job to its server when the caller sends only
+    library ids, so it must refuse rather than guess when it can't
+    disambiguate.
 
     Disabled servers don't compete for the id — they're off-air and
     can't satisfy a job either way.
@@ -172,13 +155,8 @@ def _infer_server_from_library_ids(
     servers (mixed selection → unpinned peer-equal dispatch is the
     correct fall-back behaviour).
 
-    This is the multi-library generalisation of
-    :func:`_infer_server_from_library_id`. Without it, picking three
-    Plex libraries (e.g. Movies + Sports + TV Shows) leaves
-    ``server_id`` unset, ``server_id_filter`` propagates as ``None``,
-    and the multi-server dispatcher fans out every file to Emby and
-    Jellyfin too — which surprised a user who expected
-    "selected Plex libraries" to mean "only touch Plex".
+    Without this, picking several libraries of one Plex server would leave ``server_id`` unset, and the
+    multi-server dispatcher would publish every file to Emby and Jellyfin too.
     """
     if not library_ids:
         return None, None, None
@@ -204,16 +182,17 @@ def auth_status():
 
 
 @api.route("/auth/login", methods=["POST"])
-@limiter.limit("10 per minute")
+@limit_failed_sign_ins("10 per minute")
 def api_login():
-    """API login endpoint. Rate limited to 10 requests per minute."""
-    data = _json_object()
+    """Sign in with the access token."""
+    data = read_json_object()
     token = data.get("token", "")
 
     if isinstance(token, str) and validate_token(token):
         start_signed_in_session()
         return jsonify({"success": True})
 
+    note_failed_sign_in()
     return jsonify({"success": False, "error": "Invalid access token"}), 401
 
 
@@ -224,14 +203,39 @@ def api_logout():
     return jsonify({"success": True})
 
 
+def _token_env_controlled_response() -> tuple[Response, int] | None:
+    """The 409 for changing a token that ``WEB_AUTH_TOKEN`` sets (the variable always wins); None otherwise."""
+    from ..auth import is_token_env_controlled
+
+    if not is_token_env_controlled():
+        return None
+    return jsonify(
+        {
+            "success": False,
+            "error": (
+                "The access token is currently set by the WEB_AUTH_TOKEN environment variable. "
+                "Remove that variable from your docker-compose / docker run command and restart "
+                "the container before setting a custom access token from the UI."
+            ),
+        }
+    ), 409
+
+
 @api.route("/token/regenerate", methods=["POST"])
 @api_token_required
 def api_regenerate_token():
-    """Regenerate authentication token."""
+    """Replace the access token and answer with the new one, the only time it is shown.
+
+    The session is cleared, so every open tab has to sign in with it. 409 when ``WEB_AUTH_TOKEN`` sets the token.
+    """
+    refused = _token_env_controlled_response()
+    if refused is not None:
+        return refused
     new_token = regenerate_token()
     session.clear()
-    masked = "****" + new_token[-4:] if len(new_token) > 4 else "****"
-    return jsonify({"success": True, "token": masked})
+    response = jsonify({"success": True, "token": new_token})
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @api.route("/token/set", methods=["POST"])
@@ -250,21 +254,13 @@ def api_set_token():
     login page and have to re-enter the new token — same behaviour as
     /api/token/regenerate.
     """
-    from ..auth import is_token_env_controlled, set_auth_token
+    from ..auth import set_auth_token
 
-    if is_token_env_controlled():
-        return jsonify(
-            {
-                "success": False,
-                "error": (
-                    "The access token is currently set by the WEB_AUTH_TOKEN environment variable. "
-                    "Remove that variable from your docker-compose / docker run command and restart "
-                    "the container before setting a custom access token from the UI."
-                ),
-            }
-        ), 409
+    refused = _token_env_controlled_response()
+    if refused is not None:
+        return refused
 
-    data = _json_object()
+    data = read_json_object()
     new_token = str(data.get("token") or "").strip()
     confirm_token = str(data.get("confirm_token") or "").strip()
 
@@ -318,6 +314,29 @@ def _job_rows(
     return rows
 
 
+# What a job's saved ``source`` is called in the Jobs search; the badge on the row (app.js) uses the same names.
+_SOURCE_LABELS = {
+    "plex": "Plex Direct",
+    "emby": "Emby Webhook",
+    "jellyfin": "Jellyfin Webhook",
+    "custom": "Custom Webhook",
+    "scheduled": "Scheduled",
+    "schedule": "Scheduled",
+    "recently_added": "Recently Added",
+    "scheduled_recently_added": "Scheduled scan",
+    "theintrodb_recheck": "TheIntroDB recheck",
+    "version_rerun": "App update",
+    "library_health": "Library Health",
+    "manual": "Manual",
+    "inspector": "Inspector",
+    "inspector_season": "Inspector",
+    "reconcile": "Check servers",
+    "results_versions": "Redo older results",
+    "retry": "Retry",
+    "verify": "Check",
+}
+
+
 def _filter_jobs_by_query(
     jobs: list, query: str, configs: list | None = None, scopes: dict | None = None, path_cache: dict | None = None
 ) -> list:
@@ -329,26 +348,13 @@ def _filter_jobs_by_query(
         try:
             configs = saved_server_configs(get_settings_manager().get("media_servers"))
         except Exception as exc:
-            logger.debug("Couldn't load server labels for job search: {}", type(exc).__name__)
+            log_failure("DEBUG", "Couldn't load server labels for job search", exc)
             configs = []
     server_names = {cfg.id: cfg.name for cfg in configs}
     if scopes is None:
         scopes = {}
     if path_cache is None:
         path_cache = {}
-    source_labels = {
-        "plex": "Plex Direct",
-        "emby": "Emby Webhook",
-        "jellyfin": "Jellyfin Webhook",
-        "custom": "Custom Webhook",
-        "scheduled": "Scheduled",
-        "schedule": "Scheduled",
-        "recently_added": "Recently Added",
-        "scheduled_recently_added": "Scheduled scan",
-        "theintrodb_recheck": "TheIntroDB recheck",
-        "version_rerun": "App update",
-        "library_health": "Library Health",
-    }
     kind_labels = {
         "previews": "Video previews",
         "intro_credits": "Intro & Credits",
@@ -359,7 +365,7 @@ def _filter_jobs_by_query(
     for job in jobs:
         cfg = job.config or {}
         labels = [job.id, job.library_name, job.server_name, job.server_type, job.kind]
-        labels.extend((kind_labels.get(job.kind, ""), source_labels.get(cast(str, cfg.get("source")), "")))
+        labels.extend((kind_labels.get(job.kind, ""), _SOURCE_LABELS.get(cast(str, cfg.get("source")), "")))
         labels.extend(job_library_names(job, configs))
         if job.id not in scopes:
             scopes[job.id] = job_library_scope(job, configs, path_cache)
@@ -411,7 +417,7 @@ def get_jobs() -> Any:
         try:
             configs = saved_server_configs(get_settings_manager().get("media_servers"))
         except Exception as exc:
-            logger.debug("Couldn't load saved job filter labels: {}", type(exc).__name__)
+            log_failure("DEBUG", "Couldn't load saved job filter labels", exc)
             configs = []
         scopes: dict[str, list[dict]] = {}
         path_cache: dict = {}
@@ -443,9 +449,7 @@ def get_jobs() -> Any:
             # Hide retry firings — they're visible only via the chain
             # Job's modal Attempts dropdown. The visibility rule lives
             # in ``jobs.is_user_visible_job`` so the Job Statistics KPI
-            # tile (``JobManager.get_stats``) and this list stay in lock-step;
-            # otherwise discussion #239 repeats — the queue collapses
-            # children but the KPI keeps counting them.
+            # tile (``JobManager.get_stats``) and this list stay in lock-step.
             all_jobs = [j for j in all_jobs if is_user_visible_job(j)]
 
         # This is a history notice, independent of the current page or queue filters.
@@ -561,6 +565,14 @@ def get_job(job_id):
     return jsonify({"error": "Job not found"}), 404
 
 
+def _saved_number(config: dict, key: str) -> int:
+    """A whole number from a job's saved config; 0 when it's missing or damaged (a hand-edited or half-written row)."""
+    try:
+        return int(config.get(key) or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 @api.route("/jobs/<chain_id>/attempts")
 @api_token_required
 def get_chain_attempts(chain_id: str) -> Any:
@@ -583,12 +595,8 @@ def get_chain_attempts(chain_id: str) -> Any:
     if chain is None or not chain.config.get("is_retry_chain"):
         return jsonify({"error": "Not a retry-chain job"}), 404
 
-    # Post-2026-05-13 retry children: ``is_retry=True`` + ``parent_job_id``.
-    # Legacy children (created by the deleted per-file retry queue):
-    # ``is_retry_attempt=True`` + ``parent_chain_id``. Walk both so the
-    # Attempts modal still works for chains created before the refactor.
-    # Dedup by Job ID guards against a row that happens to carry both
-    # flag pairs (migration path overlap).
+    # A retry child has ``is_retry`` + ``parent_job_id``; rows saved by older versions have
+    # ``is_retry_attempt`` + ``parent_chain_id``. Walk both, deduped by id for a row carrying both pairs.
     def _is_child(j):
         cfg = j.config or {}
         if cfg.get("is_retry") and cfg.get("parent_job_id") == chain_id:
@@ -602,8 +610,8 @@ def get_chain_attempts(chain_id: str) -> Any:
     for j in job_manager.get_all_jobs():
         if _is_child(j) and j.id not in seen_child_ids:
             seen_child_ids.add(j.id)
-            children.append(j)
-    children.sort(key=lambda j: (j.config.get("retry_attempt", 0), j.created_at or ""))
+            children.append((_saved_number(j.config, "retry_attempt"), j))
+    children.sort(key=lambda child: (child[0], child[1].created_at or ""))
 
     def _duration_sec(j, end_iso: str | None = None) -> float | None:
         # Wall-clock time from job creation to terminal state. Used
@@ -624,6 +632,7 @@ def get_chain_attempts(chain_id: str) -> Any:
     from ...job_kinds import JOB_KIND_LOUDNESS, JOB_KIND_VOICE
     from ...loudness.job import NOT_IN_LIBRARY, WAITING
     from ...processing.retry_queue import publisher_needs_retry, publisher_retry_count
+    from ...voice import job as voice_job
 
     def _pending_servers(job_obj) -> list[dict]:
         """Derive the list of per-server "still pending" counts from
@@ -651,7 +660,7 @@ def get_chain_attempts(chain_id: str) -> Any:
             if job_obj.kind == JOB_KIND_LOUDNESS:
                 n = sum(counts.get(status, 0) for status in (WAITING, NOT_IN_LIBRARY))
             elif job_obj.kind == JOB_KIND_VOICE:
-                n = sum(counts.get(status, 0) for status in ("voice_waiting", "voice_not_in_library"))
+                n = sum(counts.get(status, 0) for status in (voice_job.WAITING, voice_job.NOT_IN_LIBRARY))
             else:
                 n = publisher_retry_count(pub)
             if n > 0:
@@ -698,7 +707,7 @@ def get_chain_attempts(chain_id: str) -> Any:
         }
     )
 
-    def _reconstruct_retry_reason(child_job) -> dict | None:
+    def _reconstruct_retry_reason(child_job, attempt_num: int) -> dict | None:
         """Best-effort backfill of ``retry_reason`` for legacy chains
         that ran before this field was persisted on config (the chain completed but the modal banner
         was blank because no child carried a structured reason).
@@ -723,13 +732,6 @@ def get_chain_attempts(chain_id: str) -> Any:
         first child's reason captures the dominant signal for the vast
         majority of real chains (1-2 retries before terminal).
         """
-        try:
-            attempt_num = int(child_job.config.get("retry_attempt", 0))
-        except (TypeError, ValueError):
-            # Hand-edited or partially-migrated config — bail rather
-            # than 500 the whole /attempts response. Matches the
-            # defensive posture of ``_pending_servers`` above.
-            return None
         if attempt_num != 1:
             return None
         child_paths_raw = child_job.config.get("webhook_paths") or []
@@ -764,7 +766,7 @@ def get_chain_attempts(chain_id: str) -> Any:
             "pending_by_server": pending_by_server,
         }
 
-    for j in children:
+    for attempt_num, j in children:
         # ``retry_reason`` is the structured trigger captured at spawn
         # time by ``job_runner._spawn_retry_job``. The modal's
         # "Retried Nx because…" banner derives its summary from these
@@ -775,11 +777,11 @@ def get_chain_attempts(chain_id: str) -> Any:
         # historical chains in the DB don't render blank banners.
         retry_reason_value = j.config.get("retry_reason")
         if retry_reason_value is None:
-            retry_reason_value = _reconstruct_retry_reason(j)
+            retry_reason_value = _reconstruct_retry_reason(j, attempt_num)
         attempts.append(
             {
                 "id": j.id,
-                "retry_attempt": int(j.config.get("retry_attempt", 0)),
+                "retry_attempt": attempt_num,
                 "status": j.status.value if hasattr(j.status, "value") else str(j.status),
                 "created_at": j.created_at,
                 "started_at": j.started_at,
@@ -795,32 +797,10 @@ def get_chain_attempts(chain_id: str) -> Any:
     return jsonify(
         {
             "chain_id": chain_id,
-            "max_attempts": int(chain.config.get("retry_max_attempts") or 0),
+            "max_attempts": _saved_number(chain.config, "retry_max_attempts"),
             "attempts": attempts,
         }
     )
-
-
-def _config_unwritable_response():
-    """Return a 503 (payload, status) tuple when /config isn't writable, else None.
-
-    Starting a scan on a read-only /config lets FFmpeg burn CPU while every
-    job-state persist to jobs.db fails and the UI looks frozen (issue #278).
-    Refuse up front with the actionable fix instead. Returns ``None`` when
-    the config dir is writable so callers can proceed.
-    """
-    from ..config_health import probe_config_health
-
-    config_dir = current_app.config.get("CONFIG_DIR", "/config")
-    health = probe_config_health(config_dir)
-    if health["writable"]:
-        return None
-    logger.error(
-        "Refusing to start a job: {} {}",
-        health["detail"],
-        health["hint"],
-    )
-    return jsonify({"error": health["detail"], "hint": health["hint"], "config_health": health}), 503
 
 
 def _check_servers_answer(queued: "ReconcileQueued") -> tuple[Response, int]:
@@ -844,6 +824,7 @@ def _check_servers_answer(queued: "ReconcileQueued") -> tuple[Response, int]:
 
 @api.route("/jobs", methods=["POST"])
 @api_token_required
+@require_writable_config
 def create_job() -> Any:
     """Create a new job.
 
@@ -855,11 +836,8 @@ def create_job() -> Any:
     * ``library_names: list[str]`` — back-compat from older clients.
     * ``library_id: str`` — back-compat single-library shape.
     """
-    blocked = _config_unwritable_response()
-    if blocked is not None:
-        return blocked
 
-    data = _json_object()
+    data = read_json_object()
     try:
         raw_config = normalize_scan_filter_config(data.get("config"))
     except ValueError as exc:
@@ -879,8 +857,7 @@ def create_job() -> Any:
             if library_id not in ids:
                 ids.append(library_id)
         for sid in ids_by_server:
-            if not _resolve_server_context(sid)[0]:
-                return jsonify({"error": SERVER_NOT_FOUND}), 400
+            _requested_server(sid)
         if len(ids_by_server) == 1:
             ((server_id, ids),) = ids_by_server.items()
             job = _create_scan_job(data, raw_config, [], server_id, ids, data.get("library_name", ""))
@@ -890,8 +867,8 @@ def create_job() -> Any:
             job = _create_scan_job(data, raw_config, [], None, [], "", picks=picks)
             return jsonify(job.to_dict()), 201
 
-    library_ids = list(data.get("library_ids") or [])
-    library_names = list(data.get("library_names") or [])
+    library_ids = _text_list(data, "library_ids")
+    library_names = _text_list(data, "library_names")
     if not library_ids and not library_names:
         single = data.get("library_id")
         if single:
@@ -901,6 +878,16 @@ def create_job() -> Any:
         data, raw_config, library_names, data.get("server_id"), library_ids, data.get("library_name", "")
     )
     return jsonify(job.to_dict()), 201
+
+
+def _text_list(data: dict, field: str) -> list[str]:
+    """A body field that holds a list of text values, empty when it isn't sent; a JSON 400 for anything else."""
+    values = data.get(field)
+    if values is None:
+        return []
+    if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+        refuse(f"{field} must be a list of text values")
+    return values
 
 
 def _create_scan_job(
@@ -917,8 +904,8 @@ def _create_scan_job(
     ``picks`` (exact ``{server_id, library_id}`` pairs on several servers) make an unpinned job that scans each
     server's own libraries.
     """
-    priority = data.get("priority", PRIORITY_NORMAL)
-    server_id, server_name, server_type = _resolve_server_context(requested_server_id)
+    priority = read_priority(data, PRIORITY_NORMAL)
+    server_id, server_name, server_type = _requested_server(requested_server_id)
 
     # With no server_id but libraries from a single server, infer it so the Jobs row gets a server chip and
     # publishing is scoped to that server (otherwise the multi-server fan-out also publishes to Emby/Jellyfin
@@ -980,6 +967,7 @@ def _create_scan_job(
 
 @api.route("/jobs/manual", methods=["POST"])
 @api_token_required
+@require_writable_config
 def create_manual_job() -> Any:
     """Create a job that processes specific file paths.
 
@@ -993,63 +981,53 @@ def create_manual_job() -> Any:
         201 with job dict on success, 400 on validation failure.
 
     """
-    blocked = _config_unwritable_response()
-    if blocked is not None:
-        return blocked
 
-    data = _json_object()
+    data = read_json_object()
     raw_paths = data.get("file_paths") or []
     if not isinstance(raw_paths, list):
         return jsonify({"error": "file_paths must be a list of paths"}), 400
     force_regenerate = _param_to_bool(data.get("force_regenerate"), False)
     redo_older = redo_scope(data.get("redo_older"))
-    priority = data.get("priority", PRIORITY_NORMAL)
+    priority = read_priority(data, PRIORITY_NORMAL)
 
     if not raw_paths:
         return jsonify({"error": "file_paths is required and must not be empty"}), 400
 
-    resolved_paths: list[str] = []
+    paths: list[str] = []
     for raw in raw_paths:
         path_str = str(raw).strip()
         if not path_str:
             continue
-        resolved = _safe_resolve_within(path_str, MEDIA_ROOT)
-        if resolved is None:
+        path = user_path_within(path_str, MEDIA_ROOT)
+        if path is None:
             return jsonify({"error": f"{PATH_OUTSIDE_MEDIA_ROOT} ({path_str})"}), 400
-        resolved_paths.append(resolved)
+        paths.append(path)
 
-    if not resolved_paths:
+    if not paths:
         return jsonify({"error": "No valid file paths provided"}), 400
 
-    if len(resolved_paths) == 1:
-        label = f"Manual: {os.path.basename(resolved_paths[0])}"
+    if len(paths) == 1:
+        label = f"Manual: {os.path.basename(paths[0])}"
     else:
-        label = f"Manual: {len(resolved_paths)} files"
+        label = f"Manual: {len(paths)} files"
 
-    server_id, server_name, server_type = _resolve_server_context(data.get("server_id"))
+    server_id, server_name, server_type = _requested_server(data.get("server_id"))
 
-    job_manager = get_job_manager()
-    job = job_manager.create_job(
+    # The saved config carries the pin too: a restart before the job's thread starts revives the job from it.
+    config_overrides = {
+        "webhook_paths": paths,
+        "force_generate": force_regenerate,
+        **({"redo_older": redo_older} if redo_older else {}),
+        **({"server_id": server_id} if server_id else {}),
+    }
+    job = get_job_manager().create_job(
         library_name=label,
-        config={
-            "webhook_paths": resolved_paths,
-            "force_generate": force_regenerate,
-            **({"redo_older": redo_older} if redo_older else {}),
-        },
+        config=dict(config_overrides),
         priority=priority,
         server_id=server_id,
         server_name=server_name,
         server_type=server_type,
     )
-
-    config_overrides = {
-        "webhook_paths": resolved_paths,
-        "force_generate": force_regenerate,
-    }
-    if redo_older:
-        config_overrides["redo_older"] = redo_older
-    if server_id:
-        config_overrides["server_id"] = server_id
     _start_job_async(job.id, config_overrides)
 
     return jsonify(job.to_dict()), 201
@@ -1259,29 +1237,11 @@ _BULK_CANCEL_MAX = 500
 @api.route("/jobs/<job_id>/cancel", methods=["POST"])
 @api_token_required
 def cancel_job(job_id):
-    """Cancel a job."""
-    job_manager = get_job_manager()
-    job = job_manager.get_job(job_id)
-    if not job:
+    """Cancel a job; one that has already finished is answered as it is."""
+    job, _skipped = get_job_manager().cancel_job_if_active(job_id)
+    if job is None:
         return jsonify({"error": "Job not found"}), 404
-
-    updated = _cancel_job_by_user(job_manager, job_id)
-    return jsonify((updated or job).to_dict())
-
-
-def _cancel_job_by_user(job_manager, job_id: str):
-    """Flag, log and cancel one job; shared by the single and bulk cancel routes.
-
-    Args:
-        job_manager: The job manager holding the job.
-        job_id: Id of an existing job.
-
-    Returns:
-        The updated job, or None when the manager no longer has it.
-    """
-    job_manager.request_cancellation(job_id)
-    job_manager.add_log(job_id, "WARNING - Cancellation requested by user")
-    return job_manager.cancel_job(job_id)
+    return jsonify(job.to_dict())
 
 
 @api.route("/jobs/cancel-bulk", methods=["POST"])
@@ -1295,7 +1255,7 @@ def cancel_jobs_bulk() -> Any:
     Returns:
         ``{"cancelled": [ids], "skipped": [{"id": id, "reason": str}]}``
     """
-    data = request.get_json(silent=True) or {}
+    data = read_json_object()
     job_ids = data.get("job_ids")
     if not isinstance(job_ids, list) or not job_ids or not all(isinstance(i, str) for i in job_ids):
         return jsonify({"error": "job_ids must be a non-empty list of job id strings"}), 400
@@ -1316,6 +1276,7 @@ def cancel_jobs_bulk() -> Any:
 
 @api.route("/jobs/<job_id>/retry-now", methods=["POST"])
 @api_token_required
+@require_writable_config
 def retry_now(job_id):
     """Fire the next pending retry attempt immediately.
 
@@ -1328,11 +1289,11 @@ def retry_now(job_id):
 
     Mechanism: find the chain's pending retry child Job (is_retry=true,
     parent_job_id=chain, status=PENDING) and set ``force_fire_now`` on
-    its config. The child's backoff-wait loop (job_runner.py:464-509)
-    polls this flag each tick and breaks out early when set.
+    its config. The child's back-off wait in ``job_runner`` polls this
+    flag each tick and breaks out early when set.
 
     Only valid on chain heads (``is_retry_chain``). Returns:
-        200 + updated Job dict on successful fire
+        200 + ``{"fired": True, "job_id", "retry_job_id"}`` on successful fire
         404 when ``job_id`` is unknown
         400 when the job is not a chain head
         409 when no retry is currently pending (chain is terminal,
@@ -1366,12 +1327,7 @@ def retry_now(job_id):
             409,
         )
 
-    # Signal the pending child's backoff-wait loop to skip the rest of
-    # its countdown. Merged into existing config so other fields are
-    # preserved.
-    new_cfg = dict(pending_child.config or {})
-    new_cfg["force_fire_now"] = True
-    job_manager.update_job_config(pending_child.id, new_cfg)
+    job_manager.merge_job_config(pending_child.id, {"force_fire_now": True})
 
     # The child's wait loop only reacts on its next poll, and the chain head (the row the queue shows) keeps its
     # countdown until then, so stop the countdown on the head now.
@@ -1383,6 +1339,7 @@ def retry_now(job_id):
 
 @api.route("/jobs/<job_id>/fire-webhook-now", methods=["POST"])
 @api_token_required
+@require_writable_config
 def fire_webhook_now(job_id):
     """Skip the debounce window for a webhook-batch Job and dispatch
     immediately.
@@ -1447,6 +1404,7 @@ def pause_job(job_id):
 
 @api.route("/jobs/<job_id>/resume", methods=["POST"])
 @api_token_required
+@require_writable_config
 def resume_job(job_id):
     """Clear this job's manual hold, retaining its schedule and global holds."""
     job_manager = get_job_manager()
@@ -1472,14 +1430,12 @@ def set_job_priority(job_id):
     """Update the dispatch priority of a job.
 
     Accepts JSON body: {"priority": "high"|"normal"|"low"} or {"priority": 1|2|3}.
-    Updates the job model and, if the job is running, the dispatcher tracker.
+    Anything else is a 400. Updates the job model and, if the job is running, the dispatcher tracker.
     """
-    data = _json_object()
-    raw = data.get("priority")
-    if raw is None:
+    data = read_json_object()
+    if "priority" not in data:
         return jsonify({"error": "priority is required"}), 400
-
-    priority = parse_priority(raw)
+    priority = read_priority(data, PRIORITY_NORMAL)
 
     job_manager = get_job_manager()
     job = job_manager.update_job_priority(job_id, priority)
@@ -1528,22 +1484,36 @@ def pause_processing():
 
 @api.route("/processing/resume", methods=["POST"])
 @api_token_required
+@require_writable_config
 def resume_processing():
     """Clear only the manual global hold and wake pending jobs when no global hold remains."""
+    reasons = _clear_manual_pause()
+    return jsonify({"paused": bool(reasons), "reasons": reasons})
+
+
+def _clear_manual_pause() -> list[str]:
+    """Clear Pause all and, when nothing else holds the queue, start every job that waited.
+
+    Admissions are prepared while the queue is still held, so the waiting jobs start in priority order.
+
+    Returns:
+        The reasons that still hold the queue (``quiet_hours`` for a Pause schedule); empty when it is running.
+    """
+    from ...jobs.admission import prepare_admissions
     from ..settings_manager import get_settings_manager
     from .job_runner import resume_running_and_drain_pending
 
     sm = get_settings_manager()
     job_manager = get_job_manager()
-    from ...jobs.admission import prepare_admissions
-
+    was_manual = "manual" in sm.processing_pause_reasons
     prepare_admissions(job_manager, job_manager.get_pending_jobs())
     sm.processing_paused = False
     job_manager.emit_processing_paused_changed(sm.processing_paused)
-    if not sm.processing_paused:
+    if was_manual:
         logger.info("Manual global pause cleared")
+    if not sm.processing_paused:
         resume_running_and_drain_pending()
-    return jsonify({"paused": sm.processing_paused, "reasons": sm.processing_pause_reasons})
+    return sm.processing_pause_reasons
 
 
 def _change_saved_cpu_worker_count(worker_pool, delta: int) -> tuple[dict, int, int] | tuple[None, int, int]:
@@ -1648,7 +1618,7 @@ def _scale_group_for_legacy_request(data: dict, worker_type: str, delta: int):
 @api_token_required
 def add_workers_global():
     """Add workers to the shared pool (not scoped to any job); a CPU change is saved as the CPU worker count."""
-    data = request.get_json(silent=True) or {}
+    data = read_json_object(may_be_empty=True)
     parsed_type, parsed_count = _parse_worker_request(data)
     if parsed_type is None:
         body, status = parsed_count
@@ -1692,7 +1662,7 @@ def add_workers_global():
 @api_token_required
 def remove_workers_global():
     """Remove workers from the shared pool (not scoped to any job); a CPU change is saved as the CPU worker count."""
-    data = request.get_json(silent=True) or {}
+    data = read_json_object(may_be_empty=True)
     parsed_type, parsed_count = _parse_worker_request(data)
     if parsed_type is None:
         body, status = parsed_count
@@ -1867,33 +1837,24 @@ def get_job_file_results(job_id: str) -> Any:
             }
         )
 
-    all_results = job_manager.get_file_results(job_id)
-
-    # The per-job JSONL is soft-capped per-outcome at
-    # ``_FILE_RESULTS_PER_OUTCOME_CAP`` entries (see
-    # ``JobManager.record_file_result``). Past that, a one-shot
-    # ``"truncated:<outcome>"`` marker row is written and later rows
-    # with that outcome are dropped — but aggregate counters on
-    # ``job.progress.outcome`` keep counting. The UI needs both numbers
-    # to render "Generated: 5,000 of 95,318 shown · Failed: all 47
-    # shown" on huge scans.
-    #
-    # Pre-fix runs wrote a generic ``"truncated"`` marker with no
-    # per-outcome suffix; keep matching that too so historical jobs
-    # still render the legacy banner.
+    # The per-job JSONL holds a capped number of rows for each outcome. Past the cap, one marker row
+    # (``truncated:<outcome>``, or plain ``truncated`` in older files) records that later rows were dropped. A marker
+    # is not a file, so it is reported in its own fields and left out of the rows and counts.
+    files: list[dict] = []
     truncated_outcomes_set: set[str] = set()
-    legacy_truncated = False
-    for r in all_results:
-        oc = r.get("outcome", "")
-        if oc == "truncated":
-            legacy_truncated = True
-        elif oc.startswith("truncated:"):
-            truncated_outcomes_set.add(oc[len("truncated:") :])
+    list_truncated = False
+    for row in job_manager.get_file_results(job_id):
+        kind, _, outcome = str(row.get("outcome", "")).partition(":")
+        if kind != "truncated":
+            files.append(row)
+            continue
+        list_truncated = True
+        if outcome:
+            truncated_outcomes_set.add(outcome)
     truncated_outcomes = sorted(truncated_outcomes_set)
-    list_truncated = legacy_truncated or bool(truncated_outcomes)
     processed_total = sum((job.progress.outcome or {}).values()) if job.progress else 0
 
-    filtered = all_results
+    filtered = files
     if outcome_filter.startswith("chapters_"):
         wanted = outcome_filter[len("chapters_") :]
         filtered = [r for r in filtered if wanted in chapter_artifact_statuses(r.get("servers"))]
@@ -1915,13 +1876,10 @@ def get_job_file_results(job_id: str) -> Any:
             "files": page_slice,
             "count": len(page_slice),
             "filtered_count": filtered_count,
-            "total": len(all_results),
+            "total": len(files),
             "processed_total": processed_total,
             "list_truncated": list_truncated,
-            # Per-outcome list — which outcome buckets hit their cap on
-            # this job. Empty when nothing was truncated. The UI can use
-            # this to render bucket-specific "X of Y shown" messaging
-            # instead of one global banner.
+            # Which outcomes hit their cap on this job; empty when none did.
             "truncated_outcomes": truncated_outcomes,
             "page": page,
             "per_page": per_page,
@@ -1975,22 +1933,9 @@ def get_worker_statuses():
        workers from the saved config using the SAME 1-based ID
        scheme the dispatcher will use. When the real force-emit
        lands, same keys are updated in place; no DOM swap.
-    3. No job running — fall back to the legacy dispatcher pool
-       (which itself falls through to ``_build_idle_workers_from_config``
-       when no pool exists).
-
-    History:
-    * Commit 49dcd7b added a "return [] during running job" gate
-      to avoid mixing legacy 0-based fallback IDs with multi-server
-      1-based IDs at dispatch start (the "cards jumping" symptom).
-    * That gate left the panel BLANK for
-      tens of seconds during enumeration of large libraries. The
-      user reported "kick off a jelly full lib scan on shows, the
-      workers disappear, cancel the job and they come back."
-    * This rewrite resolves both: synth idle uses the same 1-based
-      IDs the dispatcher emits, so no flip; the panel is never
-      blank during a running job; legacy fallback still serves the
-      idle-app case identically.
+    3. No job running — ask the dispatcher's pool (which itself falls
+       through to ``_build_idle_workers_from_config`` when no pool
+       exists).
     """
     try:
         job_manager = get_job_manager()
@@ -2039,11 +1984,10 @@ def _get_dispatcher_worker_statuses():
 
 
 def _build_idle_workers_from_config():
-    """Build idle worker status dicts from saved settings.
+    """Build idle worker status dicts from the saved worker groups.
 
     Used before any job has been submitted (no WorkerPool exists yet)
-    so the UI still shows the configured workers as idle.  Uses the
-    cached GPU detection results and gpu_config for per-GPU worker counts.
+    so the UI still shows the configured workers as idle.
 
     Returns:
         List of worker status dicts.
@@ -2052,14 +1996,12 @@ def _build_idle_workers_from_config():
     try:
         from ..settings_manager import get_settings_manager
 
-        settings = get_settings_manager()
-        gpu_config = settings.gpu_config
-        cpu_count = settings.cpu_threads
+        groups = get_settings_manager().worker_groups
     except Exception:
         logger.debug("Could not read worker counts from settings", exc_info=True)
         return []
 
-    gpu_infos = _ensure_gpu_cache()
+    gpus = {info.get("device"): info for info in _ensure_gpu_cache() if info.get("status") != "failed"}
 
     # Mirror the dispatcher's _build_worker_statuses() idle-branch contract
     # so the synthesised idle list (used before any pool exists) has the
@@ -2087,113 +2029,57 @@ def _build_idle_workers_from_config():
         "node_cause": None,
     }
 
-    # Use the shared label helper so the panel reads identically whether
-    # this synthesised idle list is on screen or the live dispatcher's
-    # rows are. Without this the row labels visibly flipped between
-    # "GPU Worker 1 (NVIDIA RTX 4090)" (mid-job) and
-    # "NVIDIA RTX 4090 #1" (idle, after the job ended).
+    # The dispatcher's own naming helpers and numbering (per device type, this app's workers and each node's
+    # apart), so a row keeps its name when the live pool takes over.
+    from ...jobs.node_members import read_node_hardware
     from ...jobs.worker_naming import (
         cpu_worker_label,
         friendly_device_label,
         gpu_worker_label,
         node_worker_label,
     )
+    from ...worker_groups import group_is_available, group_resource_key, member_policies
 
-    statuses = []
-    worker_id = 0
-    gpu_seq = 0
-    cpu_seq = 0
-
-    if isinstance(settings.get("worker_groups"), list):
-        from ...jobs.node_members import read_node_hardware
-        from ...worker_groups import group_is_available, group_resource_key, member_policies
-
-        devices = {info.get("device") for info in gpu_infos if info.get("status") != "failed"}
-        policies = member_policies(settings.worker_groups)
-        nodes = read_node_hardware(policies)
-        node_seq: dict[tuple[str, str], int] = {}
-        for policy in policies:
-            if not policy["enabled"] or not group_is_available(policy):
-                continue
-            node = policy.get("node")
-            hardware = nodes.member(policy) if node else None
-            if hardware is not None and not hardware.available:
-                continue
-            if not node and policy["resource"] == "gpu" and policy["device"] not in devices:
-                continue
-            for index in range(policy["count"]):
-                worker_id += 1
-                entry = {
-                    **idle_entry,
-                    "worker_id": worker_id,
-                    "slot_number": index + 1,
-                    "worker_type": policy["resource"].upper(),
-                    "worker_name": f"{policy['name']} {index + 1}",
-                    "group_id": policy["group_id"],
-                    "member_id": policy["member_id"],
-                    "group_name": policy["name"],
-                    "group_resource": policy["resource"],
-                    "retiring": False,
-                }
-                if hardware is not None:
-                    seq_key = (node, policy["resource"])
-                    node_seq[seq_key] = node_seq.get(seq_key, 0) + 1
-                    if policy["resource"] == "gpu":
-                        gpu = hardware.gpu or {}
-                        device_label = friendly_device_label(gpu, policy["device"], gpu.get("type"))
-                        label = gpu_worker_label(node_seq[seq_key], device_label)
-                    else:
-                        label = cpu_worker_label(node_seq[seq_key])
-                    entry["worker_name"] = node_worker_label(hardware.node_name, label)
-                    entry["group_resource"] = group_resource_key(policy)
-                    entry["node"] = nodes.node_ref(node)
-                    entry["node_state"] = nodes.node_state(node)
-                    entry["node_cause"] = nodes.node_cause(node)
-                statuses.append(entry)
-        return statuses
-
-    config_by_device = {
-        entry["device"]: entry for entry in gpu_config if isinstance(entry, dict) and entry.get("device")
-    }
-
-    for gpu_info in gpu_infos:
-        device = gpu_info.get("device", "")
-        entry = config_by_device.get(device)
-        if entry is not None:
-            if not entry.get("enabled", True):
-                continue
-            workers_for_gpu = entry.get("workers", 1)
-        elif gpu_config:
+    statuses: list[dict] = []
+    policies = member_policies(groups)
+    nodes = read_node_hardware(policies)
+    type_seq: dict[tuple[str | None, str], int] = {}
+    for policy in policies:
+        if not policy["enabled"] or not group_is_available(policy):
             continue
-        else:
-            workers_for_gpu = 1
-        device_label = friendly_device_label(gpu_info, device, gpu_info.get("type"))
-        for _ in range(workers_for_gpu):
-            worker_id += 1
-            gpu_seq += 1
-            statuses.append(
-                {
-                    "worker_id": worker_id,
-                    "slot_number": gpu_seq,
-                    "worker_type": "GPU",
-                    "worker_name": gpu_worker_label(gpu_seq, device_label),
-                    **idle_entry,
-                }
-            )
-
-    for _ in range(cpu_count):
-        worker_id += 1
-        cpu_seq += 1
-        statuses.append(
-            {
-                "worker_id": worker_id,
-                "slot_number": cpu_seq,
-                "worker_type": "CPU",
-                "worker_name": cpu_worker_label(cpu_seq),
+        node = policy.get("node")
+        hardware = nodes.member(policy) if node else None
+        if hardware is not None and not hardware.available:
+            continue
+        if not node and policy["resource"] == "gpu" and policy["device"] not in gpus:
+            continue
+        for index in range(policy["count"]):
+            seq_key = (node, policy["resource"])
+            seq = type_seq[seq_key] = type_seq.get(seq_key, 0) + 1
+            if policy["resource"] == "gpu":
+                gpu = (hardware.gpu if hardware is not None else gpus.get(policy["device"])) or {}
+                label = gpu_worker_label(seq, friendly_device_label(gpu, policy["device"], gpu.get("type")))
+            else:
+                label = cpu_worker_label(seq)
+            entry = {
                 **idle_entry,
+                "worker_id": len(statuses) + 1,
+                "slot_number": index + 1,
+                "worker_type": policy["resource"].upper(),
+                "worker_name": label,
+                "group_id": policy["group_id"],
+                "member_id": policy["member_id"],
+                "group_name": policy["name"],
+                "group_resource": policy["resource"],
+                "retiring": False,
             }
-        )
-
+            if hardware is not None:
+                entry["worker_name"] = node_worker_label(hardware.node_name, label)
+                entry["group_resource"] = group_resource_key(policy)
+                entry["node"] = nodes.node_ref(node)
+                entry["node_state"] = nodes.node_state(node)
+                entry["node_cause"] = nodes.node_cause(node)
+            statuses.append(entry)
     return statuses
 
 
@@ -2207,8 +2093,44 @@ def delete_job(job_id):
     return jsonify({"error": "Job not found or is running"}), 404
 
 
+def _per_run_config_keys() -> tuple[str, ...]:
+    """The saved config keys that describe one run of a job; a Re-run starts without them.
+
+    What the job is asked to do (its files, libraries, filters, ``verify``, a results version redo) is kept.
+    """
+    from ...markers.job_runner import FILES_SEALED
+    from ...markers.reconcile import LISTING_CONFIG_KEY
+
+    return (
+        *RETRY_STATE_CONFIG_KEYS,
+        # Retry chains from older versions, and this run's retry count.
+        "is_retry_attempt",
+        "parent_chain_id",
+        "chain_attempt",
+        "force_fire_now",
+        # What the old run already did or listed: a Re-run does and lists it again.
+        "regenerated_paths",
+        "file_counts_from_retry",
+        LISTING_CONFIG_KEY,
+        # The old run's read of its files. Copied, a re-run webhook follow-up would not take the episodes that arrive
+        # while it waits, and a re-run Season job would not count as waiting.
+        FILES_SEALED,
+        PAUSED_BY_SCHEDULE,
+        # A restart must age the new job from its own wait for a slot.
+        SLOT_WAIT_SINCE,
+        "chapter_warning_dismissed",
+        "webhook_debounce_pending",
+        "webhook_delay_mode",
+        "webhook_fire_at",
+        "webhook_server_id",
+        "webhook_batch_opened_at",
+        "webhook_batch_max_wait",
+    )
+
+
 @api.route("/jobs/<job_id>/reprocess", methods=["POST"])
 @api_token_required
+@require_writable_config
 def reprocess_job(job_id):
     """Create and start a new job with the same parameters as the given job.
 
@@ -2227,17 +2149,22 @@ def reprocess_job(job_id):
             jsonify({"error": "Cannot reprocess job that is running or pending"}),
             409,
         )
+    from ..settings_manager import get_settings_manager
+
     if job.kind == JOB_KIND_INTRO_CREDITS and (job.config or {}).get("reconcile"):
         # Check servers runs one at a time: a Re-run goes through the same queueing as a click or a schedule tick.
         # Pause all is cleared first: a job started while it's still on returns at once and could be left PENDING.
         from ...markers.reconcile import run_markers_reconcile
         from ...markers.triggers import markers_enabled_anywhere
 
-        if markers_enabled_anywhere():
-            _clear_pause_all_for_rerun()
-        return _check_servers_answer(run_markers_reconcile(priority=job.priority))
+        held = []
+        if markers_enabled_anywhere() and get_settings_manager().processing_paused:
+            held = _clear_manual_pause()
+        queued = run_markers_reconcile(priority=job.priority)
+        if held and queued.created:
+            _note_rerun_held(queued.job_id)
+        return _check_servers_answer(queued)
     new_config = dict(job.config or {})
-    new_config.pop("chapter_warning_dismissed", None)
 
     # When reprocessing a retry, restore the original job's full file set
     # and library name so all files are processed again.
@@ -2249,41 +2176,11 @@ def reprocess_job(job_id):
             parent_cfg = parent_job.config or {}
             if parent_cfg.get("webhook_paths"):
                 new_config["webhook_paths"] = parent_cfg["webhook_paths"]
-            if parent_cfg.get("webhook_basenames"):
-                new_config["webhook_basenames"] = parent_cfg["webhook_basenames"]
             if parent_cfg.get("path_count"):
                 new_config["path_count"] = parent_cfg["path_count"]
             library_name = parent_job.library_name or library_name
 
-    # Strip every retry-related key the old job's config might carry.
-    # Issue #242: leaving ``is_retry_chain`` set on the new job routed
-    # ``complete_job`` into the "chain drives lifecycle" branch
-    # (jobs.py:1677), which skips the COMPLETED transition entirely
-    # and left manually-rerun jobs stuck in RUNNING forever once the
-    # all-fresh fast path (no retries needed) was taken. The key set
-    # is owned by ``RETRY_STATE_CONFIG_KEYS`` (jobs.py) so this list
-    # can't drift from the actual writes ``upsert_retry_chain_job``
-    # and ``_spawn_retry_job`` perform.
-    for key in RETRY_STATE_CONFIG_KEYS:
-        new_config.pop(key, None)
-    from ...markers.job_runner import FILES_SEALED
-
-    # The seal belongs to the old run's read of its files. Copied, it would keep a reprocessed webhook follow-up from
-    # taking the episodes that arrive while it waits (they'd get jobs of their own), and a reprocessed Season job from
-    # counting as waiting, so a Season request would list its files in another job too.
-    new_config.pop(FILES_SEALED, None)
-    # The new job was never paused by its schedule's stop time, so that schedule's start doesn't resume it.
-    new_config.pop(PAUSED_BY_SCHEDULE, None)
-    # The new job hasn't waited for a slot yet: a restart must age it from its own wait, not the old job's.
-    new_config.pop(SLOT_WAIT_SINCE, None)
-    for key in (
-        "webhook_debounce_pending",
-        "webhook_delay_mode",
-        "webhook_fire_at",
-        "webhook_server_id",
-        "webhook_batch_opened_at",
-        "webhook_batch_max_wait",
-    ):
+    for key in _per_run_config_keys():
         new_config.pop(key, None)
     new_job = job_manager.create_job(
         library_id=job.library_id,
@@ -2297,34 +2194,21 @@ def reprocess_job(job_id):
         parent_schedule_id=job.parent_schedule_id if job.kind == JOB_KIND_INTRO_CREDITS else "",
         kind=job.kind,
     )
-    if not _clear_pause_all_for_rerun():
+    if not get_settings_manager().processing_paused:
         _start_job_async(new_job.id, new_job.config)
-    return jsonify(new_job.to_dict()), 201
+        return jsonify(new_job.to_dict()), 201
+    # Re-run is the user asking for it to run, so it clears Pause all. That starts every waiting job, this one too.
+    held = _clear_manual_pause()
+    body = new_job.to_dict()
+    if held:
+        _note_rerun_held(new_job.id)
+        body["processing_paused"] = True
+    return jsonify(body), 201
 
 
-def _clear_pause_all_for_rerun() -> bool:
-    """Clear Pause all for a Re-run (the user's explicit intent to run) and resume the whole queue.
-
-    Clearing it must fully resume the queue — draining every PENDING job,
-    not just the new one — or jobs revived PENDING-while-paused at boot
-    (pause now survives restarts) would strand. resume_running_and_drain_
-    pending starts the new job too (it's PENDING; job starts are
-    idempotent), so no double-start.
-
-    Returns:
-        True when Pause all was on and is now cleared; False when it was off (the caller starts its job itself).
-    """
-    from ..settings_manager import get_settings_manager
-    from .job_runner import resume_running_and_drain_pending
-
-    sm = get_settings_manager()
-    if not sm.processing_paused:
-        return False
-    sm.processing_paused = False
-    get_job_manager().emit_processing_paused_changed(sm.processing_paused)
-    logger.info("Manual processing pause cleared: user requested reprocess")
-    resume_running_and_drain_pending()
-    return True
+def _note_rerun_held(job_id: str) -> None:
+    """Say in a re-run job's log why it doesn't start: a Pause schedule still holds the queue."""
+    get_job_manager().add_log(job_id, "INFO - Waiting: the Pause schedule is holding all jobs")
 
 
 @api.route("/jobs/clear", methods=["POST"])
@@ -2338,7 +2222,7 @@ def clear_jobs():
     running and queued ones come back in ``skipped``.
     """
     job_manager = get_job_manager()
-    data = request.get_json(silent=True) or {}
+    data = read_json_object(may_be_empty=True)
     job_ids = data.get("job_ids")
     if job_ids is not None:
         if not isinstance(job_ids, list) or not all(isinstance(j, str) for j in job_ids):

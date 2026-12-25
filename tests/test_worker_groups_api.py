@@ -4,6 +4,8 @@ import pytest
 
 from media_preview_generator.web.settings_manager import get_settings_manager
 from media_preview_generator.worker_groups import validate_worker_groups
+from tests.helpers import worker_groups as shapes
+from tests.helpers.worker_groups import cpu_group
 
 from .test_settings_save_keeps_pause import (  # noqa: F401
     MODULE_APP_ENV,
@@ -12,7 +14,6 @@ from .test_settings_save_keeps_pause import (  # noqa: F401
     _reset_singletons,
     app,
 )
-from .test_worker_group_policy import cpu_group
 
 
 @pytest.fixture
@@ -173,28 +174,22 @@ def test_timezone_payload_labels_actual_mounted_offset(
 # v22 shape: members, member scaling, legacy compatibility
 # ---------------------------------------------------------------------------
 
-ALWAYS = {"mode": "always", "windows": []}
 GPU_JOBS = ["previews", "intro_credits"]
 
 
-def member(id="m1", resource="cpu", device=None, count=2, job_types=None):
-    if job_types is None:
-        job_types = ["loudness"] if resource == "cpu" else GPU_JOBS
-    return {"id": id, "resource": resource, "device": device, "count": count, "job_types": job_types}
+def member(id="m1", count=2, job_types=("loudness",)):
+    """A CPU member of this file's off-hours group: two loudness workers unless a test says otherwise."""
+    return shapes.member(id, count=count, job_types=job_types)
 
 
 def gpu_member(id="g1", device="cuda:0", count=3, job_types=None):
-    return member(id=id, resource="gpu", device=device, count=count, job_types=job_types)
+    return shapes.member(id, "gpu", device, count, job_types)
 
 
 def group(id="off", name="Off-hours", members=None, enabled=True, availability=None):
-    return {
-        "id": id,
-        "name": name,
-        "enabled": enabled,
-        "availability": availability or ALWAYS,
-        "members": members if members is not None else [gpu_member(), member(id="c1", count=10)],
-    }
+    if members is None:
+        members = [gpu_member(), member(id="c1", count=10)]
+    return shapes.group(id, *members, name=name, enabled=enabled, availability=availability)
 
 
 @pytest.fixture
