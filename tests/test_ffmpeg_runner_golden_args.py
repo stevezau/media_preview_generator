@@ -145,9 +145,12 @@ def _cases() -> dict[str, dict]:
 CASES = _cases()
 
 
-def _argv(case: dict) -> dict:
+def _argv(case: dict, *, quality: int = 4) -> dict:
     config = SimpleNamespace(
-        ffmpeg_path="/usr/bin/ffmpeg", thumbnail_quality=4, log_level=case["log_level"], ffmpeg_threads=case["threads"]
+        ffmpeg_path="/usr/bin/ffmpeg",
+        thumbnail_quality=quality,
+        log_level=case["log_level"],
+        ffmpeg_threads=case["threads"],
     )
     runner = ffmpeg_runner.create_ffmpeg_runner(
         video_file="/media/Movie (2020)/Movie.mkv",
@@ -206,6 +209,14 @@ def test_golden_file_covers_every_case() -> None:
 @pytest.mark.parametrize("case_id", sorted(CASES))
 def test_preview_argv_is_unchanged(case_id: str) -> None:
     assert _argv(CASES[case_id]) == _golden()[case_id]
+
+
+def test_the_thumbnail_quality_setting_is_the_jpeg_quality_ffmpeg_gets() -> None:
+    case_id = next(iter(sorted(CASES)))
+    expected = list(_golden()[case_id]["args"])
+    expected[expected.index("-q:v") + 1] = "7"
+
+    assert _argv(CASES[case_id], quality=7)["args"] == expected
 
 
 @pytest.mark.parametrize("device", ["cuda:0", "cuda:1"])
