@@ -1,13 +1,9 @@
 """Per-item BIF generator: FFmpeg execution and frame-pack pipeline.
 
-Renamed from ``processing/orchestrator.py`` because this module is *not*
-the workflow orchestrator — :mod:`media_preview_generator.jobs.orchestrator`
-holds that role (`run_processing` scans libraries and dispatches items
-to a worker pool). This module handles the per-item leaf operation:
-take a single media file, extract frames via FFmpeg with HDR/HW-decode
-support, retry through a 4-tier fallback ladder (skip-frame → libplacebo
-(software decode, or NVIDIA after tonemap_cuda) → DV-safe filter → CPU), then
-pack the JPGs into a BIF file.
+Not the workflow orchestrator: :mod:`media_preview_generator.jobs.orchestrator` holds that role (`run_processing`
+scans libraries and dispatches items to a worker pool). This module handles the per-item leaf operation: take a single
+media file, extract frames via FFmpeg with HDR/HW-decode support, retry through a 4-tier fallback ladder (skip-frame →
+libplacebo (software decode, or NVIDIA after tonemap_cuda) → DV-safe filter → CPU), then pack the JPGs into a BIF file.
 
 Public API consumed elsewhere:
 
@@ -132,7 +128,7 @@ KEYFRAME_PROBE_WINDOWS = 12
 # and the sparse rule in _max_gap_within_windows would misfire.  3x the limit
 # gives that margin with room to spare; the floor covers very short intervals.
 #
-# Deliberately uncapped.  An earlier version clamped this at 60 s, which broke
+# Deliberately uncapped.  A clamp at 60 s would break
 # the guarantee for large intervals: the probe can never report a gap above
 # ``window_len``, so at interval >= 57 (gap_limit 60.6) the fast path could not
 # be denied for *any* file, and from interval >= 29 a compliant file could land
@@ -513,22 +509,13 @@ def clear_failures() -> None:
 # ---------------------------------------------------------------------------
 # Per-file result callback — set by the job runner to capture every outcome.
 #
-# Callbacks are keyed by ``job_id`` so concurrent jobs don't clobber each
-# other. Production incident: this was previously a
-# single module-level global. A concurrent 5-second job installed its
-# callback mid-run, then cleared it on exit, silencing the long-running
-# job's callback for the remaining ~127k items. The Files-panel JSONL
-# stopped growing after 6 seconds and ~99% of the audit trail was lost.
+# Callbacks are keyed by ``job_id`` so concurrent jobs don't clobber each other: with one shared slot, a short job that
+# starts and ends during a long one takes over its callback and then clears it, and the long job's Files panel stops
+# growing.
 #
-# Dispatch reads the active ``job_id`` from ``_failure_job_id_var`` — the
-# same ContextVar ``failure_scope`` uses. Every call site of
-# ``_notify_file_result`` already runs inside ``failure_scope(job_id)``
-# (worker.py:_process_item for generation and dispatcher.py:_run_check for
-# the checking stage), so no caller changes were needed.
-#
-# The ``""`` bucket keeps the old scope-less API working for unit tests
-# that exercise ``_notify_file_result`` directly without wrapping in a
-# failure_scope block.
+# Dispatch reads the active ``job_id`` from ``_failure_job_id_var``, the same ContextVar ``failure_scope`` uses. Every
+# call site of ``_notify_file_result`` runs inside ``failure_scope(job_id)`` (worker.py:_process_item for generation,
+# dispatcher.py:_run_check for the checking stage). The ``""`` bucket is for unit tests that call it outside a scope.
 # ---------------------------------------------------------------------------
 
 _file_result_callback_lock = threading.Lock()
@@ -571,7 +558,7 @@ def _notify_file_result(
     Looks up the callback for the thread's current ``failure_scope`` job.
     Scope-less calls (unit tests exercising ``_notify_file_result``
     directly) read from the ``""`` bucket. Runs nothing when no
-    callback is registered — matches the old no-op.
+    callback is registered.
 
     Scoped callers never fall back to ``""`` — that fallback would
     re-introduce the clobber bug (two concurrent jobs both reading one
@@ -1895,8 +1882,9 @@ def _max_gap_within_windows(kf_times: list[float], window_len: float) -> float |
     least ``window_len`` (see :func:`_keyframe_probe_window_length`), which is
     always beyond the caller's limit.  The returned value is then a *lower
     bound* rather than the true gap: the fast/slow decision is still correct,
-    but the gap quoted in the caller's WARN understates reality on that rare
-    path (a file whose keyframes are 3x sparser than the thumbnail interval).
+    but the gap quoted in the caller's log line understates reality on that rare
+    path (keyframes further apart than a whole window, which is 1.5 or 3 times
+    the gap limit by container).
 
     Timestamps are de-duplicated first.  ``-read_intervals`` seeks to the
     keyframe *preceding* each window start, so when several windows land in
@@ -2017,11 +2005,10 @@ def _probe_max_keyframe_gap(
         # download, bad remux — MediaInfo still reports the header's runtime)
         # lands its last windows past the real content, where ffprobe answers
         # with the file's final keyframe. That reads as sparse spacing, so such
-        # a file takes the slow path. Left deliberately alone: detecting it and
-        # re-measuring the real runtime was implemented and reverted, because
-        # nothing distinguishes it from a healthy file whose tail simply has
-        # sparse keyframes (long static end credits), and the correction turned
-        # those from a correct "slow" into a wrong "fast". A truncated file
+        # a file takes the slow path. Left deliberately alone, without re-measuring
+        # the real runtime: nothing distinguishes it from a healthy file whose tail
+        # simply has sparse keyframes (long static end credits), and a correction
+        # would turn those from a correct "slow" into a wrong "fast". A truncated file
         # yields a short BIF whichever path it takes, and
         # _warn_if_frame_count_disagrees_with_duration is what surfaces that.
         gap = _max_gap_within_windows(kf_times, window_len)
@@ -2326,7 +2313,9 @@ def generate_images(
         gpu_device_path: Device path (e.g. ``/dev/dri/renderD128`` for VAAPI).
         config: Processing config.
         progress_callback: Optional progress callback for UI updates.
+        ffmpeg_threads_override: FFmpeg's thread count for this run, in place of ``config.ffmpeg_threads``.
         cancel_check: Optional callable returning ``True`` when the job is cancelled.
+        pause_check: Optional callable returning ``True`` while FFmpeg should be suspended.
         slow_path_callback: Optional callable invoked when this file's snapshot frames are too far apart for the
             interval, so it is fully decoded (decided up front, or after the fast pass produced duplicate thumbnails).
             Not for a file whose layout couldn't be read: the interval isn't why that one is slow.
@@ -2402,7 +2391,7 @@ def generate_images(
     # True when DV5 uses AMD's VAAPI→Vulkan DMA-BUF libplacebo path.
     use_vaapi_dv5_path = False
     # True when DV5 uses Intel's VAAPI→OpenCL tonemap_opencl path (Jellyfin
-    # pattern).  Intel's VAAPI→Vulkan libplacebo path is broken upstream on
+    # pattern), which opens no Vulkan device.  Intel's VAAPI→Vulkan libplacebo path is broken upstream on
     # Mesa ANV — see path_kind doc above.
     use_intel_opencl_dv5_path = False
     # DV5 content + software/missing Vulkan: skip both libplacebo AND
@@ -2414,7 +2403,7 @@ def generate_images(
     dv5_software_fallback = False
 
     # HDR10 / DV P7+8 zscale chain (sans fps and base_scale).  See
-    # _assemble_vf below for how it's composed with the GPU-scale
+    # ffmpeg_runner._assemble_vf for how it's composed with the GPU-scale
     # segment when hardware decode is active.
     hdr10_zscale_chain = build_hdr10_zscale_chain(config.tonemap_algorithm)
 
@@ -2546,7 +2535,7 @@ def generate_images(
                 # Other / no device path: software decode + libplacebo
                 #   via plain vulkan=vk + hwupload.
                 # Filter-chain assembly for each vendor's DV5 path lives
-                # in :func:`build_dv5_vf` at module top.  The reasoning
+                # in :func:`filter_chain.build_dv5_vf`.  The reasoning
                 # about fps-first placement, contrast/saturation, and
                 # per-vendor hwmap/hwupload choices is documented there.
                 if use_cuda_dv5_path:
@@ -2628,11 +2617,7 @@ def generate_images(
                 transfer,
             )
 
-    # FFmpeg subprocess machinery (previously three nested closures:
-    # _gpu_scale_segment, _assemble_vf, _run_ffmpeg — ~540 lines) now lives
-    # in :mod:`processing.ffmpeg_runner`.  The factory captures per-file
-    # state and returns a callable with the same signature the old nested
-    # _run_ffmpeg had, so the retry cascade below reads identically.
+    # The factory captures the per-file state and returns the callable the retry cascade below runs.
     from .ffmpeg_runner import create_ffmpeg_runner
 
     # AVI keyframes of MPEG-4 Part 2 have no PTS. The probe then reads their DTS, which is their display time, and
@@ -2698,7 +2683,7 @@ def generate_images(
     # the content only changes every 4–10 s).
     #
     # The probe samples keyframe spacing at windows spread across the runtime
-    # (discussion #283 — it used to scan the whole file, which cost a full
+    # (discussion #283: a scan of the whole file costs a full
     # extra read of every file and timed out on large ones).  When the max
     # gap exceeds the interval (plus a small tolerance, see below) we disable
     # the fast path up front, and log a user-friendly INFO line explaining
@@ -3328,8 +3313,7 @@ def _bif_temp_path(bif_filename: str) -> str:
 def _keep_owner_and_mode(new_file: str, replaced_file: str) -> None:
     """Give a replacement file the mode and owner of the file it replaces.
 
-    BIFs used to be rewritten in place, which kept the existing file's inode and so its mode and owner (a BIF
-    Plex made itself stays Plex's). A renamed-in replacement is a new file, so copy them across. A new BIF (nothing
+    A BIF Plex made itself must stay Plex's. A renamed-in replacement is a new file, so copy them across. A new BIF (nothing
     to replace) keeps the defaults it was created with, as before. Best-effort: a non-root process can't give a
     file away, so it falls back to keeping the group, which is what lets the server read it.
 
