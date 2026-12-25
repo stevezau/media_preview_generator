@@ -153,6 +153,17 @@ def detect_dolby_vision_rpu_error(stderr_lines: list[str]) -> bool:
     return any(sig in stderr_text for sig in fatal_signatures)
 
 
+_ZSCALE_FAILURE_RE = re.compile(
+    r"no path between colorspaces"
+    r"|zscale: generic error in an external library"
+    r"|parsed_zscale_\d+.*generic error in an external library"
+    r"|zscale\s*@\s*0x[0-9a-f]+\].*generic error in an external library"
+    # zscale says why on its own line ("code 1027: image dimensions must be divisible by subsampling factor"), and
+    # the generic error follows on another filter's line.
+    r"|\[parsed_zscale_\d+ @ [^\]]*\] code \d+:"
+)
+
+
 def detect_zscale_colorspace_error(stderr_lines: list[str]) -> bool:
     """Detect zscale filter failures caused by unsupported colorspace conversions.
 
@@ -170,26 +181,6 @@ def detect_zscale_colorspace_error(stderr_lines: list[str]) -> bool:
     if not stderr_lines:
         return False
 
-    stderr_text = " ".join(stderr_lines).lower()
-
-    # Exact substring signatures — the most reliable patterns.
-    fatal_signatures = [
-        "no path between colorspaces",
-        "zscale: generic error in an external library",
-    ]
-    if any(sig in stderr_text for sig in fatal_signatures):
-        return True
-
-    # FFmpeg may log the filter name in brackets with an address, e.g.
-    # [Parsed_zscale_1 @ 0x55eb] Generic error in an external library
-    # [vf#0:0/zscale @ 0x5f3a] Generic error in an external library
-    # Match these even when "zscale:" doesn't appear as a bare prefix.
-    if re.search(r"parsed_zscale_\d+.*generic error in an external library", stderr_text):
-        return True
-    if re.search(
-        r"zscale\s*@\s*0x[0-9a-f]+\].*generic error in an external library",
-        stderr_text,
-    ):
-        return True
-
-    return False
+    # Line by line: at DEBUG, FFmpeg names Parsed_zscale_N on every working HDR10 run, and "Generic error in an
+    # external library" is also how a CUDA failure ends.
+    return any(_ZSCALE_FAILURE_RE.search(line.lower()) for line in stderr_lines)
