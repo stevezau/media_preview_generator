@@ -29,8 +29,9 @@ from ..bif_reader import read_bif_metadata
 from ..config import resolve_frame_interval
 from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch
+from .base import PERMISSION_ERRNOS
 from .emby_sidecar import EmbyBifAdapter
-from .jellyfin_trickplay import JellyfinTrickplayAdapter, _normalize_item_guid
+from .jellyfin_trickplay import JellyfinTrickplayAdapter, normalize_item_guid
 from .journal import _meta_path_for, clear_meta
 from .plex_bundle import _BUNDLE_HASH_RE, PlexBundleAdapter
 
@@ -74,11 +75,17 @@ def _is_real_dir(path: Path) -> bool:
 
 
 def _inside(path: Path, root: Path | str) -> bool:
-    """Whether ``path``, with every link resolved, stays inside ``root`` and is the path as written."""
-    from ..web.routes._helpers import _safe_resolve_within
+    """Whether ``path`` is under ``root`` and reaches its file without passing a link below ``root``.
 
-    resolved = _safe_resolve_within(str(path), str(root))
-    return resolved is not None and resolved == os.path.realpath(path)
+    A link there can lead to another video's preview, inside ``root`` or out of it. ``root`` itself and the folders
+    above it may be links, so a linked media or config folder keeps working.
+    """
+    return os.path.realpath(path) == os.path.join(os.path.realpath(root), os.path.relpath(path, root))
+
+
+def _nothing_to_delete(cfg: ServerConfig, note: str | None = None) -> dict:
+    """The row for a server with no preview to delete; ``note`` is the lookup's reason, when it gave one."""
+    return _result(cfg, NONE, note or f"{cfg.name} has no preview for this file.")
 
 
 def _plex_hash_from(path: Path) -> str | None:
@@ -95,10 +102,10 @@ def _plex_hash_from(path: Path) -> str | None:
 def _delete_plex(cfg: ServerConfig, row: dict, fallback_folder: str) -> dict:
     folder = str((cfg.output or {}).get("plex_config_folder") or fallback_folder or "")
     if not row.get("path") or not folder:
-        return _result(cfg, NONE, row.get("note") or f"{cfg.name} has no preview for this file.")
+        return _nothing_to_delete(cfg, row.get("note"))
     path = Path(row["path"])
     if not os.path.lexists(path):
-        return _result(cfg, NONE, f"{cfg.name} has no preview for this file.")
+        return _nothing_to_delete(cfg)
     bundle_hash = _plex_hash_from(path)
     if (
         bundle_hash is None
@@ -123,7 +130,7 @@ def _delete_emby(cfg: ServerConfig, canonical_path: str) -> dict:
         canonical_path, width=int(output.get("width") or 320), frame_interval=resolve_frame_interval(output)
     )
     if not os.path.lexists(sidecar):
-        return _result(cfg, NONE, f"{cfg.name} has no preview for this file.")
+        return _nothing_to_delete(cfg)
     meta = _meta_path_for(sidecar)
     if not (_is_regular_file(sidecar) and _is_regular_file(meta) and _inside(sidecar, sidecar.parent)):
         return _result(cfg, LEFT, _EMBY_LEFT)
@@ -147,7 +154,7 @@ def _jellyfin_sheet_dir(cfg: ServerConfig, canonical_path: str, row: dict) -> tu
     if not row.get("path"):
         return None
     # The GUID is the folder above the sheet folder; the path built from it must be the one the lookup gave.
-    guid = _normalize_item_guid(Path(row["path"]).parent.name)
+    guid = normalize_item_guid(Path(row["path"]).parent.name)
     adapter = JellyfinTrickplayAdapter(width=width, save_with_media=False, jellyfin_config_folder=folder)
     return adapter.offmedia_sheet_dir(guid, width=width), Path(folder), _JELLYFIN_FOLDER
 
@@ -158,13 +165,13 @@ def _delete_jellyfin(cfg: ServerConfig, canonical_path: str, row: dict) -> tuple
     except ValueError:
         found = None
     if found is None:
-        return _result(cfg, NONE, f"{cfg.name} has no preview for this file."), _MEDIA_FOLDER
+        return _nothing_to_delete(cfg, row.get("note")), _MEDIA_FOLDER
     sheet, root, mount = found
     if not os.path.lexists(sheet):
-        return _result(cfg, NONE, f"{cfg.name} has no preview for this file."), mount
+        return _nothing_to_delete(cfg), mount
     if (
         not _is_real_dir(sheet)
-        or not _is_regular_file(sheet / "0.jpg.meta")
+        or not _is_regular_file(_meta_path_for(sheet / "0.jpg"))
         or not _inside(sheet, root)
         or (mount == _JELLYFIN_FOLDER and str(sheet) != row.get("path"))
     ):
@@ -182,7 +189,7 @@ def _delete_jellyfin(cfg: ServerConfig, canonical_path: str, row: dict) -> tuple
 def _failure(cfg: ServerConfig, exc: OSError, mount: str) -> dict:
     if exc.errno == errno.EROFS:
         reason = f"the {mount} is mounted read-only. Mount it read-write and try again."
-    elif exc.errno in (errno.EACCES, errno.EPERM):
+    elif exc.errno in PERMISSION_ERRNOS:
         reason = f"this app isn't allowed to change the {mount}."
     else:
         reason = f"{exc.strerror or type(exc).__name__}."
@@ -228,7 +235,7 @@ def delete_file_previews(
                 result, mount = _delete_jellyfin(cfg, canonical_path, row)
                 results.append(result)
             else:
-                results.append(_result(cfg, NONE, f"{cfg.name} has no preview for this file."))
+                results.append(_nothing_to_delete(cfg))
         except OSError as exc:
             logger.warning("Couldn't delete the preview on {}: {}", cfg.name, exc)
             results.append(_failure(cfg, exc, mount))

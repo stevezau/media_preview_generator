@@ -13,10 +13,15 @@ Covers the matrix per .claude/rules/testing.md:
 
 from __future__ import annotations
 
+import os
+import time
 from pathlib import Path
 
+import pytest
+
+from media_preview_generator.output import journal
 from media_preview_generator.output.base import BifBundle, OutputAdapter
-from media_preview_generator.output.emby_sidecar import EmbyBifAdapter
+from media_preview_generator.output.emby_sidecar import EmbyBifAdapter, parse_sidecar_name
 from media_preview_generator.output.jellyfin_trickplay import JellyfinTrickplayAdapter
 
 
@@ -77,6 +82,13 @@ class TestJellyfinTrickplayOrphanEnumeration:
         assert old_swap not in orphans
         assert real_orphan in orphans
 
+    def test_leaves_a_hidden_trickplay_folder_alone(self, tmp_path):
+        """The ``*.trickplay`` search does return dot names; the sweep deletes what is listed, with its contents."""
+        hidden = _mkdir(tmp_path / ".x.trickplay")
+
+        assert JellyfinTrickplayAdapter().list_orphans_in_folder(tmp_path, set()) == []
+        assert hidden.is_dir()
+
     def test_returns_empty_for_folder_with_no_trickplay_dirs(self, tmp_path):
         _touch(tmp_path / "Movie.mkv")
         adapter = JellyfinTrickplayAdapter()
@@ -136,12 +148,15 @@ class TestEmbySidecarOrphanEnumeration:
 
         assert orphans == [old_bif]
 
-    def test_ignores_bif_with_non_managed_pattern(self, tmp_path):
-        """A .bif without ``-<W>-<I>`` suffix isn't ours — leave it alone."""
-        foreign = _touch(tmp_path / "RandomThing.bif", content=b"x")
-        adapter = EmbyBifAdapter()
-        assert adapter.list_orphans_in_folder(tmp_path, set()) == []
-        assert foreign.exists()  # caller didn't return it; we never touch it
+    @pytest.mark.parametrize(
+        "name", ["RandomThing.bif", "Movie-Title.bif", "My-Home-Movie.bif", "Movie-320-ten.bif", "Movie-wide-10.bif"]
+    )
+    def test_leaves_a_bif_whose_name_does_not_end_in_a_size(self, tmp_path, name):
+        """A ``.bif`` without ``-<width>-<interval>`` isn't this app's."""
+        foreign = _touch(tmp_path / name, content=b"x")
+
+        assert EmbyBifAdapter().list_orphans_in_folder(tmp_path, set()) == []
+        assert foreign.exists()
 
     def test_skips_live_basename(self, tmp_path):
         live_bif = _touch(tmp_path / "Movie-NEW-320-10.bif")
@@ -155,13 +170,6 @@ class TestEmbySidecarOrphanEnumeration:
         adapter = EmbyBifAdapter()
         assert adapter.list_orphans_in_folder(tmp_path / "missing", set()) == []
 
-    def test_dash_only_basename_no_W_I_suffix_is_ignored(self, tmp_path):
-        """Filename like ``Movie-Title.bif`` (no numeric W-I suffix) is foreign."""
-        foreign = _touch(tmp_path / "Movie-Title.bif")
-        adapter = EmbyBifAdapter()
-        assert adapter.list_orphans_in_folder(tmp_path, set()) == []
-        assert foreign.exists()
-
     def test_basename_with_dashes_is_recovered(self, tmp_path):
         """``Movie-Title-Sub-320-10.bif`` → basename = ``Movie-Title-Sub``."""
         old = _touch(tmp_path / "Movie-Title-Sub-320-10.bif")
@@ -172,6 +180,89 @@ class TestEmbySidecarOrphanEnumeration:
         # And IS protected when live
         adapter2 = EmbyBifAdapter()
         assert adapter2.list_orphans_in_folder(tmp_path, {"Movie-Title-Sub"}) == []
+
+    @pytest.mark.parametrize("name", ["clip-²-10.bif", "clip-320-²0.bif", "clip-٣٢٠-10.bif"])
+    def test_a_size_in_other_digits_is_someone_elses_file(self, tmp_path, name):
+        """``str.isdigit`` accepts these; this app only ever writes 0 to 9."""
+        _touch(tmp_path / name)
+        assert EmbyBifAdapter().list_orphans_in_folder(tmp_path, set()) == []
+
+
+class TestInterruptedNoteWritesSwept:
+    """A kill while a ``.bif.meta`` note is written leaves its temp file beside the video."""
+
+    @staticmethod
+    def _aged(path: Path, seconds: float) -> Path:
+        stamp = time.time() - seconds
+        os.utime(path, (stamp, stamp))
+        return path
+
+    def test_the_temp_name_the_journal_writes_is_swept_after_an_hour(self, tmp_path, monkeypatch):
+        video = _touch(tmp_path / "Movie.mkv", content=b"film")
+        sidecar = _touch(tmp_path / "Movie-320-10.bif", content=b"BIF")
+        written: list[Path] = []
+        real_replace = os.replace
+        monkeypatch.setattr(journal.os, "replace", lambda src, dst: written.append(Path(src)) or real_replace(src, dst))
+        journal.write_meta([sidecar], str(video))
+        assert len(written) == 1
+        left = _touch(written[0], content=b"{")
+
+        assert EmbyBifAdapter().sweep_stale_write_temps(tmp_path) == []
+        self._aged(left, 3700)
+        assert EmbyBifAdapter().sweep_stale_write_temps(tmp_path) == [left]
+
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["Movie-320-10.bif", "Movie-320-10.bif.meta", "Movie.mkv"]
+
+    @pytest.mark.parametrize("name", ["Movie.bif.meta.tmp", "Movie-320-10.meta.tmp", "Movie-320-10.bif.tmp", "a.tmp"])
+    def test_look_alikes_stay(self, tmp_path, name):
+        self._aged(_touch(tmp_path / name), 24 * 3600)
+
+        assert EmbyBifAdapter().sweep_stale_write_temps(tmp_path) == []
+
+        assert (tmp_path / name).exists()
+
+
+class TestSidecarNames:
+    @pytest.mark.parametrize(
+        ("name", "parsed"),
+        [
+            ("Movie-320-10.bif", ("Movie", 320, 10)),
+            ("Movie-Title-Sub-320-10.bif", ("Movie-Title-Sub", 320, 10)),
+            ("Movie-2-320-10.bif", ("Movie-2", 320, 10)),
+            ("Movie.bif", None),
+            ("Movie-320.bif", None),
+            ("-320-10.bif", None),
+            ("Movie-320-10.bif.meta", None),
+            ("Movie-320-10.bif.bak", None),
+            ("Movie-²-10.bif", None),
+            ("Movie-٣-10.bif", None),
+        ],
+    )
+    def test_parses_only_the_names_this_app_writes(self, name, parsed):
+        assert parse_sidecar_name(name) == parsed
+
+    def test_parsing_reverses_the_name_the_adapter_builds(self):
+        path = EmbyBifAdapter.sidecar_path("/m/Movie - 1-2 (2024).mkv", width=480, frame_interval=5)
+        assert parse_sidecar_name(path.name) == ("Movie - 1-2 (2024)", 480, 5)
+
+
+class TestSourceStem:
+    """Which video an artifact was made for. A clean-up compares this with the videos it can see before it deletes."""
+
+    @pytest.mark.parametrize(
+        ("adapter", "name", "stem"),
+        [
+            (EmbyBifAdapter(), "Movie-A-320-10.bif", "Movie-A"),
+            (EmbyBifAdapter(), "Movie-A-320-10.bif.meta", "Movie-A"),
+            (EmbyBifAdapter(), "Movie-A.bif", ""),
+            (EmbyBifAdapter(), "Movie-A.trickplay", ""),
+            (JellyfinTrickplayAdapter(), "Movie.A.trickplay", "Movie.A"),
+            (JellyfinTrickplayAdapter(), "Movie-A-320-10.bif", ""),
+            (JellyfinTrickplayAdapter(), ".Movie.trickplay.staging", ""),
+        ],
+    )
+    def test_names_the_video_or_nothing(self, adapter, name, stem):
+        assert adapter.source_stem(Path("/m") / name) == stem
 
 
 # ---------------------------------------------------------------------------
@@ -207,3 +298,4 @@ class TestBaseAdapterDefault:
 
         adapter = _BareAdapter()
         assert adapter.list_orphans_in_folder(tmp_path, set()) == []
+        assert adapter.source_stem(tmp_path / "Movie.trickplay") == ""

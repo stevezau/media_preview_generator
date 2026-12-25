@@ -2,12 +2,11 @@
 
 Background — what problem this solves:
 
-The frame cache (process-wide, 10-min TTL) coalesces *concurrent* webhooks
-for the same file. But when webhooks for the same file arrive *minutes
-apart* (Sonarr fires immediately on import; Plex's own webhook fires
-after its periodic library scan, often 30+ minutes later), the second
-webhook arrives after the cache has expired. Today we re-extract frames
-even though all publishers' outputs already exist on disk — wasted work.
+The process-wide frame cache coalesces *concurrent* webhooks for the same
+file. Webhooks for one file can also arrive far apart (Sonarr fires on import;
+Plex's own webhook fires after its periodic library scan). A webhook that
+arrives after the frame cache expired skips FFmpeg because the outputs exist
+and their notes match the file.
 
 Worse, if a user *replaces* the source file (Sonarr "upgrade" pulls a
 higher-quality copy), the existing outputs are now stale. Plain
@@ -48,6 +47,10 @@ JOURNAL_SCHEMA_VERSION = 1
 #: A network share's clock can run behind the app's, so a Plex bundle counts as older only when its mtime is more than
 #: this many seconds before the version's ``since``. A bundle a redo just wrote then never looks older again.
 PLEX_MTIME_SKEW_S = 300
+
+
+#: Ends the name a note is written under before it is renamed into place. A kill in between leaves it there.
+META_TEMP_SUFFIX = ".meta.tmp"
 
 
 def _meta_path_for(output: Path) -> Path:
@@ -100,7 +103,7 @@ def _read_meta(meta_path: Path) -> dict | None:
 
 def _write_meta_document(meta_path: Path, payload: dict) -> None:
     """Replace a journal atomically."""
-    tmp_path = meta_path.with_suffix(meta_path.suffix + ".tmp")
+    tmp_path = meta_path.with_suffix(META_TEMP_SUFFIX)
     try:
         with open(tmp_path, "w") as fh:
             fh.write(json.dumps(payload, separators=(",", ":")))

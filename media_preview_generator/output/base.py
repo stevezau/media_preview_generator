@@ -7,12 +7,57 @@ canonical file and fans the result out to every adapter whose owning server
 should receive the output.
 """
 
+import errno
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 
+from loguru import logger
+
 from ..servers.base import MediaServer
 from .plex_hash import SourceFingerprint
+
+# A write touches its temp files and folders as it goes and finishes in seconds, so one untouched this long was left by
+# a crash. Younger ones may belong to another worker writing in the same folder right now.
+STALE_WRITE_TEMP_SECONDS = 3600
+
+
+def is_stale_write(last_change: float) -> bool:
+    """Whether a temp file or folder last changed at ``last_change`` (epoch seconds) can't belong to a running write."""
+    return last_change < time.time() - STALE_WRITE_TEMP_SECONDS
+
+
+# The errors of a folder that exists and that this app isn't allowed to change.
+PERMISSION_ERRNOS = frozenset({errno.EACCES, errno.EPERM})
+
+
+def failed_writing(exc: OSError, output: Path) -> bool:
+    """Whether ``exc`` came from writing ``output``, not from reading what goes into it.
+
+    True when the path it names is ``output``, a folder above it or a file beside it (the temp file it is written
+    through).
+    """
+    if exc.filename is None:
+        return False
+    failed_path = Path(exc.filename)
+    return failed_path in (output, *output.parents) or failed_path.parent == output.parent
+
+
+def log_write_denied(exc: OSError, *, failed: str, mount: str, read_only_fix: str, denied_fix: str) -> None:
+    """Log which mount to change when a write was refused; any other error is left to the caller's own log.
+
+    Args:
+        exc: The error the write raised.
+        failed: What couldn't be done and where, starting the sentence.
+        mount: The folder the user mounts, as it is named to them.
+        read_only_fix: What to do when that mount is read-only.
+        denied_fix: What to do when this app isn't allowed to write there.
+    """
+    if exc.errno == errno.EROFS:
+        logger.error("{}: the {} is mounted read-only. {} Error: {}", failed, mount, read_only_fix, exc)
+    elif exc.errno in PERMISSION_ERRNOS:
+        logger.error("{}: permission denied. {} Error: {}", failed, denied_fix, exc)
 
 
 @dataclass(frozen=True)
@@ -97,10 +142,6 @@ class OutputAdapter(ABC):
         the server (Emby sidecar, Jellyfin trickplay) accept ``None``
         unconditionally. Plex hashes the local file when it has no server (or the
         bundle isn't trusted to use the server's hash) and also accepts ``None``.
-
-        Implementations may raise ``LibraryNotYetIndexedError`` when the
-        server has not yet ingested the item the adapter needs metadata for;
-        the dispatcher routes such failures into the slow-backoff retry queue.
         """
 
     @abstractmethod
@@ -111,19 +152,28 @@ class OutputAdapter(ABC):
         :meth:`compute_output_paths` and must contain absolute paths. All
         intermediate directories must be created by the implementation.
         ``item_id`` is the same value that was passed to
-        :meth:`compute_output_paths` — adapters whose output format
-        embeds the id (e.g. Jellyfin's manifest, keyed by item id)
-        read it here.
+        :meth:`compute_output_paths`; no current adapter needs it to write.
         """
 
     def sweep_stale_write_temps(self, folder: Path) -> list[Path]:
-        """Remove the temp files interrupted writes of this adapter left in ``folder``; return the ones removed.
+        """Remove what interrupted writes of this adapter left in ``folder``; return the paths removed.
 
-        Default removes nothing. An adapter that writes next to the media through a temp file (Emby's sidecar BIFs)
-        removes its own temps here, file by file, never through the generic orphan removal.
+        Default removes nothing. An adapter that writes next to the media through a temp file (Emby's sidecar BIFs) or
+        a hidden folder (Jellyfin's sheets) removes its own here, by their exact names and only when
+        :func:`is_stale_write` says no write can still be using them, never through the generic orphan removal.
         """
         del folder
         return []
+
+    def source_stem(self, artifact: Path) -> str:
+        """Return the name, without extension, of the video ``artifact`` was made for.
+
+        The reverse of the name an adapter builds beside the media, so whatever deletes an artifact can check first
+        that its video is really gone. ``""`` for a name this adapter doesn't write there, which is the default:
+        an adapter that writes elsewhere has no such names.
+        """
+        del artifact
+        return ""
 
     def list_orphans_in_folder(self, folder: Path, live_basenames: set[str]) -> list[Path]:
         """Return adapter-owned artifact paths in ``folder`` whose source

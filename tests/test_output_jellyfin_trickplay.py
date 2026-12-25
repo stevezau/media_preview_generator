@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import errno
 import os
+import shutil
+import time
 import types
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -27,11 +29,24 @@ from loguru import logger
 from PIL import Image
 
 from media_preview_generator.output import BifBundle, JellyfinTrickplayAdapter
+from media_preview_generator.output.jellyfin_trickplay import (
+    jellyfin_config_data_marker,
+    looks_like_jellyfin_config_dir,
+)
 
 
-def _write_synthetic_frame(path: Path, *, size: tuple[int, int] = (320, 180)) -> None:
-    img = Image.new("RGB", size, (10, 20, 30))
+def _write_synthetic_frame(
+    path: Path, *, size: tuple[int, int] = (320, 180), color: tuple[int, int, int] = (10, 20, 30)
+) -> None:
+    img = Image.new("RGB", size, color)
     img.save(path, "JPEG", quality=80)
+
+
+def _assert_tile(sheet: Image.Image, index: int, color: tuple[int, int, int]) -> None:
+    """The middle of 320x180 tile ``index`` of a 10-wide sheet is ``color``, give or take JPEG."""
+    row, col = divmod(index, 10)
+    pixel = sheet.getpixel((col * 320 + 160, row * 180 + 90))
+    assert all(abs(got - want) <= 12 for got, want in zip(pixel, color, strict=True)), (index, pixel, color)
 
 
 def _populate_frames(frame_dir: Path, *, count: int, size: tuple[int, int] = (320, 180)) -> None:
@@ -94,17 +109,6 @@ class TestComputeOutputPaths:
         bundle = _make_bundle("/m/Foo.mkv", tmp_path, frame_count=0)
         paths = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)
         assert paths[0] == Path("/m/Foo.trickplay/320 - 10x10/0.jpg")
-
-    def test_static_helpers_match_compute_output_paths(self, tmp_path):
-        """``trickplay_dir`` + ``sheet_dir`` are the public path helpers
-        used by the BIF Viewer + diagnostics. They MUST agree with the
-        adapter's own compute_output_paths or the viewer points at a
-        location the publisher never wrote to."""
-        canonical = "/m/Foo (2024)/Foo (2024).mkv"
-        assert JellyfinTrickplayAdapter.trickplay_dir(canonical) == Path("/m/Foo (2024)/Foo (2024).trickplay")
-        assert JellyfinTrickplayAdapter.sheet_dir(canonical, width=320) == Path(
-            "/m/Foo (2024)/Foo (2024).trickplay/320 - 10x10"
-        )
 
 
 class TestPublish:
@@ -238,83 +242,52 @@ class TestPublish:
         # No leftover .Foo.trickplay.staging or .Foo.trickplay.old.
         assert not any(s.startswith(".") for s in siblings)
 
-    def test_no_partial_visibility_during_swap(self, tmp_path):
-        """Simulates Jellyfin observing the final directory during publish.
-        Before the swap completes, `<basename>.trickplay/` must either
-        be absent, or contain a complete prior tile set — never a
-        mid-write state.
-
-        Implemented by intercepting os.rename mid-swap and asserting
-        the invariants from that observation point."""
+    @pytest.mark.parametrize("has_old_set", [True, False], ids=["replacing", "first-publish"])
+    def test_no_partial_visibility_during_swap(self, tmp_path, has_old_set):
+        """At every rename Jellyfin may look: it finds no sheet folder, the whole old set or the whole new one."""
         frame_dir = tmp_path / "frames"
-        _populate_frames(frame_dir, count=5)
-
+        _populate_frames(frame_dir, count=101)  # two sheets, so half a set is possible
         media_file = tmp_path / "A.mkv"
         media_file.write_bytes(b"")
-
-        final_dir = tmp_path / "A.trickplay"
-        sheets_dir = final_dir / "320 - 10x10"
+        sheets_dir = tmp_path / "A.trickplay" / "320 - 10x10"
         staging_dir = tmp_path / ".A.trickplay.staging"
-
+        old_set = {"0.jpg": b"old 0", "1.jpg": b"old 1", "2.jpg": b"old 2"} if has_old_set else None
+        if old_set:
+            sheets_dir.mkdir(parents=True)
+            for name, data in old_set.items():
+                (sheets_dir / name).write_bytes(data)
         adapter = JellyfinTrickplayAdapter(width=320)
-        bundle = _make_bundle(str(media_file), frame_dir, frame_count=5)
+        bundle = _make_bundle(str(media_file), frame_dir, frame_count=101)
         sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)[0]
 
-        observations: list[str] = []
+        def visible() -> str:
+            if not sheets_dir.exists():
+                return "absent"
+            contents = {p.name: p.read_bytes() for p in sheets_dir.iterdir()}
+            if contents == old_set:
+                return "old"
+            assert sorted(contents) == ["0.jpg", "1.jpg"], sorted(contents)
+            for name in contents:
+                with Image.open(sheets_dir / name) as sheet:
+                    assert sheet.size == (3200, 1800)
+            return "new"
+
+        seen: list[str] = []
         original_rename = os.rename
 
         def _spying_rename(src, dst):
-            # Before any rename: the staging dir holds the new tiles;
-            # the final dir either doesn't exist or is the prior set.
-            # Either state is safe for Jellyfin to observe.
-            if final_dir.exists():
-                # If it exists here, it must still be the PRIOR complete
-                # set, not the new partial staging content.
-                observations.append("final_exists_before_rename")
-                assert sheets_dir.is_dir()
-            if staging_dir.exists():
-                observations.append("staging_visible_as_dotfile")
-                # Staging starts with '.' — Jellyfin's scanner ignores dotfiles.
-                assert staging_dir.name.startswith(".")
-            return original_rename(src, dst)
+            seen.append(visible())
+            if Path(src) in (staging_dir, staging_dir / sheets_dir.name):
+                assert sorted(p.name for p in (staging_dir / sheets_dir.name).iterdir()) == ["0.jpg", "1.jpg"]
+            original_rename(src, dst)
+            seen.append(visible())
 
         with patch("media_preview_generator.output.jellyfin_trickplay.os.rename", side_effect=_spying_rename):
             adapter.publish(bundle, [sheet0], item_id=None)
 
-        # Rename was observed at least once (the real one, swapping staging→final).
-        assert "staging_visible_as_dotfile" in observations
-        # End state: final dir exists with the new content, staging is gone.
-        assert sheets_dir.is_dir()
+        assert seen == (["old", "absent", "absent", "new"] if has_old_set else ["absent", "new"])
+        assert visible() == "new"
         assert not staging_dir.exists()
-
-    def test_fallback_on_rename_failure(self, tmp_path):
-        """If os.rename raises OSError (exotic filesystems — FUSE, SMB,
-        overlayfs), the adapter falls back to the legacy in-place write
-        rather than losing the publish entirely. Users see a warning in
-        the logs but tiles still land."""
-        frame_dir = tmp_path / "frames"
-        _populate_frames(frame_dir, count=5)
-
-        media_file = tmp_path / "F.mkv"
-        media_file.write_bytes(b"")
-
-        adapter = JellyfinTrickplayAdapter(width=320)
-        bundle = _make_bundle(str(media_file), frame_dir, frame_count=5)
-        sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)[0]
-
-        def _always_fail(src, dst):
-            raise OSError("simulated exotic filesystem")
-
-        with patch(
-            "media_preview_generator.output.jellyfin_trickplay.os.rename",
-            side_effect=_always_fail,
-        ):
-            adapter.publish(bundle, [sheet0], item_id=None)
-
-        # Fallback wrote in-place — final dir exists with sheet 0.
-        sheets_dir = tmp_path / "F.trickplay" / "320 - 10x10"
-        assert sheets_dir.is_dir()
-        assert (sheets_dir / "0.jpg").is_file()
 
     def test_empty_frame_dir_raises(self, tmp_path):
         frame_dir = tmp_path / "empty_frames"
@@ -336,13 +309,42 @@ class TestPublish:
         with pytest.raises(ValueError):
             adapter.publish(bundle, [])
 
+    def test_each_frame_lands_in_its_own_tile_in_order(self, tmp_path):
+        """Jellyfin finds a moment by counting tiles left to right, top to bottom, then on to the next sheet."""
+        frame_dir = tmp_path / "frames"
+        _populate_frames(frame_dir, count=101)
+        colors = {
+            0: (200, 30, 30),
+            1: (30, 200, 30),
+            9: (30, 30, 200),
+            10: (200, 200, 30),
+            99: (30, 200, 200),
+            100: (200, 30, 200),
+        }
+        for index, color in colors.items():
+            _write_synthetic_frame(frame_dir / f"{index:05d}.jpg", color=color)
+        media_file = tmp_path / "Foo.mkv"
+        media_file.write_bytes(b"")
+        adapter = JellyfinTrickplayAdapter()
+        bundle = _make_bundle(str(media_file), frame_dir, frame_count=101)
+
+        adapter.publish(bundle, adapter.compute_output_paths(bundle, None, item_id=None))
+
+        sheets = tmp_path / "Foo.trickplay" / "320 - 10x10"
+        with Image.open(sheets / "0.jpg") as first:
+            for index in (0, 1, 9, 10, 99):
+                _assert_tile(first, index, colors[index])
+        with Image.open(sheets / "1.jpg") as second:
+            _assert_tile(second, 0, colors[100])
+            _assert_tile(second, 1, (0, 0, 0))
+
     def test_resizes_frames_when_dimensions_differ(self, tmp_path):
         # Mixed-size frames (shouldn't normally happen but guard against
         # FFmpeg quirks). Sheet should still come out a uniform grid.
         frame_dir = tmp_path / "frames"
         frame_dir.mkdir()
         _write_synthetic_frame(frame_dir / "00000.jpg", size=(320, 180))
-        _write_synthetic_frame(frame_dir / "00001.jpg", size=(640, 360))  # mismatched
+        _write_synthetic_frame(frame_dir / "00001.jpg", size=(640, 360), color=(200, 30, 30))  # mismatched
 
         media_file = tmp_path / "Foo.mkv"
         media_file.write_bytes(b"")
@@ -352,10 +354,332 @@ class TestPublish:
         sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id="x")[0]
         adapter.publish(bundle, [sheet0], item_id="x")
 
-        sheets = sorted((tmp_path / "Foo.trickplay" / "320 - 10x10").iterdir())
-        with Image.open(sheets[0]) as sheet:
+        with Image.open(sheet0) as sheet:
             # Tile size = first frame's size = 320x180.
             assert sheet.size == (3200, 1800)
+            _assert_tile(sheet, 0, (10, 20, 30))
+            _assert_tile(sheet, 1, (200, 30, 30))
+            for neighbour in (2, 11):
+                _assert_tile(sheet, neighbour, (0, 0, 0))
+
+
+class TestFolderRenameRefused:
+    """Some filesystems (pooled disks, network shares) refuse to rename a folder. The finished sheets are then copied in.
+
+    Whatever goes wrong on that path, the previous set stays complete or reads as missing, and nothing hidden is left
+    beside the video.
+    """
+
+    PRIOR = {"0.jpg": b"prior 0", "1.jpg": b"prior 1", "2.jpg": b"prior 2"}
+
+    @pytest.fixture
+    def media_file(self, tmp_path) -> Path:
+        media_file = tmp_path / "media" / "Foo.mkv"
+        media_file.parent.mkdir()
+        media_file.write_bytes(b"film")
+        return media_file
+
+    @pytest.fixture
+    def sheets_dir(self, media_file) -> Path:
+        return media_file.parent / "Foo.trickplay" / "320 - 10x10"
+
+    @pytest.fixture
+    def prior(self, sheets_dir) -> Path:
+        sheets_dir.mkdir(parents=True)
+        for name, data in self.PRIOR.items():
+            (sheets_dir / name).write_bytes(data)
+        return sheets_dir
+
+    @staticmethod
+    def _publish(tmp_path, media_file) -> None:
+        """Publish two sheets (101 frames)."""
+        _populate_frames(tmp_path / "frames", count=101)
+        bundle = _make_bundle(str(media_file), tmp_path / "frames", frame_count=101)
+        adapter = JellyfinTrickplayAdapter(width=320)
+        adapter.publish(bundle, adapter.compute_output_paths(bundle, None, item_id=None))
+
+    @staticmethod
+    def _refuse_renames(monkeypatch, *, calls: tuple[int, ...] | None = None, code: int = errno.EXDEV) -> None:
+        """Make ``os.rename`` fail: always, or only on the given calls (1: old set aside, 2: new in, 3: old back)."""
+        real, seen = os.rename, []
+
+        def rename(src, dst):
+            seen.append(src)
+            if calls is None or len(seen) in calls:
+                raise OSError(code, os.strerror(code), str(src))
+            return real(src, dst)
+
+        monkeypatch.setattr(os, "rename", rename)
+
+    @staticmethod
+    def _fail_second(monkeypatch, module, name: str, code: int = errno.ENOSPC) -> None:
+        """Make the second call of ``module.name`` fail."""
+        real, seen = getattr(module, name), []
+
+        def call(src, dst, **kwargs):
+            seen.append(src)
+            if len(seen) == 2:
+                raise OSError(code, os.strerror(code), str(dst))
+            return real(src, dst, **kwargs)
+
+        monkeypatch.setattr(module, name, call)
+
+    @staticmethod
+    def _contents(folder: Path) -> dict[str, bytes]:
+        return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+    @pytest.mark.parametrize("refused", [None, (2,)], ids=["every-rename", "only-the-new-set"])
+    def test_new_sheets_replace_the_whole_prior_set(self, tmp_path, monkeypatch, media_file, prior, refused):
+        (prior / ".7.jpg.new").write_bytes(b"left by a copy that was killed")
+        self._refuse_renames(monkeypatch, calls=refused)
+
+        self._publish(tmp_path, media_file)
+
+        assert sorted(self._contents(prior)) == ["0.jpg", "1.jpg"]
+        for sheet_path in prior.iterdir():
+            with Image.open(sheet_path) as sheet:
+                assert sheet.size == (3200, 1800)
+        assert sorted(p.name for p in media_file.parent.iterdir()) == ["Foo.mkv", "Foo.trickplay"]
+
+    def test_first_publish_lands_too(self, tmp_path, monkeypatch, media_file, sheets_dir):
+        self._refuse_renames(monkeypatch)
+
+        self._publish(tmp_path, media_file)
+
+        assert sorted(self._contents(sheets_dir)) == ["0.jpg", "1.jpg"]
+        assert sorted(p.name for p in media_file.parent.iterdir()) == ["Foo.mkv", "Foo.trickplay"]
+
+    @pytest.mark.parametrize("refused", [None, (2,)], ids=["every-rename", "only-the-new-set"])
+    def test_a_full_disk_while_copying_keeps_the_prior_set(self, tmp_path, monkeypatch, media_file, prior, refused):
+        self._refuse_renames(monkeypatch, calls=refused)
+        self._fail_second(monkeypatch, shutil, "copyfile")
+
+        with pytest.raises(OSError, match="No space left"):
+            self._publish(tmp_path, media_file)
+
+        assert self._contents(prior) == self.PRIOR
+        assert sorted(p.name for p in media_file.parent.iterdir()) == ["Foo.mkv", "Foo.trickplay"]
+
+    def test_a_first_publish_that_fails_leaves_the_media_folder_as_it_was(self, tmp_path, monkeypatch, media_file):
+        self._refuse_renames(monkeypatch)
+        self._fail_second(monkeypatch, shutil, "copyfile")
+
+        with pytest.raises(OSError, match="No space left"):
+            self._publish(tmp_path, media_file)
+
+        assert [p.name for p in media_file.parent.iterdir()] == ["Foo.mkv"]
+
+    @pytest.mark.parametrize("noted", [True, False], ids=["old-note", "no-note"])
+    def test_a_swap_cut_short_between_sheets_is_not_taken_for_a_preview(
+        self, tmp_path, monkeypatch, media_file, prior, noted
+    ):
+        from media_preview_generator.output.journal import outputs_fresh_for_source, write_meta
+
+        sheet0 = prior / "0.jpg"
+        if noted:
+            write_meta([sheet0], str(media_file))
+        assert outputs_fresh_for_source([sheet0], str(media_file))
+        self._refuse_renames(monkeypatch)
+        self._fail_second(monkeypatch, os, "replace")
+
+        with pytest.raises(OSError, match="No space left"):
+            self._publish(tmp_path, media_file)
+
+        assert not sheet0.exists()
+        assert not outputs_fresh_for_source([sheet0], str(media_file))
+        assert not [p.name for p in prior.iterdir() if p.name.startswith(".")]
+        assert sorted(p.name for p in media_file.parent.iterdir()) == ["Foo.mkv", "Foo.trickplay"]
+
+    def test_the_only_copy_of_the_prior_set_is_kept_when_it_cannot_be_put_back(
+        self, tmp_path, monkeypatch, media_file, prior
+    ):
+        self._refuse_renames(monkeypatch, calls=(2, 3))
+        self._fail_second(monkeypatch, shutil, "copyfile")
+
+        with pytest.raises(OSError, match="No space left"):
+            self._publish(tmp_path, media_file)
+
+        set_aside = media_file.parent / ".Foo.trickplay.old"
+        assert self._contents(set_aside) == self.PRIOR
+        assert not (media_file.parent / ".Foo.trickplay.staging").exists()
+
+        # The next publish that gets as far as a finished set clears it.
+        monkeypatch.undo()
+        self._publish(tmp_path, media_file)
+        assert sorted(self._contents(prior)) == ["0.jpg", "1.jpg"]
+        assert sorted(p.name for p in media_file.parent.iterdir()) == ["Foo.mkv", "Foo.trickplay"]
+
+    def test_a_folder_this_app_may_not_change_gets_the_permission_advice(
+        self, tmp_path, monkeypatch, media_file, prior
+    ):
+        self._refuse_renames(monkeypatch, code=errno.EACCES)
+
+        def refuse_copy(src, dst, **kwargs):
+            raise OSError(errno.EACCES, os.strerror(errno.EACCES), str(dst))
+
+        monkeypatch.setattr(shutil, "copyfile", refuse_copy)
+        messages: list[str] = []
+        sink_id = logger.add(lambda msg: messages.append(str(msg)), level="ERROR", format="{message}")
+        try:
+            with pytest.raises(PermissionError):
+                self._publish(tmp_path, media_file)
+        finally:
+            logger.remove(sink_id)
+
+        assert self._contents(prior) == self.PRIOR
+        assert sorted(p.name for p in media_file.parent.iterdir()) == ["Foo.mkv", "Foo.trickplay"]
+        assert len(messages) == 1, messages
+        assert str(prior) in messages[0]
+        assert "permission denied" in messages[0] and "PUID and PGID" in messages[0]
+
+
+class TestInterruptedWritesSwept:
+    """A kill during a publish leaves the staging or set-aside folder behind; the clean-up removes it an hour later."""
+
+    @pytest.fixture
+    def folder(self, tmp_path) -> Path:
+        folder = tmp_path / "Movies"
+        folder.mkdir()
+        (folder / "Foo.mkv").write_bytes(b"film")
+        return folder
+
+    @pytest.fixture
+    def an_hour_later(self, monkeypatch) -> None:
+        """Move the sweep's clock on: a folder's change time can't be set back from a test."""
+        later = types.SimpleNamespace(time=lambda: time.time() + 3700)
+        monkeypatch.setattr("media_preview_generator.output.base.time", later)
+
+    @staticmethod
+    def _write_folder(path: Path) -> Path:
+        (path / "320 - 10x10").mkdir(parents=True)
+        (path / "320 - 10x10" / "0.jpg").write_bytes(b"jpg")
+        return path
+
+    @pytest.mark.parametrize("name", [".Gone.trickplay.staging", ".Gone.trickplay.old", ".Foo.trickplay.staging"])
+    def test_leftovers_go_after_an_hour(self, folder, an_hour_later, name):
+        leftover = self._write_folder(folder / name)
+
+        assert JellyfinTrickplayAdapter().sweep_stale_write_temps(folder) == [leftover]
+
+        assert [p.name for p in folder.iterdir()] == ["Foo.mkv"]
+
+    @pytest.mark.parametrize("name", [".Other.trickplay.staging", ".Other.trickplay.old"])
+    def test_a_folder_another_worker_may_be_using_stays(self, folder, name):
+        in_use = self._write_folder(folder / name)
+
+        assert JellyfinTrickplayAdapter().sweep_stale_write_temps(folder) == []
+
+        assert (in_use / "320 - 10x10" / "0.jpg").exists()
+
+    def test_old_sheets_set_aside_a_moment_ago_stay(self, folder):
+        # Renaming the live folder keeps its own, possibly years old, modified times.
+        live = self._write_folder(folder / "live")
+        year_ago = time.time() - 365 * 24 * 3600
+        for path in (live / "320 - 10x10" / "0.jpg", live / "320 - 10x10", live):
+            os.utime(path, (year_ago, year_ago))
+        set_aside = folder / ".Other.trickplay.old"
+        os.rename(live, set_aside)
+
+        assert JellyfinTrickplayAdapter().sweep_stale_write_temps(folder) == []
+
+        assert set_aside.is_dir()
+
+    def test_a_write_still_going_after_an_hour_stays(self, folder, an_hour_later):
+        in_use = self._write_folder(folder / ".Other.trickplay.staging")
+        just_now = time.time() + 3600
+        os.utime(in_use / "320 - 10x10" / "0.jpg", (just_now, just_now))
+
+        assert JellyfinTrickplayAdapter().sweep_stale_write_temps(folder) == []
+
+        assert in_use.is_dir()
+
+    def test_look_alikes_and_links_stay(self, folder, tmp_path, an_hour_later):
+        for name in (
+            "Foo.trickplay.staging",
+            ".Foo.staging",
+            ".Foo.trickplay.old2",
+            ".trickplay.old",
+            ".Foo.trickplay",
+        ):
+            self._write_folder(folder / name)
+        (folder / ".File.trickplay.staging").write_bytes(b"user")
+        elsewhere = self._write_folder(tmp_path / "elsewhere")
+        (folder / ".Link.trickplay.old").symlink_to(elsewhere, target_is_directory=True)
+        before = sorted(p.name for p in folder.iterdir())
+
+        assert JellyfinTrickplayAdapter().sweep_stale_write_temps(folder) == []
+
+        assert sorted(p.name for p in folder.iterdir()) == before
+        assert (elsewhere / "320 - 10x10" / "0.jpg").exists()
+
+    def test_the_folder_clean_up_reaches_them(self, folder, an_hour_later, mock_config):
+        from media_preview_generator.processing.multi_server import cleanup_orphaned_outputs
+        from media_preview_generator.servers.base import ServerConfig, ServerType
+
+        leftover = self._write_folder(folder / ".Gone.trickplay.staging")
+        registry = MagicMock()
+        registry.configs.return_value = [
+            ServerConfig(id="jf", type=ServerType.JELLYFIN, name="jf", enabled=True, url="http://x", auth={}, output={})
+        ]
+
+        removed = cleanup_orphaned_outputs(
+            str(folder / "Foo.mkv"), deleted_paths=None, registry=registry, config=mock_config
+        )
+
+        assert removed == [leftover]
+        assert not leftover.exists()
+
+    def test_an_off_media_publish_clears_its_neighbours_in_jellyfins_folder(self, folder, tmp_path, an_hour_later):
+        """No media folder clean-up reaches Jellyfin's data folder, so the publish sweeps the one it writes into."""
+        _populate_frames(tmp_path / "frames", count=2)
+        adapter = JellyfinTrickplayAdapter(save_with_media=False, jellyfin_config_folder=str(tmp_path / "jc"))
+        bundle = _make_bundle(str(folder / "Foo.mkv"), tmp_path / "frames", frame_count=2)
+        sheet0 = adapter.compute_output_paths(bundle, None, item_id=_GUID)[0]
+        shard = sheet0.parent.parent.parent
+        neighbour = "a1ffffff" + _GUID[8:]
+        for name in (f".{neighbour}.staging", f".{neighbour}.old", ".notes.old", f"{neighbour}.old"):
+            self._write_folder(shard / name)
+
+        adapter.publish(bundle, [sheet0])
+
+        assert sorted(p.name for p in shard.iterdir()) == sorted([_GUID, ".notes.old", f"{neighbour}.old"])
+
+
+class TestTileWidthMatchesTheRegisteredWidth:
+    """Jellyfin steps through a sheet by the width in the folder name, so every tile must be exactly that wide."""
+
+    @pytest.mark.parametrize(
+        ("width", "frame_size", "tile_size"),
+        [
+            (320, (320, 180), (320, 180)),  # 16:9: already the right width
+            (320, (300, 240), (320, 256)),  # PAL DVD (720x576), scaled to fit a 320x240 box
+            (320, (135, 240), (320, 569)),  # portrait
+            (480, (320, 180), (480, 270)),  # a configured width the frames were not made at
+        ],
+        ids=["16x9", "pal-dvd", "portrait", "wider-setting"],
+    )
+    def test_tiles_take_the_configured_width_whatever_the_frame_shape(self, tmp_path, width, frame_size, tile_size):
+        frame_dir = tmp_path / "frames"
+        frame_dir.mkdir()
+        for name, colour in (("00000.jpg", (200, 0, 0)), ("00001.jpg", (0, 0, 200))):
+            Image.new("RGB", frame_size, colour).save(frame_dir / name, "JPEG", quality=95)
+        media_file = tmp_path / "Foo.mkv"
+        media_file.write_bytes(b"")
+        adapter = JellyfinTrickplayAdapter(width=width)
+        bundle = _make_bundle(str(media_file), frame_dir, frame_count=2)
+        sheet0 = adapter.compute_output_paths(bundle, None, item_id=None)[0]
+
+        adapter.publish(bundle, [sheet0])
+
+        assert sheet0.parent.name == f"{width} - 10x10"
+        tile_w, tile_h = tile_size
+        with Image.open(sheet0) as sheet:
+            assert sheet.size == (tile_w * 10, tile_h * 10)
+            # The player cuts column n at n * width: the last pixels of each column belong to its own thumbnail.
+            red, _, blue = sheet.getpixel((tile_w - 8, tile_h // 2))
+            assert red > 150 and blue < 50
+            red, _, blue = sheet.getpixel((tile_w * 2 - 8, tile_h // 2))
+            assert blue > 150 and red < 50
 
 
 # A real Jellyfin item GUID (dashed, lowercase "D" form == item.Id.ToString("D")).
@@ -417,6 +741,31 @@ class TestOffMediaComputeOutputPaths:
 
         assert paths == [Path(f"/jc/cache/trickplay/a1/{_GUID}/320 - 10x10/0.jpg")]
 
+    @pytest.mark.parametrize("reported", ["data\\trickplay", "data/trickplay/", "data//trickplay", " data/trickplay "])
+    def test_off_media_reads_the_reported_root_as_a_relative_path(self, tmp_path, reported):
+        """A Jellyfin on Windows reports ``data\\trickplay``. Taken as written, that is one oddly named folder here."""
+        adapter = JellyfinTrickplayAdapter(width=320, save_with_media=False, jellyfin_config_folder="/jc")
+        server = types.SimpleNamespace(offmedia_trickplay_root=reported)
+        bundle = _make_bundle("/m/Foo.mkv", tmp_path, frame_count=0)
+
+        paths = adapter.compute_output_paths(bundle, server=server, item_id=_GUID)
+
+        assert paths == [Path(f"/jc/data/trickplay/a1/{_GUID}/320 - 10x10/0.jpg")]
+
+    @pytest.mark.parametrize(
+        "reported",
+        ["../x", "a/../../x", "..\\x", "/abs/trickplay", "D:\\trickplay", "D:trickplay", "\\\\nas\\share", "."],
+    )
+    def test_off_media_refuses_a_reported_root_outside_the_config_folder(self, tmp_path, reported):
+        adapter = JellyfinTrickplayAdapter(width=320, save_with_media=False, jellyfin_config_folder="/jc")
+        server = types.SimpleNamespace(offmedia_trickplay_root=reported)
+        bundle = _make_bundle("/m/Foo.mkv", tmp_path, frame_count=0)
+
+        with pytest.raises(ValueError, match="trickplay folder") as excinfo:
+            adapter.compute_output_paths(bundle, server=server, item_id=_GUID)
+
+        assert repr(reported) in str(excinfo.value)
+
     def test_off_media_missing_item_id_raises(self, tmp_path):
         """No GUID → no off-media path. Raising lets the dispatcher route the
         item into the not-in-library retry queue (Mode 1), exactly like Plex."""
@@ -469,6 +818,25 @@ class TestOffMediaPublish:
         assert [p.name for p in sheets] == ["0.jpg"]
         # Media dir holds only the media file — no .trickplay was written there.
         assert {p.name for p in media_dir.iterdir()} == {"Test (2024).mkv"}
+
+
+class TestConfigFolderCheck:
+    """Setup Health and the settings field judge the root the same way the publisher does."""
+
+    @pytest.fixture
+    def config_dir(self, tmp_path) -> str:
+        (tmp_path / "jc" / "data").mkdir(parents=True)
+        return str(tmp_path / "jc")
+
+    @pytest.mark.parametrize("root", ["data/trickplay", "data\\trickplay", ""])
+    def test_accepts_the_folder_holding_the_root(self, config_dir, root):
+        assert looks_like_jellyfin_config_dir(config_dir, root)
+        assert jellyfin_config_data_marker(root) == "data"
+
+    @pytest.mark.parametrize("root", ["../x", "a/../../x", "D:\\x", "/abs"])
+    def test_refuses_a_root_the_publisher_refuses(self, config_dir, root):
+        assert not looks_like_jellyfin_config_dir(config_dir, root)
+        assert jellyfin_config_data_marker(root) == "data"  # only names the folder in the message
 
 
 class TestMultiServerFanout:

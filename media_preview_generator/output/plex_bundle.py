@@ -21,7 +21,7 @@ from loguru import logger
 
 from ..servers.base import MediaServer
 from ..utils import sanitize_path
-from .base import BifBundle, OutputAdapter
+from .base import BifBundle, OutputAdapter, failed_writing, log_write_denied
 from .plex_hash import SourceFileChangedError, calculate_plex_hash, get_source_fingerprint, same_source
 
 _BUNDLE_HASH_RE = re.compile(r"[0-9a-f]{40}")
@@ -102,30 +102,34 @@ class PlexBundleAdapter(OutputAdapter):
 
         self._validate_source(bundle)
         index_bif = output_paths[0]
-        indexes_dir = index_bif.parent
-        try:
-            indexes_dir.mkdir(parents=True, exist_ok=True)
-        except PermissionError as exc:
-            logger.error(
-                "Can't create {}: permission denied. Mount the Plex config folder read-write "
-                "(not :ro in Docker), check the path on the server's Connection tab, and check "
-                "that PUID and PGID can write to it. "
-                "Error: {}",
-                indexes_dir,
-                exc,
-            )
-            raise
-
         # Delegate the actual byte-packing to the existing helper so we keep a
         # single source of truth for the BIF header layout.
         from ..processing.generator import generate_bif
 
-        generate_bif(
-            str(index_bif),
-            str(bundle.frame_dir),
-            BifIntervalConfig(self._frame_interval, server_display_name=bundle.server_display_name),
-            before_publish=lambda: self._validate_source(bundle),
-        )
+        try:
+            index_bif.parent.mkdir(parents=True, exist_ok=True)
+            generate_bif(
+                str(index_bif),
+                str(bundle.frame_dir),
+                BifIntervalConfig(self._frame_interval, server_display_name=bundle.server_display_name),
+                before_publish=lambda: self._validate_source(bundle),
+            )
+        except OSError as exc:
+            if failed_writing(exc, index_bif):
+                log_write_denied(
+                    exc,
+                    failed=f"Can't save the Plex preview in {index_bif.parent}",
+                    mount="Plex config folder",
+                    read_only_fix=(
+                        "Mount it read-write (remove :ro from the Docker volume) and check the path on the "
+                        "server's Connection tab."
+                    ),
+                    denied_fix=(
+                        "Mount the Plex config folder read-write (not :ro in Docker), check the path on the "
+                        "server's Connection tab, and check that PUID and PGID can write to it."
+                    ),
+                )
+            raise
         logger.debug("Plex BIF written to {}", index_bif)
 
     @staticmethod
