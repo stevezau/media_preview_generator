@@ -14,6 +14,7 @@ read-back of what this app left on an item (``shows``) reads the database.
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
 import re
@@ -25,6 +26,7 @@ import time
 import urllib.parse
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator
+from dataclasses import replace
 from types import ModuleType
 from typing import TYPE_CHECKING, NamedTuple, cast
 
@@ -39,6 +41,7 @@ from ..fs import filesystem_type, is_local_filesystem, is_network_filesystem
 from ..models import Candidate, Marker, MarkerType, Source
 from .base import (
     NEXT_RUN,
+    UNREADABLE_IN_A_ROW,
     Capability,
     CapabilityReport,
     DatabaseBusyError,
@@ -60,8 +63,8 @@ if sys.platform != "win32":
 _PLEX_PREFS_IN_REGISTRY = sys.platform == "win32"
 # Plex on macOS keeps them in a property list in the user's Library/Preferences, and never writes a Preferences.xml.
 _PLEX_PREFS_IN_PLIST = sys.platform == "darwin"
-# ``struct flock`` for F_GETLK. Linux: l_type, l_whence, l_start, l_len, l_pid. macOS (BSD) puts l_start, l_len and l_pid
-# first, and the Linux layout there reads as lock type 0, which F_GETLK refuses.
+# ``struct flock`` for F_GETLK. Linux: l_type, l_whence, l_start, l_len, l_pid. macOS (BSD) puts l_start, l_len and
+# l_pid first, and the Linux layout there reads as lock type 0, which F_GETLK refuses.
 _FLOCK_FORMAT = "qqihh" if sys.platform == "darwin" else "hhqqi"
 
 if TYPE_CHECKING:
@@ -70,7 +73,7 @@ if TYPE_CHECKING:
     from ..settings import ServerMarkersSettings
 
 MARKER_TAG_TYPE = 12
-# Plex serves credits starting 2 s later than stored and non-final credits ending 2 s earlier.
+# Plex serves credits starting 2 s later than stored and non-final credits ending 2 s earlier (``shown_by_plex``).
 CREDITS_SERVE_SHIFT_MS = 2_000
 FINAL_TOLERANCE_MS = 2_000
 INTRO_JSON_VERSION = 5
@@ -216,15 +219,15 @@ _SQLITE_CORRUPT = 11
 class _DatabaseLock:
     """This process's reader/writer lock on one database file, and how long another program has kept its writer waiting.
 
-    Read-only connections hold it shared, so they overlap: SQLite's unix VFS keeps one set of POSIX locks per inode, shared
-    by every connection of this process, so one connection closing doesn't drop another's locks. Only the ``-shm`` lock
-    probe (``shm_lock_held_elsewhere``) opens and closes a file SQLite doesn't know about, which drops them all, and a
-    read-write connection must not run beside a reader; both take it exclusive. Once an exclusive holder is waiting
-    (``queue_exclusive``) new shared holders wait behind it, so writers don't starve.
+    Read-only connections hold it shared, so they overlap: SQLite's unix VFS keeps one set of POSIX locks per inode,
+    shared by every connection of this process, so one connection closing doesn't drop another's locks. Only the
+    ``-shm`` lock probe (``shm_lock_held_elsewhere``) opens and closes a file SQLite doesn't know about, which drops
+    them all, and a read-write connection must not run beside a reader; both take it exclusive. Once an exclusive holder
+    is waiting (``queue_exclusive``) new shared holders wait behind it, so writers don't starve.
 
     While an exclusive holder's ``BEGIN IMMEDIATE`` waits for another program's write lock (Plex itself, or a tool
-    writing to Plex's database), the lock knows since when. A task of ours that gives up waiting behind that holder names
-    the real cause, not the holder. When the holder gives up too, the next write that starts waiting within
+    writing to Plex's database), the lock knows since when. A task of ours that gives up waiting behind that holder
+    names the real cause, not the holder. When the holder gives up too, the next write that starts waiting within
     ``BUSY_STRETCH_GAP_S`` counts on from the same start, so every file of one busy stretch says how long it has lasted.
     Only the thread holding the lock exclusively writes these fields; a waiter reads them to word its error.
     """
@@ -375,7 +378,7 @@ def unwritable_message(details: dict, *, node: bool = False) -> str:
 def node_wording(report: CapabilityReport) -> CapabilityReport:
     """The database file check's refusal, said about the Plex database node that ran it rather than about this app.
 
-    ``LocalPlexDb.file_checks`` runs wherever the database is, but its wording is written from this app's side ("The
+    ``LocalPlexDb.file_checks`` runs wherever the database is, but its wording is written from this app's side ("This
     app must run on the same machine as Plex", "This app (user N) can't write ..."). Through a node that side is the
     node, so the untouched wording tells the user to change or move the app: the one thing the node exists to avoid.
 
@@ -445,6 +448,21 @@ def report_of_failure(exc: PublishError, default: Capability, details: dict | No
     """
     busy = {"db_busy": True} if isinstance(exc, DatabaseBusyError) else {}
     return CapabilityReport(exc.state or default, str(exc), {**(details or {}), **busy})
+
+
+def raise_unless_ready(report: CapabilityReport) -> None:
+    """Raise a failed check's report as the failure it stands for: the inverse of :func:`report_of_failure`.
+
+    Args:
+        report: What the check found.
+
+    Raises:
+        DatabaseBusyError: The check gave up on a busy database, so the caller tries again later.
+        PublishError: The check found another problem, whose state it carries.
+    """
+    if not report.ready:
+        failure = DatabaseBusyError if report.details.get("db_busy") else PublishError
+        raise failure(report.message, state=report.state)
 
 
 def beside_another_plex(url: str, server_name: str, written: str, name: str = "") -> str:
@@ -616,7 +634,7 @@ def _macplatform() -> ModuleType:
 
 
 def _flock_request(lock_type: int, start: int, length: int) -> bytes:
-    """A ``struct flock`` asking about ``length`` bytes at ``start`` from the file's start, in this platform's layout."""
+    """A ``struct flock`` asking about ``length`` bytes from ``start`` in the file, in this platform's layout."""
     if _FLOCK_FORMAT == "qqihh":
         return struct.pack(_FLOCK_FORMAT, start, length, 0, lock_type, os.SEEK_SET)
     return struct.pack(_FLOCK_FORMAT, lock_type, os.SEEK_SET, start, length, 0)
@@ -809,6 +827,8 @@ def _escape_native_title_controls(extra: str) -> str:
 def decode_extra_data(extra: str | None) -> tuple[dict[str, str], bool]:
     """Read extra_data in either form Plex stores (see ``encode_extra_data``).
 
+    Markers, loudness and voice activity all read it here, so no refusal names a feature.
+
     Plex sometimes leaves literal control characters in ``ma:title``. That one
     compatibility case requires an agreeing URL mirror before preserving the
     characters as canonical JSON escapes; other malformed JSON remains refused.
@@ -839,9 +859,7 @@ def decode_extra_data(extra: str | None) -> tuple[dict[str, str], bool]:
         if not isinstance(parsed, dict):
             raise PublishError("Plex extra_data is not a JSON object", state=Capability.UNSUPPORTED_SCHEMA)
         if any(not isinstance(v, str) for v in parsed.values()):
-            raise PublishError(
-                "Plex extra_data holds a non-text value; not writing markers.", state=Capability.UNSUPPORTED_SCHEMA
-            )
+            raise PublishError("Plex extra_data holds a non-text value", state=Capability.UNSUPPORTED_SCHEMA)
         if repaired:
             try:
                 if any(not key or any(ord(char) < 32 for char in key) for key in parsed):
@@ -852,7 +870,7 @@ def decode_extra_data(extra: str | None) -> tuple[dict[str, str], bool]:
                     raise ValueError("Plex extra_data URL mirror disagrees")
             except ValueError as exc:
                 raise PublishError(
-                    "Plex extra_data title cannot be read losslessly; not writing metadata.",
+                    "Plex extra_data title cannot be read losslessly",
                     state=Capability.UNSUPPORTED_SCHEMA,
                 ) from exc
         return parsed, False
@@ -870,10 +888,32 @@ def decode_extra_data(extra: str | None) -> tuple[dict[str, str], bool]:
     # Unsorted or repeated keys, another escaping, a url field: not what Plex writes, so not what we'd write back.
     if fields is None or _url_form(fields) != extra:
         raise PublishError(
-            "Plex extra_data is in a form this app doesn't know; not writing markers.",
+            "Plex extra_data is in a form this app doesn't know",
             state=Capability.UNSUPPORTED_SCHEMA,
         )
     return fields, True
+
+
+def shown_by_plex(markers: Iterable[Marker]) -> list[Marker]:
+    """The markers as Plex can show them: no credits in the first ``CREDITS_SERVE_SHIFT_MS``.
+
+    Plex plays credits that much later than their stored start, and stores none before 0. Compared with the times
+    decided, credits typed at 1 s would read back at 2 s, and be rewritten on every job as somebody else's.
+
+    Args:
+        markers: Decided markers of any type.
+
+    Returns:
+        The markers in the same order: credits starting sooner start there, and credits over by then are left out.
+    """
+    shown = []
+    for marker in markers:
+        if marker.type is MarkerType.CREDITS and marker.start_ms < CREDITS_SERVE_SHIFT_MS:
+            if marker.end_ms <= CREDITS_SERVE_SHIFT_MS:
+                continue
+            marker = replace(marker, start_ms=CREDITS_SERVE_SHIFT_MS)
+        shown.append(marker)
+    return shown
 
 
 def _is_final(marker: Marker, duration_ms: int) -> bool:
@@ -922,14 +962,20 @@ def _is_final_entry(entry: dict) -> bool:
     return final is True or (type(final) is int and final == 1)
 
 
+def _row_served(row: _TaggingRow, mtype: MarkerType) -> tuple[int, int, bool]:
+    """``(start, end, final)`` of one taggings row of a type, in served times."""
+    final = _row_is_final(row.extra_data)
+    return *_served_times(mtype, row.time_offset, row.end_time_offset, final), final
+
+
 def _rows_served_with_final(rows: list[_TaggingRow], mtype: MarkerType) -> list[tuple[int, int, bool]]:
     """``(start, end, final)`` per taggings row of a type, in served times."""
-    out = []
-    for r in rows:
-        if r.text == _TYPE_TEXT[mtype]:
-            final = _row_is_final(r.extra_data)
-            out.append((*_served_times(mtype, r.time_offset, r.end_time_offset, final), final))
-    return sorted(out)
+    return sorted(_row_served(r, mtype) for r in rows if r.text == _TYPE_TEXT[mtype])
+
+
+def _rows_served(rows: list[_TaggingRow], mtype: MarkerType) -> list[tuple[int, int]]:
+    """``(start, end)`` per taggings row of a type, in served times."""
+    return [(start, end) for start, end, _final in _rows_served_with_final(rows, mtype)]
 
 
 def _served_of(markers: list[Marker] | tuple[Marker, ...], mtype: MarkerType) -> list[tuple[int, int]]:
@@ -958,7 +1004,7 @@ def _part_entries(mtype: MarkerType, value: str | None) -> list[tuple[int, int, 
 
 
 def _part_served(mtype: MarkerType, value: str | None) -> list[tuple[int, int]] | None:
-    """Served times in a stored ``pv:intros``/``pv:credits`` value, each entry with its own ``final``; None if unreadable."""
+    """Served times in a stored ``pv:intros``/``pv:credits`` value, each with its own ``final``; None if unreadable."""
     entries = _part_entries(mtype, value)
     return None if entries is None else [(start, end) for start, end, _final in entries]
 
@@ -1086,24 +1132,23 @@ class Part(NamedTuple):
 def _fit_to_server_length(
     wanted: list[Marker],
     parts: list[Part],
-    calling_part_ids: set[int],
+    calling_part_ids: frozenset[int],
     file_duration_ms: int | None,
     file_size: int | None,
 ) -> list[Marker]:
     """The markers Plex can show for an item whose file it measured much shorter than the length the file states (a
-    cut-short download): credits and preview markers past Plex's end are left out, and those running past it end there.
-    Plex's end is the longest length among the parts being published, and only where that part's size is the file's
-    size now (Plex's length of a file since replaced is stale). Nothing changes when Plex has no length, can't say
-    which file it measured, or agrees.
+    cut-short download): credits past Plex's end are left out, and those running past it end there. Plex's end is the
+    longest length among the parts being published, and only where that part's size is the file's size now (Plex's
+    length of a file since replaced is stale). Nothing changes when Plex has no length, can't say which file it
+    measured, or agrees.
     """
     if not file_size:
         return wanted
     server_ms = max((p.duration_ms or 0 for p in parts if p.id in calling_part_ids and p.size == file_size), default=0)
     if not server_ms or not is_cut_short(server_ms / 1000.0, (file_duration_ms or 0) / 1000.0):
         return wanted
-    ends_at_server = {MarkerType.CREDITS, MarkerType.PREVIEW}
-    fitted = fit_markers_to_end([m for m in wanted if m.type in ends_at_server], server_ms)
-    return [m for m in wanted if m.type not in ends_at_server] + fitted
+    fitted = fit_markers_to_end([m for m in wanted if m.type is MarkerType.CREDITS], server_ms)
+    return [m for m in wanted if m.type is not MarkerType.CREDITS] + fitted
 
 
 def _same_extra_data(a: str | None, b: str | None) -> bool:
@@ -1124,7 +1169,7 @@ def _is_optimized_copy(part: Part) -> bool:
 
 
 def _version_files(parts: list[Part]) -> tuple[str, ...]:
-    """The item's versions as its sorted part files, Plex's optimized copies left out (they take no part in agreement)."""
+    """The item's versions as sorted part files, without Plex's optimized copies (they take no part in agreement)."""
     return tuple(sorted(p.file for p in parts if not _is_optimized_copy(p)))
 
 
@@ -1216,7 +1261,7 @@ def _kept_types(
     Never kept: a type whose every row besides ours can't be right for this file (``unusable_server_marker`` against
     ``limits``, e.g. credits that start after the file ends). Plex hasn't really processed this file for it, so ours
     is written. One of Plex's rows that can be right keeps the type, rows and all. Without ``limits`` (an older app
-    talking to this agent) nothing is checked.
+    talking to this node) nothing is checked.
 
     Not kept either: a type ``stale`` names (its rows were made for an earlier file at this path,
     ``_types_not_made_for_file``) when this write has an answer of ours for it. Without one, Plex's rows stay: close
@@ -1229,12 +1274,8 @@ def _kept_types(
     if not keep_plex:
         return frozenset()
     kept = set()
-    for mtype, text in _TYPE_TEXT.items():
-        current = sorted(
-            _served_times(mtype, r.time_offset, r.end_time_offset, _row_is_final(r.extra_data))
-            for r in rows
-            if r.text == text
-        )
+    for mtype in _TYPE_TEXT:
+        current = _rows_served(rows, mtype)
         if not current:
             continue
         would_show = _served_of(wanted, mtype)
@@ -1253,12 +1294,13 @@ def _borrowed_markers(
 ) -> list[Marker]:
     """The Plex markers (of items keeping them) an item should show: its type has no rows, or only ones we left.
 
-    An item keeping the type itself (``kept``), or with a row of its own (Plex's), is left alone; rows we left are included so the next run rewrites
-    nothing, follows a changed Plex marker, and removes the copy once the item's Plex marker is gone.
+    An item keeping the type itself (``kept``), or with a row of its own (Plex's), is left alone; rows we left are
+    included so the next run rewrites nothing, follows a changed Plex marker, and removes the copy once the item's Plex
+    marker is gone.
     """
     borrowed: list[Marker] = []
     for mtype in {m.type for m in plex_markers} - kept:
-        current = [(s, e) for s, e, _final in _rows_served_with_final(rows, mtype)]
+        current = _rows_served(rows, mtype)
         if not current or current == _served_of(prior, mtype):
             borrowed.extend(m for m in plex_markers if m.type is mtype)
     return borrowed
@@ -1295,9 +1337,10 @@ def _epoch(value: object) -> int | None:
 def _types_not_made_for_file(rows: list[_TaggingRow], parts: list[Part]) -> frozenset[MarkerType]:
     """The types whose marker rows were made for an earlier file at this path (stale).
 
-    Plex's markers belong to the metadata item, so they outlive a file replacement (a show's markers detected against old Blu-ray
-    files stayed after Sonarr replaced them with 25 fps files, leaving intros 9-17 s late and credits past the end). A type counts only when both hold — the rule
-    validated against Sonarr's imports, with no false positive among 5,493 re-detected files:
+    Plex's markers belong to the metadata item, so they outlive a file replacement (a show's markers detected against
+    old Blu-ray files stayed after Sonarr replaced them with 25 fps files, leaving intros 9-17 s late and credits past
+    the end). A type counts only when both hold — the rule validated against Sonarr's imports, with no false positive
+    among 5,493 re-detected files:
 
     * no live part carries Plex's own detection record of the rows (its ``pv:intros`` / ``pv:credits`` holding
       those times), which Plex writes with them when it analyses the file it has now;
@@ -1353,9 +1396,9 @@ class ItemRead(NamedTuple):
     exists: bool  # the database knows this rating key at all
     parts: list[Part]  # its live files (deleted parts and items in Plex's trash left out)
     # Types whose rows were made for an earlier file at this path (``_types_not_made_for_file``); None when not read
-    # (an agent older than this field).
+    # (a node older than this field).
     stale_types: frozenset[MarkerType] | None = None
-    # The other items holding exactly its files (``LocalPlexDb._sibling_items``); None from an agent older than this.
+    # The other items holding exactly its files (``LocalPlexDb._sibling_items``); None from a node older than this.
     siblings: tuple[int, ...] | None = None
 
 
@@ -1401,6 +1444,16 @@ class WriteRequest(NamedTuple):
     siblings: tuple[SiblingState, ...] = ()
 
 
+class _PlannedItem(NamedTuple):
+    """One item a write plans: the written item, or another one holding its files."""
+
+    rating_key: int
+    parts: list[Part]
+    prior: list[Marker]  # what this app last left on it
+    calling_part_ids: frozenset[int]  # its parts that are the calling file
+    kept_before: frozenset[MarkerType]  # types the last write kept as Plex's own on it
+
+
 class RemoveOwnRequest(NamedTuple):
     """Remove Plex's own rows of some types from one item (``PlexDatabase.remove_own_rows``)."""
 
@@ -1417,8 +1470,8 @@ class WriteResult(NamedTuple):
     ours: list[Marker]
     kept_types: frozenset[MarkerType]
     replaced_own: frozenset[MarkerType]
-    replaced_stale: frozenset[MarkerType] = frozenset()  # an agent older than this field says nothing
-    siblings: tuple[SiblingResult, ...] = ()  # every item sharing its files that was planned; none from an older agent
+    replaced_stale: frozenset[MarkerType] = frozenset()  # a node older than this field says nothing
+    siblings: tuple[SiblingResult, ...] = ()  # every item sharing its files that was planned; none from an older node
 
 
 class ShownAsk(NamedTuple):
@@ -1435,7 +1488,7 @@ class ShownAnswer(NamedTuple):
 
     shown: Shown | None
     version_files: tuple[str, ...]
-    siblings: tuple[int, ...] = ()  # the items holding exactly its files (none from an agent older than this field)
+    siblings: tuple[int, ...] = ()  # the items holding exactly its files (none from a node older than this field)
 
 
 class ShownBatch(NamedTuple):
@@ -1453,7 +1506,7 @@ class PlexDatabase(ABC):
     """Everything one Plex server's library database is asked for, wherever that file actually is.
 
     Two implementations: :class:`LocalPlexDb` opens the file this process can see, and
-    ``plex_remote.RemotePlexDb`` asks the Plex marker agent to run :class:`LocalPlexDb` on Plex's own machine. The
+    ``plex_remote.RemotePlexDb`` asks the Plex database node to run :class:`LocalPlexDb` on Plex's own machine. The
     rules live in this module and run in one place either way — the schema guards, the marker tag row, the
     ``taggings`` + ``media_parts.extra_data`` pair, the ±2 s serving shifts, kept and locked types. A transport moves
     arguments and answers; it never decides anything, and it never takes a database path from its caller.
@@ -1525,7 +1578,7 @@ class PlexDatabase(ABC):
 class LocalPlexDb(PlexDatabase):
     """Plex's database as a file this process can open — the only implementation that touches SQLite.
 
-    The Plex marker agent runs this class on Plex's machine, so a remote write is the same code as a local one.
+    The Plex database node runs this class on Plex's machine, so a remote write is the same code as a local one.
     """
 
     def __init__(
@@ -1741,6 +1794,8 @@ class LocalPlexDb(PlexDatabase):
     def file_checks(self, *, deadline: float) -> CapabilityReport:
         """The database file: found, on a local disk, writable, and held open by another process (Plex).
 
+        Every feature that writes to Plex's database shows these messages.
+
         Args:
             deadline: When to stop waiting for this process's lock on the database.
 
@@ -1766,8 +1821,8 @@ class LocalPlexDb(PlexDatabase):
         if is_network_filesystem(fs_type):
             return CapabilityReport(
                 Capability.NEEDS_LOCAL_DB,
-                f"Plex's database is on a network share ({fs_type}). The app must run on the same machine as Plex "
-                "to write markers; Plex stays read-only.",
+                f"Plex's database is on a network share ({fs_type}). This app must run on the same machine as Plex to "
+                "write to it; Plex stays read-only.",
                 details,
             )
         if not local:
@@ -1791,8 +1846,8 @@ class LocalPlexDb(PlexDatabase):
         unwritable = self._unwritable_paths(db)
         if unwritable:
             owner, writer = _file_owner(db), _this_user()
-            # The facts as well as the sentence: with an agent this ran on Plex's machine, and ``capability()``
-            # rebuilds the sentence around the agent rather than around this app.
+            # The facts as well as the sentence: with a node this ran on Plex's machine, and ``capability()``
+            # rebuilds the sentence around the node rather than around this app.
             details.update({"unwritable": list(unwritable), "writer_uid": writer, "db_owner_uid": owner})
             return CapabilityReport(Capability.MISCONFIGURED, unwritable_message(details), details)
         try:
@@ -1872,48 +1927,18 @@ class LocalPlexDb(PlexDatabase):
         Raises:
             PublishError: Nothing was written (one transaction).
         """
-        calling = set(request.calling_part_ids)
         try:
             with self._database(read_only=True, deadline=deadline) as conn:
                 snapshot = self._item_parts(conn, request.rating_key)
                 same_files = _same_files(snapshot, request.parts)
                 if same_files:
-                    tag_id = self._marker_tag_id(conn)
-                    plan, siblings = self._plans(
-                        conn,
-                        request.rating_key,
-                        tag_id,
-                        snapshot,
-                        request.wanted,
-                        request.prior,
-                        request.duration_ms,
-                        request.own_prior,
-                        calling,
-                        request.kept_types,
-                        request.keep_plex,
-                        limits=request.limits,
-                        sibling_states=request.siblings,
-                    )
+                    plan, siblings = self._plans(conn, self._marker_tag_id(conn), request, snapshot)
             if same_files and all(_nothing_to_write(p) for p in (plan, *(p for _key, p in siblings))):
                 changed = False
                 written: set[int] = set()
             else:
                 with self._database(read_only=False, deadline=deadline) as conn:
-                    changed, plan, siblings, written = self._write_item(
-                        conn,
-                        deadline,
-                        request.rating_key,
-                        request.parts,
-                        request.wanted,
-                        request.prior,
-                        request.duration_ms,
-                        request.own_prior,
-                        calling,
-                        request.kept_types,
-                        request.keep_plex,
-                        limits=request.limits,
-                        sibling_states=request.siblings,
-                    )
+                    changed, plan, siblings, written = self._write_item(conn, deadline, request)
         except sqlite3.Error as exc:
             raise publish_error_from_sqlite(exc) from exc
         return WriteResult(
@@ -1979,7 +2004,7 @@ class LocalPlexDb(PlexDatabase):
     def _removal_plan(
         self, conn: sqlite3.Connection, request: RemoveOwnRequest, parts: list[Part]
     ) -> tuple[_Plan, frozenset[MarkerType]]:
-        """What ``remove_own_rows`` deletes: the rows of the asked types that aren't ours, and the keys that served them.
+        """What ``remove_own_rows`` deletes: the asked types' rows that aren't ours, and the keys that served them.
 
         A type this app holds a locked marker of is skipped whole. The others lose every row not serving one of
         ``prior``'s times; the item's rows are then numbered again and each part's ``pv:`` key of a removed type is
@@ -1994,12 +2019,7 @@ class LocalPlexDb(PlexDatabase):
             if mtype not in request.types or any(m.locked and m.type is mtype for m in prior):
                 continue
             ours = set(_served_of(prior, mtype))
-            foreign = [
-                r.id
-                for r in rows
-                if r.text == text
-                and _served_times(mtype, r.time_offset, r.end_time_offset, _row_is_final(r.extra_data)) not in ours
-            ]
+            foreign = [r.id for r in rows if r.text == text and _row_served(r, mtype)[:2] not in ours]
             if foreign:
                 removed.add(mtype)
                 gone.update(foreign)
@@ -2087,64 +2107,58 @@ class LocalPlexDb(PlexDatabase):
             raise publish_error_from_sqlite(exc) from exc
 
     def _plans(
-        self,
-        conn: sqlite3.Connection,
-        rating_key: int,
-        tag_id: int,
-        parts: list[Part],
-        wanted: list[Marker],
-        prior: list[Marker],
-        duration_ms: int | None,
-        own_prior: list[Marker],
-        calling_part_ids: set[int],
-        kept_before: frozenset[MarkerType],
-        keep_plex: bool,
-        *,
-        limits: FileLimits | None = None,
-        sibling_states: tuple[SiblingState, ...] = (),
+        self, conn: sqlite3.Connection, tag_id: int, request: WriteRequest, parts: list[Part]
     ) -> tuple[_Plan, list[tuple[int, _Plan]]]:
         """The item's plan, and one per item sharing its files (``_sibling_items``), each from its own rows and parts.
 
-        A type the item keeps as Plex's own (not detected by us) is copied to each item holding the file that has none of it, whichever is written, so
-        every episode of the file shows the intro or credits Plex found (``_borrowed_markers``).
+        A type the item keeps as Plex's own (not detected by us) is copied to each item holding the file that has none
+        of it, whichever is written, so every episode of the file shows the intro or credits Plex found
+        (``_borrowed_markers``).
 
-        A sibling is planned from its own record (``sibling_states``): what this app last left on it and the types it
+        A sibling is planned from its own record (``request.siblings``): what this app last left on it and the types it
         kept there, so its own rows tell ours from Plex's. One without a record (never written since this app wrote
         siblings, or an app older than that) counts what this app left on the item as its own, since they are
         written together, and nothing as kept. Its own copies of the calling parts are its calling parts.
+
+        Args:
+            conn: An open connection to Plex's database.
+            tag_id: Plex's marker tag.
+            request: What to write.
+            parts: The item's parts as this connection reads them (``request.parts`` is the caller's older read).
+
+        Returns:
+            The item's plan, and ``(rating key, plan)`` per item sharing its files.
         """
-        states = {state.rating_key: state for state in sibling_states}
-        calling_files = {p.file for p in parts if p.id in calling_part_ids}
-        # (key, parts, prior, calling part ids, kept before) per item holding the file, the written item first.
-        items = [(rating_key, parts, prior, calling_part_ids, kept_before)]
-        for key, sibling_parts in self._sibling_items(conn, rating_key, parts):
+        states = {state.rating_key: state for state in request.siblings}
+        calling_ids = frozenset(request.calling_part_ids)
+        calling_files = {p.file for p in parts if p.id in calling_ids}
+        items = [_PlannedItem(request.rating_key, parts, request.prior, calling_ids, request.kept_types)]
+        for key, sibling_parts in self._sibling_items(conn, request.rating_key, parts):
             state = states.get(key)
-            sibling_prior, sibling_kept = (state.prior, state.kept_types) if state else (prior, frozenset())
-            sibling_calling = {p.id for p in sibling_parts if p.file in calling_files}
-            items.append((key, sibling_parts, sibling_prior, sibling_calling, sibling_kept))
-
-        def plan_item(item: tuple, item_wanted: list[Marker]) -> _Plan:
-            key, item_parts, item_prior, item_calling, item_kept = item
-            return self._plan(
-                conn, key, tag_id, item_parts, item_wanted, item_prior, duration_ms, own_prior, item_calling,
-                item_kept, keep_plex, limits=limits,
-            )  # fmt: skip
-
-        plans = [plan_item(item, wanted) for item in items]
-        plex_markers = self._plex_markers_kept(conn, tag_id, items, plans, wanted)
-        for index, item in enumerate(items):
-            borrowed = _borrowed_markers(
-                plex_markers, self._item_rows(conn, item[0], tag_id), item[2], plans[index].kept_types
+            items.append(
+                _PlannedItem(
+                    rating_key=key,
+                    parts=sibling_parts,
+                    prior=state.prior if state else request.prior,
+                    calling_part_ids=frozenset(p.id for p in sibling_parts if p.file in calling_files),
+                    kept_before=state.kept_types if state else frozenset(),
+                )
             )
+
+        plans = [self._plan(conn, tag_id, request, item, request.wanted) for item in items]
+        plex_markers = self._plex_markers_kept(conn, tag_id, items, plans, request.wanted)
+        for index, item in enumerate(items):
+            rows = self._item_rows(conn, item.rating_key, tag_id)
+            borrowed = _borrowed_markers(plex_markers, rows, item.prior, plans[index].kept_types)
             if borrowed:
-                plans[index] = plan_item(item, wanted + borrowed)
-        return plans[0], [(item[0], plan) for item, plan in zip(items[1:], plans[1:], strict=True)]
+                plans[index] = self._plan(conn, tag_id, request, item, request.wanted + borrowed)
+        return plans[0], [(item.rating_key, plan) for item, plan in zip(items[1:], plans[1:], strict=True)]
 
     def _plex_markers_kept(
         self,
         conn: sqlite3.Connection,
         tag_id: int,
-        items: list[tuple],
+        items: list[_PlannedItem],
         plans: list[_Plan],
         wanted: list[Marker],
     ) -> list[Marker]:
@@ -2157,11 +2171,11 @@ class LocalPlexDb(PlexDatabase):
         have = {m.type for m in wanted}
         source: dict[MarkerType, int] = {}
         for item, plan in zip(items, plans, strict=True):
-            rows = self._item_rows(conn, item[0], tag_id)
-            ours = {m.type for m in item[2]}
+            rows = self._item_rows(conn, item.rating_key, tag_id)
+            ours = {m.type for m in item.prior}
             plex_own = {mtype for mtype, text in _TYPE_TEXT.items() if any(r.text == text for r in rows)} - ours
             for mtype in (plan.kept_types | plex_own) - have:
-                source.setdefault(mtype, item[0])
+                source.setdefault(mtype, item.rating_key)
         out: list[Marker] = []
         for mtype, key in source.items():
             rows = self._item_rows(conn, key, tag_id)
@@ -2173,58 +2187,62 @@ class LocalPlexDb(PlexDatabase):
     def _plan(
         self,
         conn: sqlite3.Connection,
-        rating_key: int,
         tag_id: int,
-        parts: list[Part],
+        request: WriteRequest,
+        item: _PlannedItem,
         wanted: list[Marker],
-        prior: list[Marker],
-        duration_ms: int | None,
-        own_prior: list[Marker],
-        calling_part_ids: set[int],
-        kept_before: frozenset[MarkerType],
-        keep_plex: bool,
-        *,
-        limits: FileLimits | None = None,
     ) -> _Plan:
-        wanted = _fit_to_server_length(wanted, parts, calling_part_ids, duration_ms, limits.size if limits else None)
-        rows = self._item_rows(conn, rating_key, tag_id)
-        # A marker the user adjusted or locked wins over "Keep Plex's", so a locked
-        # type is written even where the setting would have left Plex's own rows in place.
+        """What the write changes on one item.
+
+        Args:
+            conn: An open connection to Plex's database.
+            tag_id: Plex's marker tag.
+            request: The write this item is part of.
+            item: The item, with its own parts and record.
+            wanted: The markers this item should show: the request's, plus Plex's own of a type it borrows from
+                another item holding the same file.
+        """
+        parts, duration_ms, limits = item.parts, request.duration_ms, request.limits
+        wanted = _fit_to_server_length(
+            wanted, parts, item.calling_part_ids, duration_ms, limits.size if limits else None
+        )
+        rows = self._item_rows(conn, item.rating_key, tag_id)
+        # A marker the user adjusted or locked wins over "Keep Plex's", so a locked type is written even where the
+        # setting would have left Plex's own rows in place.
         locked = frozenset(m.type for m in wanted if m.locked)
         stale = _types_not_made_for_file(rows, parts)
-        would_keep = _kept_types(rows, wanted, prior, own_prior, kept_before, keep_plex, limits=limits, stale=stale)
-        # What the setting would have kept were Plex's rows made for this file: those ours replace because they weren't.
-        replaced_stale = (
-            _kept_types(rows, wanted, prior, own_prior, kept_before, keep_plex, limits=limits) - would_keep - locked
-            if stale
-            else frozenset()
+        setting_keeps = functools.partial(
+            _kept_types,
+            rows,
+            wanted,
+            item.prior,
+            request.own_prior,
+            item.kept_before,
+            request.keep_plex,
+            limits=limits,
         )
+        would_keep = setting_keeps(stale=stale)
+        # What the setting would have kept were Plex's rows made for this file: those ours replace because they weren't.
+        replaced_stale = setting_keeps() - would_keep - locked if stale else frozenset()
         kept_types = would_keep - locked
         # Plex's rows of a kept type, and the pv: key it rebuilds them from, are left exactly as they are.
         wanted = [m for m in wanted if m.type not in kept_types]
-        prior = [m for m in prior if m.type not in kept_types]
+        prior = [m for m in item.prior if m.type not in kept_types]
         wanted_types = {m.type for m in wanted}
-        refresh_final = _refresh_final_types(parts, wanted, duration_ms, keep_plex)
+        refresh_final = _refresh_final_types(parts, wanted, duration_ms, request.keep_plex)
         replaced: set[str] = set()
         for mtype in wanted_types:
             # Rows already serving exactly the wanted times stay as they are, unless only their final flag is stale.
-            text = _TYPE_TEXT[mtype]
-            current = _rows_served_with_final(rows, mtype)
-            if [(start, end) for start, end, _final in current] != _served_of(wanted, mtype):
-                replaced.add(text)
-            elif mtype in refresh_final and current != _served_with_final(wanted, mtype, duration_ms):
-                replaced.add(text)
+            if _rows_served(rows, mtype) != _served_of(wanted, mtype) or (
+                mtype in refresh_final
+                and _rows_served_with_final(rows, mtype) != _served_with_final(wanted, mtype, duration_ms)
+            ):
+                replaced.add(_TYPE_TEXT[mtype])
         for mtype in {m.type for m in prior} - wanted_types:
             # A type we no longer show: its rows go only while they still serve exactly what we published. Compared
             # in served time (each row with its own pv:final), so a file whose duration changed since still matches.
-            text = _TYPE_TEXT[mtype]
-            served_now = sorted(
-                _served_times(mtype, r.time_offset, r.end_time_offset, _row_is_final(r.extra_data))
-                for r in rows
-                if r.text == text
-            )
-            if served_now == _served_of(prior, mtype):
-                replaced.add(text)
+            if _rows_served(rows, mtype) == _served_of(prior, mtype):
+                replaced.add(_TYPE_TEXT[mtype])
         ours = [(_TYPE_TEXT[m.type], *_stored_row(m, duration_ms)) for m in wanted if _TYPE_TEXT[m.type] in replaced]
         kept = [r for r in rows if r.text not in replaced]
         # Plex numbers all marker rows of an item by text, then start (as every native row does).
@@ -2239,14 +2257,14 @@ class LocalPlexDb(PlexDatabase):
                 inserts.append((index, *entry))
         managed = wanted_types | {m.type for m in prior}
         # Types the calling file published to the item it belonged to before a merge or split, not desired here.
-        own_types = {m.type for m in own_prior} - wanted_types
+        own_types = {m.type for m in request.own_prior} - wanted_types
         part_updates = []
         for part in parts:
             extra = merge_part_extra_data(
                 part.extra_data, wanted, managed, duration_ms, previous=prior, refresh_final=refresh_final
             )
-            if own_types and part.id in calling_part_ids:
-                extra = merge_part_extra_data(extra, [], own_types, duration_ms, previous=own_prior)
+            if own_types and part.id in item.calling_part_ids:
+                extra = merge_part_extra_data(extra, [], own_types, duration_ms, previous=request.own_prior)
             if not _same_extra_data(extra, part.extra_data):
                 part_updates.append((extra, part.id))
         return _Plan(
@@ -2301,21 +2319,7 @@ class LocalPlexDb(PlexDatabase):
                 lock.stop_waiting_for_plex(gave_up=gave_up)
 
     def _write_item(
-        self,
-        conn: sqlite3.Connection,
-        deadline: float,
-        rating_key: int,
-        parts: list[Part],
-        wanted: list[Marker],
-        prior: list[Marker],
-        duration_ms: int | None,
-        own_prior: list[Marker],
-        calling_part_ids: set[int],
-        kept_before: frozenset[MarkerType],
-        keep_plex: bool,
-        *,
-        limits: FileLimits | None = None,
-        sibling_states: tuple[SiblingState, ...] = (),
+        self, conn: sqlite3.Connection, deadline: float, request: WriteRequest
     ) -> tuple[bool, _Plan, list[tuple[int, _Plan]], set[int]]:
         """Write one item, and the items sharing its files (``_plans``), in one transaction.
 
@@ -2324,32 +2328,17 @@ class LocalPlexDb(PlexDatabase):
             under the lock, and the rating keys whose plan was written.
         """
         # BEGIN IMMEDIATE can wait the rest of the call's deadline — exactly while Plex is writing, often to this item.
-        # Everything we merge is re-read after it, or Plex's fresh extra_data keys would be overwritten from a stale read.
+        # Everything we merge is re-read after it, or Plex's fresh extra_data keys would be overwritten from a stale
+        # read.
         self._begin_write(conn, deadline)
         try:
             self._check_schema(conn)
             tag_id = self._marker_tag_id(conn)
-            fresh = self._item_parts(conn, rating_key)
-            if not _same_files(fresh, parts):
-                raise PublishError(
-                    "Plex changed this item's files while this app was writing; trying again on the next job"
-                )
-            plan, siblings = self._plans(
-                conn,
-                rating_key,
-                tag_id,
-                fresh,
-                wanted,
-                prior,
-                duration_ms,
-                own_prior,
-                calling_part_ids,
-                kept_before,
-                keep_plex,
-                limits=limits,
-                sibling_states=sibling_states,
-            )
-            to_write = [(key, p) for key, p in ((rating_key, plan), *siblings) if not _nothing_to_write(p)]
+            fresh = self._item_parts(conn, request.rating_key)
+            if not _same_files(fresh, request.parts):
+                raise PublishError(f"Plex changed this item's files while this app was writing; {NEXT_RUN}")
+            plan, siblings = self._plans(conn, tag_id, request, fresh)
+            to_write = [(key, p) for key, p in ((request.rating_key, plan), *siblings) if not _nothing_to_write(p)]
             if not to_write:
                 conn.execute("ROLLBACK")
                 return False, plan, siblings, set()
@@ -2357,12 +2346,12 @@ class LocalPlexDb(PlexDatabase):
             for key, item_plan in to_write:
                 self._apply_plan(conn, key, tag_id, item_plan, created_at)
             conn.execute("COMMIT")
-            also = [key for key, _plan in to_write if key != rating_key]
+            also = [key for key, _plan in to_write if key != request.rating_key]
             if also:
                 logger.info(
                     "Plex {}: item(s) {} hold the same file as item {} (one file, several episodes); "
                     "wrote their markers too",
-                    self._label, ", ".join(map(str, also)), rating_key,
+                    self._label, ", ".join(map(str, also)), request.rating_key,
                 )  # fmt: skip
             return True, plan, siblings, {key for key, _plan in to_write}
         except BaseException:
@@ -2392,22 +2381,6 @@ class LocalPlexDb(PlexDatabase):
         conn.executemany("UPDATE taggings SET [index]=? WHERE id=?", plan.reindex)
         conn.executemany("UPDATE media_parts SET extra_data=? WHERE id=?", plan.part_updates)
 
-    @staticmethod
-    def _served_on(conn: sqlite3.Connection, tag_id: int, rating_key: int) -> dict[MarkerType, list[tuple[int, int]]]:
-        """Per type, the served times of the item's marker rows."""
-        rows = conn.execute(
-            "SELECT text, time_offset, end_time_offset, extra_data FROM taggings WHERE metadata_item_id=? AND +tag_id=?",
-            (rating_key, tag_id),
-        ).fetchall()
-        return {
-            mtype: [
-                _served_times(mtype, start, end, _row_is_final(extra))
-                for text, start, end, extra in rows
-                if text == name
-            ]
-            for mtype, name in _TYPE_TEXT.items()
-        }
-
     def _shown_in(
         self,
         conn: sqlite3.Connection,
@@ -2423,7 +2396,8 @@ class LocalPlexDb(PlexDatabase):
         """
         if not self._item_exists(conn, rating_key):
             return Shown.GONE, []
-        served = self._served_on(conn, tag_id, rating_key)
+        rows = self._item_rows(conn, rating_key, tag_id)
+        served = {mtype: _rows_served(rows, mtype) for mtype in _TYPE_TEXT}
         parts = self._item_parts(conn, rating_key)
         if item_files is not None and _version_files(parts) != tuple(item_files):
             return Shown.VERSIONS_CHANGED, parts
@@ -2438,7 +2412,7 @@ class PlexMarkerPublisher(MarkerPublisher):
     supported_types = frozenset({MarkerType.INTRO, MarkerType.CREDITS})
     name = "plex_db"
     # One SQLite transaction per write — but __init__ takes this from the database half: a write through the
-    # Plex marker agent can lose its answer after that transaction committed.
+    # Plex database node can lose its answer after that transaction committed.
     atomic_writes = True
 
     def __init__(
@@ -2474,7 +2448,7 @@ class PlexMarkerPublisher(MarkerPublisher):
                 ``BUSY_TIMEOUT_S``. The Inspector's publish-now path shortens it, since a job's wait alone outlasts the
                 deadline a web request may take.
             db: Where the database work runs. The default opens the file this process can see; a server with a Plex
-                marker agent gets ``plex_remote.RemotePlexDb`` instead (``publishers.factory``).
+                Plex database node gets ``plex_remote.RemotePlexDb`` instead (``publishers.factory``).
         """
         self._server = server
         self._config = config
@@ -2486,7 +2460,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         self._ui_details = ui_details
         self._db_timeout_s = db_timeout_s
         self._db = db or LocalPlexDb(self.db_path, label=config.name, mountinfo_path=mountinfo_path)
-        # A write through the Plex marker agent can fail with its answer lost after the transaction committed, so
+        # A write through the Plex database node can fail with its answer lost after the transaction committed, so
         # that publisher is not atomic and its record of what is ours is unknown after a failure.
         self.atomic_writes = self._db.atomic_writes
         self._live_files: dict[str, tuple[str, ...]] = {}
@@ -2515,10 +2489,14 @@ class PlexMarkerPublisher(MarkerPublisher):
     def db_path(self) -> str | None:
         """DB path as this app sees it, or None when the Plex config folder isn't set.
 
-        With a Plex marker agent the file is on Plex's machine and this path is not opened: the agent reports its own
+        With a Plex database node the file is on Plex's machine and this path is not opened: the node reports its own
         (``capability().details["db_path"]``).
         """
         return self.db_path_for(self._config)
+
+    def project(self, markers: Iterable[Marker]) -> list[Marker]:
+        """Keep the types Plex shows, at the times it can show them (:func:`shown_by_plex`), ordered by start."""
+        return super().project(shown_by_plex(markers))
 
     def _live_settings(self) -> ServerMarkersSettings:
         return self._settings_provider() if self._settings_provider is not None else self._settings
@@ -2526,7 +2504,7 @@ class PlexMarkerPublisher(MarkerPublisher):
     def _local_checks(self, *, deadline: float, trust_recent: bool = False) -> CapabilityReport:
         """Settings (read live when a ``settings_provider`` was given), then the database's own file checks.
 
-        The file checks run where the database is: in this process, or on the Plex marker agent (``PlexDatabase``).
+        The file checks run where the database is: in this process, or on the Plex database node (``PlexDatabase``).
         Neither needs a Plex connection.
 
         Args:
@@ -2556,12 +2534,12 @@ class PlexMarkerPublisher(MarkerPublisher):
                         _ready_file_checks[key] = (time.monotonic(), report)
                     else:
                         _ready_file_checks.pop(key, None)
-        return self._another_plexs_agent(report) or report
+        return self._another_plexs_node(report) or report
 
-    def _another_plexs_agent(self, report: CapabilityReport) -> CapabilityReport | None:
-        """Refuse an agent that is next to a different Plex than this server (a mistyped address).
+    def _another_plexs_node(self, report: CapabilityReport) -> CapabilityReport | None:
+        """Refuse a node that is next to a different Plex than this server (a mistyped address).
 
-        Both sides name Plex's own machine identifier — this app from the server it is connected to, the agent from
+        Both sides name Plex's own machine identifier — this app from the server it is connected to, the node from
         the preferences of the Plex whose database it would write (``plex_machine_identifier``: Preferences.xml, the
         registry on Windows, a property list on macOS). Anything else would write one Plex's markers into
         another Plex's database. Silence isn't proof: when either side doesn't say, the write goes ahead.
@@ -2571,7 +2549,7 @@ class PlexMarkerPublisher(MarkerPublisher):
 
         Returns:
             The refusal, with ``details["agent"]["wrong_plex"]`` set, or None when the two identifiers match or one
-            of them is unknown. The flag is what the Setup Health row reads: an agent that answered and was refused
+            of them is unknown. The flag is what the Setup Health row reads: a node that answered and was refused
             anyway is otherwise indistinguishable from one whose answer simply couldn't be decoded, and telling the
             user to check a correct address would send them after the wrong thing.
         """
@@ -2587,14 +2565,14 @@ class PlexMarkerPublisher(MarkerPublisher):
             {**report.details, "agent": {**agent, "wrong_plex": True}},
         )
 
-    def _through_the_agent(self, local: CapabilityReport) -> CapabilityReport | None:
-        """The database half's refusal, said about the agent's container instead of about this app (``node_wording``).
+    def _through_the_node(self, local: CapabilityReport) -> CapabilityReport | None:
+        """The database half's refusal, said about the node's container instead of about this app (``node_wording``).
 
         Args:
             local: What the database half answered.
 
         Returns:
-            The same state and details with the agent's wording, or None when no agent ran the check, or its answer
+            The same state and details with the node's wording, or None when no node ran the check, or its answer
             says nothing about where the app runs. Plex not holding the file open is left to :meth:`capability`,
             which tells "Plex stopped" from "a different file" by asking Plex.
         """
@@ -2606,18 +2584,18 @@ class PlexMarkerPublisher(MarkerPublisher):
     def capability(self) -> CapabilityReport:
         """Check settings, DB location and lock sharing, Plex Pass, schema and the marker tag row."""
         local = self._local_checks(deadline=self._db_deadline())
-        # The agent's own problems (unreachable, wrong key, wrong version, the wrong Plex) are about the agent, not
+        # The node's own problems (unreachable, wrong key, wrong version, the wrong Plex) are about the node, not
         # about where a database file sits, so they are never reworded as the same-host advice below.
         if local.state is Capability.AGENT_UNAVAILABLE:
             return local
-        through_agent = self._through_the_agent(local)
-        if through_agent is not None:
-            return through_agent
+        through_node = self._through_the_node(local)
+        if through_node is not None:
+            return through_node
         if local.details.get("lock_holder") is False:
             status = self._server.get_server_status()
             if status is None:
                 return local
-            # With an agent the path is the one IT sees; this app sees no database at all.
+            # With a node the path is the one IT sees; this app sees no database at all.
             whose = "the Plex database node sees" if local.details.get("agent") else "this app sees"
             return CapabilityReport(
                 Capability.NEEDS_LOCAL_DB,
@@ -2651,7 +2629,7 @@ class PlexMarkerPublisher(MarkerPublisher):
 
     def _local_candidates(self, plex_path: str) -> list[str]:
         # Imported here, not at module level: the server layer pulls in the whole app, and the database half of
-        # this module (``LocalPlexDb``) runs in the Plex marker agent's small image, which has none of it.
+        # this module (``LocalPlexDb``) runs in the Plex database node's small image, which has none of it.
         from ...servers.ownership import apply_path_mappings
 
         return apply_path_mappings(plex_path, list(self._config.path_mappings or [])) or [plex_path]
@@ -2718,7 +2696,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         kept_types: frozenset[MarkerType] = frozenset(),
         limits: FileLimits | None = None,
     ) -> list[Marker]:
-        """Make this item show its desired marker set (see ``_desired``) in ``taggings`` and every part's ``extra_data``.
+        """Make this item show its desired marker set (``_desired``) in ``taggings`` and every part's ``extra_data``.
 
         What to write is decided here; the database work runs where the file is (``PlexDatabase``).
 
@@ -2726,8 +2704,8 @@ class PlexMarkerPublisher(MarkerPublisher):
         own rows of those types stay. A desired type replaces whatever rows the item has of that type, except a type
         kept as Plex's own while the server is set to "Keep Plex's" (see ``_kept_types``; never one whose every row of
         Plex's can't be right for the file's ``limits``) — a type the user locked is written even then, and reported in
-        ``last_replaced_own_types``. Rows and keys that already
-        serve the desired times stay, unless only their credits ``final`` flag is stale (see ``_refresh_final_types``).
+        ``last_replaced_own_types``. Rows and keys that already serve the desired times stay, unless only their credits
+        ``final`` flag is stale (see ``_refresh_final_types``).
 
         Returns:
             The desired set now on the item, kept types left out (see ``MarkerPublisher.write``).
@@ -2754,11 +2732,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         rating_key = _rating_key(item_id)
         deadline = self._db_deadline()
         # capability() is cached per job; these checks (lock probe included) guard every write on their own.
-        local = self._local_checks(deadline=deadline)
-        if not local.ready:
-            # A lock probe that gave up on a busy database stays one, so the job retries the file.
-            failure = DatabaseBusyError if local.details.get("db_busy") else PublishError
-            raise failure(local.message, state=local.state)
+        raise_unless_ready(self._local_checks(deadline=deadline))
         item = self._db.read_item(rating_key, deadline=deadline)
         if not item.exists:
             raise ItemNotFoundError(f"Plex item {rating_key} not found in the database")
@@ -2791,7 +2765,8 @@ class PlexMarkerPublisher(MarkerPublisher):
         )
         if result.replaced_stale:
             logger.info(
-                "Plex {}: item {} showed Plex's own {}, detected for an earlier file at its path; replaced with this app's",
+                "Plex {}: item {} showed Plex's own {}, detected for an earlier file at its path; replaced with this "
+                "app's",
                 self._config.name,
                 rating_key,
                 " and ".join(t.value for t in MarkerType if t in result.replaced_stale),
@@ -2834,9 +2809,8 @@ class PlexMarkerPublisher(MarkerPublisher):
         Args:
             item_id: The Plex item's rating key.
             types: The marker types to remove Plex's own rows of.
-            previous: What this app last left on that item. None reads markers.db's record of the item
-                (``item_record``); without one nothing is provably ours and nothing is removed. An empty list is a record
-                that this app sent nothing.
+            previous: What this app last left on that item. None (no record of it) is refused, since nothing is
+                provably ours then; an empty list is a record that this app sent nothing.
 
         Returns:
             The types that had rows removed (empty when Plex had none that weren't ours).
@@ -2854,10 +2828,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         rating_key = _rating_key(item_id)
         deadline = self._db_deadline()
         report = self._db.file_checks(deadline=deadline)
-        report = self._another_plexs_agent(report) or report
-        if not report.ready:
-            failure = DatabaseBusyError if report.details.get("db_busy") else PublishError
-            raise failure(report.message, state=report.state)
+        raise_unless_ready(self._another_plexs_node(report) or report)
         item = self._db.read_item(rating_key, deadline=deadline)
         if not item.exists:
             raise ItemNotFoundError(f"Plex item {rating_key} not found in the database")
@@ -2865,9 +2836,6 @@ class PlexMarkerPublisher(MarkerPublisher):
             raise ItemNotFoundError(
                 f"Plex has no live files for this item ({rating_key}): they're deleted or in Plex's trash"
             )
-        if previous is None:
-            record = self._item_record(item_id) if self._item_record else None
-            previous = list(record.markers) if record else None
         prior = self.project(previous) if previous is not None else None
         removed = self._db.remove_own_rows(
             RemoveOwnRequest(rating_key, item.parts, frozenset(types), prior), deadline=deadline
@@ -2906,7 +2874,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         See ``_types_not_made_for_file`` for the rule.
 
         Read from Plex's database with the same lock proof and read-only connection as a write, locally or through the
-        Plex marker agent, waiting at most :data:`STALE_READ_WAIT_S` for its locks, or this publisher's
+        Plex database node, waiting at most :data:`STALE_READ_WAIT_S` for its locks, or this publisher's
         ``db_timeout_s`` when that is shorter (the Inspector's), and less once the job is cancelled
         (``base.cancellable_waits``).
 
@@ -2914,7 +2882,7 @@ class PlexMarkerPublisher(MarkerPublisher):
             item_id: Plex rating key.
 
         Returns:
-            Those types; None when the database can't be read here or an agent older than this answer can't tell.
+            Those types; None when the database can't be read here or a node older than this answer can't tell.
         """
         try:
             rating_key = _rating_key(item_id)
@@ -2922,7 +2890,7 @@ class PlexMarkerPublisher(MarkerPublisher):
             if not self._local_checks(deadline=deadline, trust_recent=True).ready:
                 return None
             stale = self._db.read_item(rating_key, deadline=deadline).stale_types
-            # Only an agent older than the answer reads the item without it.
+            # Only a node older than the answer reads the item without it.
             self.stale_types_unanswerable = stale is None
             return stale
         except PublishError as exc:
@@ -3001,9 +2969,10 @@ class PlexMarkerPublisher(MarkerPublisher):
     def shows_many(
         self, items: list[ReadBackItem], *, cancel_check: Callable[[], bool] | None = None
     ) -> dict[str, Shown | None]:
-        """``shows`` for many items with a single read-back's lock footprint: the settings, database files and lock proof
-        once, then one read-only connection per item (the schema checked on the first), the lock free for a moment
-        between them.
+        """``shows`` for many items with a single read-back's lock footprint.
+
+        The settings, database files and lock are checked once, then each item has its own read-only connection (the
+        schema checked on the first), the lock free for a moment between them.
 
         Args:
             items: ``(item_id, ours, kept_types, item_files)`` per item.
@@ -3011,9 +2980,11 @@ class PlexMarkerPublisher(MarkerPublisher):
 
         Returns:
             Per item id read: how its rows compare. None for an id that isn't a Plex rating key and for an item whose
-            read failed (a row this code can't read, SQLite busy); every item left is None once the database can't be
-            shared or read at all (not local, Plex stopped, schema changed, the lock busy past its deadline). An id
-            that isn't a rating key is answered before the read starts, so a cancelled call still reports it.
+            read failed (a row this code can't read, SQLite busy). Once the database can't be shared or read at all
+            (not local, Plex stopped, schema changed, the lock busy past its deadline) the next
+            ``UNREADABLE_IN_A_ROW`` items are None and the rest are left out, so ``stopped_unreadable`` tells the
+            caller. An id that isn't a rating key is answered before the read starts, so a cancelled call still
+            reports it.
         """
         out: dict[str, Shown | None] = {}
         self._live_files = {}
@@ -3023,7 +2994,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         local = self._local_checks(deadline=self._db_deadline(), trust_recent=True)
         if not local.ready:
             logger.debug("Plex {}: couldn't read {} item(s) back: {}", self._config.name, len(items), local.state.value)
-            return {item_id: None for item_id, *_ in items}
+            return {item_id: None for item_id, *_ in items[:UNREADABLE_IN_A_ROW]}
         asked: list[str] = []
         asks: list[ShownAsk] = []
         for item_id, ours, kept_types, item_files in items:
@@ -3042,7 +3013,8 @@ class PlexMarkerPublisher(MarkerPublisher):
                 # keeps what the first one found (``live_files``).
                 self._live_files[item_id] = self._local_files(answer.version_files)
         if batch.unreadable:
-            out.update({item_id: None for item_id in asked[len(batch.answers) :]})
+            unread = asked[len(batch.answers) :]
+            out.update({item_id: None for item_id in unread[:UNREADABLE_IN_A_ROW]})
         siblings = {
             item_id: answer.siblings
             for item_id, answer in zip(asked, batch.answers, strict=False)

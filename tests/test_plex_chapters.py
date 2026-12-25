@@ -15,17 +15,21 @@ import pytest
 from PIL import Image
 
 from media_preview_generator.markers.publishers import plex_chapters, plex_db
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
+from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, DatabaseBusyError
 from media_preview_generator.markers.publishers.plex_chapters import (
+    ChapterCode,
     ChapterError,
     LocalChapters,
     _remote,
+    chapter_images_folder,
     chapter_url,
+    is_our_chapter_url,
     target_from_json,
     target_to_json,
     verify_chapters,
 )
-from media_preview_generator.markers.publishers.plex_remote import error_from_json, error_to_json
+from media_preview_generator.markers.publishers.plex_remote import AgentClient, error_from_json, error_to_json
+from media_preview_generator.markers.settings import ServerMarkersSettings
 from media_preview_generator.processing.chapters import _failure
 
 VERSION = "1.43.4.10903-e5521bd8c"
@@ -117,6 +121,21 @@ def test_register_changes_only_existing_chapter_thumb_urls_and_is_idempotent(bac
     assert before[2] == after[2]
     backend.register(read(backend), revisions, VERSION, deadline=time.monotonic() + 3)
     assert rows(backend) == after
+
+
+def test_a_busy_lock_check_stays_a_busy_database(backend, monkeypatch):
+    """A passing lock is worth another try; as an ordinary refusal it reads like a folder to fix."""
+    busy = "Another task is still using this Plex database; trying again on the next job"
+
+    def gave_up(*_a, **_kw):
+        raise DatabaseBusyError(busy, state=Capability.UNREACHABLE)
+
+    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", gave_up)
+    with pytest.raises(DatabaseBusyError) as caught:
+        read(backend)
+    assert (str(caught.value), caught.value.state) == (busy, Capability.UNREACHABLE)
+    report = backend.capability(MACHINE, VERSION, deadline=time.monotonic() + 3)
+    assert (report.state, report.message, report.details) == (Capability.UNREACHABLE, busy, {"db_busy": True})
 
 
 @pytest.mark.parametrize(
@@ -218,6 +237,36 @@ def test_every_image_must_be_valid_before_first_write(backend, tmp_path, bad_ima
     assert rows(backend) == before
 
 
+@pytest.mark.parametrize(
+    "limit, size, message",
+    [
+        pytest.param("bytes", None, "is over the size limit", id="one-byte-over"),
+        pytest.param("width", (8193, 1), "isn't a JPEG this app can read", id="too-wide"),
+        pytest.param("height", (1, 8193), "isn't a JPEG this app can read", id="too-tall"),
+        pytest.param("pixels", (4001, 4000), "isn't a JPEG this app can read", id="too-many-pixels"),
+    ],
+)
+def test_an_oversized_image_is_never_registered(backend, monkeypatch, limit, size, message):
+    target = read(backend)
+    folder, revisions = images(backend)
+    path = folder / "chapter2.jpg"
+    if limit == "bytes":
+        largest = max(len((folder / f"chapter{index}.jpg").read_bytes()) for index in revisions)
+        monkeypatch.setattr(plex_chapters, "MAX_JPEG_BYTES", largest)
+        data = path.read_bytes()
+        path.write_bytes(data + b"\0" * (largest + 1 - len(data)))  # a JPEG decoder ignores trailing bytes
+    else:
+        Image.new("RGB", size).save(path, "JPEG")
+    revisions[2] = hashlib.sha256(path.read_bytes()).hexdigest()
+    before = rows(backend)
+
+    with pytest.raises(ChapterError, match=message) as caught:
+        backend.register(target, revisions, VERSION, deadline=time.monotonic() + 30)
+
+    assert caught.value.code == ChapterCode.REGISTRATION
+    assert rows(backend) == before
+
+
 def test_plex_media_symlink_can_target_a_separate_mounted_disk(backend, tmp_path):
     target = read(backend)
     _, revisions = images(backend)
@@ -280,7 +329,7 @@ class TestImageRefusalsNameTheCheck:
         Image.new("RGB", (32, 18), "red").save(folder / "chapter1.jpg", "PNG")
         revisions[1] = hashlib.sha256((folder / "chapter1.jpg").read_bytes()).hexdigest()
 
-        with pytest.raises(ChapterError, match="isn't a JPEG the node can read"):
+        with pytest.raises(ChapterError, match="isn't a JPEG this app can read"):
             backend.register(target, revisions, VERSION, deadline=time.monotonic() + 3)
 
 
@@ -530,7 +579,7 @@ def test_error_retry_classification_roundtrips():
 
 @pytest.mark.parametrize("capabilities,machine", [([], MACHINE), (["chapters_v1"], "other")])
 def test_remote_refuses_old_or_wrong_helper_before_sending_operation(capabilities, machine):
-    class Client:
+    class Client(AgentClient):
         name, url, version = "Plex box", "http://plex-host.lan:9494", "1.0.4"
 
         def __init__(self):
@@ -555,8 +604,11 @@ def test_a_node_that_cant_say_which_plex_it_is_beside_answers_for_itself():
     and it refuses every operation itself until it can prove which Plex it is beside."""
     sent = []
 
-    class Client:
+    class Client(AgentClient):
         capabilities = ["chapters_v1"]
+
+        def __init__(self):
+            pass
 
         def ping(self, *, timeout):
             return {"machine_identifier": ""}
@@ -622,9 +674,12 @@ class TestTheWriterNamesWhatItCantWriteBeforeWhichPlex:
 def test_remote_names_the_node_update_a_newer_plex_needs(agent_version, pms_version, refused):
     sent = []
 
-    class Client:
+    class Client(AgentClient):
         capabilities = ["chapters_v1"]
         version = agent_version
+
+        def __init__(self):
+            pass
 
         def describe(self):
             return "Plex box"
@@ -713,16 +768,20 @@ def test_images_are_decoded_before_plexs_write_lock_is_taken(backend, monkeypatc
     assert order == ["images", "begin"]
 
 
-def test_an_image_replaced_after_validation_is_refused_inside_the_transaction(backend):
+def test_an_image_replaced_after_validation_is_refused_inside_the_transaction(backend, monkeypatch):
     target = read(backend)
     folder, revisions = images(backend)
-    seen = backend._images(target, revisions, deadline=time.monotonic() + 3)
     before = rows(backend)
+    real_begin = backend.database._begin_write
 
-    (folder / "chapter1.jpg").write_bytes((folder / "chapter1.jpg").read_bytes() + b"\0")
+    def replaced_after_validation(*args, **kwargs):
+        (folder / "chapter1.jpg").write_bytes((folder / "chapter1.jpg").read_bytes() + b"\0")
+        return real_begin(*args, **kwargs)
+
+    monkeypatch.setattr(backend.database, "_begin_write", replaced_after_validation)
 
     with pytest.raises(ChapterError, match="Chapter 1 image"):
-        backend._images_unchanged(target, seen)
+        backend.register(target, revisions, VERSION, deadline=time.monotonic() + 3)
     assert rows(backend) == before
 
 
@@ -894,7 +953,15 @@ class TestThroughANodeTheAppsFolderMustBeThisPlexs:
     def _context(folder, monkeypatch):
         from media_preview_generator.markers.publishers import plex_chapters
 
-        settings = SimpleNamespace(agent_enabled=True, agent_url="http://plex-host:9494", agent_token="k" * 32)
+        settings = ServerMarkersSettings(
+            enabled=False,
+            library_ids=None,
+            db_write_confirmed_at=None,
+            on_plex_redetect="restore",
+            agent_enabled=True,
+            agent_url="http://plex-host:9494",
+            agent_token="k" * 32,
+        )
         monkeypatch.setattr(plex_chapters, "load_server", lambda *_a: settings)
         monkeypatch.setattr(plex_chapters, "node_refusal", lambda *_a: None)
         server = MagicMock()
@@ -937,3 +1004,132 @@ def test_node_logs_why_it_refused_a_registration(backend, monkeypatch, loguru_ca
         and "isn't the image the app wrote" in r.getMessage()
         for r in loguru_caplog.records
     )
+
+
+@pytest.mark.parametrize("sent", [None, "", "a_code_from_a_newer_node"])
+def test_a_code_this_app_doesnt_know_is_a_registration_failure(sent):
+    raw = {"kind": "chapter", "message": "refused", "code": sent, "state": None}
+    assert error_from_json(raw).code is ChapterCode.REGISTRATION
+
+
+def test_a_mistyped_code_is_refused_when_raised():
+    with pytest.raises(ValueError):
+        ChapterError("refused", code="pending-index")
+
+
+@pytest.mark.parametrize(
+    "on_node,who,other", [(False, "this app", "node"), (True, "the Plex database node", "this app")]
+)
+class TestImageRefusalsNameWhoReadsThem:
+    """Without a Plex database node, the refusals never mention one."""
+
+    def _refusal(self, backend, on_node, monkeypatch, errno_error):
+        backend._on_node = on_node
+        target = read(backend)
+        _folder, revisions = images(backend)
+
+        def fail(path, *args, **kwargs):
+            raise errno_error
+
+        monkeypatch.setattr(Path, "open", fail)
+        with pytest.raises(ChapterError) as caught:
+            backend.register(target, revisions, VERSION, deadline=time.monotonic() + 3)
+        return str(caught.value)
+
+    @pytest.mark.parametrize("error", [PermissionError(13, "Permission denied"), OSError(5, "Input/output error")])
+    def test_an_image_that_cant_be_read(self, backend, monkeypatch, on_node, who, other, error):
+        message = self._refusal(backend, on_node, monkeypatch, error)
+        assert message.lower().startswith(who.lower())
+        assert other not in message.lower()
+
+    def test_an_image_that_isnt_a_jpeg(self, backend, on_node, who, other):
+        backend._on_node = on_node
+        target = read(backend)
+        folder, revisions = images(backend)
+        Image.new("RGB", (32, 18), "red").save(folder / "chapter1.jpg", "PNG")
+        revisions[1] = hashlib.sha256((folder / "chapter1.jpg").read_bytes()).hexdigest()
+        with pytest.raises(ChapterError, match=f"isn't a JPEG {who} can read"):
+            backend.register(target, revisions, VERSION, deadline=time.monotonic() + 3)
+
+
+@pytest.mark.parametrize("bundle_hash", ["a" * 40, "123" + "b" * 40])
+def test_chapter_images_folder_is_inside_plexs_media_folder(bundle_hash):
+    folder = chapter_images_folder("/plex", bundle_hash)
+    assert folder == Path("/plex/Media/localhost", bundle_hash[0], f"{bundle_hash[1:]}.bundle", "Contents/Chapters")
+
+
+@pytest.mark.parametrize("bundle_hash", ["", "a" * 39, "../" + "a" * 40, "a" * 39 + "/", "1234567" + "a" * 40])
+def test_chapter_images_folder_refuses_what_isnt_a_bundle_hash(bundle_hash):
+    with pytest.raises(ValueError):
+        chapter_images_folder("/plex", bundle_hash)
+
+
+@pytest.mark.parametrize(
+    "url,ours",
+    [
+        (chapter_url(10, 1, "abc"), True),
+        (chapter_url(11, 1, "abc"), False),
+        ("/library/media/10/chapterImages/1", False),
+        ("", False),
+    ],
+)
+def test_our_chapter_urls_are_told_apart(url, ours):
+    assert is_our_chapter_url(url, 10) is ours
+
+
+def _plex_server(query):
+    plex = MagicMock()
+    plex.query.side_effect = query
+    server = MagicMock()
+    server._connect.return_value = plex
+    return server
+
+
+class TestAFailedCheckSaysWhy:
+    def test_a_plex_that_cant_be_asked_is_named_by_the_error_type(self):
+        server = MagicMock()
+        server._connect.side_effect = ConnectionError("http://plex:32400?X-Plex-Token=secret refused")
+
+        with pytest.raises(ChapterError) as caught:
+            plex_chapters._context(server, SimpleNamespace(id="p", name="Plex", markers={}, output={}))
+
+        assert str(caught.value).endswith("(ConnectionError)")
+        assert "secret" not in str(caught.value)
+        assert caught.value.state is Capability.UNREACHABLE
+
+    def test_verify_says_the_plex_server_changed(self, backend):
+        server = _plex_server(lambda _path: {"machineIdentifier": "another-plex"})
+
+        with pytest.raises(ChapterError, match="Connected Plex server changed") as caught:
+            verify_chapters(server, read(backend), {1: "a" * 64})
+
+        assert caught.value.code is ChapterCode.SOURCE_CHANGED
+
+    def test_verify_says_the_read_back_failed(self, backend):
+        def query(_path):
+            raise TimeoutError("http://plex:32400?X-Plex-Token=secret timed out")
+
+        with pytest.raises(ChapterError) as caught:
+            verify_chapters(_plex_server(query), read(backend), {1: "a" * 64})
+
+        assert str(caught.value) == "Couldn't read the chapters back from Plex (TimeoutError)"
+        assert caught.value.code is ChapterCode.REGISTRATION
+
+
+def test_a_local_check_failure_isnt_blamed_on_a_node(backend, monkeypatch):
+    def broken(*_args, **_kwargs):
+        raise KeyError("boom")
+
+    monkeypatch.setattr(plex_chapters, "_context", lambda *_a, **_kw: (backend, MACHINE, VERSION, None))
+    monkeypatch.setattr(backend, "capability", broken)
+
+    # It reaches the caller's own handler, which words it without a node (servers/chapter_readiness.py).
+    with pytest.raises(KeyError):
+        plex_chapters.chapter_capability(MagicMock())
+
+
+def test_the_version_chapter_thumbnails_ask_a_node_for_is_one_that_exists():
+    from media_preview_generator.markers.publishers.plex_remote import agent_older_than
+    from media_preview_generator.nodes.server import plex_db as plex_db_role
+
+    assert not agent_older_than(plex_db_role.AGENT_VERSION, plex_chapters.CHAPTERS_AGENT_VERSION)

@@ -33,7 +33,7 @@ class Capability(str, Enum):
     PLUGIN_OUTDATED = "plugin_outdated"
     NEEDS_PASS = "needs_pass"
     NEEDS_LOCAL_DB = "needs_local_db"
-    # A Plex server whose database is on another machine and whose Plex marker agent can't be used right now: it
+    # A Plex server whose database is on another machine and whose Plex database node can't be used right now: it
     # doesn't answer, it refuses this app's key, or it speaks another version of the protocol. The database itself
     # is fine — ``details["agent"]`` says which of the three it is (``plex_remote``).
     AGENT_UNAVAILABLE = "agent_unavailable"
@@ -236,8 +236,9 @@ class DatabaseBusyError(PublishError):
     """
 
 
-# What a busy database's message promises when nothing retries the file sooner (the Inspector's publish, a check), and
-# what a job that queues the file's retry says instead.
+# What a write that couldn't happen this time promises when nothing retries the file sooner: a busy database (the
+# Inspector's publish, a check), or an item whose files changed under the write. ``RETRY_SOON`` is what a job that
+# queues a busy file's retry says instead.
 NEXT_RUN = "trying again on the next job"
 RETRY_SOON = "this job tries again in a few minutes"
 # Plex database nodes released before this wording still send it.
@@ -409,9 +410,9 @@ class MarkerPublisher(ABC):
             failed_in_a_row = failed_in_a_row + 1 if out[item_id] is None else 0
         return out
 
-    # Set by ``types_not_made_for_file``: its None meant this setup can never tell (a Plex marker agent older than the
+    # Set by ``types_not_made_for_file``: its None meant this setup can never tell (a Plex database node older than the
     # answer: its item read works but carries no ``stale_types``), not a passing problem such as a busy database. The
-    # agent reports only its version and protocols, and its version didn't change with that field, so only a read can
+    # node reports only its version and protocols, and its version didn't change with that field, so only a read can
     # tell; the pipeline stops asking such a server for the rest of the job.
     stale_types_unanswerable: bool = False
 

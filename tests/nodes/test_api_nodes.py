@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.server
+import json
 import re
 import threading
 import time
@@ -147,6 +148,25 @@ def _wait_for(predicate, timeout=5.0):
     return False
 
 
+def _library(tmp_path):
+    movies = tmp_path / "media" / "Movies"
+    movies.mkdir(parents=True)
+    (movies / "a.mkv").write_bytes(b"x")
+    _sm().set(
+        "media_servers",
+        [
+            {
+                "id": "p1",
+                "type": "plex",
+                "name": "Home",
+                "enabled": True,
+                "libraries": [{"id": "1", "name": "Movies", "remote_paths": [str(movies)]}],
+            }
+        ],
+    )
+    return movies
+
+
 def _rows(client):
     return client.get("/api/nodes").get_json()["nodes"]
 
@@ -225,7 +245,7 @@ class TestListAndProbe:
         assert info["node"]["version"] == "1.2.0"
 
     def test_probe_suggests_one_row_per_library_folder(self, client, nodes, tmp_path):
-        movies = TestTestAccess()._library(tmp_path)
+        movies = _library(tmp_path)
         info = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()["info"]
         assert info["suggested_path_mappings"] == [{"app_prefix": str(movies), "node_prefix": str(movies)}]
 
@@ -348,6 +368,12 @@ class TestListAndProbe:
         nodes("http://nuc:9494").info_answer = NodeProtocolError("404")
         body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
         assert body["error"]["kind"] == "protocol" and "reason" not in body["error"]
+
+    def test_probe_of_a_plex_helper_that_refuses_the_key_says_so(self, client, nodes, monkeypatch):
+        monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: ("rejected", ""))
+        nodes("http://nuc:9494").info_answer = NodeProtocolError("404")
+        body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
+        assert body == {"ok": False, "error": {"kind": "auth", "message": "The Plex database node refused this key."}}
 
     def test_this_apps_answers_carry_its_instance_id(self, client, nodes):
         resp = client.get("/v1/info")
@@ -544,6 +570,11 @@ class TestCreate:
         assert resp.status_code == 201
         assert _sm().nodes[0]["node_uid"] is None
 
+        nodes("http://nuc:9494").info_answer = _info()
+
+        assert _checked(client, resp.get_json()["id"])["state"] == "ready"
+        assert _sm().nodes[0]["node_uid"] == "uid-1"
+
     @pytest.mark.parametrize(
         "fields",
         [{"name": ""}, {"url": "nope"}, {"key": ""}, {"path_mappings": [{"app_prefix": "x", "node_prefix": "y"}]}],
@@ -659,6 +690,14 @@ class TestRowState:
         assert row["last_seen"] is not None
         listed = client.get("/api/nodes").get_json()["nodes"]
         assert [n["state"] for n in listed] == ["ready"]
+
+    def test_each_row_counts_its_setup_health_rows_to_fix(self, client, nodes):
+        node_id = _add(client).get_json()["id"]
+        reg.get_registry().check_now(node_id)
+        row = next(n for n in client.get("/api/nodes").get_json()["nodes"] if n["id"] == node_id)
+        assert row["state"] == "ready"
+        # Not tested and in no worker group: two recommendations, nothing that stops it working.
+        assert row["to_fix"] == {"must_fix": 0, "recommended": 2}
 
     def test_rescan_gpus_answers_with_the_row(self, client, nodes):
         node_id = _add(client).get_json()["id"]
@@ -819,26 +858,30 @@ class TestUpdate:
         inspect.clear_capability_cache()
 
 
-class TestDelete:
-    def test_a_list_that_wont_save_is_a_400_not_a_500(self, client, nodes, monkeypatch):
+class TestASaveThatIsRefused:
+    @pytest.mark.parametrize("change", ["create", "update", "delete"])
+    def test_a_list_that_wont_save_is_a_400_not_a_500(self, client, nodes, monkeypatch, change):
         node_id = _add(client).get_json()["id"]
+        saved = _sm().nodes
+        nodes("http://other:9494").info_answer = _info(uid="uid-2")
 
-        def refuse(nodes_list, expected_revision=None):
+        def refuse(self, nodes_list, expected_revision=None):
             raise ValueError("The node's name must be at most 80 characters")
 
-        monkeypatch.setattr(type(_sm()), "update_nodes", lambda self, n, expected_revision=None: refuse(n))
-        resp = client.delete(f"/api/nodes/{node_id}")
+        monkeypatch.setattr(type(_sm()), "update_nodes", refuse)
+        send = {
+            "create": lambda: _add(client, name="other", url="http://other:9494"),
+            "update": lambda: client.put(f"/api/nodes/{node_id}", json={"name": "renamed"}),
+            "delete": lambda: client.delete(f"/api/nodes/{node_id}"),
+        }
+        resp = send[change]()
+
         assert resp.status_code == 400
         assert resp.get_json() == {"error": "The node's name must be at most 80 characters"}
+        assert _sm().nodes == saved
 
-    def test_each_row_counts_its_setup_health_rows_to_fix(self, client, nodes):
-        node_id = _add(client).get_json()["id"]
-        reg.get_registry().check_now(node_id)
-        row = next(n for n in client.get("/api/nodes").get_json()["nodes"] if n["id"] == node_id)
-        assert row["state"] == "ready"
-        # Not tested and in no worker group: two recommendations, nothing that stops it working.
-        assert row["to_fix"] == {"must_fix": 0, "recommended": 2}
 
+class TestDelete:
     def test_a_node_nothing_uses_is_removed(self, client, nodes):
         node_id = _add(client).get_json()["id"]
         resp = client.delete(f"/api/nodes/{node_id}")
@@ -877,7 +920,6 @@ class TestDelete:
     ):
         """The server save checks its chosen node before taking the settings lock; a Remove landing in between
         must make one of the two lose."""
-        import threading
 
         from media_preview_generator.markers import settings as markers_settings
 
@@ -919,26 +961,8 @@ class TestDelete:
 
 
 class TestTestAccess:
-    def _library(self, tmp_path):
-        movies = tmp_path / "media" / "Movies"
-        movies.mkdir(parents=True)
-        (movies / "a.mkv").write_bytes(b"x")
-        _sm().set(
-            "media_servers",
-            [
-                {
-                    "id": "p1",
-                    "type": "plex",
-                    "name": "Home",
-                    "enabled": True,
-                    "libraries": [{"id": "1", "name": "Movies", "remote_paths": [str(movies)]}],
-                }
-            ],
-        )
-        return movies
-
     def test_the_saved_mappings_are_tested_and_a_pass_is_remembered(self, client, nodes, tmp_path):
-        movies = self._library(tmp_path)
+        movies = _library(tmp_path)
         rows = [{"app_prefix": str(tmp_path / "media"), "node_prefix": "/mnt"}]
         node_id = _add(client, path_mappings=rows).get_json()["id"]
         resp = client.post(f"/api/nodes/{node_id}/test-access", json={})
@@ -949,7 +973,7 @@ class TestTestAccess:
         assert reg.get_registry().details(node_id).access_result == body
 
     def test_unsaved_mappings_are_tested_but_not_remembered(self, client, nodes, tmp_path):
-        self._library(tmp_path)
+        _library(tmp_path)
         node_id = _add(client).get_json()["id"]
         posted = [{"app_prefix": str(tmp_path), "node_prefix": "/elsewhere"}]
         resp = client.post(f"/api/nodes/{node_id}/test-access", json={"path_mappings": posted})
@@ -958,7 +982,7 @@ class TestTestAccess:
         assert reg.get_registry().details(node_id).access_result is None
 
     def test_a_pass_of_mappings_replaced_during_the_test_is_not_remembered(self, client, nodes, tmp_path, monkeypatch):
-        self._library(tmp_path)
+        _library(tmp_path)
         rows = [{"app_prefix": str(tmp_path / "media"), "node_prefix": "/mnt"}]
         node_id = _add(client, path_mappings=rows).get_json()["id"]
         node = nodes("http://nuc:9494")
@@ -991,7 +1015,7 @@ class TestTestAccess:
         node_id = _add(client).get_json()["id"]
         before = client.get(f"/api/nodes/{node_id}/suggested-mappings").get_json()
         assert before == {"path_mappings": [], "media_setup": {"servers": 0, "libraries": 0}}
-        movies = self._library(tmp_path)
+        movies = _library(tmp_path)
         after = client.get(f"/api/nodes/{node_id}/suggested-mappings").get_json()
         assert after == {
             "path_mappings": [{"app_prefix": str(movies), "node_prefix": str(movies)}],
@@ -1001,7 +1025,7 @@ class TestTestAccess:
         assert client.get("/api/nodes/nope/suggested-mappings").status_code == 404
 
     def test_a_node_that_cant_be_asked_is_502(self, client, nodes, tmp_path, monkeypatch):
-        self._library(tmp_path)
+        _library(tmp_path)
         node_id = _add(client).get_json()["id"]
 
         def boom(mappings, files):
@@ -1025,7 +1049,6 @@ class TestHealthAndLog:
         self, client, nodes, monkeypatch
     ):
         """Another machine given the node's address and key showed its own Plex database as this node's."""
-        import json
         from unittest.mock import MagicMock
 
         from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
@@ -1182,29 +1205,27 @@ class TestHealthAndLog:
 class TestAuth:
     """Every route sends stored keys out or reaches nodes, so none is open, not even before setup is complete."""
 
-    ROUTES = [
-        ("get", "/api/nodes"),
-        ("post", "/api/nodes/probe"),
-        ("post", "/api/nodes"),
-        ("put", "/api/nodes/n1"),
-        ("delete", "/api/nodes/n1"),
-        ("post", "/api/nodes/n1/check"),
-        ("post", "/api/nodes/check"),
-        ("post", "/api/nodes/n1/test-access"),
-        ("get", "/api/nodes/n1/health"),
-        ("get", "/api/nodes/n1/log"),
-        ("post", "/api/nodes/n1/rescan-gpus"),
-    ]
-
     @pytest.mark.parametrize("setup_complete", [False, True], ids=["before-setup", "after-setup"])
-    @pytest.mark.parametrize(("method", "path"), ROUTES)
-    def test_an_unauthenticated_caller_is_refused(self, client, monkeypatch, setup_complete, method, path):
+    def test_an_unauthenticated_caller_is_refused(self, client, monkeypatch, setup_complete):
         client.application.config["WTF_CSRF_ENABLED"] = False
         monkeypatch.setattr(type(_sm()), "is_setup_complete", lambda self: setup_complete)
         monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: pytest.fail("a node was asked"))
         body = {"id": "n1", "url": "http://attacker:9494", "key": "****"}
-        resp = getattr(client, method)(path, json=body) if method != "get" else client.get(path)
-        assert resp.status_code == 401
+        # Read from the app, so a route added later is covered without being listed here.
+        routes = [
+            (method, rule.rule.replace("<node_id>", "n1"))
+            for rule in client.application.url_map.iter_rules()
+            if rule.rule.startswith("/api/nodes")
+            for method in sorted(rule.methods - {"HEAD", "OPTIONS"})
+        ]
+        assert routes
+
+        answers = {
+            (method, path): client.open(path, method=method, json=None if method == "GET" else body).status_code
+            for method, path in routes
+        }
+
+        assert {route: status for route, status in answers.items() if status != 401} == {}
 
     def test_the_api_token_is_accepted_before_setup(self, client, nodes, monkeypatch, auth_headers):
         monkeypatch.setattr(type(_sm()), "is_setup_complete", lambda self: False)
@@ -1388,7 +1409,6 @@ class TestBadAddresses:
     def test_a_node_whose_address_written_by_hand_isnt_text_is_asked_nothing(self, client, nodes, hand_written):
         """Read as it was, the node's Log tab and Test access failed with an error page (the client strips the
         address's trailing slash, and a number or null has none to strip)."""
-        import json
 
         node_id = _add(client).get_json()["id"]
         settings_file = Path(_sm().settings_file)
@@ -1407,9 +1427,9 @@ class TestBadAddresses:
         assert (access.status_code, access.get_json()) == (400, no_address)
 
     @pytest.mark.parametrize("hand_written", [9494, None, "missing"])
-    def test_a_node_whose_key_written_by_hand_isnt_text_doesnt_fail_its_log_tab(self, client, nodes, hand_written):
-        import json
-
+    def test_a_node_whose_key_written_by_hand_isnt_text_doesnt_fail_its_log_tab(
+        self, client, nodes, monkeypatch, hand_written
+    ):
         node_id = _add(client).get_json()["id"]
         settings_file = Path(_sm().settings_file)
         saved = json.loads(settings_file.read_text())
@@ -1420,8 +1440,13 @@ class TestBadAddresses:
         settings_file.write_text(json.dumps(saved))
         _sm().reload()
 
-        assert client.get(f"/api/nodes/{node_id}/log").status_code < 500
-        assert client.post(f"/api/nodes/{node_id}/test-access", json={}).status_code < 500
+        keys: list[object] = []
+        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: keys.append(key) or nodes(url))
+
+        assert client.get(f"/api/nodes/{node_id}/log").status_code == 200
+        assert client.post(f"/api/nodes/{node_id}/test-access", json={}).status_code == 200
+
+        assert keys and set(keys) == {""}
 
 
 class TestTheSameMachineAddedTwice:
@@ -1439,16 +1464,13 @@ class TestTheSameMachineAddedTwice:
         first = _add(client, url="http://nuc:9494").get_json()["id"]
         second = _add(client, name="nuc by ip", url="http://10.0.0.5:9494").get_json()["id"]
         registry = reg.get_registry()
-        deadline = time.monotonic() + 10
         # Adding a node checks it in the background: let those checks end before the machine starts answering.
-        while time.monotonic() < deadline and any(
-            registry._nodes[n].checks_begun < 1 or registry._nodes[n].checking for n in (first, second)
-        ):
-            time.sleep(0.01)
+        assert _wait_for(lambda: not any(row["checking"] for row in _rows(client)))
         for url in ("http://nuc:9494", "http://10.0.0.5:9494"):
             nodes(url).info_answer = _info(uid="the-one-machine")
-        client.post(f"/api/nodes/{first}/check")
-        client.post(f"/api/nodes/{second}/check")
+        # One at a time, so the first record is the one that claims the machine's id.
+        _checked(client, first)
+        _checked(client, second)
 
         assert registry.view(first).state == reg.STATE_READY
         assert registry.view(second).state == reg.STATE_DUPLICATE and "Remove one" in registry.view(second).reason
@@ -1458,8 +1480,6 @@ class TestTheSameMachineAddedTwice:
 
 class TestNodeSentValues:
     def test_a_nan_load_keeps_the_nodes_list_valid_json(self, client, nodes):
-        import json
-
         answer = _info()
         answer["worker"]["cpu"].update({"load1": float("nan"), "ram_total": float("inf")})
         answer["platform"] = {"os": "L" * 5000, "arch": float("nan")}
@@ -1476,8 +1496,6 @@ class TestNodeSentValues:
         assert row["platform"]["arch"] is None and len(row["platform"]["os"]) == api_nodes.NODE_TEXT_MAX
 
     def test_a_nan_in_the_probe_answer_keeps_it_valid_json(self, client, nodes):
-        import json
-
         answer = _info()
         answer["worker"]["cpu"]["load1"] = float("nan")
         nodes("http://nuc:9494").info_answer = answer
@@ -1497,16 +1515,16 @@ class TestNodeSentValues:
 
     @pytest.mark.parametrize("field", ["cores", "busy"])
     def test_an_out_of_range_number_from_one_node_keeps_every_node_listed(self, client, nodes, field):
-        import json
-
         good, bad = self._good_and_bad(client, nodes)
         answer = _info(uid="uid-bad")
         # JSON's 1e400 parses to infinity, which int() refuses.
         target = answer["worker"]["cpu"] if field == "cores" else answer["worker"]
         target[field] = json.loads("1e400")
         nodes("http://bad:9494").info_answer = answer
-        client.post(f"/api/nodes/{good}/check")
-        client.post(f"/api/nodes/{bad}/check")
+        _checked(client, good)
+        row = _checked(client, bad)
+        # The bad answer was read: the field it garbled no longer shows the good one's value (8 cores, 2 busy).
+        assert (row["cpu"]["cores"], row["busy"]) == ((None, 2) if field == "cores" else (8, 0))
         resp = client.get("/api/nodes")
         assert resp.status_code == 200
         assert {row["id"] for row in resp.get_json()["nodes"]} == {good, bad}
@@ -1537,13 +1555,12 @@ class TestNodeSentValues:
         assert resp.status_code == 200 and resp.get_json()["info"]["worker"]["cpu"]["cores"] is None
 
     def test_a_deeply_nested_answer_from_one_node_keeps_every_node_listed(self, client, nodes):
-        import json
-
         good, bad = self._good_and_bad(client, nodes)
         answer = _info(uid="uid-bad")
         answer["extra"] = json.loads("[" * 600 + "]" * 600)
         nodes("http://bad:9494").info_answer = answer
-        client.post(f"/api/nodes/{bad}/check")
+        _checked(client, bad)
+        assert "extra" in reg.get_registry().details(bad).info
         resp = client.get("/api/nodes")
         assert resp.status_code == 200
         assert {row["id"] for row in resp.get_json()["nodes"]} == {good, bad}
@@ -1552,11 +1569,8 @@ class TestNodeSentValues:
 class TestATestOfRowsSavedLater:
     """Add node and the Media tab test the rows in the editor before saving them: a pass is kept once they are."""
 
-    def _library(self, tmp_path):
-        return TestTestAccess._library(self, tmp_path)
-
     def test_a_pass_in_the_add_node_wizard_is_kept_once_its_rows_are_saved(self, client, nodes, tmp_path):
-        self._library(tmp_path)
+        _library(tmp_path)
         rows = [{"app_prefix": str(tmp_path / "media"), "node_prefix": "/mnt"}]
         node_id = _add(client).get_json()["id"]
 
@@ -1570,7 +1584,7 @@ class TestATestOfRowsSavedLater:
         assert "node_access_untested" not in ids
 
     def test_a_pass_of_other_rows_is_not_kept(self, client, nodes, tmp_path):
-        self._library(tmp_path)
+        _library(tmp_path)
         rows = [{"app_prefix": str(tmp_path / "media"), "node_prefix": "/mnt"}]
         node_id = _add(client).get_json()["id"]
         client.post(f"/api/nodes/{node_id}/test-access", json={"path_mappings": rows})
@@ -1615,7 +1629,6 @@ class TestRemovedDuringAGroupSave:
     def test_a_node_removed_while_a_group_save_checks_it_is_never_left_referenced(self, client, nodes, monkeypatch):
         """The group save checks its members against the nodes list under the settings lock, so a Remove that comes
         in meanwhile waits, sees the new member and is refused."""
-        import threading
 
         from media_preview_generator import worker_groups as wg
 

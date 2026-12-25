@@ -10,8 +10,13 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
+from media_preview_generator.markers.publishers.base import Capability
 from tests.markers.test_plex_db_publisher import _mountinfo
 from tests.nodes.plex_db_harness import AUTH, node_app
+
+pytestmark = pytest.mark.tooling
 
 SCRIPT = Path(__file__).parents[2] / "scripts/plex_db_node_fixture.py"
 
@@ -37,7 +42,10 @@ def test_the_loudness_check_answers_with_a_report(tmp_path, monkeypatch):
     answer = node.post("/v1/loudness/check", json=body, headers=AUTH)
     assert answer.status_code == 200
     result = answer.get_json()["result"]
-    assert result["capability"] == "loudness_v1" and isinstance(result["report"]["state"], str)
+    assert result["capability"] == "loudness_v1"
+    # No Plex holds this database open, and that is the only thing wrong with the folder: it passed every other check.
+    assert result["report"]["state"] == Capability.UNREACHABLE.value
+    assert result["report"]["details"]["lock_holder"] is False
 
 
 def test_library_health_counts_the_one_film(tmp_path, monkeypatch):

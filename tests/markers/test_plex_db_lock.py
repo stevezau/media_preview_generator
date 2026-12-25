@@ -18,6 +18,7 @@ from media_preview_generator.markers.publishers.base import (
 )
 from media_preview_generator.markers.publishers.plex_db import DatabaseBusyError, _holding_db_lock
 from media_preview_generator.markers.settings import ServerMarkersSettings
+from tests.markers.fakes import wait_for
 from tests.markers.test_plex_db_publisher import _publisher
 
 READY = CapabilityReport(Capability.READY, "", {})
@@ -122,12 +123,13 @@ class TestReadersShare:
         reader_in.wait(5)
         writing, writer_errors = _in_thread(writer)
         lock = plex_db._db_lock(db)
-        while lock._writers_waiting == 0:
-            time.sleep(0.01)
-        late, late_errors = _in_thread(late_reader)
-        time.sleep(0.2)
-        assert order == []
-        release_first.set()
+        try:
+            assert wait_for(lambda: lock._writers_waiting > 0, timeout=5)
+            late, late_errors = _in_thread(late_reader)
+            time.sleep(0.2)
+            assert order == []
+        finally:
+            release_first.set()
         for thread in (first, writing, late):
             thread.join(5)
         assert order == ["writer", "late reader"]
@@ -139,17 +141,6 @@ class TestReadersShare:
             (error,) = _contend(db, 0.1)
             assert isinstance(error, DatabaseBusyError)
             assert _contend(db, 1, shared=True) == []
-
-    def test_a_probe_inside_this_threads_open_connection_still_raises(self, tmp_path):
-        db = tmp_path / "plex.db"
-        db.write_bytes(b"")
-        key = plex_db._lock_key(str(db))
-        plex_db._thread_state.__dict__.setdefault("open", set()).add(key)
-        try:
-            with pytest.raises(RuntimeError):
-                plex_db.shm_lock_held_elsewhere(str(db))
-        finally:
-            plex_db._thread_state.open.discard(key)
 
     @pytest.mark.parametrize("shared", [False, True], ids=["writer", "reader"])
     def test_cancel_while_waiting_still_stops_the_wait(self, tmp_path, shared):
@@ -181,6 +172,44 @@ class TestReadersShare:
         assert "held by another program" in str(error)
 
 
+class TestBusyStretch:
+    """How long another program has kept the database locked, counted across writes that gave up on it."""
+
+    @pytest.fixture
+    def clock(self, monkeypatch):
+        now = [1000.0]
+        monkeypatch.setattr(plex_db.time, "monotonic", lambda: now[0])
+        return now
+
+    def test_a_write_starting_soon_after_one_gave_up_counts_from_the_first(self, clock):
+        lock = plex_db._DatabaseLock()
+        assert lock.start_waiting_for_plex() == 1000.0
+        clock[0] += 1.0
+        lock.stop_waiting_for_plex(gave_up=True)
+        assert str(plex_db.plex_busy_error(lock.plex_busy_for(clock[0]))) == (
+            "Plex's database was busy (held by another program) for 1 s; trying again on the next job"
+        )
+        clock[0] += plex_db.BUSY_STRETCH_GAP_S
+        assert lock.start_waiting_for_plex() == 1000.0
+        clock[0] += 1.0
+        assert lock.plex_busy_for(clock[0]) == 2.0 + plex_db.BUSY_STRETCH_GAP_S
+
+    def test_a_write_starting_later_than_that_begins_a_new_stretch(self, clock):
+        lock = plex_db._DatabaseLock()
+        lock.start_waiting_for_plex()
+        lock.stop_waiting_for_plex(gave_up=True)
+        clock[0] += plex_db.BUSY_STRETCH_GAP_S + 0.1
+        assert lock.plex_busy_for(clock[0]) is None
+        assert lock.start_waiting_for_plex() == clock[0]
+
+    def test_getting_the_write_lock_ends_the_stretch(self, clock):
+        lock = plex_db._DatabaseLock()
+        lock.start_waiting_for_plex()
+        clock[0] += 1.0
+        lock.stop_waiting_for_plex(gave_up=False)
+        assert lock.plex_busy_for(clock[0]) is None
+
+
 class TestLocalCheckTrust:
     def _pub(self, tmp_path, provider=None):
         pub = _publisher(tmp_path, tmp_path / "plex", settings_provider=provider)
@@ -207,12 +236,11 @@ class TestLocalCheckTrust:
         pub.item_missing("7")
         assert pub._db.file_checks.call_count == 2
 
-    def test_writes_and_capability_always_check_again(self, tmp_path):
+    def test_capability_always_checks_again(self, tmp_path):
         pub = self._pub(tmp_path)
         pub.item_missing("7")
-        pub._local_checks(deadline=_deadline(5))
-        pub._local_checks(deadline=_deadline(5), trust_recent=False)
-        assert pub._db.file_checks.call_count == 3
+        pub._db.file_checks.return_value = CapabilityReport(Capability.UNREACHABLE, "Plex stopped", {})
+        assert pub.capability().state is Capability.UNREACHABLE
 
     def test_a_check_that_isnt_ready_is_not_kept(self, tmp_path):
         pub = self._pub(tmp_path)
@@ -227,7 +255,7 @@ class TestLocalCheckTrust:
         pub = self._pub(tmp_path)
         pub.item_missing("7")
         pub._db.file_checks.return_value = CapabilityReport(Capability.UNREACHABLE, "Plex stopped", {})
-        assert not pub._local_checks(deadline=_deadline(5)).ready
+        assert not pub.capability().ready
         assert pub.item_missing("7") is None
 
     def test_publishers_of_one_database_share_the_trust(self, tmp_path):

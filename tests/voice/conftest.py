@@ -49,10 +49,17 @@ def _build(path: Path, *scripts: Path) -> None:
     conn.close()
 
 
-@pytest.fixture
-def plex(tmp_path):
-    """One movie part (id 1) with Japanese then English audio and two subtitle streams, in a library and blobs db."""
-    folder = tmp_path / "Plex Media Server"
+def build_plex_folder(folder: Path, *, machine_identifier: str = "plex-a") -> Path:
+    """Build a Plex config folder holding one movie part (id 1): Japanese then English audio and two subtitle
+    streams, in a library and blobs database, with ``Preferences.xml`` naming the server.
+
+    Args:
+        folder: The "Plex Media Server" folder to create.
+        machine_identifier: The server ``Preferences.xml`` names.
+
+    Returns:
+        ``folder``.
+    """
     lib, blobs = Path(plex_db_path(str(folder))), Path(plex_blobs_db_path(str(folder)))
     _build(lib, FIXTURES / "markers/plex_schema_1_43.sql", FIXTURES / "voice/plex_voice_schema_1_43_6.sql")
     _build(blobs, FIXTURES / "voice/plex_blobs_schema_1_43_6.sql")
@@ -75,6 +82,15 @@ def plex(tmp_path):
     conn.execute("INSERT INTO accounts (id, name, default_audio_language) VALUES (1, 'owner', 'en')")
     conn.commit()
     conn.close()
+    (folder / "Preferences.xml").write_text(f'<Preferences ProcessedMachineIdentifier="{machine_identifier}"/>')
+    return folder
+
+
+@pytest.fixture
+def plex(tmp_path):
+    """:func:`build_plex_folder` with a database object on it."""
+    folder = build_plex_folder(tmp_path / "Plex Media Server")
+    lib, blobs = Path(plex_db_path(str(folder))), Path(plex_blobs_db_path(str(folder)))
     db = ReadyVoiceDb(lambda: str(lib), label="Plex")
     db.blobs = LocalPlexDb(lambda: str(blobs), label="Plex")
     return SimpleNamespace(db=db, lib=lib, blobs=blobs, folder=folder)

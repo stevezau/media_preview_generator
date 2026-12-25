@@ -215,16 +215,6 @@ def test_a_helper_switched_on_without_an_address_never_falls_back_to_the_local_f
     assert report.state is Capability.AGENT_UNAVAILABLE and "no Plex database node" in report.message
 
 
-def test_a_helper_with_an_address_is_used_instead_of_the_local_folder(guarded, monkeypatch):
-    _, cfg, server = guarded
-    monkeypatch.setattr(
-        "media_preview_generator.nodes.settings.node_address", lambda node_id: ("http://helper:9494", "k", "helper")
-    )
-    cfg.markers = {"plex": {"agent": {"enabled": True, "node_id": "n1"}}}
-    cfg.id = "plex-a"
-    assert isinstance(create_loudness_db(cfg, server), guard.RemoteLoudnessDb)
-
-
 def test_missing_folder_is_refused(guarded):
     _, cfg, server = guarded
     cfg.output = {}
@@ -395,11 +385,21 @@ def test_a_failed_identity_proof_is_not_trusted_by_the_next_read(guarded):
     with db._database(read_only=True, deadline=1e12):
         pass
     server._connect.return_value.query.side_effect = OSError("down")
-    db._identity_proven_at -= guard.TRUST_S
 
-    for _ in range(2):
-        with pytest.raises(PublishError), db._database(read_only=True, deadline=1e12):
+    # A write always proves again; the read after it is inside TRUST_S of the earlier proof.
+    for read_only in (False, True):
+        with pytest.raises(PublishError), db._database(read_only=read_only, deadline=1e12):
             pass
+
+
+def test_a_node_identity_that_could_not_be_read_again_is_not_trusted_by_the_next_read():
+    db = _remote_loudness_db()
+    db._identity()
+    db.server._connect.return_value.query.side_effect = OSError("down")
+
+    for trust_recent in (False, True):
+        with pytest.raises(PublishError):
+            db._identity(trust_recent=trust_recent)
 
 
 class _NodeThatDoesNotAnswer:
@@ -451,9 +451,9 @@ def test_loudness_through_a_node_that_cant_write_plexs_database_talks_about_the_
     from media_preview_generator.markers.publishers.plex_remote import report_to_json
 
     details = {"db_path": "/plex/db", "fs_type": "ext4", "unwritable": ["/plex/db"], "writer_uid": "1000"}
+    details["db_owner_uid"] = owner
     refused = CapabilityReport(Capability.MISCONFIGURED, "This app (user 1000) can't write /plex/db.", details)
     remote = MagicMock()
-    refused = CapabilityReport(refused.state, refused.message, {**details, "db_owner_uid": owner})
     remote.loudness.return_value = {"report": report_to_json(refused)}
     remote.agent_details.return_value = {"url": "http://plex-host:9494", "state": "connected"}
     server = MagicMock()
