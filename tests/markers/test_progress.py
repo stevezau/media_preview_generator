@@ -66,3 +66,16 @@ def test_read_progress_reports_each_block_and_survives_a_failing_callback():
     read_progress(stream, callback)
 
     assert callback.call_args_list == [call(2.0, 1.4), call(4.0, None)]
+    assert stream.read() == b""  # drained to the end, or ffmpeg would block on a full pipe
+
+
+def test_progress_blocks_report_seconds_and_speed_and_na_speed_is_none():
+    seen = []
+    stream = io.BytesIO(
+        b"out_time_us=2000000\nspeed=1.4x\nprogress=continue\n"
+        b"out_time_ms=5500000\nspeed=N/A\nprogress=continue\n"
+        b"out_time_us=N/A\nspeed=2.0x\nprogress=continue\n"
+        b"out_time_us=9000000\nspeed= 3.0x\nprogress=end\n"
+    )
+    read_progress(stream, lambda seconds, speed: seen.append((seconds, speed)))
+    assert seen == [(2.0, 1.4), (5.5, None), (9.0, 3.0)]  # the N/A time block reports nothing
