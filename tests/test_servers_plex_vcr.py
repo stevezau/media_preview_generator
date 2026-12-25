@@ -147,11 +147,9 @@ class TestConnectionContract:
     """Contract pin for ``PlexServer.test_connection``.
 
     Probes ``GET /`` and parses the MediaContainer response for
-    machineIdentifier, friendlyName, version. A regression that
-    points at a different endpoint (e.g. ``/identity``, which Plex
-    also serves but with a different shape) would silently lose
-    the version + friendlyName fields. Cassette pins the URL +
-    response shape simultaneously.
+    machineIdentifier, friendlyName, version. Plex also serves
+    ``/identity``, whose shape lacks the version and friendlyName, so
+    the cassette pins the URL and the response shape together.
     """
 
     def test_connect_returns_identity_for_test_stack(self, plex_server_under_test):
@@ -169,10 +167,9 @@ class TestListLibrariesContract:
 
     Walks ``plex.library.sections`` (plexapi calls
     ``/library/sections``) and maps the Directory entries to our
-    Library dataclass. A regression that drops the ``key`` or
-    ``locations`` mapping shows up as missing libraries / wrong
-    library ids in the dispatch — exactly the class of bug that
-    causes "this file isn't owned by anyone" silent skips.
+    Library dataclass. Without the ``key`` or ``locations`` mapping the
+    dispatcher sees missing libraries or wrong ids and skips files as
+    owned by no server.
     """
 
     def test_lists_movies_library_from_test_stack(self, plex_server_under_test):

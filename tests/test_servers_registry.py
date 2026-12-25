@@ -98,14 +98,10 @@ class TestServerConfigRoundTrip:
     def test_to_dict_inverse_of_from_dict(self):
         """Round-trip every persisted field both directions.
 
-        Audit fix — the original test only asserted three keys, so a
-        regression dropping ``auth``, ``path_mappings``, ``exclude_paths``,
-        ``output``, or ``server_identity`` from serialisation would lose
-        persisted credentials/mappings silently. Now we assert
-        ``from_dict(to_dict(cfg)) == cfg`` AND
-        ``to_dict(from_dict(input)) == input`` (with the value-for-value
-        normalisations the loader is allowed to do — ServerType enum,
-        list/tuple shape on libraries).
+        Every field is compared, because a dropped ``auth``, ``path_mappings``, ``exclude_paths``, ``output`` or
+        ``server_identity`` would silently lose stored credentials and mappings. Both ``from_dict(to_dict(cfg))``
+        and ``to_dict(from_dict(input))`` must match, apart from what the loader may normalise (the ServerType
+        enum, list or tuple on libraries).
         """
         original_data = {
             "id": "s1",
