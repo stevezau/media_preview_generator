@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from media_preview_generator.markers import pipeline
-from media_preview_generator.markers.audio import season, title_text
+from media_preview_generator.markers.audio import gpu_decode, season, title_text
 from media_preview_generator.markers.audio.matcher import IntroSegment
 from media_preview_generator.markers.credits import frames, textdet_helper
 from media_preview_generator.markers.decide import (
@@ -84,6 +84,37 @@ class TestReadOpening:
     def test_a_cpu_worker_has_nothing_to_fall_back_to(self, monkeypatch):
         with pytest.raises(frames.GpuDecodeError):
             self._read(monkeypatch, (None,), gpu=None, gpu_device_path=None)
+
+    def test_a_gpu_that_cant_decode_is_warned_about_once_and_flags_the_worker_every_time(
+        self, monkeypatch, loguru_caplog
+    ):
+        monkeypatch.setattr(gpu_decode, "_WARNED", set())
+        told: list[str] = []
+        for _file in range(2):
+            self._read(monkeypatch, ("NVIDIA",), gpu="NVIDIA", gpu_device_path="cuda:0", fallback_callback=told.append)
+        assert len(told) == 2
+        logged = [(r.levelname, r.getMessage()) for r in loguru_caplog.records if "on the CPU" in r.getMessage()]
+        assert [level for level, _message in logged] == ["WARNING", "DEBUG"]
+        assert "NVIDIA cuda:0" in logged[0][1] and "no NVDEC" in logged[0][1]
+
+    def test_the_worker_row_counts_from_the_containers_first_timestamp(self, monkeypatch):
+        # A recording can start at 30000 s: counted from 0.0 the row would read 100 % at the first report.
+        probe = MagicMock(return_value=30000.0)
+        monkeypatch.setattr(frames, "container_start_s", probe)
+        _words, (call,) = self._read(monkeypatch, gpu=None, gpu_device_path=None, progress_callback=MagicMock())
+        assert call["start_time_s"] == 30000.0
+        assert probe.call_args.args == (PATH, "/ff")
+
+    def test_a_start_time_that_cant_be_read_costs_only_the_rows_progress(self, monkeypatch):
+        monkeypatch.setattr(frames, "container_start_s", MagicMock(side_effect=frames.FrameDecodeError("no probe")))
+        words, (call,) = self._read(monkeypatch, gpu=None, gpu_device_path=None, progress_callback=MagicMock())
+        assert words == [["Top Gear"]] * 2 and call["start_time_s"] == 0.0
+
+    def test_without_a_worker_row_the_file_isnt_probed(self, monkeypatch):
+        probe = MagicMock(side_effect=AssertionError)
+        monkeypatch.setattr(frames, "container_start_s", probe)
+        _words, (call,) = self._read(monkeypatch, gpu=None, gpu_device_path=None)
+        assert call["start_time_s"] == 0.0
 
 
 class TestNameShownAt:

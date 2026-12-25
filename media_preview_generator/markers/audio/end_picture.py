@@ -22,7 +22,6 @@ GPU can't decode is decoded again on the CPU on the spot, shown on the worker's 
 from __future__ import annotations
 
 import os
-import threading
 from collections import Counter
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -34,6 +33,7 @@ from ..credits import frames
 from ..freeze import Freeze
 from ..probe import ProbeError, ProbeStalledError, StreamStarts, ffprobe_path_for, stream_starts
 from ..progress import WorkerProgress
+from . import gpu_decode
 from .matcher import Hit
 
 # Stored with every cached share: raise it with any change to how pictures are compared, so they are compared again.
@@ -77,11 +77,6 @@ _PAD_S = 1.0 / FPS
 _NEAREST_S = 0.5 / FPS + 0.05
 _BLOCK_W = frames.FRAME_W // FRAME_W
 _BLOCK_H = frames.FRAME_H // FRAME_H
-# The GPUs (type, device) whose CPU fallback in this check has been warned about: one warning per GPU for the process,
-# since the check decodes a few seconds of many files and a format the GPU can't decode would warn for each one.
-_WARNED_DEVICES: set[tuple[str, str | None]] = set()
-_WARNED_LOCK = threading.Lock()
-
 Frames = list[tuple[float, np.ndarray]]
 
 
@@ -279,9 +274,8 @@ def decode_frames(
 ) -> Frames:
     """Decode a stretch at ``DECODE_FPS``, on the GPU when the worker has one and on the CPU when that fails.
 
-    A CPU fallback calls ``fallback_callback`` every time (the worker's row shows it, as it does previews' fallback)
-    and logs a warning once per GPU for the process (later ones at DEBUG). Only the stretch is decoded again, not the
-    whole file: the season step before it would otherwise run again.
+    A CPU fallback shows on the worker's row and in the log (:func:`gpu_decode.decode_or_on_cpu`). Only the stretch
+    is decoded again, not the whole file: the season step before it would otherwise run again.
 
     Args:
         path: The media file (read only).
@@ -310,46 +304,31 @@ def decode_frames(
         frames.DecodeTimeoutError: The CPU decode ran past ``DECODE_TIMEOUT_S``.
         frames.FrameDecodeError: ffmpeg couldn't decode the stretch on the CPU either, or gave a frame no timestamp.
     """
-    name = os.path.basename(path)
-    try:
-        return _decode(path, start_s, length_s, ffmpeg, gpu, gpu_device_path, container_start_s, cancel_check,
-                       download_format, pause_check, ffmpeg_threads, progress_callback)  # fmt: skip
-    except frames.GpuDecodeError as exc:
-        if gpu is None:
-            raise
-        _note_cpu_fallback(gpu, gpu_device_path, name, exc, fallback_callback)
-    except frames.FrameDecodeError as exc:
-        # No decoder at all is the file's failure, not the GPU attempt's: the CPU would fail the same way.
-        if gpu is None or isinstance(exc, frames.NoDecoderError):
-            raise
-        raise GpuAttemptFailedError(str(exc)) from exc
-    return _decode(path, start_s, length_s, ffmpeg, None, None, container_start_s, cancel_check, download_format,
-                   pause_check, None, progress_callback)  # fmt: skip
 
+    def decoded(device: str | None, device_path: str | None, threads: int | None) -> Frames:
+        try:
+            return _decode(path, start_s, length_s, ffmpeg, device, device_path, container_start_s, cancel_check,
+                           download_format, pause_check, threads, progress_callback)  # fmt: skip
+        except frames.GpuDecodeError:
+            raise
+        except frames.FrameDecodeError as exc:
+            # No decoder at all is the file's failure, not the GPU attempt's: the CPU would fail the same way.
+            if device is None or isinstance(exc, frames.NoDecoderError):
+                raise
+            raise GpuAttemptFailedError(str(exc)) from exc
 
-def _note_cpu_fallback(
-    gpu: str,
-    gpu_device_path: str | None,
-    name: str,
-    exc: Exception,
-    fallback_callback: Callable[[str], None] | None,
-) -> None:
-    """Show a GPU decode's fallback to the CPU: on the worker's row every time, as a warning once per GPU."""
-    reason = f"The end-picture check couldn't decode {name} on the GPU and decoded it on the CPU: {exc}"
-    device = (gpu, gpu_device_path)
-    with _WARNED_LOCK:
-        first = device not in _WARNED_DEVICES
-        _WARNED_DEVICES.add(device)
-    if first:
-        logger.warning(
-            "The intro end-picture check couldn't decode {} on {} {} and decoded it on the CPU instead: {}. Later CPU "
-            "fallbacks of this check on this GPU are logged at DEBUG.",
-            name, gpu, gpu_device_path or "", exc,
-        )  # fmt: skip
-    else:
-        logger.debug("The end-picture check decodes {} on the CPU: {}", name, exc)
-    if fallback_callback is not None:
-        fallback_callback(reason)
+    return gpu_decode.decode_or_on_cpu(
+        decoded,
+        read="intro end-picture check",
+        path=path,
+        gpu=gpu,
+        gpu_device_path=gpu_device_path,
+        ffmpeg_threads=ffmpeg_threads,
+        row_message=(
+            f"The end-picture check couldn't decode {os.path.basename(path)} on the GPU and decoded it on the CPU"
+        ),
+        fallback_callback=fallback_callback,
+    )
 
 
 def _decode(
