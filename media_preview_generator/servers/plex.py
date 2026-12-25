@@ -190,6 +190,17 @@ def _search_in_pages(section: Any, retry: Callable[..., Any], search_kwargs: dic
         start += len(page)
 
 
+def _hit_locations(hit: Any) -> list[str]:
+    """A search hit's file or folder paths; empty when they can't be read (plexapi may reload the item for them)."""
+    from ..plex_client import _extract_item_locations
+
+    try:
+        return _extract_item_locations(hit)
+    except Exception as exc:
+        logger.debug("Can't read a Plex search hit's locations: {}", exc)
+        return []
+
+
 def _listed_original_title(m: Any) -> object:
     """The ``originalTitle`` a listing already carries; None when it has none.
 
@@ -1542,87 +1553,55 @@ class PlexServer(MediaServer):
                 exc,
             )
 
-    def search_items(self, query: str, limit: int = 50) -> list[MediaItem]:
-        """Search Plex via ``searchHubs()`` (cross-library index lookup).
+    def _ranked_hits(self, query: str, limit: int) -> tuple[SearchQuery, list[tuple[str, Any]]]:
+        """Plex's own search for ``query``, ranked: the parsed query and ``(kind, plexapi object)`` pairs.
 
-        Pre-fix this called ``library.search(title=needle)`` which is
-        scoped to the user's enabled-library config. Live regression
-        2026-05-10: a multi-server install with ``plex_library_ids = []``
-        (or no library IDs persisted at all) got zero hits across the
-        ENTIRE Plex catalogue. The user typed "the matrix" and saw an
-        empty list because no per-section was selected for the search
-        to walk.
+        ``/hubs/search`` covers every library: the per-server library selection is for processing, not browsing.
+        ``kind`` is ``.type`` first: a show hit's ``METADATA_TYPE`` can be "episode" (what the hub holds).
 
-        ``searchHubs()`` is Plex's cross-library hub-search endpoint
-        (``/hubs/search``). It always queries every section, which is
-        what the Preview Inspector needs — the user's per-server library
-        filter is for ingestion, not for browsing. Cost-wise it's
-        comparable to a single ``library.search()`` per section but
-        without the per-section round-trips. When the parsed query
-        carries S##E##, we follow up by drilling into the matched
-        Series for the specific episode.
-
-        Empty query → empty list. Failures (auth, network) → empty
-        list with a WARNING — the inspector renders an empty result
-        rather than spinning.
+        Raises:
+            Exception: Plex couldn't be reached, or refused.
         """
-        from ..plex_client import _build_episode_title, _extract_item_locations, retry_plex_call
+        from ..plex_client import _build_episode_title
         from ..search import SearchQuery
         from ..search.rank import filter_and_rank
 
         sq = SearchQuery.parse(query)
         if sq.is_empty:
-            return []
+            return sq, []
 
-        plex = self._connect()
-        try:
-            # searchHubs returns Hub objects (one per type — movies,
-            # shows, episodes, actors…); each hub contains items.
-            hubs = _search_hubs(plex, sq, limit)
-        except Exception as exc:
-            logger.warning(
-                "Plex search for {!r} failed ({}: {}). Verify Plex is reachable; falling back to "
-                "no-results so the inspector page renders an empty list rather than spinning.",
-                sq.raw,
-                type(exc).__name__,
-                exc,
-            )
-            return []
-
-        # Project hub items into (name, type, carrier) tuples so the
-        # shared rank pass can compare them against the parsed query.
-        candidates: list[tuple[str, str, Any]] = []
-        for m in hubs or []:
+        candidates: list[tuple[str, str, tuple[str, Any]]] = []
+        for hit in _search_hubs(self._connect(), sq, limit) or []:
             try:
-                metadata_type = getattr(m, "METADATA_TYPE", "") or getattr(m, "type", "")
-                if metadata_type == "episode":
-                    title = _build_episode_title(m)
-                else:
-                    title = getattr(m, "title", "") or ""
-                candidates.append((title, str(metadata_type or "").lower(), m))
+                kind = str(getattr(hit, "type", "") or getattr(hit, "METADATA_TYPE", "")).lower()
+                title = _build_episode_title(hit) if kind == "episode" else (getattr(hit, "title", "") or "")
+                candidates.append((title, kind, (kind, hit)))
             except Exception as exc:
                 logger.debug("Skipping Plex search hit due to projection error: {}", exc)
-                continue
 
-        ranked = filter_and_rank(sq, candidates, limit=limit * 2)
+        return sq, filter_and_rank(sq, candidates, limit=limit * 2)
 
+    def search_items(self, query: str, limit: int = 50) -> list[MediaItem]:
+        """Search Plex for playable files (the Preview Inspector): a show is expanded into its episodes.
+
+        When the query carries ``S##E##`` a show is drilled straight to that episode. An empty query gives an empty
+        list; a hit that can't be read is skipped.
+
+        Raises:
+            Exception: Plex couldn't be reached, or refused.
+        """
+        from ..plex_client import _build_episode_title, retry_plex_call
+
+        sq, ranked = self._ranked_hits(query, limit)
         items: list[MediaItem] = []
 
-        def _project_to_media_item(plex_obj, metadata_type: str) -> MediaItem | None:
-            """Convert a plexapi item into a MediaItem, or None if unprojectable."""
+        def _project_to_media_item(plex_obj: Any, kind: str) -> MediaItem | None:
+            """A MediaItem for ``plex_obj``; None for one with no file of its own, or that can't be read."""
             try:
-                locations = _extract_item_locations(plex_obj)
-            except Exception:
-                locations = []
-            if not locations:
-                # Show / parent-level matches with no MediaPart of their own —
-                # the inspector needs an actual media file.
-                return None
-            try:
-                if metadata_type == "episode":
-                    title = _build_episode_title(plex_obj)
-                else:
-                    title = getattr(plex_obj, "title", "") or ""
+                locations = _hit_locations(plex_obj)
+                if not locations:
+                    return None
+                title = _build_episode_title(plex_obj) if kind == "episode" else (getattr(plex_obj, "title", "") or "")
                 return MediaItem(
                     id=_plex_item_id(plex_obj),
                     title=title,
@@ -1633,59 +1612,27 @@ class PlexServer(MediaServer):
                 logger.debug("Skipping Plex search hit due to projection error: {}", exc)
                 return None
 
-        for m in ranked:
+        for kind, hit in ranked:
             if len(items) >= limit:
                 break
-            # Prefer .type over METADATA_TYPE: plexapi's plex.search() can
-            # return Show items whose METADATA_TYPE is "episode" (the type
-            # of items inside the search hub) while .type is "show" (the
-            # actual object kind). Trusting METADATA_TYPE first leaks Show
-            # rows into the episode-projection branch and produces an
-            # un-loadable result with the show's title and bundle path
-            # rather than expanding into the show's episodes.
-            metadata_type = getattr(m, "type", "") or getattr(m, "METADATA_TYPE", "")
-
-            if metadata_type == "show":
-                if sq.has_episode:
-                    # User typed S##E## — drill straight to the specific episode.
-                    try:
-                        ep = retry_plex_call(m.episode, season=sq.season, episode=sq.episode)
-                    except Exception as exc:
-                        logger.debug(
-                            "Plex episode lookup S{}E{} on {!r} failed: {}",
-                            sq.season,
-                            sq.episode,
-                            getattr(m, "title", "?"),
-                            exc,
-                        )
-                        continue
-                    projected = _project_to_media_item(ep, "episode")
-                    if projected is not None:
-                        items.append(projected)
-                    continue
-                # Plain show-name query (no S##E##) — expand into every episode
-                # so the inspector lets the user browse the whole show. Mirrors
-                # what the legacy /bif/search did for show hubs (api_bif.py:408).
+            if kind != "show":
+                playable = [(hit, kind)]
+            else:
                 try:
-                    episodes = retry_plex_call(m.episodes)
+                    if sq.has_episode:
+                        episodes = [retry_plex_call(hit.episode, season=sq.season, episode=sq.episode)]
+                    else:
+                        episodes = retry_plex_call(hit.episodes) or []
+                    playable = [(episode, "episode") for episode in episodes]
                 except Exception as exc:
-                    logger.debug(
-                        "Plex episode expansion for {!r} failed: {}",
-                        getattr(m, "title", "?"),
-                        exc,
-                    )
+                    logger.debug("Plex episode lookup on a show hit for {!r} failed: {}", sq.raw, exc)
                     continue
-                for ep in episodes or []:
-                    if len(items) >= limit:
-                        break
-                    projected = _project_to_media_item(ep, "episode")
-                    if projected is not None:
-                        items.append(projected)
-                continue
-
-            projected = _project_to_media_item(m, str(metadata_type or ""))
-            if projected is not None:
-                items.append(projected)
+            for plex_obj, obj_kind in playable:
+                if len(items) >= limit:
+                    break
+                projected = _project_to_media_item(plex_obj, obj_kind)
+                if projected is not None:
+                    items.append(projected)
 
         if not items:
             logger.info(
@@ -1701,110 +1648,58 @@ class PlexServer(MediaServer):
     def search_suggestions(self, query: str, limit: int = 20) -> list[MediaSuggestion]:
         """Container-level hits for the Manual Generation picker.
 
-        Reuses the same ``/hubs/search`` + rank path as :meth:`search_items`,
-        but keeps shows whole: a show hit becomes one suggestion carrying its
-        folder ``locations`` (Plex spreads a show across multiple disks, so
-        every location is kept) instead of being expanded into episodes. Movies
-        and standalone episode hits become leaf suggestions. When the query
-        carries ``S##E##`` a show is drilled straight to that one episode.
+        Unlike :meth:`search_items`, shows stay whole: a show hit becomes one suggestion carrying its folder
+        ``locations`` (Plex spreads a show across disks, so every one is kept). Movies and episode hits become leaf
+        suggestions. When the query carries ``S##E##`` a show is drilled straight to that one episode. A hit that
+        can't be read is skipped.
+
+        Raises:
+            Exception: Plex couldn't be reached, or refused.
         """
-        from ..plex_client import _build_episode_title, _extract_item_locations, retry_plex_call
-        from ..search import SearchQuery
-        from ..search.rank import filter_and_rank
+        from ..plex_client import _build_episode_title, retry_plex_call
 
-        sq = SearchQuery.parse(query)
-        if sq.is_empty:
-            return []
+        sq, ranked = self._ranked_hits(query, limit)
 
-        plex = self._connect()
-        try:
-            hubs = _search_hubs(plex, sq, limit)
-        except Exception as exc:
-            logger.warning(
-                "Plex suggestion search for {!r} failed ({}: {}). Returning no results so the "
-                "Manual Generation picker renders an empty list rather than spinning.",
-                sq.raw,
-                type(exc).__name__,
-                exc,
+        def _suggestion(kind: str, hit: Any) -> MediaSuggestion:
+            library_id = str(getattr(hit, "librarySectionID", "") or "")
+            if kind == "show" and sq.has_episode:
+                hit, kind = retry_plex_call(hit.episode, season=sq.season, episode=sq.episode), "episode"
+            elif kind == "show":
+                # The dispatcher expands the show's folders into episodes. leafCount (the episode count) rides
+                # along on the hub result, so it's free display metadata.
+                leaf = getattr(hit, "leafCount", None)
+                return MediaSuggestion(
+                    kind="show",
+                    title=getattr(hit, "title", "") or "",
+                    year=getattr(hit, "year", None),
+                    remote_paths=tuple(_hit_locations(hit)),
+                    library_id=library_id,
+                    child_count=leaf if isinstance(leaf, int) else None,
+                )
+            elif kind not in ("episode", "clip"):
+                kind = "movie"
+            return MediaSuggestion(
+                kind=kind,
+                title=_build_episode_title(hit) if kind == "episode" else (getattr(hit, "title", "") or ""),
+                year=getattr(hit, "year", None),
+                remote_paths=tuple(_hit_locations(hit)),
+                library_id=library_id,
             )
-            return []
-
-        candidates: list[tuple[str, str, Any]] = []
-        for m in hubs or []:
-            try:
-                obj_type = str(getattr(m, "type", "") or getattr(m, "METADATA_TYPE", "")).lower()
-                title = _build_episode_title(m) if obj_type == "episode" else (getattr(m, "title", "") or "")
-                candidates.append((title, obj_type, m))
-            except Exception as exc:
-                logger.debug("Skipping Plex suggestion hit due to projection error: {}", exc)
-                continue
-
-        ranked = filter_and_rank(sq, candidates, limit=limit * 2)
 
         suggestions: list[MediaSuggestion] = []
         seen: set[tuple[str, tuple[str, ...]]] = set()
-
-        def _emit(suggestion: MediaSuggestion) -> None:
-            key = (suggestion.kind, suggestion.remote_paths)
-            if not suggestion.remote_paths or key in seen:
-                return
-            seen.add(key)
-            suggestions.append(suggestion)
-
-        for m in ranked:
+        for kind, hit in ranked:
             if len(suggestions) >= limit:
                 break
-            obj_type = str(getattr(m, "type", "") or getattr(m, "METADATA_TYPE", "")).lower()
-            library_id = str(getattr(m, "librarySectionID", "") or "")
-            year = getattr(m, "year", None)
-
-            if obj_type == "show":
-                if sq.has_episode:
-                    try:
-                        ep = retry_plex_call(m.episode, season=sq.season, episode=sq.episode)
-                    except Exception as exc:
-                        logger.debug("Plex episode drill S{}E{} failed: {}", sq.season, sq.episode, exc)
-                        continue
-                    ep_locations = _extract_item_locations(ep)
-                    _emit(
-                        MediaSuggestion(
-                            kind="episode",
-                            title=_build_episode_title(ep),
-                            year=getattr(ep, "year", None),
-                            remote_paths=tuple(ep_locations),
-                            library_id=library_id,
-                        )
-                    )
-                    continue
-                # Plain show query — keep the show whole; the dispatcher expands
-                # its folder(s) into episodes. leafCount is the episode count and
-                # rides along on the hub result, so it's free display metadata.
-                show_locations = _extract_item_locations(m)
-                leaf = getattr(m, "leafCount", None)
-                _emit(
-                    MediaSuggestion(
-                        kind="show",
-                        title=getattr(m, "title", "") or "",
-                        year=year,
-                        remote_paths=tuple(show_locations),
-                        library_id=library_id,
-                        child_count=int(leaf) if isinstance(leaf, int) else None,
-                    )
-                )
+            try:
+                suggestion = _suggestion(kind, hit)
+            except Exception as exc:
+                logger.debug("Skipping Plex suggestion hit due to projection error: {}", exc)
                 continue
-
-            kind = obj_type if obj_type in ("episode", "clip") else "movie"
-            title = _build_episode_title(m) if kind == "episode" else (getattr(m, "title", "") or "")
-            _emit(
-                MediaSuggestion(
-                    kind=kind,
-                    title=title,
-                    year=year,
-                    remote_paths=tuple(_extract_item_locations(m)),
-                    library_id=library_id,
-                )
-            )
-
+            key = (suggestion.kind, suggestion.remote_paths)
+            if suggestion.remote_paths and key not in seen:
+                seen.add(key)
+                suggestions.append(suggestion)
         return suggestions
 
     def resolve_item_to_remote_path(self, item_id: str) -> str | None:

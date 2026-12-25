@@ -4010,3 +4010,46 @@ class TestConnectionFailureTexts:
 
         assert "bob:" in result.message
         assert "hunter2" not in result.message
+
+
+class _UnreadableHit:
+    """A search hit whose lazy reload fails as its ``field`` is read."""
+
+    type = "movie"
+    title = "Heat"
+    librarySectionID = 1
+    year = 1995
+    ratingKey = 1
+    locations = ["/m/Heat/Heat.mkv"]
+
+    def __init__(self, field):
+        self._field = field
+
+    def __getattribute__(self, name):
+        if name == object.__getattribute__(self, "_field"):
+            raise RuntimeError("reload failed")
+        return object.__getattribute__(self, name)
+
+
+class TestSearchSkipsOnlyTheHitItCantRead:
+    GOOD = MagicMock(
+        type="movie", title="Heat", librarySectionID=1, year=1995, ratingKey=2, locations=["/m/Heat 2/Heat.mkv"]
+    )
+
+    @pytest.mark.parametrize("field", ["locations", "librarySectionID"])
+    @pytest.mark.parametrize("method", ["search_items", "search_suggestions"])
+    def test_the_other_hit_is_still_returned(self, plex_server_under_test, method, field):
+        plex_server_under_test._connect.return_value.search.return_value = [_UnreadableHit(field), self.GOOD]
+
+        results = getattr(plex_server_under_test, method)("heat")
+
+        assert len(results) == 1
+        assert "/m/Heat 2/Heat.mkv" in str(results[0])
+
+    @pytest.mark.parametrize("method", ["search_items", "search_suggestions"])
+    def test_a_search_plex_refuses_raises(self, plex_server_under_test, method):
+        """Both callers turn it into a message; an empty list would read as 'no such file'."""
+        plex_server_under_test._connect.return_value.search.side_effect = RuntimeError("refused")
+
+        with pytest.raises(RuntimeError, match="refused"):
+            getattr(plex_server_under_test, method)("heat")
