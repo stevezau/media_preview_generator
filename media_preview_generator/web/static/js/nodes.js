@@ -18,28 +18,14 @@
     const $$ = (sel, el) => Array.from((el || document).querySelectorAll(sel));
     const esc = (value) => escapeHtml(value == null ? '' : String(value));
 
-    async function api(method, url, body) {
-        const opts = { method };
-        if (body !== undefined) {
-            opts.headers = { 'Content-Type': 'application/json' };
-            opts.body = JSON.stringify(body);
-        }
-        let r;
-        try {
-            r = await fetch(url, opts);
-        } catch (_) {
-            return { ok: false, status: 0, data: { error: 'Network error' } };
-        }
-        let data = null;
-        try { data = await r.json(); } catch (_) { /* non-JSON */ }
-        return { ok: r.ok, status: r.status, data };
-    }
+    const api = window.MPGShared.requestJson;
+    const { infoIcon, health } = window.MPGShared;
 
     function errorText(r, fallback) {
         const error = r.data && r.data.error;
         if (typeof error === 'string' && error) return error;
         if (error && typeof error === 'object' && error.message) return error.message;
-        return r.status ? `${fallback} (HTTP ${r.status})` : `${fallback} (no answer from this app)`;
+        return `${fallback} (HTTP ${r.status})`;
     }
 
     // Disabling the focused button drops focus to <body>, outside the dialog, where Esc and Tab no longer reach it;
@@ -55,16 +41,12 @@
     }
 
     function initTooltips(scope) {
-        if (typeof window._initBootstrapTooltips === 'function') window._initBootstrapTooltips(scope);
+        window._initBootstrapTooltips(scope);
     }
 
     // A tooltip open on an element that is about to be replaced would otherwise stay on screen.
     function disposeTooltips(scope) {
-        if (scope && typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(scope);
-    }
-
-    function infoIcon(title) {
-        return `<button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${esc(title)}"><i class="bi bi-info-circle"></i></button>`;
+        if (scope) _disposeBootstrapTooltips(scope);
     }
 
     function pill(tone, text, extra) {
@@ -965,7 +947,7 @@
         replaceNode(add.node);
         if (!infoRoles(add.probe).includes(ROLE_WORKER)) {
             bootstrap.Modal.getOrCreateInstance($('#addNodeModal')).hide();
-            if (typeof showToast === 'function') showToast('Node added', `${add.node.name || name} is set up.`, 'success');
+            showToast('Node added', `${add.node.name || name} is set up.`, 'success');
             return;
         }
         const suggested = Array.isArray(add.node.path_mappings) && add.node.path_mappings.length
@@ -997,7 +979,7 @@
         add.finished = true;
         replaceNode(r.data);
         bootstrap.Modal.getOrCreateInstance($('#addNodeModal')).hide();
-        if (typeof showToast === 'function') showToast('Node added', `${(r.data && r.data.name) || add.node.name} is set up.`, 'success');
+        showToast('Node added', `${(r.data && r.data.name) || add.node.name} is set up.`, 'success');
     }
 
     // Finish later (or Esc) in step 2: the rows shown there, suggested or typed, are saved so the Media tab has them.
@@ -1250,7 +1232,7 @@
         renderList();
         detail.discardOk = true;
         bootstrap.Modal.getOrCreateInstance($('#nodeModal')).hide();
-        if (typeof showToast === 'function') showToast('Node removed', `${name} was removed in another tab.`, 'warning');
+        showToast('Node removed', `${name} was removed in another tab.`, 'warning');
     }
 
     async function rescanGpus() {
@@ -1426,7 +1408,7 @@
         page.nodes = page.nodes.filter((n) => String(n.id) !== String(node.id));
         renderList();
         bootstrap.Modal.getOrCreateInstance($('#nodeModal')).hide();
-        if (typeof showToast === 'function') showToast('Node removed', `${node.name || node.id} was removed.`, 'success');
+        showToast('Node removed', `${node.name || node.id} was removed.`, 'success');
     }
 
     async function loadLog() {
@@ -1462,26 +1444,16 @@
         badge.textContent = String(bad ? partition.mustFix.length : partition.recommended.length);
     }
 
-    // Same buckets as server Setup Health: critical + failing must be fixed, recommended + failing is recommended,
-    // everything passing is all good; informational rows only show when they say they're meant to be seen.
-    // A failing informational row is a note about something other than the node (libraries this app can't open):
-    // one neutral line above the buckets.
+    // The buckets are shared with server Setup Health. A failing informational row is a note about something other
+    // than the node (libraries this app can't open): one neutral line above the buckets.
     function partitionChecks(sections) {
-        const mustFix = [];
-        const recommended = [];
-        const allGood = [];
-        const notes = [];
-        (sections || []).forEach((section) => {
-            (section.checks || []).forEach((check) => {
-                if ((check.severity || 'info') === 'info' && check.informational !== true) return;
-                const item = { check, sectionId: section.id || '', sectionTitle: section.title || section.id || '' };
-                if (check.ok === false && (check.severity || 'info') === 'info') notes.push(item);
-                else if (check.ok === false && check.severity === 'critical') mustFix.push(item);
-                else if (check.ok === false && check.severity === 'recommended' && check.dismissed !== true) recommended.push(item);
-                else allGood.push(item);
-            });
-        });
-        return { mustFix, recommended, allGood, notes };
+        const partition = health.splitChecks(sections);
+        const isNote = (item) => item.check.ok === false && (item.check.severity || 'info') === 'info';
+        return {
+            ...partition,
+            allGood: partition.allGood.filter((item) => !isNote(item)),
+            notes: partition.allGood.filter(isNote),
+        };
     }
 
     function noteLine(check) {
@@ -1491,55 +1463,16 @@
         return `<div class="nd-note"${title}><i class="bi bi-info-circle" aria-hidden="true"></i><span>${esc(check.label)}.${link}</span></div>`;
     }
 
-    function healthValue(value) {
-        if (value === true) return 'On';
-        if (value === false) return 'Off';
-        if (value && typeof value === 'object') return JSON.stringify(value);
-        return String(value);
-    }
-
-    function valueDiff(check, ok) {
-        const has = (v) => v !== null && v !== undefined;
-        const { current, recommended } = check;
-        if (!has(current) && !has(recommended)) return '';
-        if (has(current) && has(recommended) && !ok) {
-            return '<div class="readiness-values d-flex flex-wrap gap-2 mt-1">'
-                + `<div class="readiness-current px-2 py-1 rounded"><span class="readiness-label">Currently</span> <code>${esc(healthValue(current))}</code></div>`
-                + '<div class="readiness-arrow text-body-tertiary align-self-center">→</div>'
-                + `<div class="readiness-recommended px-2 py-1 rounded"><span class="readiness-label">Recommended</span> <code>${esc(healthValue(recommended))}</code></div></div>`;
-        }
-        if (has(current)) {
-            return `<div class="readiness-currently text-muted mt-1">${ok ? '<i class="bi bi-check2 me-1"></i>' : ''}Currently <code>${esc(healthValue(current))}</code></div>`;
-        }
-        return `<div class="readiness-currently text-muted mt-1">Recommended <code>${esc(healthValue(recommended))}</code></div>`;
-    }
-
     function checkRow(check) {
         const ok = check.ok !== false;
         const sev = check.severity || 'info';
-        const tone = ok ? 'ok' : (sev === 'critical' ? 'bad' : 'warn');
-        const row = document.createElement('div');
-        row.className = `rd-row ${tone}`;
         let badge = '';
         if (!ok && check.fix_where === 'node') {
             badge = '<span class="badge bg-danger-subtle text-danger-emphasis border border-danger-subtle" title="This app can\'t change this for you: fix it on the node\'s machine.">Fix on the node</span>';
         } else if (ok && sev === 'critical') {
             badge = '<span class="badge bg-success-subtle text-success-emphasis border border-success-subtle" title="Required check, passing.">Required</span>';
         }
-        const tooltip = check.tooltip || check.reason || '';
-        const explanation = (check.reason ? `<p>${esc(check.reason)}</p>` : '') + (check.explanation || '');
-        const info = tooltip
-            ? `<button type="button" class="info-icon" data-bs-toggle="tooltip" data-bs-placement="top" title="${esc(tooltip)}" data-explain-title="${esc(check.label || 'About this check')}" aria-label="Explain ${esc(check.label || '')}"><i class="bi bi-info-circle"></i></button>`
-            : '';
-        const reason = check.reason ? `<div class="rd-reason" title="${esc(check.reason)}">${esc(check.reason)}</div>` : '';
-        row.innerHTML = '<span class="rd-sev" aria-hidden="true"></span>'
-            + `<div class="rd-main"><div class="rd-title"><span>${esc(check.label || check.id || '')}</span>${badge}${info}</div>${reason}${valueDiff(check, ok)}</div>`
-            + '<div class="rd-acts"></div>';
-        // Backend explanations are authored text (the same contract as server Setup Health), set as a DOM property.
-        if (check.explanation) {
-            const infoBtn = $('.info-icon', row);
-            if (infoBtn) infoBtn._explanationHtml = explanation;
-        }
+        const row = health.checkRow(check, { tone: ok ? 'ok' : (sev === 'critical' ? 'bad' : 'warn'), badge });
         const acts = $('.rd-acts', row);
         if (!ok && ['media', 'settings', 'overview'].includes(check.fix_tab)) {
             const fix = document.createElement('button');
@@ -1577,35 +1510,6 @@
         return row;
     }
 
-    function bucket(tier, title, items, expanded, iconHtml) {
-        const det = document.createElement('details');
-        det.className = 'readiness-bucket';
-        det.dataset.tier = tier;
-        // Bootstrap's focus trap counts <details> as focusable but focusing one does nothing: as the dialog's last
-        // such element, a Shift+Tab out of the dialog stayed on the page behind it. Its <summary> stays tabbable.
-        det.tabIndex = -1;
-        if (expanded) det.open = true;
-        const sum = document.createElement('summary');
-        sum.className = 'd-flex align-items-center gap-2 user-select-none';
-        sum.innerHTML = `${iconHtml}<span class="fw-semibold">${esc(title)}</span><span class="badge ms-1">${items.length}</span>`;
-        det.appendChild(sum);
-        const inner = document.createElement('div');
-        inner.className = 'readiness-bucket-body';
-        let lastSection = null;
-        items.forEach((item) => {
-            if (item.sectionId !== lastSection && item.sectionTitle) {
-                lastSection = item.sectionId;
-                const head = document.createElement('div');
-                head.className = 'rd-cat';
-                head.textContent = item.sectionTitle;
-                inner.appendChild(head);
-            }
-            inner.appendChild(checkRow(item.check));
-        });
-        det.appendChild(inner);
-        return det;
-    }
-
     function renderHealth(node, data) {
         const body = $('#nodeHealthBody');
         disposeTooltips(body);
@@ -1619,15 +1523,7 @@
         // Only notes (a turned-off node): no verdict, the note says it.
         if (!summary.length && partition.allGood.length) summary.push(pill('ok', '✓ All good'));
         $('#nodeHealthSummary').innerHTML = summary.join('');
-        if (partition.mustFix.length) {
-            body.appendChild(bucket('critical', 'Must fix', partition.mustFix, true, '<i class="bi bi-x-octagon-fill text-danger me-2"></i>'));
-        }
-        if (partition.recommended.length) {
-            body.appendChild(bucket('recommended', 'Recommended', partition.recommended, !partition.mustFix.length, '<i class="bi bi-exclamation-triangle-fill text-warning me-2"></i>'));
-        }
-        if (partition.allGood.length) {
-            body.appendChild(bucket('ok', 'All good', partition.allGood, !partition.mustFix.length && !partition.recommended.length, '<i class="bi bi-check-circle-fill text-success me-2"></i>'));
-        }
+        health.appendBuckets(body, partition, checkRow);
         if (partition.notes.length) body.insertAdjacentHTML('afterbegin', partition.notes.map((item) => noteLine(item.check)).join(''));
         if (!body.children.length) body.innerHTML = '<div class="sm-hint">No checks to show yet.</div>';
         const firstFix = $('.nd-health-fix', body);

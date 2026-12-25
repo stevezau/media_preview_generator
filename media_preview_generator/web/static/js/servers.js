@@ -9,22 +9,8 @@
     const $ = (sel, el) => (el || document).querySelector(sel);
     const $$ = (sel, el) => Array.from((el || document).querySelectorAll(sel));
 
-    async function api(method, url, body) {
-        const opts = { method };
-        if (body !== undefined) {
-            opts.headers = { 'Content-Type': 'application/json' };
-            opts.body = JSON.stringify(body);
-        }
-        let r;
-        try {
-            r = await fetch(url, opts);
-        } catch (_) {
-            return { ok: false, status: 0, data: { error: 'Network error' } };
-        }
-        let data = null;
-        try { data = await r.json(); } catch (_) { /* non-JSON */ }
-        return { ok: r.ok, status: r.status, data };
-    }
+    const api = window.MPGShared.requestJson;
+    const { health } = window.MPGShared;
 
     // The reason a failed api() call gives, for showFailure(); empty when the app gave none.
     function reasonOf(r) {
@@ -2094,7 +2080,7 @@
             });
         });
         tbody.appendChild(tr);
-        if (typeof _initBootstrapTooltips === 'function') _initBootstrapTooltips(tr);
+        _initBootstrapTooltips(tr);
     }
 
     // Debounced inline validation of local-path inputs (path mappings + Plex
@@ -2590,13 +2576,7 @@
         badge.textContent = badgeState.text;
         setEditStatusPill('ok', 'Connected');
 
-        // Bucket the checks once so each bucket can render its own
-        // collapsible group with the right icon/colour/expanded state.
-        // Bucketing rules:
-        //   Must fix      = critical + !ok
-        //   Recommended   = !ok (anything not critical, including info)
-        //   All good      = ok (everything passing or info-pass)
-        const partition = _partitionChecks(sections);
+        const partition = health.splitChecks(sections);
 
         // Count badge on the rail: red while anything must be fixed, amber for recommendations only, none when healthy.
         if (partition.mustFix.length > 0) setNavBadge('editHealthTabMarker', String(partition.mustFix.length), 'bad');
@@ -2606,48 +2586,7 @@
         if (tabMarker) tabMarker.title = partition.mustFix.length ? 'Must fix' : partition.recommended.length ? 'Recommended' : '';
 
         body.innerHTML = '';
-        if (partition.mustFix.length > 0) {
-            body.appendChild(_renderBucket({
-                serverId,
-                serverType,
-                tier: 'critical',
-                title: 'Must fix',
-                items: partition.mustFix,
-                expanded: true,
-                badgeCls: 'bg-danger',
-                iconHtml: '<i class="bi bi-x-octagon-fill text-danger me-2"></i>',
-                emptyHint: '',
-            }));
-        }
-        if (partition.recommended.length > 0) {
-            body.appendChild(_renderBucket({
-                serverId,
-                serverType,
-                tier: 'recommended',
-                title: 'Recommended',
-                items: partition.recommended,
-                expanded: partition.mustFix.length === 0,
-                badgeCls: 'bg-warning text-dark',
-                iconHtml: '<i class="bi bi-exclamation-triangle-fill text-warning me-2"></i>',
-                emptyHint: '',
-            }));
-        }
-        if (partition.allGood.length > 0) {
-            body.appendChild(_renderBucket({
-                serverId,
-                serverType,
-                tier: 'ok',
-                title: 'All good',
-                items: partition.allGood,
-                // Only auto-expand when there's nothing actionable, so a
-                // server that's fully healthy still shows its checks
-                // up-front instead of an empty card.
-                expanded: partition.mustFix.length === 0 && partition.recommended.length === 0,
-                badgeCls: 'bg-success',
-                iconHtml: '<i class="bi bi-check-circle-fill text-success me-2"></i>',
-                emptyHint: '',
-            }));
-        }
+        health.appendBuckets(body, partition, (check) => _renderCheckRow(serverId, serverType, check));
 
         // One amber "Apply recommended" per bucket (the first); the rest read as secondary.
         body.querySelectorAll('.readiness-bucket').forEach((bucket) => {
@@ -2675,28 +2614,9 @@
             }
         }
 
-        // Re-init Bootstrap tooltips on any new ⓘ icons.
-        if (typeof _initBootstrapTooltips === 'function') {
-            _initBootstrapTooltips(body);
-        } else if (window.bootstrap && window.bootstrap.Tooltip) {
-            body.querySelectorAll('[data-bs-toggle="tooltip"]').forEach((el) => new window.bootstrap.Tooltip(el));
-        }
+        _initBootstrapTooltips(body);
     }
 
-    // Walk every section's checks and assign each to one of three
-    // buckets. The original section is preserved on each item so the
-    // bucket renderer can group rows by their source section without
-    // losing context (e.g. "Library settings → Movies — Trickplay
-    // enabled").
-    //
-    // Bucketing rules:
-    //   critical + !ok      → Must fix    (red, expanded)
-    //   recommended + !ok   → Recommended (amber, expanded if no critical)
-    //   info        + !ok   → All good    (probe-failure rows are not
-    //                         actionable improvements; surfacing them
-    //                         under "Recommended" would cry-wolf about
-    //                         a transient connectivity blip).
-    //   ok          + any   → All good
     // Vendor display-name lookup for badge copy that references the
     // user's media server admin UI (e.g. "Change in Plex UI"). Falls
     // back to "server admin" when the type is missing/unknown so the
@@ -2710,124 +2630,8 @@
         }
     }
 
-    function _partitionChecks(sections) {
-        const mustFix = [];
-        const recommended = [];
-        const allGood = [];
-        for (const section of sections || []) {
-            for (const check of (section.checks || [])) {
-                // Optional server controls are explicitly visible without implying a
-                // recommendation. Other informational diagnostics stay hidden.
-                if ((check.severity || 'info') === 'info' && check.informational !== true) continue;
-                const item = {
-                    check,
-                    sectionTitle: section.title || section.id || '',
-                    sectionAnchor: section.docs_anchor || '',
-                    sectionId: section.id || '',
-                };
-                // Issue #237: critical checks ALWAYS go to mustFix
-                // even if dismissed — the user can't silence a true
-                // blocker by POSTing its id to the dismiss endpoint.
-                // The backend doesn't validate the dismissed id
-                // against current severity; this partition step is
-                // the safety enforcement instead.
-                if (check.ok === false && check.severity === 'critical') {
-                    mustFix.push(item);
-                } else if (check.dismissed === true) {
-                    // Dismissed non-critical row → tucked under
-                    // "All good → Dismissed" so the user can see what
-                    // they've silenced and undismiss if they change
-                    // their mind. Raw audit state (ok / severity) is
-                    // preserved on the check; only the placement
-                    // changes.
-                    allGood.push(item);
-                } else if (check.ok === false && check.severity === 'recommended') {
-                    recommended.push(item);
-                } else {
-                    allGood.push(item);
-                }
-            }
-        }
-        return { mustFix, recommended, allGood };
-    }
-
-    // Render one bucket as a `<details>` block. Items are grouped by
-    // their source section — the section title appears as a small
-    // grey subheading so users can still tell whether a row is about
-    // the library scan settings or the plugin or path mappings.
-    //
-    // Issue #237: the "All good" bucket has a second sub-group for
-    // dismissed checks — rendered AFTER the passing rows, under a
-    // "Dismissed" subhead, so users can see what they've silenced
-    // without confusing them with passing-row checkmarks.
-    function _renderBucket({ serverId, serverType, tier, title, items, expanded, badgeCls, iconHtml }) {
-        const det = document.createElement('details');
-        det.className = 'readiness-bucket';
-        det.dataset.tier = tier;
-        if (expanded) det.open = true;
-
-        const sum = document.createElement('summary');
-        sum.className = 'd-flex align-items-center gap-2 user-select-none';
-        sum.innerHTML = `${iconHtml}<span class="fw-semibold">${escapeHtml(title)}</span>`
-            + `<span class="badge ${badgeCls} ms-1">${items.length}</span>`;
-        det.appendChild(sum);
-
-        const inner = document.createElement('div');
-        inner.className = 'readiness-bucket-body';
-
-        // Split dismissed items out so they render under a separate
-        // "Dismissed" subhead at the bottom of the bucket. Done only
-        // for the allGood tier (where dismissed items live); other
-        // tiers carry no dismissed items by partition.
-        const passing = [];
-        const dismissed = [];
-        for (const item of items) {
-            if (tier === 'allGood' && item.check && item.check.dismissed === true) {
-                dismissed.push(item);
-            } else {
-                passing.push(item);
-            }
-        }
-
-        // Group passing items by section — same stable order as before.
-        let lastSectionId = null;
-        for (const item of passing) {
-            if (item.sectionId !== lastSectionId) {
-                lastSectionId = item.sectionId;
-                inner.appendChild(_renderSectionSubhead(item.sectionTitle));
-            }
-            inner.appendChild(_renderCheckRow(serverId, serverType, item.check));
-        }
-
-        if (dismissed.length > 0) {
-            // Use a distinct subhead so the dismissed rows don't read
-            // as "passing under the same section as everything above".
-            inner.appendChild(_renderSectionSubhead(`Dismissed (${dismissed.length})`));
-            for (const item of dismissed) {
-                inner.appendChild(_renderCheckRow(serverId, serverType, item.check));
-            }
-        }
-
-        det.appendChild(inner);
-        return det;
-    }
-
-    function _renderSectionSubhead(title) {
-        // A plain label. Every row already carries its OWN ⓘ that opens the inline explanation modal; section-level
-        // docs links 404'd on private forks / unpublished branches, so they stay dropped.
-        const wrap = document.createElement('div');
-        wrap.className = 'rd-cat';
-        wrap.textContent = title;
-        return wrap;
-    }
-
-    // Render one check row. Emits: status icon + label + ⓘ tooltip
-    // (anchored to docs page) + severity badge + side-by-side
-    // current/recommended diff + Manual chip when read-only +
-    // inline [Enable] / [Disable] toggles built from check.actions.
+    // One check row: the shared row plus this page's badge, enable/disable actions, note and dismiss control.
     function _renderCheckRow(serverId, serverType, check) {
-        const row = document.createElement('div');
-
         const ok = check.ok !== false;
         const sev = check.severity || 'info';
         const informational = sev === 'info' && check.informational === true;
@@ -2867,36 +2671,7 @@
             tone = 'warn';
             tierBadge = '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle" title="The server works without this.">Recommended</span>';
         }
-        row.className = `rd-row${tone ? ` ${tone}` : ''}`;
-
-        // No data-explain-docs — the row's rich explanation is shown
-        // inline via the global explain modal (set up by app.js's
-        // .info-icon click delegator), and we deliberately don't link
-        // out to an external docs page. Pre-fix every row carried a
-        // GitHub URL that 404'd on private forks / unpushed branches.
-        const tooltip = check.tooltip || '';
-        const reason = check.reason || '';
-        // The description is one line in the row; its full text also sits in the ⓘ so nothing is lost to the clamp.
-        const explanationHtml = (reason ? `<p>${escapeHtml(reason)}</p>` : '') + (check.explanation || '');
-        const infoIcon = (tooltip || explanationHtml)
-            ? `<button type="button" class="info-icon" `
-                + `data-bs-toggle="tooltip" data-bs-placement="top" `
-                + `title="${escapeHtml(tooltip || reason)}" `
-                + `data-explain-title="${escapeHtml(check.label || tooltip || 'About this check')}" `
-                + `aria-label="Explain ${escapeHtml(check.label || '')}">`
-                + `<i class="bi bi-info-circle"></i></button>`
-            : '';
-
-        const valuesHtml = _renderValueDiff(check.current, check.recommended, ok, check.label || '');
-
-        const reasonStr = reason
-            ? `<div class="rd-reason" title="${escapeHtml(reason)}">${escapeHtml(reason)}</div>`
-            : '';
-
-        const labelHtml = escapeHtml(check.label || check.id || '');
-        row.innerHTML = `<span class="rd-sev" aria-hidden="true"></span>`
-            + `<div class="rd-main"><div class="rd-title"><span>${labelHtml}</span>${tierBadge}${infoIcon}</div>${reasonStr}${valuesHtml}</div>`
-            + `<div class="rd-acts"></div>`;
+        const row = health.checkRow(check, { tone, badge: tierBadge });
         const main = row.querySelector('.rd-main');
         const acts = row.querySelector('.rd-acts');
         if (check.help_url === '/settings#section-workers') {
@@ -2905,20 +2680,6 @@
             help.className = 'd-inline-block mt-1';
             help.textContent = check.help_label || 'Configure CPU workers';
             main.appendChild(help);
-        }
-
-        // Attach the rich explanation HTML to the info-icon button as
-        // a DOM property — can't round-trip multi-paragraph HTML through
-        // a data-attr string (quote/entity soup). The document-level
-        // .info-icon click delegator in app.js reads this back on open.
-        //
-        // Contract: renderReadiness() rebuilds every row on each probe
-        // (full innerHTML swap, not diff-based), so the fresh DOM node
-        // always carries the latest explanation — no stale-reference
-        // window after a re-probe. See renderReadiness above.
-        if (explanationHtml) {
-            const infoBtn = row.querySelector('.info-icon');
-            if (infoBtn) infoBtn._explanationHtml = explanationHtml;
         }
 
         // Per-check toggle buttons. Two semantic roles:
@@ -3000,7 +2761,7 @@
 
         // Issue #237: per-check dismiss control. Only on recommended-
         // severity rows — critical rows always belong in mustFix,
-        // forced by _partitionChecks regardless of dismissed state.
+        // forced by splitChecks regardless of dismissed state.
         // Dismissed rows render under "All good → Dismissed" and get
         // an Undismiss link instead.
         if (sev === 'recommended') {
@@ -3031,7 +2792,7 @@
     // re-probe to redraw the card. The dismiss endpoint stores the
     // check_id on the per-server health_dismissals list; the GET
     // handler tags the check with ``dismissed: true`` on the next
-    // probe, which _partitionChecks moves to the "Dismissed"
+    // probe, which splitChecks moves to the "Dismissed"
     // subsection.
     async function _toggleCheckDismissal(serverId, serverType, check, dismiss, btn) {
         const checkId = check && check.id;
@@ -3409,142 +3170,6 @@
         return null;
     }
 
-    function formatHealthValue(v) {
-        if (v === true) return 'On';
-        if (v === false) return 'Off';
-        if (v === null || v === undefined) return '—';
-        // Objects (e.g. Jellyfin's TrickplayOptions geometry dict) don't
-        // fit a one-cell value; render a compact JSON-ish summary so the
-        // diff still surfaces *something* informative without breaking
-        // the layout. Falls through to escapeHtml(String(v)) for
-        // strings/numbers.
-        if (typeof v === 'object') {
-            try {
-                return escapeHtml(JSON.stringify(v));
-            } catch (_e) {
-                return escapeHtml(String(v));
-            }
-        }
-        return escapeHtml(String(v));
-    }
-
-    // Render the side-by-side current/recommended diff for a check row.
-    // Empty string when there's no value to show (info-only checks with
-    // current=null and recommended=null).
-    //
-    // - When recommended is null/undefined → only render the current value.
-    // - When current === recommended (passing) → single neutral pill.
-    // - When current !== recommended (failing) → two-column grid with the
-    //   current value tinted red and the recommended tinted green so the
-    //   mismatch jumps out at a glance. Replaces the prior `Currently <X>`
-    //   one-liner that left users guessing whether <X> was good or bad.
-    function _renderValueDiff(current, recommended, ok, label) {
-        const hasCurrent = !(current === null || current === undefined);
-        const hasRecommended = !(recommended === null || recommended === undefined);
-        if (!hasCurrent && !hasRecommended) return '';
-
-        // Avoid the "Plex 1.43.2.10687 / Currently 1.43.2.10687" double-up.
-        // For info-only rows where the label already names the current
-        // value, skip the Currently line — the label is the current value.
-        if (
-            !hasRecommended
-            && hasCurrent
-            && typeof current === 'string'
-            && typeof label === 'string'
-            && label.includes(current)
-        ) {
-            return '';
-        }
-
-        // Object-typed values (Jellyfin's TrickplayOptions geometry dict
-        // and similar) don't fit a one-line pill. Pre-redesign rendered
-        // them as a giant single-line JSON code-block that overflowed
-        // the row. Now: when passing, hide the dump entirely (the user
-        // already sees ✓ + "matches recommended"); when failing, show
-        // a compact "see details" hint pointing at the ⓘ explanation.
-        const currentIsObject = hasCurrent && typeof current === 'object';
-        const recommendedIsObject = hasRecommended && typeof recommended === 'object';
-        const isObjectRow = currentIsObject || recommendedIsObject;
-
-        if (!hasRecommended) {
-            if (isObjectRow) {
-                return `<div class="readiness-currently text-muted mt-1">`
-                    + `<span class="text-body-tertiary">Current state. Details in ⓘ.</span></div>`;
-            }
-            return `<div class="readiness-currently text-muted mt-1">`
-                + `Currently <code>${formatHealthValue(current)}</code></div>`;
-        }
-        if (!hasCurrent) {
-            if (isObjectRow) {
-                return `<div class="readiness-currently text-muted mt-1">`
-                    + `<span class="text-body-tertiary">Recommended state. Details in ⓘ.</span></div>`;
-            }
-            return `<div class="readiness-currently text-muted mt-1">`
-                + `Recommended <code>${formatHealthValue(recommended)}</code></div>`;
-        }
-
-        // Both present.
-        const matched = ok || _valuesEqual(current, recommended);
-        if (matched) {
-            if (isObjectRow) {
-                return `<div class="readiness-currently text-muted mt-1">`
-                    + `<i class="bi bi-check2 me-1"></i>Matches recommended. Details in ⓘ.</div>`;
-            }
-            // Tautology guard: on a passing row where current and
-            // recommended display IDENTICALLY as non-toggle values
-            // (e.g. "Currently reachable — recommended reachable",
-            // "Currently installed — recommended installed"), drop
-            // the redundant "— recommended X" tail. The recommended
-            // value is information only when there's a meaningful
-            // OTHER state — true for bool toggles ("we recommend On"
-            // tells you the direction), useless for unary status
-            // strings where the only valid value IS the recommended
-            // one. Bools keep the tail so the user can still see
-            // which way the recommendation points.
-            const sameDisplay = formatHealthValue(current) === formatHealthValue(recommended);
-            const isBoolToggle = typeof current === 'boolean' && typeof recommended === 'boolean';
-            if (sameDisplay && !isBoolToggle) {
-                return `<div class="readiness-currently text-muted mt-1">`
-                    + `<i class="bi bi-check2 me-1"></i>Currently <code>${formatHealthValue(current)}</code></div>`;
-            }
-            return `<div class="readiness-currently text-muted mt-1">`
-                + `<i class="bi bi-check2 me-1"></i>Currently <code>${formatHealthValue(current)}</code> `
-                + `<span class="text-body-tertiary">(recommended <code>${formatHealthValue(recommended)}</code>)</span></div>`;
-        }
-
-        if (isObjectRow) {
-            // Mismatch on a structured value — pointing at ⓘ keeps the row
-            // scannable, and the rich explanation modal already carries
-            // the field-by-field breakdown.
-            return `<div class="readiness-currently text-muted mt-1">`
-                + `<span class="text-danger-emphasis">Doesn't match recommended.</span> `
-                + `Details in ⓘ.</div>`;
-        }
-
-        return `<div class="readiness-values d-flex flex-wrap gap-2 mt-1">`
-            + `<div class="readiness-current px-2 py-1 rounded">`
-            +   `<span class="readiness-label">Currently</span> `
-            +   `<code>${formatHealthValue(current)}</code></div>`
-            + `<div class="readiness-arrow text-body-tertiary align-self-center">→</div>`
-            + `<div class="readiness-recommended px-2 py-1 rounded">`
-            +   `<span class="readiness-label">Recommended</span> `
-            +   `<code>${formatHealthValue(recommended)}</code></div></div>`;
-    }
-
-    // Loose equality for the value-diff renderer — treats true/false
-    // distinctly from "true"/"false" strings, but treats `1 == "1"` as
-    // equal because the underlying probes sometimes return numeric
-    // strings while the recommended value is a number.
-    function _valuesEqual(a, b) {
-        if (a === b) return true;
-        if (a === null || b === null) return false;
-        if (typeof a === 'object' || typeof b === 'object') {
-            try { return JSON.stringify(a) === JSON.stringify(b); } catch (_e) { return false; }
-        }
-        // eslint-disable-next-line eqeqeq
-        return a == b;
-    }
-
     // Pick which of (enable | disable) is the "fix" for this check —
     // i.e. the action whose post-condition matches check.recommended.
     // Falls back to whichever single action exists when there's no
@@ -3636,8 +3261,8 @@
         for (const item of plan) {
             const li = document.createElement('li');
             li.className = 'list-group-item d-flex justify-content-between align-items-start gap-2';
-            const cur = formatHealthValue(item.check.current);
-            const rec = formatHealthValue(item.check.recommended);
+            const cur = health.formatValue(item.check.current);
+            const rec = health.formatValue(item.check.recommended);
             li.innerHTML = `<div class="flex-grow-1">`
                 + `<div class="fw-semibold">${escapeHtml(item.check.label || item.check.id || '')}</div>`
                 + `<div class="text-body-secondary small">${escapeHtml(item.sectionTitle)}</div>`
