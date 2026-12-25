@@ -777,6 +777,19 @@ class TestSeasonAudioChecksAnIntroChapter:
         rec = store.get_file(media)
         return out, store.get_decisions(rec.id)[T.INTRO], next(iter(store.get_markers(rec.id).get(T.INTRO, ())), None)
 
+    def test_a_detector_that_cant_run_keeps_its_place_in_the_users_order_and_isnt_waited_for(self, store, media):
+        reg = _registry(media, ServerType.PLEX)
+        ctx = _ctx(
+            store, reg, settings_raw=self.SETTINGS, clients=_clients(introdb=LookupResult("ok", (self.INTRODB,)))
+        )  # no local detectors in this job
+        with patch.object(pipeline, "decide", wraps=decide.decide) as decided:
+            _run(ctx, media, _pubs(), probe=_probe(self.CHAPTERS))
+        dctx = decided.call_args.args[1]
+        assert "season_audio" in dctx.source_order
+        assert Source.SEASON_AUDIO in dctx.answered_sources
+        rec = store.get_file(media)
+        assert store.get_decisions(rec.id)[T.INTRO].status is DecisionStatus.DECIDED  # the chapter, not waiting
+
     def test_season_audio_agreeing_with_the_online_answer_overrules_the_chapter(self, store, media):
         detect = MagicMock(return_value=[Candidate(T.INTRO, 126_900, 145_600, Source.SEASON_AUDIO, 1.0, "5/6")])
         out, decision, marker = self._run(store, media, detect)

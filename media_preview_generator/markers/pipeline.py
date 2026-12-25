@@ -1739,12 +1739,26 @@ def _decide_by(
     shifts = listing_shifts(ctx, rec, evidence, set(order)) if MarkerType.INTRO in types else {}
     heard: Candidate | None = None
     later = False
+    unavailable = _unavailable_sources(ctx)
+    # A rule waiting for a local detector's answer (credit text checking a credits chapter SkipDB contradicts) must not
+    # wait for one with nothing stored that can't run here, that found nothing at its version now, or that failed to
+    # read the file as it is (decisions are automatic, never an open-ended wait). An older version's "nothing" is read
+    # again (``_detector_pending``), so the rule waits for that.
+    answered = {c.source.value for c in evidence}
+    cant_answer = frozenset(
+        Source(source_id)
+        for source_id in order
+        if source_id not in answered
+        and Source(source_id) in _LOCAL_DETECTOR_SOURCES
+        and (source_id in unavailable or not _may_still_answer(ctx, rec, Source(source_id)))
+    )
 
     def decide_from(sources: tuple[str, ...]) -> dict[MarkerType, TypeDecision]:
         enabled = set(sources)
         dctx = replace(
             file_ctx,
             source_order=sources,
+            answered_sources=cant_answer,
             season_opening_ends_ms=season_openings,
             copied_opening_unheard=unheard,
             opening_plays_later=later,
@@ -1756,34 +1770,20 @@ def _decide_by(
             _log_fitted(rec, fitted, readable_end_ms, ctx)
         return decide(fitted.candidates, dctx, locked, settle_intro=settle_intro)
 
-    unavailable = _unavailable_sources(ctx)
-    # A local detector with nothing stored stays in the order only while it may still answer this file: a rule waiting
-    # for its answer (credit text checking a credits chapter SkipDB contradicts) must not wait for
-    # a detector that can't run here, that found nothing at its version now, or that failed to read the file as it is
-    # (decisions are automatic, never an open-ended wait). An older version's
-    # "nothing" is read again (``_detector_pending``), so the rule waits for that.
-    answered = {c.source.value for c in evidence}
-    asked = order
-    order = tuple(
-        source_id
-        for source_id in asked
-        if source_id in answered
-        or Source(source_id) not in _LOCAL_DETECTOR_SOURCES
-        or (source_id not in unavailable and _may_still_answer(ctx, rec, Source(source_id)))
-    )
     decisions = decide_from(order)
     audio = Source.SEASON_AUDIO.value
     undecided = MarkerType.INTRO in types and decisions[MarkerType.INTRO].status is not DecisionStatus.DECIDED
-    if undecided and audio in asked and audio not in unavailable:
-        if audio in order:
-            later = opening_plays_later(ctx, rec, evidence, set(asked))
+    if undecided and audio in order and audio not in unavailable:
+        if Source.SEASON_AUDIO not in cant_answer:
+            later = opening_plays_later(ctx, rec, evidence, set(order))
         elif not settle_intro:  # season audio has no answer to give
-            heard = listed_opening_heard(ctx, rec, evidence, set(asked))
+            heard = listed_opening_heard(ctx, rec, evidence, set(order))
             if heard is not None and heard_to_ms is not None:
                 heard_ms = resolve_end_ms(heard, rec.duration_ms or 0)
                 if all(abs(heard_ms - end) > SEASON_OPENING_TOLERANCE_MS for end in heard_to_ms):
                     heard = None
-            order = tuple(source_id for source_id in asked if source_id in order or (heard and source_id == audio))
+            if heard is not None:
+                cant_answer -= {Source.SEASON_AUDIO}
         if heard or later:
             decisions = decide_from(order)
     if not any(c.source.value in unavailable and c.source.value in order for c in evidence):
