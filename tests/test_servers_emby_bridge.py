@@ -48,21 +48,31 @@ class TestBridgeInfoShared:
         [({"Ok": True, "Version": "1.0.0.0", "Features": ["markers"]}, 200), (None, 404)],
         ids=["installed", "no-plugin"],
     )
-    def test_the_cached_ping_asks_once_per_server(self, body, status):
+    def test_the_cached_ping_asks_once_per_server(self, body, status, monkeypatch):
         # The markers reader asks per item when a store read fails; on a broken server that would be a ping each time.
-        server = _server()
-        with patch.object(server, "_request", return_value=_resp(status, body)) as req:
-            first = server.get_bridge_info_cached()
-            assert server.get_bridge_info_cached() == first
-        assert first == (
+        # The answer is only kept for a while, so a Bridge installed or updated later is noticed without a restart.
+        now = [1_000.0]
+        monkeypatch.setattr(emby_module, "_monotonic", lambda: now[0])
+        server, other = _server(), _server()
+        other._config = ServerConfig(id="e2", type=ServerType.EMBY, name="Emby 2", enabled=True,
+                                     url="http://emby-2:8096", auth={}, libraries=[])  # fmt: skip
+        expected = (
             {"installed": True, "version": "1.0.0.0", "features": ["markers"]}
             if status == 200
             else {"installed": False, "version": None, "features": []}
         )
+        with patch.object(server, "_request", return_value=_resp(status, body)) as req:
+            assert server.get_bridge_info_cached() == expected
+            now[0] += emby_module.BRIDGE_PING_TTL_S - 1
+            assert server.get_bridge_info_cached() == expected
         assert req.call_count == 1
-        emby_module.clear_catalog_cache()
-        with patch.object(server, "_request", return_value=_resp(status, body)) as again:
-            assert server.get_bridge_info_cached() == first
+        updated = _resp(200, {"Ok": True, "Version": "2.0.0.0", "Features": []})
+        with patch.object(other, "_request", return_value=updated) as other_req:
+            assert other.get_bridge_info_cached()["version"] == "2.0.0.0"  # another Emby, its own answer
+        assert other_req.call_count == 1
+        now[0] += 2
+        with patch.object(server, "_request", return_value=updated) as again:
+            assert server.get_bridge_info_cached() == {"installed": True, "version": "2.0.0.0", "features": []}
         assert again.call_count == 1
 
     def test_access_probe_uses_each_vendors_own_unused_id(self):
@@ -314,7 +324,7 @@ class TestCatalogCache:
             assert server.bridge_catalog_listed() is answer
         assert req.call_count == 1
 
-    def test_a_failed_read_with_nothing_cached_is_unknown_and_not_cached(self, monkeypatch):
+    def test_a_failed_read_with_nothing_cached_is_unknown_and_not_cached(self):
         server = _server()
         with patch.object(server, "_request", return_value=_resp(500, None)):
             assert server.bridge_catalog_listed() is None
