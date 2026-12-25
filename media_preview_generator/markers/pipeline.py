@@ -172,7 +172,14 @@ from .outcomes import (
     with_sentence,
 )
 from .ownership import marker_matches, owning_servers
-from .probe import IMPLAUSIBLE_LENGTH_MS, ProbeError, ffprobe_path_for, probe_media
+from .probe import (
+    IMPLAUSIBLE_LENGTH_MS,
+    ProbeError,
+    ProbeStalledError,
+    ProbeTimeoutError,
+    ffprobe_path_for,
+    probe_media,
+)
 from .publishers.base import (
     LEGACY_NEXT_RUN,
     NEXT_RUN,
@@ -285,6 +292,10 @@ OURS_SHOWN_DETAIL = "This server shows our markers now; what an older version re
 # type kept as Plex's own that can hold a marker of ours (``MarkerStore.published_to_item``). The reader skips it too.
 OURS_ON_ITEM_DETAIL = "This server's item may show our markers now; what an older version read from it isn't used"
 _CANCELLED = "cancelled by user"
+# Outcomes of a file nothing was checked for: its job log line says which (``_log_closing``).
+_NOTHING_CHECKED = frozenset(
+    o.value for o in (FileOutcome.FILE_NOT_FOUND, FileOutcome.NO_OWNERS, FileOutcome.SOURCE_GONE)
+)
 # A ready Plex whose Plex Pass didn't answer (usually restarting): files within this long share the answer instead of
 # each running the whole check (lock probe, Plex's HTTP connect with its retries, schema and library scans).
 PLEX_PASS_UNKNOWN_TTL_S = 5.0
@@ -3657,7 +3668,7 @@ def _not_on_disk(path: str, ctx: PipelineContext) -> ItemOutcome:
     replaced = source_replaced_reason(path, ctx.registry)
     if replaced is None:
         return ItemOutcome(FileOutcome.FILE_NOT_FOUND.value, "File not found on disk")
-    # The app log's account; the job's log gets the file's one line (``_log_gone``).
+    # The app log's account; the job's log gets the file's one line (``_log_closing``).
     logger.bind(**{JOB_LOG_SKIP: True}).info(
         "Source file {} is no longer on disk and a newer file took its place ({}); skipping without a retry. "
         "The newer file gets its own Intro & Credits run from its own webhook or the next scan.",
@@ -3862,7 +3873,9 @@ def _attempt(
             if must_probe:
                 return ItemOutcome(FileOutcome.FAILED.value, f"Couldn't read the file: {exc}")
             logger.debug("Couldn't measure {} again; its stored length stands: {}", os.path.basename(path), exc)
-            if needs_remeasure and not repairing:
+            # A stalled or timed-out ffprobe (a stuck mount) never looked at the length, so it isn't stamped.
+            looked = not isinstance(exc, ProbeStalledError | ProbeTimeoutError)
+            if needs_remeasure and not repairing and looked:
                 # A v1-stamped file keeps its wrong length and answers until a probe works: asked again next run.
                 ctx.store.mark_duration_remeasured(unchanged_rec.id)
     if cancelled():
@@ -3907,24 +3920,20 @@ def _attempt(
             version=CHAPTER_RULES_VERSION,
         )
         notes.answered(Source.CHAPTERS)
-        _log_source(
-            notes,
-            (Source.CHAPTERS, ""),
-            lambda: titled(
-                title, source_line(Source.CHAPTERS, make_source_view(ctx.store.evidence_rows(rec.id), notes, skipped, {}, frozenset()))
-            ),
-        )  # fmt: skip
-    elif ctx.settings.source_enabled(Source.CHAPTERS.value):
-        # Not reread this run (the file's unchanged): its line still comes from what's already stored, same as
-        # every other reused source, rather than being left out of the file's block (``_log_source`` skips it when
-        # an earlier stage of this same run -- the checking thread -- already logged it: no second line for that).
-        _log_source(
-            notes,
-            (Source.CHAPTERS, ""),
-            lambda: titled(
-                title, source_line(Source.CHAPTERS, make_source_view(ctx.store.evidence_rows(rec.id), notes, skipped, {}, frozenset()))
-            ),
-        )  # fmt: skip
+
+    def source_view(decided: dict[MarkerType, TypeDecision], for_types: frozenset[MarkerType]) -> Any:
+        return make_source_view(ctx.store.evidence_rows(rec.id), notes, skipped, decided, for_types)
+
+    def log_source(source: Source, decided: dict[MarkerType, TypeDecision], for_types: frozenset[MarkerType]) -> None:
+        # A source that is off is never shown, nor an episode-only one for a film.
+        hidden = source in EPISODE_ONLY_SOURCES and not notes.is_episode
+        if ctx.settings.source_enabled(source.value) and not hidden:
+            _log_source(
+                notes, (source, ""), lambda: titled(title, source_line(source, source_view(decided, for_types)))
+            )
+
+    # Read this run or saved, the line comes from what is stored.
+    log_source(Source.CHAPTERS, {}, frozenset())
     _mark_refreshed(ctx, path, Source.CHAPTERS)
     if not rec.duration_ms:
         return ItemOutcome(FileOutcome.FAILED.value, NO_DURATION_MESSAGE)
@@ -3992,14 +4001,8 @@ def _attempt(
         ):
             notes.not_asked[source] = ALREADY_DECIDED
             skipped_decided[source] = types
-            if source is not Source.CHAPTERS and not (source in EPISODE_ONLY_SOURCES and not notes.is_episode):
-                _log_source(
-                    notes,
-                    (source, ""),
-                    lambda s=source, d=decisions, t=types: titled(
-                        title, source_line(s, make_source_view(ctx.store.evidence_rows(rec.id), notes, skipped, d, t))
-                    ),
-                )  # fmt: skip
+            if source is not Source.CHAPTERS:  # logged above
+                log_source(source, decisions, types)
             continue
         if cancelled():
             return ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
@@ -4014,15 +4017,7 @@ def _attempt(
             ):
                 # the only daily-budgeted source is kept for files it could still decide
                 notes.not_asked[source] = "not asked (daily lookups kept for files it could still decide)"
-                if not (source in EPISODE_ONLY_SOURCES and not notes.is_episode):
-                    _log_source(
-                        notes,
-                        (source, ""),
-                        lambda s=source, d=decisions, t=types: titled(
-                            title,
-                            source_line(s, make_source_view(ctx.store.evidence_rows(rec.id), notes, skipped, d, t)),
-                        ),
-                    )
+                log_source(source, decisions, types)
                 continue
             if not lookups_allowed:
                 notes.not_asked[source] = "not asked (no server confirmed whether it's a movie or an episode)"
@@ -4200,7 +4195,6 @@ def _attempt(
         _mark_refreshed(ctx, path, source)
         if not gather_all:
             decisions = _decide(ctx, rec, types, intro_limit)
-        hidden = source in EPISODE_ONLY_SOURCES and not notes.is_episode
         if source is Source.SERVER_MARKERS:
             for owner in owning:
                 cfg = owner.config
@@ -4208,27 +4202,17 @@ def _attempt(
                     notes,
                     (Source.SERVER_MARKERS, cfg.id),
                     lambda i=cfg.id, n=cfg.name, d=decisions, t=types: titled(
-                        title,
-                        server_source_line(
-                            i, n, make_source_view(ctx.store.evidence_rows(rec.id), notes, skipped, d, t), _UNUSED_SERVER_MARKERS
-                        ),
+                        title, server_source_line(i, n, source_view(d, t), _UNUSED_SERVER_MARKERS)
                     ),
-                )  # fmt: skip
-        elif source is not Source.CHAPTERS and not hidden and not pending and not read_deferred:
-            _log_source(
-                notes,
-                (source, ""),
-                lambda s=source, d=decisions, t=types: titled(
-                    title, source_line(s, make_source_view(ctx.store.evidence_rows(rec.id), notes, skipped, d, t))
-                ),
-            )  # fmt: skip
-        elif source is Source.SEASON_AUDIO and pending and not hidden:
+                )
+        elif source is not Source.CHAPTERS and not pending and not read_deferred:
+            log_source(source, decisions, types)
+        elif source is Source.SEASON_AUDIO and pending and notes.is_episode:
 
             def _season_extra(
                 d: dict[MarkerType, TypeDecision] = decisions, t: frozenset[MarkerType] = types
             ) -> str | None:
-                view = make_source_view(ctx.store.evidence_rows(rec.id), notes, skipped, d, t)
-                return last_seasons_audio_line(view) or None
+                return last_seasons_audio_line(source_view(d, t)) or None
 
             extra = _built_line(_season_extra)
             if extra:
@@ -4705,11 +4689,25 @@ def _log_failure(ctx: PipelineContext, path: str, notes: RunNotes, message: str)
         logger.warning("Couldn't write the job log lines for {}: {}", path, type(exc).__name__)
 
 
-def _log_gone(path: str, notes: RunNotes, message: str) -> None:
-    """Log the one line of a file a newer file replaced (``_not_on_disk``). Never raises."""
+def _log_closing(ctx: PipelineContext, path: str, notes: RunNotes, message: str) -> None:
+    """Log the line that ends a file nothing was checked for (not on disk, no server has it, an extra), after whatever
+    the run held: the worker's "completed" line when a worker ran the stage. Never raises."""
     try:
         _flush_held(notes)
-        write_line(f"{notes.title or display_name(path)}: {message}")
+        title = notes.title or display_name(path)
+        if notes.worker:
+            write_line(
+                worker_completed_line(
+                    notes.worker,
+                    title,
+                    _stage_seconds(ctx, notes),
+                    status="skipped",
+                    reason=message,
+                    cpu_rerun=notes.cpu_rerun,
+                )
+            )
+        else:
+            write_line(f"{title}: {message}")
         notes.logged = True
     except Exception as exc:
         logger.warning("Couldn't write the job log line for {}: {}", path, type(exc).__name__)
@@ -4771,6 +4769,7 @@ def _run(
     if is_extra(item.canonical_path):
         # No source describes a trailer or featurette and no server lists one as an item, so checking it would only
         # wait (and queue retries) for an item that never comes. Folder jobs and library listings both contain them.
+        _log_closing(ctx, item.canonical_path, RunNotes(), EXTRAS_NOT_CHECKED)
         return ItemOutcome(FileOutcome.SKIPPED.value, EXTRAS_NOT_CHECKED)
     path = item.canonical_path
     # A worker waiting for another job's run of the file gives it back with a retry (taken as it gives it back) after
@@ -4858,9 +4857,7 @@ def _run(
                         return None
                     if outcome.outcome_key == FileOutcome.FAILED.value and outcome.message == _CANCELLED:
                         outcome = _early_outcome(notes) or outcome
-                    ctx._refreshed.pop(path, None)
-                    ctx._answers_before.pop(path, None)
-                    ctx._replaced_at_start.pop(path, None)
+                    _forget_run(ctx, path)
                     _count_skipped(ctx, skipped)
                     if (
                         not notes.logged
@@ -4868,8 +4865,8 @@ def _run(
                         and outcome.message != _CANCELLED
                     ):
                         _log_failure(ctx, path, notes, outcome.message)
-                    elif not notes.logged and outcome.outcome_key == FileOutcome.SOURCE_GONE.value:
-                        _log_gone(path, notes, outcome.message)
+                    elif not notes.logged and outcome.outcome_key in _NOTHING_CHECKED:
+                        _log_closing(ctx, path, notes, outcome.message)
                     elif not notes.logged:
                         _flush_held(notes)  # e.g. a cancelled file: its lines so far are still the job's record
                     return outcome
