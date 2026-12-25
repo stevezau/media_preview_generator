@@ -1121,7 +1121,6 @@
             payload.output = {
                 adapter: 'plex_bundle',
                 plex_config_folder: $('#plexConfigFolder').value.trim(),
-                frame_interval: 10,
             };
         }
 
