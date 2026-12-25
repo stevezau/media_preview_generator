@@ -23,6 +23,7 @@ import pytest
 from loguru import logger
 from pymediainfo import MediaInfo
 
+from media_preview_generator import utils
 from media_preview_generator.markers.credits import frames
 from media_preview_generator.markers.credits.frames import (
     DecodeCancelledError,
@@ -1163,21 +1164,31 @@ class TestRunDecode:
         assert len(rows) == 100
         assert ahead[0] <= 8  # 2 queued, the rest still in the pipe buffer; unbounded this reads 100
 
-    @pytest.mark.parametrize("hw", [True, False])
-    def test_an_ffmpeg_that_cannot_be_started_is_a_decode_error(self, hw, tmp_path):
+    @pytest.mark.parametrize("executable", [None, False], ids=["missing", "not-executable"])
+    @pytest.mark.parametrize("wrapped", [False, True], ids=["started-directly", "behind-setpriv"])
+    @pytest.mark.parametrize("hw", [True, False], ids=["gpu", "cpu"])
+    def test_an_ffmpeg_that_cannot_be_started_is_a_decode_error(self, hw, wrapped, executable, tmp_path, monkeypatch):
         # The caller only catches FrameDecodeError; a bare OSError would fail the whole item. A GPU worker must not rerun
-        # on the CPU either, since it would run the same missing binary.
-        missing = str(tmp_path / "ffmpeg")
+        # on the CPU either, since it would run the same missing binary. In Docker and on a node FFmpeg starts behind
+        # setpriv, which starts fine and reports the failure itself, so both ways are pinned here whatever the host is.
+        if wrapped and utils.dies_with_parent(["true"]) == ["true"]:
+            pytest.skip("no setpriv with --pdeathsig on this host")
+        behind = utils.dies_with_parent if wrapped else list
+        monkeypatch.setattr(frames, "dies_with_caller", lambda args: (behind(args), None))
+        ffmpeg = tmp_path / "ffmpeg"
+        if executable is False:
+            ffmpeg.write_text("#!/bin/sh\n")
+            ffmpeg.chmod(0o644)
         with pytest.raises(FrameDecodeError, match="could not run") as excinfo:
             frames.run_decode(
-                [missing, "-i", "x"],
+                [str(ffmpeg), "-i", "x"],
                 hw_active=hw,
                 pts_offset_s=0.0,
                 detect_boxes=lambda p: [()] * len(p),
                 name="Movie.mkv",
             )
         assert type(excinfo.value) is FrameDecodeError
-        assert missing in str(excinfo.value) and "Movie.mkv" in str(excinfo.value)
+        assert str(ffmpeg) in str(excinfo.value) and "Movie.mkv" in str(excinfo.value)
 
     def test_rows_are_seconds_from_the_start_of_the_file(self):
         # A recorded .ts reports pts from its PCR base; rule J and the published marker need file seconds.
