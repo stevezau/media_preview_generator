@@ -20,7 +20,13 @@ from ...utils import is_docker_environment
 from ...worker_groups import legacy_group_view
 from .. import auth
 from ..auth import api_token_required, login_required, setup_or_auth_required
-from ..config_backup import BackupRejected, extract_full_backup, write_full_backup
+from ..config_backup import (
+    FULL_BACKUP_JSON_FILES,
+    MARKERS_DB,
+    BackupRejected,
+    extract_full_backup,
+    write_full_backup,
+)
 from ..jobs import PRIORITY_FROM_LABEL, PRIORITY_HIGH, PRIORITY_LABELS, parse_priority
 from . import api
 from ._helpers import (
@@ -1723,7 +1729,7 @@ def list_backups():
     from ...markers.store import RESTORE_PENDING_SUFFIX
     from ..settings_manager import get_settings_manager
 
-    pending = os.path.join(str(get_settings_manager().config_dir), "markers.db" + RESTORE_PENDING_SUFFIX)
+    pending = os.path.join(str(get_settings_manager().config_dir), MARKERS_DB + RESTORE_PENDING_SUFFIX)
     return jsonify({"files": _backup_inventory(), "markers_restore_pending": os.path.exists(pending)})
 
 
@@ -2039,11 +2045,6 @@ def restore_backup():
     return jsonify(body)
 
 
-# Settings first: the others are read against it. auth.json last, so a restore that stops early keeps the token the
-# script or browser in use already has.
-_FULL_RESTORE_ORDER = ("settings.json", "schedules.json", "webhook_history.json", "auth.json")
-
-
 @api.route("/settings/full-backup/download", methods=["POST"])
 @login_required
 def download_full_backup():
@@ -2107,7 +2108,9 @@ def _restore_staged(staged: dict[str, str], config_dir: str, settings: Any):
     from ...markers.store import RESTORE_PENDING_SUFFIX
 
     todo: list[str] = []
-    for name in _FULL_RESTORE_ORDER:
+    # In list order. Settings first: the others are read against it. auth.json last, so a restore that stops early
+    # keeps the token the script or browser in use already has.
+    for name in FULL_BACKUP_JSON_FILES:
         if name not in staged:
             continue
         refusal = _restore_refusal(name, staged[name], settings)
@@ -2128,14 +2131,14 @@ def _restore_staged(staged: dict[str, str], config_dir: str, settings: Any):
             return jsonify({"success": False, "error": _partial_failure(name, failure, restored)}), 500
 
     markers_pending = False
-    if "markers.db" in staged:
+    if MARKERS_DB in staged:
         try:
-            os.replace(staged["markers.db"], os.path.join(config_dir, "markers.db" + RESTORE_PENDING_SUFFIX))
+            os.replace(staged[MARKERS_DB], os.path.join(config_dir, MARKERS_DB + RESTORE_PENDING_SUFFIX))
         except OSError as exc:
-            return jsonify({"success": False, "error": _partial_failure("markers.db", str(exc), restored)}), 500
+            return jsonify({"success": False, "error": _partial_failure(MARKERS_DB, str(exc), restored)}), 500
         markers_pending = True
 
-    logger.info("Restored from a full backup: {}", ", ".join([*restored, *(["markers.db"] if markers_pending else [])]))
+    logger.info("Restored from a full backup: {}", ", ".join([*restored, *([MARKERS_DB] if markers_pending else [])]))
     body: dict[str, Any] = {
         "success": True,
         "restored": restored,
