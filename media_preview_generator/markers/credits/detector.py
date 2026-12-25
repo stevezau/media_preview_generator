@@ -1,6 +1,6 @@
 """The credit text detector: keyframes of the tail → rule J → one frame a second just before its start (and around its
-end when a scene follows the roll) → one credits candidate from ``credits_text``. The pipeline registers it as a local
-detector that runs on a worker whenever it decodes (:func:`credits_text_needs_worker`).
+end when a scene follows the roll) → one credits candidate per section from ``credits_text``. The pipeline
+registers it as a local detector that runs on a worker whenever it decodes (:func:`credits_text_needs_worker`).
 
 The rows the result carries are the ones that were decoded. Rule J reads the chosen run without the text that sits in
 one place right across the story (``rule_j.overlay_boxes``), and the 1 fps refine and end rows the same way -- which is
@@ -52,62 +52,22 @@ if TYPE_CHECKING:
     from ..pipeline import DetectorAnswer, LocalDetectorSpec, PipelineContext
     from ..store import FileRecord
 
-# Stored with every answer. Bump it when rule J, the tail lengths, the frame format or the model change: stored answers
-# of another version are asked again, even for decided types. What the current rules do that older ones didn't:
-# - rule J reads where a frame's text is, so text fixed in one place across the story (a channel or score bug, a
-#   ticker, a burnt-in timecode) doesn't count as text inside the credit run, and a roll the 24 s join split is put
-#   back together from the band its text keeps to;
-# - every decode path scales frames the same way (the whole decoded frame, downloaded from the GPU when it was decoded
-#   there, to 320x180 by the nearest pixel, ``frames._scale_filter``), because each vendor's own scaler blurred text a
-#   few pixels tall differently; a tail with no answer at 320x180 is read again at 640x360 (``RETRY_SCALE``);
-# - at 640x360 a keyframe is read whole when it holds text only that frame boxes, and a roll starts on dense text or
-#   the text it runs into without a break (``rule_j.start_on_dense_text``);
-# - the 1 fps refine walks back over a roll's first cards that read one or two boxes on a lit frame, in the roll's
-#   band, and never starts from a caption cut off from the coarse start (``rule_j.refine_start``); a file with a
-#   credits chapter is read against it (``rule_j.chapter_moves_to``, ``decide.chapter_hint``);
-# - the anchor keeps a card on black that only black separates from the next card (``rule_j._anchored``), and a 1 fps
-#   walk that reaches its window's floor reads one 24 s join further back (``rule_j.refine_reaches_floor``);
-# - the card the start lands on is read, and a start on prose cards on black (an epilogue's sentences) moves on to the
-#   first card after them that isn't prose (``cards``, :func:`_past_prose`, :func:`chapter_origin`);
-# - a run whose story carries text on most keyframes and that holds more than one join of text-free lit keyframes is
-#   the story's captions, not a roll (``rule_j.captions_all_through``).
-# Reading on before the tail step by step while the run still starts too close to the first row read is not a version:
-# no answer that was found moves. A "nothing found" stored before it is asked again once instead, and only where a
-# step after the first can be read (:func:`credits_text_due`).
-# Version 10 answers with every credits section, not only the roll (:func:`_sections`): the part of the tail before the
-# roll is read at ``SECTION_FPS``, stretches of text split by scenes (``rule_j.stretches``) are read for credit words
-# (``credit_words``), and each stretch a role over a name, or two credit cards, proves is a section starting at its
-# first credit card. Every file whose answer is not locked is read once more at version 10, whoever decided it.
-# Version 11 joins sections whose gap reads as more credits (:func:`_bridged`: small or faint credits the 320x180 decode
-# misses) and reads a card of mostly names as a credit card (``cards.ROLL_NAME_LINES``); every file is read once more.
-# Version 12 reads the end of each episode of a file holding several (:func:`decide.episode_parts`). It also covers
-# the reader changes made at version 11 without a bump: credit cards in more languages and between bullets, a roll
-# followed past where the 320x180 decode lost it, a start at the file's own title card. Every file is read once more.
-# Version 13 reads a long double episode's edges every 2 s, and keeps a roll found only as a short run at the file's
-# end only where its words prove credits; every file is read once more.
-# Version 14 counts names listed between commas, in lower case, and parts beside actors in capitals, matches a role
-# read without its spaces or with a small kana read full size, and walks every section's start back over the cards
-# that open it; every file is read once more.
-# Version 15 starts an episode's last credits after the scene its first names are shown over, while people still talk or
-# the place from before the names goes on (:func:`_without_scenes`).
-# Version 16 leaves an episode's credits out where people talk behind the names until they end, or where the text is
-# the story's own (:func:`_prove_roll`, :func:`_all_in_latin_letters`), and no longer takes a dark scene for black
-# cards.
-# Version 17 no longer takes a night scene for black cards either when all of it lies just above black.
+# Stored with every answer. Bump it when a change to how credits are read can move an answer (rule J, the tail lengths,
+# the frame format, the models, which sections are found). A bump reads no file again by itself: older answers are kept
+# until the user redoes older results or forces a run.
 CREDITS_TEXT_VERSION = 17
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic and CREDITS_TEXT_VERSION + window seconds * this
-# for a window the user chose; a version bump reads every file again. The smallest window
-# (300 s) gives 300,000 plus the version, so a chosen window's version never equals Automatic's, and another window's
-# answer is asked again.
+# for a window the user chose. The smallest window (300 s) gives 300,000 plus the version, so a chosen window's version
+# never equals Automatic's, and another window's answer is asked again.
 _WINDOW_VERSION_STEP = 1000
 # Stored with every answer as what it was based on (``detector_runs``). An answer without it was read when the look-back
 # stopped after one step (:func:`credits_text_due`).
 LOOK_BACK_BASIS = "steps back to the earliest kept start"
 # The first step before the tail keeps the one decode's time limit it always had, counted from its start, and every
-# later step gets what is left of it, so a reading's worst case stays what it was (a file with no answer at 320x180
-# has two readings, :func:`find_credits`). Every later step that would start past
-# it, or runs past it, is a timeout like any decode's: the file is asked again the next day. Time paused
-# (:class:`..freeze.Freeze`) doesn't count, as it doesn't for one decode's own limit.
+# later step gets what is left of it, so a reading's worst case stays what it was (a file with no answer at 320x180 has
+# two readings, :func:`find_credits`). Every later step that would start past it, or runs past it, is a timeout like any
+# decode's: the file is asked again the next day. Time paused (:class:`..freeze.Freeze`) doesn't count, as it doesn't
+# for one decode's own limit.
 LOOK_BACK_TIMEOUT_S = frames.DECODE_TIMEOUT_S
 # An episode whose tail gave no roll is read again around the online sources' credits start
 # (:func:`_read_at_online_start`): from this long before it (30 s of story for rule J, the 10 s agreement tolerance,
@@ -275,8 +235,9 @@ class CreditsTextResult:
     """What one file's ending gave.
 
     Attributes:
-        start_s: The credits start, or None when the tail holds no credit run or its text is on screen all through the
-            tail (``rule_j.text_all_through``).
+        start_s: The credits start, or None for no credits: no credit run in the tail, text on screen all through it
+            (``rule_j.text_all_through``) or a captioned story (:func:`_captions`), or a roll left out as story
+            (:func:`_sections`, :func:`_without_scenes`).
         end_s: Where the skip ends, or None: it runs to the end of the file.
         key_rows: The tail's keyframe rows, each ``(pts, box count, luma, boxes)``.
         fine_rows: The 1 fps rows before the coarse start (empty without an answer).
@@ -286,11 +247,12 @@ class CreditsTextResult:
             reading ``key_rows`` back has to be handed these rather than gather them again: on the branch that reads
             the steps before the tail, ``key_rows`` is the joined rows, and a roll that began before the tail is
             exactly the shape that must not be read as its own overlay.
-        scale: The frames the answer was read at, in multiples of 320x180: 1, or ``RETRY_SCALE`` when the larger
-            reading answered (the 320x180 one had no answer, or its answer ended in a scene and the rest of the file
-            held a roll: ``key_rows`` before that end are then the 320x180 reading's). The boxes are in 320x180 pixels
-            either way. At ``RETRY_SCALE`` every row decoded at that size is as decoded less the boxes too tall for
-            small text (:func:`_small_text`), and ``key_rows`` still holds the text the 320x180 reading had boxed.
+        scale: The frames the answer was read at, in multiples of 320x180: 1, or ``RETRY_SCALE`` when the larger reading
+            answered (the 320x180 one had no answer, or its answer ended in a scene or came from a short run at the
+            file's end and the larger reading found a roll: ``key_rows`` before that end are then the 320x180
+            reading's). The boxes are in 320x180 pixels either way. At ``RETRY_SCALE`` every row decoded at that size is
+            as decoded less the boxes too tall for small text (:func:`_small_text`), and ``key_rows`` still holds the
+            text the 320x180 reading had boxed.
         run_rows: At ``RETRY_SCALE``, the keyframe rows rule J found the runs on: ``key_rows`` without the text the
             320x180 reading had already boxed (:func:`_not_seen`; after a 320x180 answer's end, a keyframe that also
             holds text only the larger frame boxes keeps all of its text), which can't be gathered again from
@@ -306,7 +268,8 @@ class CreditsTextResult:
         scene_start_s: Where the names of the section holding the roll began when they were shown over a scene and its
             start moved to the scene's end (:func:`_without_scenes`); None when it didn't move.
         story_start_s: Where a section that went began, because people talk behind its names until they end
-            (:func:`_without_scenes`): a credits chapter on it is story too (:func:`_chapter_over_story`). None for none.
+            (:func:`_without_scenes`): a credits chapter on it is story too (:func:`_chapter_over_story`). None for
+            none.
         story_end_s: Where that section ended.
     """
 
@@ -403,14 +366,16 @@ def find_credits(
     has the rest of the file, from that end, read again at 640x360 the same way, the keyframes before it being the
     320x180 reading's (all of their text seen). The roll whose names only the larger frame boxes is then the last run,
     after the scene: at 320x180 verdict and epilogue cards, or a card mid-episode, were the last run and answered 20 s
-    to 6 min early (Accused (2020): 26 of 47 answers). After the end, a keyframe holding any text only the larger
-    frame boxes is read whole: a roll the 320x180 reading half boxed there -- its cards boxed as blocks, a frame short
-    of a 15 s run -- is made of that text too (I Survived a Serial Killer S01E04: without it, the roll kept too few boxes
-    for a run and story captions stayed the answer, 92 s early), while a card it boxed whole (an epilogue card on
-    black) is still seen text. The larger reading's roll starts on dense text (``rule_j.start_on_dense_text``, in
-    either case). The larger reading's answer is kept only when it starts at or
-    after that end (its keyframes before it are all seen text, but its start's 1 fps walk can reach back past it); an
-    answer that runs to the end of the file has nowhere after it for a roll to be, and is not read again.
+    to 6 min early (Accused (2020): 26 of 47 answers). After the end, a keyframe holding any text only the larger frame
+    boxes is read whole: a roll the 320x180 reading half boxed there -- its cards boxed as blocks, a frame short of a 15
+    s run -- is made of that text too (I Survived a Serial Killer S01E04: without it, the roll kept too few boxes for a
+    run and story captions stayed the answer, 92 s early), while a card it boxed whole (an epilogue card on black) is
+    still seen text. The larger reading's roll starts on dense text (``rule_j.start_on_dense_text``, in either case).
+    The larger reading's answer is kept only when it starts at or after that end (its keyframes before it are all seen
+    text, but its start's 1 fps walk can reach back past it). An answer that runs to the end of the file has nowhere
+    after it for a roll to be, and is not read again, unless it came from only a short run at the file's end
+    (``rule_j.short_end_run_only``): that may be a card after a roll the 320x180 reading missed, so the whole tail is
+    read at the larger size and that reading's answer is kept when it has one.
 
     A GPU failure, a cancel or the app stopping in either reading is the file's, and so is a timeout of the larger
     reading of a tail without an answer (it waits a day, as a 320x180 timeout does). A larger reading that times out
@@ -783,8 +748,8 @@ def _scene_under(
     to there for people talking (``final_scene.is_spoken``). With little talk, the seconds before the names tell whether
     the scene playing there goes on (``final_scene.carries_on``) and the text under it whether the names are captions on
     it (``final_scene.shows_pages``), but only when credits are left after it: at the end of a file that also fits a
-    documentary's closing montage. Credits that open on cards, and names over a backdrop or a montage with music, hold no
-    scene.
+    documentary's closing montage. Credits that open on cards, and names over a backdrop or a montage with music, hold
+    no scene.
     """
     length_s = min(final_scene.LOOKED_AT_S, end_s - start_s)
     if length_s < final_scene.MIN_SCENE_S:
@@ -823,7 +788,8 @@ def _scene_under(
     _, before = seconds(start_s - before_s, before_s - final_scene.BEFORE_GAP_S)
     if not final_scene.carries_on(before, looks[:scene_s]):
         return None
-    # At the size the credits were found at: the smaller one boxes no small names, and pages of them would pass for none.
+    # At the size the credits were found at: the smaller one boxes no small names, and pages of them would pass for
+    # none.
     rows = frames.decode_rows(path, **decode, start_s=start_s, length_s=float(scene_s), keyframes_only=False,
                               skip_non_ref=True, fps=1, scale=found.scale, timeout_s=max(1.0, time_left()))  # fmt: skip
     rows = rows if found.scale == 1 else _small_text(rows, {})
@@ -881,11 +847,10 @@ def _from_cards_before(
     sections: list[Section], read: Callable[[float], list[str]], titles: frozenset[str]
 ) -> list[Section]:
     """``sections`` with each (mid-credits and after-credits ones too) starting at the cards that open it when they show
-    right before it, with only frames
-    without words between: the file's own title card (Sons of Anarchy: its logo, black, then the cast) or a card that
-    opens credits (:func:`_opens_credits`: "WRITTEN & DIRECTED BY", a cast heading). Read every ``TITLE_BEFORE_STEP_S``
-    back for ``TITLE_BEFORE_READS`` reads, after the section before it, stopping at a frame with other words; the
-    earliest such frame is the start."""
+    right before it, with only frames without words between: the file's own title card (Sons of Anarchy: its logo,
+    black, then the cast) or a card that opens credits (:func:`_opens_credits`: "WRITTEN & DIRECTED BY", a cast
+    heading). Read every ``TITLE_BEFORE_STEP_S`` back for ``TITLE_BEFORE_READS`` reads, after the section before it,
+    stopping at a frame with other words; the earliest such frame is the start."""
     walked: list[Section] = []
     for section in sections:
         floor_s = max((s.end_s for s in sections if s.end_s is not None and s.end_s <= section.start_s), default=0.0)
@@ -904,10 +869,10 @@ def _from_cards_before(
 
 
 def _opens_credits(lines: list[str]) -> bool:
-    """Whether a card is one credits open with: a role over a name, a role read as "... by" ("WRITTEN & DIRECTED BY
-    MIKE MILLS", "WRITTEN BY" over a name too faint to read), a staff card in Japanese, Chinese or Korean
-    (:func:`credit_words.cjk_staff_card`), billing, characters beside their actors, or a roll of names. A role word alone ("DIRECTOR") is a door's sign as
-    often."""
+    """Whether a card is one credits open with: a role over a name, a role read as "... by" ("WRITTEN & DIRECTED BY MIKE
+    MILLS", "WRITTEN BY" over a name too faint to read), a staff card in Japanese, Chinese or Korean
+    (:func:`credit_words.cjk_staff_card`), billing, characters beside their actors, or a roll of names. A role word
+    alone ("DIRECTOR") is a door's sign as often."""
     if _is_story(lines):
         return False
     roles = credit_words.roles_in(lines)
@@ -1182,8 +1147,8 @@ def _first_card_s(
 ) -> float:
     """Where a proven server section's first credit card shows: a server starts a section at its first text, which may
     be a title card, a dedication or the story's last caption. Between the server's start and the first pick holding a
-    card that can start one (:func:`_starts_section`), the frame halfway is read ``SERVER_START_HALVINGS`` times, keeping the earlier half while
-    it holds one."""
+    card that can start one (:func:`_starts_section`), the frame halfway is read ``SERVER_START_HALVINGS`` times,
+    keeping the earlier half while it holds one."""
     first = next((i for i, at_s in enumerate(picks) if starts(read(at_s))), len(picks) - 1)
     before_s, card_s = (start_s if first == 0 else picks[first - 1]), picks[first]
     for _ in range(SERVER_START_HALVINGS):
@@ -1415,14 +1380,14 @@ def _read_credits(
     black_reads = scale == 1
     coarse = rule_j.coarse_start(new_text(key_rows), without=rule_rows, black_reads=black_reads)
     # Everything that reads the *runs* rather than one run's frames reads the rows the runs were found on:
-    # opens_on_the_run and joined_before both find the runs again, and they have to find the run coarse came from. The tail's overlays carry over to the
-    # joined rows and are not gathered again from them: a roll that began before the tail is exactly the shape that
-    # must not be read as its own overlay. A real bug excludes itself from the tail's own overlays on this branch --
-    # opens_on_the_run only says yes when every row before the run *in decode order* is dark, and a dark row a bug is
-    # boxed on is a credit frame, which dark frames then merge into the run. What is left is a shape nothing measured
-    # has: four or more keyframes emitted after the whole chosen run yet timestamped before its earliest frame, since
-    # overlay_boxes takes its story by time while that check reads decode order (the reordering measured on the 80 is
-    # 10-21 s, and this branch's story is under 30 s all told).
+    # opens_on_the_run and joined_before both find the runs again, and they have to find the run coarse came from. The
+    # tail's overlays carry over to the joined rows and are not gathered again from them: a roll that began before the
+    # tail is exactly the shape that must not be read as its own overlay. A real bug excludes itself from the tail's own
+    # overlays on this branch -- opens_on_the_run only says yes when every row before the run *in decode order* is dark,
+    # and a dark row a bug is boxed on is a credit frame, which dark frames then merge into the run. What is left is a
+    # shape nothing measured has: four or more keyframes emitted after the whole chosen run yet timestamped before its
+    # earliest frame, since overlay_boxes takes its story by time while that check reads decode order (the reordering
+    # measured on the 80 is 10-21 s, and this branch's story is under 30 s all told).
     if coarse is not None and tail_start > 0 and rule_j.opens_on_the_run(new_text(key_rows), coarse):
         deadline = freeze.clock() + LOOK_BACK_TIMEOUT_S
         # The first step reads what it always has, even where the whole of it lies before the earliest start the
@@ -1642,8 +1607,9 @@ def _prove(times: Sequence[float], read: Callable[[float], list[str]], reads: in
     """Read a stretch's frames in time order until it is proven a credits section, or every pick is read.
 
     A role word or two name lines are not proof (a documentary's lower third holds both): a stretch is proven by one
-    card with a role line over a name line, or by ``SECTION_CREDIT_CARDS`` different cards holding a role. Cards of
-    names alone prove nothing: signs, tickers and scoreboards read as names.
+    card with a role line over a name line, by ``SECTION_CREDIT_CARDS`` different cards holding a role, or by two
+    billing cards naming different people. Other cards of names alone prove nothing: signs, tickers and scoreboards
+    read as names.
     """
     first_credit: float | None = None
     roles: list[str] = []
@@ -1745,7 +1711,8 @@ def _sections(
     text, split by scenes of ``SCENE_MIN_S`` (``rule_j.stretches``), are each read for words (:func:`_prove`), at most
     ``SECTION_MAX_STRETCHES`` of them, the ones nearest the roll's. A stretch is a section when the words prove it
     (:func:`_prove`). The stretch holding the roll is a section whatever it reads, so nothing the roll found is lost,
-    except in an episode's story: text of its own (:func:`_prove_roll`), text that proves nothing when the reader can
+    except a short run at the file's end (``rule_j.short_end_run_only``) whose words don't prove it, and in an
+    episode's story: text of its own (:func:`_prove_roll`), text that proves nothing when the reader can
     read the show's language (:func:`_all_in_latin_letters`), and a stretch in doubt with proven credits after it. The
     last section the words prove then stands in for it.
     Its start moves earlier only to an earlier credit card of the same stretch, and never over prose the start was moved
@@ -2054,8 +2021,9 @@ def _section_end(
     duration_s: float,
     one_fps: Callable[[float, float], list[rule_j.Row]],
 ) -> float | None:
-    """A section's end: the roll's end when it lies in the stretch (from its first frame to the next stretch's); else the stretch's last text frame, refined at 1 fps
-    (``rule_j.credits_end``), or None when the file ends within ``rule_j.KEEP_AFTER_CREDITS_S`` of it."""
+    """A section's end: the roll's end when it lies in the stretch (from its first frame to the next stretch's); else
+    the stretch's last text frame, refined at 1 fps (``rule_j.credits_end``), or None when the file ends within
+    ``rule_j.KEEP_AFTER_CREDITS_S`` of it."""
     last_s = rows[last][0]
     if found.end_s is not None and rows[first][0] <= found.end_s < next_first_s:
         return found.end_s
@@ -2163,10 +2131,10 @@ def _next_step_start(read_from_s: float, earliest_start_s: float | None) -> floa
     """Where the step after the first that ends at ``read_from_s`` starts, or None when no such step is read.
 
     A step is ``rule_j.READ_BEFORE_TAIL_S`` long and reads no further back than the ``rule_j.STORY_BEFORE_RUN_S`` of
-    story a start at ``earliest_start_s`` needs before it: any start further back is one the decision refuses. Nor is
-    it ever shorter than that 30 s: a remainder under it is read with the step before it (up to 150 s long), and one
-    left over after the first step is not read. What that saves is a decode of its own -- an ffmpeg start, a seek and
-    a hardware decoder brought up -- for a sliver that holds a keyframe or two at most, and often none: a keyframe pass
+    story a start at ``earliest_start_s`` needs before it: any start further back is one the decision refuses. Nor is it
+    ever shorter than that 30 s: a remainder under it is read with the step before it (up to 150 s long), and one left
+    over after the first step is not read. What that saves is a decode of its own -- an ffmpeg start, a seek and a
+    hardware decoder brought up -- for a sliver that holds a keyframe or two at most, and often none: a keyframe pass
     over a window without one gives the first keyframe after it (exit 0, on the GPU and the CPU alike), which is the
     first row already read, so :func:`rule_j.rows_before` drops it.
     None (no bound given) reads no step after the first.
@@ -2279,8 +2247,9 @@ def _cut_short(
     rec: FileRecord, ctx: PipelineContext, ffmpeg: str, cancel_check: Callable[[], bool] | None
 ) -> str | None:
     """Why a file whose tail gave no frame on the CPU has none there: ``CUT_SHORT`` with how much of it can be read,
-    when its video stops ``media_length.CUT_SHORT_MIN_S`` or more before its stated length; None when it doesn't, or that can't be
-    told (its tail is then "nothing found", as a VP9 tail whose container flags no keyframe always was)."""
+    when its video stops ``media_length.CUT_SHORT_MIN_S`` or more before its stated length; None when it doesn't, or
+    that can't be told (its tail is then "nothing found", as a VP9 tail whose container flags no keyframe always
+    was)."""
     duration_ms = cast(int, rec.duration_ms)
     tail_start = frames.tail_start_s(duration_ms, tail_s=_tail_s(rec, ctx))
     readable_s = frames.readable_video_s(rec.canonical_path, ffmpeg, from_s=tail_start, cancel_check=cancel_check)
@@ -2370,10 +2339,9 @@ def detect_credits_text(
 
     A GPU decode that exits cleanly without a frame (``frames.GpuReadNothingError``) isn't taken as the GPU's failure:
     the same file is read again here on the CPU, as the worker's CPU rerun would read it. Frames there make it a GPU
-    fallback (on the worker's row, and a warning); none there either, with the file's video stopping before its tail,
-    is a file cut short (``CUT_SHORT``), recorded and not read again until it or its stated length changes. A CPU
-    worker's reading, or a
-    CPU rerun's, that finds no frame of the tail is measured the same way.
+    fallback (on the worker's row, and a warning); none there either, with the file's video stopping before its tail, is
+    a file cut short (``CUT_SHORT``), recorded and not read again until it or its stated length changes. A CPU worker's
+    reading, or a CPU rerun's, that finds no frame of the tail is measured the same way.
 
     Args:
         rec: The file (its identity matches the disk: the pipeline just checked).
@@ -2394,8 +2362,9 @@ def detect_credits_text(
 
     Returns:
         One candidate per credits section (the one holding the roll flagged ``credit_roll``; its end None when it
-        runs to the end of the file), or none when the tail holds no credit roll ("nothing found"); either way based
-        on :data:`LOOK_BACK_BASIS`.
+        runs to the end of the file). With no credit roll ("nothing found"), none, or only the candidate saying the
+        file's credits chapter sits on story (:func:`_chapter_over_story`), which can also go beside the sections.
+        Either way based on :data:`LOOK_BACK_BASIS`.
 
     Raises:
         CodecNotSupportedError: The GPU decode failed (not by reading no frames); the worker reruns the file on the

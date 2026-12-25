@@ -5,7 +5,7 @@ and shrinks it with the same software scaler (``frames._scale_filter``). On a GP
 after a same-size GPU copy (``frames._VAAPI_COPY``, measured to download the same bytes). NVIDIA and Intel VAAPI decode
 H.264 and HEVC bit-exactly against the CPU (no pixel differed on 8 real files), but no other hardware was measured. So
 each GPU gets a check: two packaged reference clips go through the credits decode's own command
-(``frames.decode_rows``, VAAPI's copy included) on that device and on the CPU, at every size credits are read at, and
+(``frames.decode_rows``, VAAPI's copy included) on that device and on the CPU, at both sizes text is detected at, and
 every frame's Y plane is compared. It runs in the background when an Intro & Credits job builds the worker pool
 (:func:`start_checks`), never on a worker, and nothing waits for it. The result is only logged: a match as an info
 line, a GPU that decodes otherwise or not at all as one warning, a check that couldn't compare them (the CPU failed, or
@@ -94,10 +94,9 @@ def decode_clip(
     """Decode a reference clip the way a credits refine window is decoded, every frame kept.
 
     The command is ``frames.decode_command``'s own, as a 1 fps refine decode builds it: the device's hwaccel arguments,
-    the surfaces downloaded whole (on VAAPI after its same-size GPU copy, ``frames._VAAPI_COPY``) and the shared
-    scaler. The clips are 1 fps, so every frame is decoded and kept,
-    keyframes and the frames between them alike; the tail's keyframe pass decodes those same keyframes, only skipping
-    the rest (``-skip_frame nokey``).
+    the surfaces downloaded whole (on VAAPI after its same-size GPU copy, ``frames._VAAPI_COPY``) and the shared scaler.
+    The clips are 1 fps, so every frame is decoded and kept, keyframes and the frames between them alike; the tail's
+    keyframe pass decodes those same keyframes, only skipping the rest (``-skip_frame nokey``).
 
     Args:
         ffmpeg: The ffmpeg binary the job decodes with.

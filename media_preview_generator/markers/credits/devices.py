@@ -21,10 +21,10 @@ INTEL_DEBUG_ENV = "INTEL_DEBUG"
 # i915 has had the GuC SLPC sysfs file since Linux 6.5; on older kernels its absence says nothing.
 SLPC_SYSFS_KERNEL = (6, 5)
 
-# Which physical GPU a Vulkan process runs on is decided by Mesa's device-select implicit layer
-# (mesa-vulkan-drivers, in the app image), which the Vulkan loader applies to every ICD including NVIDIA's
-# proprietary one. Measured: DRI_PRIME's PCI tag plus MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE moved Dawn between a
-# discrete GPU and llvmpipe (12.2 vs 156.1 ms per frame); without the force flag, or with the layer off (NODEVICE_SELECT=1), nothing moved.
+# Which physical GPU a Vulkan process runs on is decided by Mesa's device-select implicit layer (mesa-vulkan-drivers, in
+# the app image), which the Vulkan loader applies to every ICD including NVIDIA's proprietary one. Measured: DRI_PRIME's
+# PCI tag plus MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE moved Dawn between a discrete GPU and llvmpipe (12.2 vs 156.1
+# ms per frame); without the force flag, or with the layer off (NODEVICE_SELECT=1), nothing moved.
 DRI_PRIME_ENV = "DRI_PRIME"
 FORCE_DEFAULT_DEVICE_ENV = "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE"
 DEVICE_SELECT_ENV = "MESA_VK_DEVICE_SELECT"

@@ -188,8 +188,8 @@ def is_sentence(lines: Sequence[str]) -> bool:
 def is_billing(lines: Sequence[str]) -> bool:
     """Whether a card bills names: names in capitals (``credit_words.billed_names``) and nothing else but a studio's
     presenting words or a code ("CHRIS PRATT"; "NINTENDO TEAM" over five names; "COLUMBIA PICTURES" over "PRESENTS").
-    A lower third's caption ("U.S. RYDER CUP RANK #10"), a dedication ("EN MEMORIA DE") or a sentence makes it no billing
-    card.
+    A lower third's caption ("U.S. RYDER CUP RANK #10"), a dedication ("EN MEMORIA DE") or a sentence makes it no
+    billing card.
 
     Args:
         lines: The card's lines as read, top to bottom.
@@ -221,8 +221,9 @@ def is_roll(lines: Sequence[str]) -> bool:
 
 def card_kind(lines: Sequence[str]) -> CardKind:
     """What a card is by its words: a roll (``ROLL_NAME_LINES``) first, then prose (an epilogue's sentences), then a
-    credit (a role on it, or two or more name lines), else something else (a title, a logo, a document: ``DOCUMENT_CODE_LINES`` lines of bare codes; a sign:
-    ``SIGN_LINES`` lines of everyday words in capitals, "IF YOU PLAN" / "TO SHOPLIFT" / "BIG THANKS").
+    credit (a role on it, or two or more name lines), else something else (a title, a logo, a document:
+    ``DOCUMENT_CODE_LINES`` lines of bare codes; a sign: ``SIGN_LINES`` lines of everyday words in capitals, "IF YOU
+    PLAN" / "TO SHOPLIFT" / "BIG THANKS").
 
     Args:
         lines: The card's lines as read, top to bottom.

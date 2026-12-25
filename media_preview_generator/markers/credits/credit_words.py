@@ -26,7 +26,8 @@ FUZZY_ROLE_WORDS: tuple[str, ...] = (
     "based on", "produced by", "producer", "producers", "executive producer", "executive producers",
     "co-producer", "co-producers", "line producer", "associate producer", "associate producers",
     "music by", "music", "composer", "original score", "songs", "performed by", "courtesy of", "casting", "cast",
-    "starring", "co-starring", "introducing", "special appearance", "special appearances", "edited by", "editor", "editors", "film editor", "cinematography", "director of photography",
+    "starring", "co-starring", "introducing", "special appearance", "special appearances", "edited by", "editor",
+    "editors", "film editor", "cinematography", "director of photography",
     "photography", "production designer", "production design", "art director", "set decorator",
     "costume designer", "costume", "costumes", "makeup", "make-up", "hair", "stunts", "stunt coordinator",
     "visual effects", "special effects", "vfx", "animation", "animators", "supervisor", "supervisors",
@@ -146,8 +147,8 @@ def roles_in(lines: Sequence[str]) -> tuple[str, ...]:
         lines: The card's lines as read.
 
     Returns:
-        The vocabulary entries matched (``ROLE_WORDS`` as whole words, ``CJK_ROLE_WORDS`` anywhere in a line); none on a line holding a sentence's word
-        (``SENTENCE_LINE_WORDS``).
+        The vocabulary entries matched (``ROLE_WORDS`` as whole words, ``CJK_ROLE_WORDS`` anywhere in a line); none on a
+        line holding a sentence's word (``SENTENCE_LINE_WORDS``).
     """
     found: list[str] = []
     for line in lines:
@@ -175,8 +176,8 @@ def roles_in(lines: Sequence[str]) -> tuple[str, ...]:
 # Languages (ISO 639-1) written in Latin letters, whose credits the reader can read. Serbian and others written in two
 # scripts are left out.
 LATIN_LANGUAGES = frozenset(
-    "af ca cs cy da de en es et eu fi fil fr ga gl hr hu id is it lt lv ms mt nb nl nn no pl pt ro sk sl sq sv sw tl tr vi"
-    .split()
+    ("af ca cs cy da de en es et eu fi fil fr ga gl hr hu id is it lt lv "
+     "ms mt nb nl nn no pl pt ro sk sl sq sv sw tl tr vi").split()
 )  # fmt: skip
 
 
@@ -235,8 +236,8 @@ _ORDINAL = re.compile(r"\d+(?:ST|ND|RD|TH)")
 
 def is_character_line(line: str) -> bool:
     """Whether a line names a character by title: an optional ordinal ("2ND"), a title (``CHARACTER_TITLES``), then at
-    least one more capitalised word, not all of them everyday words ("2ND LT ARUN KHETARPAL, PVC", "Detective Sarah Linden"; not
-    "MAJOR LEAGUE BASEBALL")."""
+    least one more capitalised word, not all of them everyday words ("2ND LT ARUN KHETARPAL, PVC", "Detective Sarah
+    Linden"; not "MAJOR LEAGUE BASEBALL")."""
     words = line.replace(".", " ").split()
     while words and _ORDINAL.fullmatch(words[0].upper()):
         words = words[1:]
@@ -247,9 +248,9 @@ def is_character_line(line: str) -> bool:
 
 
 def is_cast_list(lines: Sequence[str]) -> bool:
-    """Whether a card lists characters beside their actors: at least one character line (:func:`is_character_line`)
-    and about as many name lines that aren't, not all everyday words (one more or one fewer). A lower third names one person; an epilogue's
-    photo caption names its people in a sentence or on one line."""
+    """Whether a card lists characters beside their actors: at least one character line (:func:`is_character_line`) and
+    about as many name lines that aren't, not all everyday words (one more or one fewer). A lower third names one
+    person; an epilogue's photo caption names its people in a sentence or on one line."""
     if any(SENTENCE_LINE_WORDS.intersection(word for word in _WORD.findall(line) if word.islower()) for line in lines):
         return False
     characters = [line for line in lines if is_character_line(line)]
@@ -505,8 +506,8 @@ def title_keys_of(title: str | None) -> frozenset[str]:
 
 def shows_title_start(lines: Sequence[str], keys: frozenset[str]) -> bool:
     """Whether a card reads the file's own title, or its first words where a logo leaves the rest unread ("SONS OF" of
-    "Sons of Anarchy"): its words, read together, are one of ``keys`` (at least ``TITLE_MIN_CHARS`` letters) or begin one (at least
-    ``TITLE_PART_MIN_CHARS``)."""
+    "Sons of Anarchy"): its words, read together, are one of ``keys`` (at least ``TITLE_MIN_CHARS`` letters) or begin
+    one (at least ``TITLE_PART_MIN_CHARS``)."""
     key = title_key(" ".join(lines))
     if key in keys:
         return len(key) >= TITLE_MIN_CHARS
@@ -515,5 +516,6 @@ def shows_title_start(lines: Sequence[str], keys: frozenset[str]) -> bool:
 
 def shows_title(lines: Sequence[str], keys: frozenset[str]) -> bool:
     """Whether a card is the file's own title card: its words, read together, are one of ``keys`` (:func:`title_keys`,
-    and :func:`title_keys_of` for its original-language title) and nothing else ("I CANONLY" over "IMAGINE 2" in "I Can Only Imagine 2 (2026)")."""
+    and :func:`title_keys_of` for its original-language title) and nothing else ("I CANONLY" over "IMAGINE 2" in "I Can
+    Only Imagine 2 (2026)")."""
     return bool(lines) and title_key(" ".join(lines)) in keys
