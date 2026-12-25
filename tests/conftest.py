@@ -847,19 +847,12 @@ def _sync_start_job_async(request, monkeypatch):
 # ---------------------------------------------------------------------------
 # Shared helpers for the unified ProcessableItem dispatch path.
 #
-# Six test modules historically duplicated the same _pi/_pi_list/
-# _pi_list_or_passthrough/_ms helper trio. They now live here and are
-# imported by name from this conftest. Keep the signatures stable —
-# changing them ripples across the whole worker test surface.
+# Imported by name from this conftest.
 # ---------------------------------------------------------------------------
 
 
-def _pi(key="test_key", title="Test", media_type=None, canonical_path=None, server_id="plex-1"):
+def _pi(key="test_key", title="Test", canonical_path=None, server_id="plex-1"):
     """Build a ``ProcessableItem`` matching what the tests used to assemble as a tuple.
-
-    ``media_type`` is accepted for backward compat with the legacy 3-tuple
-    callsites but is intentionally ignored — :class:`ProcessableItem` has
-    no media-type field; vendor processors derive that from the path.
 
     Guardrail: refuse a Plex item key in the ``/library/metadata/<id>``
     URL form. The bug we shipped silently for days came from production
@@ -873,7 +866,6 @@ def _pi(key="test_key", title="Test", media_type=None, canonical_path=None, serv
     """
     from media_preview_generator.processing.types import ProcessableItem
 
-    del media_type  # see docstring — accepted but unused
     if isinstance(key, str) and key.startswith("/library/metadata/"):
         raise ValueError(
             f"_pi(key={key!r}) is the URL form. Production stores "
@@ -888,30 +880,6 @@ def _pi(key="test_key", title="Test", media_type=None, canonical_path=None, serv
         title=title,
         library_id="lib-1",
     )
-
-
-def _pi_list(triples, *, server_id="plex-1"):
-    """Bulk version: convert ``[(key, title, media_type?)]`` tuples to ``ProcessableItem`` instances."""
-    out = []
-    for entry in triples:
-        if not entry:
-            continue
-        key = entry[0]
-        title = entry[1] if len(entry) > 1 else "Test"
-        # tuple's optional third slot (media_type) is dropped; see _pi docstring.
-        out.append(_pi(key, title=title, server_id=server_id))
-    return out
-
-
-def _pi_list_or_passthrough(items):
-    """Pass through a list of ``ProcessableItem`` instances untouched, or convert tuples on the fly."""
-    from media_preview_generator.processing.types import ProcessableItem
-
-    if not items:
-        return []
-    if isinstance(items[0], ProcessableItem):
-        return items
-    return _pi_list(items)
 
 
 def _ms(status="generated", canonical_path="/data/test.mkv", message=""):
@@ -941,8 +909,6 @@ def _ms(status="generated", canonical_path="/data/test.mkv", message=""):
 __all__ = [
     "_ms",
     "_pi",
-    "_pi_list",
-    "_pi_list_or_passthrough",
 ]
 
 

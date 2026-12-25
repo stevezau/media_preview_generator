@@ -37,7 +37,7 @@ def _registry(types: list[ServerType], path_mappings: list[dict] | None = None) 
 
 
 class TestSweepKeepsUnlistedVideoFormats:
-    def test_flv_sidecars_survive_while_true_orphan_is_removed(self, tmp_path, mock_config):
+    def test_flv_sidecars_survive_while_true_orphan_is_removed(self, tmp_path):
         _touch(tmp_path / "a.mkv")
         _touch(tmp_path / "b.flv")
         flv_bif = _touch(tmp_path / "b-320-10.bif")
@@ -49,7 +49,6 @@ class TestSweepKeepsUnlistedVideoFormats:
             str(tmp_path / "a.mkv"),
             deleted_paths=None,
             registry=_registry([ServerType.EMBY, ServerType.JELLYFIN]),
-            config=mock_config,
         )
 
         assert flv_bif.exists()
@@ -58,20 +57,18 @@ class TestSweepKeepsUnlistedVideoFormats:
         assert orphan in removed
 
     @pytest.mark.parametrize("ext", [".iso", ".vob", ".3gp", ".strm", ".unknownvideo"])
-    def test_any_non_sidecar_extension_counts_as_live_media(self, tmp_path, mock_config, ext):
+    def test_any_non_sidecar_extension_counts_as_live_media(self, tmp_path, ext):
         _touch(tmp_path / "a.mkv")
         _touch(tmp_path / f"b{ext}")
         bif = _touch(tmp_path / "b-320-10.bif")
 
-        cleanup_orphaned_outputs(
-            str(tmp_path / "a.mkv"), deleted_paths=None, registry=_registry([ServerType.EMBY]), config=mock_config
-        )
+        cleanup_orphaned_outputs(str(tmp_path / "a.mkv"), deleted_paths=None, registry=_registry([ServerType.EMBY]))
 
         assert bif.exists()
 
 
 class TestTargetedCleanupMapsArrPaths:
-    def test_arr_path_is_mapped_to_local_folder(self, tmp_path, mock_config):
+    def test_arr_path_is_mapped_to_local_folder(self, tmp_path):
         local = tmp_path / "local"
         old_trickplay = local / "Movie-OLD.trickplay"
         old_trickplay.mkdir(parents=True)
@@ -82,7 +79,6 @@ class TestTargetedCleanupMapsArrPaths:
             str(local / "Movie-NEW.mkv"),
             deleted_paths=["/arr/media/Movie-OLD.mkv"],
             registry=_registry([ServerType.JELLYFIN], mappings),
-            config=mock_config,
         )
 
         assert old_trickplay in removed

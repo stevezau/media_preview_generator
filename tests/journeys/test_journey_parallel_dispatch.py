@@ -40,7 +40,6 @@ def test_two_files_are_in_ffmpeg_at_the_same_time(tmp_path, mock_config):
             }
         ]
     )
-    mock_config.working_tmp_folder = str(tmp_path / "tmp")
     # Passed only by two threads waiting together: one extraction held up behind the other breaks it after 10s.
     both_extracting = threading.Barrier(2, timeout=10)
 
@@ -51,9 +50,7 @@ def test_two_files_are_in_ffmpeg_at_the_same_time(tmp_path, mock_config):
         return (True, 1, "h264", 1.0, 30.0, None)
 
     def dispatch(film: Path):
-        return process_canonical_path(
-            canonical_path=str(film), registry=registry, config=mock_config, schedule_retry_on_not_indexed=False
-        )
+        return process_canonical_path(canonical_path=str(film), registry=registry, config=mock_config)
 
     with (
         patch("media_preview_generator.processing.multi_server.generate_images", side_effect=extract_together),

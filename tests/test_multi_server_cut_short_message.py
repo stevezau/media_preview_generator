@@ -35,7 +35,6 @@ class TestCutShortMessage:
 
 @pytest.fixture
 def config(mock_config, tmp_path):
-    mock_config.working_tmp_folder = str(tmp_path / "tmp")
     mock_config.plex_bif_frame_interval = 6
     return mock_config
 

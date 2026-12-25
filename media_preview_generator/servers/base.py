@@ -40,17 +40,6 @@ class ServerType(str, Enum):
     JELLYFIN = "jellyfin"
 
 
-class LibraryNotYetIndexedError(Exception):
-    """Raised when a server has not yet ingested an item the publisher needs.
-
-    The dispatcher catches this exception and routes the affected
-    (server, file) pair into the slow-backoff retry queue. Distinguished from
-    transport errors (5xx, timeouts) so the two are retried on different
-    cadences: this one waits minutes for the server to catch up; transport
-    failures retry within seconds.
-    """
-
-
 class ServerNoAnswerError(Exception):
     """A path lookup got no HTTP answer, so any further request would only wait out another timeout.
 

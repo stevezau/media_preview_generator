@@ -84,7 +84,6 @@ def test_one_publisher_unreachable_others_succeed_aggregate_is_published(mock_co
     silently lose preview generation for ALL servers when only one is
     actually down.
     """
-    mock_config.working_tmp_folder = str(tmp_path / "tmp")
     media_dir = tmp_path / "data" / "movies"
     media_dir.mkdir(parents=True)
     media_file = media_dir / "Test (2024).mkv"
@@ -181,7 +180,6 @@ def test_all_publishers_fail_aggregate_is_failed(mock_config, tmp_path):
     regression that always returned PUBLISHED would leave users thinking
     everything succeeded when nothing did.
     """
-    mock_config.working_tmp_folder = str(tmp_path / "tmp")
     media_dir = tmp_path / "data" / "movies"
     media_dir.mkdir(parents=True)
     media_file = media_dir / "Test (2024).mkv"

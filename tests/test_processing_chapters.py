@@ -1,7 +1,5 @@
 """Chapter artifact lifecycles, separate from an already completed BIF."""
 
-import functools
-import io
 import json
 import os
 import shutil
@@ -24,11 +22,20 @@ from media_preview_generator.output.plex_hash import calculate_plex_hash, get_so
 from media_preview_generator.processing import chapters, multi_server
 from media_preview_generator.processing.generator import CancellationError
 from media_preview_generator.processing.multi_server import MultiServerStatus, PublisherStatus, process_canonical_path
-from media_preview_generator.servers import ServerRegistry
 from media_preview_generator.servers.base import Library
-from media_preview_generator.servers.plex_chapters import Chapter, ChapterError, ChapterTarget
+from media_preview_generator.servers.plex_chapters import ChapterError
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only, change_source
-from tests.helpers.chapters import existing_bif
+from tests.helpers.chapters import (
+    PLEX_THUMB,
+    chapter_config,
+    chapter_plan,
+    existing_bif,
+    fake_extraction,
+)
+from tests.helpers.chapters import chapter_registry as _registry
+from tests.helpers.chapters import prepare_for as _prepare_for
+from tests.helpers.chapters import with_thumbs as _with_thumbs
+from tests.helpers.chapters import write_chapter_image as _image
 
 
 @pytest.fixture(autouse=True)
@@ -39,56 +46,17 @@ def _no_seek_index_subprocess(monkeypatch):
 
 @pytest.fixture
 def config():
-    return SimpleNamespace(
-        tonemap_algorithm="hable", ffmpeg_threads=2, thumbnail_quality=2, ffmpeg_path="ffmpeg", log_level="INFO"
-    )
+    return chapter_config()
 
 
 @pytest.fixture
-def plan(tmp_path, config):
-    source = tmp_path / "movie.mkv"
-    source.write_bytes(b"stable video bytes")
-    target = ChapterTarget(
-        1,
-        2,
-        3,
-        calculate_plex_hash(source),
-        str(source),
-        source.stat().st_size,
-        100,
-        (Chapter(1, 0, 1000, "", 10, 20), Chapter(2, 1000, 2000, "", 11, 21)),
-        "machine",
-    )
-    return chapters.ChapterPlan(
-        MagicMock(),
-        str(source),
-        get_source_fingerprint(source),
-        tmp_path / "Chapters",
-        {"version": 1, "width": 1280, "quality": 4, "tonemap": "hable"},
-        target,
-        chapters.ChapterOutcome("queued", total=2),
-    )
-
-
-@functools.cache
-def _jpeg_bytes(color: str) -> bytes:
-    buffer = io.BytesIO()
-    Image.new("RGB", (1280, 720), color).save(buffer, "JPEG")
-    return buffer.getvalue()
-
-
-def _image(path, color="red"):
-    Path(path).write_bytes(_jpeg_bytes(color))
+def plan(tmp_path):
+    return chapter_plan(tmp_path)
 
 
 @pytest.fixture
 def extraction(monkeypatch):
-    monkeypatch.setattr(MediaInfo, "parse", lambda _path: object())
-    run = MagicMock(side_effect=lambda _source, _start, path, *_args, **_kw: _image(path))
-    monkeypatch.setattr(chapters, "extract_chapter_frame", run)
-    register = MagicMock()
-    monkeypatch.setattr("media_preview_generator.servers.plex_chapters.register_chapters", register)
-    return run, register
+    return fake_extraction(monkeypatch)
 
 
 def test_partial_failure_keeps_success_and_retries_only_failed_chapter(plan, config, extraction):
@@ -175,15 +143,6 @@ def test_registered_fresh_images_need_no_work_but_cleared_refs_do(plan, config, 
     assert chapters.publish_chapters(plan, config).status == "ready"
     run.assert_not_called()
     register.assert_called_once()
-
-
-def _with_thumbs(plan, *thumbs):
-    plan.target = replace(
-        plan.target, chapters=tuple(replace(c, thumb_url=t) for c, t in zip(plan.target.chapters, thumbs, strict=True))
-    )
-
-
-PLEX_THUMB = "media://8/abc.bundle/Contents/Chapters/chapter{}.jpg"
 
 
 def test_chapter_images_plex_made_need_no_work_and_are_kept(plan, config, extraction):
@@ -578,34 +537,6 @@ def test_no_video_stream_is_unsupported_source(tmp_path, config):
             "movie.mkv", 0, tmp_path / "frame.jpg", config, media_info=SimpleNamespace(video_tracks=[])
         )
     assert chapters._failure(chapters.UnsupportedChapterFormatError("No video stream")).status == "skipped"
-
-
-def _registry(plan, enabled=True):
-    return ServerRegistry.from_settings(
-        [
-            {
-                "id": "plex",
-                "type": "plex",
-                "name": "Plex",
-                "enabled": True,
-                "url": "http://plex.invalid",
-                "auth": {"token": "test"},
-                "libraries": [
-                    {
-                        "id": "1",
-                        "name": "Movies",
-                        "remote_paths": [str(Path(plan.canonical_path).parent)],
-                        "enabled": True,
-                    }
-                ],
-                "output": {
-                    "adapter": "plex_bundle",
-                    "plex_config_folder": str(plan.folder.parent / "plex"),
-                    "chapter_thumbnails": enabled,
-                },
-            }
-        ]
-    )
 
 
 @pytest.mark.parametrize("check_only", [False, True])
@@ -1108,21 +1039,6 @@ def _as_item(plan, item, media, part):
         ),
     )
     return replace(plan, target=target)
-
-
-def _prepare_for(plan, config, monkeypatch, **kwargs):
-    plan.server.path_mappings = []
-    monkeypatch.setattr(
-        "media_preview_generator.servers.plex_chapters.resolve_chapter_target", lambda *_a, **_k: plan.target
-    )
-    plex_config = Path(plan.canonical_path).parent / "plex"
-    return chapters.prepare_chapters(
-        plan.server,
-        SimpleNamespace(output={"plex_config_folder": str(plex_config)}),
-        plan.canonical_path,
-        config,
-        **kwargs,
-    )
 
 
 @pytest.mark.parametrize("item_id", [None, 7], ids=["no-item", "item-named"])

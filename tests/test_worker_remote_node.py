@@ -48,7 +48,7 @@ def _node_gpu_worker() -> Worker:
 
 def _run_preview(worker: Worker, side_effect) -> None:
     with patch("media_preview_generator.processing.multi_server.process_canonical_path", side_effect=side_effect):
-        worker.assign_task(_pi("k", title="Film", media_type="movie"), MagicMock(cpu_threads=1), MagicMock())
+        worker.assign_task(_pi("k", title="Film"), MagicMock(cpu_threads=1), MagicMock())
         worker.current_thread.join(timeout=5)
 
 

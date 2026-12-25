@@ -333,8 +333,9 @@ def _legacy_stamp(data: dict) -> tuple[int, int] | None:
 def clear_meta(output_paths: Sequence[Path]) -> None:
     """Remove ``.meta`` sidecars for the given outputs.
 
-    Used when a preview is deleted, and to drop the leftover note beside a
-    Plex bundle written by an older version. Best-effort.
+    For the leftover note beside a Plex bundle written by an older version, and for a preview being deleted. Not for a
+    regenerate: an output without a note counts as current, so its note stays until a new publish replaces it.
+    Best-effort.
     """
     for output in output_paths:
         try:

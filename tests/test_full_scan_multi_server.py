@@ -113,9 +113,8 @@ class TestMultiServerFullScan:
             f"Every processed item must land in exactly one counter bucket — "
             f"got {total} in outcome for 4 processed items. counts={counts!r}"
         )
-        # SKIPPED_FILE_NOT_FOUND keeps its own key so the retry-scheduling
-        # branch in job_runner (get_file_results(job_id, 'skipped_file_not_found'))
-        # can continue to find these paths.
+        # SKIPPED_FILE_NOT_FOUND keeps its own key so job_runner's retry
+        # scheduling can tell these files apart.
         assert counts.get("skipped_file_not_found", 0) == 1, counts
         # NO_FRAMES and the frame-gen-crash FAILED both represent a failed
         # item; they must roll into `failed` so the end-of-run summary
@@ -534,6 +533,7 @@ class TestPickedServersAllowList:
 
         assert _pin_includes(None, "x")
         assert _pin_includes("a", "a") and not _pin_includes("a", "b")
+        assert not _pin_includes("plex-10", "plex-1")
         assert _pin_includes(frozenset({"a", "b"}), "b") and not _pin_includes(frozenset({"a", "b"}), "c")
 
     def test_publishers_outside_the_picked_servers_are_dropped(self):

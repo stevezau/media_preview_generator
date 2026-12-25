@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Iterable
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -30,7 +31,9 @@ def scan_config(**fields: object) -> SimpleNamespace:
     defaults = {
         "gpu_threads": 0,
         "cpu_threads": 1,
-        "working_tmp_folder": "/tmp/work",
+        # A scan removes this folder when it finishes. Nothing can be created under the null device, so no test
+        # deletes a folder of this host; a test that needs a real one passes its own.
+        "working_tmp_folder": os.path.join(os.devnull, "work"),
         "plex_url": "",
         "plex_token": "",
         "webhook_paths": None,

@@ -14,7 +14,7 @@ from tests.conftest import _ms, _pi
 
 
 def _run(worker: Worker) -> None:
-    worker.assign_task(_pi("k1", title="T", media_type="movie"), MagicMock(regenerate_thumbnails=False), MagicMock())
+    worker.assign_task(_pi("k1", title="T"), MagicMock(regenerate_thumbnails=False), MagicMock())
     worker.current_thread.join(timeout=2)
 
 

@@ -17,7 +17,7 @@ from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerConfig, ServerType
 
 
-def _config(cpu_threads: int = 1, gpu_threads: int = 1):
+def _config(tmp_path, cpu_threads: int = 1, gpu_threads: int = 1):
     # gpu_threads defaults to 1 because these tests pass a GPU in
     # selected_gpus and exercise the GPU→CPU fallback. The unified dispatcher
     # sizes GPU workers from config.gpu_threads (like the existing
@@ -28,7 +28,7 @@ def _config(cpu_threads: int = 1, gpu_threads: int = 1):
         gpu_threads=gpu_threads,
         cpu_threads=cpu_threads,
         scan_workers=0,
-        working_tmp_folder="/tmp/work",
+        working_tmp_folder=str(tmp_path / "work"),
         plex_url="",
         plex_token="",
         webhook_paths=None,
@@ -99,7 +99,7 @@ class TestOrchestratorCpuFallback:
         )
         return registry_mock, proc
 
-    def test_gpu_succeeds_does_not_invoke_cpu_fallback(self):
+    def test_gpu_succeeds_does_not_invoke_cpu_fallback(self, tmp_path):
         """A normal GPU success is one generation call: the check pass is not work, and nothing reruns on the CPU."""
         registry_mock, proc = self._setup_one_item_dispatch()
 
@@ -119,7 +119,7 @@ class TestOrchestratorCpuFallback:
             mock_sm.return_value.get.return_value = [{"id": "srv-a", "type": "jellyfin", "enabled": True}]
             mock_registry.from_settings.return_value = registry_mock
 
-            _run_full_scan_multi_server(_config(), selected_gpus=[("NVIDIA", "/dev/nvidia0", {})])
+            _run_full_scan_multi_server(_config(tmp_path), selected_gpus=[("NVIDIA", "/dev/nvidia0", {})])
 
         # Exactly one GENERATION call (the GPU attempt). The scan-phase
         # check_only call(s) don't count as work and must not trigger a
@@ -130,7 +130,7 @@ class TestOrchestratorCpuFallback:
         )
         assert gen_calls[0].kwargs["gpu"] == "NVIDIA"
 
-    def test_gpu_codec_error_falls_back_to_cpu_with_gpu_none(self):
+    def test_gpu_codec_error_falls_back_to_cpu_with_gpu_none(self, tmp_path):
         """A GPU codec error reruns the file with ``gpu=None``, keeping the other arguments."""
         registry_mock, proc = self._setup_one_item_dispatch()
 
@@ -154,7 +154,7 @@ class TestOrchestratorCpuFallback:
             mock_sm.return_value.get.return_value = [{"id": "srv-a", "type": "jellyfin", "enabled": True}]
             mock_registry.from_settings.return_value = registry_mock
 
-            counts = _run_full_scan_multi_server(_config(), selected_gpus=[("NVIDIA", "/dev/nvidia0", {})])
+            counts = _run_full_scan_multi_server(_config(tmp_path), selected_gpus=[("NVIDIA", "/dev/nvidia0", {})])
 
         # Two GENERATION calls: GPU attempt (raises) + CPU fallback. The
         # check_only scan pass is separate and must not be counted as a
@@ -196,7 +196,7 @@ class TestOrchestratorCpuFallback:
             f"successful CPU fallback must surface as a generated item; counts={counts}"
         )
 
-    def test_cpu_fallback_failure_is_marked_failed_and_does_not_propagate(self):
+    def test_cpu_fallback_failure_is_marked_failed_and_does_not_propagate(self, tmp_path):
         """A file that fails on the GPU and the CPU is counted failed, and the next file is still processed."""
         registry_mock, proc = self._setup_one_item_dispatch()
         proc.list_canonical_paths.return_value = iter(
@@ -231,7 +231,7 @@ class TestOrchestratorCpuFallback:
             mock_sm.return_value.get.return_value = [{"id": "srv-a", "type": "jellyfin", "enabled": True}]
             mock_registry.from_settings.return_value = registry_mock
 
-            counts = _run_full_scan_multi_server(_config(), selected_gpus=[("NVIDIA", "/dev/nvidia0", {})])
+            counts = _run_full_scan_multi_server(_config(tmp_path), selected_gpus=[("NVIDIA", "/dev/nvidia0", {})])
 
         # Generation calls only (ignore the check_only scan pass):
         #   a.mkv GPU (raises CodecError) + a.mkv CPU (raises RuntimeError)

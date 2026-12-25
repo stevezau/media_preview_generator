@@ -66,7 +66,7 @@ class TestWorker:
         # Mock process_item to return quickly
         mock_process.return_value = _ms("generated")
 
-        worker.assign_task(_pi("test_key", title="Test Movie", media_type="movie"), config, registry)
+        worker.assign_task(_pi("test_key", title="Test Movie"), config, registry)
 
         assert worker.is_busy is True
         assert worker.current_task == "/data/test_key.mkv"
@@ -91,7 +91,7 @@ class TestWorker:
         config = MagicMock()
         registry = MagicMock()
         with pytest.raises(RuntimeError, match="already busy"):
-            worker.assign_task(_pi("test_key", title="", media_type="movie"), config, registry)
+            worker.assign_task(_pi("test_key", title=""), config, registry)
 
     @patch("media_preview_generator.processing.multi_server.process_canonical_path")
     def test_worker_assign_task_accepts_pre_claimed_state(self, mock_process):
@@ -108,7 +108,7 @@ class TestWorker:
         config = MagicMock()
         registry = MagicMock()
         # Must not raise.
-        worker.assign_task(_pi("k", title="T", media_type="movie"), config, registry)
+        worker.assign_task(_pi("k", title="T"), config, registry)
         assert worker.current_task is not None  # task now assigned
         worker.current_thread.join(timeout=2)
 
@@ -120,7 +120,7 @@ class TestWorker:
         registry = MagicMock()
         mock_process.return_value = _ms("generated")
 
-        worker.assign_task(_pi("test_key", title="Test", media_type="movie"), config, registry)
+        worker.assign_task(_pi("test_key", title="Test"), config, registry)
 
         # Should be busy initially
         assert worker.is_busy is True
@@ -194,7 +194,7 @@ class TestWorker:
 
         mock_process.side_effect = mock_process_fn
 
-        worker.assign_task(_pi("test_key", title="Test", media_type="movie"), MagicMock(), MagicMock())
+        worker.assign_task(_pi("test_key", title="Test"), MagicMock(), MagicMock())
         try:
             assert started.wait(timeout=5)
             assert worker.current_thread.is_alive()
@@ -211,7 +211,7 @@ class TestWorker:
         mock_process.side_effect = RuntimeError("ffmpeg crashed")
         worker = Worker(0, "CPU")
 
-        worker.assign_task(_pi("bad", title="Bad", media_type="movie"), MagicMock(), MagicMock())
+        worker.assign_task(_pi("bad", title="Bad"), MagicMock(), MagicMock())
         worker.current_thread.join(timeout=2)
         worker.check_completion()
 
@@ -223,7 +223,7 @@ class TestWorker:
         mock_process.side_effect = lambda **_kwargs: release.wait(timeout=5) and _ms("generated")
         pool = WorkerPool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
         for n, worker in enumerate(pool.workers):
-            worker.assign_task(_pi(f"k{n}", title="", media_type="movie"), MagicMock(), MagicMock())
+            worker.assign_task(_pi(f"k{n}", title=""), MagicMock(), MagicMock())
 
         shutting_down = threading.Thread(target=pool.shutdown)
         shutting_down.start()
@@ -260,7 +260,7 @@ class TestWorker:
             mock_process.side_effect = lambda *a, **kw: _ms("generated")
 
             worker.assign_task(
-                _pi("k1", title="Test Movie", media_type="movie"),
+                _pi("k1", title="Test Movie"),
                 MagicMock(),
                 MagicMock(),
             )
@@ -296,7 +296,7 @@ class TestWorker:
 
         set_file_result_callback(disk_full, job_id="job-full")
         try:
-            worker.assign_task(_pi("k1", title="Test", media_type="movie"), MagicMock(), MagicMock(), job_id="job-full")
+            worker.assign_task(_pi("k1", title="Test"), MagicMock(), MagicMock(), job_id="job-full")
             worker.current_thread.join(timeout=2)
         finally:
             set_file_result_callback(None, job_id="job-full")
@@ -315,7 +315,7 @@ class TestWorker:
         registry = MagicMock()
         mock_process.side_effect = lambda *a, **kw: _ms("generated")
 
-        worker.assign_task(_pi("key1", title="T1", media_type="movie"), config, registry)
+        worker.assign_task(_pi("key1", title="T1"), config, registry)
         worker.current_thread.join(timeout=2)
         worker.check_completion()
 
@@ -325,7 +325,7 @@ class TestWorker:
 
         # Second task — delta should reflect only the second task
         mock_process.side_effect = lambda *a, **kw: _ms("skipped_bif_exists")
-        worker.assign_task(_pi("key2", title="T2", media_type="movie"), config, registry)
+        worker.assign_task(_pi("key2", title="T2"), config, registry)
         worker.current_thread.join(timeout=2)
         worker.check_completion()
 
@@ -355,7 +355,7 @@ class TestWorker:
 
         mock_process.side_effect = mock_process_fn
 
-        worker.assign_task(_pi("test_key", title="AV1 Video", media_type="episode"), config, registry)
+        worker.assign_task(_pi("test_key", title="AV1 Video"), config, registry)
 
         if worker.current_thread:
             worker.current_thread.join(timeout=2)
@@ -403,7 +403,7 @@ class TestWorker:
         lines: list[str] = []
         sink = loguru_logger.add(lambda m: lines.append(m.record["message"]), level="WARNING")
         try:
-            worker.assign_task(_pi("k", title="Film", media_type="movie"), config, MagicMock())
+            worker.assign_task(_pi("k", title="Film"), config, MagicMock())
             worker.current_thread.join(timeout=2)
         finally:
             loguru_logger.remove(sink)
@@ -430,7 +430,7 @@ class TestWorker:
 
         mock_process.side_effect = mock_process_fn
 
-        worker.assign_task(_pi("test_key", title="AV1 Video", media_type="episode"), config, registry)
+        worker.assign_task(_pi("test_key", title="AV1 Video"), config, registry)
         if worker.current_thread:
             worker.current_thread.join(timeout=2)
 
@@ -452,7 +452,7 @@ class TestWorker:
 
         mock_process.side_effect = mock_process_fn
 
-        worker.assign_task(_pi("test_key", title="Test", media_type="movie"), config, registry)
+        worker.assign_task(_pi("test_key", title="Test"), config, registry)
 
         # Wait for thread to complete
         if worker.current_thread:
@@ -478,7 +478,7 @@ class TestWorker:
             return _ms("generated")
 
         mock_process.side_effect = first_fn
-        worker.assign_task(_pi("key1", title="Video 1", media_type="movie"), config, registry)
+        worker.assign_task(_pi("key1", title="Video 1"), config, registry)
         if worker.current_thread:
             worker.current_thread.join(timeout=2)
         worker.check_completion()
@@ -489,7 +489,7 @@ class TestWorker:
         calls.clear()
         mock_process.side_effect = None
         mock_process.return_value = _ms("generated")
-        worker.assign_task(_pi("key2", title="Video 2", media_type="movie"), config, registry)
+        worker.assign_task(_pi("key2", title="Video 2"), config, registry)
         assert worker.fallback_active is False
         assert worker.fallback_reason is None
         if worker.current_thread:
@@ -1141,9 +1141,7 @@ class TestWorkerCancellation:
         registry = MagicMock()
         mock_process.side_effect = error
 
-        worker.assign_task(
-            _pi("test_key", title="Cancelled Movie", media_type="movie"), config, registry, cancel_check=lambda: True
-        )
+        worker.assign_task(_pi("test_key", title="Cancelled Movie"), config, registry, cancel_check=lambda: True)
 
         if worker.current_thread:
             worker.current_thread.join(timeout=2)
@@ -1166,7 +1164,7 @@ class TestWorkerCancellation:
         worker = Worker(0, "CPU", None, None, 0, None)
         config = MagicMock()
         registry = MagicMock()
-        worker.assign_task(_pi("test_key", title="Test", media_type="movie"), config, registry, cancel_check=cancel_fn)
+        worker.assign_task(_pi("test_key", title="Test"), config, registry, cancel_check=cancel_fn)
 
         if worker.current_thread:
             worker.current_thread.join(timeout=2)
@@ -1202,7 +1200,7 @@ class TestWorkerForwardsServerIdFilter:
         config = MagicMock(server_id_filter="plex-default", regenerate_thumbnails=False)
         registry = MagicMock()
         registry.get_config.return_value = MagicMock()  # any cfg — pin precedes lookup
-        item = _pi("k1", title="T", media_type="movie", server_id="jellyfin-spare")
+        item = _pi("k1", title="T", server_id="jellyfin-spare")
 
         worker.assign_task(item, config, registry)
         if worker.current_thread:
@@ -1230,7 +1228,7 @@ class TestWorkerForwardsServerIdFilter:
         emby_cfg.type = ServerType.EMBY
         registry = MagicMock()
         registry.get_config.return_value = emby_cfg
-        item = _pi("k1", title="T", media_type="movie", server_id="emby-1")
+        item = _pi("k1", title="T", server_id="emby-1")
 
         worker.assign_task(item, config, registry)
         if worker.current_thread:
@@ -1258,7 +1256,7 @@ class TestWorkerForwardsServerIdFilter:
         plex_cfg.type = ServerType.PLEX
         registry = MagicMock()
         registry.get_config.return_value = plex_cfg
-        item = _pi("k1", title="T", media_type="movie", server_id="plex-1")
+        item = _pi("k1", title="T", server_id="plex-1")
 
         worker.assign_task(item, config, registry)
         if worker.current_thread:
@@ -1281,7 +1279,7 @@ class TestWorkerForwardsServerIdFilter:
         worker = Worker(0, "CPU")
         config = MagicMock(server_id_filter=None, regenerate_thumbnails=False)
         registry = MagicMock()
-        item = _pi("k1", title="T", media_type="movie", server_id="")
+        item = _pi("k1", title="T", server_id="")
 
         worker.assign_task(item, config, registry)
         if worker.current_thread:

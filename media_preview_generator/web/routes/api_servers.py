@@ -1856,15 +1856,6 @@ def get_vendor_extraction_status(server_id: str):
     return jsonify(payload)
 
 
-def _warm_jellyfin_plugin_cache(cfg: ServerConfig, live: Any) -> None:
-    """Ask a fresh Jellyfin client about the plugin before it works out its recommendations.
-
-    Until asked, it recommends what suits a Jellyfin without the plugin.
-    """
-    if cfg.type is ServerType.JELLYFIN:
-        live.check_plugin_installed()
-
-
 @api.route("/servers/<server_id>/health-check", methods=["GET"])
 @setup_or_auth_required
 def get_server_health_check(server_id: str):
@@ -1899,7 +1890,6 @@ def get_server_health_check(server_id: str):
         return refused
 
     live = _instantiate_for_probe(cfg)
-    _warm_jellyfin_plugin_cache(cfg, live)
     issues, failed = _server_action(
         cfg,
         "Health check",
@@ -1967,8 +1957,6 @@ def apply_server_health_fixes(server_id: str):
         return jsonify({"error": "set must be a list of {flag, value, library_ids?} objects"}), 400
     if flags is not None and not isinstance(flags, list):
         return jsonify({"error": "flags must be a list of strings"}), 400
-
-    _warm_jellyfin_plugin_cache(cfg, live)
 
     try:
         if set_rows is not None:

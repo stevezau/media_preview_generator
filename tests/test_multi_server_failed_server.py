@@ -49,9 +49,13 @@ def media(tmp_path):
 
 def _registry(media, *types: ServerType, output: dict | None = None) -> ServerRegistry:
     libraries = [Library(id="1", name="Movies", remote_paths=(str(media.parent),), enabled=True)]
-    return ServerRegistry.from_settings(
+    registry = ServerRegistry.from_settings(
         [server_config(server_id=kind.value, server_type=kind, libraries=libraries, output=output) for kind in types]
     )
+    if ServerType.JELLYFIN in types:
+        # No server answers here, and an unanswered plugin check would leave the file waiting to be added.
+        registry.get("jellyfin")._media_preview_bridge_installed = False
+    return registry
 
 
 def _generate(video_file, output_folder, *args, **kwargs):

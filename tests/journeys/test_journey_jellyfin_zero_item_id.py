@@ -27,7 +27,11 @@ import pytest
 from PIL import Image
 
 from media_preview_generator.output import BifBundle, JellyfinTrickplayAdapter
-from media_preview_generator.processing.multi_server import _jellyfin_plugin_cached_installed, process_canonical_path
+from media_preview_generator.processing.multi_server import (
+    _looks_up_item_id,
+    _server_needs_item_registration,
+    process_canonical_path,
+)
 from media_preview_generator.servers import ServerType
 from media_preview_generator.servers._embyish import EmbyApiClient
 from media_preview_generator.servers.base import Library
@@ -177,7 +181,7 @@ class TestDispatcherLookupPolicy:
     def _run(
         self,
         tmp_path,
-        mock_config_for_processing,
+        mock_config,
         server_type: ServerType,
         *,
         item_id_by_server: dict[str, str] | None = None,
@@ -241,21 +245,18 @@ class TestDispatcherLookupPolicy:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
                 item_id_by_server=item_id_by_server,
-                schedule_retry_on_not_indexed=False,
             )
 
         return result
 
     def test_emby_skips_lookup_when_no_hint(self, tmp_path, mock_config):
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
         with patch.object(EmbyApiClient, "resolve_remote_path_to_item_id", return_value=None) as lookup_mock:
             self._run(tmp_path, mock_config, ServerType.EMBY, lookup_mock=lookup_mock)
         lookup_mock.assert_not_called()
 
     def test_jellyfin_skips_lookup_when_no_plugin(self, tmp_path, mock_config):
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
         with patch.object(EmbyApiClient, "resolve_remote_path_to_item_id", return_value=None) as lookup_mock:
             self._run(
                 tmp_path,
@@ -270,7 +271,6 @@ class TestDispatcherLookupPolicy:
         """With the plugin installed, the item-id lookup is cheap (~200ms)
         and unlocks Mode A instant activation, so the dispatcher pays for
         it even when no hint is provided."""
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
 
         with patch.object(
             EmbyApiClient, "resolve_remote_path_to_item_id", return_value="jellyfin-item-42"
@@ -298,7 +298,6 @@ class TestDispatcherLookupPolicy:
         (not just Jellyfin). A regression that ignored hints for Emby
         would make every webhook that DID supply one eat a path-based
         refresh when the item-specific refresh was available."""
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
         refresh_args: list[dict] = []
 
         def capture_refresh(self, *, item_id, remote_path, deleted_paths=None):
@@ -328,7 +327,6 @@ class TestDispatcherLookupPolicy:
     def test_hint_is_honoured_regardless_of_vendor(self, tmp_path, mock_config):
         """A webhook hint bypasses the lookup for every vendor — no HTTP
         round-trip needed when the caller already knows the id."""
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
 
         refresh_args: list[dict] = []
 
@@ -658,11 +656,11 @@ class TestTrickplayFixAll:
 
 
 class TestColdPluginCacheProbe:
-    """_jellyfin_plugin_cached_installed probes the plugin on cache miss.
+    """The dispatcher asks about the plugin when nothing is cached yet.
 
-    Without this, every first dispatch after container restart would
-    miss Mode A even when the plugin IS installed, because the registry
-    builds a fresh JellyfinServer per dispatch and the cache is cold.
+    Without this, a job's first file would miss Mode A even when the
+    plugin IS installed, because each job builds its own JellyfinServer
+    and the cache is cold.
     """
 
     def test_cold_cache_probes_and_caches_installed(self, jellyfin_server_stub):
@@ -671,19 +669,22 @@ class TestColdPluginCacheProbe:
         ping_resp = MagicMock(status_code=200, json=MagicMock(return_value={"ok": True, "version": "1.0.2"}))
 
         with patch.object(JellyfinServer, "_request", return_value=ping_resp):
-            assert _jellyfin_plugin_cached_installed(server) is True
+            assert _looks_up_item_id(server) is True
 
         assert server._media_preview_bridge_installed is True
 
-    def test_cold_cache_probe_failure_returns_false(self, jellyfin_server_stub):
-        """A transport error must not fail the dispatch: it runs without Mode A."""
+    def test_cold_cache_probe_failure_keeps_no_answer(self, jellyfin_server_stub):
+        """A transport error must not fail the dispatch, and must not be remembered as "no plugin"."""
         with patch.object(JellyfinServer, "_request", side_effect=RuntimeError("boom")):
-            assert _jellyfin_plugin_cached_installed(jellyfin_server_stub) is False
+            assert _looks_up_item_id(jellyfin_server_stub) is False
+            assert _server_needs_item_registration(jellyfin_server_stub) is True
+
+        assert jellyfin_server_stub._media_preview_bridge_installed is None
 
     def test_cold_cache_plugin_ping_returns_404(self, jellyfin_server_stub):
         """A 404 means no plugin: that answer is kept, so later dispatches don't ask again."""
         with patch.object(JellyfinServer, "_request", return_value=MagicMock(status_code=404)):
-            assert _jellyfin_plugin_cached_installed(jellyfin_server_stub) is False
+            assert _looks_up_item_id(jellyfin_server_stub) is False
 
         assert jellyfin_server_stub._media_preview_bridge_installed is False
 
@@ -691,7 +692,7 @@ class TestColdPluginCacheProbe:
         jellyfin_server_stub._media_preview_bridge_installed = True
 
         with patch.object(JellyfinServer, "_request") as request:
-            assert _jellyfin_plugin_cached_installed(jellyfin_server_stub) is True
+            assert _looks_up_item_id(jellyfin_server_stub) is True
 
         request.assert_not_called()
 

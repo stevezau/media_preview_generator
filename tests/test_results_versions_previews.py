@@ -1,4 +1,3 @@
-# ruff: noqa: F401, F811
 """Previews redo only the files an earlier version made, and only when a job asks."""
 
 import json
@@ -22,7 +21,6 @@ from media_preview_generator.servers import Library, PlexServer, ServerRegistry,
 from tests.conftest import write_bif
 from tests.helpers.generate_images import generate_images_result
 from tests.helpers.multi_server import populate_frames, seed_canonical_file, server_config
-from tests.test_processing_multi_server import mock_config_for_processing
 
 SHARED_FLASK_APP = True
 
@@ -147,59 +145,59 @@ def newer_build(monkeypatch):
     monkeypatch.setattr(journal, "PREVIEWS_VERSION", 2)
 
 
-def test_normal_job_skips_older_previews(emby, mock_config_for_processing, newer_build):
+def test_normal_job_skips_older_previews(emby, mock_config, newer_build):
     make, registry, _ = emby
     media = make("Old (2020).mkv")
-    mock_config_for_processing.redo_older = frozenset()
-    _seed_preview(media, registry, mock_config_for_processing, None)
+    mock_config.redo_older = frozenset()
+    _seed_preview(media, registry, mock_config, None)
     calls: list = []
 
-    result = _run(media, registry, mock_config_for_processing, _fake_generate(calls))
+    result = _run(media, registry, mock_config, _fake_generate(calls))
 
     assert calls == []
     assert result.status is MultiServerStatus.SKIPPED
 
 
-def test_redo_older_regenerates_only_older(emby, mock_config_for_processing, newer_build):
+def test_redo_older_regenerates_only_older(emby, mock_config, newer_build):
     make, registry, _ = emby
     old, current = make("Old (2020).mkv"), make("New (2024).mkv")
-    mock_config_for_processing.redo_older = frozenset({"previews"})
-    mock_config_for_processing.redo_previews_since = None
-    _seed_preview(old, registry, mock_config_for_processing, None)
-    _seed_preview(current, registry, mock_config_for_processing, 2)
+    mock_config.redo_older = frozenset({"previews"})
+    mock_config.redo_previews_since = None
+    _seed_preview(old, registry, mock_config, None)
+    _seed_preview(current, registry, mock_config, 2)
     calls: list = []
 
-    redone = _run(old, registry, mock_config_for_processing, _fake_generate(calls))
-    kept = _run(current, registry, mock_config_for_processing, _fake_generate(calls))
+    redone = _run(old, registry, mock_config, _fake_generate(calls))
+    kept = _run(current, registry, mock_config, _fake_generate(calls))
 
     assert calls == [str(old)]
     assert redone.publishers[0].status is PublisherStatus.PUBLISHED
     assert kept.status is MultiServerStatus.SKIPPED
 
 
-def test_redo_scope_excludes_other_features(emby, mock_config_for_processing, newer_build):
+def test_redo_scope_excludes_other_features(emby, mock_config, newer_build):
     make, registry, _ = emby
     media = make("Old (2020).mkv")
-    mock_config_for_processing.redo_older = frozenset({"chapter_thumbnails"})
-    _seed_preview(media, registry, mock_config_for_processing, None)
+    mock_config.redo_older = frozenset({"chapter_thumbnails"})
+    _seed_preview(media, registry, mock_config, None)
     calls: list = []
 
-    result = _run(media, registry, mock_config_for_processing, _fake_generate(calls))
+    result = _run(media, registry, mock_config, _fake_generate(calls))
 
     assert calls == []
     assert result.status is MultiServerStatus.SKIPPED
 
 
-def test_a_redo_leaves_the_preview_current(emby, mock_config_for_processing, newer_build):
+def test_a_redo_leaves_the_preview_current(emby, mock_config, newer_build):
     make, registry, _ = emby
     media = make("Old (2020).mkv")
-    mock_config_for_processing.redo_older = frozenset({"previews"})
-    mock_config_for_processing.redo_previews_since = None
-    sidecar = _seed_preview(media, registry, mock_config_for_processing, None)
+    mock_config.redo_older = frozenset({"previews"})
+    mock_config.redo_previews_since = None
+    sidecar = _seed_preview(media, registry, mock_config, None)
     calls: list = []
 
-    _run(media, registry, mock_config_for_processing, _fake_generate(calls))
-    again = _run(media, registry, mock_config_for_processing, _fake_generate(calls))
+    _run(media, registry, mock_config, _fake_generate(calls))
+    again = _run(media, registry, mock_config, _fake_generate(calls))
 
     assert len(calls) == 1
     assert again.status is MultiServerStatus.SKIPPED
@@ -211,9 +209,7 @@ def test_a_redo_leaves_the_preview_current(emby, mock_config_for_processing, new
     [(PLEX_MTIME_SKEW_S + 60, True), (-60, False)],
     ids=["older-than-the-date", "newer-than-the-date"],
 )
-def test_redo_goes_by_a_plex_bundles_date(
-    tmp_path, mock_config_for_processing, newer_build, seconds_before_redo_date, redone
-):
+def test_redo_goes_by_a_plex_bundles_date(tmp_path, mock_config, newer_build, seconds_before_redo_date, redone):
     """A Plex bundle carries no version note, so the pipeline must pass its age and the redo date."""
     media_dir = tmp_path / "data" / "movies"
     media = seed_canonical_file(media_dir)
@@ -232,14 +228,14 @@ def test_redo_goes_by_a_plex_bundles_date(
     since = time.time() - 3600
     made = since - seconds_before_redo_date
     os.utime(bundle, (made, made))
-    mock_config_for_processing.redo_older = frozenset({"previews"})
-    mock_config_for_processing.redo_previews_since = since
-    mock_config_for_processing.plex_bif_frame_interval = 10
+    mock_config.redo_older = frozenset({"previews"})
+    mock_config.redo_previews_since = since
+    mock_config.plex_bif_frame_interval = 10
     calls: list = []
 
     with patch.object(PlexServer, "trigger_refresh"):
-        first = _run(media, registry, mock_config_for_processing, _fake_generate(calls))
-        second = _run(media, registry, mock_config_for_processing, _fake_generate(calls))
+        first = _run(media, registry, mock_config, _fake_generate(calls))
+        second = _run(media, registry, mock_config, _fake_generate(calls))
 
     assert calls == ([str(media)] if redone else [])
     assert first.publishers[0].status is (
@@ -248,14 +244,14 @@ def test_redo_goes_by_a_plex_bundles_date(
     assert second.status is MultiServerStatus.SKIPPED
 
 
-def test_forced_regenerate_unchanged(emby, mock_config_for_processing):
+def test_forced_regenerate_unchanged(emby, mock_config):
     make, registry, _ = emby
     media = make("Any (2020).mkv")
-    mock_config_for_processing.redo_older = frozenset()
-    _seed_preview(media, registry, mock_config_for_processing, PREVIEWS_VERSION)
+    mock_config.redo_older = frozenset()
+    _seed_preview(media, registry, mock_config, PREVIEWS_VERSION)
     calls: list = []
 
-    _run(media, registry, mock_config_for_processing, _fake_generate(calls), regenerate=True)
+    _run(media, registry, mock_config, _fake_generate(calls), regenerate=True)
 
     assert calls == [str(media)]
 
@@ -302,6 +298,7 @@ def emby_and_jellyfin(tmp_path):
             server_config(server_id="jf-1", server_type=ServerType.JELLYFIN, libraries=libraries),
         ]
     )
+    registry.get("jf-1")._media_preview_bridge_installed = False  # no server answers here
     return seed_canonical_file(media_dir, name="Old (2020).mkv"), registry
 
 
@@ -325,12 +322,12 @@ def _stamp_only_emby_older(media: Path) -> tuple[Path, Path]:
 
 
 def test_redo_still_finds_older_previews_after_a_server_whose_output_path_cannot_be_worked_out(
-    emby_and_jellyfin, mock_config_for_processing, newer_build, monkeypatch
+    emby_and_jellyfin, mock_config, newer_build, monkeypatch
 ):
     media, registry = emby_and_jellyfin
-    mock_config_for_processing.redo_older = frozenset({"previews"})
-    mock_config_for_processing.redo_previews_since = None
-    _run(media, registry, mock_config_for_processing, _fake_generate([]))
+    mock_config.redo_older = frozenset({"previews"})
+    mock_config.redo_previews_since = None
+    _run(media, registry, mock_config, _fake_generate([]))
     for note in _metas(media).values():
         data = json.loads(note.read_text())
         data.pop("results_version", None)
@@ -342,25 +339,23 @@ def test_redo_still_finds_older_previews_after_a_server_whose_output_path_cannot
     monkeypatch.setattr(EmbyBifAdapter, "compute_output_paths", no_path)
     calls: list = []
 
-    result = _run(media, registry, mock_config_for_processing, _fake_generate(calls))
+    result = _run(media, registry, mock_config, _fake_generate(calls))
 
     assert calls == [str(media)]
     statuses = {p.server_id: p.status for p in result.publishers}
     assert statuses == {"emby-1": PublisherStatus.FAILED, "jf-1": PublisherStatus.PUBLISHED}
 
 
-def test_redo_keeps_the_note_of_a_server_whose_preview_is_current(
-    emby_and_jellyfin, mock_config_for_processing, newer_build
-):
+def test_redo_keeps_the_note_of_a_server_whose_preview_is_current(emby_and_jellyfin, mock_config, newer_build):
     media, registry = emby_and_jellyfin
-    mock_config_for_processing.redo_older = frozenset({"previews"})
-    mock_config_for_processing.redo_previews_since = None
-    _run(media, registry, mock_config_for_processing, _fake_generate([]))
+    mock_config.redo_older = frozenset({"previews"})
+    mock_config.redo_previews_since = None
+    _run(media, registry, mock_config, _fake_generate([]))
     emby_note, jellyfin_note = _stamp_only_emby_older(media)
     jellyfin_before = jellyfin_note.read_text()
     calls: list = []
 
-    result = _run(media, registry, mock_config_for_processing, _fake_generate(calls))
+    result = _run(media, registry, mock_config, _fake_generate(calls))
 
     assert calls == [str(media)]
     statuses = {p.server_id: p.status for p in result.publishers}
@@ -370,15 +365,15 @@ def test_redo_keeps_the_note_of_a_server_whose_preview_is_current(
     assert json.loads(emby_note.read_text())["results_version"] == 2
 
 
-def test_check_only_pass_of_a_redo_clears_no_notes(emby_and_jellyfin, mock_config_for_processing, newer_build):
+def test_check_only_pass_of_a_redo_clears_no_notes(emby_and_jellyfin, mock_config, newer_build):
     media, registry = emby_and_jellyfin
-    mock_config_for_processing.redo_older = frozenset({"previews"})
-    mock_config_for_processing.redo_previews_since = None
-    _run(media, registry, mock_config_for_processing, _fake_generate([]))
+    mock_config.redo_older = frozenset({"previews"})
+    mock_config.redo_previews_since = None
+    _run(media, registry, mock_config, _fake_generate([]))
     _stamp_only_emby_older(media)
     before = {name: path.read_text() for name, path in _metas(media).items()}
 
-    result = _run(media, registry, mock_config_for_processing, _fake_generate([]), check_only=True)
+    result = _run(media, registry, mock_config, _fake_generate([]), check_only=True)
 
     assert result.status is MultiServerStatus.NEEDS_GENERATION
     assert {name: path.read_text() for name, path in _metas(media).items()} == before

@@ -46,18 +46,13 @@ from media_preview_generator.servers import (
     ServerRegistry,
     ServerType,
 )
+from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.utils import VIDEO_EXTENSIONS
 from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
 from tests.helpers.generate_images import generate_images_result
 from tests.helpers.multi_server import populate_frames as _populate_frames
 from tests.helpers.multi_server import seed_canonical_file as _seed_canonical_file
 from tests.helpers.multi_server import server_config as _server_config
-
-
-@pytest.fixture
-def mock_config_for_processing(mock_config, tmp_path):
-    mock_config.working_tmp_folder = str(tmp_path / "tmp")
-    return mock_config
 
 
 def _fake_extract(frames: int = 3):
@@ -71,12 +66,12 @@ def _fake_extract(frames: int = 3):
 
 
 class TestNoOwners:
-    def test_returns_no_owners_when_no_server_covers_path(self, mock_config_for_processing):
+    def test_returns_no_owners_when_no_server_covers_path(self, mock_config):
         registry = ServerRegistry()
         result = process_canonical_path(
             canonical_path="/data/movies/Foo.mkv",
             registry=registry,
-            config=mock_config_for_processing,
+            config=mock_config,
         )
         assert result.status is MultiServerStatus.NO_OWNERS
         assert result.publishers == []
@@ -91,7 +86,7 @@ class TestPerServerExcludePaths:
     only, etc.).
     """
 
-    def test_excluded_server_is_filtered_out(self, mock_config_for_processing, tmp_path):
+    def test_excluded_server_is_filtered_out(self, mock_config, tmp_path):
         # Two servers both own the path; only one excludes it.
         media_dir = tmp_path / "movies" / "Trailer (2024)"
         media_file = _seed_canonical_file(media_dir)
@@ -119,14 +114,14 @@ class TestPerServerExcludePaths:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
             )
         # Emby was excluded; only Jellyfin should appear in the publishers list.
         published_server_ids = [p.server_id for p in result.publishers]
         assert "emby-1" not in published_server_ids
         assert "jellyfin-1" in published_server_ids
 
-    def test_no_servers_remain_after_exclusion_returns_no_owners(self, mock_config_for_processing, tmp_path):
+    def test_no_servers_remain_after_exclusion_returns_no_owners(self, mock_config, tmp_path):
         media_file = tmp_path / "movies" / "OnlyExcluded.mkv"
         media_file.parent.mkdir(parents=True)
         media_file.write_bytes(b"fake")
@@ -144,7 +139,7 @@ class TestPerServerExcludePaths:
         result = process_canonical_path(
             canonical_path=str(media_file),
             registry=registry,
-            config=mock_config_for_processing,
+            config=mock_config,
         )
         # Every owning server excluded the path → no publishers, NO_OWNERS.
         assert result.status is MultiServerStatus.NO_OWNERS
@@ -185,7 +180,7 @@ class TestSiblingMountProbe:
     """When Plex's indexed path is stale (a post-import script moved the file to a sibling disk), the other configured
     local mounts are probed before the source is declared missing: a retry of the stale path would fail every time."""
 
-    def test_finds_file_at_sibling_mount_when_canonical_stale(self, mock_config_for_processing, tmp_path):
+    def test_finds_file_at_sibling_mount_when_canonical_stale(self, mock_config, tmp_path):
         # Create file at /data_disk-equivalent (tmp_path / "live").
         live_dir = tmp_path / "live" / "Sports"
         live_dir.mkdir(parents=True)
@@ -219,7 +214,7 @@ class TestSiblingMountProbe:
             result = process_canonical_path(
                 canonical_path=stale_path,
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
             )
 
         assert generate.call_args.args[0] == str(live_file)
@@ -227,7 +222,7 @@ class TestSiblingMountProbe:
         assert result.status is MultiServerStatus.PUBLISHED, result.message
         assert [(p.server_id, p.status) for p in result.publishers] == [("plex-1", PublisherStatus.PUBLISHED)]
 
-    def test_sibling_rebind_re_resolves_publishers_for_new_disk(self, mock_config_for_processing, tmp_path):
+    def test_sibling_rebind_re_resolves_publishers_for_new_disk(self, mock_config, tmp_path):
         """When ``_probe_sibling_mounts`` rebinds the
         canonical path to a different disk, the publisher list must be
         re-resolved. Otherwise publishers whose libraries cover the
@@ -283,8 +278,7 @@ class TestSiblingMountProbe:
             result = process_canonical_path(
                 canonical_path=stale_path,
                 registry=registry,
-                config=mock_config_for_processing,
-                schedule_retry_on_not_indexed=False,
+                config=mock_config,
             )
 
         # The rebound canonical_path is the live one.
@@ -308,7 +302,7 @@ class TestSiblingMountProbe:
 
 
 class TestSourceMissing:
-    def test_returns_skipped_file_not_found_when_source_file_missing(self, mock_config_for_processing, tmp_path):
+    def test_returns_skipped_file_not_found_when_source_file_missing(self, mock_config, tmp_path):
         """Source-missing → SKIPPED_FILE_NOT_FOUND, NOT FAILED.
 
         The webhook retry in job_runner.py fires on outcome 'skipped_file_not_found'; FAILED would map to 'failed' and
@@ -327,7 +321,7 @@ class TestSourceMissing:
         result = process_canonical_path(
             canonical_path="/data/movies/missing.mkv",
             registry=registry,
-            config=mock_config_for_processing,
+            config=mock_config,
         )
         assert result.status is MultiServerStatus.SKIPPED_FILE_NOT_FOUND, (
             f"got {result.status} — webhook retry only fires on SKIPPED_FILE_NOT_FOUND; "
@@ -335,7 +329,7 @@ class TestSourceMissing:
         )
         assert "not found" in result.message.lower()
 
-    def test_directory_path_reports_folder_not_missing_file(self, mock_config_for_processing, tmp_path, loguru_caplog):
+    def test_directory_path_reports_folder_not_missing_file(self, mock_config, tmp_path, loguru_caplog):
         """A folder reaching the worker is reported as a folder, NOT as a
         missing file with a retry.
 
@@ -363,7 +357,7 @@ class TestSourceMissing:
         result = process_canonical_path(
             canonical_path=str(empty_show),
             registry=registry,
-            config=mock_config_for_processing,
+            config=mock_config,
         )
         assert result.status is MultiServerStatus.NO_FRAMES, (
             f"got {result.status} — a folder must not be classified as a retryable missing file"
@@ -447,16 +441,14 @@ class TestSourceGoneFromDisk:
 
     @pytest.mark.parametrize("check_only", [False, True], ids=["processing", "checking-stage"])
     @pytest.mark.parametrize("kind", [None, "tvshows", "episode"], ids=["unknown-kind", "emby-tv", "plex-tv"])
-    def test_episode_replaced_by_same_episode_file_is_source_gone(
-        self, mock_config_for_processing, tmp_path, check_only, kind
-    ):
+    def test_episode_replaced_by_same_episode_file_is_source_gone(self, mock_config, tmp_path, check_only, kind):
         root = self._tv_root(tmp_path)
         season = root / "Slow Horses (2022)" / "Season 06"
         _video(season / "Slow Horses (2022) - S06E01 - Last Stop.mkv")
         _video(season / "Slow Horses (2022) - S06E02 - Old Scores.mkv")
         stale = season / "Slow Horses (2022) - S06E02 - Old Scores-CAKES.mkv"
 
-        result = self._run(stale, _emby_registry(root, kind=kind), mock_config_for_processing, check_only=check_only)
+        result = self._run(stale, _emby_registry(root, kind=kind), mock_config, check_only=check_only)
 
         assert result.status is MultiServerStatus.SKIPPED_SOURCE_GONE
         assert result.status.value == "skipped_source_gone"
@@ -465,18 +457,18 @@ class TestSourceGoneFromDisk:
         assert result.publishers == []
 
     @pytest.mark.parametrize("extension", [".flv", ".m2ts", ".mpg", ".webm"])
-    def test_a_replacement_of_any_video_format_is_named(self, mock_config_for_processing, tmp_path, extension):
+    def test_a_replacement_of_any_video_format_is_named(self, mock_config, tmp_path, extension):
         root = self._tv_root(tmp_path)
         season = root / "Slow Horses (2022)" / "Season 06"
         _video(season / f"Slow Horses (2022) - S06E02{extension}")
         stale = season / "Slow Horses (2022) - S06E02-CAKES.mkv"
 
-        result = self._run(stale, _emby_registry(root), mock_config_for_processing)
+        result = self._run(stale, _emby_registry(root), mock_config)
 
         assert result.status is MultiServerStatus.SKIPPED_SOURCE_GONE
         assert result.message == f"Skipped: replaced by a newer file (Slow Horses (2022) - S06E02{extension})"
 
-    def test_newest_of_several_same_episode_files_is_named(self, mock_config_for_processing, tmp_path):
+    def test_newest_of_several_same_episode_files_is_named(self, mock_config, tmp_path):
         root = self._tv_root(tmp_path)
         season = root / "Show (2020)" / "Season 01"
         _video(season / "Show (2020) - S01E05 - A.mkv", mtime=1_000_000)
@@ -484,15 +476,13 @@ class TestSourceGoneFromDisk:
         _video(season / "Show (2020) - S01E05 - C.mkv", mtime=2_000_000)
         stale = season / "Show (2020) - S01E05 - Old.mkv"
 
-        result = self._run(stale, _emby_registry(root), mock_config_for_processing)
+        result = self._run(stale, _emby_registry(root), mock_config)
 
         assert result.status is MultiServerStatus.SKIPPED_SOURCE_GONE
         assert result.message == "Skipped: replaced by a newer file (Show (2020) - S01E05 - B.mkv)"
 
     @pytest.mark.parametrize("sep", ["-", ".", "_"])
-    def test_date_named_episode_replaced_by_same_air_date_file_is_source_gone(
-        self, mock_config_for_processing, tmp_path, sep
-    ):
+    def test_date_named_episode_replaced_by_same_air_date_file_is_source_gone(self, mock_config, tmp_path, sep):
         root = self._tv_root(tmp_path)
         season = root / "Dateline NBC (1992)" / "Season 2026"
         date = sep.join(["2026", "10", "09"])
@@ -500,31 +490,27 @@ class TestSourceGoneFromDisk:
         _video(season / f"Dateline NBC (1992) - {date} - Heartless [PCOK][WEBDL-1080p]-RAWR.mkv")
         stale = season / "Dateline NBC (1992) - 2026-10-09 - Heartless [WEBDL-1080p]-EDITH.mkv"
 
-        result = self._run(stale, _emby_registry(root), mock_config_for_processing)
+        result = self._run(stale, _emby_registry(root), mock_config)
 
         assert result.status is MultiServerStatus.SKIPPED_SOURCE_GONE
         assert result.message == (
             f"Skipped: replaced by a newer file (Dateline NBC (1992) - {date} - Heartless [PCOK][WEBDL-1080p]-RAWR.mkv)"
         )
 
-    def test_untitled_date_named_episode_replaced_by_the_one_video_of_that_date(
-        self, mock_config_for_processing, tmp_path
-    ):
+    def test_untitled_date_named_episode_replaced_by_the_one_video_of_that_date(self, mock_config, tmp_path):
         root = self._tv_root(tmp_path)
         season = root / "Daily Show" / "Season 2026"
         _video(season / "Daily Show - 2026-10-08-GRP.mkv")
         _video(season / "Daily Show - 2026-10-09 [WEBDL-1080p]-RAWR.mkv")
         stale = season / "Daily Show - 2026-10-09-EDITH.mkv"
 
-        result = self._run(stale, _emby_registry(root), mock_config_for_processing)
+        result = self._run(stale, _emby_registry(root), mock_config)
 
         assert result.status is MultiServerStatus.SKIPPED_SOURCE_GONE
         assert result.message == "Skipped: replaced by a newer file (Daily Show - 2026-10-09 [WEBDL-1080p]-RAWR.mkv)"
 
     @pytest.mark.parametrize("kind", ["movies", "movie"], ids=["emby-movies", "plex-movie"])
-    def test_movie_replaced_by_the_one_other_video_in_its_folder_is_source_gone(
-        self, mock_config_for_processing, tmp_path, kind
-    ):
+    def test_movie_replaced_by_the_one_other_video_in_its_folder_is_source_gone(self, mock_config, tmp_path, kind):
         root = self._movies_root(tmp_path)
         folder = root / "Film (2021)"
         _video(folder / "Film (2021) - 2160p.mkv")
@@ -532,20 +518,20 @@ class TestSourceGoneFromDisk:
         (folder / "Film (2021) - 2160p.srt").write_text("subs")
         stale = folder / "Film (2021) - 1080p-GRP.mkv"
 
-        result = self._run(stale, _emby_registry(root, kind=kind), mock_config_for_processing)
+        result = self._run(stale, _emby_registry(root, kind=kind), mock_config)
 
         assert result.status is MultiServerStatus.SKIPPED_SOURCE_GONE
         assert result.message == "Skipped: replaced by a newer file (Film (2021) - 2160p.mkv)"
 
     @pytest.mark.parametrize("kind", [None, "tvshows", "mixed"], ids=["unknown-kind", "tv", "mixed"])
-    def test_one_other_video_outside_a_movie_library_still_retries(self, mock_config_for_processing, tmp_path, kind):
+    def test_one_other_video_outside_a_movie_library_still_retries(self, mock_config, tmp_path, kind):
         """The one-other-video rule only holds in a movie library; elsewhere it could be the next episode."""
         root = self._movies_root(tmp_path)
         folder = root / "Film (2021)"
         _video(folder / "Film (2021) - 2160p.mkv")
         stale = folder / "Film (2021) - 1080p-GRP.mkv"
 
-        self._assert_retries(self._run(stale, _emby_registry(root, kind=kind), mock_config_for_processing), stale)
+        self._assert_retries(self._run(stale, _emby_registry(root, kind=kind), mock_config), stale)
 
     @pytest.mark.parametrize(
         ("on_disk", "in_webhook"),
@@ -555,18 +541,14 @@ class TestSourceGoneFromDisk:
         ],
         ids=["nfd-on-disk-nfc-in-webhook", "case-only"],
     )
-    def test_same_name_spelled_differently_still_retries(
-        self, mock_config_for_processing, tmp_path, on_disk, in_webhook
-    ):
+    def test_same_name_spelled_differently_still_retries(self, mock_config, tmp_path, on_disk, in_webhook):
         """The file that's there is the webhook's own file under another spelling of its name, not a replacement."""
         root = self._movies_root(tmp_path)
         folder = root / "Amelie (2001)"
         _video(folder / on_disk)
         missing = folder / in_webhook
 
-        self._assert_retries(
-            self._run(missing, _emby_registry(root, kind="movies"), mock_config_for_processing), missing
-        )
+        self._assert_retries(self._run(missing, _emby_registry(root, kind="movies"), mock_config), missing)
 
     @pytest.mark.parametrize(
         ("library", "kind", "on_disk", "missing"),
@@ -654,35 +636,33 @@ class TestSourceGoneFromDisk:
         ],
     )
     def test_without_positive_evidence_of_a_replacement_the_file_still_retries(
-        self, mock_config_for_processing, tmp_path, library, kind, on_disk, missing
+        self, mock_config, tmp_path, library, kind, on_disk, missing
     ):
         root = self._tv_root(tmp_path) if library == "tv" else self._movies_root(tmp_path)
         for relative in on_disk:
             _video(root / relative)
         missing_path = root / missing
 
-        result = self._run(missing_path, _emby_registry(root, kind=kind), mock_config_for_processing)
+        result = self._run(missing_path, _emby_registry(root, kind=kind), mock_config)
 
         self._assert_retries(result, missing_path)
 
-    def test_path_with_dot_dot_still_retries(self, mock_config_for_processing, tmp_path):
+    def test_path_with_dot_dot_still_retries(self, mock_config, tmp_path):
         root = self._tv_root(tmp_path)
         season = root / "Slow Horses (2022)" / "Season 06"
         _video(season / "Slow Horses (2022) - S06E02 - Old Scores.mkv")
         stale = f"{season}/../Season 06/Slow Horses (2022) - S06E02 - Old Scores-CAKES.mkv"
 
-        self._assert_retries(self._run(stale, _emby_registry(root), mock_config_for_processing), stale)
+        self._assert_retries(self._run(stale, _emby_registry(root), mock_config), stale)
 
-    def test_file_directly_in_the_library_folder_still_retries(self, mock_config_for_processing, tmp_path):
+    def test_file_directly_in_the_library_folder_still_retries(self, mock_config, tmp_path):
         root = tmp_path / "movies"
         _video(root / "Film (2021) - 2160p.mkv")
         missing = root / "Film (2021) - 1080p.mkv"
 
-        self._assert_retries(
-            self._run(missing, _emby_registry(root, kind="movies"), mock_config_for_processing), missing
-        )
+        self._assert_retries(self._run(missing, _emby_registry(root, kind="movies"), mock_config), missing)
 
-    def test_empty_mapped_mount_still_retries(self, mock_config_for_processing, tmp_path):
+    def test_empty_mapped_mount_still_retries(self, mock_config, tmp_path):
         """A stale bind mount shows an empty underlay: nothing looks there, so nothing may look gone."""
         mount = tmp_path / "data"
         mount.mkdir()
@@ -695,9 +675,9 @@ class TestSourceGoneFromDisk:
             mount / "tv" / "Super Duper Bunny League (2022)" / "Season 01" / "Super Duper Bunny League - S01E03.mkv"
         )
 
-        self._assert_retries(self._run(missing, registry, mock_config_for_processing), missing)
+        self._assert_retries(self._run(missing, registry, mock_config), missing)
 
-    def test_empty_library_folder_on_a_mapped_mount_still_retries(self, mock_config_for_processing, tmp_path):
+    def test_empty_library_folder_on_a_mapped_mount_still_retries(self, mock_config, tmp_path):
         mount = tmp_path / "data"
         _video(mount / "movies" / "Kept Movie (2001)" / "Kept Movie (2001).mkv")
         (mount / "tv").mkdir()
@@ -710,13 +690,13 @@ class TestSourceGoneFromDisk:
             mount / "tv" / "Super Duper Bunny League (2022)" / "Season 01" / "Super Duper Bunny League - S01E03.mkv"
         )
 
-        self._assert_retries(self._run(missing, registry, mock_config_for_processing), missing)
+        self._assert_retries(self._run(missing, registry, mock_config), missing)
 
-    def test_missing_mount_root_still_retries(self, mock_config_for_processing, tmp_path):
+    def test_missing_mount_root_still_retries(self, mock_config, tmp_path):
         root = tmp_path / "not-mounted"
         missing = root / "Super Duper Bunny League (2022)" / "Season 01" / "Super Duper Bunny League - S01E03.mkv"
 
-        self._assert_retries(self._run(missing, _emby_registry(root), mock_config_for_processing), missing)
+        self._assert_retries(self._run(missing, _emby_registry(root), mock_config), missing)
 
     def _replaced_episode(self, tmp_path: Path) -> tuple[Path, Path]:
         root = self._tv_root(tmp_path)
@@ -724,23 +704,23 @@ class TestSourceGoneFromDisk:
         _video(season / "Slow Horses (2022) - S06E02 - Old Scores.mkv")
         return root, season / "Slow Horses (2022) - S06E02 - Old Scores-CAKES.mkv"
 
-    def test_no_library_folders_found_still_retries(self, mock_config_for_processing, tmp_path):
+    def test_no_library_folders_found_still_retries(self, mock_config, tmp_path):
         root, stale = self._replaced_episode(tmp_path)
         registry = _emby_registry(root)
 
         with patch("media_preview_generator.processing.multi_server.disk_roots", return_value=()) as mock_roots:
-            result = self._run(stale, registry, mock_config_for_processing)
+            result = self._run(stale, registry, mock_config)
 
         self._assert_retries(result, stale)
         assert mock_roots.call_args.args == (str(stale), registry.configs())
 
-    def test_library_folders_unreadable_still_retries(self, mock_config_for_processing, tmp_path):
+    def test_library_folders_unreadable_still_retries(self, mock_config, tmp_path):
         root, stale = self._replaced_episode(tmp_path)
 
         with patch(
             "media_preview_generator.processing.multi_server.disk_roots", side_effect=RuntimeError("bad config")
         ):
-            result = self._run(stale, _emby_registry(root), mock_config_for_processing)
+            result = self._run(stale, _emby_registry(root), mock_config)
 
         self._assert_retries(result, stale)
 
@@ -786,19 +766,32 @@ class TestReplacementInNeighbouringFolders:
 
         assert found == "Show (2020) - S01E05 - New.mkv"
 
-    def test_replacement_in_the_series_root_when_the_missing_file_was_in_a_season_folder(
-        self, mock_config_for_processing, tmp_path
-    ):
+    def test_replacement_in_the_series_root_when_the_missing_file_was_in_a_season_folder(self, mock_config, tmp_path):
         root = self._tv_root(tmp_path)
         show = root / "Show (2020)"
         _video(show / "Season 01" / "Show (2020) - S01E01 - Other.mkv")
         _video(show / "Show (2020) - S01E05 - New.mkv")
         missing = show / "Season 01" / "Show (2020) - S01E05 - Old.mkv"
 
-        result = self._run(missing, _emby_registry(root), mock_config_for_processing)
+        result = self._run(missing, _emby_registry(root), mock_config)
 
         assert result.status is MultiServerStatus.SKIPPED_SOURCE_GONE
         assert result.message == "Skipped: replaced by a newer file (Show (2020) - S01E05 - New.mkv)"
+
+    @pytest.mark.parametrize("season_folder", ["S01", "Staffel 1"])
+    def test_every_season_folder_name_is_searched_from_and_into(self, tmp_path, season_folder):
+        from media_preview_generator.processing.multi_server import _replacement_video
+
+        root = self._tv_root(tmp_path)
+        show = root / "Show (2020)"
+        _video(show / season_folder / "Show (2020) - S01E05 - Season.mkv")
+        _video(show / "Show (2020) - S01E06 - Series.mkv")
+
+        def found(missing: Path) -> str | None:
+            return _replacement_video(str(missing), movie_library=False, library_roots=[str(root)])
+
+        assert found(show / "Show (2020) - S01E05 - Old.mkv") == "Show (2020) - S01E05 - Season.mkv"
+        assert found(show / season_folder / "Show (2020) - S01E06 - Old.mkv") == "Show (2020) - S01E06 - Series.mkv"
 
     def test_never_searches_above_a_library_folder(self, tmp_path):
         from media_preview_generator.processing.multi_server import _episode_search_folders, _replacement_video
@@ -912,13 +905,13 @@ class TestReplacementInNeighbouringFolders:
             is None
         )
 
-    def test_a_file_directly_in_a_library_folder_never_reads_as_replaced(self, mock_config_for_processing, tmp_path):
+    def test_a_file_directly_in_a_library_folder_never_reads_as_replaced(self, mock_config, tmp_path):
         # A stale mount can show the library folder with only a leftover: nothing seen there proves a deletion.
         root = self._tv_root(tmp_path)
         _video(root / "Season 01" / "Show - S01E05 - New.mkv")
         missing = root / "Show - S01E05 - Old.mkv"
 
-        self._assert_retries(self._run(missing, _emby_registry(root), mock_config_for_processing), missing)
+        self._assert_retries(self._run(missing, _emby_registry(root), mock_config), missing)
 
     def test_at_most_fifty_season_subfolders_are_searched(self, tmp_path):
         from media_preview_generator.processing.multi_server import _MAX_SEASON_SUBFOLDERS, _episode_search_folders
@@ -971,56 +964,48 @@ class TestSourceReplacedOnAnotherDisk:
         assert result.publishers == []
 
     @pytest.mark.parametrize("mapped", [True, False], ids=["one-mapping-per-disk", "no-mappings"])
-    def test_replacement_on_another_disk_with_the_show_gone_from_this_one(
-        self, mock_config_for_processing, tmp_path, mapped
-    ):
+    def test_replacement_on_another_disk_with_the_show_gone_from_this_one(self, mock_config, tmp_path, mapped):
         disk1, disk2 = self._disks(tmp_path)
         missing = disk1 / "TV Shows" / self.SHOW / "Season 01" / self.OLD
         _video(disk2 / "TV Shows" / self.SHOW / "Season 01" / self.NEW)
 
-        result = self._run(missing, _spanning_registry([disk1, disk2], mapped=mapped), mock_config_for_processing)
+        result = self._run(missing, _spanning_registry([disk1, disk2], mapped=mapped), mock_config)
 
         self._assert_replaced(result, missing)
 
-    def test_replacement_on_another_disk_with_other_episodes_still_on_this_one(
-        self, mock_config_for_processing, tmp_path
-    ):
+    def test_replacement_on_another_disk_with_other_episodes_still_on_this_one(self, mock_config, tmp_path):
         disk1, disk2 = self._disks(tmp_path)
         season = disk1 / "TV Shows" / self.SHOW / "Season 01"
         _video(season / "Brothers (2026) - S01E01 - On the Road.mkv")
         missing = season / self.OLD
         _video(disk2 / "TV Shows" / self.SHOW / "Season 01" / self.NEW)
 
-        result = self._run(missing, _spanning_registry([disk1, disk2]), mock_config_for_processing)
+        result = self._run(missing, _spanning_registry([disk1, disk2]), mock_config)
 
         self._assert_replaced(result, missing)
 
-    def test_replacement_on_the_third_disk_past_one_without_the_show(self, mock_config_for_processing, tmp_path):
+    def test_replacement_on_the_third_disk_past_one_without_the_show(self, mock_config, tmp_path):
         disk1, disk2, disk3 = self._disks(tmp_path, 3)
         missing = disk1 / "TV Shows" / self.SHOW / "Season 01" / self.OLD
         _video(disk3 / "TV Shows" / self.SHOW / "Season 01" / self.NEW)
 
-        result = self._run(missing, _spanning_registry([disk1, disk2, disk3]), mock_config_for_processing)
+        result = self._run(missing, _spanning_registry([disk1, disk2, disk3]), mock_config)
 
         self._assert_replaced(result, missing)
 
-    def test_replacement_in_the_files_own_folder_is_named_before_one_on_another_disk(
-        self, mock_config_for_processing, tmp_path
-    ):
+    def test_replacement_in_the_files_own_folder_is_named_before_one_on_another_disk(self, mock_config, tmp_path):
         disk1, disk2 = self._disks(tmp_path)
         season = disk1 / "TV Shows" / self.SHOW / "Season 01"
         _video(season / "Brothers (2026) - S01E03 - Little Woody-SAME-DISK.mkv")
         missing = season / self.OLD
         _video(disk2 / "TV Shows" / self.SHOW / "Season 01" / self.NEW)
 
-        result = self._run(missing, _spanning_registry([disk1, disk2]), mock_config_for_processing)
+        result = self._run(missing, _spanning_registry([disk1, disk2]), mock_config)
 
         self._assert_replaced(result, missing, "Brothers (2026) - S01E03 - Little Woody-SAME-DISK.mkv")
 
     @pytest.mark.parametrize("kind", ["movies", "movie"], ids=["emby-movies", "plex-movie"])
-    def test_movie_replaced_by_the_one_feature_in_its_folder_on_another_disk(
-        self, mock_config_for_processing, tmp_path, kind
-    ):
+    def test_movie_replaced_by_the_one_feature_in_its_folder_on_another_disk(self, mock_config, tmp_path, kind):
         disks = [tmp_path / "disk1", tmp_path / "disk2"]
         for disk in disks:
             _video(disk / "Movies" / "Kept Movie (2001)" / "Kept Movie (2001).mkv")
@@ -1028,22 +1013,20 @@ class TestSourceReplacedOnAnotherDisk:
         _video(disks[1] / "Movies" / "Film (2021)" / "Film (2021) - 2160p.mkv")
         _video(disks[1] / "Movies" / "Film (2021)" / "Film (2021)-trailer.mkv")
 
-        result = self._run(missing, _spanning_registry(disks, folder="Movies", kind=kind), mock_config_for_processing)
+        result = self._run(missing, _spanning_registry(disks, folder="Movies", kind=kind), mock_config)
 
         self._assert_replaced(result, missing, "Film (2021) - 2160p.mkv")
 
-    def test_no_replacement_on_any_disk_still_retries(self, mock_config_for_processing, tmp_path):
+    def test_no_replacement_on_any_disk_still_retries(self, mock_config, tmp_path):
         disk1, disk2 = self._disks(tmp_path)
         missing = disk1 / "TV Shows" / self.SHOW / "Season 01" / self.OLD
         _video(disk2 / "TV Shows" / self.SHOW / "Season 01" / "Brothers (2026) - S01E01 - On the Road.mkv")
         _video(disk2 / "TV Shows" / self.SHOW / "Season 02" / "Brothers (2026) - S02E03 - Other Season.mkv")
 
-        self._assert_retries(
-            self._run(missing, _spanning_registry([disk1, disk2]), mock_config_for_processing), missing
-        )
+        self._assert_retries(self._run(missing, _spanning_registry([disk1, disk2]), mock_config), missing)
 
     @pytest.mark.parametrize("state", ["missing", "empty", "empty-library-folder"])
-    def test_other_disk_missing_or_empty_still_retries(self, mock_config_for_processing, tmp_path, state):
+    def test_other_disk_missing_or_empty_still_retries(self, mock_config, tmp_path, state):
         """A disk that isn't mounted (or shows a stale, empty underlay) holds nothing to see: not proof of anything."""
         disk1, disk2 = self._mounted(tmp_path / "disk1"), tmp_path / "disk2"
         if state == "empty":
@@ -1052,28 +1035,22 @@ class TestSourceReplacedOnAnotherDisk:
             (disk2 / "TV Shows").mkdir(parents=True)
         missing = disk1 / "TV Shows" / self.SHOW / "Season 01" / self.OLD
 
-        self._assert_retries(
-            self._run(missing, _spanning_registry([disk1, disk2]), mock_config_for_processing), missing
-        )
+        self._assert_retries(self._run(missing, _spanning_registry([disk1, disk2]), mock_config), missing)
 
     @pytest.mark.parametrize("state", ["missing", "empty"])
-    def test_one_unmounted_disk_does_not_hide_a_replacement_on_another(
-        self, mock_config_for_processing, tmp_path, state
-    ):
+    def test_one_unmounted_disk_does_not_hide_a_replacement_on_another(self, mock_config, tmp_path, state):
         disk1, disk2, disk3 = self._mounted(tmp_path / "disk1"), tmp_path / "disk2", self._mounted(tmp_path / "disk3")
         if state == "empty":
             disk2.mkdir()
         missing = disk1 / "TV Shows" / self.SHOW / "Season 01" / self.OLD
         _video(disk3 / "TV Shows" / self.SHOW / "Season 01" / self.NEW)
 
-        result = self._run(missing, _spanning_registry([disk1, disk2, disk3]), mock_config_for_processing)
+        result = self._run(missing, _spanning_registry([disk1, disk2, disk3]), mock_config)
 
         self._assert_replaced(result, missing)
 
     @pytest.mark.parametrize("state", ["missing", "empty", "empty-library-folder"])
-    def test_files_own_disk_unmounted_still_retries_whatever_another_disk_holds(
-        self, mock_config_for_processing, tmp_path, state
-    ):
+    def test_files_own_disk_unmounted_still_retries_whatever_another_disk_holds(self, mock_config, tmp_path, state):
         """The missing file may be sitting on its own disk, out of sight: a same-episode file elsewhere proves nothing."""
         disk1, disk2 = tmp_path / "disk1", self._mounted(tmp_path / "disk2")
         if state == "empty":
@@ -1083,11 +1060,9 @@ class TestSourceReplacedOnAnotherDisk:
         missing = disk1 / "TV Shows" / self.SHOW / "Season 01" / self.OLD
         _video(disk2 / "TV Shows" / self.SHOW / "Season 01" / self.NEW)
 
-        self._assert_retries(
-            self._run(missing, _spanning_registry([disk1, disk2]), mock_config_for_processing), missing
-        )
+        self._assert_retries(self._run(missing, _spanning_registry([disk1, disk2]), mock_config), missing)
 
-    def test_same_episode_in_another_library_on_another_disk_still_retries(self, mock_config_for_processing, tmp_path):
+    def test_same_episode_in_another_library_on_another_disk_still_retries(self, mock_config, tmp_path):
         """Another library's copy (a 4K library on its own disk) is a different file, not this one's replacement."""
         disk1, disk2 = self._disks(tmp_path)
         cfg = _server_config(
@@ -1104,9 +1079,7 @@ class TestSourceReplacedOnAnotherDisk:
         missing = season / self.OLD
         _video(disk2 / "TV Shows" / self.SHOW / "Season 01" / "Brothers (2026) - S01E03 - Little Woody [2160p].mkv")
 
-        self._assert_retries(
-            self._run(missing, ServerRegistry.from_settings([cfg]), mock_config_for_processing), missing
-        )
+        self._assert_retries(self._run(missing, ServerRegistry.from_settings([cfg]), mock_config), missing)
 
     def test_same_named_file_on_another_disk_is_not_a_replacement(self, tmp_path):
         """The file itself on another disk of its library has moved, not been replaced (Intro & Credits asks this
@@ -1121,7 +1094,7 @@ class TestSourceReplacedOnAnotherDisk:
 
 
 class TestSinglePublisher:
-    def test_emby_publisher_runs_one_ffmpeg_pass(self, mock_config_for_processing, tmp_path):
+    def test_emby_publisher_runs_one_ffmpeg_pass(self, mock_config, tmp_path):
         media_dir = tmp_path / "data" / "movies" / "Test (2024)"
         media_file = _seed_canonical_file(media_dir)
 
@@ -1152,7 +1125,7 @@ class TestSinglePublisher:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
             )
 
         assert result.status is MultiServerStatus.PUBLISHED
@@ -1166,7 +1139,7 @@ class TestSinglePublisher:
         sidecar = media_dir / "Test (2024)-320-10.bif"
         assert sidecar.exists()
 
-    def test_the_workers_choices_reach_generate_images(self, mock_config_for_processing, tmp_path):
+    def test_the_workers_choices_reach_generate_images(self, mock_config, tmp_path):
         """GPU, device, thread cap, cancel, pause and progress must reach the FFmpeg call, not just this function."""
         media_dir = tmp_path / "data" / "movies" / "Test (2024)"
         media_file = _seed_canonical_file(media_dir)
@@ -1198,7 +1171,7 @@ class TestSinglePublisher:
             process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
                 gpu="NVIDIA",
                 gpu_device_path="cuda:0",
                 ffmpeg_threads_override=3,
@@ -1207,14 +1180,14 @@ class TestSinglePublisher:
                 pause_check=pause,
             )
 
-        assert gen.call_args.args[2:6] == ("NVIDIA", "cuda:0", mock_config_for_processing, progress)
+        assert gen.call_args.args[2:6] == ("NVIDIA", "cuda:0", mock_config, progress)
         assert gen.call_args.kwargs["ffmpeg_threads_override"] == 3
         assert gen.call_args.kwargs["cancel_check"] is cancel
         assert gen.call_args.kwargs["pause_check"] is pause
 
 
 class TestMultiPublisherFanOut:
-    def test_one_pass_feeds_emby_and_jellyfin(self, mock_config_for_processing, tmp_path):
+    def test_one_pass_feeds_emby_and_jellyfin(self, mock_config, tmp_path):
         media_dir = tmp_path / "data" / "movies" / "Test (2024)"
         media_file = _seed_canonical_file(media_dir)
         media_root = str(tmp_path / "data" / "movies")
@@ -1244,7 +1217,7 @@ class TestMultiPublisherFanOut:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
                 item_id_by_server={"jelly-1": "jf-item-id"},
             )
 
@@ -1290,7 +1263,7 @@ class TestOwnersAfterASiblingMountRebind:
             ]
         )
 
-    def test_reuses_the_preview_of_a_server_that_owns_only_the_new_mount(self, mock_config_for_processing, tmp_path):
+    def test_reuses_the_preview_of_a_server_that_owns_only_the_new_mount(self, mock_config, tmp_path):
         from media_preview_generator.output.journal import write_meta
 
         media_file = _seed_canonical_file(tmp_path / "live", name="Movie.mkv")
@@ -1299,13 +1272,13 @@ class TestOwnersAfterASiblingMountRebind:
         Image.new("RGB", (320, 180), (10, 20, 30)).save(frame, "JPEG")
         TestCrossServerBifReuse._write_real_bif(emby_bif, [frame.getvalue()] * 3, interval_ms=10_000)
         write_meta([emby_bif], str(media_file), publisher="emby_sidecar")
-        mock_config_for_processing.plex_bif_frame_interval = 10
+        mock_config.plex_bif_frame_interval = 10
 
         with patch("media_preview_generator.processing.multi_server.generate_images") as generate:
             result = process_canonical_path(
                 canonical_path=str(tmp_path / "stale" / "Movie.mkv"),
                 registry=self._registry(tmp_path),
-                config=mock_config_for_processing,
+                config=mock_config,
                 item_id_by_server={"jelly-1": "jf-item"},
             )
 
@@ -1315,14 +1288,14 @@ class TestOwnersAfterASiblingMountRebind:
             "jelly-1": "cache_hit",
         }
 
-    def test_job_limited_to_a_server_without_the_new_mount_has_no_owner(self, mock_config_for_processing, tmp_path):
+    def test_job_limited_to_a_server_without_the_new_mount_has_no_owner(self, mock_config, tmp_path):
         _seed_canonical_file(tmp_path / "live", name="Movie.mkv")
 
         with patch("media_preview_generator.processing.multi_server.generate_images") as generate:
             result = process_canonical_path(
                 canonical_path=str(tmp_path / "stale" / "Movie.mkv"),
                 registry=self._registry(tmp_path, pin_only_stale=True),
-                config=mock_config_for_processing,
+                config=mock_config,
                 server_id_filter="jelly-1",
             )
 
@@ -1330,7 +1303,8 @@ class TestOwnersAfterASiblingMountRebind:
         assert result.status is MultiServerStatus.NO_OWNERS
         assert result.message == "No Previews library of this job's servers (jelly-1) holds the file where it is now"
 
-    def test_job_limited_to_one_of_two_owners_publishes_to_it_alone(self, mock_config_for_processing, tmp_path):
+    @pytest.mark.parametrize("pin", ["jelly-1", frozenset({"jelly-1"})], ids=["one-server", "picked-set"])
+    def test_job_limited_to_one_of_two_owners_publishes_to_it_alone(self, mock_config, tmp_path, pin):
         """Jellyfin holds both mounts and is the job's pin; Emby holds only the new one, lends its preview and is left
         alone."""
         from media_preview_generator.output.journal import write_meta
@@ -1341,21 +1315,21 @@ class TestOwnersAfterASiblingMountRebind:
         Image.new("RGB", (320, 180), (10, 20, 30)).save(frame, "JPEG")
         TestCrossServerBifReuse._write_real_bif(emby_bif, [frame.getvalue()] * 3, interval_ms=10_000)
         write_meta([emby_bif], str(media_file), publisher="emby_sidecar")
-        mock_config_for_processing.plex_bif_frame_interval = 10
+        mock_config.plex_bif_frame_interval = 10
 
         with patch("media_preview_generator.processing.multi_server.generate_images") as generate:
             result = process_canonical_path(
                 canonical_path=str(tmp_path / "stale" / "Movie.mkv"),
                 registry=self._registry(tmp_path),
-                config=mock_config_for_processing,
+                config=mock_config,
                 item_id_by_server={"jelly-1": "jf-item"},
-                server_id_filter="jelly-1",
+                server_id_filter=pin,
             )
 
         assert generate.call_count == 0
         assert {p.server_id: p.frame_source for p in result.publishers} == {"jelly-1": "cache_hit"}
 
-    def test_a_new_mount_that_is_in_no_library_has_no_owner(self, mock_config_for_processing, tmp_path):
+    def test_a_new_mount_that_is_in_no_library_has_no_owner(self, mock_config, tmp_path):
         _seed_canonical_file(tmp_path / "live", name="Movie.mkv")
         cfg = _server_config(
             server_id="emby-1",
@@ -1370,7 +1344,7 @@ class TestOwnersAfterASiblingMountRebind:
             result = process_canonical_path(
                 canonical_path=str(tmp_path / "stale" / "Movie.mkv"),
                 registry=ServerRegistry.from_settings([cfg]),
-                config=mock_config_for_processing,
+                config=mock_config,
             )
 
         assert generate.call_count == 0
@@ -1379,9 +1353,7 @@ class TestOwnersAfterASiblingMountRebind:
 
 
 class TestCancelledWhileAnotherJobHasTheFile:
-    def test_cancel_while_waiting_for_the_lock_leaves_the_other_job_holding_it(
-        self, mock_config_for_processing, tmp_path
-    ):
+    def test_cancel_while_waiting_for_the_lock_leaves_the_other_job_holding_it(self, mock_config, tmp_path):
         media_file = _seed_canonical_file(tmp_path / "movies", name="Movie.mkv")
         registry = ServerRegistry.from_settings(
             [
@@ -1392,8 +1364,7 @@ class TestCancelledWhileAnotherJobHasTheFile:
                 )
             ]
         )
-        mock_config_for_processing.tmp_folder = str(tmp_path / "tmp")
-        lock = get_frame_cache(base_dir=os.path.join(mock_config_for_processing.tmp_folder, "frame_cache"))
+        lock = get_frame_cache(base_dir=os.path.join(mock_config.tmp_folder, "frame_cache"))
         other_job = lock.generation_lock(str(media_file))
         other_job.acquire()
         try:
@@ -1402,7 +1373,7 @@ class TestCancelledWhileAnotherJobHasTheFile:
                     process_canonical_path(
                         canonical_path=str(media_file),
                         registry=registry,
-                        config=mock_config_for_processing,
+                        config=mock_config,
                         cancel_check=lambda: True,
                     )
             assert generate.call_count == 0
@@ -1452,9 +1423,7 @@ class TestCrossServerBifReuse:
             for frame in frames:
                 f.write(frame)
 
-    def test_emby_existing_bif_feeds_jellyfin_without_running_ffmpeg(
-        self, mock_config_for_processing, tmp_path, set_frame_interval
-    ):
+    def test_emby_existing_bif_feeds_jellyfin_without_running_ffmpeg(self, mock_config, tmp_path, set_frame_interval):
         """Two publishers: Emby has a fresh BIF, Jellyfin doesn't have a
         manifest. The BIF reuse helper must unpack Emby's BIF for the
         Jellyfin publish so generate_images is NEVER called.
@@ -1480,7 +1449,7 @@ class TestCrossServerBifReuse:
             Image.new("RGB", (320, 180), (10, 20, 30)).save(buf, "JPEG", quality=70)
             real_frames.append(buf.getvalue())
         self._write_real_bif(existing_bif, real_frames, interval_ms=10_000)
-        mock_config_for_processing.plex_bif_frame_interval = 10
+        mock_config.plex_bif_frame_interval = 10
         set_frame_interval(10)
         # Force the source mtime to NOT be newer than the BIF; otherwise
         # outputs_fresh_for_source can return False on systems where
@@ -1515,7 +1484,7 @@ class TestCrossServerBifReuse:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
                 item_id_by_server={"jelly-1": "jf-item-id"},
             )
 
@@ -1534,7 +1503,7 @@ class TestCrossServerBifReuse:
         # register: the path-based /Library/Media/Updated nudge runs on every dispatch.
         assert statuses["emby-1"] is PublisherStatus.SKIPPED_OUTPUT_EXISTS
 
-    def test_single_publisher_does_not_attempt_bif_reuse(self, mock_config_for_processing, tmp_path):
+    def test_single_publisher_does_not_attempt_bif_reuse(self, mock_config, tmp_path):
         """With only one owning publisher there's nobody to share a BIF with, so it isn't looked for."""
         media_dir = tmp_path / "data" / "movies"
         media_file = _seed_canonical_file(media_dir, name="Solo (2024).mkv")
@@ -1556,7 +1525,7 @@ class TestCrossServerBifReuse:
             process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
             )
 
         reuse.assert_not_called()
@@ -1592,7 +1561,6 @@ class TestCrossServerBifReuse:
         from PIL import Image
 
         mock_config.plex_bif_frame_interval = 5
-        mock_config.tmp_folder = str(tmp_path / "tmp")
         media_root = tmp_path / "data" / "movies"
         media_file = _seed_canonical_file(media_root / "Test (2024)")
         buf = BytesIO()
@@ -1670,9 +1638,9 @@ class TestCrossServerBifReuse:
             )
         return result, media_file.parent / "Test (2024)-320-5.bif", calls
 
-    def test_sibling_bif_is_reused_when_interval_matches(self, mock_config_for_processing, tmp_path):
+    def test_sibling_bif_is_reused_when_interval_matches(self, mock_config, tmp_path):
         result, emby_bif, calls = self._dispatch_plex_bif_to_emby_at_5s(
-            mock_config_for_processing, tmp_path, plex_bif_interval_ms=5000
+            mock_config, tmp_path, plex_bif_interval_ms=5000
         )
 
         assert calls == []
@@ -1684,10 +1652,10 @@ class TestCrossServerBifReuse:
         canonical_path = str(tmp_path / "data" / "movies" / "Test (2024)" / "Test (2024).mkv")
         assert get_frame_cache().get(canonical_path, extraction_key=(5, 4, "hable")) is not None
 
-    def test_job_limited_to_emby_reuses_plex_bif(self, mock_config_for_processing, tmp_path):
+    def test_job_limited_to_emby_reuses_plex_bif(self, mock_config, tmp_path):
         """A job Emby started publishes to Emby only, but still borrows Plex's preview of the same file."""
         result, emby_bif, calls = self._dispatch_plex_bif_to_emby_at_5s(
-            mock_config_for_processing, tmp_path, plex_bif_interval_ms=5000, pin="emby-1"
+            mock_config, tmp_path, plex_bif_interval_ms=5000, pin="emby-1"
         )
 
         assert calls == [], "FFmpeg ran although Plex already had a preview of this file at the current interval"
@@ -1695,20 +1663,20 @@ class TestCrossServerBifReuse:
         meta = read_bif_metadata(str(emby_bif))
         assert (meta.frame_count, meta.frame_interval_ms) == (20, 5000)
 
-    def test_job_limited_to_emby_extracts_when_plex_bif_interval_differs(self, mock_config_for_processing, tmp_path):
+    def test_job_limited_to_emby_extracts_when_plex_bif_interval_differs(self, mock_config, tmp_path):
         """Borrowing for a single-server job keeps the interval check: a 10 s Plex BIF never feeds a 5 s Emby one."""
         result, emby_bif, calls = self._dispatch_plex_bif_to_emby_at_5s(
-            mock_config_for_processing, tmp_path, plex_bif_interval_ms=10_000, pin="emby-1"
+            mock_config, tmp_path, plex_bif_interval_ms=10_000, pin="emby-1"
         )
 
         assert len(calls) == 1
         assert [(p.server_id, p.frame_source) for p in result.publishers] == [("emby-1", "extracted")]
 
-    def test_frames_left_in_the_slot_are_not_published_with_the_sibling_bif(self, mock_config_for_processing, tmp_path):
+    def test_frames_left_in_the_slot_are_not_published_with_the_sibling_bif(self, mock_config, tmp_path):
         """A cancelled extraction, or the previous run of the app, leaves frames in the slot with no cache entry. The
         sibling BIF unpacked there must give Emby Plex's 20 frames, not those with the leftovers after them."""
         result, emby_bif, calls = self._dispatch_plex_bif_to_emby_at_5s(
-            mock_config_for_processing, tmp_path, plex_bif_interval_ms=5000, slot_leftovers=7
+            mock_config, tmp_path, plex_bif_interval_ms=5000, slot_leftovers=7
         )
 
         assert calls == []
@@ -1717,10 +1685,10 @@ class TestCrossServerBifReuse:
         meta = read_bif_metadata(str(emby_bif))
         assert (meta.frame_count, meta.frame_interval_ms) == (20, 5000)
 
-    def test_sibling_bif_is_skipped_when_interval_differs(self, mock_config_for_processing, tmp_path):
+    def test_sibling_bif_is_skipped_when_interval_differs(self, mock_config, tmp_path):
         """A Plex BIF written at 10 s before the user switched to 5 s must not feed Emby's 5 s BIF."""
         result, emby_bif, calls = self._dispatch_plex_bif_to_emby_at_5s(
-            mock_config_for_processing, tmp_path, plex_bif_interval_ms=10_000
+            mock_config, tmp_path, plex_bif_interval_ms=10_000
         )
 
         canonical_path = str(tmp_path / "data" / "movies" / "Test (2024)" / "Test (2024).mkv")
@@ -1732,11 +1700,11 @@ class TestCrossServerBifReuse:
             f"Emby's 5 s BIF holds {meta.frame_count} frames; 10 means the 10 s Plex BIF was unpacked into it"
         )
 
-    def test_sibling_bif_another_writer_made_is_never_reused(self, mock_config_for_processing, tmp_path):
+    def test_sibling_bif_another_writer_made_is_never_reused(self, mock_config, tmp_path):
         """A BIF with 0 in its header and seconds in its index (another writer, width and quality unknown) is read as
         a frame every 5 s by the Inspector, but frame reuse goes by the header field this app writes, so it's skipped."""
         result, emby_bif, calls = self._dispatch_plex_bif_to_emby_at_5s(
-            mock_config_for_processing, tmp_path, plex_bif_interval_ms=5000, header_interval_ms=0, timestamp_step=5
+            mock_config, tmp_path, plex_bif_interval_ms=5000, header_interval_ms=0, timestamp_step=5
         )
 
         plex_bif = tmp_path / "plexcfg" / "index-sd.bif"
@@ -1746,13 +1714,13 @@ class TestCrossServerBifReuse:
         sources = {p.server_id: p.frame_source for p in result.publishers}
         assert sources["emby-1"] == "extracted"
 
-    def test_sibling_bif_is_skipped_when_header_unreadable(self, mock_config_for_processing, tmp_path):
+    def test_sibling_bif_is_skipped_when_header_unreadable(self, mock_config, tmp_path):
         """A Plex BIF cut off inside its header can't prove its interval, so Emby gets freshly extracted frames."""
         warnings: list[str] = []
         handler_id = logger.add(warnings.append, level="WARNING", format="{message}")
         try:
             result, emby_bif, calls = self._dispatch_plex_bif_to_emby_at_5s(
-                mock_config_for_processing, tmp_path, plex_bif_interval_ms=5000, truncate_plex_bif_to=12
+                mock_config, tmp_path, plex_bif_interval_ms=5000, truncate_plex_bif_to=12
             )
         finally:
             logger.remove(handler_id)
@@ -1766,15 +1734,13 @@ class TestCrossServerBifReuse:
         plex_bif = str(tmp_path / "plexcfg" / "index-sd.bif")
         assert any(f"Couldn't read the preview file {plex_bif}" in w for w in warnings), warnings
 
-    def test_skip_line_names_the_frame_spacing_when_another_program_made_the_bif(
-        self, mock_config_for_processing, tmp_path
-    ):
+    def test_skip_line_names_the_frame_spacing_when_another_program_made_the_bif(self, mock_config, tmp_path):
         """A Plex-made BIF has 0 in its header: the line names the spacing its index shows, not "every 0 ms"."""
         lines: list[str] = []
         handler_id = logger.add(lines.append, level="INFO", format="{message}")
         try:
             self._dispatch_plex_bif_to_emby_at_5s(
-                mock_config_for_processing, tmp_path, plex_bif_interval_ms=2000, header_interval_ms=0, timestamp_step=2
+                mock_config, tmp_path, plex_bif_interval_ms=2000, header_interval_ms=0, timestamp_step=2
             )
         finally:
             logger.remove(handler_id)
@@ -1784,11 +1750,11 @@ class TestCrossServerBifReuse:
         assert "another program made it" in skip[0] and "a frame every 2000 ms" in skip[0], skip
         assert "every 0 ms" not in skip[0]
 
-    def test_skip_line_names_both_intervals_when_this_app_made_the_bif(self, mock_config_for_processing, tmp_path):
+    def test_skip_line_names_both_intervals_when_this_app_made_the_bif(self, mock_config, tmp_path):
         lines: list[str] = []
         handler_id = logger.add(lines.append, level="INFO", format="{message}")
         try:
-            self._dispatch_plex_bif_to_emby_at_5s(mock_config_for_processing, tmp_path, plex_bif_interval_ms=10000)
+            self._dispatch_plex_bif_to_emby_at_5s(mock_config, tmp_path, plex_bif_interval_ms=10000)
         finally:
             logger.remove(handler_id)
 
@@ -1797,14 +1763,14 @@ class TestCrossServerBifReuse:
         assert "it has a frame every 10000 ms, but the current setting is every 5000 ms" in skip[0], skip
 
     @pytest.mark.parametrize("stale_emby_sidecar", [False, True])
-    def test_log_says_why_a_server_needs_a_new_preview(self, mock_config_for_processing, tmp_path, stale_emby_sidecar):
+    def test_log_says_why_a_server_needs_a_new_preview(self, mock_config, tmp_path, stale_emby_sidecar):
         """A remade preview's log line says whether it was missing (naming the file) or out of date (naming how the
         video changed). Plex's preview is current in both cases, so only Emby is named."""
         lines: list[str] = []
         handler_id = logger.add(lines.append, level="INFO", format="{message}")
         try:
             self._dispatch_plex_bif_to_emby_at_5s(
-                mock_config_for_processing, tmp_path, plex_bif_interval_ms=5000, stale_emby_sidecar=stale_emby_sidecar
+                mock_config, tmp_path, plex_bif_interval_ms=5000, stale_emby_sidecar=stale_emby_sidecar
             )
         finally:
             logger.remove(handler_id)
@@ -1829,7 +1795,7 @@ class TestJellyfinWithoutItemLookup:
     lookup remains necessary for Jellyfin's separate off-media output layout.
     """
 
-    def test_jellyfin_publishes_without_item_id_lookup(self, mock_config_for_processing, tmp_path):
+    def test_jellyfin_publishes_without_item_id_lookup(self, mock_config, tmp_path):
         """Media-adjacent Jellyfin publishes with ``item_id=None`` (the common case: Sonarr and Radarr never send
         Jellyfin item ids). ``resolve_remote_path_to_item_id`` must not be called: without the Media Preview Bridge
         plugin that lookup costs about 30 s and activation doesn't need the id. Only the off-media layout needs one.
@@ -1875,8 +1841,7 @@ class TestJellyfinWithoutItemLookup:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
-                schedule_retry_on_not_indexed=False,
+                config=mock_config,
             )
 
         # Jellyfin published without needing an item_id lookup.
@@ -1893,7 +1858,7 @@ class TestJellyfinWithoutItemLookup:
         assert refresh_calls[0][0] is None  # no item_id → path-based nudge
         assert refresh_calls[0][1] == str(media_file)
 
-    def test_jellyfin_missing_item_id_still_publishes(self, mock_config_for_processing, tmp_path):
+    def test_jellyfin_missing_item_id_still_publishes(self, mock_config, tmp_path):
         media_dir = tmp_path / "data" / "movies" / "Test"
         media_file = _seed_canonical_file(media_dir)
         media_root = str(tmp_path / "data" / "movies")
@@ -1922,8 +1887,7 @@ class TestJellyfinWithoutItemLookup:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
-                schedule_retry_on_not_indexed=False,
+                config=mock_config,
             )
 
         assert result.status is MultiServerStatus.PUBLISHED
@@ -1933,7 +1897,7 @@ class TestJellyfinWithoutItemLookup:
 
 
 class TestSkipIfExists:
-    def test_skips_publisher_when_output_already_present(self, mock_config_for_processing, tmp_path):
+    def test_skips_publisher_when_output_already_present(self, mock_config, tmp_path):
         media_dir = tmp_path / "data" / "movies"
         media_file = _seed_canonical_file(media_dir)
         existing_sidecar = media_dir / "Test (2024)-320-10.bif"
@@ -1956,7 +1920,7 @@ class TestSkipIfExists:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
             )
 
         assert result.publishers[0].status is PublisherStatus.SKIPPED_OUTPUT_EXISTS
@@ -1967,7 +1931,7 @@ class TestSkipIfExists:
         # being "output_existed" rather than the default "extracted".
         assert result.publishers[0].frame_source == "output_existed"
 
-    def test_regenerate_overrides_skip(self, mock_config_for_processing, tmp_path):
+    def test_regenerate_overrides_skip(self, mock_config, tmp_path):
         media_dir = tmp_path / "data" / "movies"
         media_file = _seed_canonical_file(media_dir)
         existing_sidecar = media_dir / "Test (2024)-320-10.bif"
@@ -1990,7 +1954,7 @@ class TestSkipIfExists:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
                 regenerate=True,
             )
 
@@ -2038,7 +2002,7 @@ class TestCopiesSharingOnePlexBundle:
         tree.assert_not_called()
         return results
 
-    def test_copies_are_not_regenerated_when_both_have_published(self, mock_config_for_processing, tmp_path):
+    def test_copies_are_not_regenerated_when_both_have_published(self, mock_config, tmp_path):
         media_dir = tmp_path / "data" / "Sports" / "Event (2026-09-12) E94"
         original = _seed_canonical_file(media_dir, name="Event - S2026E94.mkv")
         os.utime(original, (1_789_284_991, 1_789_284_991))
@@ -2065,7 +2029,7 @@ class TestCopiesSharingOnePlexBundle:
         )
 
         first_night: list[str] = []
-        results = self._scan(mock_config_for_processing, registry, [copy, original], first_night)
+        results = self._scan(mock_config, registry, [copy, original], first_night)
         assert [r.publishers[0].output_paths for r in results] == [[shared_bif], [shared_bif]]
         assert first_night == [str(copy)], "the second copy found the bundle the first one built"
         assert [r.publishers[0].status for r in results] == [
@@ -2075,7 +2039,7 @@ class TestCopiesSharingOnePlexBundle:
         assert not list(shared_bif.parent.glob("*.meta")), "a Plex bundle carries no note"
 
         second_night: list[str] = []
-        results = self._scan(mock_config_for_processing, registry, [copy, original], second_night)
+        results = self._scan(mock_config, registry, [copy, original], second_night)
         assert second_night == [], "a copy rebuilt the BIF it shares with the other copy"
         assert [r.publishers[0].status for r in results] == [PublisherStatus.SKIPPED_OUTPUT_EXISTS] * 2
         assert read_bif_metadata(str(shared_bif)).frame_count == 3
@@ -2085,7 +2049,7 @@ class TestPartialSuccessRetryIdempotency:
     """When one publisher succeeds and another fails, a second dispatch of the same path must not re-run FFmpeg or
     re-publish for the one that succeeded."""
 
-    def test_retry_publishes_only_the_failed_server(self, mock_config_for_processing, tmp_path):
+    def test_retry_publishes_only_the_failed_server(self, mock_config, tmp_path):
         media_dir = tmp_path / "data" / "movies" / "PartialRetry (2024)"
         media_file = _seed_canonical_file(media_dir)
         media_root = str(tmp_path / "data" / "movies")
@@ -2122,14 +2086,10 @@ class TestPartialSuccessRetryIdempotency:
             patch.object(JellyfinTrickplayAdapter, "publish", autospec=True, side_effect=fail_once),
             patch("media_preview_generator.servers.jellyfin.JellyfinServer.trigger_refresh", return_value=None),
         ):
-            first = process_canonical_path(
-                canonical_path=str(media_file), registry=registry, config=mock_config_for_processing
-            )
+            first = process_canonical_path(canonical_path=str(media_file), registry=registry, config=mock_config)
             sidecar = media_dir / "Test (2024)-320-10.bif"
             emby_bytes = sidecar.read_bytes()
-            second = process_canonical_path(
-                canonical_path=str(media_file), registry=registry, config=mock_config_for_processing, retry_attempt=1
-            )
+            second = process_canonical_path(canonical_path=str(media_file), registry=registry, config=mock_config)
 
         assert {p.server_id: p.status for p in first.publishers} == {
             "emby-1": PublisherStatus.PUBLISHED,
@@ -2152,7 +2112,7 @@ class TestPublisherFailureModes:
         [(errno.EACCES, "Permission denied"), (errno.ENOSPC, "No space left on device")],
         ids=["permission-denied", "disk-full"],
     )
-    def test_oserror_during_publish_returns_failed(self, mock_config_for_processing, tmp_path, code, text):
+    def test_oserror_during_publish_returns_failed(self, mock_config, tmp_path, code, text):
         """An OSError while writing the .bif is that publisher's failure, not an uncaught exception in the worker."""
         media_dir = tmp_path / "data" / "movies"
         media_file = _seed_canonical_file(media_dir)
@@ -2180,7 +2140,7 @@ class TestPublisherFailureModes:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
             )
 
         # Aggregate status is FAILED because every publisher failed.
@@ -2188,7 +2148,7 @@ class TestPublisherFailureModes:
         assert result.publishers[0].status is PublisherStatus.FAILED
         assert text in result.publishers[0].message
 
-    def test_compute_output_paths_oserror_returns_failed(self, mock_config_for_processing, tmp_path):
+    def test_compute_output_paths_oserror_returns_failed(self, mock_config, tmp_path):
         """An OSError raised during ``compute_output_paths`` (e.g. by a
         Plex bundle adapter unable to query the API for the bundle hash)
         also produces FAILED, not an unhandled exception."""
@@ -2223,7 +2183,7 @@ class TestPublisherFailureModes:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
             )
 
         assert result.status is MultiServerStatus.FAILED
@@ -2231,7 +2191,7 @@ class TestPublisherFailureModes:
 
 
 class TestNoFrames:
-    def test_returns_no_frames_when_ffmpeg_produces_zero(self, mock_config_for_processing, tmp_path):
+    def test_returns_no_frames_when_ffmpeg_produces_zero(self, mock_config, tmp_path):
         media_dir = tmp_path / "data" / "movies"
         media_file = _seed_canonical_file(media_dir)
 
@@ -2255,7 +2215,7 @@ class TestNoFrames:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
             )
 
         assert result.status is MultiServerStatus.NO_FRAMES
@@ -2269,7 +2229,7 @@ class TestNoFrames:
         ids=["no-decoder", "other-cause"],
     )
     def test_a_video_no_device_can_decode_is_not_reported_a_second_time(
-        self, mock_config_for_processing, tmp_path, summary, message_says, second_warning
+        self, mock_config, tmp_path, summary, message_says, second_warning
     ):
         """The FFmpeg run already logged that file's one failure line; the Files panel shows the same reason."""
         media_dir = tmp_path / "data" / "movies"
@@ -2299,9 +2259,7 @@ class TestNoFrames:
                 "media_preview_generator.processing.multi_server.generate_images",
                 return_value=(False, 0, False, 0.1, "0.0x", summary),
             ):
-                result = process_canonical_path(
-                    canonical_path=str(media_file), registry=registry, config=mock_config_for_processing
-                )
+                result = process_canonical_path(canonical_path=str(media_file), registry=registry, config=mock_config)
         finally:
             for sink in sinks:
                 logger.remove(sink)
@@ -2314,7 +2272,7 @@ class TestNoFrames:
 
     @pytest.mark.parametrize("summary", [NO_DECODER_SUMMARY, "Conversion failed!"], ids=["no-decoder", "no-frames"])
     def test_a_file_that_yields_no_frames_is_recorded_for_library_health_until_it_works(
-        self, mock_config_for_processing, tmp_path, monkeypatch, summary
+        self, mock_config, tmp_path, monkeypatch, summary
     ):
         from media_preview_generator.library_health import failures
         from media_preview_generator.library_health.models import Feature
@@ -2338,7 +2296,7 @@ class TestNoFrames:
             "media_preview_generator.processing.multi_server.generate_images",
             return_value=(False, 0, False, 0.1, "0.0x", summary),
         ):
-            process_canonical_path(canonical_path=str(media_file), registry=registry, config=mock_config_for_processing)
+            process_canonical_path(canonical_path=str(media_file), registry=registry, config=mock_config)
 
         assert failures.unreadable_paths(store) == {Feature.PREVIEWS: frozenset({str(media_file)})}
 
@@ -2348,13 +2306,13 @@ class TestNoFrames:
             "media_preview_generator.processing.multi_server.generate_images",
             return_value=generate_images_result(3),
         ):
-            process_canonical_path(canonical_path=str(media_file), registry=registry, config=mock_config_for_processing)
+            process_canonical_path(canonical_path=str(media_file), registry=registry, config=mock_config)
 
         assert failures.unreadable_paths(store) == {}
 
     @pytest.mark.parametrize("keyframe_gap", [1.0, None], ids=["keyframe", "full-decode"])
     def test_ffmpegs_own_no_decoder_failure_ends_the_file_without_a_second_report(
-        self, mock_config_for_processing, tmp_path, keyframe_gap
+        self, mock_config, tmp_path, keyframe_gap
     ):
         """The real ``generate_images`` over a fake FFmpeg process: what it returns is what ends the file here."""
         from media_preview_generator.processing.generator import failure_scope
@@ -2401,9 +2359,7 @@ class TestNoFrames:
                 patch("media_preview_generator.utils._setpriv_checked", return_value=None),
             ):
                 mediainfo.parse.return_value = MagicMock(video_tracks=[track])
-                result = process_canonical_path(
-                    canonical_path=str(media_file), registry=registry, config=mock_config_for_processing
-                )
+                result = process_canonical_path(canonical_path=str(media_file), registry=registry, config=mock_config)
         finally:
             logger.remove(sink)
 
@@ -2465,15 +2421,13 @@ class TestSourceVanishesDuringGeneration:
         ],
         ids=["file-not-found", "another-error", "gpu-hand-off"],
     )
-    def test_replaced_while_generating_ends_as_replaced_by_a_newer_file(
-        self, mock_config_for_processing, tmp_path, exc
-    ):
+    def test_replaced_while_generating_ends_as_replaced_by_a_newer_file(self, mock_config, tmp_path, exc):
         season = self._season(tmp_path)
         source = _video(season / self.OLD)
 
         result, records, mock_generate = self._run(
             source,
-            mock_config_for_processing,
+            mock_config,
             tmp_path,
             self._vanish_then_raise(source, exc, replacement=season / self.NEW),
         )
@@ -2494,16 +2448,12 @@ class TestSourceVanishesDuringGeneration:
         ],
         ids=["file-not-found", "another-error", "gpu-hand-off"],
     )
-    def test_gone_while_generating_without_a_replacement_is_retryable_not_found(
-        self, mock_config_for_processing, tmp_path, exc
-    ):
+    def test_gone_while_generating_without_a_replacement_is_retryable_not_found(self, mock_config, tmp_path, exc):
         season = self._season(tmp_path)
         _video(season / "The Drop (2026) - S01E03 - Family Matters.mkv")
         source = _video(season / self.OLD)
 
-        result, records, _ = self._run(
-            source, mock_config_for_processing, tmp_path, self._vanish_then_raise(source, exc)
-        )
+        result, records, _ = self._run(source, mock_config, tmp_path, self._vanish_then_raise(source, exc))
 
         assert result.status is MultiServerStatus.SKIPPED_FILE_NOT_FOUND
         assert result.message == f"Source file not found: {source}"
@@ -2514,7 +2464,7 @@ class TestSourceVanishesDuringGeneration:
         assert warnings[0].startswith(f"Source video file is missing on disk: {source}.")
 
     @pytest.mark.parametrize("node", [False, True], ids=["app", "node"])
-    def test_gone_while_ffmpeg_reports_zero_frames_ends_as_replaced(self, mock_config_for_processing, tmp_path, node):
+    def test_gone_while_ffmpeg_reports_zero_frames_ends_as_replaced(self, mock_config, tmp_path, node):
         """The real ``generate_images`` runs over a fake FFmpeg that finds the file gone: no failure line or record.
 
         A node keeps both (its disk may differ from the app's); the app still ends the file as replaced.
@@ -2547,7 +2497,7 @@ class TestSourceVanishesDuringGeneration:
                 return generator.generate_images(*args, **kwargs)
 
         with generator.failure_scope("gone-mid-run"):
-            result, records, _ = self._run(source, mock_config_for_processing, tmp_path, generate)
+            result, records, _ = self._run(source, mock_config, tmp_path, generate)
             recorded = generator.get_failures()
             generator.clear_failures()
 
@@ -2558,7 +2508,7 @@ class TestSourceVanishesDuringGeneration:
         assert len(errors) == (1 if node else 0)
 
     @pytest.mark.parametrize("replaced", [True, False], ids=["replaced", "not-replaced"])
-    def test_outcome_matches_a_file_missing_at_the_up_front_check(self, mock_config_for_processing, tmp_path, replaced):
+    def test_outcome_matches_a_file_missing_at_the_up_front_check(self, mock_config, tmp_path, replaced):
         season = self._season(tmp_path)
         _video(season / "The Drop (2026) - S01E03 - Family Matters.mkv")
         source = _video(season / self.OLD)
@@ -2566,11 +2516,11 @@ class TestSourceVanishesDuringGeneration:
 
         during, _, _ = self._run(
             source,
-            mock_config_for_processing,
+            mock_config,
             tmp_path,
             self._vanish_then_raise(source, FileNotFoundError("no such file"), replacement=replacement),
         )
-        up_front, _, mock_generate = self._run(source, mock_config_for_processing, tmp_path, AssertionError)
+        up_front, _, mock_generate = self._run(source, mock_config, tmp_path, AssertionError)
 
         mock_generate.assert_not_called()
         assert during == up_front
@@ -2580,7 +2530,7 @@ class TestSourceVanishesDuringGeneration:
         [RuntimeError("ffmpeg exited 1"), FileNotFoundError("ffmpeg: no such file")],
         ids=["another-error", "file-not-found-for-something-else"],
     )
-    def test_failure_with_the_file_still_on_disk_is_still_a_failure(self, mock_config_for_processing, tmp_path, exc):
+    def test_failure_with_the_file_still_on_disk_is_still_a_failure(self, mock_config, tmp_path, exc):
         season = self._season(tmp_path)
         source = _video(season / self.OLD)
         _video(season / self.NEW)
@@ -2588,7 +2538,7 @@ class TestSourceVanishesDuringGeneration:
         def generate(*_args, **_kwargs):
             raise exc
 
-        result, records, _ = self._run(source, mock_config_for_processing, tmp_path, generate)
+        result, records, _ = self._run(source, mock_config, tmp_path, generate)
 
         assert result.status is MultiServerStatus.FAILED
         assert result.message == f"Frame generation failed: {exc}"
@@ -2613,9 +2563,7 @@ class TestAWorkingFolderThatRefusesTheThumbnails:
         ],
         ids=["full", "read-only", "no-permission"],
     )
-    def test_the_file_fails_naming_the_folder_and_publishes_nothing(
-        self, mock_config_for_processing, tmp_path, code, said
-    ):
+    def test_the_file_fails_naming_the_folder_and_publishes_nothing(self, mock_config, tmp_path, code, said):
         from media_preview_generator.processing.generator import WorkingFolderError
 
         season = TestSourceVanishesDuringGeneration._season(tmp_path)
@@ -2625,9 +2573,7 @@ class TestAWorkingFolderThatRefusesTheThumbnails:
         def generate(*_args, **_kwargs):
             raise WorkingFolderError(code, os.strerror(code), folder)
 
-        result, records, _ = TestSourceVanishesDuringGeneration._run(
-            source, mock_config_for_processing, tmp_path, generate
-        )
+        result, records, _ = TestSourceVanishesDuringGeneration._run(source, mock_config, tmp_path, generate)
 
         assert result.status is MultiServerStatus.FAILED
         assert result.message.startswith(f"Couldn't write the thumbnails: the working folder {folder} {said}")
@@ -2807,7 +2753,7 @@ def _jellyfin_with_plugin(server_id: str) -> MagicMock:
     server.id = server_id
     server.name = server_id
     server.type = ServerType.JELLYFIN
-    server._media_preview_bridge_installed = True
+    server.plugin_installed.return_value = True
     return server
 
 
@@ -2819,11 +2765,21 @@ class TestItemIdLookupPolicy:
             (ServerType.EMBY, None, None, None, False),
             (ServerType.JELLYFIN, False, None, None, False),
             (ServerType.JELLYFIN, True, None, "item-42", True),
+            (ServerType.JELLYFIN, None, None, None, False),
             (ServerType.PLEX, None, "7", "7", False),
             (ServerType.EMBY, None, "7", "7", False),
             (ServerType.JELLYFIN, False, "7", "7", False),
         ],
-        ids=["plex", "emby", "jellyfin", "jellyfin-plugin", "plex-hint", "emby-hint", "jellyfin-hint"],
+        ids=[
+            "plex",
+            "emby",
+            "jellyfin",
+            "jellyfin-plugin",
+            "jellyfin-no-answer",
+            "plex-hint",
+            "emby-hint",
+            "jellyfin-hint",
+        ],
     )
     def test_only_jellyfin_with_the_plugin_is_asked(self, server_type, plugin, hint, expected, looked_up):
         from media_preview_generator.processing import multi_server as ms
@@ -2832,7 +2788,7 @@ class TestItemIdLookupPolicy:
         server.id = "s-1"
         server.name = "Server"
         server.type = server_type
-        server._media_preview_bridge_installed = plugin
+        server.plugin_installed.return_value = plugin
         with patch.object(ms, "_resolve_item_id_for", return_value="item-42") as lookup:
             resolved = ms._make_item_id_resolver("/data/movies/x.mkv")(server, hint=hint)
 
@@ -2912,7 +2868,7 @@ class TestGpuHandOffAnnouncementNamesItsCause:
             ("signal", ["stopped by a signal"], "codec"),
         ],
     )
-    def test_the_announcement_words_the_real_cause(self, mock_config_for_processing, tmp_path, kind, said, not_said):
+    def test_the_announcement_words_the_real_cause(self, mock_config, tmp_path, kind, said, not_said):
         from media_preview_generator.processing.generator import CodecNotSupportedError
 
         media_file = _seed_canonical_file(tmp_path / "movies" / "Film (2024)")
@@ -2936,7 +2892,7 @@ class TestGpuHandOffAnnouncementNamesItsCause:
                 pytest.raises(CodecNotSupportedError),
             ):
                 process_canonical_path(
-                    canonical_path=str(media_file), registry=registry, config=mock_config_for_processing, gpu="NVIDIA"
+                    canonical_path=str(media_file), registry=registry, config=mock_config, gpu="NVIDIA"
                 )
         finally:
             logger.remove(sink)
@@ -2953,7 +2909,7 @@ class TestPlexLocalPublishing:
     @pytest.mark.parametrize("check_only", [False, True])
     @pytest.mark.parametrize("item_hint", [None, "42"])
     def test_unindexed_file_needs_no_plex_calls(
-        self, mock_config_for_processing, tmp_path, monkeypatch, regenerate, check_only, item_hint, queued_plex_refresh
+        self, mock_config, tmp_path, monkeypatch, regenerate, check_only, item_hint, queued_plex_refresh
     ):
         import requests
 
@@ -2989,7 +2945,7 @@ class TestPlexLocalPublishing:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
                 regenerate=regenerate,
                 check_only=check_only,
                 item_id_by_server={"plex-1": item_hint} if item_hint else None,
@@ -3011,7 +2967,7 @@ class TestPlexLocalPublishing:
             assert expected.is_file()
             assert not list(expected.parent.glob("*.meta")), "a Plex bundle carries no note"
             assert generate.call_args.args[0] == str(media_file)
-            assert generate.call_args.args[4] is mock_config_for_processing
+            assert generate.call_args.args[4] is mock_config
 
             def rerun(*, check_only_run: bool):
                 queued_plex_refresh.reset_mock()
@@ -3019,7 +2975,7 @@ class TestPlexLocalPublishing:
                     outcome = process_canonical_path(
                         canonical_path=str(media_file),
                         registry=registry,
-                        config=mock_config_for_processing,
+                        config=mock_config,
                         check_only=check_only_run,
                         item_id_by_server={"plex-1": item_hint} if item_hint else None,
                     )
@@ -3051,7 +3007,7 @@ class TestPlexLocalPublishing:
                 queued_plex_refresh.assert_not_called()
                 assert outcome.publishers[0].plex_refresh_requested is False
 
-    def test_source_replaced_during_extraction_is_not_published(self, mock_config_for_processing, tmp_path):
+    def test_source_replaced_during_extraction_is_not_published(self, mock_config, tmp_path):
         from media_preview_generator.processing.frame_cache import get_frame_cache
 
         media_file = _seed_canonical_file(tmp_path / "media")
@@ -3076,17 +3032,14 @@ class TestPlexLocalPublishing:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
             )
         assert result.status is MultiServerStatus.FAILED
         assert "Source file changed" in result.message
         assert not list(destination.rglob("*.bif"))
         from media_preview_generator.processing.multi_server import _frame_extraction_key
 
-        assert (
-            get_frame_cache().get(str(media_file), extraction_key=_frame_extraction_key(mock_config_for_processing))
-            is None
-        )
+        assert get_frame_cache().get(str(media_file), extraction_key=_frame_extraction_key(mock_config)) is None
 
 
 class TestSourceChangesMidRun:
@@ -3147,11 +3100,9 @@ class TestSourceChangesMidRun:
     @pytest.mark.parametrize("when", ["extracting", "resolving", "publishing"])
     @pytest.mark.parametrize("how", CTIME_ONLY_CHANGES)
     def test_metadata_only_change_still_publishes(
-        self, mock_config_for_processing, tmp_path, monkeypatch, queued_plex_refresh, how, when
+        self, mock_config, tmp_path, monkeypatch, queued_plex_refresh, how, when
     ):
-        result = self._run(
-            tmp_path, mock_config_for_processing, monkeypatch, lambda path: change_ctime_only(path, how), when
-        )
+        result = self._run(tmp_path, mock_config, monkeypatch, lambda path: change_ctime_only(path, how), when)
 
         assert result.status is MultiServerStatus.PUBLISHED, result.message
         assert result.publishers[0].status is PublisherStatus.PUBLISHED
@@ -3166,14 +3117,54 @@ class TestSourceChangesMidRun:
     )
     @pytest.mark.parametrize("how", SOURCE_CHANGES)
     def test_real_change_fails_the_run(
-        self, mock_config_for_processing, tmp_path, monkeypatch, queued_plex_refresh, how, when, message
+        self, mock_config, tmp_path, monkeypatch, queued_plex_refresh, how, when, message
     ):
-        result = self._run(
-            tmp_path, mock_config_for_processing, monkeypatch, lambda path: change_source(path, how), when
-        )
+        result = self._run(tmp_path, mock_config, monkeypatch, lambda path: change_source(path, how), when)
 
         assert result.status is MultiServerStatus.FAILED
         assert message in " ".join([result.message or "", *(p.message or "" for p in result.publishers)])
+
+
+class TestSourceReplacedWhileItsPreviewsAreChecked:
+    """Every preview looks current, but the file is replaced during that check: the run must not answer "already done"
+    for the old file's previews, or they stay until something queues the file again."""
+
+    @pytest.mark.parametrize("check_only", [True, False])
+    def test_the_run_fails_and_the_server_is_not_refreshed(self, mock_config, tmp_path, check_only):
+        from media_preview_generator.processing import multi_server as ms
+
+        media_file = _seed_canonical_file(tmp_path / "media")
+        registry = ServerRegistry.from_settings(
+            [
+                _server_config(
+                    server_id="emby-1",
+                    server_type=ServerType.EMBY,
+                    libraries=[Library(id="1", name="Movies", remote_paths=(str(media_file.parent),), enabled=True)],
+                )
+            ]
+        )
+        with (
+            patch.object(ms, "generate_images", side_effect=_fake_extract(3)),
+            patch.object(EmbyServer, "trigger_refresh"),
+        ):
+            process_canonical_path(str(media_file), registry, mock_config)
+        real_fresh = ms._outputs_fresh
+
+        def fresh_then_replaced(*args):
+            answer = real_fresh(*args)
+            assert answer is True
+            change_source(media_file, "size")
+            return answer
+
+        with (
+            patch.object(ms, "_outputs_fresh", side_effect=fresh_then_replaced),
+            patch.object(EmbyServer, "trigger_refresh") as refresh,
+        ):
+            result = process_canonical_path(str(media_file), registry, mock_config, check_only=check_only)
+
+        assert result.status is MultiServerStatus.FAILED
+        assert result.message.startswith("Source file changed during processing")
+        refresh.assert_not_called()
 
 
 class TestReplacedWhileASidecarIsWritten:
@@ -3189,9 +3180,7 @@ class TestReplacedWhileASidecarIsWritten:
         ],
         ids=["emby", "jellyfin", "jellyfin-off-media"],
     )
-    def test_next_run_makes_the_preview_again(
-        self, mock_config_for_processing, tmp_path, monkeypatch, server_type, output
-    ):
+    def test_next_run_makes_the_preview_again(self, mock_config, tmp_path, monkeypatch, server_type, output):
         media_file = _seed_canonical_file(tmp_path / "media")
         if output.get("save_with_media") is False:
             output = {**output, "jellyfin_config_folder": str(tmp_path / "jellyfin")}
@@ -3231,9 +3220,8 @@ class TestReplacedWhileASidecarIsWritten:
                 return process_canonical_path(
                     canonical_path=str(media_file),
                     registry=registry,
-                    config=mock_config_for_processing,
+                    config=mock_config,
                     item_id_by_server={"srv-1": "0123456789abcdef0123456789abcdef"},
-                    use_frame_cache=False,
                 )
 
         first = run()
@@ -3263,7 +3251,7 @@ class TestOnARemoteNode:
             ],
         )
 
-    def test_frames_come_from_the_node_and_the_bif_is_published_here(self, mock_config_for_processing, tmp_path):
+    def test_frames_come_from_the_node_and_the_bif_is_published_here(self, mock_config, tmp_path):
         from media_preview_generator.nodes import protocol, remote_ops
         from media_preview_generator.nodes.executor import Placement, placed_on
 
@@ -3282,7 +3270,7 @@ class TestOnARemoteNode:
             placed_on(Placement("n1", "NAS")),
         ):
             result = process_canonical_path(
-                canonical_path=str(media_file), registry=self._registry(tmp_path), config=mock_config_for_processing
+                canonical_path=str(media_file), registry=self._registry(tmp_path), config=mock_config
             )
 
         assert result.status is MultiServerStatus.PUBLISHED
@@ -3293,7 +3281,7 @@ class TestOnARemoteNode:
 
     @pytest.mark.parametrize("not_visible", [False, True], ids=["node-gone", "file-not-visible"])
     def test_a_node_handing_the_file_back_reaches_the_worker_instead_of_failing_it(
-        self, mock_config_for_processing, tmp_path, not_visible
+        self, mock_config, tmp_path, not_visible
     ):
         from media_preview_generator.nodes import remote_ops
         from media_preview_generator.nodes.executor import (
@@ -3316,7 +3304,7 @@ class TestOnARemoteNode:
             pytest.raises(type(exc)),
         ):
             process_canonical_path(
-                canonical_path=str(media_file), registry=self._registry(tmp_path), config=mock_config_for_processing
+                canonical_path=str(media_file), registry=self._registry(tmp_path), config=mock_config
             )
 
 

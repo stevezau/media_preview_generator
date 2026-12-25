@@ -26,7 +26,6 @@ can decide how to surface partial failures.
 
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import shutil
@@ -49,7 +48,7 @@ from ..config.paths import expand_path_mapping_candidates
 from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
 from ..logging_config import per_file_logger
-from ..markers.external_ids import ids_from_path, is_extra
+from ..markers.external_ids import AIR_DATE_RE, ids_from_path, is_extra, is_season_folder
 from ..markers.fs import gone_from_disk
 from ..markers.job_log import clock
 from ..markers.missing import disk_roots, library_folders
@@ -87,7 +86,6 @@ from .generator import (
     CodecNotSupportedError,
     WorkingFolderError,
     _clean_output_images,
-    _cleanup_temp_directory,
     generate_images,
     gpu_fallback_announcement,
     working_folder_failure,
@@ -98,6 +96,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from ..config import Config
+    from ..servers.jellyfin import JellyfinServer
     from ..servers.plex import PlexServer
     from ..servers.registry import ServerRegistry
 
@@ -219,17 +218,6 @@ def _emby_sidecar_sizes(registry: ServerRegistry) -> frozenset[tuple[int, int]]:
     return frozenset(sizes)
 
 
-def _tmp_path_for(canonical_path: str, working_tmp_folder: str) -> str:
-    """Return a deterministic per-file tmp directory.
-
-    Hashing the canonical path keeps the directory short and unique
-    even when path lengths exceed filesystem limits, and lets the
-    frame cache key off the same hash.
-    """
-    digest = hashlib.sha256(canonical_path.encode("utf-8")).hexdigest()[:16]
-    return os.path.join(working_tmp_folder, f"frames-{digest}")
-
-
 def _is_bulk_scan(source: str | None, config) -> bool:
     """True when Plex's per-part hash may stand in for reading the file (after a name + size match).
 
@@ -262,7 +250,6 @@ def cleanup_orphaned_outputs(
     *,
     deleted_paths: list[str] | None,
     registry: ServerRegistry,
-    config: Config,
 ) -> list[Path]:
     """Remove orphaned per-media sidecars next to ``canonical_path``.
 
@@ -297,8 +284,6 @@ def cleanup_orphaned_outputs(
     effort: per-path errors are logged at warning level but never
     propagate — cleanup must not fail the surrounding job.
     """
-    del config  # reserved for future settings (e.g. opt-out flag)
-
     removed: list[Path] = []
     adapters = _adapters_for_cleanup(registry)
     if not adapters:
@@ -342,7 +327,7 @@ def cleanup_orphaned_outputs(
                     # Already taken out by the targeted pass.
                     continue
                 # A Mac or ZFS disk can list the video's name decomposed and its preview's composed.
-                if unicodedata.normalize("NFC", _orphan_source_basename(orphan)) in live_composed:
+                if unicodedata.normalize("NFC", adapter.source_stem(orphan)) in live_composed:
                     continue
                 if _safe_remove(orphan):
                     removed.append(orphan)
@@ -413,7 +398,7 @@ def _remove_previews_of_deleted(
             try:
                 for orphan in adapter.list_orphans_in_folder(folder, stems):
                     # Other orphans of the folder are the sweep's business, where the sweep runs.
-                    if _name_key(_orphan_source_basename(orphan)) == name and _safe_remove(orphan):
+                    if _name_key(adapter.source_stem(orphan)) == name and _safe_remove(orphan):
                         removed.append(orphan)
                         logger.info(
                             "Cleanup: removed the old preview {} (Radarr or Sonarr replaced {!r})", orphan, deleted_path
@@ -450,33 +435,6 @@ def _is_folder(entry: os.DirEntry[str]) -> bool:
         return False
 
 
-def _orphan_source_basename(artifact: Path) -> str:
-    """Recover the source media basename that ``artifact`` was named after.
-
-    Mirrors each adapter's naming convention so the targeted-cleanup
-    pass can verify ``artifact`` actually corresponds to the deleted
-    path before removing it. Returns ``""`` when the pattern doesn't
-    match — safer than guessing.
-    """
-    # Jellyfin: ``<basename>.trickplay`` directory. ``Path.stem`` strips
-    # the ``.trickplay`` suffix exactly.
-    if artifact.suffix == ".trickplay":
-        return artifact.stem
-    # Emby: ``<basename>-<W>-<I>.bif`` (and ``.bif.meta``). Strip ``.meta``
-    # if present, then trim the ``-<W>-<I>`` numeric suffix.
-    name = artifact.name
-    if name.endswith(".bif.meta"):
-        name = name[: -len(".bif.meta")]
-    elif name.endswith(".bif"):
-        name = name[: -len(".bif")]
-    else:
-        return ""
-    parts = name.rsplit("-", 2)
-    if len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
-        return ""
-    return parts[0]
-
-
 def _safe_remove(path: Path) -> bool:
     """Delete ``path`` (file or directory). Return True on success / already-gone."""
     try:
@@ -487,7 +445,7 @@ def _safe_remove(path: Path) -> bool:
         return True
     except FileNotFoundError:
         return True
-    except (OSError, PermissionError) as exc:
+    except OSError as exc:
         logger.warning(
             "Cleanup: could not remove {} ({}: {}). Leaving it in place.",
             path,
@@ -639,48 +597,15 @@ def _resolve_item_id_for(server: MediaServer, canonical_path: str, hint: str | N
     return result
 
 
-def _jellyfin_plugin_cached_installed(server: MediaServer) -> bool:
-    """Return True when the Media Preview Bridge plugin is installed on ``server``.
-
-    Cached on the :class:`JellyfinServer` instance under
-    ``_media_preview_bridge_installed``. If the cache is cold (``None``),
-    probe once with the plugin's Ping endpoint — that's a ~200 ms HTTP
-    round-trip, orders of magnitude cheaper than the 30 s Pass-2
-    lookup we're deciding whether to skip. A job builds its own clients,
-    so its first file finds the cache cold; without this probe that file
-    would skip the lookup even when the plugin IS installed.
-
-    Probe failures (server unreachable, plugin not installed) populate
-    the cache with ``False`` so subsequent dispatches for the same
-    server instance short-circuit immediately.
-    """
-    cached = getattr(server, "_media_preview_bridge_installed", None)
-    if cached is not None:
-        return bool(cached)
-    # Cold cache — probe now. ``check_plugin_installed`` writes the
-    # result to the cache field as a side effect.
-    if hasattr(server, "check_plugin_installed"):
-        try:
-            probe = server.check_plugin_installed()
-            return bool(probe.get("installed"))
-        except Exception as exc:
-            logger.debug(
-                "Plugin probe failed for {!r} during dispatch: {}. Assuming no plugin for this dispatch.",
-                getattr(server, "name", "?"),
-                exc,
-            )
-    return False
-
-
 def _looks_up_item_id(server: MediaServer) -> bool:
     """Whether ``server`` is asked for an item id by path.
 
-    Plex and Emby publish without one. Jellyfin is asked only with the Media Preview Bridge plugin installed: without
-    it the lookup is slow and registers nothing.
+    Plex and Emby publish without one. Jellyfin is asked only when it says the Media Preview Bridge plugin is
+    installed: without it the lookup is slow (about 30 s) and registers nothing.
     """
     if server.type in (ServerType.PLEX, ServerType.EMBY):
         return False
-    return server.type is not ServerType.JELLYFIN or _jellyfin_plugin_cached_installed(server)
+    return server.type is not ServerType.JELLYFIN or cast("JellyfinServer", server).plugin_installed() is True
 
 
 def _make_item_id_resolver(canonical_path: str, phase_callback=None):
@@ -944,9 +869,8 @@ def _probe_sibling_mounts(canonical_path: str, registry) -> tuple[str | None, li
     the single-mount case or when the path sits under no known prefix.
     """
     # Collect every distinct local_prefix across all enabled servers
-    # that has a non-empty value. Sort longest-first so a match against
-    # /disk3 wins over /disk (otherwise the trailing "3" would
-    # remain in the suffix).
+    # that has a non-empty value. Sort longest-first so a mount inside
+    # another (/mnt/disk1 in /mnt) is the one that matches.
     prefixes: set[str] = set()
     for cfg in registry.configs():
         if not getattr(cfg, "enabled", True):
@@ -989,10 +913,6 @@ def _probe_sibling_mounts(canonical_path: str, registry) -> tuple[str | None, li
     return None, tried
 
 
-# A full air date; a bare year or a partial date never matches. Valid month/day only, so a build number doesn't pass.
-_AIR_DATE_RE = re.compile(r"(?<!\d)(\d{4})[-._](0[1-9]|1[0-2])[-._](0[1-9]|[12]\d|3[01])(?!\d)")
-
-
 def _entry_mtime(entry: os.DirEntry) -> float:
     try:
         return entry.stat().st_mtime
@@ -1015,7 +935,7 @@ def _in_movie_library(canonical_path: str, configs: list[ServerConfig]) -> bool:
 
 def _air_date(file_name: str) -> tuple[str, str, str] | None:
     """The (year, month, day) of the first full YYYY-MM-DD date in a file name (``.`` and ``_`` also split it)."""
-    match = _AIR_DATE_RE.search(file_name)
+    match = AIR_DATE_RE.search(file_name)
     return match.groups() if match else None  # type: ignore[return-value]
 
 
@@ -1025,7 +945,7 @@ def _date_title(file_name: str) -> str:
     Quality tags start at the first ``[``; without any, a trailing ``-GROUP`` is dropped.
     """
     stem = os.path.splitext(file_name)[0]
-    match = _AIR_DATE_RE.search(stem)
+    match = AIR_DATE_RE.search(stem)
     if match is None:
         return ""
     rest = stem[match.end() :]
@@ -1045,7 +965,6 @@ def _same_dated_episode(name: str, air_date: tuple[str, str, str], videos: list[
     return dated if len(dated) == 1 and not _date_title(dated[0].name) else []
 
 
-_SEASON_FOLDER_RE = re.compile(r"^(season\s*\d+|specials?)$", re.IGNORECASE)
 _MAX_SEASON_SUBFOLDERS = 50
 
 
@@ -1059,7 +978,7 @@ def _episode_search_folders(folder: str, library_roots: Collection[str]) -> list
     folders = [folder]
     if folder.rstrip("/") in roots:
         return folders
-    if _SEASON_FOLDER_RE.match(os.path.basename(folder)):
+    if is_season_folder(os.path.basename(folder)):
         parent = os.path.dirname(folder)
         if parent.rstrip("/") not in roots and any(parent.startswith(root + "/") for root in roots):
             folders.append(parent)
@@ -1067,9 +986,7 @@ def _episode_search_folders(folder: str, library_roots: Collection[str]) -> list
     try:
         with os.scandir(folder) as entries:
             seasons = [
-                entry.path
-                for entry in entries
-                if _SEASON_FOLDER_RE.match(entry.name) and entry.is_dir(follow_symlinks=False)
+                entry.path for entry in entries if is_season_folder(entry.name) and entry.is_dir(follow_symlinks=False)
             ]
     except OSError:
         return folders
@@ -1086,7 +1003,7 @@ def _show_title_key(file_name: str) -> str:
     ``""`` when the name has neither.
     """
     stem = os.path.splitext(file_name)[0]
-    marker = _EPISODE_TOKEN_RE.search(stem) or _AIR_DATE_RE.search(stem)
+    marker = _EPISODE_TOKEN_RE.search(stem) or AIR_DATE_RE.search(stem)
     head = stem[: marker.start()] if marker else ""
     return re.sub(r"[\W_]+", "", _name_key(head))
 
@@ -1317,10 +1234,13 @@ def _server_needs_item_registration(server: MediaServer) -> bool:
 
     The server needs a per-item refresh endpoint, and the resolver has to look an id up for it
     (:func:`_looks_up_item_id`). Where the resolver always answers None, ``PUBLISHED_PENDING_REGISTRATION`` would be a
-    retry that can never be satisfied.
+    retry that can never be satisfied. A Jellyfin that didn't say whether it has the plugin counts as needing it: the
+    retry asks again, and a definite "not installed" ends the chain.
     """
     if type(server)._trigger_item_refresh is MediaServer._trigger_item_refresh:
         return False
+    if server.type is ServerType.JELLYFIN:
+        return cast("JellyfinServer", server).plugin_installed() is not False
     return _looks_up_item_id(server)
 
 
@@ -1675,14 +1595,10 @@ def _process_canonical_path_previews(
     cancel_check=None,
     pause_check=None,
     regenerate: bool = False,
-    use_frame_cache: bool = True,
-    schedule_retry_on_not_indexed: bool = True,
-    retry_attempt: int = 0,
     server_id_filter: str | Collection[str] | None = None,
     phase_callback=None,
     deleted_paths: list[str] | None = None,
     source: str | None = None,
-    originating_job_id: str | None = None,
     check_only: bool = False,
     source_fingerprint: SourceFingerprint | None = None,
 ) -> MultiServerResult:
@@ -1813,7 +1729,6 @@ def _process_canonical_path_previews(
                 rebound_path,
             )
             canonical_path = rebound_path
-            source_fingerprint = None
 
             # Re-resolve publishers against the rebound path.
             # The original publisher list was built from the stale path
@@ -2030,7 +1945,6 @@ def _process_canonical_path_previews(
                         canonical_path,
                         deleted_paths=deleted_paths,
                         registry=registry,
-                        config=config,
                     )
                 except Exception as exc:
                     logger.warning(
@@ -2072,11 +1986,10 @@ def _process_canonical_path_previews(
             message="Previews are missing or out of date",
         )
 
-    # Frame cache: when enabled, the second+ webhook for the same file
+    # Frame cache: the second+ webhook for the same file
     # within the cache TTL skips FFmpeg entirely. ``regenerate=True`` skips
     # the cache *read* (it must re-extract) but still shares the same
-    # deterministic ``frames-<hash>/`` slot and re-populates it afterwards —
-    # only ``use_frame_cache=False`` gets an ad-hoc tmp dir.
+    # deterministic ``frames-<hash>/`` slot and re-populates it afterwards.
     #
     # Anchor the cache at ``tmp_folder`` (stable across jobs), NOT at
     # ``working_tmp_folder`` (a per-job subdir created by job_runner).
@@ -2094,14 +2007,12 @@ def _process_canonical_path_previews(
     cache = get_frame_cache(base_dir=os.path.join(_cache_root, "frame_cache"))
     extraction_key = _frame_extraction_key(config)
     cache_hit: bool = False
-    cleanup_path: str | None = None
-    generation_lock = None
     # The extraction and a sibling BIF's unpack empty the cache slot first. Until frames are stored again, an entry left
     # from before (a regenerate skips the lookup) describes frames that are gone, and frames written since have no
     # entry, so a run that stops short drops the entry and the slot folder.
     slot_emptied = False
 
-    # Acquire the per-path lock first (when caching is on) so the
+    # Acquire the per-path lock first so the
     # subsequent cache.get / frame_dir_for / os.makedirs can't raise
     # without releasing it — every non-trivial step lives in the try
     # below whose finally always releases.
@@ -2112,14 +2023,13 @@ def _process_canonical_path_previews(
     # run's frames); without the lock a concurrent non-regenerate dispatch
     # for the same path could be cache-HITting the very same directory and
     # reading those JPGs to build its BIF, and we'd delete them mid-read.
-    if use_frame_cache:
-        generation_lock = cache.generation_lock(canonical_path)
-        while not generation_lock.acquire(timeout=0.5):
-            if cancel_check and cancel_check():
-                raise CancellationError("Cancelled while waiting for another job on the same file")
+    generation_lock = cache.generation_lock(canonical_path)
+    while not generation_lock.acquire(timeout=0.5):
+        if cancel_check and cancel_check():
+            raise CancellationError("Cancelled while waiting for another job on the same file")
 
     try:
-        if generation_lock is not None and not regenerate:
+        if not regenerate:
             # Per-path lock so simultaneous webhook fires for the same
             # canonical path serialise. The first thread generates; the
             # rest wait, then re-check the cache and hit it.
@@ -2139,7 +2049,7 @@ def _process_canonical_path_previews(
                     frame_count,
                 )
 
-        if not cache_hit and use_frame_cache and not regenerate and len(reuse_sources) > 1:
+        if not cache_hit and not regenerate and len(reuse_sources) > 1:
             _phase("Looking for another server's preview to reuse…")
             # Cross-server BIF reuse: if another publisher (typically
             # Plex) already has a fresh BIF for this canonical_path,
@@ -2189,12 +2099,7 @@ def _process_canonical_path_previews(
         took_slow_path = False
         cut_short_s: float | None = None
         if not cache_hit:
-            # Generate into the cache slot (if cache enabled) or an ad-hoc tmp.
-            if use_frame_cache:
-                tmp_path = str(cache.frame_dir_for(canonical_path))
-            else:
-                tmp_path = _tmp_path_for(canonical_path, config.working_tmp_folder)
-                cleanup_path = tmp_path  # only ad-hoc tmps get auto-cleaned
+            tmp_path = str(cache.frame_dir_for(canonical_path))
             os.makedirs(tmp_path, exist_ok=True)
             _phase("Extracting frames with FFmpeg…")
             logger.info("Extracting frames for {}", canonical_path)
@@ -2215,7 +2120,7 @@ def _process_canonical_path_previews(
             )
             # A remote worker's frames come from its node; everything around them stays here.
             extract = remote_ops.generate_images if executor.current_placement() else generate_images
-            slot_emptied = use_frame_cache
+            slot_emptied = True
 
             def _note_slow_path() -> None:
                 nonlocal took_slow_path
@@ -2337,7 +2242,7 @@ def _process_canonical_path_previews(
         # have an entry. Regenerate re-populates the slot too — that's
         # intended: it just re-extracted into the (now emptied) shared dir,
         # so the entry it writes describes exactly the frames on disk.
-        if not cache_hit and use_frame_cache:
+        if not cache_hit:
             cache.put(
                 canonical_path,
                 frame_dir=Path(tmp_path),
@@ -2427,7 +2332,6 @@ def _process_canonical_path_previews(
                 canonical_path,
                 deleted_paths=deleted_paths,
                 registry=registry,
-                config=config,
             )
         except Exception as exc:
             logger.warning(
@@ -2447,17 +2351,13 @@ def _process_canonical_path_previews(
             cut_short_s=cut_short_s,
         )
     finally:
-        # Only clean up tmp dirs that are *not* in the cache. Cache
-        # entries persist for TTL so subsequent webhooks hit them.
-        if cleanup_path is not None:
-            _cleanup_temp_directory(cleanup_path)
+        # Cache entries persist for their TTL so subsequent webhooks hit them.
         if slot_emptied:
             cache.invalidate(canonical_path)
         # Release the generation lock so waiting concurrent dispatchers
         # for the same canonical path can wake up and hit the now-
         # populated cache.
-        if generation_lock is not None:
-            generation_lock.release()
+        generation_lock.release()
 
 
 def process_canonical_path(
@@ -2473,15 +2373,11 @@ def process_canonical_path(
     cancel_check=None,
     pause_check=None,
     regenerate: bool = False,
-    use_frame_cache: bool = True,
-    schedule_retry_on_not_indexed: bool = True,
-    retry_attempt: int = 0,
     server_id_filter: str | Collection[str] | None = None,
     phase_callback=None,
     chapter_progress_callback=None,
     deleted_paths: list[str] | None = None,
     source: str | None = None,
-    originating_job_id: str | None = None,
     check_only: bool = False,
 ) -> MultiServerResult:
     """Publish scrubber previews and independently complete enabled Plex chapters.
@@ -2499,14 +2395,10 @@ def process_canonical_path(
         cancel_check=cancel_check,
         pause_check=pause_check,
         regenerate=regenerate,
-        use_frame_cache=use_frame_cache,
-        schedule_retry_on_not_indexed=schedule_retry_on_not_indexed,
-        retry_attempt=retry_attempt,
         server_id_filter=server_id_filter,
         phase_callback=phase_callback,
         deleted_paths=deleted_paths,
         source=source,
-        originating_job_id=originating_job_id,
         check_only=check_only,
     )
     enabled = {
