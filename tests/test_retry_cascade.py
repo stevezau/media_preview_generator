@@ -122,3 +122,20 @@ class TestClassifyCpuFallbackReason:
         should, reason = classify_cpu_fallback_reason(returncode, [], [], **predicates)
         assert should is True
         assert reason == f"signal kill ({name})"
+
+    @pytest.mark.parametrize(
+        ("last_run", "earlier_runs", "expected"),
+        [
+            pytest.param(["No decoder"], [], "codec error", id="codec-error-in-the-last-run"),
+            pytest.param([], ["No decoder"], None, id="codec-error-only-earlier"),
+            pytest.param([], ["Failed to sync surface"], "hardware accelerator runtime error", id="gpu-error-earlier"),
+        ],
+    )
+    def test_each_check_reads_its_own_runs_output(self, predicates, last_run, earlier_runs, expected):
+        """Some GPU errors are only printed by the first run; a codec verdict counts only from the last one."""
+        predicates["detect_codec_error"] = lambda rc, lines: "No decoder" in lines
+        predicates["detect_hwaccel_runtime_error"] = lambda lines: "Failed to sync surface" in lines
+
+        _should, reason = classify_cpu_fallback_reason(1, last_run, earlier_runs + last_run, **predicates)
+
+        assert reason == expected
