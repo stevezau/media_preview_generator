@@ -123,7 +123,7 @@ class TestJobLogPersistence:
         assert "persisted line" in logs[0]
 
     def test_get_logs_returns_retention_message_when_file_missing_but_job_exists(self, config_dir):
-        """get_logs returns retention message when log file is gone but job still in jobs.json."""
+        """get_logs returns retention message when log file is gone but job still in jobs.db."""
         os.makedirs(config_dir, exist_ok=True)
         jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Test")
@@ -559,9 +559,7 @@ class TestCompleteJobWarning:
     def test_warning_emits_job_completed_event(self, config_dir):
         """warning= emits exactly one job_completed event (not job_failed).
 
-        Audit fix — original asserted ``len(emitted) >= 1`` (too loose; passes
-        with extra spurious events). Now asserts exactly one job_completed
-        event AND no job_failed, AND payload carries the warning text.
+        A second event would announce the job's end twice, and the payload must carry the warning text.
         """
         os.makedirs(config_dir, exist_ok=True)
         jm = JobManager(config_dir=config_dir)
@@ -959,7 +957,7 @@ class TestParentScheduleId:
 
 
 class TestJobUnknownFieldTolerance:
-    """Phase H Fix-5: jobs.json with future / removed fields must still load.
+    """A jobs.json with future or removed fields must still load.
 
     Without the kwarg-filtering safeguard, adding/removing any field on the
     Job dataclass would silently drop every persisted job at startup (the
@@ -1159,7 +1157,7 @@ class TestSqliteJobsBackend:
         assert recovered.library_name == "Persistent"
 
     def test_legacy_json_imports_then_renames(self, config_dir):
-        """A pre-J8 jobs.json gets imported once, then renamed to .imported.bak."""
+        """A jobs.json from an older install is imported once, then renamed to .imported.bak."""
         import json as _json
 
         os.makedirs(config_dir, exist_ok=True)
@@ -1184,7 +1182,7 @@ class TestSqliteJobsBackend:
         assert os.path.isfile(legacy + ".imported.bak")
 
     def test_legacy_import_skips_corrupt_records(self, config_dir):
-        """One bad record never blocks the others (Fix-5 pattern, J4 mirror).
+        """One bad record never blocks the others.
 
         ``progress`` must be a dict / JobProgress shape; a bare string trips
         ``to_dict()`` inside ``upsert()`` and the importer must catch that

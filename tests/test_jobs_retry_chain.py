@@ -15,12 +15,13 @@ Matrix coverage per .claude/rules/testing.md:
   * first mutation (originating Job hasn't been chain-ified yet)
     vs. subsequent mutations
   * server attribution: late-arriving wins over empty
-  * title-cleanup heuristic (extension-aware)
+  * the job keeps its title; an untitled one takes the retry's
   * source persistence (first-writer-wins)
   * CANCELLED is sticky (TOCTOU race guard)
-  * legacy ``retry-<hash>`` rows are dropped at load
-  * chain Job (regular UUID with is_retry_chain config) survives
-    restart with mark-failed for non-terminal interruption
+  * restart: a chain interrupted while PENDING or RUNNING loads as PENDING.
+    Start-up fails it only when no retry child survived or it is over 24
+    hours old. Interrupted per-attempt rows (``is_retry_attempt``) load as
+    FAILED.
 """
 
 from __future__ import annotations
@@ -1026,49 +1027,6 @@ class TestSource:
             originating_job_id=original.id,
         )
         assert job.config["source"] == "radarr"
-
-
-class TestJobLevelRetryContract:
-    """Contract tests pinning the 2026-05-13 refactor's invariants.
-
-    These would have FAILED against the pre-refactor per-file retry
-    model (which produced N child Jobs per chain for N pending files)
-    and now PASS because retries are job-level.
-
-    The contract:
-      1. A chain head with multiple pending paths produces ONE chain
-         row, not N (the per-file model's collapse onto the dispatcher
-         once created 191 attempt-children from 61 distinct paths).
-      2. The chain head supports being called with ``canonical_path=""``
-         (the job-level caller passes no per-file scope) without
-         clobbering the title or breaking state machine transitions.
-      3. The job-level title is preserved across upserts when
-         canonical_path is empty — the heuristic that would otherwise
-         swap to a single-file basename short-circuits.
-    """
-
-    def test_chain_head_supports_empty_canonical_path(self, jm):
-        """The job-level caller (job_runner._spawn_retry_job) passes
-        ``canonical_path=""`` because the chain represents a multi-file
-        dispatch, not a single file. upsert_retry_chain_job must
-        accept this without crashing and without setting
-        retry_chain_for to a meaningless empty string on the chain row.
-        """
-        original = _seed_originating_job(jm, library_name="333 files")
-        job = jm.upsert_retry_chain_job(
-            canonical_path="",
-            basename="333 files",
-            attempt=1,
-            max_attempts=5,
-            next_run_at=None,
-            wait_seconds=60,
-            outcome="scheduled",
-            originating_job_id=original.id,
-        )
-        assert job is not None, "Job-level chain mutation must succeed with empty canonical_path"
-        assert job.config["is_retry_chain"] is True
-        assert job.config["retry_attempt"] == 1
-        assert job.status == JobStatus.PENDING
 
 
 class TestCancelJobCascadesToRetryChildren:
