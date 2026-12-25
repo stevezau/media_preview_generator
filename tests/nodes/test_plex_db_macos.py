@@ -422,8 +422,41 @@ class TestTheInstaller:
     def test_a_busy_port_after_the_stop_starts_the_old_node_again(self):
         stop = self.SCRIPT.index('bootout_agent "$label"')
         busy = self.SCRIPT.index('if port_busy "$port"', stop)
-        restart = self.SCRIPT.index('launchctl bootstrap "gui/$(id -u)" "$agent"', busy)
+        restart = self.SCRIPT.index("start_the_old_node_again", busy)
         assert restart < self.SCRIPT.index("fail_port_busy", restart) < self.SCRIPT.index("rm -rf", restart)
+
+    @pytest.mark.skipif(shutil.which("bash") is None, reason="needs a POSIX bash")
+    def test_a_refused_node_key_starts_the_old_node_again(self, tmp_path):
+        agents = tmp_path / "Library" / "LaunchAgents"
+        agents.mkdir(parents=True)
+        (agents / "dev.mediapreviewgenerator.plexdbnode.plist").write_text("the installed node")
+        source = tmp_path / "PlexDbNode"
+        (source / "_internal").mkdir(parents=True)
+        calls = tmp_path / "launchctl.log"
+        fakes = {
+            "uname": 'if [ "$1" = -m ]; then echo arm64; else echo Darwin; fi',
+            "id": "echo 501",
+            "launchctl": f'echo "$1" >>"{calls}"; [ "$1" != print ]',
+            "plutil": "echo 1",
+            "xattr": "true",
+        }
+        (tmp_path / "bin").mkdir()
+        for name, body in fakes.items():
+            fake = tmp_path / "bin" / name
+            fake.write_text(f"#!/bin/sh\n{body}\n")
+            fake.chmod(0o755)
+        program = source / "PlexDbNode"
+        program.write_text("#!/bin/sh\necho 'NODE_KEY is too short' >&2\nexit 1\n")
+        program.chmod(0o755)
+        env = {**os.environ, "HOME": str(tmp_path), "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+        env["NODE_KEY"] = "short"
+
+        # Port 1: nothing listens there, and the faked plutil says it is the installed node's.
+        result = run_bash(f'"$BASH" ./install.sh --port 1 --source "{source}"', env=env)
+
+        assert result.returncode != 0
+        assert "Couldn't keep NODE_KEY" in result.stderr
+        assert calls.read_text().split() == ["bootout", "print", "bootstrap"]
 
     def test_the_installer_ships_common_sh_with_the_uninstaller(self):
         assert "for extra in uninstall.sh _common.sh README.md" in self.SCRIPT
