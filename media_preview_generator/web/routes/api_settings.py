@@ -226,6 +226,10 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
             server_auth.setdefault("method", "token")
             server_auth["token"] = token_val
             plex_entry["auth"] = server_auth
+    # A saved identity belongs to the address and token it was read with. Without one, webhooks are let through.
+    before = media_servers[plex_index]
+    if (plex_entry.get("url"), plex_entry.get("auth")) != (before.get("url"), before.get("auth")):
+        plex_entry.pop("server_identity", None)
     if "plex_config_folder" in payload:
         output = dict(plex_entry.get("output") or {})
         output.setdefault("adapter", "plex_bundle")

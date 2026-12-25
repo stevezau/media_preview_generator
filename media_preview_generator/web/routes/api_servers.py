@@ -134,6 +134,12 @@ def _update_server_entry(server_id: str, mutate: Callable[[dict], None]) -> dict
     return None
 
 
+def _keep_identity(entry: dict, probed: dict, identity: str | None) -> None:
+    """Save ``identity``, unless ``entry`` no longer connects the way ``probed`` did when it was read."""
+    if identity and (entry.get("url"), entry.get("auth")) == (probed.get("url"), probed.get("auth")):
+        entry["server_identity"] = identity
+
+
 def _disabled_response(target: dict, *, include_readiness_envelope: bool = False) -> tuple[Any, int]:
     """Standard 'server is disabled' short-circuit for probe-style endpoints.
 
@@ -636,7 +642,9 @@ def _build_entry(data: dict, base: dict, *, is_update: bool) -> dict:
         raise _InvalidPayload(error)
     output = _output_block(data, base, type_value)
     enabled, verify_ssl, timeout = _connection_flags(data, base)
-    server_identity = data.get("server_identity", base.get("server_identity"))
+    # A saved identity belongs to the address and sign-in it was read with.
+    reconnected = bool(base) and (url != base.get("url") or auth != base.get("auth"))
+    server_identity = data.get("server_identity", None if reconnected else base.get("server_identity"))
     return {
         "id": str(data.get("id") or base.get("id") or ""),
         "type": type_value,
@@ -832,16 +840,15 @@ def refresh_server_libraries(server_id: str):
         error = f"Couldn't read the libraries of {name}, so the saved list is kept: {redact_secrets(str(exc))}"
         return jsonify({"error": error}), 502
 
-    # Identity is captured here too: list_libraries having succeeded means the connection works, which closes the gap
-    # for servers added while offline. Probed before taking the settings lock because it is a network call.
-    probed_identity = ""
-    if not cast(dict, target_entry).get("server_identity"):
-        try:
-            probe = server.test_connection()
-            if probe.ok and probe.server_id:
-                probed_identity = probe.server_id
-        except Exception as exc:
-            logger.debug("Refresh libraries: identity probe raised: {}", exc)
+    # Identity is read every time: a server added while offline has none, and a reinstalled one has a new one at the
+    # same address. Probed before taking the settings lock because it is a network call.
+    probed_identity = None
+    try:
+        probe = server.test_connection()
+        if probe.ok:
+            probed_identity = probe.server_id
+    except Exception as exc:
+        logger.debug("Refresh libraries: identity probe raised: {}", exc)
 
     serialised_libraries: list[dict] = []
     new_off: list[str] = []
@@ -862,8 +869,7 @@ def refresh_server_libraries(server_id: str):
         )
         new_off[:] = [str(row["id"]) for row in serialised_libraries if row["id"] not in saved and not row["enabled"]]
         entry["libraries"] = list(serialised_libraries)
-        if probed_identity and not entry.get("server_identity"):
-            entry["server_identity"] = probed_identity
+        _keep_identity(entry, cast(dict, target_entry), probed_identity)
 
     if _update_server_entry(server_id, apply_refresh) is None:
         return jsonify({"error": SERVER_NOT_FOUND}), 404
@@ -958,6 +964,7 @@ def update_server(server_id: str):
 
     # Re-probe identity when URL or auth changed; otherwise keep the existing identity so we don't lose it if the
     # probe is transiently flaky. Probed before taking the settings lock because it is a network call.
+    probed = dict(updated)
     fresh_identity = None
     if updated.get("url") != entry.get("url") or updated.get("auth") != entry.get("auth"):
         fresh_identity = _probe_for_identity(updated)
@@ -977,8 +984,8 @@ def update_server(server_id: str):
         error = chosen_node_error(updated.get("markers"), servers[index].get("markers"))
         if error:
             return jsonify({"error": error}), 400
-        if fresh_identity:
-            updated["server_identity"] = fresh_identity
+        # Only when what is being saved still connects the way the probe did (see the concurrent edit above).
+        _keep_identity(updated, probed, fresh_identity)
         servers[index] = updated
         _save_media_servers(servers)
     logger.info("Updated media server {!r} (id={})", updated["name"], server_id)
@@ -1091,6 +1098,11 @@ def test_existing_server_connection(server_id: str):
     result, failed = _server_action(cfg, "Test connection", live.test_connection, failure_body=_connection_failed)
     if failed is not None:
         return failed
+
+    # The Servers page calls this for every card, so a server reinstalled at the same address is picked up there.
+    saved = cast(dict, target)
+    if result.ok and result.server_id and result.server_id != saved.get("server_identity"):
+        _update_server_entry(server_id, lambda entry: _keep_identity(entry, saved, result.server_id))
 
     response_payload: dict = {
         "ok": result.ok,

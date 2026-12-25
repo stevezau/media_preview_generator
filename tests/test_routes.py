@@ -1846,6 +1846,31 @@ class TestSettingsAPI:
         plex = (sm.get("media_servers") or [{}])[0]
         assert plex["auth"]["token"] == "real-token"
 
+    @pytest.mark.parametrize(
+        ("body", "kept"),
+        [
+            ({"plex_url": "http://other-plex:32400", "plex_token": "real-token"}, False),
+            ({"plex_token": "another-token"}, False),
+            ({"plex_url": "http://plex:32400", "plex_token": "real-token"}, True),
+            ({"plex_url": "http://plex:32400", "plex_token": "****", "plex_verify_ssl": False}, True),
+        ],
+    )
+    def test_the_saved_identity_goes_with_the_address_and_token_it_was_read_with(self, client, body, kept):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        sm = get_settings_manager()
+        client.post(
+            "/api/settings",
+            headers=_api_headers(),
+            json={"plex_url": "http://plex:32400", "plex_token": "real-token"},
+        )
+        sm.set("media_servers", [{**sm.get("media_servers")[0], "server_identity": "old-id"}])
+
+        response = client.post("/api/settings", headers=_api_headers(), json=body)
+
+        assert response.status_code == 200, response.get_json()
+        assert sm.get("media_servers")[0].get("server_identity") == ("old-id" if kept else None)
+
     def test_save_settings_preserves_webhook_secret_when_redacted(self, client):
         """POSTing webhook_secret='****' (the placeholder GET returns) must not poison the secret.
 
