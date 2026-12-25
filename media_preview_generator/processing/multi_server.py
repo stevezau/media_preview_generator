@@ -27,6 +27,7 @@ can decide how to surface partial failures.
 from __future__ import annotations
 
 from collections.abc import Collection
+from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
@@ -34,7 +35,7 @@ import requests
 
 from ..output.plex_hash import SourceFileChangedError, SourceFingerprint, get_source_fingerprint, same_source
 from ..rating_key import bare_rating_key
-from ..servers.base import MediaServer, ServerType, chapter_thumbnails_on
+from ..servers.base import MediaServer, ServerConfig, ServerType, chapter_thumbnails_on
 from ..servers.ownership import find_library_matches, only_in_photo_libraries
 from .ffmpeg_exits import CancellationError
 from .plex_refresh import wait_for_plex_refresh
@@ -50,6 +51,7 @@ from .publish_results import (
     SOURCE_CHANGED_MESSAGE,
     MultiServerResult,
     MultiServerStatus,
+    PublisherResult,
     PublisherStatus,
     with_cut_short_note,
     with_folder_reasons,
@@ -62,6 +64,331 @@ if TYPE_CHECKING:
     from ..config import Config
     from ..servers.plex import PlexServer
     from ..servers.registry import ServerRegistry
+    from .chapters import ChapterOutcome, ChapterPlan
+
+# A server with one of these has the preview, so its chapter thumbnails can be made.
+_PREVIEW_ON_DISK = PUBLISHED_LIKE_STATUSES | {PublisherStatus.SKIPPED_OUTPUT_EXISTS}
+# Chapter outcomes that leave work to do.
+_UNFINISHED = frozenset({"waiting", "pending", "failed"})
+
+
+def _chapter_errors() -> tuple[type[Exception], ...]:
+    """What reading or writing one item's chapters raises when it is that item's failure, not a bug."""
+    from ..servers.plex_chapters import ChapterError
+
+    return (ChapterError, OSError, ValueError, RuntimeError, requests.RequestException)
+
+
+@dataclass(frozen=True)
+class _ChapterJob:
+    """What every chapter step of one dispatch reads."""
+
+    # The Plex servers that make chapter thumbnails for this file, by id.
+    servers: dict[str, ServerConfig]
+    config: Config
+    regenerate: bool | Collection[str]
+    # Servers still owing chapter thumbnails that a Regenerate retry remakes: their old ones would look finished.
+    owed: frozenset[str]
+    trust_server_hash: bool
+    cancel_check: Callable[[], bool] | None
+    progress_callback: Callable[[dict | None], None] | None
+
+    def remakes(self, server_id: str) -> bool:
+        return server_id in self.owed or regenerates(self.regenerate, server_id)
+
+    def report_preparing(self) -> None:
+        if self.progress_callback:
+            self.progress_callback({"stage": "preparing", "processed": 0, "total": 0, "ready": 0, "failed": 0})
+
+
+# Per server: the job's (Plex item id, plan), or one per item when the job names none and the file is several.
+_Plans = dict[str, list[tuple[int | None, "ChapterPlan"]]]
+
+
+def _chapter_servers(
+    canonical_path: str, registry: ServerRegistry, server_id_filter: str | Collection[str] | None
+) -> dict[str, ServerConfig]:
+    return {
+        cfg.id: cfg
+        for cfg in registry.configs()
+        if cfg.enabled
+        and cfg.type is ServerType.PLEX
+        and chapter_thumbnails_on(cfg)
+        and pin_includes(server_id_filter, cfg.id)
+        and not only_in_photo_libraries(find_library_matches(canonical_path, [cfg]), [cfg])
+    }
+
+
+def _each_item(
+    server: MediaServer, path: str, item_id: int | None, read: Callable[[int | None], ChapterPlan]
+) -> list[tuple[int | None, ChapterPlan]]:
+    """``read`` for the job's item; for a job that names none and a file Plex lists as several (two libraries, a
+    double episode), for each of them, since each has its own chapter references."""
+    from ..servers.plex_chapters import ChapterCode, ChapterError
+
+    try:
+        return [(item_id, read(item_id))]
+    except ChapterError as exc:
+        if exc.code != ChapterCode.SEVERAL_ITEMS or item_id is not None:
+            raise
+        item_ids = cast("PlexServer", server).items_holding_file(path)
+        if not item_ids:
+            raise
+        return [(each, read(each)) for each in item_ids]
+
+
+def _plan_chapters(
+    job: _ChapterJob,
+    path: str,
+    registry: ServerRegistry,
+    item_id_by_server: dict[str, str] | None,
+    fingerprint: SourceFingerprint | None = None,
+) -> tuple[_Plans, dict[str, ChapterOutcome]]:
+    """Each chapter server's plans for ``path``, and the outcome of each server that couldn't be planned."""
+    from .chapters import chapter_failure, prepare_chapters
+
+    def plan_item(server: MediaServer, item_id: int | None) -> ChapterPlan:
+        return prepare_chapters(
+            server,
+            job.servers[server.id],
+            path,
+            job.config,
+            item_id_hint=item_id,
+            cancel_check=job.cancel_check,
+            trust_server_hash=job.trust_server_hash,
+            regenerate=job.remakes(server.id),
+            source_fingerprint=fingerprint,
+            reuse_recent_checks=True,
+        )
+
+    plans: _Plans = {}
+    failures: dict[str, ChapterOutcome] = {}
+    job.report_preparing()
+    for server, _adapter, hint in resolve_publishers(path, registry, item_id_by_server=item_id_by_server):
+        if server.id not in job.servers:
+            continue
+        try:
+            bare = bare_rating_key(hint)
+            bare_hint = int(bare) if bare else None
+            plans[server.id] = _each_item(server, path, bare_hint, partial(plan_item, server))
+        except CancellationError:
+            raise
+        except _chapter_errors() as exc:
+            failures[server.id] = chapter_failure(exc)
+    return plans, failures
+
+
+def _chapters_can_follow(result: MultiServerResult, chapter_servers: Collection[str]) -> bool:
+    """Whether the preview outcome leaves Plex's chapter thumbnails to make.
+
+    A preview that failed on another server does. A source that changed part-way does not: the whole file is retried.
+    """
+    if result.status in {MultiServerStatus.PUBLISHED, MultiServerStatus.SKIPPED, MultiServerStatus.NEEDS_GENERATION}:
+        return True
+    plex_has_preview = result.message != SOURCE_CHANGED_MESSAGE and any(
+        publisher.server_id in chapter_servers and publisher.status in _PREVIEW_ON_DISK
+        for publisher in result.publishers
+    )
+    return result.status is MultiServerStatus.FAILED and plex_has_preview
+
+
+def _has_chapter_work(job: _ChapterJob, plans: _Plans, result: MultiServerResult) -> bool:
+    """Whether a file checked without a worker has to be handed to one for its chapters."""
+    from .chapters import chapter_work_needed
+
+    redo_older = "chapter_thumbnails" in getattr(job.config, "redo_older", ())
+    if any(
+        chapter_work_needed(plan, regenerate=job.remakes(server_id), redo_older=redo_older)
+        for server_id, item_plans in plans.items()
+        for _item_id, plan in item_plans
+    ):
+        return True
+    return any(
+        publisher.plex_refresh_requested
+        or not wait_for_plex_refresh(publisher.server_id, result.canonical_path, timeout=0)
+        for publisher in result.publishers
+        if publisher.server_id in plans
+    )
+
+
+def _planned_outcome(plan: ChapterPlan) -> ChapterOutcome:
+    """What a checking run reports for an item without publishing anything."""
+    from .chapters import ChapterOutcome
+
+    if plan.target is None or not plan.target.chapters:
+        return plan.outcome
+    return ChapterOutcome("ready", len(plan.target.chapters), len(plan.target.chapters), "Chapter thumbnails ready")
+
+
+def _combined_outcome(outcomes: list[ChapterOutcome]) -> ChapterOutcome:
+    """The file's chapter outcome: an item still needing work (one that will be retried first), else a ready one."""
+    unfinished = [outcome for outcome in outcomes if outcome.status in _UNFINISHED]
+    if unfinished:
+        return next((outcome for outcome in unfinished if outcome.retryable), unfinished[0])
+    return next((outcome for outcome in outcomes if outcome.status == "ready"), outcomes[0])
+
+
+def _publish_server_chapters(
+    job: _ChapterJob,
+    server_id: str,
+    path: str,
+    item_plans: list[tuple[int | None, ChapterPlan]],
+    *,
+    pause_check,
+    ffmpeg_threads_override: int | None,
+) -> list[tuple[ChapterOutcome, bool]]:
+    """Each item's (outcome, whether its chapters changed). The items share one folder, so a regeneration re-extracts
+    the images once and the later items reuse them."""
+    from .chapters import chapter_failure, chapter_work_needed, chapters_older, prepare_chapters, publish_chapters
+
+    def reread(server: MediaServer, item_id: int | None) -> ChapterPlan:
+        # Analyze replaces chapter references. Its completed request
+        # must precede both the guarded snapshot and registration.
+        return prepare_chapters(
+            server,
+            job.servers[server_id],
+            path,
+            job.config,
+            item_id_hint=item_id,
+            cancel_check=job.cancel_check,
+            trust_server_hash=job.trust_server_hash,
+            regenerate=job.remakes(server_id),
+        )
+
+    redo_older = "chapter_thumbnails" in getattr(job.config, "redo_older", ())
+    published: list[tuple[ChapterOutcome, bool]] = []
+    regenerated = False
+    for item_id, plan in item_plans:
+        try:
+            if not same_source(get_source_fingerprint(path), plan.source_fingerprint):
+                raise SourceFileChangedError("Source changed while waiting for Plex Analyze")
+            # A file that became several items after planning (a new double episode Plex had not indexed yet).
+            fresh = _each_item(plan.server, path, item_id, partial(reread, plan.server))
+        except CancellationError:
+            raise
+        except _chapter_errors() as exc:
+            published.append((chapter_failure(exc), False))
+            continue
+        for _each, fresh_plan in fresh:
+            forced = job.remakes(server_id) and not regenerated
+            # Items sharing a folder see its manifest at the new version once the first one has redone it.
+            redo = forced or (redo_older and chapters_older(fresh_plan))
+            try:
+                had_work = chapter_work_needed(fresh_plan, regenerate=redo)
+                outcome = publish_chapters(
+                    fresh_plan,
+                    job.config,
+                    regenerate=redo,
+                    cancel_check=job.cancel_check,
+                    pause_check=pause_check,
+                    ffmpeg_threads_override=ffmpeg_threads_override,
+                    chapter_progress_callback=job.progress_callback,
+                )
+            except CancellationError:
+                raise
+            except _chapter_errors() as exc:
+                published.append((chapter_failure(exc), False))
+                continue
+            # Only an item with chapters extracts them; one Plex skipped leaves the regeneration to the next.
+            regenerated = regenerated or (forced and fresh_plan.target is not None and bool(fresh_plan.target.chapters))
+            published.append((outcome, had_work and outcome.status == "ready"))
+    return published
+
+
+def _make_server_chapters(
+    job: _ChapterJob,
+    publisher: PublisherResult,
+    path: str,
+    item_plans: list[tuple[int | None, ChapterPlan]],
+    *,
+    phase_callback,
+    pause_check,
+    ffmpeg_threads_override: int | None,
+) -> tuple[ChapterOutcome, bool]:
+    """Wait for Plex's Analyze of the file, then publish its chapters: (outcome, whether any changed)."""
+    from .chapters import ChapterOutcome, chapter_failure
+
+    if phase_callback:
+        phase_callback(f"Chapter thumbnails for {publisher.server_name}…")
+    job.report_preparing()
+    try:
+        refreshed = wait_for_plex_refresh(
+            publisher.server_id,
+            path,
+            required=publisher.plex_refresh_requested,
+            # A catch-up Analyze for a skipped preview queues behind the others; the file's chapters retry
+            # later instead of holding this worker.
+            timeout=30.0 if publisher.status is PublisherStatus.PUBLISHED else 0.0,
+            cancel_check=job.cancel_check,
+        )
+    except CancellationError:
+        raise
+    except (OSError, ValueError, RuntimeError, requests.RequestException) as exc:
+        return chapter_failure(exc), False
+    if not refreshed:
+        waiting = ChapterOutcome(
+            "waiting",
+            message="Waiting for Plex to analyse the file before adding chapter thumbnails",
+            retryable=True,
+        )
+        return waiting, False
+    published = _publish_server_chapters(
+        job,
+        publisher.server_id,
+        path,
+        item_plans,
+        pause_check=pause_check,
+        ffmpeg_threads_override=ffmpeg_threads_override,
+    )
+    outcome = _combined_outcome([item_outcome for item_outcome, _ in published])
+    return outcome, any(item_changed for _, item_changed in published)
+
+
+def _record_chapters(publisher: PublisherResult, outcome: ChapterOutcome, changed: bool) -> bool:
+    """Put the chapter outcome on the server's row; True when its chapters are still to be made."""
+    publisher.artifacts = {
+        "bif": {"status": publisher.status.value},
+        "chapters": {**outcome.to_dict(), "updated": changed},
+    }
+    if outcome.status in _UNFINISHED:
+        publisher.status = (
+            PublisherStatus.PUBLISHED_PENDING_CHAPTERS
+            if outcome.status in {"waiting", "pending"}
+            else PublisherStatus.PUBLISHED_CHAPTERS_FAILED
+        )
+        publisher.message = f"Preview ready; chapters {outcome.status}: {outcome.message}"
+        return True
+    if changed and publisher.status is PublisherStatus.SKIPPED_OUTPUT_EXISTS:
+        publisher.status = PublisherStatus.PUBLISHED
+        publisher.message = "Preview ready; chapter thumbnails ready"
+    return False
+
+
+def _rewrite_for_chapters(result: MultiServerResult, *, changed: bool, incomplete: bool) -> None:
+    """Make the file's status and message count its chapter thumbnails."""
+    previews_existed = result.status is MultiServerStatus.SKIPPED
+    if changed:
+        result.status = MultiServerStatus.PUBLISHED
+    if incomplete:
+        message = "Previews ready; chapter thumbnails incomplete"
+    elif changed and previews_existed:
+        # Counted as generated, so say the scrubber previews were reused rather than regenerated (#436).
+        message = "Chapter thumbnails updated; previews already existed"
+    elif changed:
+        message = "Previews and chapter thumbnails ready"
+    else:
+        return
+    result.message = with_folder_reasons(
+        with_cut_short_note(message, result.status, result.cut_short_s), result.publishers
+    )
+
+
+def _regular_file_fingerprint(path: str) -> SourceFingerprint | None:
+    """The file's stat, or None for a path that isn't a readable regular file (missing, a folder)."""
+    try:
+        return get_source_fingerprint(path)
+    except (OSError, ValueError):
+        return None
 
 
 def process_canonical_path(
@@ -105,294 +432,77 @@ def process_canonical_path(
         source=source,
         check_only=check_only,
     )
-    enabled = {
-        cfg.id: cfg
-        for cfg in registry.configs()
-        if cfg.enabled
-        and cfg.type is ServerType.PLEX
-        and chapter_thumbnails_on(cfg)
-        and pin_includes(server_id_filter, cfg.id)
-        and not only_in_photo_libraries(find_library_matches(canonical_path, [cfg]), [cfg])
-    }
-    if not enabled:
+    chapter_servers = _chapter_servers(canonical_path, registry, server_id_filter)
+    if not chapter_servers:
         return process_canonical_path_previews(canonical_path, registry, config, **options)
 
-    from ..servers.plex_chapters import ChapterCode, ChapterError
-    from .chapters import (
-        ChapterOutcome,
-        ChapterPlan,
-        chapter_failure,
-        chapter_work_needed,
-        chapters_older,
-        prepare_chapters,
-        publish_chapters,
-    )
-
-    # A Regenerate retry also remakes the chapter thumbnails a server still owes, whose old ones would look finished.
     owed = config.retry_owed.get(canonical_path, {}) if config.regenerate_thumbnails else {}
-    owed_chapters = {server_id for server_id, status in owed.items() if status in CHAPTER_PUBLISHER_STATUSES}
-
-    def remakes_chapters(server_id: str) -> bool:
-        return server_id in owed_chapters or regenerates(regenerate, server_id)
-
-    # Per server: the job's (Plex item id, plan), or one per item when the job names none and the file is several.
-    plans: dict[str, list[tuple[int | None, ChapterPlan]]] = {}
-    planning_failures = {}
-
-    def each_item(
-        server: MediaServer, path: str, item_id: int | None, read: Callable[[int | None], ChapterPlan]
-    ) -> list[tuple[int | None, ChapterPlan]]:
-        """``read`` for the job's item; for a job that names none and a file Plex lists as several (two libraries, a
-        double episode), for each of them, since each has its own chapter references."""
-        try:
-            return [(item_id, read(item_id))]
-        except ChapterError as exc:
-            if exc.code != ChapterCode.SEVERAL_ITEMS or item_id is not None:
-                raise
-            item_ids = cast("PlexServer", server).items_holding_file(path)
-            if not item_ids:
-                raise
-            return [(each, read(each)) for each in item_ids]
-
-    def preparing_chapters() -> None:
-        if chapter_progress_callback:
-            chapter_progress_callback({"stage": "preparing", "processed": 0, "total": 0, "ready": 0, "failed": 0})
-
-    def prepare(path: str, fingerprint: SourceFingerprint | None = None) -> None:
-        def plan_item(server: MediaServer, item_id: int | None) -> ChapterPlan:
-            return prepare_chapters(
-                server,
-                enabled[server.id],
-                path,
-                config,
-                item_id_hint=item_id,
-                cancel_check=cancel_check,
-                trust_server_hash=is_bulk_scan(source, config),
-                regenerate=remakes_chapters(server.id),
-                source_fingerprint=fingerprint,
-                reuse_recent_checks=True,
-            )
-
-        preparing_chapters()
-        for server, _adapter, hint in resolve_publishers(path, registry, item_id_by_server=item_id_by_server):
-            if server.id not in enabled:
-                continue
-            try:
-                bare = bare_rating_key(hint)
-                bare_hint = int(bare) if bare else None
-                plans[server.id] = each_item(server, path, bare_hint, partial(plan_item, server))
-            except CancellationError:
-                raise
-            except (ChapterError, OSError, ValueError, RuntimeError, requests.RequestException) as exc:
-                planning_failures[server.id] = chapter_failure(exc)
-
-    # One stat serves the file-exists check and chapter planning. A path that cannot be stat'ed as a regular file
-    # (missing, a folder) is left for the preview half to report.
-    try:
-        planned_fingerprint = get_source_fingerprint(canonical_path)
-    except (OSError, ValueError):
-        planned_fingerprint = None
+    job = _ChapterJob(
+        servers=chapter_servers,
+        config=config,
+        regenerate=regenerate,
+        owed=frozenset(server_id for server_id, status in owed.items() if status in CHAPTER_PUBLISHER_STATUSES),
+        trust_server_hash=is_bulk_scan(source, config),
+        cancel_check=cancel_check,
+        progress_callback=chapter_progress_callback,
+    )
+    # One stat serves the file-exists check and chapter planning. The preview half reports a path that can't be read.
+    planned_fingerprint = _regular_file_fingerprint(canonical_path)
+    plans: _Plans = {}
+    planning_failures: dict[str, ChapterOutcome] = {}
     preview_fingerprint = None
     if planned_fingerprint is not None:
-        prepare(canonical_path, planned_fingerprint)
-        # Planning can take a while: the preview half stats the file again, so a file replaced or deleted meanwhile
-        # is judged as it is now (a failed stat leaves the preview half to report it, as before).
-        try:
-            preview_fingerprint = get_source_fingerprint(canonical_path)
-        except (OSError, ValueError):
-            preview_fingerprint = None
+        plans, planning_failures = _plan_chapters(job, canonical_path, registry, item_id_by_server, planned_fingerprint)
+        # Planning can take a while: the preview half is given a new stat, so a file replaced or deleted meanwhile is
+        # judged as it is now.
+        preview_fingerprint = _regular_file_fingerprint(canonical_path)
     if chapter_progress_callback:
         chapter_progress_callback(None)
     result = process_canonical_path_previews(
         canonical_path, registry, config, source_fingerprint=preview_fingerprint, **options
     )
-    # A preview that failed on another server leaves Plex's chapter thumbnails still to make. A source that changed
-    # part-way does not: the whole file is retried.
-    plex_has_preview = result.message != SOURCE_CHANGED_MESSAGE and any(
-        publisher.server_id in enabled
-        and publisher.status in PUBLISHED_LIKE_STATUSES | {PublisherStatus.SKIPPED_OUTPUT_EXISTS}
-        for publisher in result.publishers
-    )
-    if result.status not in {
-        MultiServerStatus.PUBLISHED,
-        MultiServerStatus.SKIPPED,
-        MultiServerStatus.NEEDS_GENERATION,
-    } and not (result.status is MultiServerStatus.FAILED and plex_has_preview):
+    if not _chapters_can_follow(result, chapter_servers):
         return result
     if result.canonical_path != canonical_path:
-        plans.clear()
-        planning_failures.clear()
-        prepare(result.canonical_path)
+        plans, planning_failures = _plan_chapters(job, result.canonical_path, registry, item_id_by_server)
     if plans:
-        preparing_chapters()
-    redo_chapters_older = "chapter_thumbnails" in getattr(config, "redo_older", ())
-    needs_chapters = any(
-        chapter_work_needed(plan, regenerate=remakes_chapters(server_id), redo_older=redo_chapters_older)
-        for server_id, item_plans in plans.items()
-        for _item_id, plan in item_plans
-    )
-    if check_only and not needs_chapters:
-        needs_chapters = any(
-            publisher.plex_refresh_requested
-            or not wait_for_plex_refresh(publisher.server_id, result.canonical_path, timeout=0)
-            for publisher in result.publishers
-            if publisher.server_id in plans
-        )
-    if check_only and (result.status is MultiServerStatus.NEEDS_GENERATION or needs_chapters):
-        return MultiServerResult(
-            result.canonical_path,
-            MultiServerStatus.NEEDS_GENERATION,
-            message="Enabled preview outputs need generation or registration",
-        )
+        job.report_preparing()
+    if check_only:
+        if result.status is MultiServerStatus.NEEDS_GENERATION or _has_chapter_work(job, plans, result):
+            return MultiServerResult(
+                result.canonical_path,
+                MultiServerStatus.NEEDS_GENERATION,
+                message="Enabled preview outputs need generation or registration",
+            )
     if cancel_check and cancel_check():
         raise CancellationError("Chapter processing cancelled")
 
-    def checked(plan: ChapterPlan) -> ChapterOutcome:
-        if plan.target is None or not plan.target.chapters:
-            return plan.outcome
-        return ChapterOutcome("ready", len(plan.target.chapters), len(plan.target.chapters), "Chapter thumbnails ready")
-
-    def publish_server(
-        server_id: str, item_plans: list[tuple[int | None, ChapterPlan]]
-    ) -> list[tuple[ChapterOutcome, bool]]:
-        """Each item's (outcome, whether its chapters changed). The items share one folder, so a regeneration
-        re-extracts the images once and the later items reuse them."""
-
-        def reread(server: MediaServer, item_id: int | None) -> ChapterPlan:
-            # Analyze replaces chapter references. Its completed request
-            # must precede both the guarded snapshot and registration.
-            return prepare_chapters(
-                server,
-                enabled[server_id],
-                result.canonical_path,
-                config,
-                item_id_hint=item_id,
-                cancel_check=cancel_check,
-                trust_server_hash=is_bulk_scan(source, config),
-                regenerate=remakes_chapters(server_id),
-            )
-
-        published = []
-        regenerated = False
-        for item_id, plan in item_plans:
-            try:
-                if not same_source(get_source_fingerprint(result.canonical_path), plan.source_fingerprint):
-                    raise SourceFileChangedError("Source changed while waiting for Plex Analyze")
-                # A file that became several items after planning (a new double episode Plex had not indexed yet).
-                fresh = each_item(plan.server, result.canonical_path, item_id, partial(reread, plan.server))
-            except CancellationError:
-                raise
-            except (ChapterError, OSError, ValueError, RuntimeError, requests.RequestException) as exc:
-                published.append((chapter_failure(exc), False))
-                continue
-            for _each, fresh_plan in fresh:
-                forced = remakes_chapters(server_id) and not regenerated
-                # Items sharing a folder see its manifest at the new version once the first one has redone it.
-                redo = forced or (redo_chapters_older and chapters_older(fresh_plan))
-                try:
-                    had_work = chapter_work_needed(fresh_plan, regenerate=redo)
-                    outcome = publish_chapters(
-                        fresh_plan,
-                        config,
-                        regenerate=redo,
-                        cancel_check=cancel_check,
-                        pause_check=pause_check,
-                        ffmpeg_threads_override=ffmpeg_threads_override,
-                        chapter_progress_callback=chapter_progress_callback,
-                    )
-                except CancellationError:
-                    raise
-                except (ChapterError, OSError, ValueError, RuntimeError, requests.RequestException) as exc:
-                    published.append((chapter_failure(exc), False))
-                    continue
-                # Only an item with chapters extracts them; one Plex skipped leaves the regeneration to the next.
-                regenerated = regenerated or (
-                    forced and fresh_plan.target is not None and bool(fresh_plan.target.chapters)
-                )
-                published.append((outcome, had_work and outcome.status == "ready"))
-        return published
-
-    def combined(outcomes: list[ChapterOutcome]) -> ChapterOutcome:
-        """The file's chapter outcome: an item still needing work (one that will be retried first), else a ready one."""
-        unfinished = [outcome for outcome in outcomes if outcome.status in {"waiting", "pending", "failed"}]
-        if unfinished:
-            return next((outcome for outcome in unfinished if outcome.retryable), unfinished[0])
-        return next((outcome for outcome in outcomes if outcome.status == "ready"), outcomes[0])
-
     changed = False
     incomplete = False
-    scrubbers_existed = result.status is MultiServerStatus.SKIPPED
     for publisher in result.publishers:
-        publisher_changed = False
         item_plans = plans.get(publisher.server_id)
         if item_plans is None and publisher.server_id not in planning_failures:
             continue
-        if publisher.status not in PUBLISHED_LIKE_STATUSES | {PublisherStatus.SKIPPED_OUTPUT_EXISTS}:
+        if publisher.status not in _PREVIEW_ON_DISK:
             continue
+        publisher_changed = False
         if item_plans is None:
             outcome = planning_failures[publisher.server_id]
         elif check_only:
-            outcome = combined([checked(plan) for _item_id, plan in item_plans])
+            outcome = _combined_outcome([_planned_outcome(plan) for _item_id, plan in item_plans])
         else:
-            if phase_callback:
-                phase_callback(f"Chapter thumbnails for {publisher.server_name}…")
-            preparing_chapters()
-            try:
-                refreshed = wait_for_plex_refresh(
-                    publisher.server_id,
-                    result.canonical_path,
-                    required=publisher.plex_refresh_requested,
-                    # A catch-up Analyze for a skipped preview queues behind the others; the file's chapters retry
-                    # later instead of holding this worker.
-                    timeout=30.0 if publisher.status is PublisherStatus.PUBLISHED else 0.0,
-                    cancel_check=cancel_check,
-                )
-            except CancellationError:
-                raise
-            except (OSError, ValueError, RuntimeError, requests.RequestException) as exc:
-                outcome = chapter_failure(exc)
-            else:
-                if not refreshed:
-                    outcome = ChapterOutcome(
-                        "waiting",
-                        message="Waiting for Plex to analyse the file before adding chapter thumbnails",
-                        retryable=True,
-                    )
-                else:
-                    published = publish_server(publisher.server_id, item_plans)
-                    outcome = combined([item_outcome for item_outcome, _ in published])
-                    publisher_changed = any(item_changed for _, item_changed in published)
-            changed = changed or publisher_changed
-        publisher.artifacts = {
-            "bif": {"status": publisher.status.value},
-            "chapters": {**outcome.to_dict(), "updated": publisher_changed},
-        }
-        if outcome.status in {"waiting", "pending", "failed"}:
-            publisher.status = (
-                PublisherStatus.PUBLISHED_PENDING_CHAPTERS
-                if outcome.status in {"waiting", "pending"}
-                else PublisherStatus.PUBLISHED_CHAPTERS_FAILED
+            outcome, publisher_changed = _make_server_chapters(
+                job,
+                publisher,
+                result.canonical_path,
+                item_plans,
+                phase_callback=phase_callback,
+                pause_check=pause_check,
+                ffmpeg_threads_override=ffmpeg_threads_override,
             )
-            publisher.message = f"Preview ready; chapters {outcome.status}: {outcome.message}"
-            incomplete = True
-        elif publisher_changed and publisher.status is PublisherStatus.SKIPPED_OUTPUT_EXISTS:
-            publisher.status = PublisherStatus.PUBLISHED
-            publisher.message = "Preview ready; chapter thumbnails ready"
-    if result.status is MultiServerStatus.FAILED:
-        # The chapter outcome is on Plex's own row; the file stays failed for the server that has no preview.
-        return result
-    if changed:
-        result.status = MultiServerStatus.PUBLISHED
-    rewritten = None
-    if incomplete:
-        rewritten = "Previews ready; chapter thumbnails incomplete"
-    elif changed and scrubbers_existed:
-        # Counted as generated, so say the scrubber previews were reused rather than regenerated (#436).
-        rewritten = "Chapter thumbnails updated; previews already existed"
-    elif changed:
-        rewritten = "Previews and chapter thumbnails ready"
-    if rewritten is not None:
-        result.message = with_folder_reasons(
-            with_cut_short_note(rewritten, result.status, result.cut_short_s), result.publishers
-        )
+            changed = changed or publisher_changed
+        incomplete = _record_chapters(publisher, outcome, publisher_changed) or incomplete
+    # A file failed for a server with no preview stays failed; the chapter outcome is on Plex's own row.
+    if result.status is not MultiServerStatus.FAILED:
+        _rewrite_for_chapters(result, changed=changed, incomplete=incomplete)
     return result

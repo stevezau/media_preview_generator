@@ -12,7 +12,7 @@ import pytest
 
 from media_preview_generator.output import EmbyBifAdapter, JellyfinTrickplayAdapter, PlexBundleAdapter
 from media_preview_generator.output.factory import resolve_frame_interval
-from media_preview_generator.processing import preview_publish, preview_sources
+from media_preview_generator.processing import preview_frames, preview_publish, preview_sources
 from media_preview_generator.processing.ffmpeg_exits import CancellationError
 from media_preview_generator.processing.frame_cache import FrameCache, get_frame_cache, reset_frame_cache
 from media_preview_generator.processing.multi_server import process_canonical_path
@@ -138,7 +138,7 @@ class Run:
             cache_call("get"),
             cache_call("put"),
             cache_call("invalidate"),
-            patch.object(preview_publish, "generate_images", extract),
+            patch.object(preview_frames, "generate_images", extract),
             patch.object(preview_publish, "cleanup_orphaned_outputs", lambda *a, **k: run.note("cleanup")),
             patch.object(PlexServer, "unshown_item", lambda *a, **k: None),
         ]

@@ -49,7 +49,7 @@ def _run(config, tmp_path, extract, *, node=None):
     # A placed worker's extraction goes to its node through ``remote_ops``, not to the local generator.
     target = "remote_ops.generate_images" if node else "generate_images"
     with (
-        patch(f"media_preview_generator.processing.preview_publish.{target}", side_effect=extract),
+        patch(f"media_preview_generator.processing.preview_frames.{target}", side_effect=extract),
         placed_on(node),
     ):
         return process_canonical_path(canonical_path=str(media_file), registry=emby_registry(tmp_path), config=config)
