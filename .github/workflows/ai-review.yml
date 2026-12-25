@@ -7,6 +7,8 @@ name: AI review
 # scripts/ai_review.py imports it), each as a separate model call, and passes only when every expected
 # reviewer returned a valid result with no high-severity finding. safety-review runs on opus when a changed path is
 # in review_paths.OPUS_SAFETY_PATHS.
+# A diff over SLICE_BYTES (scripts/ai_review.py) is cut into slices, one review job per reviewer and slice, four at a
+# time; every one of them has to return a valid result.
 # A release pull request (dev into main, from this repository) gets architecture-review alone and is exempt from the
 # gate-files rule below: those changes already passed this check on dev.
 #
@@ -145,8 +147,11 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
+      # A large diff makes many slices; more at once would run into the subscription's rate limit.
+      max-parallel: 4
       matrix:
-        reviewer: ${{ fromJSON(needs.select.outputs.reviewers) }}
+        # One entry per reviewer and diff slice: {reviewer, slice, slices}.
+        include: ${{ fromJSON(needs.select.outputs.reviewers) }}
     env:
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
       DISABLE_TELEMETRY: "1"
@@ -170,12 +175,13 @@ jobs:
       - name: Write the placeholder result
         env:
           REVIEWER: ${{ matrix.reviewer }}
+          SLICE: ${{ matrix.slice }}
           ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
           [[ "$ATTEMPT" =~ ^[0-9]+$ ]] || { echo "::error::run_attempt is not a number"; exit 1; }
           mkdir -m 700 "$RUNNER_TEMP/ai-review"
-          echo '{}' > "$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json"
+          echo '{}' > "$RUNNER_TEMP/ai-review/$REVIEWER.$SLICE.$ATTEMPT.json"
       - id: secret
         env:
           TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -226,13 +232,14 @@ jobs:
         working-directory: pr
         env:
           REVIEWER: ${{ matrix.reviewer }}
+          SLICE: ${{ matrix.slice }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" prompt --agent "$REVIEWER" --base "$BASE" --head "$HEAD" \
-            --base-ref "$BASE_REF" --pr "$PR" --out "$RUNNER_TEMP/ai-review" >> "$GITHUB_OUTPUT"
+          python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" prompt --agent "$REVIEWER" --slice "$SLICE" \
+            --base "$BASE" --head "$HEAD" --base-ref "$BASE_REF" --pr "$PR" --out "$RUNNER_TEMP/ai-review" >> "$GITHUB_OUTPUT"
       - id: review
         name: Review (Read, Grep and Glob only)
         if: steps.secret.outputs.present == 'true'
@@ -243,6 +250,7 @@ jobs:
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
           MODEL: ${{ steps.prompt.outputs.model }}
           REVIEWER: ${{ matrix.reviewer }}
+          SLICE: ${{ matrix.slice }}
           ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -uo pipefail
@@ -254,10 +262,10 @@ jobs:
             --disallowedTools "Read(//proc/**),Read(//sys/**),Read(./.git/config),Grep(//proc/**),Grep(//sys/**),Glob(//proc/**),Glob(//sys/**),Read(//dev/**),Grep(//dev/**),Glob(//dev/**),Grep(./.git/config),Glob(./.git/config)" \
             --strict-mcp-config --setting-sources "" --no-session-persistence --output-format json \
             --json-schema "$(cat "$RUNNER_TEMP/ai-review/schema.json")" \
-            < "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json" || {
+            < "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/$REVIEWER.$SLICE.$ATTEMPT.json" || {
             # The CLI reports its failure (auth, limits) in the JSON, which would otherwise go unseen.
             jq -r 'select(.is_error) | "::error::Claude call failed: " + (.result | tostring | .[0:200])' \
-              "$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json" 2>/dev/null | tr -cd '[:print:]' || true
+              "$RUNNER_TEMP/ai-review/$REVIEWER.$SLICE.$ATTEMPT.json" 2>/dev/null | tr -cd '[:print:]' || true
           }
           exit 0
       - name: Verify high-severity findings (Read, Grep and Glob only)
@@ -268,13 +276,14 @@ jobs:
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
           MODEL: ${{ steps.prompt.outputs.model }}
           REVIEWER: ${{ matrix.reviewer }}
+          SLICE: ${{ matrix.slice }}
           ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -uo pipefail
           [[ "$ATTEMPT" =~ ^[0-9]+$ ]] || { echo "::error::run_attempt is not a number"; exit 0; }
           # Each high finding is re-checked once. Only a clear "not confirmed" removes it; any error leaves it.
-          python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" verify --reviewer "$REVIEWER" --attempt "$ATTEMPT" \
-            --model "$MODEL" --out "$RUNNER_TEMP/ai-review" \
+          python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" verify --reviewer "$REVIEWER" --slice "$SLICE" \
+            --attempt "$ATTEMPT" --model "$MODEL" --out "$RUNNER_TEMP/ai-review" \
             --cli "$GITHUB_WORKSPACE/gate/tools/issue-bot/node_modules/.bin/claude" || true
           exit 0
       # Lets the check say why the reviewer never ran. The file stays an invalid result, so the check still fails.
@@ -283,17 +292,18 @@ jobs:
         env:
           STEPS: ${{ toJSON(steps) }}
           REVIEWER: ${{ matrix.reviewer }}
+          SLICE: ${{ matrix.slice }}
           ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
           jq -cn --argjson steps "$STEPS" \
             '{failed_step: ([$steps | to_entries[] | select(.value.outcome == "failure") | .key][0])}' \
-            > "$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json"
+            > "$RUNNER_TEMP/ai-review/$REVIEWER.$SLICE.$ATTEMPT.json"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ai-review-${{ matrix.reviewer }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ai-review/${{ matrix.reviewer }}.${{ github.run_attempt }}.json
+          name: ai-review-${{ matrix.reviewer }}-${{ matrix.slice }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ai-review/${{ matrix.reviewer }}.${{ matrix.slice }}.${{ github.run_attempt }}.json
           if-no-files-found: ignore
           overwrite: true
           retention-days: 7
