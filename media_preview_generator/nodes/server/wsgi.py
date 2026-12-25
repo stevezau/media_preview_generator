@@ -29,6 +29,7 @@ from typing import Any
 from loguru import logger
 
 from ...worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
+from ..protocol import DEFAULT_PORT
 from .app import (
     CONTAINER_SETTINGS,
     EXTENSION,
@@ -42,7 +43,6 @@ from .identity import caller_key, caller_network
 
 # Every interface: the app on another machine is the whole point.
 DEFAULT_HOST = "0.0.0.0"  # nosec B104
-DEFAULT_PORT = 9494
 DEFAULT_THREADS = 16
 # A connection with no whole request for this long is closed: one sending a request slowly can't keep its slot.
 CHANNEL_TIMEOUT_S = 60
