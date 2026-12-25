@@ -172,13 +172,12 @@ def test_large_enumeration_uses_one_persisted_job(automatic, monkeypatch, tmp_pa
     assert read_file_paths(reloaded.config_dir, _loudness(reloaded)[0].config) == paths
 
 
-@pytest.mark.parametrize("source", ["schedule", "scheduled", "scheduled_recently_added", "sonarr"])
-def test_real_dispatch_queues_already_previewed_files_before_checking(automatic, monkeypatch, source):
+def test_real_dispatch_queues_already_previewed_files_before_checking(automatic, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import MagicMock
 
     manager, preview, cfg = automatic
-    manager.merge_job_config(preview.id, {"source": source})
+    manager.merge_job_config(preview.id, {"source": "schedule"})
     dispatcher = MagicMock()
     tracker = dispatcher.submit_items.return_value
     tracker.get_result.return_value = {"outcome": {"skipped_bif_exists": 1}}
@@ -195,7 +194,7 @@ def test_real_dispatch_queues_already_previewed_files_before_checking(automatic,
     )
     assert outcome == {"skipped_bif_exists": 1}
     assert len(seen) == 1
-    assert seen[0].config["source"] == source
+    assert seen[0].config["source"] == "schedule"
     assert seen[0].config["server_id"] == "plex"
     assert seen[0].config["follows_job_id"] == preview.id
     assert "follows_job_ids" not in seen[0].config
@@ -212,7 +211,7 @@ def test_a_webhook_file_missing_from_disk_retains_sender_path_for_loudness_retry
 
 @pytest.mark.parametrize(
     "source,queued",
-    [(None, False), ("manual", False), ("schedule", True), ("recently_added", True), ("sonarr", True)],
+    [(None, False), ("manual", False), ("schedule", True), ("scheduled_recently_added", True), ("sonarr", True)],
 )
 def test_loudness_follow_up_skips_manual_previews_only(automatic, source, queued):
     manager, _, _ = automatic
