@@ -4,6 +4,7 @@ import pytest
 
 from media_preview_generator.web.app import socketio
 from media_preview_generator.web.settings_manager import get_settings_manager
+from tests.sign_in import sign_in
 
 LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
@@ -19,8 +20,7 @@ LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 )
 def test_a_logs_socket_receives_its_level_and_above(flask_app, client, saved_level, chosen, received):
     get_settings_manager().set("log_level", saved_level)
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
+    sign_in(client)
     socket = socketio.test_client(flask_app, namespace="/logs", flask_test_client=client)
     for level in chosen:
         socket.emit("set_level", {"level": level}, namespace="/logs")

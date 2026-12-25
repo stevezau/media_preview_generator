@@ -351,6 +351,20 @@ class TestReconcile:
         pool = WorkerPool(0, 0, [])
         pool.reconcile_groups(node_groups(), [])
         assert "ngpu" not in by_member(pool)
+        rows = {row["member_id"]: row for row in pool.member_snapshots()}
+        assert rows["ngpu"]["reason"] == "GPU failed its test on this node"
+
+    @pytest.mark.parametrize("status", ["failed", ""])
+    def test_a_lost_gpu_of_two_gets_zero_and_the_other_keeps_its_workers(self, registry, status):
+        registry.put("tower", state=STATE_GPU_LOST, gpus=(NODE_GPU, {**NODE_GPU, "device": "cuda:1", "status": status}))
+        registry._capacity["tower"] = NodeCapacity(cpu=True, gpu=True, reason="")
+        groups = [
+            group("g1", member("g0", "gpu", "cuda:0", node="tower"), member("g1m", "gpu", "cuda:1", node="tower"))
+        ]
+        hardware = read_node_hardware(member_policies(groups))
+        healthy, lost = (hardware.member(p) for p in member_policies(groups))
+        assert healthy.available
+        assert (lost.available, lost.reason) == (False, "GPU failed its test on this node")
 
     def test_removed_node_reads_as_node_removed(self, registry):
         pool = WorkerPool(0, 0, [])

@@ -148,7 +148,7 @@ The docs are also a website: **[mediapreviewgenerator.dev](https://mediapreviewg
 | --- | --- |
 | [Getting started](https://mediapreviewgenerator.dev/getting-started/) | Docker, GPUs, mounts, Unraid, networking |
 | [Guides](https://mediapreviewgenerator.dev/guides/) | The web UI, webhooks, schedules, troubleshooting |
-| [Nodes](https://mediapreviewgenerator.dev/remote-nodes/) | Another machine's GPU, and Plex on another machine or Windows |
+| [Nodes](https://mediapreviewgenerator.dev/remote-nodes/) | Another machine's GPU, and Plex on another machine, Windows or macOS |
 | [Multi-server](https://mediapreviewgenerator.dev/multi-server/) | Plex, Emby and Jellyfin from one instance |
 | [Reference](https://mediapreviewgenerator.dev/reference/) | Every setting, environment variable and API endpoint |
 | [FAQ](https://mediapreviewgenerator.dev/faq/) | Windows, GPUs, RAM, skipped files |

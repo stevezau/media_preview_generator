@@ -437,7 +437,7 @@
             <div class="card-body">
                 <h2 class="setup-step-title">Security</h2>
 
-                <p class="setup-lead">
+                <p class="setup-lead" id="tokenLead">
                     Your access token signs in to this app. Pick a new one that differs from the generated token you used to sign in.
                 </p>
 
@@ -632,7 +632,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 select.innerHTML = '';
                 const option = document.createElement('option');
                 option.value = JSON.stringify(selectedServer);
-                option.textContent = `${selectedServer.name} (${selectedServer.uri})`;
+                option.textContent = `${selectedServer.name || 'Plex Server'} (${selectedServer.uri})`;
                 option.selected = true;
                 select.appendChild(option);
                 select.classList.remove('d-none');
@@ -854,7 +854,8 @@ document.addEventListener('DOMContentLoaded', function() {
         try {
             const data = await apiPost('/api/plex/libraries', { url, token, verify_ssl: verifySsl });
 
-            selectedServer = { manual: true, name: 'Plex Server', uri: url, verifySsl };
+            const name = await readPlexName(url, token, verifySsl);
+            selectedServer = { manual: true, name, uri: url, verifySsl };
             plexToken = token;
 
             isAuthenticated = true;
@@ -877,6 +878,18 @@ document.addEventListener('DOMContentLoaded', function() {
             this.innerHTML = '<i class="bi bi-plug me-1"></i>Test connection';
         }
     });
+
+    // The name the server gives itself, or '' so that saving leaves the default one. It never fails the connection:
+    // the libraries have already been read.
+    async function readPlexName(url, token, verifySsl) {
+        try {
+            const data = await apiPost('/api/plex/test', { url, token, verify_ssl: verifySsl });
+            return data.success && data.server_name !== 'Unknown Server' ? data.server_name : '';
+        } catch (error) {
+            console.warn("Couldn't read the Plex server's name", error);
+            return '';
+        }
+    }
 
     // =========================================================================
     // Step 2: Server & Libraries
@@ -1450,8 +1463,11 @@ document.addEventListener('DOMContentLoaded', function() {
     // Step 5: Security / Access Token
     //
     // Like Settings, Web Authentication: the current token is never shown, you set a new one. /api/setup/token-info
-    // only says whether an environment variable controls it.
+    // says whether an environment variable controls it, and whether it is still the one the app generated: only
+    // then must a new one be set.
     // =========================================================================
+
+    let tokenIsGenerated = true;
 
     async function loadTokenInfo() {
         try {
@@ -1462,6 +1478,12 @@ document.addEventListener('DOMContentLoaded', function() {
             } else {
                 document.getElementById('tokenEnvNotice').classList.add('d-none');
                 document.getElementById('customTokenSection').classList.remove('d-none');
+            }
+            tokenIsGenerated = data.generated !== false;
+            if (!tokenIsGenerated) {
+                document.getElementById('tokenLead').textContent = 'Your access token signs in to this app. Leave both fields blank to keep it, or set a new one.';
+                document.getElementById('newToken').required = false;
+                document.getElementById('confirmToken').required = false;
             }
         } catch (error) {
             console.error('Failed to load token info:', error);
@@ -1510,7 +1532,9 @@ document.addEventListener('DOMContentLoaded', function() {
             const newToken = document.getElementById('newToken').value;
             const confirmToken = document.getElementById('confirmToken').value;
 
-            if (!envControlled && !(tokenAlreadySet && newToken === tokenAlreadySet && confirmToken === tokenAlreadySet)) {
+            const keepsToken = (!tokenIsGenerated && !newToken && !confirmToken)
+                || (tokenAlreadySet && newToken === tokenAlreadySet && confirmToken === tokenAlreadySet);
+            if (!envControlled && !keepsToken) {
                 if (!newToken || !confirmToken) {
                     tokenError.textContent = 'Set a new access token to finish.';
                     tokenError.classList.remove('d-none');

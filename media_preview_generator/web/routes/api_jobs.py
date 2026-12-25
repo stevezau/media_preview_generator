@@ -1827,21 +1827,18 @@ def get_job_file_results(job_id: str) -> Any:
             }
         )
 
-    # The per-job JSONL holds a capped number of rows for each outcome. Past the cap, one marker row
-    # (``truncated:<outcome>``, or plain ``truncated`` in older files) records that later rows were dropped. A marker
-    # is not a file, so it is reported in its own fields and left out of the rows and counts.
+    # The per-job JSONL holds a capped number of rows for each outcome. Past the cap, one ``truncated:<outcome>``
+    # marker row records that later rows were dropped. A marker is not a file, so it is reported in its own fields and
+    # left out of the rows and counts.
     files: list[dict] = []
-    truncated_outcomes_set: set[str] = set()
-    list_truncated = False
+    truncated: set[str] = set()
     for row in job_manager.get_file_results(job_id):
         kind, _, outcome = str(row.get("outcome", "")).partition(":")
-        if kind != "truncated":
+        if kind == "truncated":
+            truncated.add(outcome)
+        else:
             files.append(row)
-            continue
-        list_truncated = True
-        if outcome:
-            truncated_outcomes_set.add(outcome)
-    truncated_outcomes = sorted(truncated_outcomes_set)
+    truncated_outcomes = sorted(truncated)
     processed_total = sum((job.progress.outcome or {}).values()) if job.progress else 0
 
     filtered = files
@@ -1868,7 +1865,7 @@ def get_job_file_results(job_id: str) -> Any:
             "filtered_count": filtered_count,
             "total": len(files),
             "processed_total": processed_total,
-            "list_truncated": list_truncated,
+            "list_truncated": bool(truncated_outcomes),
             # Which outcomes hit their cap on this job; empty when none did.
             "truncated_outcomes": truncated_outcomes,
             "page": page,

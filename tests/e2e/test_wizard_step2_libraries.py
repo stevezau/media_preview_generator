@@ -132,3 +132,12 @@ class TestLibraryPicker:
         assert calls == ["save", "/servers/plex-1/refresh-libraries"]
         assert [set(pick) for pick in picks] == [{"id", "name", "type"}]
         assert all(picks[0].values())
+
+    def test_a_server_connected_by_hand_is_saved_under_its_own_name(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        mocks = mock_wizard(wizard_page)
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+
+        (saved,) = [body for body in mocks.settings_saved if "plex_url" in body]
+        assert saved["plex_name"] == "Attic Plex"

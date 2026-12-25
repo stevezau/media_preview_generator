@@ -16,6 +16,7 @@ from media_preview_generator.web.app import create_app
 from media_preview_generator.web.routes._helpers import limiter
 from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
 from tests.conftest import write_bif as _write_bif
+from tests.sign_in import sign_in
 
 TOKEN = "test-token-12345678"
 EMBY_KEY = "emby-key-SECRET-4242"
@@ -102,8 +103,7 @@ def client(app):
 
 @pytest.fixture
 def authed_client(client):
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
+    sign_in(client)
     return client
 
 

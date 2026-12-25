@@ -9,8 +9,12 @@ import json
 import logging  # stdlib logging only — required to mute werkzeug's own logger; app code must use loguru
 import os
 import secrets
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 from flask import Flask, abort, jsonify, redirect, render_template, request, url_for
 from flask_cors import CORS
@@ -262,6 +266,74 @@ def _prewarm_caches() -> None:
 
     threading.Thread(target=_warm_gpu, name="prewarm-gpu", daemon=True).start()
     threading.Thread(target=_warm_version, name="prewarm-version", daemon=True).start()
+
+
+# The first wait before asking plex.tv again, doubling up to the longest one.
+_PLEX_WEBHOOK_RETRY_S = 60
+_PLEX_WEBHOOK_RETRY_MAX_S = 3600
+
+
+def _start_plex_webhook_secret_move() -> None:
+    """Move Plex webhooks still registered with another token (the access token) onto the webhook secret.
+
+    Runs in the background and keeps trying while plex.tv doesn't answer. The old URL keeps working meanwhile.
+    """
+
+    def _move() -> None:
+        from .settings_manager import get_settings_manager
+
+        wait = _PLEX_WEBHOOK_RETRY_S
+        while True:
+            try:
+                if _plex_webhooks_use_the_secret(get_settings_manager()):
+                    return
+            except Exception:
+                logger.exception("Couldn't check the Plex webhooks registered on plex.tv")
+            time.sleep(wait)
+            wait = min(wait * 2, _PLEX_WEBHOOK_RETRY_MAX_S)
+
+    threading.Thread(target=_move, name="plex-webhook-secret", daemon=True).start()
+
+
+def _plex_webhooks_use_the_secret(settings: Any) -> bool:
+    """Re-register the Plex webhooks plex.tv lists with a token other than the webhook secret.
+
+    Args:
+        settings: The settings manager.
+
+    Returns:
+        True when there is nothing left to do. False when plex.tv didn't answer, or a webhook was just re-registered
+        and has still to be seen with the secret.
+    """
+    from . import plex_webhook_registration as pwh
+    from .routes.api_plex_webhook import server_token, stored_webhook_url
+    from .routes.api_settings import _reregister_plex_webhooks_after_secret_rotation
+
+    secret = (settings.get("webhook_secret") or "").strip()
+    outdated = False
+    for entry in settings.get("media_servers") or []:
+        if not isinstance(entry, dict) or (entry.get("type") or "").lower() != "plex":
+            continue
+        token, url = server_token(entry), stored_webhook_url(entry)
+        if not token or not url:
+            continue
+        try:
+            listed = pwh.list_webhooks(token)
+        except pwh.PlexWebhookError as exc:
+            # plex.tv unreachable, or an error it may not repeat. A rejected token or no Plex Pass won't change.
+            if exc.reason in ("network_error", "unknown"):
+                logger.debug("Couldn't list the Plex webhooks yet: {}", exc)
+                return False
+            logger.warning("Couldn't check the Plex webhook of {!r}: {}", entry.get("name") or entry.get("id"), exc)
+            continue
+        outdated = outdated or any(
+            pwh._base_url(webhook) == pwh._base_url(url) and parse_qs(urlparse(webhook).query).get("token") != [secret]
+            for webhook in listed
+        )
+    if not outdated:
+        return True
+    _reregister_plex_webhooks_after_secret_rotation(settings)
+    return False
 
 
 def _start_node_registry() -> None:
@@ -896,6 +968,18 @@ def create_app(config_dir: str | None = None) -> Flask:
 
         return {"navbar_version": navbar_version_info()}
 
+    @app.context_processor
+    def _inject_plex_requirements() -> dict[str, str]:
+        from ..markers.publishers.plex_db import MIN_PMS_LABEL
+        from ..servers.loudness_readiness import LOUDNESS_NODE_VERSION
+        from ..voice.guard import VOICE_AGENT_VERSION
+
+        return {
+            "plex_min_version": MIN_PMS_LABEL,
+            "loudness_node_version": LOUDNESS_NODE_VERSION,
+            "voice_node_version": VOICE_AGENT_VERSION,
+        }
+
     _load_history_from_disk()
 
     _install_csrf_protection(app)
@@ -939,6 +1023,7 @@ def create_app(config_dir: str | None = None) -> Flask:
     on_shutdown(_shutdown_scheduler, name="scheduler")
 
     _start_node_registry()
+    _start_plex_webhook_secret_move()
 
     # Log token on startup
     log_token_on_startup()

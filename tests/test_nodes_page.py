@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from tests.signed_in import sign_in
@@ -51,6 +53,17 @@ class TestNodesPage:
         assert 'class="dropdown-item active" href="/nodes"' in body
         settings_toggle = body.split('id="navSettingsDropdown"')[0].rsplit("<a ", 1)[1]
         assert "active" in settings_toggle
+
+    def test_the_navbar_settings_list_and_the_sidebar_name_and_group_the_sections_alike(self, authenticated_client):
+        body = authenticated_client.get("/settings").get_data(as_text=True)
+        menu = body.split('id="navSettingsMenu"', 1)[1].split("</ul>", 1)[0]
+        sidebar = body.split('id="settings-sidebar"', 1)[1].split("</nav>", 1)[0]
+
+        menu_groups = re.findall(r'class="dropdown-header">([^<]+)<', menu)
+        assert menu_groups == re.findall(r'class="settings-nav-group">([^<]+)<', sidebar)
+        menu_names = re.findall(r"<b>([^<]+)</b>", menu)
+        assert menu_names == [name.strip() for name in re.findall(r"</i>([^<]+)", sidebar)]
+        assert "Processing options" in menu_names
 
     def test_other_pages_do_not_mark_nodes_current(self, authenticated_client):
         body = authenticated_client.get("/servers").get_data(as_text=True)

@@ -33,6 +33,7 @@ from flask.testing import FlaskClient
 from playwright.sync_api import BrowserContext, Page, Route, expect
 
 from media_preview_generator.library_health.store import HealthStore
+from tests.sign_in import sign_in
 
 from ._backend import TOKEN
 from ._helpers import (
@@ -342,8 +343,7 @@ def served_app(tmp_path, monkeypatch) -> Iterator[Flask]:
 def signed_in_client(served_app: Flask) -> FlaskClient:
     """A test client of ``served_app`` whose session is signed in; ``_helpers.sign_in`` hands it to the browser."""
     client = served_app.test_client()
-    with client.session_transaction() as session:
-        session["authenticated"] = True
+    sign_in(client)
     return client
 
 

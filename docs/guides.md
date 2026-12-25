@@ -119,10 +119,12 @@ creates when new media arrives: webhooks from Sonarr, Radarr, Plex, Emby and Jel
 default is **High**, so a freshly imported episode is processed within one file of arriving even while a full scan runs.
 Set it to **Normal** for strict first-come, first-served order.
 
-Manual and scheduled full scans keep the priority you gave them. A new **Previews** job starts at **Normal**.
-**Intro & Credits**, **Plex loudness** and **Plex voice activity** jobs start at **Low**. A schedule follows the incoming
-setting while its **Job priority** is **Default (from Settings)**, the value new schedules start on. Pick High, Normal or
-Low to pin that schedule instead.
+Manual jobs keep the priority you give them. A new **Previews** job starts at **Normal**. **Intro & Credits**,
+**Plex loudness** and **Plex voice activity** jobs start at **Low**.
+
+A schedule's **Priority** starts on **Default**. In a **Recently added** schedule, previews then use
+**Incoming job priority**. In a **Whole library** schedule, previews run at **Normal**. In both, the other job types
+run at **Low**. Pick **High**, **Normal** or **Low** to fix that schedule's priority.
 
 ### Process a file or folder
 
@@ -193,8 +195,8 @@ the **Automation** page, under **Schedules**. **Add schedule** asks for:
   Recently added makes previews only if Previews is ticked, then adds the other ticked job types for the files it finds.
 - **When**: **Specific time**, **Interval** or **Cron expression**.
 - **Stop time** (optional): pauses the schedule's running jobs at that time of day.
-- **Job priority**, and for a whole library **Processing order** (Previews, loudness and voice activity) and the same media filters as
-  **Start new job**.
+- **Priority** (see [Letting new imports jump the queue](#letting-new-imports-jump-the-queue)), and for a whole library
+  **Processing order** (Previews, loudness and voice activity) and the same media filters as **Start new job**.
 
 #### Built-in jobs
 
@@ -440,22 +442,22 @@ The Plex webhook and the Recently added scan are set up under **Servers → Edit
 
 ### Inspector
 
-**Tools → Inspector** shows one film or episode on one page: its preview frames, where its intro and credits are on each
+**Tools → Inspector** shows one film or episode on one page: its preview thumbnails, where its intro and credits are on each
 server, the loudness measurements Plex reports for its audio tracks, and whether Plex has its voice activity.
 
 - **Search.** Results appear as you type, from every server (or the one picked in the dropdown). A film several servers have
-  is one row. Each row says whether the preview is ready (and how many frames it has) and what Intro & Credits has for it:
+  is one row. Each row says whether the preview is ready (and how many thumbnails it has) and what Intro & Credits has for it:
   **Intro + credits**, **Intro only**, **Credits only**, **Credits set** (films), **Not checked yet** or **Nothing found**.
   A TV show opens in place: pick the season, then the episode, each with its own state. A path starting with `/` opens that
   file directly. Choosing a file folds the results away, and **Results for “…”** brings them back.
 - Links. `/inspector?path=<file>` opens a file and can be bookmarked. The eye button on a job's file rows opens the
   Inspector on that file.
-- The file. Four tiles show what your servers show, what the app found, the preview (how many frames, how far apart,
+- The file. Four tiles show what your servers show, what the app found, the preview (how many thumbnails, how far apart,
   and where it stops if it is shorter than the video), and when Intro & Credits last checked it.
-- **Timeline.** One strip of every preview frame, each labelled with its time. Scroll it, drag it, use **‹ ›** to step ten
-  frames, or click the bar above it to jump. **Jump to** goes straight to the intro, the credits or a server's own markers.
+- **Timeline.** One strip of every preview thumbnail, each labelled with its time. Scroll it, drag it, use **‹ ›** to step ten
+  thumbnails, or click the bar above it to jump. **Jump to** goes straight to the intro, the credits or a server's own markers.
   Under the strip, on the same scale, **Found by this app** shows the app's intro (blue) and credits (orange), then one row per server
-  shows what that server gives viewers: this app's markers tinted, a server's own markers outlined in grey. Click a frame to
+  shows what that server gives viewers: this app's markers tinted, a server's own markers outlined in grey. Click a thumbnail to
   see it large. **←** / **→** step and **Esc** closes. Places the preview doesn't cover say **No preview**.
 - **How it was decided** lists every source, what it found and whether it was used. **On your servers** says, per server,
   what it shows, its Intro & Credits state and its preview. **File locations** opens to each preview's path (Plex's bundle
@@ -478,7 +480,8 @@ server, the loudness measurements Plex reports for its audio tracks, and whether
 
 - **Use this app's markers for this file** sends this app's Intro & Credits markers to every server, replacing the ones a server
   detected itself even when it is set to keep its own. The file is read again as a job. The entry then reads **Keep the
-  server's markers for this file**, which goes back to each server's setting.
+  server's markers for this file**, which goes back to each server's setting. Markers already sent stay until the server
+  detects its own again.
 - **Remove Plex's markers** (one entry per Plex server showing markers it made itself, named after the server)
   deletes those markers from Plex's database and reads the file again. Markers this app sent stay. It needs Plex database writes confirmed on **Servers** and
   a Plex database node on version 1.2.3 or newer when Plex runs on another machine. Plex may detect its own again the next
@@ -488,7 +491,7 @@ server, the loudness measurements Plex reports for its audio tracks, and whether
 - **Delete preview** removes this app's preview from every server that has one. A preview a server made itself stays, and
   nothing is made again until the next job.
 
-Preview frames are 2 to 10 seconds apart, too coarse to place an edge, so **Adjust** reads frames one second apart straight
+Preview thumbnails are 2 to 10 seconds apart, too coarse to place an edge, so **Adjust** reads frames one second apart straight
 from the video. Only a file the app already knows is read. Frames are read on the CPU, and HDR10 and HLG frames are
 tone-mapped like the previews. Dolby Vision Profile 5 frames aren't, so their colours look off. Nothing is written next to
 your media.
@@ -613,9 +616,9 @@ The web interface signs in with an access token. It comes from one of three plac
 A media server token, API key or password inside an error shows as `****` in the app log (tracebacks included), in a job's
 error and log, and in the Files panel.
 
-If a button says the page's security token is out of date, reload the page. **Sign out** signs out this browser only. Other
-browsers stay signed in, even after you change the token. To sign every browser out, delete `flask_secret.key` from the
-config folder (or change `FLASK_SECRET_KEY`, if you set it) and restart the container.
+If a button says the page's security token is out of date, reload the page. **Sign out** signs out this browser only.
+Changing the access token signs out every browser. The browser that sets the token in the setup wizard, or restores a
+full backup, stays signed in.
 
 Scripts send the token in a header on every request. Signing in once with `POST /api/auth/login` and reusing the cookie
 doesn't work for changes:
@@ -688,7 +691,8 @@ docker run -d --name media-preview-node -p 9494:9494 \
 
 The node card shows its state: **Ready**, **Connecting…** (not checked yet), **Offline**, **Key refused**, **Update needed**,
 **FFmpeg missing**, **Temp folder problem**, **Access problem**, **GPU lost**, **Added twice** (the same machine at two
-addresses) or **Turned off**. Only a ready node gets work. A node that lost its GPU keeps its CPU workers. Each node also
+addresses) or **Turned off**. Only a ready node gets work. A node that lost a GPU pauses only that GPU's workers:
+its other GPUs and its CPU workers keep running. Each node also
 has its own **Setup Health** and **Log** tabs.
 
 If a node goes away mid-file, the file goes back to the line and runs on another worker. A file the node can't see at its
@@ -790,7 +794,8 @@ processes only the imported files, after a delay that gives your media server ti
 
 Webhooks authenticate with your access token by default. You can set a separate **webhook secret** instead:
 
-1. On **Automation → Triggers**, click **Generate** next to **Webhook secret**. It saves automatically.
+1. On **Automation → Triggers**, click **Generate** next to **Webhook secret**, which saves it. To choose your own, type
+   it and click **Save secret**. When a secret is already set, the app asks before replacing it.
 2. Use the secret wherever these steps say token.
 
 In Radarr and Sonarr, leave **Username** empty and put the token or webhook secret in **Password**, which works in all
@@ -992,9 +997,9 @@ To set it up:
 
 Plex sends an event whenever a new item is added, and the app creates a job for that Plex server only. For your other
 servers, use their own webhooks or the `/api/webhooks/incoming` URL.
-**Register with Plex** adds your webhook secret, or your access token when no secret is set, to the stored URL as `?token=…`.
-Saving a new webhook secret updates the registered URL by itself. Click **Re-register with Plex** if the log says that
-failed, or after you change the access token while no webhook secret is set.
+**Register with Plex** adds your webhook secret to the stored URL as `?token=…`, and makes a secret first if you have
+none. The URL never holds your access token. Saving a new webhook secret updates the registered URL by itself, and so does
+the next start for a webhook registered with another token. Click **Re-register with Plex** if the log says that failed.
 
 ### Recently added scan<a id="option-b--recently-added-scanner-universal"></a>
 
@@ -1117,9 +1122,9 @@ How a file is decided:
 
 Markers already on a Plex, Jellyfin or Emby server only confirm another source. They never publish on their own. They can
 shorten a skip (a later intro start, an earlier credits end), or take an intro's start back to where another source has
-it. Plex keeps one marker set per item, so when a Plex
-item has another version whose length differs from this file's by more than 2 seconds, that server's markers aren't used for
-this file. If you lose or reset the app's config folder, or remove and add the Plex server again, markers this app wrote to
+it. When credits are already decided, credits a server marks again after a scene are added to them. Plex keeps one
+marker set per item, so when a Plex item has another version whose length differs from this file's by more than 2
+seconds, that server's markers aren't used for this file. If you lose or reset the app's config folder, or remove and add the Plex server again, markers this app wrote to
 Plex before that read back as Plex's own for those files. They can shorten a marker, be the second opinion that publishes
 one, or keep one from being written. When you remove another plugin's markers from Jellyfin, use **Re-detect** on the file
 so they stop counting.
@@ -1388,7 +1393,8 @@ read its length.
   straight away. It publishes nothing.
 - Your marker wins over **Keep Plex's** and **Keep Emby's**. The server's row says so, and the Inspector says it before you
   save.
-- Recap and preview markers a job decided stay editable in Adjust. Only Jellyfin shows them. On Emby before 4.11.0.14, an
+- Recap markers a job decided, and preview markers you added, stay editable in Adjust. A preview marker comes only from
+  your own edit: detection never makes one. Only Jellyfin shows recaps and previews. On Emby before 4.11.0.14, an
   edited credits end is accepted, but Emby's Skip Credits always skips to the end of the file, and the message after saving
   says so.
 
@@ -1493,8 +1499,8 @@ them. Setup Health shows a row for it (see [Setup Health](guides/previews-readin
 
 Jellyfin has no core API for markers. The **Media Preview Bridge** plugin, the same one used for trickplay, also handles
 markers. The Processing tab's status block shows whether it's installed, its version, and an **Install** / **Update** button
-that works like the trickplay install. Markers show as Skip Intro, Skip Credits, Skip Recap or Skip Preview, depending on what
-was decided.
+that works like the trickplay install. Markers show as Skip Intro, Skip Credits or Skip Recap, depending on what
+was decided, and as Skip Preview for a preview you added in the Inspector.
 
 ### Emby: the Media Preview Bridge for Emby plugin
 
@@ -1623,8 +1629,8 @@ the season's other episodes should get. They are checked again when an Intro & C
 
 ### Reading an Intro & Credits job's log
 
-A job starts with one line saying how many files it checks and why it ran: a webhook, a season job, a re-check after an
-update, a schedule, or a Re-detect you asked for. Each step of each file is then logged as it happens. A file opens with a
+A job starts with one line saying how many files it checks and why it ran: a webhook, a season job, a schedule, or a
+Re-detect you asked for. Each step of each file is then logged as it happens. A file opens with a
 line naming it, and every later line of that file starts with its title, so files checked at the same time can share the log.
 Every line starts with its date and time in the container's local time (its `TZ`, or the `/etc/localtime` you mounted). This
 is a film whose credit text a GPU worker read:
@@ -1698,7 +1704,8 @@ The first table covers what that check and Settings can report. The second cover
 | Log: "Credit text detection on \<device\>: CPU (\<reason\>)" although this host has a GPU | The GPU can't run text detection in this container (for example "Vulkan reports no hardware GPU"). Check the GPU is passed into the container the way previews use it. arm64 has no GPU path for credit text. |
 | Log: "Credits on \<device\>: read on the CPU until the app restarts…" (and a bell card "Credits are being read on the CPU") | This GPU read the accuracy-check test pictures differently from the CPU. Its workers read credit text on the CPU until the app restarts, and previews still use the GPU. If the log also mentions "GPU HANG", check the host's kernel log. On an Intel Tiger Lake or Alder Lake GPU, adding `i915.enable_guc=3` to the host's kernel options may fix it. On Unraid, add it to the `append` line of the flash drive's Syslinux config. On other Linux, put `options i915 enable_guc=3` in `/etc/modprobe.d/i915.conf` and rebuild the initramfs. Then reboot. When opening an issue, include the "Credit text details for a bug report" line. |
 | Log: "Credits on \<device\>: the GPU crashed (…) while reading credits" | That file is read on the CPU and the GPU is tried again after a wait that doubles with each failure in a row, up to 10 minutes. If it keeps failing, check the host's kernel log (`dmesg`) and include the "Credit text details for a bug report" line in an issue. |
-| Log: "Credits decoding on \<device\> doesn't match the reference decode…" | The GPU's decoded frames differ slightly from the CPU's, or it couldn't decode the test clip. Credits are still read on the GPU, and no fix is needed for the answers. For a decode error or timeout, check the GPU is passed into the container. If frames differ, open an issue with the line. |
+| Log: "Credits decoding on \<device\> doesn't match the reference decode…" | The GPU's decoded frames differ slightly from the CPU's, or it couldn't decode the test clip. Credits are still read on the GPU, and no fix is needed for the answers. For a decode error, check the GPU is passed into the container. If frames differ, open an issue with the line. |
+| Log: "Couldn't compare credits decoding on \<device\> with the CPU…" | The CPU couldn't decode the test clip, or the check timed out, so the GPU wasn't compared. Credits are still read on the GPU. |
 | Log: "Not fingerprinting \<episode\>: N earlier fingerprint ffmpegs are still stuck…" or "Not reading \<path\>: N earlier ffprobes are still stuck…" | Earlier reads stalled on the media mount. Check the mount (NFS or SMB) is responding. It clears on its own once the stuck reads finish, and the files are tried again on the next job. |
 | "Couldn't check this server's Intro & Credits status" or "Couldn't read this server's Intro & Credits state (…)" | Reload the page and check the logs for the error named in the message. One server's failure never blocks the rest of the page. |
 
@@ -1765,7 +1772,7 @@ your GPU:
 
 | Vendor | Notes |
 |---|---|
-| Intel iGPU / Arc | Uses Jellyfin's Dolby Vision patch. |
+| Intel iGPU / Arc | Uses OpenCL tone mapping (Jellyfin's Dolby Vision patch), which needs no Vulkan. |
 | NVIDIA | Uses CUDA when the container's FFmpeg has CUDA tone mapping with Dolby Vision support, as the FFmpeg in this app's image does. Falls back to Vulkan. See the warning below. |
 | AMD Radeon | Untested. |
 | Apple silicon (macOS worker node) | Uses VideoToolbox tone mapping in the FFmpeg the installer brings, on the node's GPU only. A CPU worker on the node fails Profile 5 files. If that FFmpeg is missing, Profile 5 files fail and the log says to run `install-worker.sh` again. |
@@ -1809,11 +1816,11 @@ to four Vulkan setups to force NVIDIA. Log lines about DRI symlinks or Vulkan pr
 | Job warning: "N file(s) still need attention after N retries, so no more retries are queued. The next scheduled scan will pick them up." | The media server hadn't added the file to its library by the last retry. | If you have a scheduled scan, it picks the file up once the server has it. Otherwise raise **Retry count** or **Initial retry delay** (**Settings → Processing options → Retry policy**), or check the file is under a library folder the server scans. |
 | Radarr or Sonarr can't reach the webhook URL | Network routing or hostname issue. | Use the host IP or a reachable Docker hostname (not `localhost`), then check the firewall and port `8080`. |
 | New jobs start after I paused | **Pause** wasn't used, or the page hasn't refreshed. | Use **Pause** in the **Workers** header. It is saved and stops files in progress. Reducing a worker group or closing worker hours instead lets current files finish. |
-| Dolby Vision Profile 5 previews have a green and purple tint, and the log warns that no working Vulkan device was found | The container can't reach a hardware Vulkan device, so the app skips Profile 5 tone mapping and extracts plain frames. | Pass an iGPU to the container with `--device /dev/dri:/dev/dri` (Intel or AMD). For NVIDIA set `NVIDIA_DRIVER_CAPABILITIES=all`, and if the previews are still tinted, also start the container with `--runtime=nvidia`. |
+| Dolby Vision Profile 5 previews have a green and purple tint, and the log warns that no working Vulkan device was found | The file was tone-mapped on a path that needs Vulkan (the CPU, AMD, or NVIDIA without CUDA tone mapping) and the container can't reach a hardware Vulkan device, so the app extracts plain frames. | Pass an iGPU to the container with `--device /dev/dri:/dev/dri` (Intel or AMD). For NVIDIA set `NVIDIA_DRIVER_CAPABILITIES=all`, and if the previews are still tinted, also start the container with `--runtime=nvidia`. |
 
 ### Debug logging
 
-For a persistent problem, open **Settings → Logging**, set **Log level** to `DEBUG` and click **Apply now**. You can
+For a persistent problem, open **Settings → Logging**, set **Log level** to `DEBUG`. It applies at once. You can
 also set `LOG_LEVEL=DEBUG` as an environment variable (it is read once, on first start).
 
 ---

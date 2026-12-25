@@ -278,7 +278,6 @@ class _PrefRow(NamedTuple):
     """What a preference's Setup Health row shows, besides its label and value."""
 
     check_id: str
-    docs_anchor: str
     tooltip: str
     explanation: str
     enable_body: str
@@ -717,7 +716,6 @@ class PlexServer(MediaServer):
             ),
             row=_PrefRow(
                 check_id="fsevent_updates",
-                docs_anchor="fsevent-updates",
                 tooltip="Plex watches your library folders for changes",
                 explanation=(
                     "<p>Plex watches your library folders and notices added, removed and renamed files as they "
@@ -747,7 +745,6 @@ class PlexServer(MediaServer):
             ),
             row=_PrefRow(
                 check_id="fsevent_partial",
-                docs_anchor="fsevent-partial",
                 tooltip="Scan only the folder that changed",
                 explanation=(
                     "<p>When Plex sees a change, it scans only the folder that changed instead of the whole "
@@ -774,7 +771,6 @@ class PlexServer(MediaServer):
             ),
             row=_PrefRow(
                 check_id="scheduled_scan",
-                docs_anchor="scheduled-scan",
                 tooltip="Periodic library scan as a safety net",
                 explanation=(
                     "<p>Plex scans your libraries at a fixed interval, whether or not it saw any changes.</p>"
@@ -887,6 +883,9 @@ class PlexServer(MediaServer):
             }
         }
 
+    def settable_flags(self) -> frozenset[str]:
+        return frozenset(pref.flag for pref in self._PLEX_RECOMMENDED_PREFS)
+
     def apply_flag_values(self, targets: list[FlagTarget]) -> dict[str, str]:
         """Set each ``(flag, value)`` pair explicitly on Plex's server-wide prefs.
 
@@ -902,7 +901,7 @@ class PlexServer(MediaServer):
         if not self._has_credentials():
             return {"_global": "Enter the Plex URL and token."}
 
-        offered = {pref.flag for pref in self._PLEX_RECOMMENDED_PREFS}
+        offered = self.settable_flags()
         results: dict[str, str] = {}
         for target in targets:
             pref_id = str(target.get("flag") or "")
@@ -942,7 +941,6 @@ class PlexServer(MediaServer):
         return {
             "id": "library_settings_read",
             "label": "Couldn't read this server's settings",
-            "docs_anchor": "library-settings",
             "tooltip": "This app couldn't read Plex's server-wide settings",
             "explanation": (
                 "<p>This app reads Plex's library scan settings to check that new files are picked up. Check the "
@@ -963,14 +961,12 @@ class PlexServer(MediaServer):
         return {
             "id": "connection",
             "title": "Connection",
-            "docs_anchor": "connection",
             "ok": connection_result.ok,
             "severity": "critical",
             "checks": [
                 {
                     "id": "reachable",
                     "label": "Plex reachable",
-                    "docs_anchor": "connection",
                     "tooltip": "This app can reach Plex and Plex accepted the token",
                     "explanation": (
                         "<p>This app asked Plex for its identity and got an answer. Every other check on "
@@ -997,14 +993,12 @@ class PlexServer(MediaServer):
         return {
             "id": "version",
             "title": "Server version",
-            "docs_anchor": "version",
             "ok": True,
             "severity": "info",
             "checks": [
                 {
                     "id": "server_version",
                     "label": f"Plex {version}" if version else "Plex version",
-                    "docs_anchor": "version",
                     "tooltip": "Any recent Plex release works",
                     "explanation": (
                         "<p>The version Plex reports. Any recent release works with this app, so there "
@@ -1040,7 +1034,6 @@ class PlexServer(MediaServer):
                     {
                         "id": pref.row.check_id,
                         "label": pref.label,
-                        "docs_anchor": pref.row.docs_anchor,
                         "tooltip": pref.row.tooltip,
                         "explanation": pref.row.explanation,
                         "ok": row_ok,
@@ -1056,7 +1049,6 @@ class PlexServer(MediaServer):
         return {
             "id": "library_settings",
             "title": "Library settings",
-            "docs_anchor": "library-settings",
             "ok": ok,
             "severity": "info" if ok else "recommended",
             "checks": checks,
@@ -1090,14 +1082,12 @@ class PlexServer(MediaServer):
         return {
             "id": "plex_config_folder",
             "title": "Plex config folder",
-            "docs_anchor": "plex-config-folder",
             "ok": folder_ok,
             "severity": "critical" if not folder_ok else "info",
             "checks": [
                 {
                     "id": "config_folder_writable",
                     "label": "Plex config folder is writable",
-                    "docs_anchor": "plex-config-folder",
                     "tooltip": "The folder where this app saves previews for Plex",
                     "explanation": (
                         "<p>This app saves previews under <code>&lt;config&gt;/Media/localhost/...</code> "
@@ -1152,7 +1142,6 @@ class PlexServer(MediaServer):
                 {
                     "id": "vendor_extraction_state",
                     "label": "Plex's own previews",
-                    "docs_anchor": "vendor-extraction",
                     "tooltip": "Stop Plex making its own previews",
                     "explanation": vendor_explanation,
                     "ok": False,
@@ -1178,7 +1167,6 @@ class PlexServer(MediaServer):
                     {
                         "id": f"vendor_extraction:{section_key}" if section_key else "vendor_extraction_state",
                         "label": f"{section_name}: Plex's own previews",
-                        "docs_anchor": "vendor-extraction",
                         "tooltip": "Stop Plex making its own previews on this library",
                         "explanation": vendor_explanation,
                         "ok": not extracting,
@@ -1230,7 +1218,6 @@ class PlexServer(MediaServer):
                     {
                         "id": f"vendor_extraction_unreadable:{section_key}",
                         "label": f"{section_name}: Plex's own previews",
-                        "docs_anchor": "vendor-extraction",
                         "tooltip": "This app couldn't read this library's setting",
                         "explanation": vendor_explanation,
                         "ok": False,
@@ -1250,7 +1237,6 @@ class PlexServer(MediaServer):
                     {
                         "id": "vendor_extraction_state",
                         "label": "Plex's own previews",
-                        "docs_anchor": "vendor-extraction",
                         "tooltip": "No libraries to audit yet",
                         "explanation": vendor_explanation,
                         "ok": True,
@@ -1269,7 +1255,6 @@ class PlexServer(MediaServer):
         return {
             "id": "vendor_extraction",
             "title": "Plex's own preview generation",
-            "docs_anchor": "vendor-extraction",
             "ok": vendor_section_ok,
             "severity": vendor_section_severity,
             "checks": vendor_checks,
@@ -1289,14 +1274,12 @@ class PlexServer(MediaServer):
         return {
             "id": "path_mappings",
             "title": "Path mappings",
-            "docs_anchor": "path-mappings",
             "ok": mappings_ok,
             "severity": "recommended" if not mappings_ok else "info",
             "checks": [
                 {
                     "id": "path_mappings_valid",
                     "label": f"{len(mapping_rows)} path mapping{'s' if len(mapping_rows) != 1 else ''} configured",
-                    "docs_anchor": "path-mappings",
                     "tooltip": "Each mapping must point at a folder that exists in this container",
                     "explanation": (
                         "<p>A path mapping turns the paths Plex reports (for example "

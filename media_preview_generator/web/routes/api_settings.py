@@ -17,6 +17,7 @@ from loguru import logger
 
 from ...config import VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
 from ...config.limits import SETTING_INT_RANGES, VALID_LOG_LEVELS
+from ...config.validation import plex_folder_layout
 from ...jobs import routing
 from ...markers.settings import mask_global
 from ...processing.retry_queue import DEFAULT_RETRY_COUNT
@@ -210,11 +211,14 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
         plex_index = len(media_servers) - 1
     plex_entry = dict(media_servers[plex_index])  # shallow copy so we don't mutate input
 
+    previous_url = str(plex_entry.get("url") or "").rstrip("/")
     if "plex_url" in payload:
         plex_entry["url"] = str(payload["plex_url"] or "").strip()
-    # The wizard names the server it picked; a blank name leaves the one the server has.
+    # The wizard names the server it picked; a blank name leaves the one the server has. So does picking the address
+    # the server already has: that is the same server, which keeps a name the user gave it.
     name = str(payload.get("plex_name") or "").strip()
-    if name:
+    same_address = "plex_url" in payload and previous_url and previous_url == str(plex_entry["url"]).rstrip("/")
+    if name and not same_address:
         plex_entry["name"] = name
     if "plex_verify_ssl" in payload:
         plex_entry["verify_ssl"] = bool(payload["plex_verify_ssl"])
@@ -260,6 +264,9 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
 
 
 _FRAME_REUSE_DEFAULTS = {"enabled": True, "ttl_minutes": 60, "max_cache_disk_mb": 2048}
+
+# What logging is built with when a value has never been saved.
+_LOG_DEFAULTS = {"log_level": "INFO", "log_rotation_size": "10 MB", "log_retention_count": 5}
 
 _ROTATION_SIZE_RE = re.compile(r"\s*([0-9]+)\s*MB\s*", re.IGNORECASE)
 _ROTATION_SIZE_MB_RANGE = (1, 100)  # the limits of the Rotation size box
@@ -330,7 +337,7 @@ def get_settings():
         {
             "plex_url": _from_view("plex_url", settings.plex_url or ""),
             "plex_token": "****" if (plex_view.get("plex_token") or settings.plex_token) else "",
-            "plex_name": _plex_server_name(settings.get("media_servers")) or settings.plex_name or "",
+            "plex_name": _plex_server_name(settings.get("media_servers")),
             "plex_verify_ssl": plex_view.get("plex_verify_ssl", settings.plex_verify_ssl),
             "plex_config_folder": _from_view("plex_config_folder", settings.plex_config_folder or "/plex"),
             "selected_libraries": _from_view("selected_libraries", settings.selected_libraries),
@@ -733,7 +740,9 @@ def _reregister_plex_webhooks_after_secret_rotation(settings) -> list[str]:
     return reregistered
 
 
-def _apply_post_save_hooks(settings, updates: dict, incoming_field_keys: set[str]) -> dict:
+def _apply_post_save_hooks(
+    settings, updates: dict, incoming_field_keys: set[str], *, log_settings_changed: bool = False
+) -> dict:
     """Run side-effects that fire after settings.update() persists the change.
 
     Hooks (in apply order):
@@ -800,15 +809,11 @@ def _apply_post_save_hooks(settings, updates: dict, incoming_field_keys: set[str
         if reregistered:
             response_fields["plex_webhooks_reregistered"] = reregistered
 
-    log_fields = {"log_level", "log_rotation_size", "log_retention_count"}
-    if log_fields & updates.keys():
+    if log_settings_changed:
         from ...logging_config import setup_logging
 
-        setup_logging(
-            log_level=settings.get("log_level", "INFO"),
-            rotation=settings.get("log_rotation_size", "10 MB"),
-            retention=settings.get("log_retention_count", 5),
-        )
+        level, rotation, retention = (settings.get(key, default) for key, default in _LOG_DEFAULTS.items())
+        setup_logging(log_level=level, rotation=rotation, retention=retention)
 
     # Propagate thumbnail_interval into every server's output.frame_interval.
     if "thumbnail_interval" in updates:
@@ -969,10 +974,16 @@ def save_settings():
                 updates = _translate_legacy_worker_updates(settings, updates)
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
+            # The page posts the log fields on every autosave, and only the values before the save can tell.
+            log_settings_changed = any(
+                key in updates and updates[key] != settings.get(key, default) for key, default in _LOG_DEFAULTS.items()
+            )
             settings.update(updates)
     if updates:
         logger.info("Settings updated: {}", list(updates.keys()))
-        result.update(_apply_post_save_hooks(settings, updates, incoming_field_keys))
+        result.update(
+            _apply_post_save_hooks(settings, updates, incoming_field_keys, log_settings_changed=log_settings_changed)
+        )
     return jsonify(result)
 
 
@@ -1136,22 +1147,21 @@ class _PlexFolder:
 
 
 def _inspect_plex_folder(folder: str) -> _PlexFolder:
-    """Look for Media, Media/localhost and its hash folders, for both Plex config folder checks."""
-    localhost = os.path.join(folder, "Media", "localhost")
-    if not os.path.exists(os.path.join(folder, "Media")):
-        return _PlexFolder(missing="Media")
-    if not os.path.exists(localhost):
-        return _PlexFolder(missing="Media/localhost")
+    """What both Plex config folder checks on the settings pages report, from the job-start check's look-up."""
     try:
-        names = os.listdir(localhost)
+        layout = plex_folder_layout(folder)
     except OSError:
         logger.warning(
             "Could not list {}, so the Plex config folder's structure is unverified. Check PUID and PGID.",
-            localhost,
+            os.path.join(folder, "Media", "localhost"),
             exc_info=True,
         )
         return _PlexFolder()
-    return _PlexFolder(shard_count=sum(1 for name in names if len(name) == 1 and name in "0123456789abcdef"))
+    if not layout.media:
+        return _PlexFolder(missing="Media")
+    if not layout.localhost:
+        return _PlexFolder(missing="Media/localhost")
+    return _PlexFolder(shard_count=layout.hash_folders)
 
 
 @api.route("/settings/validate-plex-config-folder", methods=["POST"])
@@ -1193,12 +1203,8 @@ def validate_plex_config_folder():
 
     resolved = _safe_resolve_within(path, PLEX_DATA_ROOT)
     if resolved is None:
-        # Path is outside PLEX_DATA_ROOT (defaults to /plex). The previous
-        # message ("Path is outside the allowed Plex data root") was
-        # confusing — users on /setup don't know what the "allowed root"
-        # is or how to fix it. Disambiguate based on whether the typed
-        # path actually exists on disk so we can suggest the right Docker
-        # bind, and tell them they need to mount the folder at /plex.
+        # Outside PLEX_DATA_ROOT (/plex by default). Someone on /setup doesn't know that limit, so the error names the
+        # Docker bind to add. A folder that exists at the typed path gets the exact one.
         canonical_root = os.path.realpath(PLEX_DATA_ROOT)
         try:
             probe_resolved = os.path.realpath(path)
@@ -1413,7 +1419,7 @@ def skip_setup():
 @setup_or_auth_required
 def set_setup_token():
     """Set a custom authentication token during setup."""
-    from ..auth import set_auth_token
+    from ..auth import keeping_session_signed_in, set_auth_token
 
     data = json_object()
     new_token = data.get("token", "")
@@ -1424,7 +1430,8 @@ def set_setup_token():
     if new_token != confirm_token:
         return jsonify({"success": False, "error": "Access tokens do not match."}), 400
 
-    result = set_auth_token(new_token)
+    with keeping_session_signed_in():
+        result = set_auth_token(new_token)
 
     if not result["success"]:
         return jsonify(result), 400
@@ -2043,7 +2050,9 @@ def restore_full_backup():
             staged = extract_full_backup(upload.stream, staging)
         except BackupRejected as exc:
             return jsonify({"success": False, "error": str(exc)}), 400
-        return _restore_staged(staged, config_dir, settings)
+        # The backup's auth.json can hold another token: whoever restored it stays signed in.
+        with auth.keeping_session_signed_in():
+            return _restore_staged(staged, config_dir, settings)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 

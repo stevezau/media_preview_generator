@@ -1698,9 +1698,48 @@ class TestHealthCheckApplySetSchema:
         resp = client.post(
             "/api/servers/jelly-1/health-check/apply",
             headers=auth_headers,
-            json={"set": [{"flag": "X", "value": True, "library_ids": "not-a-list"}]},
+            json={"set": [{"flag": "EnableRealtimeMonitor", "value": True, "library_ids": "not-a-list"}]},
         )
         assert resp.status_code == 400
+        assert "library_ids" in resp.get_json()["error"]
+
+    @pytest.mark.parametrize("value", ["false", 0, None], ids=["string", "zero", "null"])
+    def test_a_value_that_is_not_a_boolean_is_refused(self, client, auth_headers, value):
+        """Anything falsy but not False would slip past the typed confirmation and still be written as off."""
+        self._seed_jelly()
+
+        resp = client.post(
+            "/api/servers/jelly-1/health-check/apply",
+            headers=auth_headers,
+            json={"set": [{"flag": "EnableTrickplayImageExtraction", "value": value}]},
+        )
+
+        assert resp.status_code == 400
+        assert resp.get_json()["error"] == "set[0].value must be true or false"
+
+    @pytest.mark.parametrize("server_type", ["plex", "emby", "jellyfin"])
+    def test_a_setting_the_server_type_does_not_offer_is_refused(self, client, auth_headers, server_type):
+        _seed_media_servers(
+            [
+                {
+                    "id": "s-1",
+                    "type": server_type,
+                    "name": "S",
+                    "enabled": True,
+                    "url": "http://server:8096",
+                    "auth": {"method": "api_key", "api_key": "k", "token": "t"},
+                }
+            ]
+        )
+
+        resp = client.post(
+            "/api/servers/s-1/health-check/apply",
+            headers=auth_headers,
+            json={"set": [{"flag": "PreferredMetadataLanguage", "value": True}]},
+        )
+
+        assert resp.status_code == 400
+        assert "doesn't change the setting" in resp.get_json()["error"]
 
     def test_legacy_flags_schema_still_works(self, client, auth_headers, monkeypatch):
         """Existing callers that post {'flags': [...]} MUST keep working —
@@ -1797,7 +1836,6 @@ class TestPreviewsReadinessRoute:
                 {
                     "id": "connection",
                     "title": "Connection",
-                    "docs_anchor": "connection",
                     "ok": True,
                     "severity": "critical",
                     "checks": [],
@@ -2017,7 +2055,6 @@ class TestPreviewsReadinessDismissal:
                 {
                     "id": "library_settings",
                     "title": "Library settings",
-                    "docs_anchor": "library-settings",
                     "ok": False,
                     "severity": "recommended",
                     "checks": [
@@ -2071,7 +2108,6 @@ class TestPreviewsReadinessDismissal:
                 {
                     "id": "library_settings",
                     "title": "Library settings",
-                    "docs_anchor": "library-settings",
                     "ok": True,
                     "severity": "info",
                     "checks": [{"id": "x", "label": "X", "ok": True, "severity": "info"}],
@@ -2226,12 +2262,17 @@ class TestDisabledServerGates:
         self._assert_disabled_envelope(response)
         assert probe_spy.calls == []
 
+    def test_trickplay_options_short_circuits_when_disabled(self, client, auth_headers, probe_spy):
+        self._seed_disabled_jellyfin()
+        response = client.post("/api/servers/jf-paused/trickplay-options", headers=auth_headers, json={})
+        self._assert_disabled_envelope(response)
+        assert probe_spy.calls == []
+
     def test_trickplay_fix_all_short_circuits_when_disabled(self, client, auth_headers, probe_spy):
         self._seed_disabled_jellyfin()
         response = client.post(
             "/api/servers/jf-paused/trickplay-fix-all",
             headers=auth_headers,
-            json={"install_plugin": True},
         )
         self._assert_disabled_envelope(response)
         assert probe_spy.calls == []
@@ -2520,3 +2561,53 @@ class TestPreviewsReadinessMarkerRows:
         assert [c["id"] for c in markers["checks"]] == ["markers_off"]
         assert markers["checks"][0]["severity"] == "recommended"
         assert markers["checks"][0]["ok"] is True
+
+
+class TestTrickplayOptionsRoute:
+    """The tile-settings fix changes Jellyfin's server-wide tile settings and no library."""
+
+    @staticmethod
+    def _seed(server_type: str) -> None:
+        _seed_media_servers(
+            [
+                {
+                    "id": "s-1",
+                    "type": server_type,
+                    "name": "S",
+                    "enabled": True,
+                    "url": "http://server:8096",
+                    "auth": {"method": "api_key", "api_key": "k", "token": "t"},
+                }
+            ]
+        )
+
+    def test_writes_the_server_configuration_and_no_library_options(self, client, auth_headers, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from media_preview_generator.servers.jellyfin import JellyfinServer
+
+        self._seed("jellyfin")
+        calls: list[tuple[str, str]] = []
+
+        def fake_request(self, method, path, **kwargs):
+            calls.append((method, path))
+            response = MagicMock(status_code=204)
+            response.json.return_value = {"TrickplayOptions": {"TileWidth": 8}}
+            return response
+
+        monkeypatch.setattr(JellyfinServer, "_request", fake_request)
+
+        response = client.post("/api/servers/s-1/trickplay-options", headers=auth_headers, json={})
+
+        assert response.status_code == 200
+        assert response.get_json()["ok"] is True
+        assert calls == [("GET", "/System/Configuration"), ("POST", "/System/Configuration")]
+
+    @pytest.mark.parametrize("server_type", ["plex", "emby"])
+    def test_other_server_types_are_refused(self, client, auth_headers, server_type):
+        self._seed(server_type)
+
+        response = client.post("/api/servers/s-1/trickplay-options", headers=auth_headers, json={})
+
+        assert response.status_code == 400
+        assert response.get_json()["error"] == "trickplay-options is Jellyfin-only"

@@ -46,7 +46,6 @@ def chapter_readiness_section(
     registration: dict[str, Any] = {
         "id": "chapter_registration",
         "label": "Chapter thumbnails can be registered" if ready else "Chapter thumbnails cannot be registered",
-        "docs_anchor": "chapter-thumbnails",
         "tooltip": "Checks the local Plex database or the chosen Plex database node without changing it.",
         "explanation": (
             "<p>This app adds chapter thumbnails to the chapters Plex already has. It doesn't create chapters "
@@ -89,7 +88,6 @@ def chapter_readiness_section(
     native = {
         "id": "chapter_native_generation",
         "label": label,
-        "docs_anchor": "chapter-thumbnails",
         "tooltip": "Plex's server-wide Generate chapter thumbnails setting.",
         "explanation": (
             "<p>Plex's Generate chapter thumbnails setting lets Plex make chapter images itself. Set it to "
@@ -107,7 +105,6 @@ def chapter_readiness_section(
     return {
         "id": "chapter_thumbnails",
         "title": "Chapter thumbnails",
-        "docs_anchor": "chapter-thumbnails",
         "ok": ready and native_off,
         "severity": "recommended" if ready else "critical",
         "checks": [registration, native],

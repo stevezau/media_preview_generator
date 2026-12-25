@@ -52,6 +52,20 @@ class TestPlexServerName:
 
         assert [entry["name"] for entry in _plex_servers()] == ["Living room"]
 
+    def test_picking_the_same_server_again_keeps_the_name_the_user_gave_it(self, save):
+        save(plex_url="http://a:32400", plex_name="Living room", plex_token="t")
+        entry = {**_plex_servers()[0], "name": "My films"}
+        get_settings_manager().set("media_servers", [entry])
+
+        assert save(plex_url="http://a:32400/", plex_name="Living room").status_code == 200
+
+        assert [entry["name"] for entry in _plex_servers()] == ["My films"]
+
+    def test_a_stored_top_level_name_is_not_reported_without_a_plex_server(self, read):
+        get_settings_manager().set("plex_name", "Home Plex")
+
+        assert read()["plex_name"] == ""
+
 
 BAD_VALUES = [
     ("log_rotation_size", " MB"),

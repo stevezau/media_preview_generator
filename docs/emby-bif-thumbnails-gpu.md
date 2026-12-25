@@ -32,7 +32,7 @@ A small `.bif.meta` file next to it records the source file's size and modificat
 
 ## Triggers for Emby
 
-- Emby webhooks (needs Emby Premiere). Go to **Dashboard → Webhooks → Add Webhook**, point it at `https://<this-app>/api/webhooks/incoming?token=<webhook secret>` and tick **Library → New Media Added**.
+- Emby webhooks (needs Emby Premiere). Follow [Add the webhook in Emby](multi-server.md#emby-webhook).
 - Sonarr and Radarr. No Premiere needed. See [Previews as soon as Sonarr or Radarr imports a file](sonarr-radarr-preview-thumbnails.md).
 - A Recently added schedule (**Automation → Schedules**). No Premiere needed. It polls Emby for items added within a lookback window ([details](guides.md#option-b--recently-added-scanner-universal)).
 - **Start new job** or **Process a file or folder** on the Dashboard, for a full library or one-off regeneration.
@@ -48,6 +48,6 @@ Emby's thumbnail extraction is a per-library setting and is not on its [Premiere
 
 - It runs only in Docker and is used through its web UI. There is no command line ([Getting started](getting-started.md#prerequisites)).
 - Write access to the media folders is required for Emby output.
-- Dolby Vision Profile 5 needs an NVIDIA GPU or a hardware Vulkan driver in the container ([HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md)).
+- Dolby Vision Profile 5 needs an NVIDIA or Intel GPU, or a hardware Vulkan driver in the container ([HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md)).
 - It doesn't make chapter thumbnails.
 - Platform limits for GPUs are in [Getting started](getting-started.md#gpu-acceleration).

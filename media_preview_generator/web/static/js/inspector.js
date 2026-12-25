@@ -60,11 +60,9 @@
     const ADJUST_BEFORE = 3;
     const ADD_HEAD_MS = 30000;
     const ADD_TAIL_MS = 60000;
-    // A new credits section starts this long after the last one ends and runs this long. MAX_CREDITS_SECTIONS is the
-    // server's cap (markers.models.MAX_CREDITS_SPANS): change both together.
+    // A new credits section starts this long after the last one ends and runs this long.
     const NEW_SECTION_GAP_MS = 10000;
     const NEW_SECTION_MS = 30000;
-    const MAX_CREDITS_SECTIONS = 8;
     const ATTENTION_PLANS = ['unknown', 'will_add', 'will_replace', 'will_remove'];
 
     // Timeline geometry, in pixels: a tile every PITCH, lanes under the frames on the same scale.
@@ -474,7 +472,7 @@
         if (status.error) return ['Couldn\'t check', 'insp-state-muted'];
         if (!status.in_library) return ['Not in a library', 'insp-state-muted'];
         const p = status.preview || {};
-        if (p.state === 'ready') return [p.frames ? `Ready · ${Number(p.frames).toLocaleString()} frames` : 'Ready', ''];
+        if (p.state === 'ready') return [p.frames ? `Ready · ${Number(p.frames).toLocaleString()} thumbnails` : 'Ready', ''];
         if (p.state === 'missing') return ['Missing', 'insp-state-muted'];
         return ['Couldn\'t check', 'insp-state-muted'];
     }
@@ -841,7 +839,7 @@
     }
 
     function frameLabel(index) {
-        return lengthUnknown() ? `Frame ${(index + 1).toLocaleString()}` : clock(index * stripStep());
+        return lengthUnknown() ? `Thumbnail ${(index + 1).toLocaleString()}` : clock(index * stripStep());
     }
 
     function frameUrl(index) {
@@ -1199,7 +1197,7 @@
     function askUseOurs(on) {
         const text = on
             ? 'Send this app\'s Intro & Credits markers for this file to its servers, replacing the ones they detected themselves? The file is read again as a job. You can switch back from this menu.'
-            : 'Go back to each server\'s setting for this file? Markers already sent stay until the next job.';
+            : 'Go back to each server\'s setting for this file? Markers already sent stay until the server detects its own again.';
         return confirmReset(text, on ? 'Use this app\'s markers' : 'Keep the server\'s markers', function () {
             return runReset('/api/markers/item/use-ours', { path: state.path, on: on }, 'change which markers this file uses', function () {
                 toast('Intro & Credits', on ? 'Pending. This page updates when the job finishes.' : 'Each server\'s own setting applies to this file again.', 'success');
@@ -1607,7 +1605,7 @@
         if (previewPartial()) {
             return stat('preview', label, `Stops at ${clock(covers)}`, `Covers ${clock(covers)} of ${clock(dur)} · Regenerate preview to finish it`, 'warn');
         }
-        const title = `${Number(p.frame_count).toLocaleString()} frames${step ? ` · every ${seconds(step)}` : ''}`;
+        const title = `${Number(p.frame_count).toLocaleString()} thumbnails${step ? ` · every ${seconds(step)}` : ''}`;
         const sub = [p.created_at ? `Made ${day(p.created_at)}` : '', bytes(p.file_size), covers ? `covers ${clock(covers)}` : '']
             .filter(Boolean).join(' · ');
         return stat('preview', label, title, sub);
@@ -1892,7 +1890,7 @@
         // Head: title, range, legend, jump chips.
         const head = el('div', 'insp-tl-head');
         const titleRow = el('div', 'insp-tl-title');
-        const range = numbered ? `${frames.toLocaleString()} frames` : `0:00-${clock(dur)}`;
+        const range = numbered ? `${frames.toLocaleString()} thumbnails` : `0:00-${clock(dur)}`;
         titleRow.append(cardTitle('insp-card-title', 'Timeline', 'bar-chart-steps'), el('div', 'insp-tl-range insp-mono', range), infoIcon(timelineTip(step, numbered), TIMELINE_HOW_TO));
         if (!plain) {
             const legend = el('div', 'insp-legend');
@@ -1930,7 +1928,7 @@
         head.appendChild(jumps);
         node.appendChild(head);
         if (numbered) {
-            const note = el('div', 'insp-tl-note', 'This file\'s length isn\'t known yet, so frames are shown by number.');
+            const note = el('div', 'insp-tl-note', 'This file\'s length isn\'t known yet, so thumbnails are shown by number.');
             note.id = 'inspLengthNote';
             node.appendChild(note);
         }
@@ -2027,12 +2025,12 @@
         const nav = el('div', 'insp-readout-nav');
         const back = button('', 'insp-round-btn', function () { tl.stepBy(-STEP_FRAMES); });
         back.appendChild(icon('chevron-left'));
-        back.setAttribute('aria-label', `Back ${STEP_FRAMES} frames`);
-        back.title = `Back ${STEP_FRAMES} frames`;
+        back.setAttribute('aria-label', `Back ${STEP_FRAMES} thumbnails`);
+        back.title = `Back ${STEP_FRAMES} thumbnails`;
         const fwd = button('', 'insp-round-btn', function () { tl.stepBy(STEP_FRAMES); });
         fwd.appendChild(icon('chevron-right'));
-        fwd.setAttribute('aria-label', `Forward ${STEP_FRAMES} frames`);
-        fwd.title = `Forward ${STEP_FRAMES} frames`;
+        fwd.setAttribute('aria-label', `Forward ${STEP_FRAMES} thumbnails`);
+        fwd.title = `Forward ${STEP_FRAMES} thumbnails`;
         nav.append(el('span', 'insp-readout-hint', frames ? 'Click a thumbnail to enlarge it' : ''), back, fwd);
         readout.append(now, nav);
         readRow.appendChild(readout);
@@ -2481,9 +2479,6 @@
         ok: 'shows this app\'s markers', waiting: 'waiting', failed: 'failed', skipped: 'skipped', none: 'nothing sent yet',
         off: 'Intro & Credits is off',
     };
-    // Matches markers.audio.season.MAX_GROUP_EPISODES: a folder with more episodes is capped to the nearest this many.
-    const MAX_GROUP_EPISODES = 40;
-
     function scopeToggle() {
         const row = el('div', 'insp-scope');
         const seg = el('div', 'insp-seg');
@@ -2648,8 +2643,8 @@
         const head = el('div', 'insp-season-headrow');
         const titles = el('div', 'insp-season-titles');
         const total = counts.total_episodes || counts.episodes || 0;
-        const title = el('div', 'insp-season-title', `${payload.season || ''} · ${total > MAX_GROUP_EPISODES
-            ? `${total} episodes (showing the ${MAX_GROUP_EPISODES} nearest)` : `${total} episode${total === 1 ? '' : 's'}`}`);
+        const title = el('div', 'insp-season-title', `${payload.season || ''} · ${total > counts.episodes
+            ? `${total} episodes (showing the ${counts.episodes} nearest)` : `${total} episode${total === 1 ? '' : 's'}`}`);
         titles.append(title, seasonSummary(episodes, list));
         const acts = el('div', 'insp-season-acts');
         const legend = el('div', 'insp-legend');
@@ -3131,7 +3126,7 @@
         const add = button('Add a credits section', 'btn insp-btn btn-sm insp-sec-add', addSection);
         add.prepend(el('i', 'bi bi-plus-lg'));
         add.id = 'inspAddSection';
-        add.disabled = m.sections.length >= MAX_CREDITS_SECTIONS || last.toEnd || last.end + NEW_SECTION_GAP_MS >= dur;
+        add.disabled = m.sections.length >= state.item?.max_credits_sections || last.toEnd || last.end + NEW_SECTION_GAP_MS >= dur;
         sec.appendChild(add);
     }
 
@@ -3518,8 +3513,6 @@
         return row;
     }
 
-    const SHARE_MAX = { intro: '5 min', recap: '20 min', credits: '30 min', preview: '30 min' };
-
     function shareText(type, share) {
         const word = TYPE_WORDS[type] || type;
         const article = word === 'intro' ? 'an' : 'a';
@@ -3558,7 +3551,7 @@
             case 'overlaps': return `Not sent: it overlaps the ${TYPE_WORDS[detail] || detail}, and TheIntroDB takes no overlapping sections.`;
             case 'out_of_range':
                 if (detail === 'start') return `Not sent: TheIntroDB reads ${word} that start at 0:00 as none.`;
-                return `Not sent: TheIntroDB takes ${TYPE_NOUNS[type] || word} of 5 s to ${SHARE_MAX[type] || '30 min'}.`;
+                return `Not sent: TheIntroDB takes ${TYPE_NOUNS[type] || word} of 5 s to ${state.item.share_max_ms[type] / 60000} min.`;
             case 'several_spans': return 'Not sent: this app sends one section of each type.';
             default: return '';
         }
@@ -3688,8 +3681,8 @@
         if (p.error) return `Preview: ${p.error}`;
         if (!p.path) return `No preview yet${p.note ? ' · ' + p.note : ''}`;
         if (!p.exists) return 'No preview yet';
-        if (p.kind === 'trickplay') return `Preview in place · trickplay${p.frame_count ? ' · ' + Number(p.frame_count).toLocaleString() + ' frames' : ''}`;
-        return `Preview in place${p.frame_count ? ' · ' + Number(p.frame_count).toLocaleString() + ' frames' : ''}`;
+        if (p.kind === 'trickplay') return `Preview in place · trickplay${p.frame_count ? ' · ' + Number(p.frame_count).toLocaleString() + ' thumbnails' : ''}`;
+        return `Preview in place${p.frame_count ? ' · ' + Number(p.frame_count).toLocaleString() + ' thumbnails' : ''}`;
     }
 
     // What a server shows viewers now, one phrase per kind: "This app · intro 2:45-2:59 and credits 24:59 → end".

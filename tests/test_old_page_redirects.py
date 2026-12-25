@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from media_preview_generator.web.settings_manager import get_settings_manager
+from tests.sign_in import sign_in
 
 SHARED_FLASK_APP = True
 
@@ -22,8 +23,7 @@ SHARED_FLASK_APP = True
 @pytest.mark.parametrize("key", ["_anchor", "endpoint", "_method", "_external", "_scheme"])
 def test_a_reserved_query_key_is_carried_as_an_ordinary_one(client, old, path, anchor, added, key):
     get_settings_manager().set("setup_complete", True)
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
+    sign_in(client)
 
     response = client.get(f"{old}?{key}=1")
 

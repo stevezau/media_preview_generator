@@ -4,6 +4,8 @@ import io
 
 import pytest
 
+from tests.sign_in import sign_in
+
 SHARED_FLASK_APP = "api_token"
 
 _TOKEN = {"X-Auth-Token": "test-token-12345678"}
@@ -12,8 +14,7 @@ _ONE_MIB = 1024 * 1024
 
 @pytest.fixture
 def signed_in(client):
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
+    sign_in(client)
     return client
 
 

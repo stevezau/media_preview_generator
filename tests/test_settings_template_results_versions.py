@@ -4,16 +4,15 @@ import re
 
 import pytest
 
+from media_preview_generator.results_versions.registry import FEATURES
 from media_preview_generator.web.settings_manager import get_settings_manager
-
-FEATURES = ("previews", "chapter_thumbnails", "intro_credits", "loudness")
+from tests.sign_in import sign_in
 
 
 @pytest.fixture
 def page(client):
     get_settings_manager().set("setup_complete", True)
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
+    sign_in(client)
     response = client.get("/settings")
     assert response.status_code == 200
     return response.get_data(as_text=True)

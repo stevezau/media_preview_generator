@@ -111,6 +111,7 @@ def module_flask_app(request, tmp_path_factory):
                 building.setattr("media_preview_generator.gpu.detect.detect_all_gpus", lambda *a, **kw: [])
                 building.setattr(app_mod, "_prewarm_caches", noop)
                 building.setattr(app_mod, "_start_node_registry", noop)
+                building.setattr(app_mod, "_start_plex_webhook_secret_move", noop)
                 building.setattr(lc_mod, "setup_logging", noop)
                 building.setattr(app_mod, "setup_logging", noop, raising=False)
                 app = app_mod.create_app(config_dir=str(config_dir))

@@ -46,7 +46,7 @@ Yes. Add a webhook in Sonarr or Radarr for import and upgrade. The app waits for
 
 ### Why are my HDR or Dolby Vision preview thumbnails washed out or green?
 
-Frames grabbed without tone mapping carry HDR colours into an ordinary picture. This app tone-maps HDR10, HLG and HDR10+. Dolby Vision Profile 5 needs an NVIDIA GPU or a GPU with a hardware Vulkan driver in the container. [More: HDR and Dolby Vision previews](hdr-dolby-vision-thumbnails.md)
+Frames grabbed without tone mapping carry HDR colours into an ordinary picture. This app tone-maps HDR10, HLG and HDR10+. Dolby Vision Profile 5 needs an NVIDIA or Intel GPU, or another GPU with a hardware Vulkan driver in the container. [More: HDR and Dolby Vision previews](hdr-dolby-vision-thumbnails.md)
 
 ---
 
@@ -134,7 +134,7 @@ The one you already have. Any GPU the container can reach decodes the video. Wit
 
 ### Does it handle HDR and Dolby Vision?<a id="hdr--dolby-vision-support"></a>
 
-Yes. It tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Vision Profile 7 and 8. Profile 5 needs an NVIDIA GPU or a GPU with a hardware Vulkan driver. Without one, its thumbnails have a green and purple tint. See [HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md).
+Yes. It tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Vision Profile 7 and 8. Profile 5 needs an NVIDIA or Intel GPU, or another GPU with a hardware Vulkan driver. Without one, its thumbnails have a green and purple tint. See [HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md).
 
 ---
 
@@ -176,7 +176,7 @@ When one share is backed by several disks (Unraid's `shfs`, mergerfs, JBOD), wor
 
 ### Why does my container fail to start?
 
-The usual cause is `init: true` in your Docker Compose file. Remove it. If that isn't it, run `docker logs media-preview-generator` and read the last lines.
+The usual cause is `init: true` in your Docker Compose file, or `--init` on `docker run`. Run `docker logs media-preview-generator`: the line `s6-overlay-suexec: fatal: can only run as pid 1` means one of them is set. Remove it. Otherwise read the last lines of the log.
 
 ### Why can't the container find my files?
 
@@ -214,7 +214,7 @@ When you start a job, choose **Regenerate all** instead of **Missing only**.
 
 No. An upgrade never redoes a finished file on its own. When an upgrade improves a feature's results, the bell shows **This update improves results** with **Redo them** and **Keep**. **Redo them** starts a job for only the older results. **Keep** leaves them as they are, and the choice is final until a later upgrade improves results again.
 
-The same offer stays on the Settings page: a line with a **Redo** button under **Thumbnails** (previews and chapter thumbnails), in the **Intro & Credits** section and beside the loudness settings. A line appears only while older results exist and the feature is on.
+The same offer stays on the Settings page: a line with a **Redo** button under **Thumbnails** (previews and chapter thumbnails), in the **Intro & Credits** section and under **Job execution** (loudness analysis and voice activity). A line appears only while older results exist and the feature is on.
 
 **Regenerate preview** and **Re-detect Intro & Credits** in the Inspector always use the newest version. Locked markers, Plex's own chapter images and Plex's own loudness analysis are never redone.
 

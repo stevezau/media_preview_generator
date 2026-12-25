@@ -1302,32 +1302,34 @@ def undismiss_previews_readiness_check(server_id: str):
 @api.route("/servers/<server_id>/trickplay-fix-all", methods=["POST"])
 @setup_or_auth_required
 def jellyfin_trickplay_fix_all(server_id: str):
-    """Auto-heal every Jellyfin readiness issue in one call.
+    """Apply every recommended Jellyfin trickplay setting in one call. Installing the plugin is ``/install-plugin``.
 
-    Body: ``{"install_plugin": bool}`` (default true). When true AND the
-    plugin isn't installed, the flow installs + restarts Jellyfin before
-    applying settings. When false, only the non-destructive steps
-    (library flags + server TrickplayOptions geometry) run.
-
-    Returns the same ``{"steps": [...], "ok": bool, "error": str}`` shape
-    as ``install_plugin`` so the UI's step-list progress component can
-    render both flows identically.
+    Takes no body. Returns the same ``{"steps": [...], "ok": bool, "error": str}`` shape as ``/install-plugin``.
     """
-    install_plugin = read_json_object(may_be_empty=True).get("install_plugin", True)
-    if not isinstance(install_plugin, bool):
-        return jsonify({"ok": False, "error": "install_plugin must be true or false"}), 400
+    return _jellyfin_action(server_id, "trickplay-fix-all", lambda live: live.trickplay_fix_all())
 
-    target, cfg, refused = _enabled_target(server_id)
+
+@api.route("/servers/<server_id>/trickplay-options", methods=["POST"])
+@setup_or_auth_required
+def jellyfin_trickplay_options(server_id: str):
+    """Set Jellyfin's server-wide trickplay tile settings to the ones this app writes, and nothing else.
+
+    Returns ``{"ok": bool, "error": str, "before": {...}, "after": {...}}``.
+    """
+    return _jellyfin_action(server_id, "trickplay-options", lambda live: live.sync_trickplay_options())
+
+
+def _jellyfin_action(server_id: str, route: str, call: Callable[[Any], Any]):
+    """Answer a route that only an enabled Jellyfin server has, with what ``call`` on its client returns."""
+    _, cfg, refused = _enabled_target(server_id)
     if refused is not None:
         return refused
 
     if cfg.type is not ServerType.JELLYFIN:
-        return jsonify({"ok": False, "error": "trickplay-fix-all is Jellyfin-only"}), 400
+        return jsonify({"ok": False, "error": f"{route} is Jellyfin-only"}), 400
 
     live = _instantiate_for_probe(cfg)
-    result, failed = _server_action(
-        cfg, "Trickplay fix-all", lambda: live.trickplay_fix_all(install_plugin=install_plugin)
-    )
+    result, failed = _server_action(cfg, route, lambda: call(live))
     return failed or jsonify(result)
 
 
@@ -1984,8 +1986,11 @@ def apply_server_health_fixes(server_id: str):
                 flag = str(row.get("flag") or "").strip()
                 if not flag:
                     return jsonify({"error": f"set[{idx}] requires a non-empty 'flag'"}), 400
-                if "value" not in row:
-                    return jsonify({"error": f"set[{idx}] requires an explicit 'value'"}), 400
+                if flag not in live.settable_flags():
+                    return jsonify({"error": f"set[{idx}]: this app doesn't change the setting {flag!r}"}), 400
+                # Only a real boolean: the typed confirmation below is asked for False itself, not "false" or 0.
+                if not isinstance(row.get("value"), bool):
+                    return jsonify({"error": f"set[{idx}].value must be true or false"}), 400
                 lib_ids = row.get("library_ids")
                 if lib_ids is not None and not isinstance(lib_ids, list):
                     return jsonify({"error": f"set[{idx}].library_ids must be a list or null"}), 400

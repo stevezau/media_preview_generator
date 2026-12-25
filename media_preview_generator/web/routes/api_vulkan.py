@@ -361,8 +361,8 @@ def _get_vulkan_info() -> dict:
     or "software rasterizer" and explains the mechanism in plain
     English. Per-case bodies name the user's actual GPU.
 
-    None of this is shown when every GPU tone maps Profile 5 with CUDA and
-    no CPU worker makes previews.
+    None of this is shown when no GPU needs Vulkan for Profile 5
+    (``dv5_needs_vulkan``) and no CPU worker makes previews.
     """
     from ...gpu.vulkan_probe import get_vulkan_device_info
 
@@ -389,15 +389,15 @@ def _get_vulkan_info() -> dict:
         )
         gpus = []
 
-    from ...gpu.ffmpeg_capabilities import dv5_uses_cuda
+    from ...gpu.vulkan_probe import dv5_needs_vulkan
 
-    # Every GPU is NVIDIA and tone-maps Profile 5 with tonemap_cuda, so Vulkan is only its retry. A CPU worker that
-    # makes previews still needs Vulkan for Profile 5, so the warning stays while there is one, worded for the CPU.
-    gpus_use_cuda = bool(gpus) and all(dv5_uses_cuda(g.get("type")) for g in gpus)
-    if gpus_use_cuda and not _cpu_preview_workers_configured():
+    # No GPU needs Vulkan for Profile 5. A CPU worker that makes previews still does, so the warning stays while there
+    # is one, worded for the CPU.
+    gpus_need_no_vulkan = bool(gpus) and not any(dv5_needs_vulkan(g) for g in gpus)
+    if gpus_need_no_vulkan and not _cpu_preview_workers_configured():
         # The per-GPU check still says why Vulkan is missing (credits text).
         _loader_rejected_logged = False
-        logger.debug("Vulkan warning: device={!r} is software, but NVIDIA tone-maps DV5 with CUDA; no warning.", device)
+        logger.debug("Vulkan warning: device={!r} is software, but no GPU needs it for DV5; no warning.", device)
         return result
 
     vendors = {g["type"] for g in gpus if g.get("type")}
@@ -433,9 +433,9 @@ def _get_vulkan_info() -> dict:
         (
             "Dolby Vision Profile 5 previews made on the CPU come out with a green and purple tint. "
             "The CPU tone maps them (converts the HDR picture to normal colors and brightness) with a "
-            "hardware Vulkan driver, and your container does not have one. Your NVIDIA GPU tone maps them with CUDA."
+            "hardware Vulkan driver, and your container does not have one. Your GPU tone maps them without Vulkan."
         )
-        if gpus_use_cuda
+        if gpus_need_no_vulkan
         else (
             "Dolby Vision Profile 5 previews need the GPU to tone map them "
             "(convert the HDR picture to normal colors and brightness). Your container "

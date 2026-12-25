@@ -465,7 +465,6 @@ class EmbyServer(EmbyishHealthClient):
     _FLAG_METADATA: dict[str, dict[str, Any]] = {
         _SCAN_TRICKPLAY_FLAG: {
             "check_id": "scan_extraction",
-            "docs_anchor": "scan-extraction",
             "tooltip": "Emby's own preview generation during library scans",
             "explanation": (
                 "<p>On Emby 4.8 and newer, this decides whether Emby makes its own trickplay previews while "
@@ -483,7 +482,6 @@ class EmbyServer(EmbyishHealthClient):
         },
         "ExtractChapterImagesDuringLibraryScan": {
             "check_id": "chapter_extraction",
-            "docs_anchor": "chapter-extraction",
             "tooltip": "Emby's chapter images during library scans",
             "explanation": (
                 "<p>Emby makes chapter images while it scans a library. This is the older way Emby made "
@@ -501,7 +499,6 @@ class EmbyServer(EmbyishHealthClient):
         },
         "EnableRealtimeMonitor": {
             "check_id": "realtime_monitor",
-            "docs_anchor": "realtime-monitor",
             "tooltip": "Emby watches library folders for new files",
             "explanation": (
                 "<p>Emby watches the library's folders and picks up new, moved and renamed files right "
@@ -567,14 +564,12 @@ class EmbyServer(EmbyishHealthClient):
             {
                 "id": "version",
                 "title": "Server version",
-                "docs_anchor": "version",
                 "ok": True,
                 "severity": "info",
                 "checks": [
                     {
                         "id": "server_version",
                         "label": f"Emby {version_value}" if version_value else "Emby version",
-                        "docs_anchor": "version",
                         "tooltip": "Any recent Emby release works",
                         "explanation": (
                             "<p>The version Emby reports. Any recent release works with this app, so there is "
@@ -657,14 +652,12 @@ class EmbyServer(EmbyishHealthClient):
         return {
             "id": "vendor_extraction",
             "title": "Emby's own preview generation",
-            "docs_anchor": "vendor-extraction",
             "ok": state["ok"],
             "severity": severity,
             "checks": [
                 {
                     "id": "vendor_extraction_state",
                     "label": "Emby scan-time extraction",
-                    "docs_anchor": "vendor-extraction",
                     "tooltip": "Stop Emby running its own preview extraction",
                     "explanation": (
                         "<p>Stops Emby from making its own previews (trickplay and chapter images) while it "
@@ -706,7 +699,6 @@ class EmbyServer(EmbyishHealthClient):
             sched_check = {
                 "id": "scheduled_trickplay_task",
                 "label": "Emby's daily 'Generate Trickplay Images' task",
-                "docs_anchor": "scheduled-trickplay",
                 "tooltip": "Keep enabled: Emby finds this app's previews through it",
                 "explanation": sched_explanation,
                 "ok": True,
@@ -723,7 +715,6 @@ class EmbyServer(EmbyishHealthClient):
             sched_check = {
                 "id": "scheduled_trickplay_task",
                 "label": "Emby's daily 'Generate Trickplay Images' task",
-                "docs_anchor": "scheduled-trickplay",
                 "tooltip": "Keep this on. Without it Emby never shows this app's previews.",
                 "explanation": (
                     sched_explanation + "<p>The task has no triggers, so Emby never finds this app's previews. "
@@ -762,7 +753,6 @@ class EmbyServer(EmbyishHealthClient):
         return {
             "id": "scheduled_trickplay",
             "title": "Scheduled trickplay task",
-            "docs_anchor": "scheduled-trickplay",
             "ok": sched_section_ok,
             "severity": sched_section_severity,
             "checks": [sched_check],

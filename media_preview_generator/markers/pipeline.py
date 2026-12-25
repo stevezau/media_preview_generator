@@ -1321,6 +1321,7 @@ def _lookup_ids(ids: MediaIds, servers: _ItemServers) -> MediaIds:
 
 
 def _enabled_types(settings: GlobalMarkersSettings, ids: MediaIds) -> frozenset[MarkerType]:
+    """The types detection decides for a file. A preview is never one: it comes only from the user's own edit."""
     types = set()
     if settings.detect_credits:
         types.add(MarkerType.CREDITS)
@@ -1408,8 +1409,7 @@ def _readable_end_ms(rec: FileRecord, ctx: PipelineContext) -> int | None:
 
 def _log_fitted(rec: FileRecord, fitted: FittedCandidates, end_ms: int, ctx: PipelineContext) -> None:
     """Say, once a file a job, what a cut-short file's end did to its candidates: a warning for a credits marker skipped
-    and another for one shortened (both when one of each happened), and a debug line, every time, for a preview
-    marker."""
+    and another for one shortened (both when one of each happened)."""
     credits_dropped = [c for c in fitted.dropped if c.type is MarkerType.CREDITS]
     credits_trimmed = [c for c in fitted.trimmed if c.type is MarkerType.CREDITS]
     texts = []
@@ -1425,14 +1425,6 @@ def _log_fitted(rec: FileRecord, fitted: FittedCandidates, end_ms: int, ctx: Pip
         if text not in logged:
             logged.add(text)
             write_line(titled(display_name(rec.canonical_path), text), "WARNING")
-    previews = [c for c in (*fitted.dropped, *fitted.trimmed) if c.type is MarkerType.PREVIEW]
-    if previews:
-        logger.debug(
-            "{}: {} preview marker(s) past the end of the file (it can be read to {}) dropped or shortened",
-            display_name(rec.canonical_path),
-            len(previews),
-            clock(end_ms),
-        )
 
 
 def _decide(
@@ -2391,8 +2383,8 @@ def budget_exhausted_warnings(ctx: PipelineContext) -> list[str]:
 
     Returns:
         User-facing warnings (empty when every source answered), e.g. "TheIntroDB's daily lookup limit was reached: 39
-        files were checked without it. Run Find markers again manually or with a schedule after it resets at
-        2026-12-11 14:32 UTC (or add a TheIntroDB API key for a higher limit)." (the key only where none is saved) or
+        files were checked without it. Run an Intro & Credits job again after it resets at 2026-12-11 14:32 UTC, or let
+        its schedule do it (or add a TheIntroDB API key for a higher limit)." (the key only where none is saved) or
         "TheIntroDB rejected the API key (HTTP 401): 39 files were checked without it. Check the TheIntroDB API key in
         Settings → Intro & Credits."
     """
@@ -2409,7 +2401,7 @@ def budget_exhausted_warnings(ctx: PipelineContext) -> list[str]:
         key_hint = " (or add a TheIntroDB API key for a higher limit)" if can_add_key else ""
         warnings.append(
             f"{label}'s daily lookup limit was reached: {_files_were(exhausted[source])} checked without it. "
-            f"Run Find markers again manually or with a schedule {when}{key_hint}."
+            f"Run an Intro & Credits job again {when}, or let its schedule do it{key_hint}."
         )
     for source in sorted(refused, key=lambda s: _ONLINE_LABELS[s]):
         detail, count = refused[source]

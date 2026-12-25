@@ -32,9 +32,7 @@ from .publishers.base import Capability
 
 SECTION_ID = "markers"
 SECTION_TITLE = "Intro & Credits"
-DOCS_ANCHOR = "intro-credits"
 PLUGIN_SECTION_ID = "plugin"
-PLUGIN_DOCS_ANCHOR = "plugin"
 CRITICAL = "critical"
 RECOMMENDED = "recommended"
 
@@ -482,7 +480,6 @@ def _row(
     fix_label: str | None = None,
     fix_where: str | None = None,
     bulk: bool = True,
-    docs_anchor: str = DOCS_ANCHOR,
 ) -> dict[str, Any]:
     """One check in the envelope ``MediaServer.previews_readiness`` documents.
 
@@ -492,7 +489,6 @@ def _row(
     check: dict[str, Any] = {
         "id": check_id,
         "label": label,
-        "docs_anchor": docs_anchor,
         "tooltip": tooltip,
         "explanation": explanation,
         "ok": ok,
@@ -519,14 +515,12 @@ def _envelope(
     *,
     section_id: str = SECTION_ID,
     title: str = SECTION_TITLE,
-    docs_anchor: str = DOCS_ANCHOR,
 ) -> dict[str, Any]:
     """A section around its rows: ``ok`` when every row is, ``critical`` when a critical row fails."""
     failing_critical = any(c["ok"] is False and c["severity"] == CRITICAL for c in checks)
     return {
         "id": section_id,
         "title": title,
-        "docs_anchor": docs_anchor,
         "ok": all(c["ok"] for c in checks),
         "severity": CRITICAL if failing_critical else RECOMMENDED,
         "checks": checks,
@@ -958,7 +952,6 @@ def outdated_plugin_check(facts: MarkerFacts, *, vendor: str, offer_update: bool
         # Pinned rather than inferred: ``servers.js`` would read the string "newest" as truthy and pick
         # ``enable`` by luck, not by contract.
         fix_action="enable" if offer_update else None,
-        docs_anchor=PLUGIN_DOCS_ANCHOR,
     )
 
 
@@ -1011,7 +1004,6 @@ def emby_plugin_section(facts: MarkerFacts, *, catalog_listed: bool | None = Non
             reason=None if installed else _missing_plugin_reason(listed),
             actions={"enable": _install_action("emby", update=False)} if (can_install and not installed) else {},
             fix_action="enable" if (can_install and not installed) else None,
-            docs_anchor=PLUGIN_DOCS_ANCHOR,
         )
     ]
     outdated = outdated_plugin_check(facts, vendor="emby", offer_update=can_install)
@@ -1019,4 +1011,4 @@ def emby_plugin_section(facts: MarkerFacts, *, catalog_listed: bool | None = Non
         checks.append(outdated)
     # The subheading the approved pack draws over these rows. Not the plugin's name: that is the first row's label,
     # and the card would print it twice.
-    return _envelope(checks, section_id=PLUGIN_SECTION_ID, title="Plugin", docs_anchor=PLUGIN_DOCS_ANCHOR)
+    return _envelope(checks, section_id=PLUGIN_SECTION_ID, title="Plugin")

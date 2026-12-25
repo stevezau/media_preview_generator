@@ -1046,7 +1046,6 @@ class JellyfinServer(EmbyishHealthClient):
     _FLAG_METADATA: dict[str, dict[str, Any]] = {
         "EnableTrickplayImageExtraction": {
             "check_id": "enable_trickplay",
-            "docs_anchor": "enable-trickplay",
             "tooltip": "Jellyfin's master trickplay switch",
             "explanation": (
                 "<p>Jellyfin's main trickplay switch. When it is on, Jellyfin shows the previews this app "
@@ -1069,7 +1068,6 @@ class JellyfinServer(EmbyishHealthClient):
         },
         "SaveTrickplayWithMedia": {
             "check_id": "save_trickplay_with_media",
-            "docs_anchor": "save-trickplay-with-media",
             "tooltip": "Look for trickplay next to the media file",
             "explanation": (
                 "<p>Where Jellyfin looks for previews. On means next to the video file, in "
@@ -1106,7 +1104,6 @@ class JellyfinServer(EmbyishHealthClient):
         },
         "ExtractTrickplayImagesDuringLibraryScan": {
             "check_id": "scan_extraction",
-            "docs_anchor": "scan-extraction",
             "tooltip": "Jellyfin scan-time trickplay generation",
             # The recommendation flips with plugin state — explanation text
             # covers BOTH modes so the popover is informative in either state.
@@ -1139,7 +1136,6 @@ class JellyfinServer(EmbyishHealthClient):
         },
         "EnableRealtimeMonitor": {
             "check_id": "realtime_monitor",
-            "docs_anchor": "realtime-monitor",
             "tooltip": "Auto-detect new files (real-time monitoring)",
             "explanation": (
                 "<p>Jellyfin watches the library's folders and picks up new, moved and renamed files "
@@ -1451,14 +1447,12 @@ class JellyfinServer(EmbyishHealthClient):
             {
                 "id": "version",
                 "title": "Server version",
-                "docs_anchor": "version",
                 "ok": version_ok,
                 "severity": "critical",
                 "checks": [
                     {
                         "id": "server_version",
                         "label": f"Jellyfin {version_value}" if version_value else "Jellyfin version",
-                        "docs_anchor": "version",
                         "tooltip": "Jellyfin 10.10+ required",
                         "explanation": (
                             "<p>This app needs Jellyfin 10.10 or newer. Jellyfin 10.10 added the setting that "
@@ -1597,7 +1591,6 @@ class JellyfinServer(EmbyishHealthClient):
             {
                 "id": "plugin_installed",
                 "label": plugin_mode,
-                "docs_anchor": "plugin",
                 "tooltip": (
                     markers_readiness.JELLYFIN_PLUGIN_TOOLTIP
                     if markers_on
@@ -1653,7 +1646,6 @@ class JellyfinServer(EmbyishHealthClient):
             {
                 "id": "plugin",
                 "title": "Media Preview Bridge plugin",
-                "docs_anchor": "plugin",
                 "ok": plugin_section_ok,
                 "severity": plugin_section_severity,
                 "checks": plugin_checks,
@@ -1734,14 +1726,12 @@ class JellyfinServer(EmbyishHealthClient):
         return {
             "id": "jellyfin_config_folder",
             "title": "Jellyfin config folder (off-media)",
-            "docs_anchor": "jellyfin-config-folder",
             "ok": folder_ok,
             "severity": "critical" if not folder_ok else "info",
             "checks": [
                 {
                     "id": "config_folder_writable",
                     "label": "Config folder mounted read-write and valid",
-                    "docs_anchor": "jellyfin-config-folder",
                     "tooltip": "Previews saved off the media drive go into Jellyfin's config folder",
                     "explanation": (
                         "<p>With Store trickplay off the media drive turned on, this app saves previews in "
@@ -1789,14 +1779,12 @@ class JellyfinServer(EmbyishHealthClient):
         server_section = {
             "id": "server_options",
             "title": "Server trickplay options",
-            "docs_anchor": "trickplay-options",
             "ok": server_ok,
             "severity": "critical" if not server_ok else "info",
             "checks": [
                 {
                     "id": "trickplay_geometry",
                     "label": "Tile settings match this app",
-                    "docs_anchor": "trickplay-options",
                     "tooltip": "Server tile geometry must match what this app writes",
                     "explanation": (
                         "<p>Jellyfin has server-wide trickplay settings: tile width, tile height, interval "
@@ -1889,7 +1877,6 @@ class JellyfinServer(EmbyishHealthClient):
         return {
             "id": "vendor_extraction",
             "title": "Jellyfin's own preview generation",
-            "docs_anchor": "vendor-extraction",
             # Advisory only — the per-library rows carry the real
             # severity for this flag. When the probe itself fails we
             # surface that (ok=False, info) so the UI doesn't lie
@@ -1900,7 +1887,6 @@ class JellyfinServer(EmbyishHealthClient):
                 {
                     "id": "vendor_extraction_state",
                     "label": "Jellyfin scan-time extraction",
-                    "docs_anchor": "vendor-extraction",
                     "tooltip": vendor_tooltip,
                     "explanation": (
                         "<p>Whether Jellyfin makes its own trickplay previews during library scans, set for "
@@ -1941,7 +1927,6 @@ class JellyfinServer(EmbyishHealthClient):
         return {
             "id": "scheduled_trickplay",
             "title": "Scheduled trickplay task",
-            "docs_anchor": "scheduled-trickplay",
             "ok": bool(sched_check.get("ok")),
             "severity": sched_check["severity"],
             "checks": [sched_check],
@@ -1965,7 +1950,6 @@ class JellyfinServer(EmbyishHealthClient):
         shared = {
             "id": "scheduled_trickplay_task",
             "label": "Jellyfin's daily 'Generate Trickplay Images' task",
-            "docs_anchor": "scheduled-trickplay",
             "reason": None,
             "meta": sched_state,
         }
@@ -2121,19 +2105,18 @@ class JellyfinServer(EmbyishHealthClient):
                 }
         return sched_check
 
-    def trickplay_fix_all(self, *, install_plugin: bool = True) -> dict[str, Any]:
-        """Auto-fix every readiness issue in one call.
+    def trickplay_fix_all(self) -> dict[str, Any]:
+        """Auto-fix every readiness setting in one call.
 
         Steps (each produces a row in the returned ``steps`` list):
 
-        1. ``install_plugin()`` — only if ``install_plugin=True`` AND the
-           plugin isn't already installed. This is the only step that
-           restarts Jellyfin, so opt-in by the user.
-        2. ``apply_recommended_settings()`` — plugin-aware flag fixes.
-        3. ``sync_trickplay_options()`` — server-wide geometry sync.
+        1. ``apply_recommended_settings()``: plugin-aware flag fixes.
+        2. ``sync_trickplay_options()``: server-wide geometry sync.
 
-        Mirrors the existing ``install_plugin`` step-list shape so the
-        UI's progress component can render both flows identically.
+        It never installs the plugin: that restarts Jellyfin, and the library settings to write depend on the plugin
+        being live, so ``install_plugin()`` is its own call.
+
+        Mirrors the ``install_plugin`` step-list shape so one progress component can render both.
         """
         result: dict[str, Any] = {"steps": [], "ok": True, "error": ""}
 
@@ -2146,32 +2129,9 @@ class JellyfinServer(EmbyishHealthClient):
 
         plugin_state = self.check_plugin_installed()
         if plugin_state.get("unknown"):
-            # Installing and the recommended settings both depend on the answer.
+            # The recommended settings depend on the answer.
             _record("check_plugin", False, f"Jellyfin didn't answer: {plugin_state.get('error')}")
             return result
-
-        if install_plugin:
-            if plugin_state.get("installed"):
-                _record("install_plugin", True, "already installed")
-            else:
-                try:
-                    install_outcome = self.install_plugin()
-                except Exception as exc:
-                    _record("install_plugin", False, redact_secrets(str(exc)))
-                    return result
-                if install_outcome.get("ok"):
-                    _record(
-                        "install_plugin",
-                        True,
-                        "queued: poll plugin status after restart (~30s)",
-                    )
-                else:
-                    _record(
-                        "install_plugin",
-                        False,
-                        install_outcome.get("error") or "install failed",
-                    )
-                    return result
 
         settings_outcome = self.apply_recommended_settings()
         if "_global" in settings_outcome:

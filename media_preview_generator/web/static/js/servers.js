@@ -2726,7 +2726,7 @@
         // Installing puts the newest build over the old one. Named apart so the caller waits for the right thing.
         update_plugin: () => ['install-plugin', {}],
         uninstall_plugin: () => ['uninstall-plugin', {}],
-        sync_trickplay_options: () => ['trickplay-fix-all', { install_plugin: false }],
+        sync_trickplay_options: () => ['trickplay-options', {}],
         // Without library_ids the change is server-wide.
         set_vendor_extraction: (args) => ['vendor-extraction', {
             scan_extraction: !!args.scan_extraction,

@@ -27,6 +27,7 @@ from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin_auth import QuickConnectInitiation
 from media_preview_generator.web.settings_manager import get_settings_manager
 from media_preview_generator.worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
+from tests.sign_in import sign_in
 
 from . import _inspector_fixtures as fx
 from . import _mocks
@@ -247,8 +248,7 @@ def test_full_backup_restore_mock_answers_with_the_keys_of_the_real_route(
     flask_app.config["WTF_CSRF_ENABLED"] = False
     get_settings_manager().complete_setup()
     browser = flask_app.test_client()
-    with browser.session_transaction() as session:
-        session["authenticated"] = True
+    sign_in(browser)
 
     mocked = page.request("POST", "/api/settings/full-backup/restore")
     real = browser.post(

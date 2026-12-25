@@ -202,6 +202,7 @@ def _versions_body(*, show_intro: bool) -> dict:
             row("chapter_thumbnails", "Chapter thumbnails", False, ""),
             row("intro_credits", "Intro & Credits", show_intro, _INTRO_LINE),
             row("loudness", "Loudness analysis", False, ""),
+            row("voice", "Voice activity", False, ""),
         ]
     }
 
@@ -227,7 +228,7 @@ def test_settings_line_appears_and_redo_hides_it(authed_page: Page, app_url: str
     line = authed_page.locator('.results-version-line[data-feature="intro_credits"]')
     expect(line).to_be_visible(timeout=8000)
     expect(line).to_contain_text(_INTRO_LINE)
-    for hidden in ("previews", "chapter_thumbnails", "loudness"):
+    for hidden in ("previews", "chapter_thumbnails", "loudness", "voice"):
         expect(authed_page.locator(f'.results-version-line[data-feature="{hidden}"]')).to_be_hidden()
 
     authed_page.locator("#resultsRedo-intro_credits").click()
@@ -247,7 +248,7 @@ def test_settings_lines_stay_hidden_when_nothing_is_older(authed_page: Page, app
     # The lines are filled from the answer; a task queued after it runs once that is done.
     authed_page.evaluate("new Promise(resolve => setTimeout(resolve, 0))")
 
-    expect(authed_page.locator(".results-version-line")).to_have_count(4)
+    expect(authed_page.locator(".results-version-line")).to_have_count(5)
     expect(authed_page.locator(".results-version-line:not([hidden])")).to_have_count(0)
 
 

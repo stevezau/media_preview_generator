@@ -629,11 +629,6 @@ class SettingsManager:
         return self.get("selected_libraries", [])
 
     @property
-    def plex_name(self) -> str | None:
-        """Name of the connected Plex server."""
-        return self.get("plex_name")
-
-    @property
     def processing_paused(self) -> bool:
         """Whether a manual or quiet-hours global hold pauses processing."""
         reasons = self.get("processing_pause_reasons")

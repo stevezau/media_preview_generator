@@ -9,7 +9,6 @@ from media_preview_generator.servers.plex_native_job_row import PlexNativeJob, p
 
 _JOB = PlexNativeJob(
     check_id="job_row",
-    docs_anchor="job",
     pref="JobBehavior",
     library_pref="enableJob",
     music_counts=False,

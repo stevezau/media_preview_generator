@@ -73,6 +73,15 @@ def mock_plex_libraries(page: Page, libs: list[dict] | None = None, status: int 
     page.route("**/api/plex/libraries**", handler)
 
 
+def mock_plex_test(page: Page, server_name: str = "Attic Plex") -> None:
+    """POST /api/plex/test: the connected server's own name."""
+
+    def handler(route: Route) -> None:
+        _fulfill_json(route, {"success": True, "server_name": server_name, "error": None})
+
+    page.route("**/api/plex/test", handler)
+
+
 # ---------------------------------------------------------------------------
 # Servers (CRUD + auth + test-connection)
 # ---------------------------------------------------------------------------
@@ -310,7 +319,6 @@ def mock_server_previews_readiness(
             {
                 "id": "library_settings",
                 "title": "Library settings",
-                "docs_anchor": "library-settings",
                 "ok": overall_ok,
                 "severity": worst_severity,
                 "checks": checks,
@@ -346,13 +354,14 @@ def mock_servers_refresh_libraries(page: Page, count: int = 2) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def mock_setup_token_info(page: Page, *, env_controlled: bool = False) -> None:
+def mock_setup_token_info(page: Page, *, env_controlled: bool = False, generated: bool = True) -> None:
     """GET /api/setup/token-info."""
     body = {
         "env_controlled": env_controlled,
         "token": "****wxyz",
         "token_length": 32,
         "source": "environment" if env_controlled else "config",
+        "generated": generated and not env_controlled,
         "auth_method": "internal",
     }
 
@@ -989,6 +998,7 @@ def mock_wizard(
     A mock registered afterwards takes over its own URL.
     """
     mock_plex_libraries(page, libs)
+    mock_plex_test(page)
     settings_saved = capture_settings_save(page)
     mock_settings_get(page)
     mock_setup_status(page, complete=False)

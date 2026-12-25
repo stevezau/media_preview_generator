@@ -21,6 +21,7 @@ from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.conftest import tls_error
+from tests.sign_in import sign_in
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -75,8 +76,7 @@ def client(app):
 @pytest.fixture()
 def authed_client(client):
     """Flask test client with an authenticated session."""
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
+    sign_in(client)
     return client
 
 
@@ -438,6 +438,123 @@ class TestHealthCheck:
 # ---------------------------------------------------------------------------
 # Token Endpoints
 # ---------------------------------------------------------------------------
+
+
+class TestGeneratedToken:
+    """Setup insists on a new token only while the app's own generated one is in use."""
+
+    @pytest.fixture(autouse=True)
+    def _token_in_auth_json(self, app, monkeypatch):
+        monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
+
+    @staticmethod
+    def _generated() -> bool:
+        from media_preview_generator.web.auth import get_token_info
+
+        return get_token_info()["generated"]
+
+    def test_the_first_token_is_generated_until_the_user_chooses_one(self):
+        from media_preview_generator.web import auth
+
+        os.unlink(auth.AUTH_FILE)
+        auth.get_auth_token()
+        assert self._generated() is True
+
+        assert auth.set_auth_token("a-token-i-chose") == {"success": True}
+        assert self._generated() is False
+
+        auth.regenerate_token()
+        assert self._generated() is False
+
+    @pytest.mark.parametrize("setup_complete", [True, False])
+    def test_an_auth_file_without_the_flag_goes_by_whether_setup_was_finished(self, setup_complete):
+        from media_preview_generator.web import auth
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        auth.save_auth_config({"token": "written-by-an-older-version"})
+        get_settings_manager().set("setup_complete", setup_complete)
+
+        assert self._generated() is (not setup_complete)
+
+    def test_an_environment_token_is_never_generated(self, monkeypatch):
+        monkeypatch.setenv("WEB_AUTH_TOKEN", "from-the-environment-1234")
+
+        assert self._generated() is False
+
+
+class TestTokenChangeSignsBrowsersOut:
+    """A session stands for the token it signed in with, so a new token ends it, in every browser."""
+
+    NEW = "replacement-token-123"
+
+    @pytest.fixture
+    def browsers(self, app, monkeypatch):
+        """Two signed-in browsers, with the token in auth.json so that the app can change it."""
+        monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
+        mine, other = app.test_client(), app.test_client()
+        sign_in(mine)
+        sign_in(other)
+        assert other.get("/api/jobs").status_code == 200
+        return mine, other
+
+    @pytest.mark.parametrize(
+        ("path", "body", "stays_signed_in"),
+        [
+            ("/api/token/regenerate", None, False),
+            ("/api/token/set", {"token": NEW, "confirm_token": NEW}, False),
+            ("/api/setup/set-token", {"token": NEW, "confirm_token": NEW}, True),
+        ],
+    )
+    def test_a_change_from_the_app_signs_the_other_browser_out(self, browsers, path, body, stays_signed_in):
+        mine, other = browsers
+        with mine.session_transaction() as sess:
+            sess["csrf_token"] = "the-page-has-this"
+
+        assert mine.post(path, json=body).status_code == 200
+
+        assert other.get("/api/jobs").status_code == 401
+        assert mine.get("/api/jobs").status_code == (200 if stays_signed_in else 401)
+        if stays_signed_in:
+            # The setup wizard's next request carries the CSRF token its page already has.
+            with mine.session_transaction() as sess:
+                assert sess["csrf_token"] == "the-page-has-this"
+
+    @pytest.mark.parametrize("how", ["auth.json", "WEB_AUTH_TOKEN"])
+    def test_a_change_from_outside_the_app_signs_every_browser_out(self, browsers, monkeypatch, how):
+        from media_preview_generator.web import auth
+
+        if how == "auth.json":
+            auth.save_auth_config({"token": self.NEW})
+        else:
+            monkeypatch.setenv("WEB_AUTH_TOKEN", self.NEW)
+
+        assert [browser.get("/api/jobs").status_code for browser in browsers] == [401, 401]
+
+    def test_setting_the_token_in_setup_does_not_sign_a_stranger_in(self, app, monkeypatch):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
+        get_settings_manager().set("setup_complete", False)
+        stranger = app.test_client()
+
+        answer = stranger.post("/api/setup/set-token", json={"token": self.NEW, "confirm_token": self.NEW})
+
+        assert answer.status_code == 200
+        with stranger.session_transaction() as sess:
+            assert not sess.get("authenticated")
+            assert "token_proof" not in sess
+
+    def test_the_cookie_does_not_carry_the_token_or_a_plain_hash_of_it(self, browsers):
+        import hashlib
+
+        from media_preview_generator.web.auth import get_auth_token
+
+        token = get_auth_token()
+        with browsers[0].session_transaction() as sess:
+            stored = " ".join(str(value) for value in sess.values())
+
+        assert token not in stored
+        assert hashlib.sha256(token.encode()).hexdigest() not in stored
 
 
 class TestTokenEndpoints:
@@ -2109,6 +2226,18 @@ class TestSettingsAPI:
         assert body["log_retention_count"] == 4
 
     @patch("media_preview_generator.logging_config.setup_logging")
+    def test_logging_is_rebuilt_only_when_a_log_value_changes(self, mock_setup_logging, client):
+        """The Settings page posts the log fields on every autosave."""
+        same = {"log_level": "INFO", "log_rotation_size": "10 MB", "log_retention_count": 5}
+
+        assert client.post("/api/settings", headers=_api_headers(), json=same).status_code == 200
+        mock_setup_logging.assert_not_called()
+
+        changed = {**same, "log_retention_count": 7}
+        assert client.post("/api/settings", headers=_api_headers(), json=changed).status_code == 200
+        mock_setup_logging.assert_called_once_with(log_level="INFO", rotation="10 MB", retention=7)
+
+    @patch("media_preview_generator.logging_config.setup_logging")
     def test_update_log_level(self, mock_setup_logging, client):
         """PUT /api/settings/log-level saves the level and applies it with the saved rotation and retention."""
         from media_preview_generator.web.settings_manager import get_settings_manager
@@ -2603,6 +2732,31 @@ class TestQuietHoursAPI:
 
 class TestSchedulesAPI:
     """Test /api/schedules/* endpoints."""
+
+    @pytest.mark.parametrize(
+        ("outcome", "error"),
+        [
+            (
+                {"status": "no_backup", "message": "No backup could be read.", "recovery_hint": "Run chown on it."},
+                "No backup could be read. Run chown on it.",
+            ),
+            (
+                {"status": "write_failed", "error": "PermissionError: denied", "recovery_hint": "Fix ownership."},
+                "PermissionError: denied. Fix ownership.",
+            ),
+            ({"status": "no_backup", "message": "No backup file was found."}, "No backup file was found."),
+        ],
+        ids=["unreadable_backups", "write_failed", "no_backup"],
+    )
+    def test_a_failed_restore_says_why_and_how_to_fix_it(self, client, outcome, error):
+        from media_preview_generator.web.scheduler import get_schedule_manager
+
+        with patch.object(get_schedule_manager(), "recover_schedules_from_backup", return_value=outcome):
+            resp = client.post("/api/schedules/recover_from_backup", headers=_api_headers())
+
+        assert resp.status_code == 409
+        assert resp.get_json()["status"] == outcome["status"]
+        assert resp.get_json()["error"] == error
 
     def test_get_schedules_empty(self, client):
         resp = client.get("/api/schedules", headers=_api_headers())
@@ -3812,8 +3966,7 @@ class TestPageRoutesAdditional:
             flask_app = create_app(config_dir=config_dir)
             flask_app.config["TESTING"] = True
             test_client = flask_app.test_client()
-            with test_client.session_transaction() as sess:
-                sess["authenticated"] = True
+            sign_in(test_client)
 
             resp = test_client.get("/", follow_redirects=False)
             # Setup not complete + authed -> index should 302 to /setup. A

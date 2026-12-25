@@ -1796,7 +1796,6 @@ class TestPreviewsReadinessJellyfin:
         for section in payload["sections"]:
             assert "id" in section
             assert "title" in section
-            assert "docs_anchor" in section
             assert "ok" in section
             assert "checks" in section
             for check in section["checks"]:

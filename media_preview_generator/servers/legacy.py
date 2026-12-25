@@ -57,7 +57,7 @@ def legacy_plex_to_media_server(sm: Any, *, id_override: str | None = None) -> d
     return {
         "id": id_override or uuid.uuid4().hex,
         "type": "plex",
-        "name": "Plex",
+        "name": text_setting(sm.get("plex_name")) or "Plex",
         "enabled": True,
         "url": plex_url,
         "auth": auth,

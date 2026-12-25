@@ -223,16 +223,6 @@ class TestSaveValues:
         assert response.status_code == 400
         assert (_saved()["enabled"], _saved()["verify_ssl"], _saved()["timeout"]) == (True, True, 30)
 
-    def test_fix_all_refuses_install_plugin_text(self, client, auth_headers, probe):
-        _seed(_entry("jellyfin"))
-
-        response = client.post(
-            "/api/servers/s1/trickplay-fix-all", headers=auth_headers, json={"install_plugin": "false"}
-        )
-
-        assert response.status_code == 400
-        probe.live.trickplay_fix_all.assert_not_called()
-
 
 class TestMissingFolders:
     MAPPING = [{"remote_prefix": "/media", "local_prefix": "/not/mounted/now"}]
@@ -300,6 +290,7 @@ class TestSecretsAreMasked:
             ("jellyfin", "post", "install-plugin", "install_plugin"),
             ("jellyfin", "post", "uninstall-plugin", "uninstall_plugin"),
             ("jellyfin", "post", "trickplay-fix-all", "trickplay_fix_all"),
+            ("jellyfin", "post", "trickplay-options", "sync_trickplay_options"),
             ("emby", "post", "refresh-libraries", "list_libraries"),
         ],
     )

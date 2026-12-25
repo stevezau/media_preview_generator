@@ -292,7 +292,6 @@ def readiness_check(
     check: dict[str, Any] = {
         "id": HOLD_PREVIEWS_CHECK_ID,
         "label": f"New previews only show in Plex after its maintenance window ({window_text(settings)})",
-        "docs_anchor": "library-settings",
         "tooltip": "Plex starts jobs set to a scheduled task as soon as the app asks it to show a new preview.",
         "explanation": (
             f"<p>To show a new preview, this app has to ask Plex to re-read the file. Plex starts every job set to "

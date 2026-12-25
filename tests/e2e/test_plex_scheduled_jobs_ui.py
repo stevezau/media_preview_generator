@@ -60,7 +60,6 @@ def _readiness_payload() -> dict:
     section = {
         "id": "library_settings",
         "title": "Library settings",
-        "docs_anchor": "library-settings",
         "ok": False,
         "severity": "recommended",
         "checks": [check],

@@ -371,6 +371,34 @@ def _expected_libraries(vendor: str, disabled: tuple[str, ...] = ()) -> list[dic
     return libraries
 
 
+def test_apply_to_all_servers_asks_before_it_clears_the_other_servers_list(authed_page: Page, app_url: str) -> None:
+    _mock_api(authed_page, [_server("emby"), _server("jellyfin")])
+    puts: list[dict] = []
+    authed_page.on("request", lambda r: puts.append(r.post_data_json) if r.method == "PUT" else None)
+    _open_edit(authed_page, app_url, "emby-1")
+    _tab(authed_page, "paths")
+    expect(authed_page.locator("#editApplyPathMappingsAll")).to_have_attribute(
+        "title", "Replace these mappings on every other server"
+    )
+    authed_page.locator(".pm-remove").first.click()
+
+    watch_modal_shown(authed_page, "appConfirmModal")
+    authed_page.locator("#editApplyPathMappingsAll").click()
+    expect_modal_shown(authed_page, "appConfirmModal")
+    expect(authed_page.locator("#appConfirmModalBody")).to_contain_text("1 other server")
+    expect(authed_page.locator("#appConfirmModalBody")).to_contain_text("removed")
+    authed_page.locator("#appConfirmModalCancelBtn").click()
+    expect(authed_page.locator("#appConfirmModal")).to_be_hidden()
+    assert puts == []
+
+    watch_modal_shown(authed_page, "appConfirmModal")
+    authed_page.locator("#editApplyPathMappingsAll").click()
+    expect_modal_shown(authed_page, "appConfirmModal")
+    authed_page.locator("#appConfirmModalOkBtn").click()
+    expect(authed_page.locator("#editServerResult")).to_contain_text("1 other server")
+    assert puts == [{"path_mappings": []}]
+
+
 class TestEditPayloads:
     def test_plex_edit_sends_the_complete_put_when_every_section_is_changed(
         self, authed_page: Page, app_url: str

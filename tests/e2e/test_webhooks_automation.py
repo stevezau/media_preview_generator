@@ -5,6 +5,10 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from ._helpers import wait_until
+from ._mocks import capture_settings_save, mock_settings_get
+from .conftest import accept_app_confirm
+
 
 @pytest.mark.e2e
 class TestAutomationCopy:
@@ -32,3 +36,27 @@ class TestAutomationSections:
             ["trigger-emby", "/servers"],
             ["trigger-jellyfin", "/servers"],
         ]
+
+
+@pytest.mark.e2e
+class TestWebhookSecretSave:
+    def test_a_typed_secret_is_saved_only_by_save_secret_after_a_confirm(self, authed_page: Page, app_url: str) -> None:
+        mock_settings_get(authed_page, {"webhook_enabled": True, "webhook_delay": 60, "webhook_secret": "****"})
+        saved = capture_settings_save(authed_page)
+        authed_page.goto(f"{app_url}/automation")
+        secret = authed_page.locator("#webhookSecret")
+        expect(secret).to_be_enabled()
+
+        secret.press_sequentially("a-new-secret-1234")
+        secret.blur()
+        # Past the auto-save's pause, which would have sent a half-typed secret.
+        authed_page.wait_for_timeout(2000)
+        assert saved == []
+
+        authed_page.locator("#webhookSecretSave").click()
+        expect(authed_page.locator("#appConfirmModalOkBtn")).to_be_visible()
+        assert saved == []
+        accept_app_confirm(authed_page)
+        wait_until(authed_page, lambda: saved)
+
+        assert saved == [{"webhook_secret": "a-new-secret-1234"}]

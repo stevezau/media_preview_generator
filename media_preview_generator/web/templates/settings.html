@@ -83,6 +83,7 @@
                 </div>
 
                 <div class="results-version-line mb-3" data-feature="loudness" hidden></div>
+                <div class="results-version-line mb-3" data-feature="voice" hidden></div>
 
                 <!-- Routing rules: one row per rule in jobs.routing.RULES, so a new rule shows here with no edit to this page. -->
                 <h3 class="settings-subheading" id="routing-rules"><i class="bi bi-signpost-split" aria-hidden="true"></i>Routing rules
@@ -316,7 +317,7 @@
                         <li><strong>Max cache size</strong>: when full, the oldest frames are deleted first. Default 2 GB.</li>
                     </ul>
 
-                    <p>With the frame cache off, every webhook runs FFmpeg again. A re-encoded file is a new file, so it is processed normally.</p>
+                    <p>With the frame cache off, frames are kept for 10 minutes only, so retries and webhooks that arrive together still share one FFmpeg run. A re-encoded file is a new file, so it is processed normally.</p>
                 </template>
                 <div class="hint-line d-none" id="frameReuseMultiServerHint">
                     <i class="bi bi-info-circle" aria-hidden="true"></i>
@@ -325,7 +326,7 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="frameReuseEnabled" class="sr-title">Enable frame cache
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="On: another server's webhook for the same file reuses the result within the cache window. Off: every webhook runs FFmpeg."><i class="bi bi-info-circle"></i></button>
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="On: another server's webhook for the same file reuses the result within the cache window. Off: frames are kept for 10 minutes only."><i class="bi bi-info-circle"></i></button>
                         </label>
                     </div>
                     <div class="sr-control">

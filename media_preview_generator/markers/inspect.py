@@ -23,7 +23,7 @@ from . import share
 from .audio.season import season_group, season_size, season_videos
 from .decide import CHAPTER_OVER_STORY_DETAIL, EOF_CLAMP_MS, DecisionStatus, shortened_by
 from .external_ids import ids_from_path, season_label, show_folder
-from .models import SERVER_SOURCES, Marker, MarkerType, Source
+from .models import MAX_CREDITS_SPANS, SERVER_SOURCES, Marker, MarkerType, Source
 from .outcomes import is_kept_own, kept_note, kept_own_reason, lock_overrides_note, with_kept_note, with_sentence
 from .ownership import allowed_matches, owning_servers
 from .publishers.base import Capability, versions_agree
@@ -1106,7 +1106,9 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
 
     Returns:
         ``known``, ``canonical_path``, ``duration_ms``, ``is_movie``, ``sharing`` (per type, what sharing with
-        TheIntroDB did or will do: ``{status, at, detail}``; None when sharing is off), ``use_ours`` (the file is set to
+        TheIntroDB did or will do: ``{status, at, detail}``; None when sharing is off), ``max_credits_sections`` and
+        ``share_max_ms`` (the limits the page enforces and names: how many credits sections a file may hold, and the
+        longest span of each type TheIntroDB takes), ``use_ours`` (the file is set to
         send this app's markers to servers that keep their own: a type left to the servers reads as decided and plans
         replace, not keep), ``decisions`` by type (a type of ``_left_to_servers`` reads with the kept status, not as
         decided; ``marker.locked_at`` when the user locked it, ``proposed.decided_by`` = the sources behind a proposal
@@ -1143,6 +1145,8 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
         "decisions": {},
         "evidence": [],
         "sharing": None,
+        "max_credits_sections": MAX_CREDITS_SPANS,
+        "share_max_ms": {mtype.value: longest for mtype, longest in share._MAX_SPAN_MS.items()},
         "servers": [],
     }
     for mtype in MarkerType:

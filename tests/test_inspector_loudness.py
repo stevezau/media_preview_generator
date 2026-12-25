@@ -19,6 +19,7 @@ from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only
 from tests.inspector_lookup_fakes import fake_lookups
+from tests.sign_in import sign_in
 from tests.test_api_inspector import (  # noqa: F401 - shared route fixtures
     MODULE_APP_AUTH_TOKEN,
     MODULE_APP_SETTINGS,
@@ -235,8 +236,7 @@ def test_unauthenticated_or_outside_library_never_queries_plex(client, authed_cl
     with client.session_transaction() as session:
         session.clear()
     assert client.get("/api/inspector/file", query_string={"path": film}).status_code == 401
-    with client.session_transaction() as session:
-        session["authenticated"] = True
+    sign_in(client)
     assert client.get("/api/inspector/file", query_string={"path": "/etc/passwd"}).status_code == 400
     assert _read(client, str(media / "other" / "loose.mkv")) == []
     native.query.assert_not_called()

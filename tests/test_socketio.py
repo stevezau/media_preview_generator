@@ -1,8 +1,7 @@
 """
 SocketIO integration tests.
 
-Tests event emission, auth rejection, channel subscription, and
-real-time job update events using flask-socketio's test client.
+Tests event emission, auth rejection and real-time job update events using flask-socketio's test client.
 
 Requires flask-socketio's built-in test client (no browser needed).
 """
@@ -14,6 +13,7 @@ import pytest
 
 from media_preview_generator.web.app import create_app, socketio
 from media_preview_generator.web.settings_manager import reset_settings_manager
+from tests.sign_in import sign_in
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -73,8 +73,7 @@ def authed_socketio_client(app):
     """
     flask_test_client = app.test_client()
     # Authenticate via session
-    with flask_test_client.session_transaction() as sess:
-        sess["authenticated"] = True
+    sign_in(flask_test_client)
 
     sio_client = socketio.test_client(
         app,
@@ -119,56 +118,6 @@ class TestSocketIOConnection:
         # The server calls disconnect() on auth failure, so the client
         # should not remain connected.
         assert not unauthed_socketio_client.is_connected(namespace="/jobs")
-
-    def test_disconnect_works(self, authed_socketio_client):
-        authed_socketio_client.disconnect(namespace="/jobs")
-        assert not authed_socketio_client.is_connected(namespace="/jobs")
-
-
-# ---------------------------------------------------------------------------
-# Subscribe / Unsubscribe
-# ---------------------------------------------------------------------------
-
-
-class TestSubscription:
-    """Test room subscription via subscribe/unsubscribe events."""
-
-    def test_subscribe_to_job(self, authed_socketio_client):
-        """Subscribe handler must accept the event silently and keep the connection live.
-
-        The handler is silent (no echo back), the client stays connected, and
-        an empty/missing job_id is tolerated (the early-return branch).
-        """
-        authed_socketio_client.emit("subscribe", {"job_id": "test-job-123"}, namespace="/jobs")
-        received = authed_socketio_client.get_received(namespace="/jobs")
-        assert received == [], f"subscribe should be silent, got {received!r}"
-        assert authed_socketio_client.is_connected(namespace="/jobs")
-
-        # Empty payload should hit the `if job_id:` early return without raising.
-        authed_socketio_client.emit("subscribe", {}, namespace="/jobs")
-        assert authed_socketio_client.get_received(namespace="/jobs") == []
-        assert authed_socketio_client.is_connected(namespace="/jobs")
-
-    def test_unsubscribe_from_job(self, app, authed_socketio_client):
-        """Unsubscribe handler must accept the event silently and keep the connection live.
-
-        The handler returns silently, doesn't disconnect the client, and is
-        idempotent. ``JobManager._emit_event`` broadcasts to the namespace, not
-        to a room, so "no events after leave_room" is not part of its contract.
-        """
-        authed_socketio_client.emit("subscribe", {"job_id": "test-job-456"}, namespace="/jobs")
-        # Drain whatever the subscribe handler may have emitted (currently nothing).
-        authed_socketio_client.get_received(namespace="/jobs")
-
-        authed_socketio_client.emit("unsubscribe", {"job_id": "test-job-456"}, namespace="/jobs")
-        received = authed_socketio_client.get_received(namespace="/jobs")
-        assert received == [], f"unsubscribe should be silent, got {received!r}"
-        assert authed_socketio_client.is_connected(namespace="/jobs")
-
-        # Idempotent: leaving an already-left room must not crash or emit.
-        authed_socketio_client.emit("unsubscribe", {"job_id": "test-job-456"}, namespace="/jobs")
-        assert authed_socketio_client.get_received(namespace="/jobs") == []
-        assert authed_socketio_client.is_connected(namespace="/jobs")
 
 
 # ---------------------------------------------------------------------------

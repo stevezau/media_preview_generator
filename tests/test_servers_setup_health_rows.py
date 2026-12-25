@@ -139,7 +139,7 @@ def test_fix_all_says_why_a_library_change_failed():
         patch.object(JellyfinServer, "_request", side_effect=_fake_request()),
         patch.object(JellyfinServer, "apply_recommended_settings", return_value=failure),
     ):
-        result = server.trickplay_fix_all(install_plugin=False)
+        result = server.trickplay_fix_all()
 
     assert result["ok"] is False
     assert result["error"] == ("Couldn't make 1 change to library settings. SaveTrickplayWithMedia: HTTP 403 Forbidden")

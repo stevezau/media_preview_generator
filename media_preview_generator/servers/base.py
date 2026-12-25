@@ -686,6 +686,10 @@ class MediaServer(ABC):
         del flag, value
         return None
 
+    def settable_flags(self) -> frozenset[str]:
+        """The settings :meth:`apply_flag_values` may write; every one of them is a boolean."""
+        return frozenset()
+
     def apply_flag_values(self, targets: list[FlagTarget]) -> dict[str, str]:
         """Set each ``(flag, value)`` pair to its explicit value across libraries.
 
@@ -725,14 +729,12 @@ class MediaServer(ABC):
                 {
                   "id": str,            # e.g. "connection", "library_settings"
                   "title": str,
-                  "docs_anchor": str,   # fragment for the docs link
                   "ok": bool,
                   "severity": "critical" | "recommended" | "info",
                   "checks": [
                     {
                       "id": str,           # stable; drives toggle args + anchor
                       "label": str,
-                      "docs_anchor": str,
                       "tooltip": str,      # one-liner for the ⓘ hover
                       "ok": bool,
                       "severity": str,

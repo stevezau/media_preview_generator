@@ -123,12 +123,12 @@ class TestWholeSeason:
         fx.open_file(authed_page, app_url, fx.EPISODE, view="season")
         expect(authed_page.locator("#inspPublishSeason")).to_be_disabled()
 
-    def test_a_big_season_says_it_shows_the_nearest_forty(self, authed_page: Page, app_url: str) -> None:
+    def test_a_big_season_says_how_many_of_its_episodes_it_lists(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
         api.season = fx.season_payload(total=60)
         fx.open_file(authed_page, app_url, fx.EPISODE, view="season")
         expect(authed_page.locator("#inspSeason .insp-season-title")).to_have_text(
-            "Season 1 · 60 episodes (showing the 40 nearest)"
+            "Season 1 · 60 episodes (showing the 10 nearest)"
         )
 
     def test_a_film_has_no_season_toggle(self, authed_page: Page, app_url: str) -> None:

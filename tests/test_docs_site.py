@@ -619,14 +619,6 @@ class TestLanding:
             assert _exists(site, url.lstrip("/")), url
             assert f'class="card__more" href="{baseurl}{url}"' in home, url
 
-    def test_only_the_nearly_square_tour_captures_are_narrowed(self, site: Path) -> None:
-        tour = yaml.safe_load((DOCS_DIR / "_data" / "tour.yml").read_text(encoding="utf-8"))
-        home = (site / "index.html").read_text(encoding="utf-8")
-        panels = re.findall(r'<figure class="(tour-panel[^"]*)">', home)
-        assert panels == [
-            "tour-panel tour-panel--tall" if step["height"] > 0.6 * step["width"] else "tour-panel" for step in tour
-        ]
-
     def test_quick_start_compose_is_one_service_matching_docker_run(self, site: Path) -> None:
         # docker-compose.example.yml holds three alternative services with one container name and
         # port, so the old "curl it, then docker compose up -d" started all three and failed.

@@ -1,21 +1,40 @@
-{# The Settings sidebar and its phone picker, shared by the Settings page and the Nodes page, which is listed under
-   Workers in it. ``here`` is "settings" (links are this page's sections) or "nodes" (links go back to Settings).
-   Both are drawn from ``sections``; an entry without an ``id`` is the Nodes page. #}
+{# The Settings sections. The sidebar and phone picker here (Settings and Nodes pages) and the navbar menu (base.html)
+   are all drawn from ``sections``; an entry without an ``id`` is the Nodes page, listed under Workers. ``purpose`` is
+   the menu's line under the name, ``detail`` completes its screen-reader label. ``here`` is "settings" (links are this
+   page's sections) or "nodes" (links go back to Settings). #}
 {% set sections = [
     ('Run', [
-        {'id': 'section-workers', 'name': 'Workers', 'icon': 'cpu'},
-        {'name': 'Nodes', 'icon': 'pc-display-horizontal'},
-        {'id': 'section-worker-quiet-hours', 'name': 'Pause schedule', 'icon': 'moon-stars', 'pause_dot': true},
-        {'id': 'section-processing', 'name': 'Processing options', 'icon': 'speedometer2'},
-        {'id': 'section-markers', 'name': 'Intro & Credits', 'icon': 'skip-forward', 'css': 'nav-violet'},
+        {'id': 'section-workers', 'name': 'Workers', 'icon': 'cpu',
+         'purpose': 'Groups, job permissions and availability',
+         'detail': 'groups, job permissions and availability'},
+        {'name': 'Nodes', 'icon': 'pc-display-horizontal',
+         'purpose': 'Other machines that lend a GPU, CPU or Plex database',
+         'detail': 'other machines that lend this app their GPU, CPU or Plex database'},
+        {'id': 'section-worker-quiet-hours', 'name': 'Pause schedule', 'icon': 'moon-stars', 'pause_dot': true,
+         'purpose': 'Times when all processing pauses',
+         'detail': 'times when all processing pauses'},
+        {'id': 'section-processing', 'name': 'Processing options', 'icon': 'speedometer2',
+         'purpose': 'Job limits, device tuning, thumbnails',
+         'detail': 'job limits, device tuning and thumbnails'},
+        {'id': 'section-markers', 'name': 'Intro & Credits', 'icon': 'skip-forward', 'css': 'nav-violet',
+         'purpose': 'Intro and credits markers',
+         'detail': 'intro and credits markers'},
     ]),
     ('System', [
-        {'id': 'section-logging', 'name': 'Logging', 'icon': 'journal-text'},
-        {'id': 'section-auth', 'name': 'Authentication', 'icon': 'key'},
-        {'id': 'section-backups', 'name': 'Backups', 'icon': 'clock-history'},
+        {'id': 'section-logging', 'name': 'Logging', 'icon': 'journal-text',
+         'purpose': 'Level, log files, job history',
+         'detail': 'log level, log files and job history'},
+        {'id': 'section-auth', 'name': 'Authentication', 'icon': 'key',
+         'purpose': 'The access token that signs in to this app',
+         'detail': 'the access token that signs in to this app'},
+        {'id': 'section-backups', 'name': 'Backups', 'icon': 'clock-history',
+         'purpose': 'Earlier copies of the config files',
+         'detail': 'earlier copies of the config files'},
     ]),
     ('Info', [
-        {'id': 'section-about', 'name': 'About', 'icon': 'info-circle'},
+        {'id': 'section-about', 'name': 'About', 'icon': 'info-circle',
+         'purpose': 'Version and project links',
+         'detail': 'version and project links'},
     ]),
 ] %}
 
@@ -46,7 +65,7 @@
     <a class="nav-link{% if entry.css %} {{ entry.css }}{% endif %}" href="{{ base }}#{{ entry.id }}"><i class="bi bi-{{ entry.icon }}" aria-hidden="true"></i>{{ entry.name }}{% if entry.pause_dot %}<span class="nav-state-dot" id="settingsNavPauseDot" title="Pause schedule is on" hidden></span>{% endif %}</a>
     {% else %}
     {# The Nodes page, not a section of Settings: worker groups pick their node devices from it. #}
-    <a class="nav-link{% if here == 'nodes' %} active{% endif %}" href="{{ url_for('main.nodes_page') }}"{% if here == 'nodes' %} aria-current="page"{% endif %} title="Other machines that lend a GPU, CPU or Plex database"><i class="bi bi-{{ entry.icon }}" aria-hidden="true"></i>{{ entry.name }}</a>
+    <a class="nav-link{% if here == 'nodes' %} active{% endif %}" href="{{ url_for('main.nodes_page') }}"{% if here == 'nodes' %} aria-current="page"{% endif %} title="{{ entry.purpose }}"><i class="bi bi-{{ entry.icon }}" aria-hidden="true"></i>{{ entry.name }}</a>
     {% endif %}
     {% endfor %}
     {% endfor %}

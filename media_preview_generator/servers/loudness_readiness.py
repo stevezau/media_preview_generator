@@ -6,6 +6,9 @@ from typing import Any, cast
 
 from loguru import logger
 
+from ..loudness.guard import LOUDNESS_AGENT_VERSION
+from ..markers.publishers.plex_db import NODE_FOR_PMS
+from ..version_check import parse_version
 from .base import NATIVE_MODES, MediaServer, ServerConfig
 from .plex_native_job_row import (
     PlexNativeJob,
@@ -16,11 +19,13 @@ from .plex_native_job_row import (
 )
 from .plex_scheduled_jobs import PLEX_JOBS_BY_KEY
 
+# The one node version to ask for: it meets loudness's own minimum and every per-Plex-release one.
+LOUDNESS_NODE_VERSION = max((LOUDNESS_AGENT_VERSION, *NODE_FOR_PMS.values()), key=parse_version)
+
 # Plex's own server-wide "Analyze audio tracks for loudness": one setting for every library, music included.
 PLEX_LOUDNESS_PREF = PLEX_JOBS_BY_KEY["loudness"].server_pref
 _PLEX_LOUDNESS_JOB = PlexNativeJob(
     check_id="loudness_plex_analysis",
-    docs_anchor="plex-loudness",
     pref=PLEX_LOUDNESS_PREF,
     library_pref=PLEX_JOBS_BY_KEY["loudness"].library_pref,
     music_counts=True,
@@ -105,13 +110,12 @@ def loudness_readiness_section(
         reason = "Couldn't check loudness analysis. Check the Plex connection, then check Setup Health again."
     checks = [
         app_check(
-            "plex-loudness",
             "loudness_registration",
             "Loudness measurements can be stored" if ready else "Loudness measurements cannot be stored",
             "Checks Plex's database and server identity without changing them.",
             "<p>Loudness requires Plex's config folder mounted locally on the same machine, or a Plex database node "
-            "(version 1.2.0 or newer) beside a Plex on another machine. The database must match the connected "
-            "server and supported Plex version.</p>"
+            f"(version {LOUDNESS_NODE_VERSION} or newer) beside a Plex on another machine. The database must match the "
+            "connected server and supported Plex version.</p>"
             "<p>Intro &amp; Credits can stay off.</p>",
             ready,
             "critical",
@@ -124,7 +128,6 @@ def loudness_readiness_section(
     if isinstance(mode, str) and mode in NATIVE_MODES:
         checks.append(plex_native_job_row(_PLEX_LOUDNESS_JOB, server, mode, ready, selected, bool(workers)))
     library_row, worker_row = library_and_worker_rows(
-        "plex-loudness",
         "loudness",
         libraries=selected,
         workers=workers,
@@ -140,7 +143,6 @@ def loudness_readiness_section(
     return {
         "id": "plex_loudness",
         "title": "Plex loudness",
-        "docs_anchor": "plex-loudness",
         "ok": all(check["ok"] for check in checks),
         "severity": "critical" if any(not c["ok"] and c["severity"] == "critical" for c in checks) else "recommended",
         "checks": checks,

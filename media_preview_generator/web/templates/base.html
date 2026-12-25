@@ -4,6 +4,7 @@
     <span class="nav-item-ic" aria-hidden="true"><i class="bi bi-{{ icon }}"></i></span><span class="nav-item-tx"><b>{{ title }}</b><small>{{ purpose }}</small></span>
 </a>
 {%- endmacro -%}
+{% from "_settings_nav.html" import sections -%}
 <!DOCTYPE html>
 <html lang="en" data-bs-theme="dark">
 <head>
@@ -128,20 +129,18 @@
                            aria-haspopup="true" aria-expanded="false" aria-controls="navSettingsMenu">
                             <i class="bi bi-gear me-1"></i>Settings
                         </a>
-                        {# The Settings page's sidebar sections, in its order (settings.html), plus the Nodes page under
-                           Workers: nodes are where remote workers come from, and each one has its own checks. #}
                         <ul class="dropdown-menu" id="navSettingsMenu" aria-labelledby="navSettingsDropdown">
-                            <li><h6 class="dropdown-header">Processing</h6></li>
-                            <li>{{ menu_item(url_for('main.settings') ~ '#section-workers', 'cpu', 'Workers', 'Groups, job permissions and availability', anchor='section-workers', label='Workers: groups, job permissions and availability') }}</li>
-                            <li>{{ menu_item(url_for('main.nodes_page'), 'pc-display-horizontal', 'Nodes', 'Other machines that lend a GPU, CPU or Plex database', label='Nodes: other machines that lend this app their GPU, CPU or Plex database', active=request.endpoint == 'main.nodes_page') }}</li>
-                            <li>{{ menu_item(url_for('main.settings') ~ '#section-worker-quiet-hours', 'moon-stars', 'Pause schedule', 'Times when all processing pauses', anchor='section-worker-quiet-hours', label='Pause schedule: times when all processing pauses') }}</li>
-                            <li>{{ menu_item(url_for('main.settings') ~ '#section-processing', 'speedometer2', 'Processing options', 'Job limits, device tuning, thumbnails', anchor='section-processing', label='Processing options: job limits, device tuning and thumbnails') }}</li>
-                            <li>{{ menu_item(url_for('main.settings') ~ '#section-markers', 'skip-forward', 'Intro & Credits', 'Intro and credits markers', anchor='section-markers', label='Intro & Credits: intro and credits markers') }}</li>
-                            <li><h6 class="dropdown-header">System</h6></li>
-                            <li>{{ menu_item(url_for('main.settings') ~ '#section-logging', 'journal-text', 'Logging', 'Level, log files, job history', anchor='section-logging', label='Logging: log level, log files and job history') }}</li>
-                            <li>{{ menu_item(url_for('main.settings') ~ '#section-auth', 'key', 'Authentication', 'The access token that signs in to this app', anchor='section-auth', label='Authentication: the access token that signs in to this app') }}</li>
-                            <li>{{ menu_item(url_for('main.settings') ~ '#section-backups', 'clock-history', 'Backups', 'Earlier copies of the config files', anchor='section-backups', label='Backups: earlier copies of the config files') }}</li>
-                            <li>{{ menu_item(url_for('main.settings') ~ '#section-about', 'info-circle', 'About', 'Version and project links', anchor='section-about', label='About: version and project links') }}</li>
+                            {% for group, entries in sections %}
+                            <li><h6 class="dropdown-header">{{ group }}</h6></li>
+                            {% for entry in entries %}
+                            {% set label = entry.name ~ ': ' ~ entry.detail %}
+                            {% if entry.id %}
+                            <li>{{ menu_item(url_for('main.settings') ~ '#' ~ entry.id, entry.icon, entry.name, entry.purpose, anchor=entry.id, label=label) }}</li>
+                            {% else %}
+                            <li>{{ menu_item(url_for('main.nodes_page'), entry.icon, entry.name, entry.purpose, label=label, active=request.endpoint == 'main.nodes_page') }}</li>
+                            {% endif %}
+                            {% endfor %}
+                            {% endfor %}
                         </ul>
                     </li>
                     {# Tools groups the diagnostic pages, keeping the main bar to configuration. "Run setup again"

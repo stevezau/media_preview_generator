@@ -12,6 +12,7 @@ from media_preview_generator.web.auth import load_auth_config
 from media_preview_generator.web.jobs import RETRY_STATE_CONFIG_KEYS, JobStatus, get_job_manager
 from media_preview_generator.web.routes import api_jobs
 from media_preview_generator.web.settings_manager import get_settings_manager
+from tests.sign_in import sign_in
 
 SHARED_FLASK_APP = "signed_in"
 
@@ -19,8 +20,7 @@ SHARED_FLASK_APP = "signed_in"
 @pytest.fixture
 def client(shared_flask_app):
     client = shared_flask_app.test_client()
-    with client.session_transaction() as session:
-        session["authenticated"] = True
+    sign_in(client)
     return client
 
 
@@ -47,6 +47,7 @@ def finished_job(config: dict | None = None):
 class TestRegenerateToken:
     def test_the_new_token_is_answered_in_full_once(self, client, monkeypatch):
         monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
+        sign_in(client)  # with the token in auth.json, now the one in use
 
         response = client.post("/api/token/regenerate")
 
@@ -59,6 +60,7 @@ class TestRegenerateToken:
 
     def test_a_token_set_by_the_environment_is_refused_and_keeps_the_session(self, client, monkeypatch):
         monkeypatch.setenv("WEB_AUTH_TOKEN", "from-the-environment-1234")
+        sign_in(client)
 
         response = client.post("/api/token/regenerate")
 
@@ -175,7 +177,6 @@ def test_truncation_markers_are_not_files(client):
     rows = [
         {"file": "/media/a.mkv", "outcome": "generated"},
         {"file": "", "outcome": "truncated:generated"},
-        {"file": "", "outcome": "truncated"},
     ]
     with patch.object(get_job_manager(), "get_file_results", return_value=rows):
         body = client.get(f"/api/jobs/{job.id}/files").get_json()

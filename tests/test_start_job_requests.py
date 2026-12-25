@@ -13,6 +13,7 @@ from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.routes import api_jobs, api_markers
 from media_preview_generator.web.routes._helpers import PATH_OUTSIDE_MEDIA_ROOT, SERVER_NOT_FOUND
 from media_preview_generator.web.settings_manager import get_settings_manager
+from tests.sign_in import sign_in
 
 SHARED_FLASK_APP = "signed_in"
 
@@ -27,8 +28,7 @@ def client(shared_flask_app):
         ],
     )
     client = shared_flask_app.test_client()
-    with client.session_transaction() as session:
-        session["authenticated"] = True
+    sign_in(client)
     return client
 
 

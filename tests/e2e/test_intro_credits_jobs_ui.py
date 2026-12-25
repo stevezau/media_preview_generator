@@ -849,7 +849,7 @@ class TestDecidedByCounts:
         expect(detail.page.locator(".tooltip")).to_contain_text("Files each source decided", timeout=3000)
         icon.click()
         expect(detail.page.locator("#globalInfoBody")).to_contain_text(
-            "Markers that need review, and files that failed or weren't checked, aren't counted.", timeout=5000
+            "Files that failed or weren't checked aren't counted.", timeout=5000
         )
 
     def test_three_sources_name_two_and_more_than_five_groups_add_up_under_other(self, dashboard) -> None:

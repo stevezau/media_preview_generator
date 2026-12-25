@@ -170,6 +170,17 @@ python scripts/generate_llms_full.py --check # CI-style: exits non-zero if it's 
 `tests/test_llms_full.py` fails the build if `docs/llms-full.txt` drifts. `tests/test_docs_site.py`
 builds the real site (host Bundler, or the `ruby` Docker image when there is no Ruby).
 
+### Updating the screenshots
+
+The README and docs site screenshots come from the app running with made-up servers and files:
+
+```bash
+python tests/e2e/snapshots/regen_readme.py --out docs/images/
+```
+
+It needs the Chromium that `playwright install chromium` downloads. Set `SCREENSHOT_SCRUB` to a comma-separated list
+of names to keep out of the pictures, such as your own domain.
+
 ## Docker build
 
 ```bash

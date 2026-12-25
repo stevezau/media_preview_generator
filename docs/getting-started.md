@@ -143,7 +143,7 @@ To choose your own token instead, set `WEB_AUTH_TOKEN` on the container. See [Ac
    - **Connect** (Plex only): pick the Plex server, then tick the libraries to monitor. For Emby and Jellyfin, choose libraries later in **Servers → Edit → Libraries**.
    - **Paths:** for Plex, confirm the Plex config folder (usually `/plex` in this container). **Check a real file** confirms this container can read a media file at the path your server reports. Under **Advanced**, add path mappings and excluded paths if you need them.
    - **Options:** **GPU device tuning** lists detected GPUs (**Rescan GPUs** detects them again). Below it, set up your worker groups, then the preview interval and quality under **Thumbnails**. These apply to every server.
-   - **Security:** choose a new access token (at least 8 characters, different from the current one) and click **Finish setup**. If `WEB_AUTH_TOKEN` is set, the token is fixed and this step says so.
+   - **Security:** choose a new access token (at least 8 characters, different from the current one) and click **Finish setup**. If you already chose one, you can leave both fields blank to keep it. If `WEB_AUTH_TOKEN` is set, the token is fixed and this step says so.
 
 Add more servers at any time with **Servers → Add server**. To go through the wizard again, use **Tools → Run setup again**.
 
@@ -315,7 +315,7 @@ Start with a few workers and raise the count while you watch system load. Device
 
 ## Unraid
 
-Install the template from **Community Applications** (search for `media-preview-generator`), or use the `docker run` command below. The template's main fields are **Media Path** (`/media`), **Plex Data Path** (`/plex`), **Config Path** (`/config`), **PUID** (`99`) and **PGID** (`100`). Then open `http://YOUR_UNRAID_IP:8080`, sign in with the token from `auth.json` in the app's config folder (or set `WEB_AUTH_TOKEN`), and complete the [setup wizard](#step-3-complete-the-setup-wizard).
+Install the template from **Community Applications** (search for `media-preview-generator`), or use the `docker run` command below. The template's main fields are **Media Path** (`/media`), **Plex Config Folder** (`/plex`), **Config Path** (`/config`), **PUID** (`99`) and **PGID** (`100`). Then open `http://YOUR_UNRAID_IP:8080`, sign in with the token from `auth.json` in the app's config folder (or set `WEB_AUTH_TOKEN`), and complete the [setup wizard](#step-3-complete-the-setup-wizard).
 
 ### Manual docker run (Intel iGPU)
 

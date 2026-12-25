@@ -89,7 +89,7 @@ No. Emby's built-in BIF extraction has no GPU option. This app makes Emby BIF fi
 Yes. Add a webhook in Sonarr or Radarr for import and upgrade. The app waits for a quiet period (60 seconds by default), makes the previews, and retries while the media server is still indexing the new file. [More](https://mediapreviewgenerator.dev/sonarr-radarr-preview-thumbnails/)
 
 **Why are my HDR or Dolby Vision preview thumbnails washed out or green?**
-The frames were grabbed without tone mapping, so HDR colours land in an ordinary picture. This app tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Vision profiles 7 and 8. Profile 5 needs an NVIDIA GPU or a GPU with a hardware Vulkan driver in the container. [More](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)
+The frames were grabbed without tone mapping, so HDR colours land in an ordinary picture. This app tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Vision profiles 7 and 8. Profile 5 needs an NVIDIA or Intel GPU, or another GPU with a hardware Vulkan driver. [More](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)
 
 **Do I need a GPU to use Media Preview Generator?**
 No. Without one it runs on CPU workers; set how many in Settings → Workers. Remove the GPU devices from your worker groups, or turn off the groups that use them. With a GPU, decoding moves off the CPU. A file one GPU can't decode goes to your other GPUs first, then the CPU.
@@ -243,7 +243,7 @@ To choose your own token instead, set `WEB_AUTH_TOKEN` on the container. See [Ac
    - **Connect** (Plex only): pick the Plex server, then tick the libraries to monitor. For Emby and Jellyfin, choose libraries later in **Servers → Edit → Libraries**.
    - **Paths:** for Plex, confirm the Plex config folder (usually `/plex` in this container). **Check a real file** confirms this container can read a media file at the path your server reports. Under **Advanced**, add path mappings and excluded paths if you need them.
    - **Options:** **GPU device tuning** lists detected GPUs (**Rescan GPUs** detects them again). Below it, set up your worker groups, then the preview interval and quality under **Thumbnails**. These apply to every server.
-   - **Security:** choose a new access token (at least 8 characters, different from the current one) and click **Finish setup**. If `WEB_AUTH_TOKEN` is set, the token is fixed and this step says so.
+   - **Security:** choose a new access token (at least 8 characters, different from the current one) and click **Finish setup**. If you already chose one, you can leave both fields blank to keep it. If `WEB_AUTH_TOKEN` is set, the token is fixed and this step says so.
 
 Add more servers at any time with **Servers → Add server**. To go through the wizard again, use **Tools → Run setup again**.
 
@@ -415,7 +415,7 @@ Start with a few workers and raise the count while you watch system load. Device
 
 ## Unraid
 
-Install the template from **Community Applications** (search for `media-preview-generator`), or use the `docker run` command below. The template's main fields are **Media Path** (`/media`), **Plex Data Path** (`/plex`), **Config Path** (`/config`), **PUID** (`99`) and **PGID** (`100`). Then open `http://YOUR_UNRAID_IP:8080`, sign in with the token from `auth.json` in the app's config folder (or set `WEB_AUTH_TOKEN`), and complete the [setup wizard](https://mediapreviewgenerator.dev/getting-started/#step-3-complete-the-setup-wizard).
+Install the template from **Community Applications** (search for `media-preview-generator`), or use the `docker run` command below. The template's main fields are **Media Path** (`/media`), **Plex Config Folder** (`/plex`), **Config Path** (`/config`), **PUID** (`99`) and **PGID** (`100`). Then open `http://YOUR_UNRAID_IP:8080`, sign in with the token from `auth.json` in the app's config folder (or set `WEB_AUTH_TOKEN`), and complete the [setup wizard](https://mediapreviewgenerator.dev/getting-started/#step-3-complete-the-setup-wizard).
 
 ### Manual docker run (Intel iGPU)
 
@@ -579,7 +579,7 @@ If none of these apply, keep the built-in.
 | **Where it runs** | Its own container, on the media server's host or another machine. Other machines can join as [worker nodes](https://mediapreviewgenerator.dev/remote-nodes/). | Inside Plex Media Server | Inside Jellyfin. By default FFmpeg runs at below-normal priority with 1 thread. [J1][j1] | Inside Emby Server |
 | **When it runs** | Per file on a webhook (Sonarr, Radarr, Plex, Emby, Jellyfin, Tdarr, custom). Also Recently Added polling, cron/interval schedules, or manual. | During scheduled maintenance, and optionally when media is added [P2][p2] | A scheduled task, and optionally during library scans [J1][j1] [J2][j2] | A scheduled task and library scans [E2][e2] |
 | **Servers covered** | Plex, Emby and Jellyfin, any mix and number. One decode per file. | Plex | Jellyfin | Emby |
-| **HDR / Dolby Vision** | Tone-maps HDR10, HLG, HDR10+. Dolby Vision Profiles 7 and 8 use the HDR10 layer. Dolby Vision Profile 5 needs an NVIDIA GPU or a GPU with a hardware Vulkan driver. | Plex staff: not tone-mapped on all systems. Users report washed-out HDR and green Dolby Vision. [P3][p3] | Tone-mapped only if transcoding tone mapping is on. [J3][j3] Green Dolby Vision is still user-reported in 2026. [J4][j4] | Tone mapping is done in Emby's core (user reports). [E3][e3] |
+| **HDR / Dolby Vision** | Tone-maps HDR10, HLG, HDR10+. Dolby Vision Profiles 7 and 8 use the HDR10 layer. Dolby Vision Profile 5 needs an NVIDIA or Intel GPU, or another GPU with a hardware Vulkan driver. | Plex staff: not tone-mapped on all systems. Users report washed-out HDR and green Dolby Vision. [P3][p3] | Tone-mapped only if transcoding tone mapping is on. [J3][j3] Green Dolby Vision is still user-reported in 2026. [J4][j4] | Tone mapping is done in Emby's core (user reports). [E3][e3] |
 | **Output location** | Each server's own location: Plex config folder; Emby BIF next to the video; Jellyfin trickplay next to the video, or in Jellyfin's data folder with the plugin | BIF files in the Plex config folder [P4][p4] [P2][p2] | Jellyfin's data folder, or next to the video when "save with media" is on [J1][j1] | Next to the video or in Emby's metadata folder [E4][e4] |
 | **Skip Intro / Skip Credits** | Plex, Emby and Jellyfin, detected once per file. Plex needs Plex Pass on the server and for viewers. Emby and Jellyfin need this app's plugin. Emby Skip Intro needs Premiere. [Requirements](https://mediapreviewgenerator.dev/skip-intro-credits/) | TV intros, and credits on episodes and movies. Needs Plex Pass for the server's admin and for each viewer (or their Plex Home). [P7][p7] [P8][p8] | No detection of its own. Jellyfin 10.10 and later store skip segments that a plugin makes, and its web player offers to skip them. Jellyfin's own plugin makes them from chapter names. [J6][j6] | Detects TV intros, one season at a time. Skip Intro is an Emby Premiere feature. [E7][e7] [E5][e5] |
 | **Setup** | Docker container, GPU passthrough, mounts, path mappings if paths differ, server sign-in | One setting | Per-library setting plus trickplay options | Per-library setting |
@@ -823,7 +823,7 @@ The plugin tells Jellyfin about trickplay that something else wrote ([plugin REA
 Previews next to the media (the default): the plugin is optional.
 
 - With the plugin, new trickplay appears as soon as it is written. Turn scan-time extraction off.
-- Without it, keep **Extract trickplay images during the library scan** on. Jellyfin then picks the previews up on its next library scan, or at the latest with its daily trickplay task (3 AM by default).
+- Without it, keep **Extract trickplay images during the library scan** on. A library scan then picks up the previews of a new or changed video. All other previews wait for Jellyfin's daily trickplay task (3 AM by default), so give that task a schedule.
 
 Previews off the media drive: the plugin is required. The app then writes into Jellyfin's config folder instead of next to the video. It needs the **Jellyfin config folder** set to where that folder is mounted read-write in this container, and **Save trickplay images next to media** off in Jellyfin. The media itself can stay read-only. See [off-media mode](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder).
 
@@ -884,7 +884,7 @@ A small `.bif.meta` file next to it records the source file's size and modificat
 
 ## Triggers for Emby
 
-- Emby webhooks (needs Emby Premiere). Go to **Dashboard → Webhooks → Add Webhook**, point it at `https://<this-app>/api/webhooks/incoming?token=<webhook secret>` and tick **Library → New Media Added**.
+- Emby webhooks (needs Emby Premiere). Follow [Add the webhook in Emby](https://mediapreviewgenerator.dev/multi-server/#emby-webhook).
 - Sonarr and Radarr. No Premiere needed. See [Previews as soon as Sonarr or Radarr imports a file](https://mediapreviewgenerator.dev/sonarr-radarr-preview-thumbnails/).
 - A Recently added schedule (**Automation → Schedules**). No Premiere needed. It polls Emby for items added within a lookback window ([details](https://mediapreviewgenerator.dev/guides/#option-b--recently-added-scanner-universal)).
 - **Start new job** or **Process a file or folder** on the Dashboard, for a full library or one-off regeneration.
@@ -900,7 +900,7 @@ Emby's thumbnail extraction is a per-library setting and is not on its [Premiere
 
 - It runs only in Docker and is used through its web UI. There is no command line ([Getting started](https://mediapreviewgenerator.dev/getting-started/#prerequisites)).
 - Write access to the media folders is required for Emby output.
-- Dolby Vision Profile 5 needs an NVIDIA GPU or a hardware Vulkan driver in the container ([HDR and Dolby Vision](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)).
+- Dolby Vision Profile 5 needs an NVIDIA or Intel GPU, or a hardware Vulkan driver in the container ([HDR and Dolby Vision](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)).
 - It doesn't make chapter thumbnails.
 - Platform limits for GPUs are in [Getting started](https://mediapreviewgenerator.dev/getting-started/#gpu-acceleration).
 
@@ -980,13 +980,13 @@ See also [Plex previews and GPUs](https://mediapreviewgenerator.dev/plex-preview
 # HDR and Dolby Vision preview thumbnails for Plex, Jellyfin and Emby
 Source: https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/
 
-Fix washed-out or green HDR previews. This app tone-maps HDR10, HLG and Dolby Vision. Dolby Vision Profile 5 needs an NVIDIA GPU or a Vulkan GPU.
+Fix washed-out or green HDR previews. This app tone-maps HDR10, HLG and Dolby Vision. Dolby Vision Profile 5 needs an NVIDIA or Intel GPU, or another GPU with Vulkan.
 
 Media Preview Generator tone-maps HDR to SDR automatically, so thumbnails come out in normal colour. Nothing needs to be set per library. On NVIDIA, set `NVIDIA_DRIVER_CAPABILITIES=all` ([below](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/#nvidia-and-dolby-vision-profile-5)) so Dolby Vision Profile 5 has Vulkan to fall back on.
 
 - HDR10, HLG and HDR10+ are tone-mapped to SDR. The algorithm is set in **Settings → Processing options → Thumbnails → HDR tone mapping**. The default is `hable`. The others are `reinhard`, `mobius`, `clip`, `gamma` and `linear`.
 - Dolby Vision Profiles 7 and 8 carry an HDR10 layer, which is tone-mapped the same way.
-- Dolby Vision Profile 5 has no HDR10 layer, so it needs a GPU that reads its Dolby Vision metadata. NVIDIA does it with CUDA when the container's FFmpeg has CUDA tone mapping with Dolby Vision support, as the FFmpeg in this app's image does. Otherwise NVIDIA, Intel and AMD need a hardware Vulkan driver in the container. A macOS worker node uses VideoToolbox tone mapping in the FFmpeg its installer brings. More in [HDR & Dolby Vision](https://mediapreviewgenerator.dev/guides/#hdr--dolby-vision).
+- Dolby Vision Profile 5 has no HDR10 layer, so it needs a GPU that reads its Dolby Vision metadata. NVIDIA does it with CUDA when the container's FFmpeg has CUDA tone mapping with Dolby Vision support, as the FFmpeg in this app's image does. Intel does it with OpenCL through `/dev/dri`. AMD, and NVIDIA without CUDA tone mapping, need a hardware Vulkan driver in the container. A macOS worker node uses VideoToolbox tone mapping in the FFmpeg its installer brings. More in [HDR & Dolby Vision](https://mediapreviewgenerator.dev/guides/#hdr--dolby-vision).
 
 A Dolby Vision file that also carries an HDR10 or HLG layer is tone-mapped through that layer. A Dolby Vision file whose video declares an SDR curve (such as BT.709) and isn't Profile 5 is processed as plain SDR, with no tone mapping. Any other Dolby Vision file is treated as Profile 5.
 
@@ -1079,7 +1079,7 @@ Mount all of `/usr/lib/wsl`. With only `/usr/lib/wsl/lib`, Dozen fails with `ID3
 
 Intel and AMD need no extra step beyond passing `/dev/dri`, which also brings the Mesa Vulkan driver.
 
-Without CUDA tone mapping or a hardware Vulkan driver, the app can't tone-map Profile 5. It logs a warning and extracts those frames untouched, so their thumbnails come out with a green and purple tint. If only a software Vulkan driver is found (the usual case on NVIDIA without the `graphics` capability), the bell menu also shows a notification. With no Vulkan at all, the log is the only sign. To report a problem, attach the output of `GET /api/system/vulkan/debug`. The Vulkan warning has a **Copy diagnostic bundle** button for it.
+On the CPU, on an AMD GPU or on NVIDIA without CUDA tone mapping, the app can't tone-map Profile 5 without a hardware Vulkan driver. It logs a warning and extracts those frames untouched, so their thumbnails come out with a green and purple tint. If only a software Vulkan driver is found (the usual case on NVIDIA without the `graphics` capability), the bell menu also shows a notification. With no Vulkan at all, the log is the only sign. To report a problem, attach the output of `GET /api/system/vulkan/debug`. The Vulkan warning has a **Copy diagnostic bundle** button for it.
 
 ## Checking the result
 
@@ -1092,7 +1092,7 @@ HDR files take a few times longer on a CPU worker, which tone-maps them in softw
 ## Limits
 
 - Dolby Vision Profile 5 on NVIDIA falls back to Vulkan only with the `graphics` capability, as above.
-- Without CUDA tone mapping or a GPU that provides hardware Vulkan, Profile 5 thumbnails come out with a green and purple tint. That covers CPU-only hosts, Docker Desktop on macOS, AMD or Intel on Windows, and NVIDIA with an FFmpeg that lacks CUDA tone mapping and has no Vulkan driver.
+- Without CUDA tone mapping, an Intel GPU on `/dev/dri` or a GPU that provides hardware Vulkan, Profile 5 thumbnails come out with a green and purple tint. That covers CPU-only hosts, Docker Desktop on macOS, AMD or Intel on Windows, and NVIDIA with an FFmpeg that lacks CUDA tone mapping and has no Vulkan driver.
 - On a macOS worker node, Profile 5 files need the node's GPU. A CPU worker on that node fails them and says to add the GPU to a worker group in **Settings → Workers**.
 - Thumbnails are SDR JPEGs.
 - Dolby Vision Profile 5 is the slowest format to process ([FAQ](https://mediapreviewgenerator.dev/faq/#why-is-cpu-usage-high-when-i-have-a-gpu-configured)).
@@ -1112,7 +1112,7 @@ Media Preview Generator detects where each file's intro and end credits are and 
 
 Plex: Skip Intro and Skip Credits buttons. The server needs Plex Pass, and so do viewers, or a Plex Home whose admin has it. Without it, Plex hides skip buttons altogether. Plex has no way for another app to add markers, so the app writes them into Plex's own database after you confirm once per server. That only works on the Plex machine, so either run the app there or run a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) next to Plex.
 
-Jellyfin 10.11 or 12.0: Jellyfin has no intro detection of its own. It shows skip segments that a plugin provides ([Jellyfin docs](https://jellyfin.org/docs/general/server/metadata/media-segments/)), and this app's [Media Preview Bridge plugin](https://mediapreviewgenerator.dev/guides/#jellyfin-the-media-preview-bridge-plugin), the one trickplay uses, provides them. Viewers get Skip Intro and Skip Credits, plus Skip Recap and Skip Preview.
+Jellyfin 10.11 or 12.0: Jellyfin has no intro detection of its own. It shows skip segments that a plugin provides ([Jellyfin docs](https://jellyfin.org/docs/general/server/metadata/media-segments/)), and this app's [Media Preview Bridge plugin](https://mediapreviewgenerator.dev/guides/#jellyfin-the-media-preview-bridge-plugin), the one trickplay uses, provides them. Viewers get Skip Intro and Skip Credits, plus Skip Recap, and Skip Preview for a preview you add in the Inspector.
 
 Emby 4.9, 4.10 or 4.11: Skip Intro, and Skip Credits through Emby's Up Next prompt. It works through this app's [Media Preview Bridge for Emby plugin](https://mediapreviewgenerator.dev/guides/#emby-the-media-preview-bridge-for-emby-plugin). Skip Intro also needs Emby Premiere. The credits prompt doesn't. Emby before 4.11.0.14 has no credits end, so skipping credits goes to the end of the file, past any scene after the credits. On 4.11.0.14 or newer the plugin sends the credits end too, so a scene after the credits stays.
 
@@ -1509,10 +1509,12 @@ creates when new media arrives: webhooks from Sonarr, Radarr, Plex, Emby and Jel
 default is **High**, so a freshly imported episode is processed within one file of arriving even while a full scan runs.
 Set it to **Normal** for strict first-come, first-served order.
 
-Manual and scheduled full scans keep the priority you gave them. A new **Previews** job starts at **Normal**.
-**Intro & Credits**, **Plex loudness** and **Plex voice activity** jobs start at **Low**. A schedule follows the incoming
-setting while its **Job priority** is **Default (from Settings)**, the value new schedules start on. Pick High, Normal or
-Low to pin that schedule instead.
+Manual jobs keep the priority you give them. A new **Previews** job starts at **Normal**. **Intro & Credits**,
+**Plex loudness** and **Plex voice activity** jobs start at **Low**.
+
+A schedule's **Priority** starts on **Default**. In a **Recently added** schedule, previews then use
+**Incoming job priority**. In a **Whole library** schedule, previews run at **Normal**. In both, the other job types
+run at **Low**. Pick **High**, **Normal** or **Low** to fix that schedule's priority.
 
 ### Process a file or folder
 
@@ -1583,8 +1585,8 @@ the **Automation** page, under **Schedules**. **Add schedule** asks for:
   Recently added makes previews only if Previews is ticked, then adds the other ticked job types for the files it finds.
 - **When**: **Specific time**, **Interval** or **Cron expression**.
 - **Stop time** (optional): pauses the schedule's running jobs at that time of day.
-- **Job priority**, and for a whole library **Processing order** (Previews, loudness and voice activity) and the same media filters as
-  **Start new job**.
+- **Priority** (see [Letting new imports jump the queue](https://mediapreviewgenerator.dev/guides/#letting-new-imports-jump-the-queue)), and for a whole library
+  **Processing order** (Previews, loudness and voice activity) and the same media filters as **Start new job**.
 
 #### Built-in jobs
 
@@ -1830,22 +1832,22 @@ The Plex webhook and the Recently added scan are set up under **Servers → Edit
 
 ### Inspector
 
-**Tools → Inspector** shows one film or episode on one page: its preview frames, where its intro and credits are on each
+**Tools → Inspector** shows one film or episode on one page: its preview thumbnails, where its intro and credits are on each
 server, the loudness measurements Plex reports for its audio tracks, and whether Plex has its voice activity.
 
 - **Search.** Results appear as you type, from every server (or the one picked in the dropdown). A film several servers have
-  is one row. Each row says whether the preview is ready (and how many frames it has) and what Intro & Credits has for it:
+  is one row. Each row says whether the preview is ready (and how many thumbnails it has) and what Intro & Credits has for it:
   **Intro + credits**, **Intro only**, **Credits only**, **Credits set** (films), **Not checked yet** or **Nothing found**.
   A TV show opens in place: pick the season, then the episode, each with its own state. A path starting with `/` opens that
   file directly. Choosing a file folds the results away, and **Results for “…”** brings them back.
 - Links. `/inspector?path=<file>` opens a file and can be bookmarked. The eye button on a job's file rows opens the
   Inspector on that file.
-- The file. Four tiles show what your servers show, what the app found, the preview (how many frames, how far apart,
+- The file. Four tiles show what your servers show, what the app found, the preview (how many thumbnails, how far apart,
   and where it stops if it is shorter than the video), and when Intro & Credits last checked it.
-- **Timeline.** One strip of every preview frame, each labelled with its time. Scroll it, drag it, use **‹ ›** to step ten
-  frames, or click the bar above it to jump. **Jump to** goes straight to the intro, the credits or a server's own markers.
+- **Timeline.** One strip of every preview thumbnail, each labelled with its time. Scroll it, drag it, use **‹ ›** to step ten
+  thumbnails, or click the bar above it to jump. **Jump to** goes straight to the intro, the credits or a server's own markers.
   Under the strip, on the same scale, **Found by this app** shows the app's intro (blue) and credits (orange), then one row per server
-  shows what that server gives viewers: this app's markers tinted, a server's own markers outlined in grey. Click a frame to
+  shows what that server gives viewers: this app's markers tinted, a server's own markers outlined in grey. Click a thumbnail to
   see it large. **←** / **→** step and **Esc** closes. Places the preview doesn't cover say **No preview**.
 - **How it was decided** lists every source, what it found and whether it was used. **On your servers** says, per server,
   what it shows, its Intro & Credits state and its preview. **File locations** opens to each preview's path (Plex's bundle
@@ -1868,7 +1870,8 @@ server, the loudness measurements Plex reports for its audio tracks, and whether
 
 - **Use this app's markers for this file** sends this app's Intro & Credits markers to every server, replacing the ones a server
   detected itself even when it is set to keep its own. The file is read again as a job. The entry then reads **Keep the
-  server's markers for this file**, which goes back to each server's setting.
+  server's markers for this file**, which goes back to each server's setting. Markers already sent stay until the server
+  detects its own again.
 - **Remove Plex's markers** (one entry per Plex server showing markers it made itself, named after the server)
   deletes those markers from Plex's database and reads the file again. Markers this app sent stay. It needs Plex database writes confirmed on **Servers** and
   a Plex database node on version 1.2.3 or newer when Plex runs on another machine. Plex may detect its own again the next
@@ -1878,7 +1881,7 @@ server, the loudness measurements Plex reports for its audio tracks, and whether
 - **Delete preview** removes this app's preview from every server that has one. A preview a server made itself stays, and
   nothing is made again until the next job.
 
-Preview frames are 2 to 10 seconds apart, too coarse to place an edge, so **Adjust** reads frames one second apart straight
+Preview thumbnails are 2 to 10 seconds apart, too coarse to place an edge, so **Adjust** reads frames one second apart straight
 from the video. Only a file the app already knows is read. Frames are read on the CPU, and HDR10 and HLG frames are
 tone-mapped like the previews. Dolby Vision Profile 5 frames aren't, so their colours look off. Nothing is written next to
 your media.
@@ -2003,9 +2006,9 @@ The web interface signs in with an access token. It comes from one of three plac
 A media server token, API key or password inside an error shows as `****` in the app log (tracebacks included), in a job's
 error and log, and in the Files panel.
 
-If a button says the page's security token is out of date, reload the page. **Sign out** signs out this browser only. Other
-browsers stay signed in, even after you change the token. To sign every browser out, delete `flask_secret.key` from the
-config folder (or change `FLASK_SECRET_KEY`, if you set it) and restart the container.
+If a button says the page's security token is out of date, reload the page. **Sign out** signs out this browser only.
+Changing the access token signs out every browser. The browser that sets the token in the setup wizard, or restores a
+full backup, stays signed in.
 
 Scripts send the token in a header on every request. Signing in once with `POST /api/auth/login` and reusing the cookie
 doesn't work for changes:
@@ -2078,7 +2081,8 @@ docker run -d --name media-preview-node -p 9494:9494 \
 
 The node card shows its state: **Ready**, **Connecting…** (not checked yet), **Offline**, **Key refused**, **Update needed**,
 **FFmpeg missing**, **Temp folder problem**, **Access problem**, **GPU lost**, **Added twice** (the same machine at two
-addresses) or **Turned off**. Only a ready node gets work. A node that lost its GPU keeps its CPU workers. Each node also
+addresses) or **Turned off**. Only a ready node gets work. A node that lost a GPU pauses only that GPU's workers:
+its other GPUs and its CPU workers keep running. Each node also
 has its own **Setup Health** and **Log** tabs.
 
 If a node goes away mid-file, the file goes back to the line and runs on another worker. A file the node can't see at its
@@ -2180,7 +2184,8 @@ processes only the imported files, after a delay that gives your media server ti
 
 Webhooks authenticate with your access token by default. You can set a separate **webhook secret** instead:
 
-1. On **Automation → Triggers**, click **Generate** next to **Webhook secret**. It saves automatically.
+1. On **Automation → Triggers**, click **Generate** next to **Webhook secret**, which saves it. To choose your own, type
+   it and click **Save secret**. When a secret is already set, the app asks before replacing it.
 2. Use the secret wherever these steps say token.
 
 In Radarr and Sonarr, leave **Username** empty and put the token or webhook secret in **Password**, which works in all
@@ -2382,9 +2387,9 @@ To set it up:
 
 Plex sends an event whenever a new item is added, and the app creates a job for that Plex server only. For your other
 servers, use their own webhooks or the `/api/webhooks/incoming` URL.
-**Register with Plex** adds your webhook secret, or your access token when no secret is set, to the stored URL as `?token=…`.
-Saving a new webhook secret updates the registered URL by itself. Click **Re-register with Plex** if the log says that
-failed, or after you change the access token while no webhook secret is set.
+**Register with Plex** adds your webhook secret to the stored URL as `?token=…`, and makes a secret first if you have
+none. The URL never holds your access token. Saving a new webhook secret updates the registered URL by itself, and so does
+the next start for a webhook registered with another token. Click **Re-register with Plex** if the log says that failed.
 
 ### Recently added scan
 
@@ -2507,9 +2512,9 @@ How a file is decided:
 
 Markers already on a Plex, Jellyfin or Emby server only confirm another source. They never publish on their own. They can
 shorten a skip (a later intro start, an earlier credits end), or take an intro's start back to where another source has
-it. Plex keeps one marker set per item, so when a Plex
-item has another version whose length differs from this file's by more than 2 seconds, that server's markers aren't used for
-this file. If you lose or reset the app's config folder, or remove and add the Plex server again, markers this app wrote to
+it. When credits are already decided, credits a server marks again after a scene are added to them. Plex keeps one
+marker set per item, so when a Plex item has another version whose length differs from this file's by more than 2
+seconds, that server's markers aren't used for this file. If you lose or reset the app's config folder, or remove and add the Plex server again, markers this app wrote to
 Plex before that read back as Plex's own for those files. They can shorten a marker, be the second opinion that publishes
 one, or keep one from being written. When you remove another plugin's markers from Jellyfin, use **Re-detect** on the file
 so they stop counting.
@@ -2778,7 +2783,8 @@ read its length.
   straight away. It publishes nothing.
 - Your marker wins over **Keep Plex's** and **Keep Emby's**. The server's row says so, and the Inspector says it before you
   save.
-- Recap and preview markers a job decided stay editable in Adjust. Only Jellyfin shows them. On Emby before 4.11.0.14, an
+- Recap markers a job decided, and preview markers you added, stay editable in Adjust. A preview marker comes only from
+  your own edit: detection never makes one. Only Jellyfin shows recaps and previews. On Emby before 4.11.0.14, an
   edited credits end is accepted, but Emby's Skip Credits always skips to the end of the file, and the message after saving
   says so.
 
@@ -2883,8 +2889,8 @@ them. Setup Health shows a row for it (see [Setup Health](https://mediapreviewge
 
 Jellyfin has no core API for markers. The **Media Preview Bridge** plugin, the same one used for trickplay, also handles
 markers. The Processing tab's status block shows whether it's installed, its version, and an **Install** / **Update** button
-that works like the trickplay install. Markers show as Skip Intro, Skip Credits, Skip Recap or Skip Preview, depending on what
-was decided.
+that works like the trickplay install. Markers show as Skip Intro, Skip Credits or Skip Recap, depending on what
+was decided, and as Skip Preview for a preview you added in the Inspector.
 
 ### Emby: the Media Preview Bridge for Emby plugin
 
@@ -3013,8 +3019,8 @@ the season's other episodes should get. They are checked again when an Intro & C
 
 ### Reading an Intro & Credits job's log
 
-A job starts with one line saying how many files it checks and why it ran: a webhook, a season job, a re-check after an
-update, a schedule, or a Re-detect you asked for. Each step of each file is then logged as it happens. A file opens with a
+A job starts with one line saying how many files it checks and why it ran: a webhook, a season job, a schedule, or a
+Re-detect you asked for. Each step of each file is then logged as it happens. A file opens with a
 line naming it, and every later line of that file starts with its title, so files checked at the same time can share the log.
 Every line starts with its date and time in the container's local time (its `TZ`, or the `/etc/localtime` you mounted). This
 is a film whose credit text a GPU worker read:
@@ -3088,7 +3094,8 @@ The first table covers what that check and Settings can report. The second cover
 | Log: "Credit text detection on \<device\>: CPU (\<reason\>)" although this host has a GPU | The GPU can't run text detection in this container (for example "Vulkan reports no hardware GPU"). Check the GPU is passed into the container the way previews use it. arm64 has no GPU path for credit text. |
 | Log: "Credits on \<device\>: read on the CPU until the app restarts…" (and a bell card "Credits are being read on the CPU") | This GPU read the accuracy-check test pictures differently from the CPU. Its workers read credit text on the CPU until the app restarts, and previews still use the GPU. If the log also mentions "GPU HANG", check the host's kernel log. On an Intel Tiger Lake or Alder Lake GPU, adding `i915.enable_guc=3` to the host's kernel options may fix it. On Unraid, add it to the `append` line of the flash drive's Syslinux config. On other Linux, put `options i915 enable_guc=3` in `/etc/modprobe.d/i915.conf` and rebuild the initramfs. Then reboot. When opening an issue, include the "Credit text details for a bug report" line. |
 | Log: "Credits on \<device\>: the GPU crashed (…) while reading credits" | That file is read on the CPU and the GPU is tried again after a wait that doubles with each failure in a row, up to 10 minutes. If it keeps failing, check the host's kernel log (`dmesg`) and include the "Credit text details for a bug report" line in an issue. |
-| Log: "Credits decoding on \<device\> doesn't match the reference decode…" | The GPU's decoded frames differ slightly from the CPU's, or it couldn't decode the test clip. Credits are still read on the GPU, and no fix is needed for the answers. For a decode error or timeout, check the GPU is passed into the container. If frames differ, open an issue with the line. |
+| Log: "Credits decoding on \<device\> doesn't match the reference decode…" | The GPU's decoded frames differ slightly from the CPU's, or it couldn't decode the test clip. Credits are still read on the GPU, and no fix is needed for the answers. For a decode error, check the GPU is passed into the container. If frames differ, open an issue with the line. |
+| Log: "Couldn't compare credits decoding on \<device\> with the CPU…" | The CPU couldn't decode the test clip, or the check timed out, so the GPU wasn't compared. Credits are still read on the GPU. |
 | Log: "Not fingerprinting \<episode\>: N earlier fingerprint ffmpegs are still stuck…" or "Not reading \<path\>: N earlier ffprobes are still stuck…" | Earlier reads stalled on the media mount. Check the mount (NFS or SMB) is responding. It clears on its own once the stuck reads finish, and the files are tried again on the next job. |
 | "Couldn't check this server's Intro & Credits status" or "Couldn't read this server's Intro & Credits state (…)" | Reload the page and check the logs for the error named in the message. One server's failure never blocks the rest of the page. |
 
@@ -3155,7 +3162,7 @@ your GPU:
 
 | Vendor | Notes |
 |---|---|
-| Intel iGPU / Arc | Uses Jellyfin's Dolby Vision patch. |
+| Intel iGPU / Arc | Uses OpenCL tone mapping (Jellyfin's Dolby Vision patch), which needs no Vulkan. |
 | NVIDIA | Uses CUDA when the container's FFmpeg has CUDA tone mapping with Dolby Vision support, as the FFmpeg in this app's image does. Falls back to Vulkan. See the warning below. |
 | AMD Radeon | Untested. |
 | Apple silicon (macOS worker node) | Uses VideoToolbox tone mapping in the FFmpeg the installer brings, on the node's GPU only. A CPU worker on the node fails Profile 5 files. If that FFmpeg is missing, Profile 5 files fail and the log says to run `install-worker.sh` again. |
@@ -3199,11 +3206,11 @@ to four Vulkan setups to force NVIDIA. Log lines about DRI symlinks or Vulkan pr
 | Job warning: "N file(s) still need attention after N retries, so no more retries are queued. The next scheduled scan will pick them up." | The media server hadn't added the file to its library by the last retry. | If you have a scheduled scan, it picks the file up once the server has it. Otherwise raise **Retry count** or **Initial retry delay** (**Settings → Processing options → Retry policy**), or check the file is under a library folder the server scans. |
 | Radarr or Sonarr can't reach the webhook URL | Network routing or hostname issue. | Use the host IP or a reachable Docker hostname (not `localhost`), then check the firewall and port `8080`. |
 | New jobs start after I paused | **Pause** wasn't used, or the page hasn't refreshed. | Use **Pause** in the **Workers** header. It is saved and stops files in progress. Reducing a worker group or closing worker hours instead lets current files finish. |
-| Dolby Vision Profile 5 previews have a green and purple tint, and the log warns that no working Vulkan device was found | The container can't reach a hardware Vulkan device, so the app skips Profile 5 tone mapping and extracts plain frames. | Pass an iGPU to the container with `--device /dev/dri:/dev/dri` (Intel or AMD). For NVIDIA set `NVIDIA_DRIVER_CAPABILITIES=all`, and if the previews are still tinted, also start the container with `--runtime=nvidia`. |
+| Dolby Vision Profile 5 previews have a green and purple tint, and the log warns that no working Vulkan device was found | The file was tone-mapped on a path that needs Vulkan (the CPU, AMD, or NVIDIA without CUDA tone mapping) and the container can't reach a hardware Vulkan device, so the app extracts plain frames. | Pass an iGPU to the container with `--device /dev/dri:/dev/dri` (Intel or AMD). For NVIDIA set `NVIDIA_DRIVER_CAPABILITIES=all`, and if the previews are still tinted, also start the container with `--runtime=nvidia`. |
 
 ### Debug logging
 
-For a persistent problem, open **Settings → Logging**, set **Log level** to `DEBUG` and click **Apply now**. You can
+For a persistent problem, open **Settings → Logging**, set **Log level** to `DEBUG`. It applies at once. You can
 also set `LOG_LEVEL=DEBUG` as an environment variable (it is read once, on first start).
 
 ---
@@ -3336,7 +3343,7 @@ Turning this app's chapter option off removes these checks and keeps the images 
 ## Plex loudness
 *Plex only. Shown when this app's loudness analysis is on.*
 
-**Loudness measurements can be stored** (or **cannot be stored**) checks that this app can write measurements into Plex's database. Choose the movie and TV libraries to analyze in the server's loudness settings.
+**Loudness measurements can be stored** (or **cannot be stored**) checks that this app can write measurements into Plex's database. It also checks that a movie or TV library is on in the **Loudness** column of the server's **Libraries** tab, and that a CPU worker group allows **Plex loudness** with hours outside the Pause schedule.
 
 **Plex also analyzes loudness** (or **Plex's own loudness analysis is off**, or **…is off in this app's libraries**) checks whether Plex repeats this app's work. The fix is **Turn off in this app's libraries** when Plex has other libraries, and **Set to Never** otherwise. [Plex loudness analysis](https://mediapreviewgenerator.dev/plex-loudness-normalization/#checking-the-results) explains both and when they are offered.
 
@@ -3360,9 +3367,15 @@ See [Plex voice activity](https://mediapreviewgenerator.dev/plex-subtitle-auto-s
 ## Media Preview Bridge plugin
 *Jellyfin only.*
 
-The row shows when something needs the plugin: a library with scan-time extraction off, [off-media mode](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder), or Intro & Credits. It reads **Plugin required: not installed** until you install it. With Intro & Credits on, an installed plugin reads **Instant activation**. With the plugin, new previews appear in Jellyfin at once. Without it, they appear after the next library scan or Jellyfin's daily 3 AM task.
+The row shows when something needs the plugin: a library with scan-time extraction off, [off-media mode](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder), or Intro & Credits. It reads **Plugin required: not installed** until you install it. With Intro & Credits on, an installed plugin reads **Instant activation**. With the plugin, new previews appear in Jellyfin at once. Without it, see [how Jellyfin finds previews without the plugin](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-without-plugin).
 
-**Apply recommended** adds the plugin repository to Jellyfin, installs the plugin and restarts Jellyfin. It takes about 30 seconds. **Disable (override)** asks for confirmation, removes the plugin and restarts Jellyfin. Previews already written stay on disk, and Jellyfin finds them again on its next library scan.
+**Apply recommended** adds the plugin repository to Jellyfin, installs the plugin and restarts Jellyfin. It takes about 30 seconds. **Disable (override)** asks for confirmation, removes the plugin and restarts Jellyfin. Previews already written stay on disk. Jellyfin finds them again with its daily **Generate Trickplay Images** task.
+
+### How Jellyfin finds previews without the plugin
+
+- With scan-time extraction on, a library scan picks up the previews of a new or changed video.
+- All other previews wait for Jellyfin's daily **Generate Trickplay Images** task (3 AM by default). That includes previews made after Jellyfin had already scanned the video.
+- If that task has no schedule, those previews never appear.
 
 ---
 
@@ -3410,7 +3423,7 @@ The check reports **writable** (good), **missing** (the path isn't mounted in th
 This is the server's own preview generation during a library scan. Jellyfin calls the setting **Extract trickplay images during the library scan**. The right value depends on the server:
 
 - **Jellyfin with the plugin:** turn it **off**. The plugin registers previews itself, so scanning again wastes CPU.
-- **Jellyfin without the plugin:** keep it **on**. It is how Jellyfin finds this app's previews on its next scan. With it off and no plugin, new previews wait for Jellyfin's daily 3 AM task.
+- **Jellyfin without the plugin:** keep it **on**, so a library scan picks up the previews of a new or changed video. See [how Jellyfin finds previews without the plugin](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-without-plugin).
 - **Emby:** turn it **off**. Emby would repeat this app's work.
 
 Turning it off without the plugin on Jellyfin asks you to confirm.
@@ -3466,7 +3479,7 @@ Both servers have a daily **Generate Trickplay Images** task (3 AM by default) t
 
 - **Emby:** keep it enabled. It is the only way Emby finds the BIF files this app writes. With no triggers, previews never appear in the player. **Apply recommended** restores the default daily trigger.
 - **Jellyfin with the plugin:** the task only repeats the plugin's work, so disabling it is recommended. You can still run it by hand in Jellyfin's **Dashboard → Scheduled Tasks**.
-- **Jellyfin without the plugin:** keep it enabled. It is how Jellyfin finds the previews.
+- **Jellyfin without the plugin:** keep it enabled, with a schedule. See [how Jellyfin finds previews without the plugin](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-without-plugin).
 
 ---
 
@@ -3638,11 +3651,20 @@ Plex has no way to send a header, so the `token` query parameter is required the
 | Source | Where to add the webhook |
 |---|---|
 | Plex | Server settings → Webhooks → Add webhook (needs Plex Pass) |
-| Emby | Server settings → Notifications → Webhooks (needs Emby Premiere) |
+| Emby | [Your user's preferences → Notifications](https://mediapreviewgenerator.dev/multi-server/#emby-webhook) (needs Emby Premiere) |
 | Jellyfin | Install the Jellyfin Webhook plugin, then Plugins → Webhook |
 | Sonarr / Radarr | Settings → Connect → +Webhook |
 
-To check an Emby or Jellyfin webhook, open **Servers → Edit → Webhook & Scanner**. The card says **Working** once a webhook from that server arrives (Emby's **Test** button counts), or **Rejected** with the reason, such as a wrong secret.
+A Sonarr or Radarr webhook makes a job only when they import a file.
+
+### Add the webhook in Emby
+
+In Emby's settings, under your user's **Preferences**, open **Notifications**, click **Add Notification** and choose **Webhooks**. In Emby 4.7 and older, open the server dashboard's **Webhooks** page and click **Add Webhook**.
+
+Paste the URL above and tick **New Media Added** under **Events**. Webhooks are built into Emby, so there is no plugin to install.
+
+To check an Emby or Jellyfin webhook, open **Servers → Edit → Webhook & Scanner**. The card says **Working** once a webhook from that server arrives (Emby's **Test** button counts), or **Rejected** with the reason, such as a wrong secret. A wrong secret shows there only when the webhook uses the URL
+on that card: on the `/incoming` URL the app can't tell which server sent it.
 
 The delay before processing, the per-server URL and the path column are covered in [Webhook integration](https://mediapreviewgenerator.dev/guides/#webhook-integration) and [Set a delay per webhook URL](https://mediapreviewgenerator.dev/guides/#set-a-delay-per-webhook-url).
 
@@ -3678,7 +3700,7 @@ A file is not processed twice, in two ways.
 **Existing previews.** On a later job the app skips extraction when the preview already exists and the source file has not changed.
 
 - Plex needs no companion file. It stores each preview under a name made from the video's content, so a preview that exists was made from that content. A replaced file gets its own new preview and the old one stays. If Plex isn't showing the preview yet, the app asks Plex to analyze the file.
-- Emby and Jellyfin outputs get a small `<file>.bif.meta` file that records the source file's size and last-modified time. If every output exists and the source is unchanged, extraction is skipped. Outputs without this file are treated as new on the next webhook.
+- Emby and Jellyfin outputs get a small `<file>.bif.meta` file that records the source file's size and last-modified time. If every output exists and the source is unchanged, extraction is skipped. A preview without this file counts as current.
 
 When the source file changes, for example a Sonarr quality upgrade, FFmpeg runs again on its own. To force it, choose **Regenerate all** when you start a job.
 
@@ -3936,7 +3958,8 @@ belong to worker groups. Each `gpu_config` entry has:
 These are the top-level keys `POST /api/settings` accepts, besides `frame_reuse`, `markers` and the webhook keys
 (see [Webhook settings](https://mediapreviewgenerator.dev/reference/#webhook-settings)). Other keys are ignored. `plex_url`, `plex_token`, `plex_verify_ssl`,
 `plex_config_folder`, `selected_libraries`, `path_mappings` and `exclude_paths` are written to the first Plex server.
-`plex_name`, `media_path`, `plex_videos_path_mapping` and `plex_local_videos_path_mapping` are saved as top-level
+So is `plex_name`, as the server's name: a blank one is ignored, and so is one posted with the address the server
+already has. `media_path`, `plex_videos_path_mapping` and `plex_local_videos_path_mapping` are saved as top-level
 settings.
 
 | Setting | Settings page | Default | Description |
@@ -4016,9 +4039,11 @@ Processing options → Frame cache across servers**.
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `enabled` | `true` | Turns cross-server frame reuse on or off. |
+| `enabled` | `true` | Turns cross-server frame reuse on or off. Off keeps frames for 10 minutes only, so retries and webhooks that arrive together still share one FFmpeg run. |
 | `ttl_minutes` | `60` | How long frames stay in the cache. Minimum 1. |
 | `max_cache_disk_mb` | `2048` | Disk cap for the cache in MB. Oldest entries go first. Minimum 64. |
+
+A `POST /api/settings` can name some of these keys in `frame_reuse`. The others keep their value.
 
 Frames are reused only when they were extracted with the current thumbnail interval, quality and HDR tone-mapping
 settings. After you change one, the next job extracts fresh frames. Previews already on disk need **Regenerate**.
@@ -4042,6 +4067,7 @@ These are not copied to settings.json and stay in effect:
 | `PUID` | `1000` | User ID (Unraid: `99`). |
 | `PGID` | `1000` | Group ID (Unraid: `100`). |
 | `TZ` | Host | Timezone, for example `America/New_York`. |
+| `UMASK` | `022` | File permission mask for the files the app and a node write, previews included. `002` makes them group-writable. |
 | `CORS_ORIGINS` | `*` | Allowed CORS origins, comma-separated. |
 | `HTTPS` | `false` | Marks session cookies secure. Set `true` when the app is served over HTTPS. |
 | `WEB_AUTH_TOKEN` | Auto-generated | A fixed access token. Overrides the token set in the wizard. |
@@ -4448,6 +4474,8 @@ item with several versions, asked for without `version_file`, opens the first ve
 | `known`, `canonical_path`, `duration_ms`, `is_movie` | The file. |
 | `use_ours` | `true` when this app's markers are sent to every server for this file. |
 | `decisions` | By marker type. |
+| `max_credits_sections` | How many credits sections one file can hold. |
+| `share_max_ms` | `{type: ms}`: the longest section of each type TheIntroDB takes. |
 | `evidence` | Rows, each with a `label`: a chapter's title, season audio's `"10/10"`, or `""`. |
 | `servers` | One row per owning server (below). |
 | `sharing` | `null` when sharing is off, else `{type: {status, at, detail, resets_at}}`: what happened or will happen to each type's times with TheIntroDB. |
@@ -4483,7 +4511,7 @@ the config directory isn't writable.
 **Request:** `{"path", "on"}`, `on` being `true` or `false`.
 
 **Response:** turning it on answers `202` with `{"use_ours": true, "job_id"}`. Turning it off answers `200` with
-`{"use_ours": false}`, and markers already sent stay until the next job. `400` for a bad body or a path that isn't a file
+`{"use_ours": false}`, and markers already sent stay until the server detects its own again. `400` for a bad body or a path that isn't a file
 inside a server library. `409` when the file was never checked, or a job is working on it while turning it on. `503` when
 the config directory isn't writable.
 
@@ -4764,7 +4792,8 @@ Open **Servers**, click **Edit** on the server and add rows on the **Path mappin
 | Path in this app | `local_prefix` | The folder path this app uses for the same files, for example `/mnt/data`. |
 | Path on Apps (Sonarr, Radarr, Webhooks) | `webhook_prefixes` | Only when Sonarr, Radarr or Tdarr use a different path than the media server (for example they use `/data` while Plex uses `/data_disk1`). Leave blank when they match. |
 
-Add one row per root (for example one per disk). **Apply to all servers** copies one server's list to the others.
+Add one row per root (for example one per disk). **Apply to all servers** replaces every other server's list with this one, after asking. An empty list
+clears theirs.
 
 ### A server with several roots (for example mergerfs)
 
@@ -4840,9 +4869,9 @@ a stale one, is refused with `400`:
 - A browser request marked as coming from another origin (`Sec-Fetch-Site` is anything but `same-origin` or `none`) is
   refused even with a valid token. Requests without the header (scripts) rely on the token alone.
 - A browser session lasts up to 7 days after its last visit. Signing in starts a new session.
-- **Sign out** (`POST /logout`) and changing the access token end this browser's session. Other browsers stay signed in.
-  To sign every browser out, delete `flask_secret.key` from the config folder (or change `FLASK_SECRET_KEY`) and restart
-  the container. Each browser then signs in again with the current token.
+- **Sign out** (`POST /logout`) ends this browser's session. Other browsers stay signed in.
+- Changing the access token signs out every browser, however you change it. The browser that sets the token in the setup
+  wizard, or restores a full backup, stays signed in.
 
 ### Setup & settings endpoints
 
@@ -4904,6 +4933,7 @@ Information about the current access token (setup wizard step 5).
   "token": "****Wx9z",
   "token_length": 43,
   "source": "config",
+  "generated": false,
   "auth_method": "internal"
 }
 ```
@@ -4914,6 +4944,7 @@ Information about the current access token (setup wizard step 5).
 | `token` | string | `****` and the last four characters of the token. `****` alone for a token of four characters or fewer. |
 | `token_length` | number | Length of the token. |
 | `source` | string | `"environment"` or `"config"`. |
+| `generated` | boolean | `true` while the token is the one the app made on first start. Setup then asks for a new one. |
 | `auth_method` | string | `"internal"`, `"proxy"` or `"external"` (`AUTH_METHOD`). |
 
 #### POST /api/setup/set-token
@@ -5287,7 +5318,7 @@ retries.
 | GET | `/api/schedules/builtin` | The built-in daily jobs: `{"jobs": [...]}` with `library_health` (`enabled`, `time`, `catch_up`, `catch_up_max_files` (500), `next_run`) and `check_servers` (`enabled`, `time`, `intro_credits_on`, `next_run`). |
 | PUT | `/api/schedules/builtin/{id}` | Change a built-in job. Send only the fields to change: `time` (`HH:MM`) and `enabled`, and for `library_health` also `catch_up`. Returns the job. `400` for a bad value or a field the job doesn't have, `404` for an unknown id. |
 | POST | `/api/schedules/builtin/{id}/run` | Run a built-in job now. Returns `{"ok": true}`. For `check_servers` it also returns `job_id` and `reused` (`true` when a job was already there). `409` when a Library Health check is already running, or when Intro & Credits is off on every server. |
-| POST | `/api/schedules/recover_from_backup` | Restore `schedules.json` from its newest backup after it failed to load. `200` with `{"status": "ok"}`, otherwise `409` with a `status` such as `no_backup`. |
+| POST | `/api/schedules/recover_from_backup` | Restore `schedules.json` from its newest backup after it failed to load. `200` with `{"status": "ok"}`, otherwise `409` with `status` (`no_backup` or `write_failed`) and `error`, which says what went wrong and how to fix it. |
 
 #### POST /api/schedules
 
@@ -5418,7 +5449,7 @@ Per-server details are in [Multi-server](https://mediapreviewgenerator.dev/multi
 | POST | `/api/servers/auth/jellyfin/quick-connect/poll` | Poll for approval. |
 | POST | `/api/servers/auth/jellyfin/quick-connect/exchange` | Exchange the approved secret for a token. |
 | GET | `/api/servers/{id}/health-check` | Per-server settings audit. Returns `{vendor, issues, issue_count, fixable_count}`. Each `issues[]` entry has `{flag, label, severity, current, recommended, rationale, library_id, library_name, fixable}`. Plex reads server-wide preferences (`/:/prefs`). Emby and Jellyfin read per-library `LibraryOptions`. |
-| POST | `/api/servers/{id}/health-check/apply` | Apply settings. `{}` fixes every issue at the recommended value. `{"flags": ["FlagName", ...]}` fixes only the named flags. `{"set": [{"flag": "X", "value": true\|false, "library_ids": ["id"]\|null}]}` sets each flag to the explicit value. Returns `{ok, results}` keyed `<library_id>:<flag>` (`:<flag>` for server-wide preferences). |
+| POST | `/api/servers/{id}/health-check/apply` | Apply settings. `{}` fixes every issue at the recommended value. `{"flags": ["FlagName", ...]}` fixes only the named flags. `{"set": [{"flag": "X", "value": true\|false, "library_ids": ["id"]\|null}]}` sets each flag to the explicit value. `value` must be a JSON `true` or `false`, and `flag` a setting this app offers for that server type, else `400`. Returns `{ok, results}` keyed `<library_id>:<flag>` (`:<flag>` for server-wide preferences). |
 | GET | `/api/servers/{id}/previews-readiness` | Readiness payload for every server type (below). Drives the Setup Health card. See the [Setup Health guide](https://mediapreviewgenerator.dev/guides/previews-readiness/). |
 | POST | `/api/servers/{id}/install-plugin` | Jellyfin and Emby (`400` for Plex). Jellyfin: adds the Media Preview Bridge manifest URL to Jellyfin's plugin repositories, queues the package install and restarts Jellyfin. Returns `{ok, steps: [{step, ok, detail}], error}`. Emby: installs Media Preview Bridge for Emby from Emby's plugin catalog and restarts Emby. When the catalog doesn't list it, answers `ok: false, manual: true` (install the DLL by hand). Returns `{ok, steps, error, manual}`. |
 | POST | `/api/servers/{id}/uninstall-plugin` | Jellyfin only (`400` otherwise). Removes the Media Preview Bridge plugin (`404` from Jellyfin counts as already gone) and restarts Jellyfin. The repository URL stays. Same response shape as `/install-plugin`. |
@@ -5437,15 +5468,16 @@ Per-server details are in [Multi-server](https://mediapreviewgenerator.dev/multi
 Sign-in flows for scripts. Emby: `POST /api/servers/auth/emby/password` with `{"url","username","password"}` returns `{"access_token","user_id","server_id"}`. Put those into the `auth` block of `POST /api/servers` with `method` `password`, or skip the call and use `{"method": "api_key", "api_key": "..."}`. Jellyfin password works the same way at `/api/servers/auth/jellyfin/password`. Jellyfin Quick Connect (an admin must turn it on): `initiate` with `{"url"}` returns `{"code","secret"}`. Show the code to the user. `poll` with `{"url","secret"}` returns `{"authenticated": false}` until approved, then `true`. `exchange` with `{"url","secret"}` returns `{"access_token","user_id",...}`. Save with `auth.method` `quick_connect`.
 
 `GET /api/servers/{id}/previews-readiness` returns
-`{vendor, overall_ok, sections: [{id, title, docs_anchor, ok, severity, checks: [{id, label, docs_anchor, tooltip, ok, severity, current, recommended, actions: {enable?, disable?}, reason, meta}]}]}`.
+`{vendor, overall_ok, sections: [{id, title, ok, severity, checks: [{id, label, tooltip, ok, severity, current, recommended, actions: {enable?, disable?}, reason, meta}]}]}`.
 A check can be marked `informational: true`. It stays visible when its severity is `info` without becoming a
 recommendation or making its section unhealthy. A check can carry an `optional_action` (the name of an entry in `actions`)
 and an `optional_label` for its button.
+A check that fails to run answers `502`.
 
 ### Inspector endpoints
 
 The Inspector page (`/inspector`, [guide](https://mediapreviewgenerator.dev/guides/#inspector)) searches with `GET /api/media/search`, reads a file's
-Intro & Credits with `GET /api/markers/item`, and draws preview frames with `GET /api/bif/frame` and
+Intro & Credits with `GET /api/markers/item`, and draws preview thumbnails with `GET /api/bif/frame` and
 `GET /api/bif/trickplay/frame`. These routes add what it needs. All take the access token or a signed-in session (`POST`
 routes also the CSRF token from a browser).
 
@@ -5511,7 +5543,7 @@ the marker store), `in_library`, `known` (the marker store has it), `title` (fro
 |---|---|
 | `duration_ms` | The stored duration, else the preview's frames × interval. |
 | `previews` | One row per server holding the file. See below. |
-| `preview` | The row the frames are drawn from (the first BIF that is there, else trickplay). Its `interval_ms` is checked against the file's length: a BIF header that leaves the interval out, or differs from length ÷ frames by more than a quarter, gets length ÷ frames. |
+| `preview` | The row the thumbnails are drawn from (the first BIF that is there, else trickplay). Its `interval_ms` is checked against the file's length: a BIF header that leaves the interval out, or differs from length ÷ frames by more than a quarter, gets length ÷ frames. |
 | `versions` | `[{path, label, current}]` when the server keeps several versions of the item on this disk. |
 | `job` | The pending or running job for this file (`id`, `kind`, `status`, `name`, `percent`), or `null`. |
 | `loudness` | Per-server Plex audio measurements, read without starting analysis or changing metadata. See below. |
@@ -5694,7 +5726,7 @@ When the app can tell which of your Plex servers sent the event, the job covers 
 that has the file, use [`/api/webhooks/incoming`](https://mediapreviewgenerator.dev/reference/#post-apiwebhooksincoming).
 
 Authentication is the same as the other webhook endpoints. Plex can only send a `?token=` query parameter, so the
-registered URL carries the webhook secret (or the access token when no secret is set).
+registered URL carries the webhook secret, which registering creates if there is none. It never carries the access token.
 
 > [!IMPORTANT]
 > If push notifications are disabled on your Plex server, Plex drops library events. Enable **Enable mobile push
@@ -5702,6 +5734,8 @@ registered URL carries the webhook secret (or the access token when no secret is
 > [Auto-trigger from Plex guide](https://mediapreviewgenerator.dev/guides/#auto-trigger-from-plex-no-sonarrradarr).
 
 #### POST /api/settings/plex_webhook/register
+
+The three `plex_webhook` routes below need a signed-in session or the access token, also before setup is finished.
 
 Registers the direct Plex webhook with the plex.tv account of a Plex server, using that server's token. The registered URL
 points at `/api/webhooks/server/{server_id}` and carries the webhook secret.
@@ -5720,7 +5754,7 @@ is saved on the server entry.
 
 **Errors:**
 
-- `400` with `reason` `missing_token`, `missing_url` or `missing_auth_token`
+- `400` with `reason` `missing_token` or `missing_url`
 - `403` with `reason: "plex_pass_required"`
 - `404` with `reason: "server_not_found"`
 - `502` when the call to plex.tv failed
@@ -5881,7 +5915,7 @@ marked "No token needed".
 | POST | `/api/jobs/{id}/fire-webhook-now` | Skip the initial wait on a pending webhook job (source-specific batches and `/incoming` and `/server/{server_id}` jobs). `202` when dispatched, `404` when no pending webhook timer exists for the job. |
 | POST | `/api/jobs/chapter-warnings/dismiss` | Hide the Dashboard's chapter-issue banner for every job that raises it now. Jobs with chapter issues that finish later raise it again. Returns `{"dismissed": n}`, the number of jobs marked. |
 | GET | `/api/jobs/{id}/logs` | Paginated log stream: `?offset=&limit=` (limit at most 5000), or `?last=N` for the tail. |
-| GET | `/api/jobs/{id}/files` | Per-file outcomes, paginated with `?page=&per_page=` (`per_page` at most 500), with optional `?outcome=` and `?search=` filters. `?view=requested` lists the complete selected paths instead of recorded outcomes (search and pagination work). Requested paths don't mean processing completed. The outcome list holds at most 5000 rows. Past that, a `truncated` marker row appears and `progress.outcome` keeps the totals. |
+| GET | `/api/jobs/{id}/files` | Per-file outcomes, paginated with `?page=&per_page=` (`per_page` at most 500), with optional `?outcome=` and `?search=` filters. `?view=requested` lists the complete selected paths instead of recorded outcomes (search and pagination work). Requested paths don't mean processing completed. The list holds at most 5000 rows for each outcome. Past that, `list_truncated` is true, `truncated_outcomes` names the outcomes that are full, and `processed_total` still counts every file. |
 | POST | `/api/jobs/cancel-bulk` | Cancel several pending, paused or running jobs. Body `{"job_ids": ["..."]}` (1 to 500 ids, otherwise `400`). Finished and unknown jobs are skipped. Returns `{"cancelled": [ids], "skipped": [{"id": "...", "reason": "not_found" \| "not_active (<status>)"}]}`. |
 | POST | `/api/jobs/clear` | Delete finished jobs. Optional body `{"statuses": ["completed", "failed", "cancelled"]}` (default: all three), or `{"job_ids": ["..."]}` to delete only those jobs (not both). With `job_ids`, only finished jobs are removed. Others come back in `skipped`. Returns `{"success": true, "cleared": N}`. The `job_ids` form also returns `removed` (ids deleted, including finished retry rows of a cleared job) and `skipped` (`[{"id": "...", "reason": "not_found" \| "not_finished (<status>)" \| "retry_in_progress"}]`). |
 | GET | `/api/jobs/stats` | Counts of visible jobs: `total`, `pending`, `running`, `completed`, `failed`, `cancelled`. Retry attempts aren't counted separately. |
@@ -5925,7 +5959,7 @@ What an upgrade can redo ([After an upgrade, will files be redone?](https://medi
 |---|---|---|
 | PUT | `/api/settings/log-level` | Change the log level while running: `{"log_level": "DEBUG"\|"INFO"\|...}`. |
 | POST | `/api/settings/validate-local-path` | Check a mount or volume path before saving (exists and readable). |
-| POST | `/api/settings/validate-plex-config-folder` | Check a Plex config folder (looks for `Media/localhost`). Body `{"path": "..."}`. |
+| POST | `/api/settings/validate-plex-config-folder` | Check a Plex config folder (looks for `Media` and `Media/localhost`). Body `{"path": "..."}`. |
 | POST | `/api/settings/validate-jellyfin-config-folder` | Check a Jellyfin config folder. Body `{"path": "..."}`. |
 | GET | `/api/settings/backups` | List the backups of each config file (`settings.json`, `schedules.json`, `webhook_history.json`, `setup_state.json`), and whether a restored Intro & Credits database waits for a restart (`markers_restore_pending`). |
 | POST | `/api/settings/backups/restore` | Restore a backup of one config file. Body `{"file": "settings.json", "backup": "<filename from the list>"}`. Without `backup` the newest is restored. The current file is backed up first. A backup that can't be read, or one a newer version saved, is refused with `409` and nothing changes. |
@@ -5941,7 +5975,8 @@ What an upgrade can redo ([After an upgrade, will files be redone?](https://medi
 | POST | `/api/servers/{id}/vendor-extraction` | Turn the server's own preview generation during its scans off or on. Body `{"scan_extraction": true\|false}`. |
 | POST | `/api/servers/{id}/scheduled-trickplay` | Emby and Jellyfin. Turn the scheduled trickplay task off or on. Body `{"enabled": true\|false}`. |
 | GET | `/api/servers/{id}/vendor-extraction/status` | Current aggregate state, for example "stopped on 3/5 libraries". |
-| POST | `/api/servers/{id}/trickplay-fix-all` | Jellyfin only. Apply all recommended trickplay settings. Body `{"install_plugin": true\|false}` (default `true`). Returns `{ok, steps, error}`. |
+| POST | `/api/servers/{id}/trickplay-options` | Jellyfin only. Set the server-wide tile width, tile height and interval to the ones this app writes, and add its width to the resolution widths. No library setting changes. Returns `{ok, error, before, after}`. |
+| POST | `/api/servers/{id}/trickplay-fix-all` | Jellyfin only. Apply all recommended trickplay settings. No body. It doesn't install the plugin (`/install-plugin` does). Returns `{ok, steps, error}`. |
 
 ### Preview files (BIF viewer)
 
@@ -6049,7 +6084,7 @@ Yes. Add a webhook in Sonarr or Radarr for import and upgrade. The app waits for
 
 ### Why are my HDR or Dolby Vision preview thumbnails washed out or green?
 
-Frames grabbed without tone mapping carry HDR colours into an ordinary picture. This app tone-maps HDR10, HLG and HDR10+. Dolby Vision Profile 5 needs an NVIDIA GPU or a GPU with a hardware Vulkan driver in the container. [More: HDR and Dolby Vision previews](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)
+Frames grabbed without tone mapping carry HDR colours into an ordinary picture. This app tone-maps HDR10, HLG and HDR10+. Dolby Vision Profile 5 needs an NVIDIA or Intel GPU, or another GPU with a hardware Vulkan driver in the container. [More: HDR and Dolby Vision previews](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)
 
 ---
 
@@ -6137,7 +6172,7 @@ The one you already have. Any GPU the container can reach decodes the video. Wit
 
 ### Does it handle HDR and Dolby Vision?
 
-Yes. It tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Vision Profile 7 and 8. Profile 5 needs an NVIDIA GPU or a GPU with a hardware Vulkan driver. Without one, its thumbnails have a green and purple tint. See [HDR and Dolby Vision](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/).
+Yes. It tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Vision Profile 7 and 8. Profile 5 needs an NVIDIA or Intel GPU, or another GPU with a hardware Vulkan driver. Without one, its thumbnails have a green and purple tint. See [HDR and Dolby Vision](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/).
 
 ---
 
@@ -6179,7 +6214,7 @@ When one share is backed by several disks (Unraid's `shfs`, mergerfs, JBOD), wor
 
 ### Why does my container fail to start?
 
-The usual cause is `init: true` in your Docker Compose file. Remove it. If that isn't it, run `docker logs media-preview-generator` and read the last lines.
+The usual cause is `init: true` in your Docker Compose file, or `--init` on `docker run`. Run `docker logs media-preview-generator`: the line `s6-overlay-suexec: fatal: can only run as pid 1` means one of them is set. Remove it. Otherwise read the last lines of the log.
 
 ### Why can't the container find my files?
 
@@ -6217,7 +6252,7 @@ When you start a job, choose **Regenerate all** instead of **Missing only**.
 
 No. An upgrade never redoes a finished file on its own. When an upgrade improves a feature's results, the bell shows **This update improves results** with **Redo them** and **Keep**. **Redo them** starts a job for only the older results. **Keep** leaves them as they are, and the choice is final until a later upgrade improves results again.
 
-The same offer stays on the Settings page: a line with a **Redo** button under **Thumbnails** (previews and chapter thumbnails), in the **Intro & Credits** section and beside the loudness settings. A line appears only while older results exist and the feature is on.
+The same offer stays on the Settings page: a line with a **Redo** button under **Thumbnails** (previews and chapter thumbnails), in the **Intro & Credits** section and under **Job execution** (loudness analysis and voice activity). A line appears only while older results exist and the feature is on.
 
 **Regenerate preview** and **Re-detect Intro & Credits** in the Inspector always use the newest version. Locked markers, Plex's own chapter images and Plex's own loudness analysis are never redone.
 

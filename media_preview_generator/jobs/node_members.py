@@ -25,6 +25,7 @@ MEMBER_STATE_NODE_UNAVAILABLE = "node_unavailable"
 _REASON_NODE_REMOVED = "node removed"
 _REASON_NODE_UNKNOWN = "node status unavailable"
 _REASON_GPU_MISSING = "GPU not found on this node"
+_REASON_GPU_FAILED = "GPU failed its test on this node"
 
 _failed_reads: set[str] = set()
 
@@ -126,8 +127,11 @@ class NodeHardware:
             return NodeMemberHardware(False, reason, name)
         view = self.views.get(node_id)
         for index, gpu in enumerate(view.gpus if view is not None else ()):
-            if isinstance(gpu, dict) and gpu.get("device") == policy.get("device") and gpu.get("status") != "failed":
-                return NodeMemberHardware(True, "", name, dict(gpu), index)
+            if isinstance(gpu, dict) and gpu.get("device") == policy.get("device"):
+                # The same rule as the registry's lost-GPU check: only a GPU the node reports "ok" takes work.
+                if gpu.get("status") == "ok":
+                    return NodeMemberHardware(True, "", name, dict(gpu), index)
+                return NodeMemberHardware(False, _REASON_GPU_FAILED, name)
         return NodeMemberHardware(False, _REASON_GPU_MISSING, name)
 
 

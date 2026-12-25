@@ -54,7 +54,7 @@ def library_options(raw: dict) -> dict[str, Any]:
 class EmbyishHealthClient(EmbyApiClient):
     """The settings audit, its fixes and its Setup Health sections, driven by what the vendor recommends."""
 
-    # Per option: ``check_id`` and ``docs_anchor`` (stable ids for the API and the docs), ``tooltip`` (one line),
+    # Per option: ``check_id`` (stable id for the API), ``tooltip`` (one line),
     # ``explanation`` (HTML for the info popover; only our own literals land there), ``enable_body`` and
     # ``disable_body`` (plain text for the confirm dialog). ``disable_kind`` is "type" where turning the option off
     # deletes data and the user has to type ``disable_phrase`` first; "button" when left out.
@@ -194,6 +194,9 @@ class EmbyishHealthClient(EmbyApiClient):
 
         return self._update_video_library_options(edit)
 
+    def settable_flags(self) -> frozenset[str]:
+        return frozenset(self._FLAG_METADATA)
+
     def apply_flag_values(self, targets: list[FlagTarget]) -> dict[str, str]:
         """Set each option to the value asked for, which can be the opposite of the recommended one.
 
@@ -212,7 +215,7 @@ class EmbyishHealthClient(EmbyApiClient):
             flag = str(target.get("flag") or "")
             if not flag:
                 continue
-            refusal = flag_refusal(flag, target.get("value"), self._FLAG_METADATA)
+            refusal = flag_refusal(flag, target.get("value"), self.settable_flags())
             if refusal:
                 refused[f":{flag}"] = refusal
             else:
@@ -253,14 +256,12 @@ class EmbyishHealthClient(EmbyApiClient):
         return {
             "id": "connection",
             "title": "Connection",
-            "docs_anchor": "connection",
             "ok": ok,
             "severity": "critical",
             "checks": [
                 {
                     "id": "reachable",
                     "label": f"{vendor} reachable",
-                    "docs_anchor": "connection",
                     "tooltip": f"This app can reach {vendor} and {vendor} accepted the credentials",
                     "explanation": (
                         f"<p>This app asked {vendor} for its system information and got an answer. Every other "
@@ -302,7 +303,6 @@ class EmbyishHealthClient(EmbyApiClient):
         return {
             "id": "library_settings",
             "title": "Library settings",
-            "docs_anchor": "library-settings",
             "ok": all(check["ok"] for check in checks),
             "severity": _worst_severity(check["severity"] for check in checks if not check["ok"]),
             "checks": checks,
@@ -317,7 +317,6 @@ class EmbyishHealthClient(EmbyApiClient):
         return {
             "id": f"{texts.get('check_id', setting.flag)}:{lib_id}",
             "label": f"{lib_name or 'library'}: {setting.label}",
-            "docs_anchor": texts.get("docs_anchor", "library-settings"),
             "tooltip": texts.get("tooltip", setting.rationale),
             "explanation": texts.get("explanation") or f"<p>{setting.rationale}</p>",
             "ok": ok,
@@ -364,7 +363,6 @@ class EmbyishHealthClient(EmbyApiClient):
         return {
             "id": "library_settings_read",
             "label": f"{vendor}'s library settings",
-            "docs_anchor": "library-settings",
             "tooltip": f"This app couldn't read {vendor}'s library settings",
             "explanation": (
                 f"<p>This app reads every library's settings from {vendor} to check the ones that affect "

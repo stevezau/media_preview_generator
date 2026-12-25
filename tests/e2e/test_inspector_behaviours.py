@@ -1089,7 +1089,7 @@ class TestServersCard:
 
         emby = authed_page.locator("#inspServers .insp-server[data-server-id='emby-1']")
         expect(emby).to_contain_text("Skipped: Emby shows no recaps")
-        expect(emby).to_contain_text("Preview in place · 166 frames")
+        expect(emby).to_contain_text("Preview in place · 166 thumbnails")
         locations = authed_page.locator("#inspServers .insp-locations")
         locations.locator("summary", has_text="File locations").click()
         expect(locations.locator("div")).to_have_text(
@@ -1421,7 +1421,7 @@ class TestPreviewOnly:
         expect(authed_page.locator("#inspChips")).to_have_text("Preview file")
         expect(authed_page.locator("#inspTiles .insp-stat")).to_have_count(1)
         expect(authed_page.locator("#inspTiles [data-tile='preview'] .insp-stat-title")).to_have_text(
-            "40 frames · every 2 s"
+            "40 thumbnails · every 2 s"
         )
         expect(authed_page.locator("#inspNow")).to_have_text("0:00")
         expect(authed_page.locator("#inspFrameText")).to_have_text("thumbnail 1 of 40 · one every 2 s")

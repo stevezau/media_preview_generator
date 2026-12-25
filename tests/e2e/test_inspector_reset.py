@@ -146,7 +146,7 @@ class TestAskingFirst:
 
         expect(authed_page.locator("#appConfirmModalOkBtn")).to_have_text("Keep the server's markers")
         expect(authed_page.locator("#appConfirmModalBody")).to_have_text(
-            "Go back to each server's setting for this file? Markers already sent stay until the next job."
+            "Go back to each server's setting for this file? Markers already sent stay until the server detects its own again."
         )
 
 

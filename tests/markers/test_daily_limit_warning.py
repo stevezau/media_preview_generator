@@ -31,7 +31,7 @@ def test_only_a_user_without_a_theintrodb_key_is_told_to_add_one(store, media, a
     warning = _warning(store, media, Source.THEINTRODB, raw)
     assert warning.startswith("TheIntroDB's daily lookup limit was reached: 1 file was checked without it.")
     assert (KEY_HINT in warning) is hinted
-    assert warning.endswith(")." if hinted else "after it resets.")
+    assert warning.endswith(")." if hinted else "let its schedule do it.")
 
 
 def test_a_source_without_keys_never_mentions_one(store, media):

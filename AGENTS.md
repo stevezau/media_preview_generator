@@ -59,7 +59,8 @@ publisher in `output/` writes the preview.
   at a time. `.claude/hooks/pytest-serialize.sh` denies a pytest while another is in flight; wait and retry.
 - `-m e2e`: cap at `-n 8`, never `-n auto`. Each worker starts about five Chromium processes, and enough of them
   exhaust the host's memory and get killed mid-test. CI runs e2e in 4 shards of 2 workers.
-- External dependencies (Plex API, FFmpeg, filesystem) are mocked; see `.claude/rules/testing.md`.
+- Media servers and the network are faked outside the integration suite; real files under `tmp_path` and short
+  generated clips through real FFmpeg are fine. See `.claude/rules/testing.md`.
 - Break the code on purpose to prove a test has teeth only when the logic is risky. Undo it from a backup or by
   hand: `git checkout <file>` also wipes uncommitted work.
 
@@ -83,9 +84,8 @@ publisher in `output/` writes the preview.
 - Never log or commit tokens. The Plex token comes from the web UI settings or the one-time `PLEX_TOKEN` seed.
 - Web endpoints use `@login_required` or `@api_token_required`.
 - Paths from users or webhooks go through `utils.sanitize_path()` and `_safe_resolve_within()` (`web/routes/_helpers.py`).
-- Write only preview outputs: Plex BIFs into the Plex config folder; Emby BIFs and default-layout Jellyfin trickplay
-  next to the video (so those users need a writable media mount); off-media Jellyfin trickplay into Jellyfin's
-  config folder. Never write anything else under media paths. Details: `.claude/rules/library-safety.md`.
+- Write into media libraries and server config folders only what `.claude/rules/library-safety.md` lists, at the paths
+  it lists. Never write anything else under media paths.
 
 ## Rules by area
 

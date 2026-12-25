@@ -1675,18 +1675,6 @@ function _libraryTagHtml(job, title) {
         + `<i class="bi bi-collection me-1" aria-hidden="true"></i>${escapeHtml(label)}</span>`;
 }
 
-// The re-check after an update (triggers.submit_version_reruns) says what it is; its counts are on its config.
-function _versionRerunInfoHtml(job) {
-    const cfg = (job && job.config) || {};
-    if (!_isMarkersJob(job) || cfg.source !== 'version_rerun') return '';
-    const size = Number((cfg.version_rerun_counts || {}).batch_size) || 0;
-    const tip = 'After an app update, files whose intro or credits came from an older version are checked again, '
-        + (size > 0 ? `${size} at a time` : 'a batch at a time') + ', at low priority.';
-    return `<button type="button" class="info-icon align-baseline job-rerun-info" tabindex="0" data-bs-toggle="tooltip" `
-        + `data-bs-placement="top" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}">`
-        + '<i class="bi bi-info-circle"></i></button>';
-}
-
 // An Intro & Credits row's files (GET /api/jobs/<id>/file-list), read when the row opens. A finished job's list is
 // kept; a running one's is read again at most every JOB_FILE_LIST_REFRESH_MS, since the queue re-renders every few
 // seconds.
@@ -1846,7 +1834,7 @@ const MARKER_SOURCE_GROUPS_SHOWN = 5;
 const MARKER_SOURCES_TIP = 'Files each source decided in this job.';
 const MARKER_SOURCES_DETAIL = '<p>A file counts once per marker type, under the sources its marker came from. A marker '
     + 'from a chapter set counts as chapters.</p><p>Markers already on your servers appear only when a source needed '
-    + 'them as a second opinion.</p><p>Markers that need review, and files that failed or weren\'t checked, aren\'t '
+    + 'them as a second opinion.</p><p>Files that failed or weren\'t checked aren\'t '
     + 'counted.</p>';
 
 function _markerSourceGroupLabel(group) {
@@ -2455,7 +2443,7 @@ function updateJobQueue(force) {
             ? (job.library_name || '').replace(/^((?:Retry|Verify): )?Plex (?:loudness|voice activity)(?::| ·) (.+)$/, '$1$2') : (job.library_name || '');
         const nameHtml = (followsId
             ? `<i class="bi bi-arrow-return-right job-follow-arrow" tabindex="0" data-bs-toggle="tooltip" title="${escapeHtml(followTip)}" aria-label="${escapeHtml(followTip)}"></i>` : '')
-            + `<span class="queue-job-title">${escapeHtml(rowTitle) || 'All Libraries'}</span>` + _versionRerunInfoHtml(job);
+            + `<span class="queue-job-title">${escapeHtml(rowTitle) || 'All Libraries'}</span>`;
         const wait = job.config?.resource_wait;
         const phase = _queuePhase(job);
         if (phase.detail && !isWaitingRetryRow && !isWaitingWebhookRow && !isActiveRetryChain) progressCell = '';
