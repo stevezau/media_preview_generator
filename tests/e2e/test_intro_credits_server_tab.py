@@ -415,7 +415,13 @@ class TestPlexTab:
             "Plex's database is on a network share (nfs4). The app must run on the same machine as Plex to write "
             "markers; Plex stays read-only."
         )
-        details = {"db_path": PLEX_DB, "fs_type": "nfs4", "plex_pass": True, "plex_version": "1.43.0.10162"}
+        details = {
+            "db_path": PLEX_DB,
+            "fs_type": "nfs4",
+            "network_filesystem": True,
+            "plex_pass": True,
+            "plex_version": "1.43.0.10162",
+        }
         _mock_server_page(authed_page, server, _status(server, "needs_local_db", message, details))
         _open_tab(authed_page, app_url, server)
 
@@ -476,30 +482,21 @@ class TestPlexTab:
         # is display:none — textContent-based assertions above see the text; visibility is what actually matters.
         expect(authed_page.locator("#markersPlexConfirmSameMachineHint")).to_be_hidden()
 
-    @pytest.mark.parametrize(
-        ("message", "hint_shown"),
-        [
-            # The backend message already gives the advice: the hint would repeat it.
-            (
-                f"Plex is running, but not with the database file this app sees at {PLEX_DB}. Mount the exact folder "
-                "Plex uses, on the same machine (on unRAID, the same /mnt/cache or /mnt/user path Plex uses).",
-                False,
-            ),
-            # The message doesn't: the hint carries the advice.
-            (f"Plex is running, but not with the database file this app sees at {PLEX_DB}.", True),
-        ],
-    )
-    def test_different_path_to_the_database_gives_same_host_path_advice_once(
-        self, authed_page: Page, app_url: str, message: str, hint_shown: bool
+    def test_different_path_to_the_database_shows_the_advice_once_and_a_local_disk(
+        self, authed_page: Page, app_url: str
     ) -> None:
         server = _plex_server()
+        message = (
+            f"Plex is running, but not with the database file this app sees at {PLEX_DB}. Mount the exact folder "
+            "Plex uses, on the same machine (on unRAID, the same /mnt/cache or /mnt/user path Plex uses)."
+        )
         details = {
             "db_path": PLEX_DB,
             "fs_type": "fuse.shfs",
+            "network_filesystem": False,
             "lock_holder": False,
             "plex_pass": True,
             "plex_version": "1.43.0.10162",
-            "hint": SAME_HOST_HINT,
         }
         _mock_server_page(authed_page, server, _status(server, "needs_local_db", message, details))
         _open_tab(authed_page, app_url, server)
@@ -508,9 +505,33 @@ class TestPlexTab:
         expect(alert).to_contain_text(message, timeout=5000)
         text = alert.inner_text()
         assert text.lower().count("unraid") == 1, f"same-host-path advice not shown exactly once: {text!r}"
-        assert (SAME_HOST_HINT in text) is hint_shown
         # The disk itself is local; the problem is the path, which the warning explains.
         expect(authed_page.locator("#markersStatusBlock")).to_contain_text("local disk")
+
+    def test_an_unrecognised_disk_is_not_called_a_network_share(self, authed_page: Page, app_url: str) -> None:
+        server = _plex_server()
+        message = (
+            "Plex's database is on a filesystem this app doesn't recognise as a local disk (fuse.foo); "
+            "Plex stays read-only."
+        )
+        details = {
+            "db_path": PLEX_DB,
+            "fs_type": "fuse.foo",
+            "network_filesystem": False,
+            "plex_pass": True,
+            "plex_version": "1.43.0.10162",
+        }
+        _mock_server_page(authed_page, server, _status(server, "needs_local_db", message, details))
+        _open_tab(authed_page, app_url, server)
+
+        block = authed_page.locator("#markersStatusBlock")
+        expect(block).to_contain_text("unrecognised disk (fuse.foo)", timeout=5000)
+        expect(block).not_to_contain_text("network share")
+
+        _flip_switch_on(authed_page)
+        modal = authed_page.locator("#markersPlexConfirmModal")
+        expect(modal).to_be_visible(timeout=5000)
+        expect(modal).to_contain_text("Checked: unrecognised disk (fuse.foo). Marker writes stay off.")
 
     @pytest.mark.parametrize(
         ("state", "message", "details", "expected"),

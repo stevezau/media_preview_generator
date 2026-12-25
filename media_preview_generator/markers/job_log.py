@@ -68,7 +68,7 @@ from .models import (
     Source,
 )
 from .outcomes import NOT_IN_LIBRARY, PLEX_PASS_UNKNOWN, FileOutcome, ServerStatus, is_kept_own
-from .sources.online import is_budget_exhausted
+from .sources.online import LookupResult, Refusal
 from .store import EvidenceRow
 
 # Sources that describe TV episodes only: a film's block leaves them out (its first line says films get credits only).
@@ -781,10 +781,10 @@ def server_result_line(result: ServerResult) -> str:
     return f"[{name}] {_upper_first(body)}"
 
 
-def _skip_reason(label: str, detail: str) -> str:
-    if is_budget_exhausted(detail):
+def _skip_reason(label: str, answer: LookupResult) -> str:
+    if answer.reason is Refusal.BUDGET:
         return "daily limit reached"
-    return detail.removeprefix(f"{label} ")
+    return answer.detail.removeprefix(f"{label} ")
 
 
 def _season_detail(source: Source, label: str) -> str:
@@ -895,7 +895,7 @@ class _SourceView:
 
     rows: list[EvidenceRow]
     notes: RunNotes
-    skipped: Mapping[Source, str]
+    skipped: Mapping[Source, LookupResult]
     decisions: Mapping[MarkerType, TypeDecision]
     types: Collection[MarkerType]
     chapters: Mapping[MarkerType, Mapping[int, str]]
@@ -909,7 +909,7 @@ def _saved_note(rows: Iterable[EvidenceRow]) -> str:
 def make_source_view(
     rows: list[EvidenceRow],
     notes: RunNotes,
-    skipped: Mapping[Source, str],
+    skipped: Mapping[Source, LookupResult],
     decisions: Mapping[MarkerType, TypeDecision],
     types: Collection[MarkerType],
 ) -> _SourceView:

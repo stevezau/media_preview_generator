@@ -1,10 +1,10 @@
 """The Plex database role of a node: the app's database half, running on the machine Plex runs on.
 
-This is the Plex marker agent (the "Plex helper"), folded into the node server. Plex has no API for intro/credits
-markers or loudness, so the app writes them into Plex's own database — and SQLite's WAL locks only work between
-processes on the same machine. An app that runs elsewhere therefore can't write them at all. This role closes that
-gap: run a node beside Plex with Plex's config folder mounted, point the app at it, and the app asks it to run the
-very same code it would have run itself (``markers.publishers.plex_db.LocalPlexDb``, ``loudness.plex_db``,
+This is the Plex database node's database half (once the separate Plex helper), folded into the node server. Plex has
+no API for intro/credits markers or loudness, so the app writes them into Plex's own database — and SQLite's WAL locks
+only work between processes on the same machine. An app that runs elsewhere therefore can't write them at all. This
+role closes that gap: run a node beside Plex with Plex's config folder mounted, point the app at it, and the app asks
+it to run the very same code it would have run itself (``markers.publishers.plex_db.LocalPlexDb``, ``loudness.plex_db``,
 ``library_health.plex_rows``).
 
 What it is not: it is not a remote-control API for Plex. Its routes are fixed operations, and:
@@ -14,13 +14,14 @@ What it is not: it is not a remote-control API for Plex. Its routes are fixed op
 * it refuses exactly what the in-process writers refuse: a database that isn't on a local disk *here*, a schema they
   don't know, a missing or duplicated Plex marker tag row (it never creates one), a database that isn't the connected
   Plex's;
-* every request needs the shared key, and a caller speaking another agent protocol is refused by name;
+* every request needs the shared key, and a caller speaking another node protocol is refused by name;
 * a request naming another node's id (protocol 2) is refused before it runs: the app saved another machine at this
   address, and this one was given the same key and address.
 
-The wire protocol is the agent's (``markers.publishers.plex_remote``: header ``X-Marker-Agent-Protocol``, protocol 1,
-and protocol 2, which adds the node id) so every app that already talks to a Plex helper keeps working. ``/v1/health`` belongs to the node server
-(``nodes.server.app``), which carries :func:`agent_block` on it while this role is on.
+The wire protocol, where "agent" is still the name, is the old helper's (``markers.publishers.plex_remote``: header
+``X-Marker-Agent-Protocol``, protocol 1, and protocol 2, which adds the node id) so every app that already talked to an
+old Plex helper keeps working. ``/v1/health`` belongs to the node server (``nodes.server.app``), which carries
+:func:`agent_block` on it while this role is on.
 
 Run it in one process (``nodes.server.wsgi`` serves one): the app's "one writer at a time" guarantee is a lock inside one
 process, and the database's own lock proof assumes this process is the only one of ours holding it.
@@ -92,13 +93,13 @@ from . import winplatform
 from .app import SERVER_THREADS
 from .identity import WrongKeyLimit, wrong_key_limit
 
-# This build's version. The app refuses an agent older than its ``plex_remote.MIN_AGENT_VERSION`` and says both
+# This build's version. The app refuses a node older than its ``plex_remote.MIN_AGENT_VERSION`` and says both
 # numbers, so an image left behind on the Plex host is a message, never a wrong write.
 AGENT_VERSION = "1.3.2"
 # The wire contracts this build implements. Add to it (never replace) while older apps are still in the wild.
 PROTOCOLS = [plex_remote.AGENT_PROTOCOL, plex_remote.AGENT_PROTOCOL_NODE_UID]
 # Optional operations beyond markers, and what an operation's later builds added to it. The app asks for one
-# (``AgentClient.require``, ``RemotePlexDb.can``) before it relies on it, so an older helper is an "update the helper"
+# (``AgentClient.require``, ``RemotePlexDb.can``) before it relies on it, so an older node is an "update the node"
 # message, never a request it can't answer or an answer that leaves something out.
 CAPABILITIES = [
     CHAPTER_CAPABILITY,
@@ -255,7 +256,7 @@ def _undo_record_unwritable(path: str) -> str:
 
 
 def agent_block() -> dict:
-    """The agent's ``{"version", "protocols", "capabilities"}``: on every answer here, and on ``/v1/health``."""
+    """The node's ``{"version", "protocols", "capabilities"}``: on every answer here, and on ``/v1/health``."""
     return {"version": AGENT_VERSION, "protocols": list(PROTOCOLS), "capabilities": list(CAPABILITIES)}
 
 
@@ -687,7 +688,7 @@ def _add_guard(bp: Blueprint, role: PlexDbRole) -> None:
             message = "This node isn't the one the app saved at this address: it has another id."
             error = {"kind": KIND_WRONG_NODE, "message": message}
             return jsonify({"ok": False, "agent": agent_block(), "error": error}), 409
-        # The node app's own body limit is its business; these routes keep the agent's, before anything is parsed.
+        # The node app's own body limit is its business; these routes keep the old helper's, before anything is parsed.
         if (request.content_length or 0) > MAX_BODY_BYTES:
             abort(413)
         request.max_content_length = MAX_BODY_BYTES
@@ -747,7 +748,7 @@ def _add_marker_routes(bp: Blueprint, role: PlexDbRole) -> None:
         body = request.get_json(silent=True) or {}
         report = role.database.file_checks(deadline=_deadline(body))
         # The identity travels with the file checks so the app can refuse a node next to a different Plex before
-        # it writes anything (``PlexMarkerPublisher._another_plexs_agent``).
+        # it writes anything (``PlexMarkerPublisher._another_plexs_node``).
         return _ok(
             {"report": plex_remote.report_to_json(report), "machine_identifier": machine_identifier(role.folder)}
         )
@@ -1071,7 +1072,7 @@ def register_plex_db(
 ) -> None:
     """Add the Plex database role's routes to a node app.
 
-    Every route here sits behind its own guard (the shared key, then the agent protocol header, then the node id the
+    Every route here sits behind its own guard (the shared key, then the node protocol header, then the node id the
     app names, then a JSON object body for a POST), scoped to these routes only: the node server's own routes keep
     theirs. ``/v1/health`` is not added — the node server owns it.
 

@@ -275,6 +275,9 @@ class TestCapability:
         setup(emby.server)
         report = emby.publisher.capability()
         assert report.state is state
+        # The Inspector asks Emby nothing more once it rejected the credentials.
+        rejected = emby.server.get_bridge_markers_access.return_value == "unauthorized"
+        assert report.details.get("credentials_rejected", False) is rejected
         if state is Capability.READY:
             assert report.details == {
                 "plugin_version": "1.0.0.0",

@@ -8,7 +8,7 @@ import pytest
 
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.models import MarkerType, MediaIds, Source
-from media_preview_generator.markers.sources.online import LookupResult
+from media_preview_generator.markers.sources.online import LookupResult, Refusal
 from media_preview_generator.markers.sources.ratelimit import get_limiter
 from media_preview_generator.markers.sources.theintrodb import TheIntroDbClient
 
@@ -72,25 +72,26 @@ def _ctx() -> MagicMock:
     ],
 )
 def test_the_file_that_draws_the_daily_limit_429_is_counted_as_checked_without_the_source(code, counted, detail):
-    client, rec = MagicMock(), MagicMock(duration_ms=1, canonical_path="/m/a.mkv")
-    client.lookup.return_value = LookupResult("unavailable", detail="TheIntroDB HTTP 429", code=code)
+    session = MagicMock()
+    session.get.return_value = _answer(429, {"code": code})
+    client, rec = TheIntroDbClient(session=session), MagicMock(duration_ms=7_000_000, canonical_path="/m/a.mkv")
 
     result = pipeline._lookup(client, Source.THEINTRODB, MOVIE, rec, _ctx(), None)
 
     assert result.detail == detail
-    assert (pipeline._job_wide_refusal(Source.THEINTRODB, result) is not None) is counted
+    assert (pipeline._job_wide_refusal(result) is not None) is counted
     assert get_limiter("theintrodb").exhausted() is counted
 
 
 @pytest.mark.parametrize(
-    ("detail", "line"),
+    ("detail", "reason", "line"),
     [
-        ("TheIntroDB blocked", "unavailable (no request allowed yet)"),
-        ("TheIntroDB cancelled", "unavailable (the job was cancelled)"),
-        ("TheIntroDB HTTP 503", "unavailable (HTTP 503)"),
+        ("TheIntroDB blocked", Refusal.BLOCKED, "unavailable (no request allowed yet)"),
+        ("TheIntroDB cancelled", Refusal.CANCELLED, "unavailable (the job was cancelled)"),
+        ("TheIntroDB HTTP 503", None, "unavailable (HTTP 503)"),
     ],
 )
-def test_the_job_log_says_a_limiter_refusal_in_words(detail, line):
-    result = LookupResult("unavailable", detail=detail)
+def test_the_job_log_says_a_limiter_refusal_in_words(detail, reason, line):
+    result = LookupResult("unavailable", detail=detail, reason=reason)
 
     assert pipeline._unstored_lookup(Source.THEINTRODB, result) == line

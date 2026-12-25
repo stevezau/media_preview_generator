@@ -30,6 +30,7 @@ from .decide import (
     shortened_by,
 )
 from .external_ids import ids_from_path, season_label
+from .fs import is_network_filesystem
 from .job_log import show_name
 from .models import (
     MAX_CREDITS_SPANS,
@@ -43,9 +44,9 @@ from .models import (
 from .outcomes import is_kept_own, kept_note, kept_own_reason, lock_overrides_note, with_kept_note, with_sentence
 from .ownership import allowed_matches, owning_servers
 from .publishers.base import Capability, versions_agree
-from .publishers.emby import CREDENTIALS_REJECTED, credits_note, native_credits_supported
+from .publishers.emby import credits_note, native_credits_supported
 from .publishers.factory import publisher_for
-from .publishers.plex_db import SAME_HOST_PATH_ADVICE
+from .publishers.plex_db import shown_by_plex
 from .settings import ServerMarkersSettings, get_global_settings, is_sports_library, load_server
 from .sources.server_markers import SAME_CUT_MS, read_server_markers
 from .store import DecisionRow, EvidenceRow, FileRecord, MarkerStore, PublishStateRow
@@ -59,10 +60,6 @@ CAN_SHOW: dict[ServerType, tuple[str, ...]] = {
     ServerType.JELLYFIN: ("intro", "credits", "recap", "preview"),
     ServerType.EMBY: ("intro", "credits"),
 }
-PLEX_SAME_HOST_PATH_HINT = (
-    "Map Plex's config folder into both containers from the identical host path "
-    "(on unRAID, don't mix /mnt/user and /mnt/cache)."
-)
 # A ready Plex whose Plex Pass check didn't answer: jobs wait (and retry) instead of writing.
 PLEX_PASS_UNCHECKED_WARNING = "Can't reach Plex to confirm Plex Pass, so markers wait until Plex answers"
 VERSIONS_DISAGREE_REASON = "versions don't agree yet"
@@ -77,13 +74,14 @@ CAPABILITY_TTL_S = 60.0
 NOT_READY_TTL_S = 5.0
 # The longest a UI capability check waits for Plex's SQLite locks, per check. ``plex_db.BUSY_TIMEOUT_S`` (120 s) is a
 # job's budget and ``capability()`` spends it twice, so an unhealthy Plex would cost a Servers-page load minutes — and,
-# through an agent that accepts but never answers, the same again. A job keeps the full wait; a page must answer.
+# through a Plex database node that accepts but never answers, the same again. A job keeps the full wait; a page must
+# answer.
 UI_DB_WAIT_S = 5.0
 # How long a page load waits for Plex's database to say which of its markers were made for an earlier file. Only a
-# label hangs on the answer, so a busy database or a slow Plex marker agent costs the page this much at most and the
+# label hangs on the answer, so a busy database or a slow Plex database node costs the page this much at most and the
 # markers are shown without it.
 UI_STALE_WAIT_S = 2.0
-# Where that read runs. Its own deadline bounds only the database's lock waits; through the Plex marker agent each of
+# Where that read runs. Its own deadline bounds only the database's lock waits; through the Plex database node each of
 # its two requests also gets a connect and an answer allowance, so the page waits on the future instead, and a read
 # that outlives the page finishes (or gives up) here. Two threads: at most two slow reads are ever in hand.
 _STALE_CHECKS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="inspector-stale")
@@ -276,7 +274,7 @@ def _settings_block(config: ServerConfig, settings: ServerMarkersSettings) -> di
         block["plex"] = {
             "db_write_confirmed_at": settings.db_write_confirmed_at,
             "on_plex_redetect": settings.on_plex_redetect,
-            # The agent's key is never in a response: only whether its node has one (``has_token``).
+            # The node's key is never in a response: only whether its node has one (``has_token``).
             "agent": {
                 "enabled": settings.agent_enabled,
                 "node_id": settings.agent_node_id,
@@ -338,13 +336,13 @@ def _checked_as_if_on(server: Any, config: ServerConfig, settings: ServerMarkers
     if config.type is ServerType.PLEX:
         if "plex_version" not in details:
             details.update(_plex_status(server))
-        needs_same_path = report.state is Capability.NEEDS_LOCAL_DB and details.get("lock_holder") is False
-        if needs_same_path and SAME_HOST_PATH_ADVICE not in report.message:
-            details["hint"] = PLEX_SAME_HOST_PATH_HINT
+        if report.state is Capability.NEEDS_LOCAL_DB:
+            # Tells the tab a network share from a disk this app doesn't recognise as local.
+            details["network_filesystem"] = is_network_filesystem(details.get("fs_type"))
         if report.ready and details.get("plex_pass") is None:
             warning = PLEX_PASS_UNCHECKED_WARNING
     # Not asked of an Emby that can't be reached or rejects the credentials: the read would only fail, and slowly.
-    emby_answers = report.state is not Capability.UNREACHABLE and report.message != CREDENTIALS_REJECTED
+    emby_answers = report.state is not Capability.UNREACHABLE and not details.get("credentials_rejected")
     if config.type is ServerType.EMBY and emby_answers:
         registered = _emby_intro_skip_registered(server, config)
         if registered is not None:
@@ -406,10 +404,9 @@ class VersionNotHereError(LookupError):
 
 
 def _same_item(version_id: str, item_id: str) -> bool:
-    # Emby names a version's media source "mediasource_<item id>"; Jellyfin's primary source id is the item's id,
-    # sometimes written with dashes.
+    # Jellyfin's primary source id is the item's id, sometimes written with dashes.
     def plain(value: str) -> str:
-        return str(value).removeprefix("mediasource_").replace("-", "").lower()
+        return str(value).replace("-", "").lower()
 
     return plain(version_id) == plain(item_id)
 
@@ -491,8 +488,7 @@ def _capability_state(server: Any, cfg: ServerConfig) -> str:
 def _checked_state(server: Any, cfg: ServerConfig) -> str:
     # Only the state is shown: Plex's own detection settings (one more Plex request) are the Edit tab's. Bounded like
     # the Edit tab's check — this too is a page load, not a job.
-    publisher = publisher_for(server, cfg, ui_details=False, db_timeout_s=UI_DB_WAIT_S)
-    return publisher.capability().state.value
+    return publisher_for(server, cfg, ui_details=False, db_timeout_s=UI_DB_WAIT_S).capability().state.value
 
 
 def _item_id(
@@ -901,8 +897,11 @@ def _server_row(
     use_ours = rec is not None and store.is_use_ours(rec.id)
     # ``markers`` are the stored ones: the publish basis below was recorded for all of them. The types read as left to
     # the servers' own markers (``_left_to_servers``) are taken out after it.
+    decided = [m for spans in markers.values() for m in spans]
+    if cfg.type is ServerType.PLEX:
+        decided = shown_by_plex(decided)  # as ``PlexMarkerPublisher.project`` makes them for the job
     stored = sorted(
-        (m for spans in markers.values() for m in spans if m.type.value in can_show),
+        (m for m in decided if m.type.value in can_show),
         key=lambda m: (m.start_ms, m.type.value),
     )
     wanted = [m for m in stored if m.type not in left_to_servers]

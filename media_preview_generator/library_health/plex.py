@@ -123,7 +123,7 @@ def _open_db(cfg: ServerConfig) -> LocalPlexDb | RemotePlexDb | None:
 
 
 def _node_refusal(db: RemotePlexDb) -> str:
-    """Why the node can't run the counts ("update the helper", "can't reach it"), or "" when it can."""
+    """Why the node can't run the counts ("update the node", "can't reach it"), or "" when it can."""
     try:
         db.require_library_health(needs=LIBRARY_HEALTH_AGENT_VERSION)
     except PublishError as exc:

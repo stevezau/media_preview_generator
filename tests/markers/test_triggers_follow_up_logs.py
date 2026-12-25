@@ -58,7 +58,7 @@ def test_the_join_log_says_why_the_files_joined(
 def test_a_failed_loudness_follow_up_is_logged_with_its_traceback(monkeypatch, loguru_caplog):
     monkeypatch.setattr(triggers, "_server_configs", MagicMock(side_effect=KeyError("libraries")))
 
-    assert triggers._submit_loudness_follow_up(None, ["/m/a.mkv"], "sonarr", None) == []
+    assert triggers.submit_loudness_follow_up(None, ["/m/a.mkv"], "sonarr", None) == []
 
     (record,) = [r for r in loguru_caplog.records if "Couldn't create the Plex loudness job" in r.getMessage()]
     assert record.levelname == "ERROR"

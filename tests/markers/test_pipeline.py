@@ -51,12 +51,12 @@ from media_preview_generator.markers.publishers.base import (
 from media_preview_generator.markers.publishers.jellyfin import SEGMENT_TYPES
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources import ratelimit
-from media_preview_generator.markers.sources.online import LookupResult
-from media_preview_generator.markers.store import EvidenceRow, MarkerStore
+from media_preview_generator.markers.sources.online import LookupResult, Refusal
+from media_preview_generator.markers.store import EvidenceRow
 from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.servers.base import PHOTO_LIBRARY_KIND, Library, ServerType
 from tests.markers import pipeline_helpers
-from tests.markers.fakes import FakeClient, FakeRegistry, SettableClock, ready_publisher, server_config
+from tests.markers.fakes import FakeClient, FakeRegistry, ready_publisher, server_config
 from tests.markers.older_build_rows import forget_frame_rates, forget_item_state, probed_at, stamp_v1, unstamp
 from tests.markers.pipeline_helpers import (
     CHAPTERS_BOTH,
@@ -66,6 +66,8 @@ from tests.markers.pipeline_helpers import (
     END_CREDITS_CH,
     EPISODE_IDS,
     EPISODE_LIMITS,
+    EXTRA_SUFFIXES,
+    EXTRAS_FOLDERS,
     INTRO_CH,
     INTRO_ONLY,
     MOVIE_IDS,
@@ -89,16 +91,6 @@ from tests.markers.pipeline_helpers import (
     store_file,
 )
 from tests.markers.store_seeds import duration_remeasured, lock_marker, set_detector_run
-from tests.markers.test_external_ids import EXTRA_SUFFIXES, EXTRAS_FOLDERS
-
-
-@pytest.fixture
-def clocked_store(tmp_path):
-    """A marker store and the clock it reads, which a test moves by assigning ``.now``."""
-    clock = SettableClock(datetime(2026, 9, 13, tzinfo=UTC))
-    store = MarkerStore(str(tmp_path / "clocked.db"), clock=clock)
-    yield store, clock
-    store.close()
 
 
 @pytest.fixture
@@ -1501,14 +1493,14 @@ class TestOnlineLookups:
 
 # TheIntroDB's daily reserve, spent by other jobs, refuses this file's lookup exactly like a real
 # SourceLimiter.acquire() would.
-TIDB_BUDGET_EXHAUSTED = LookupResult("unavailable", detail="TheIntroDB budget_exhausted")
+TIDB_BUDGET_EXHAUSTED = LookupResult("unavailable", detail="TheIntroDB budget_exhausted", reason=Refusal.BUDGET)
 # Several episodes of one season without the season chapter step, which would run the real ffprobe on the siblings.
 NO_CHAPTERS = {
     "sources": [{"id": "chapters", "enabled": False}, {"id": "theintrodb", "enabled": True}],
     "detect": {"intro": True, "credits": False},
 }
-SKIPDB_BUDGET_EXHAUSTED = LookupResult("unavailable", detail="SkipDB budget_exhausted")
-INTRODB_BUDGET_EXHAUSTED = LookupResult("unavailable", detail="IntroDB budget_exhausted")
+SKIPDB_BUDGET_EXHAUSTED = LookupResult("unavailable", detail="SkipDB budget_exhausted", reason=Refusal.BUDGET)
+INTRODB_BUDGET_EXHAUSTED = LookupResult("unavailable", detail="IntroDB budget_exhausted", reason=Refusal.BUDGET)
 
 
 class TestBudgetExhaustedFileNote:
@@ -1651,18 +1643,18 @@ class TestBudgetExhaustedJobWarning:
         assert "add a TheIntroDB API key for a higher limit" in warnings[2]
 
     @pytest.mark.parametrize(
-        "detail",
+        ("detail", "reason"),
         [
-            "TheIntroDB rejected the API key (HTTP 401)",
-            "TheIntroDB rejected the API key (HTTP 403)",
-            "TheIntroDB requires an API key (HTTP 401)",
-            "TheIntroDB API key contains invalid characters",
+            ("TheIntroDB rejected the API key (HTTP 401)", Refusal.KEY_REFUSED),
+            ("TheIntroDB rejected the API key (HTTP 403)", Refusal.ACCOUNT_LOCKED),
+            ("TheIntroDB requires an API key (HTTP 401)", Refusal.KEY_REFUSED),
+            ("TheIntroDB API key contains invalid characters", Refusal.KEY_REFUSED),
         ],
     )
-    def test_a_refused_key_gives_one_job_warning_for_every_file(self, store, media, detail):
+    def test_a_refused_key_gives_one_job_warning_for_every_file(self, store, media, detail, reason):
         reg = _registry(media, ServerType.PLEX)
         others = [another_episode(media, n) for n in (2, 3)]
-        clients = _clients(theintrodb=LookupResult("unavailable", detail=detail))
+        clients = _clients(theintrodb=LookupResult("unavailable", detail=detail, reason=reason))
         ctx = _ctx(store, reg, clients=clients, settings_raw=NO_CHAPTERS)
         for p in (media, *others):
             _run(ctx, p, {"plex-1": ready_publisher()})
@@ -1671,19 +1663,27 @@ class TestBudgetExhaustedJobWarning:
         ]
 
     @pytest.mark.parametrize(
-        "detail",
-        ["TheIntroDB HTTP 500", "TheIntroDB network error: ConnectTimeout", "TheIntroDB rate_limited"],
+        ("detail", "reason"),
+        [
+            ("TheIntroDB HTTP 500", None),
+            ("TheIntroDB network error: ConnectTimeout", None),
+            ("TheIntroDB HTTP 429", Refusal.RATE_LIMITED),
+            ("TheIntroDB blocked", Refusal.BLOCKED),
+        ],
     )
-    def test_other_unavailable_answers_give_no_job_warning(self, store, media, detail):
+    def test_other_unavailable_answers_give_no_job_warning(self, store, media, detail, reason):
         reg = _registry(media, ServerType.PLEX)
-        ctx = _ctx(store, reg, clients=_clients(theintrodb=LookupResult("unavailable", detail=detail)))
+        answer = LookupResult("unavailable", detail=detail, reason=reason)
+        ctx = _ctx(store, reg, clients=_clients(theintrodb=answer))
         _run(ctx, media, {"plex-1": ready_publisher()})
         assert pipeline.budget_exhausted_warnings(ctx) == []
 
     def test_a_refused_key_and_a_used_up_budget_each_get_their_line(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         clients = _clients(
-            theintrodb=LookupResult("unavailable", detail="TheIntroDB rejected the API key (HTTP 401)"),
+            theintrodb=LookupResult(
+                "unavailable", detail="TheIntroDB rejected the API key (HTTP 401)", reason=Refusal.KEY_REFUSED
+            ),
             skipdb=SKIPDB_BUDGET_EXHAUSTED,
         )
         ctx = _ctx(store, reg, clients=clients)
@@ -1707,7 +1707,9 @@ class TestBudgetExhaustedJobWarning:
         assert "TheIntroDB" in budget_lines[0].getMessage()
 
 
-KEY_REJECTED = LookupResult("unavailable", detail="TheIntroDB rejected the API key (HTTP 401)")
+KEY_REJECTED = LookupResult(
+    "unavailable", detail="TheIntroDB rejected the API key (HTTP 401)", reason=Refusal.KEY_REFUSED
+)
 
 
 class TestJobWideRefusalsAcrossStages:
@@ -4246,7 +4248,10 @@ class TestReadBackVerify:
         reg = _registry(media, ServerType.JELLYFIN)
         jf = ready_publisher("jellyfin_bridge")
         spec = pipeline.LocalDetectorSpec(
-            Source.CREDITS_TEXT, frozenset({T.CREDITS}), MagicMock(return_value=detector_answer()), checks_chapters=True
+            Source.CREDITS_TEXT,
+            frozenset({T.CREDITS}),
+            MagicMock(return_value=detector_answer()),
+            reads_every_answer=True,
         )
         _run(
             _ctx(store, reg, detectors=(spec,)), media, {"jellyfin-1": jf}, probe=_probe(CHAPTERS_BOTH), stage="process"
@@ -4287,44 +4292,6 @@ class TestReadBackVersions:
         assert plex.shows.call_args.args == ("item-plex-1", [INTRO_CH, CREDITS_CH])
         assert plex.shows.call_args.kwargs == {"kept_types": frozenset(), "item_files": ("/plex/a.mkv", "/plex/b.mkv")}
         assert out.outcome_key == FileOutcome.UP_TO_DATE.value
-
-    @pytest.mark.parametrize(
-        ("stype", "kept_only", "drift"),
-        [
-            (ServerType.PLEX, False, True),
-            (ServerType.PLEX, True, False),  # none of ours on the item for a version added since to disagree with
-            # Jellyfin and Emby item ids are per version: they record no versions, and the recording write is Plex's
-            # only, so a record without files is never drift there. A kept-only row would be the same cell.
-            (ServerType.JELLYFIN, False, False),
-            (ServerType.EMBY, False, False),
-        ],
-        ids=["plex", "plex-kept-only", "jellyfin", "emby"],
-    )
-    def test_a_plex_record_without_item_files_is_written_once_to_record_them(
-        self, store, media, stype, kept_only, drift
-    ):
-        reg = _registry(media, stype)
-        sid = f"{stype.value}-1"
-        pub = ready_publisher(
-            {ServerType.PLEX: "plex_db", ServerType.EMBY: "emby_bridge"}.get(stype, "jellyfin_bridge")
-        )
-        pub.last_item_files = None  # published before item versions were recorded
-        if kept_only:
-            reg.configs_by_id[sid].markers["plex"]["on_plex_redetect"] = "keep_plex"
-            TestReadBackVerify._keeping(pub, {T.INTRO, T.CREDITS}, set(), changed=True)
-        _run(_ctx(store, reg), media, {sid: pub}, probe=_probe(CHAPTERS_BOTH))
-        row = store.get_item_publish_state(sid, f"item-{sid}")
-        assert row.item_files is None and bool(row.markers) is not kept_only
-        if stype is ServerType.PLEX:
-            pub.last_item_files = ("/plex/a.mkv",)
-        outs = [_run(_ctx(store, reg), media, {sid: pub}, probe=_probe(CHAPTERS_BOTH))[0] for _ in range(2)]
-        assert [o.outcome_key for o in outs] == [FileOutcome.UP_TO_DATE.value] * 2
-        assert pub.write.call_count == (2 if drift else 1)
-        if drift:
-            assert pub.write.call_args.kwargs["previous"] == [INTRO_CH, CREDITS_CH]
-            assert pub.shows.call_count == 1 and pub.shows.call_args.kwargs["item_files"] == ("/plex/a.mkv",)
-        else:
-            assert pub.shows.call_count == 2
 
 
 class TestAOneVersionPlexItemShowingOtherTimes:

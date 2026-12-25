@@ -11,7 +11,6 @@ from media_preview_generator.markers.sources.skipdb import SkipDbClient
 from media_preview_generator.markers.sources.theintrodb import (
     TheIntroDbClient,
     id_param,
-    is_forbidden,
     series_key,
 )
 from media_preview_generator.markers.store import SHARE_SENT
@@ -135,7 +134,9 @@ class TestTheIntroDb:
         result = TheIntroDbClient(key, limiter=lim, session=session).lookup(
             RM_S01E01, duration_ms=1_321_000, priority=2
         )
-        assert result == online.LookupResult("unavailable", detail="TheIntroDB API key contains invalid characters")
+        assert result == online.LookupResult(
+            "unavailable", detail="TheIntroDB API key contains invalid characters", reason=online.Refusal.KEY_REFUSED
+        )
         session.get.assert_not_called()
         lim.acquire.assert_not_called()
 
@@ -565,16 +566,19 @@ class TestTheIntroDb:
         assert calls == [call]
 
     @pytest.mark.parametrize(
-        ("detail", "expected"),
+        ("key", "status", "reason"),
         [
-            ("TheIntroDB rejected the API key (HTTP 403)", True),
-            ("TheIntroDB rejected the API key (HTTP 401)", False),
-            ("TheIntroDB requires an API key (HTTP 403)", True),
-            ("TheIntroDB HTTP 403", False),
+            (SECRET, 401, online.Refusal.KEY_REFUSED),
+            (SECRET, 403, online.Refusal.ACCOUNT_LOCKED),
+            ("", 401, online.Refusal.KEY_REFUSED),
+            ("", 403, online.Refusal.ACCOUNT_LOCKED),
+            (SECRET, 429, online.Refusal.RATE_LIMITED),
+            (SECRET, 503, None),
         ],
     )
-    def test_is_forbidden(self, detail, expected):
-        assert is_forbidden(detail) is expected
+    def test_the_status_says_why_the_lookup_was_refused(self, key, status, reason):
+        client = TheIntroDbClient(key, limiter=_limiter(), session=_session(_resp(status, {})))
+        assert client.lookup(RM_S01E01, duration_ms=1, priority=2).reason is reason
 
     def test_secret_key_never_reaches_logs_details_or_params(self, loguru_caplog):
         outcomes = [
@@ -902,7 +906,12 @@ class TestSharedBehaviour:
         result = client_cls(limiter=lim, session=session).lookup(
             RM_S01E01, duration_ms=1_321_472, priority=3, cancel_check=cancel
         )
-        assert result == online.LookupResult("unavailable", detail=f"{label} {acq.value}")
+        reasons = {
+            Acquire.BLOCKED: online.Refusal.BLOCKED,
+            Acquire.BUDGET_EXHAUSTED: online.Refusal.BUDGET,
+            Acquire.CANCELLED: online.Refusal.CANCELLED,
+        }
+        assert result == online.LookupResult("unavailable", detail=f"{label} {acq.value}", reason=reasons[acq])
         assert lim.acquire.call_args.kwargs == {"priority": 3, "cancel_check": cancel}
         session.get.assert_not_called()
         lim.record.assert_not_called()
@@ -991,8 +1000,10 @@ class TestSharedBehaviour:
         session.get.return_value = _resp(429, {}, {"Retry-After": "300"})
         first = _lookup(client_cls, lim, session)
         second = _lookup(client_cls, lim, session)
-        assert first == online.LookupResult("unavailable", detail=f"{label} HTTP 429")
-        assert second == online.LookupResult("unavailable", detail=f"{label} blocked")
+        assert first == online.LookupResult(
+            "unavailable", detail=f"{label} HTTP 429", reason=online.Refusal.RATE_LIMITED
+        )
+        assert second == online.LookupResult("unavailable", detail=f"{label} blocked", reason=online.Refusal.BLOCKED)
         session.get.assert_called_once()
         assert lim.usage()["blocked_until_s"] == pytest.approx(300.0)
 
@@ -1009,7 +1020,8 @@ class TestSharedBehaviour:
     def test_other_statuses_are_unavailable_and_recorded(self, client_cls, label, status):
         lim = _limiter()
         result = _lookup(client_cls, lim, _session(_resp(status, {})))
-        assert result == online.LookupResult("unavailable", detail=f"{label} HTTP {status}")
+        reason = online.Refusal.RATE_LIMITED if status == 429 else None
+        assert result == online.LookupResult("unavailable", detail=f"{label} HTTP {status}", reason=reason)
         lim.record.assert_called_once_with(status, {})
 
     @ALL_CLIENTS
@@ -1051,26 +1063,34 @@ class TestHttpSession:
         assert "Authorization" not in session.headers
 
 
-class TestIsBudgetExhausted:
-    """``is_budget_exhausted`` picks the daily-budget refusal out of every other ``unavailable`` detail."""
+class TestDailyLimit429:
+    """A 429 that says the daily lookups are used up is a budget refusal, and the limiter is told."""
 
-    def test_true_for_a_limiter_budget_refusal(self):
-        assert online.is_budget_exhausted(f"TheIntroDB {Acquire.BUDGET_EXHAUSTED.value}") is True
+    @ALL_CLIENTS
+    def test_a_lookup_answers_budget_and_marks_the_limiter_used_up(self, client_cls, label):
+        lim = _limiter()
+        resp = _resp(429, {"code": "usage_limit_exceeded"}, {"Retry-After": "300"})
+        result = _lookup(client_cls, lim, _session(resp))
+        assert (result.status, result.reason) == ("unavailable", online.Refusal.BUDGET)
+        lim.record.assert_called_once_with(429, {"Retry-After": "300"})
+        lim.mark_exhausted.assert_called_once_with(retry_after_s=300.0)
 
-    @pytest.mark.parametrize(
-        "detail",
-        [
-            f"TheIntroDB {Acquire.BLOCKED.value}",
-            f"TheIntroDB {Acquire.CANCELLED.value}",
-            "TheIntroDB HTTP 503",
-            "TheIntroDB network error: ConnectionError",
-            "TheIntroDB returned an unexpected response",
-            "",
-        ],
-        ids=["blocked", "cancelled", "http-error", "network-error", "bad-response", "empty"],
-    )
-    def test_false_for_every_other_unavailable_detail(self, detail):
-        assert online.is_budget_exhausted(detail) is False
+    def test_a_post_answers_the_limiters_budget_refusal(self):
+        lim = _limiter()
+        session = MagicMock()
+        session.post.return_value = _resp(429, {"code": "usage_limit_exceeded"}, {"Retry-After": "soon"})
+        sent = online.paced_post_json(
+            "TheIntroDB", "https://x/v4/submit", limiter=lim, session=session, body={}, priority=1, cancel_check=None
+        )
+        assert isinstance(sent, online.PacedFailure) and sent.acquired is Acquire.BUDGET_EXHAUSTED
+        lim.mark_exhausted.assert_called_once_with(retry_after_s=None)
+
+    @pytest.mark.parametrize("body", [{"code": "specific_media_usage_limit_exceeded"}, {}, None])
+    def test_another_429_leaves_the_day_alone(self, body):
+        lim = _limiter()
+        result = _lookup(TheIntroDbClient, lim, _session(_resp(429, body)))
+        assert result.reason is online.Refusal.RATE_LIMITED
+        lim.mark_exhausted.assert_not_called()
 
 
 class TestShareLookupSupport:

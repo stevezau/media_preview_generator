@@ -120,16 +120,10 @@
         return `<div class="markers-kv small">${rows.join('')}</div>`;
     }
 
-    // The same-host-path advice may already be in the message; the hint is only added when it isn't.
-    const SAME_HOST_ADVICE_RE = /same[ -]host path|unraid/i;
-
     function warningLine(capability) {
         if (!capability.message) return '';
-        const rawHint = (capability.details || {}).hint;
-        const hint = rawHint && !SAME_HOST_ADVICE_RE.test(capability.message) ? rawHint : '';
         return `<div class="alert alert-warning small text-break py-2 mb-0 mt-3" role="status">
             <i class="bi bi-exclamation-triangle me-1"></i>${escapeHtml(capability.message)}
-            ${hint ? `<div class="mt-1">${escapeHtml(hint)}</div>` : ''}
         </div>`;
     }
 
@@ -148,11 +142,12 @@
         return values.some((v) => v != null && v !== 'never');
     }
 
-    // The status payload has no "local" flag. For needs_local_db: lock_holder is absent (network/unrecognised
-    // filesystem) or anything but false → network share; lock_holder === false → local disk, wrong path.
-    function plexDbOnNetworkShare(capability) {
+    // What is wrong with the database's disk, or '' for a local one. With needs_local_db, lock_holder === false is a
+    // local disk at the wrong path.
+    function plexDbDiskProblem(capability) {
         const details = capability.details || {};
-        return capability.state === 'needs_local_db' && details.lock_holder !== false;
+        if (capability.state !== 'needs_local_db' || details.lock_holder === false) return '';
+        return details.network_filesystem ? 'network share' : 'unrecognised disk';
     }
 
     function dirname(path) {
@@ -198,8 +193,9 @@
         if (details.plex_pass === true) rows.push(kvRow('Plex Pass', badge('ok', 'Active')));
         if (details.plex_pass === false) rows.push(kvRow('Plex Pass', badge('bad', 'Not active')));
         if (details.db_path) {
-            const disk = plexDbOnNetworkShare(capability)
-                ? badge('bad', `network share${details.fs_type ? ` (${details.fs_type})` : ''}`)
+            const problem = plexDbDiskProblem(capability);
+            const disk = problem
+                ? badge('bad', `${problem}${details.fs_type ? ` (${details.fs_type})` : ''}`)
                 : badge('ok', 'local disk');
             const whereTip = agent
                 ? 'The folder of Plex\'s library database, as the Plex database node on the Plex machine sees it.'
@@ -657,10 +653,12 @@
     function confirmLocalText() {
         if (dbChoiceUnsaved()) return 'The disk is checked after you save.';
         const capability = (tab.status && tab.status.capability) || {};
-        if (!(capability.details || {}).db_path) return '';
-        return plexDbOnNetworkShare(capability)
-            ? 'Checked: network share. Marker writes stay off.'
-            : 'Checked: local disk';
+        const details = capability.details || {};
+        if (!details.db_path) return '';
+        const problem = plexDbDiskProblem(capability);
+        if (!problem) return 'Checked: local disk';
+        const type = problem === 'unrecognised disk' && details.fs_type ? ` (${details.fs_type})` : '';
+        return `Checked: ${problem}${type}. Marker writes stay off.`;
     }
 
     const CONFIRM_SAME_MACHINE_TEXT = 'This app must run on the same machine as Plex.';

@@ -70,7 +70,7 @@ from media_preview_generator.markers.outcomes import NOT_IN_LIBRARY, PLEX_PASS_U
 from media_preview_generator.markers.pipeline import DetectorUnavailableError, LocalDetectorSpec
 from media_preview_generator.markers.probe import Chapter, ProbeError
 from media_preview_generator.markers.publishers.base import PublishError
-from media_preview_generator.markers.sources.online import LookupResult
+from media_preview_generator.markers.sources.online import LookupResult, Refusal
 from media_preview_generator.markers.store import EvidenceRow
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
@@ -99,7 +99,7 @@ INTRO_CHAPTERS = (
     Chapter(126_771, 157_068, "Intro"),
     Chapter(157_068, None, "Chapter 2"),
 )
-BUDGET = LookupResult("unavailable", detail="TheIntroDB budget_exhausted")
+BUDGET = LookupResult("unavailable", detail="TheIntroDB budget_exhausted", reason=Refusal.BUDGET)
 TIDB = LookupResult("ok", (TIDB_CREDITS,))
 # TheIntroDB never decides alone (rule 6): its lone answer is the undecided case these lines are checked with.
 ONLINE_ONLY_REASON = "only TheIntroDB has the credits; an online answer needs a check against the file"
@@ -277,7 +277,10 @@ class TestApprovedLayouts:
             return detector_answer(Candidate(T.CREDITS, 7_172_000, None, Source.CREDITS_TEXT, origin=hint))
 
         credit_text = LocalDetectorSpec(
-            Source.CREDITS_TEXT, frozenset({T.CREDITS}), MagicMock(side_effect=read_credit_text), checks_chapters=True
+            Source.CREDITS_TEXT,
+            frozenset({T.CREDITS}),
+            MagicMock(side_effect=read_credit_text),
+            reads_every_answer=True,
         )
         ctx = _ctx(
             store,
@@ -310,15 +313,20 @@ class TestApprovedLayouts:
             "32 Frames: A 9/11 Mystery (2026): checking credits (films get credits only)",
             '32 Frames: A 9/11 Mystery (2026) · Checking chapters… "Credits" chapter at 2:00:11–2:03:39 (asked now)',
             "32 Frames: A 9/11 Mystery (2026) · Checking SkipDB… no entry (asked now)",
+            "32 Frames: A 9/11 Mystery (2026) · Checking Plex's own markers… none (asked now)",
+            '32 Frames: A 9/11 Mystery (2026) · Decided: credits 2:00:11–2:03:39, from the "Credits" chapter',
+            "32 Frames: A 9/11 Mystery (2026) · [Plex] Added credits 2:00:11–2:03:39",
+            "32 Frames: A 9/11 Mystery (2026) · Credit text: reading the credits next; the markers above stay unless "
+            "they change",
             "GPU Worker 1 (NVIDIA GeForce RTX 3060) picked up: 32 Frames: A 9/11 Mystery (2026), checking credits "
             "(films get credits only)",
             "32 Frames: A 9/11 Mystery (2026) · Reading credit text on the GPU (NVIDIA GeForce RTX 3060)…",
             '32 Frames: A 9/11 Mystery (2026) · Credit text: credits start at 1:59:32 (moves the "Credits" chapter '
             "at 2:00:11 to the first credit card; 9 s)",
-            "32 Frames: A 9/11 Mystery (2026) · Checking Plex's own markers… none (asked now)",
             '32 Frames: A 9/11 Mystery (2026) · Decided: credits 1:59:32–2:03:39 (the "Credits" chapter, moved to '
             "the first credit card by credit text)",
-            "32 Frames: A 9/11 Mystery (2026) · [Plex] Added credits 1:59:32–2:03:39",
+            "32 Frames: A 9/11 Mystery (2026) · [Plex] Replaced credits 2:00:11–2:03:39 → 1:59:32–2:03:39",
+            "32 Frames: A 9/11 Mystery (2026) · Credit text: markers updated",
             "GPU Worker 1 (NVIDIA GeForce RTX 3060) completed: 32 Frames: A 9/11 Mystery (2026) (success, 9.5 s)",
             "Done: 1 file · 1 sent to Plex · 0 nothing found",
         ]
@@ -854,32 +862,18 @@ class TestFileBlocks:
         assert any(m.startswith(f"{EPISODE} · Decided:") for m in messages)
         assert any("[Plex]" in m for m in messages)
 
-    def test_a_waiting_rows_carried_over_markers_are_still_our_last_sent(self, store, media, job_log):
-        # A row's ``markers`` field keeps whatever an older WRITTEN attempt stored even once a later attempt only
-        # got as far as WAITING (``_publish_to``'s own ``_finish``: "rows that don't know the item keep the last
-        # one"). The server never learned of the wait: what it has is still that older write.
+    @pytest.mark.parametrize("status", ["waiting", "failed"])
+    def test_a_later_attempt_that_never_reached_the_server_keeps_our_last_sent(self, store, media, job_log, status):
+        # A row's ``markers`` field keeps what an older written attempt stored while a later attempt only got as far
+        # as waiting (``_publish_to``'s own ``_finish``: "rows that don't know the item keep the last one") or failed
+        # (a busy database, say). The server was never told to remove them, so the next write must say what changed,
+        # not "added".
         reg = _plex(media)
         ctx = _job(store, media, reg)
         rec = store_file(ctx.store, media)
         last_sent = (Marker(T.CREDITS, 999_000, 1_000_000, ()),)
         ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=list(last_sent), status="written")
-        ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=None, status="waiting")
-
-        out, _ = _run(ctx, media, {"plex-1": ready_publisher()}, probe=_probe())
-
-        assert out.outcome_key == FileOutcome.PUBLISHED.value
-        sent = next(m for m in _messages(job_log) if "[Plex]" in m)
-        assert sent == "Rick and Morty (2013) S01E01 · [Plex] Replaced credits 16:39–16:40 → 21:31–22:01"
-
-    def test_a_failed_rows_last_written_set_is_still_our_last_sent(self, store, media, job_log):
-        # Reproduces the review's own case: credits written, the row then set to failed (a busy database, say) --
-        # the server was never told to remove them, so the next write must say what changed, not "added".
-        reg = _plex(media)
-        ctx = _job(store, media, reg)
-        rec = store_file(ctx.store, media)
-        last_sent = (Marker(T.CREDITS, 999_000, 1_000_000, ()),)
-        ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=list(last_sent), status="written")
-        ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=None, status="failed")
+        ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=None, status=status)
 
         out, _ = _run(ctx, media, {"plex-1": ready_publisher()}, probe=_probe())
 
@@ -1314,7 +1308,12 @@ class TestSourceLines:
         )
 
     def test_a_source_skipped_for_the_whole_job_says_why(self):
-        skipped = {Source.THEINTRODB: "TheIntroDB budget_exhausted", Source.SKIPDB: "SkipDB rejected the API key"}
+        skipped = {
+            Source.THEINTRODB: BUDGET,
+            Source.SKIPDB: LookupResult(
+                "unavailable", detail="SkipDB rejected the API key", reason=Refusal.KEY_REFUSED
+            ),
+        }
         assert _lines_for(["theintrodb", "skipdb"], [], RunNotes(), skipped=skipped) == [
             "Checking TheIntroDB… skipped (daily limit reached)",
             "Checking SkipDB… skipped (rejected the API key)",

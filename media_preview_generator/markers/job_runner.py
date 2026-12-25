@@ -75,7 +75,6 @@ from .outcomes import (
     ServerStatus,
 )
 from .ownership import marker_libraries
-from .park_state import restore_context, snapshot_context
 from .pipeline import (
     PipelineContext,
     budget_exhausted_warnings,
@@ -1835,7 +1834,7 @@ def _run_job(
     )
     saved = checkpoint.get("bookkeeping", {}) if checkpoint else {}
     if checkpoint:
-        restore_context(ctx, saved.get("context", {}))
+        ctx.restore(saved.get("context", {}))
     items, warnings, sender_paths, listing = _list_files(
         jm=jm,
         job_id=job_id,
@@ -1963,7 +1962,7 @@ def _run_job(
             job_id,
             JOB_KIND_INTRO_CREDITS,
             lambda: {
-                "context": snapshot_context(ctx),
+                "context": ctx.snapshot(),
                 "warnings": warnings,
                 "sender_paths": sender_paths,
                 "waiting": {key: sorted(values) for key, values in waiting.items()},

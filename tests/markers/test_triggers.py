@@ -15,32 +15,9 @@ from media_preview_generator.markers import triggers
 from media_preview_generator.voice import job as voice_job
 from media_preview_generator.web.jobs import JobManager, JobStatus
 from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
+from tests.markers.fakes import server_entry
 
 PLEX_CONFIRMED = {"enabled": True, "plex": {"db_write_confirmed_at": "2026-09-13T00:00:00+00:00"}}
-
-
-def _server(sid, stype, *, markers=None, enabled=True, libraries=None, path_mappings=None, exclude_paths=None):
-    return {
-        "id": sid,
-        "type": stype,
-        "name": sid.upper(),
-        "enabled": enabled,
-        "markers": markers if markers is not None else {"enabled": True},
-        "libraries": libraries
-        if libraries is not None
-        else [{"id": "1", "name": "TV Shows", "remote_paths": ["/media/tv"], "enabled": True}],
-        "path_mappings": path_mappings or [],
-        "exclude_paths": exclude_paths or [],
-    }
-
-
-@pytest.fixture
-def settings(monkeypatch):
-    state = {"media_servers": []}
-    sm = MagicMock()
-    sm.get.side_effect = lambda key, default=None: state.get(key, default)
-    monkeypatch.setattr(triggers, "get_settings_manager", lambda: sm)
-    return state
 
 
 @pytest.mark.parametrize(
@@ -65,13 +42,13 @@ def test_markers_enabled_anywhere_matrix(servers, expected, settings):
 class TestMarkerOwnedPaths:
     def test_path_on_a_server_with_markers_off_is_not_owned(self, settings):
         # The full ownership matrix lives in test_marker_ownership.py; this row checks the settings wiring.
-        settings["media_servers"] = [_server("jf-1", "jellyfin", markers={"enabled": False})]
+        settings["media_servers"] = [server_entry("jf-1", "jellyfin", markers={"enabled": False})]
         assert triggers.marker_owned_paths(["/media/tv/Show/S01E01.mkv"]) == []
 
     def test_sender_path_is_translated_with_any_servers_webhook_prefixes(self, settings):
         # Plex (markers off) carries the Sonarr prefix mapping; Jellyfin (markers on) sees the same local disk.
         settings["media_servers"] = [
-            _server(
+            server_entry(
                 "plex-1",
                 "plex",
                 markers={"enabled": False},
@@ -79,13 +56,13 @@ class TestMarkerOwnedPaths:
                     {"remote_prefix": "/plexmedia", "local_prefix": "/media", "webhook_prefixes": ["/data"]}
                 ],
             ),
-            _server("jf-1", "jellyfin"),
+            server_entry("jf-1", "jellyfin"),
         ]
         assert triggers.marker_owned_paths(["/data/tv/Show/S01E01.mkv"]) == ["/data/tv/Show/S01E01.mkv"]
 
     def test_server_view_path_is_translated_with_path_mappings(self, settings):
         settings["media_servers"] = [
-            _server(
+            server_entry(
                 "jf-1",
                 "jellyfin",
                 libraries=[{"id": "1", "name": "TV", "remote_paths": ["/jfmedia/tv"], "enabled": True}],
@@ -99,7 +76,7 @@ class TestMarkerOwnedPaths:
         assert triggers.marker_owned_paths(["/media/tv/a.mkv"]) == []
 
     def test_never_touches_the_disk(self, settings):
-        settings["media_servers"] = [_server("jf-1", "jellyfin")]
+        settings["media_servers"] = [server_entry("jf-1", "jellyfin")]
         with (
             patch("os.path.exists", side_effect=AssertionError("disk")),
             patch("os.path.isdir", side_effect=AssertionError("disk")),
@@ -299,7 +276,7 @@ class TestFollowUpDedupe:
     @pytest.fixture
     def jm(self, settings, tmp_path, monkeypatch):
         settings["media_servers"] = [
-            _server(
+            server_entry(
                 "jf-1",
                 "jellyfin",
                 path_mappings=[{"remote_prefix": "/jf", "local_prefix": "/media", "webhook_prefixes": ["/data"]}],
@@ -367,7 +344,7 @@ class TestFollowUpDedupe:
 class TestWebhookFollowUp:
     @pytest.fixture
     def env(self, settings, monkeypatch):
-        settings["media_servers"] = [_server("jf-1", "jellyfin")]
+        settings["media_servers"] = [server_entry("jf-1", "jellyfin")]
         jm = MagicMock()
         jm.get_job.return_value = MagicMock(library_name="Rick and Morty S01 · 2 files", priority=1)
         jm.get_pending_jobs.return_value = []
@@ -400,7 +377,7 @@ class TestWebhookFollowUp:
 
     @pytest.mark.parametrize(
         "servers",
-        [[], [_server("jf-1", "jellyfin", markers={"enabled": False})], [_server("plex-1", "plex")]],
+        [[], [server_entry("jf-1", "jellyfin", markers={"enabled": False})], [server_entry("plex-1", "plex")]],
     )
     def test_no_follow_up_when_markers_are_off_everywhere(self, env, settings, servers):
         settings["media_servers"] = servers
@@ -463,7 +440,7 @@ class TestWebhookFollowUp:
         episode.parent.mkdir(parents=True)
         episode.write_bytes(b"x")
         settings["media_servers"] = [
-            _server(
+            server_entry(
                 "jf-1",
                 "jellyfin",
                 libraries=[{"id": "a", "name": "Anime", "remote_paths": ["/jfmedia/anime"], "enabled": False}],
@@ -495,7 +472,7 @@ class TestWebhookFollowUp:
         assert [owner.config.id for owner in owners] == ["jf-1"]
 
     def test_two_webhooks_for_the_same_file_at_once_queue_one_follow_up(self, settings, tmp_path, monkeypatch):
-        settings["media_servers"] = [_server("jf-1", "jellyfin")]
+        settings["media_servers"] = [server_entry("jf-1", "jellyfin")]
         jm = JobManager(config_dir=str(tmp_path))
         monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
         release = threading.Event()
@@ -534,7 +511,7 @@ class TestAJoiningFileGetsItsDelayToo:
         ids=["during-the-countdown", "after-it", "capped", "a-long-delay-is-the-cap", "no-delay"],
     )
     def test_the_waiting_jobs_start_moves(self, settings, tmp_path, monkeypatch, delay, joins_at, due_at):
-        settings["media_servers"] = [_server("jf-1", "jellyfin")]
+        settings["media_servers"] = [server_entry("jf-1", "jellyfin")]
         jm = JobManager(config_dir=str(tmp_path))
         monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
         monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda _job_id: None)
@@ -571,7 +548,7 @@ class TestWebhookJobPriority:
     ):
         # Loudness and voice activity go to movie and TV libraries only, so the library needs its kind.
         library = {"id": "1", "name": "TV", "remote_paths": ["/media/tv"], "enabled": True, "kind": "show"}
-        plex = _server("plex-1", "plex", markers=PLEX_CONFIRMED, libraries=[library])
+        plex = server_entry("plex-1", "plex", markers=PLEX_CONFIRMED, libraries=[library])
         plex |= {"url": "http://x.invalid", "auth": {}, "loudness": {"enabled": True}, "voice": {"enabled": True}}
         stored_settings.update({"media_servers": [plex], "incoming_job_priority": incoming})
         jm = JobManager(config_dir=str(tmp_path / "config"))
@@ -817,7 +794,7 @@ class TestSeasonPublish(_ReuseRules):
         (e8,) = self._files(disks[0] / "Lioness" / "Season 02", "Lioness - S02E08.mkv")
         others = self._files(disks[1] / "Lioness" / "Season 02", "Lioness - S02E01.mkv", "Lioness - S02E02.mkv")
         library = {"id": "1", "name": "TV Shows", "remote_paths": [str(disks[0]), str(disks[1])]}
-        settings["media_servers"] = [_server("plex-1", "plex", markers=PLEX_CONFIRMED, libraries=[library])]
+        settings["media_servers"] = [server_entry("plex-1", "plex", markers=PLEX_CONFIRMED, libraries=[library])]
 
         job = jm.get_job(triggers.submit_season_publish(e8))
 

@@ -482,7 +482,7 @@ class TestForcedRefresh:
             "jellyfin-1", ServerType.JELLYFIN, root=root, markers={"enabled": False, "library_ids": None}
         )
         detector = MagicMock(return_value=detector_answer())
-        spec = _spec(detector)
+        spec = _spec(detector, due=lambda _r, _c: False)
         _run(_ctx(store, reg, detectors=(spec,), settings_raw=INTRO_ONLY), media, _pubs(), stage="process")
         reads = reg.get("jellyfin-1").get_media_segments
         assert reads.call_count == 1
@@ -566,15 +566,6 @@ class TestForcedRefresh:
         out, probe = _run(forced, media, _pubs())
         assert out is not None and probe.call_count == 1
         assert forced._refreshed == {}
-
-    def test_forced_run_runs_a_detector_whose_answer_is_current(self, store, media):
-        reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=detector_answer())
-        spec = _spec(detector, due=lambda _r, _c: False)
-        _run(_ctx(store, reg, detectors=(spec,), settings_raw=INTRO_ONLY), media, _pubs(), stage="process")
-        forced = _ctx(store, reg, detectors=(spec,), settings_raw=INTRO_ONLY, force=True)
-        _run(forced, media, _pubs(), stage="process")
-        assert detector.call_count == 2
 
 
 class TestRunMemo:
@@ -783,6 +774,19 @@ class TestSeasonAudioChecksAnIntroChapter:
         out, _ = _run(ctx, media, _pubs(), probe=_probe(self.CHAPTERS))
         rec = store.get_file(media)
         return out, store.get_decisions(rec.id)[T.INTRO], next(iter(store.get_markers(rec.id).get(T.INTRO, ())), None)
+
+    def test_a_detector_that_cant_run_keeps_its_place_in_the_users_order_and_isnt_waited_for(self, store, media):
+        reg = _registry(media, ServerType.PLEX)
+        ctx = _ctx(
+            store, reg, settings_raw=self.SETTINGS, clients=_clients(introdb=LookupResult("ok", (self.INTRODB,)))
+        )  # no local detectors in this job
+        with patch.object(pipeline, "decide", wraps=decide.decide) as decided:
+            _run(ctx, media, _pubs(), probe=_probe(self.CHAPTERS))
+        dctx = decided.call_args.args[1]
+        assert "season_audio" in dctx.source_order
+        assert Source.SEASON_AUDIO in dctx.answered_sources
+        rec = store.get_file(media)
+        assert store.get_decisions(rec.id)[T.INTRO].status is DecisionStatus.DECIDED  # the chapter, not waiting
 
     def test_season_audio_agreeing_with_the_online_answer_overrules_the_chapter(self, store, media):
         detect = MagicMock(

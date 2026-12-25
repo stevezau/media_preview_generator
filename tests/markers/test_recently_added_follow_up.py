@@ -13,37 +13,19 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.markers import job_runner, triggers
-from tests.markers import test_job_runner
-from tests.markers.test_job_runner import NOT_IN_LIBRARY_ROW, _row
-from tests.markers.test_job_runner import _item as _job_item
-
-env = test_job_runner.env
+from tests.markers.fakes import NOT_IN_LIBRARY_ROW, job_item, server_row
 
 
 @pytest.fixture
-def run(env, monkeypatch):
-    saved = {"log_level": "INFO", "webhook_retry_count": 3, "webhook_retry_delay": 30}
-    env.sm.get.side_effect = lambda key, default=None: saved.get(key, default)
+def run(env, follow_ups):
     env.job.library_name = "Intro & Credits · 2 files"
-    create = MagicMock(side_effect=lambda **kw: MagicMock(id="later-1", config={}))
-    monkeypatch.setattr(triggers, "create_intro_credits_job", create)
-    set_cb = MagicMock()
-    monkeypatch.setattr(job_runner, "set_file_result_callback", set_cb)
-    results: list[tuple] = []
-
-    def during_wait(timeout=None):
-        for outcome, rows in results:
-            set_cb.call_args_list[0].args[0]("/m/a.mkv", outcome, "", "Lookup", servers=rows)
-        return True
-
-    env.tracker.wait.side_effect = during_wait
 
     def go(source, outcome, rows):
         env.job.config = {"libraries": [], "file_paths": ["/data/tv/a.mkv"], "source": source}
-        results.append((outcome, rows))
-        with patch.object(job_runner, "build_items", return_value=([_job_item("/m/a.mkv")], [], {})):
+        follow_ups.results.append(("/m/a.mkv", outcome, rows))
+        with patch.object(job_runner, "build_items", return_value=([job_item("/m/a.mkv")], [], {})):
             job_runner.run_intro_credits_job("j1")
-        return create
+        return follow_ups.create
 
     return SimpleNamespace(go=go)
 
@@ -53,7 +35,7 @@ def run(env, monkeypatch):
     ("outcome", "rows", "retry_attempt", "verify"),
     [
         ("skipped_file_not_found", [], 1, None),
-        ("markers_published", [_row("markers_written", "2 marker(s)", verify_later=True)], None, True),
+        ("markers_published", [server_row("markers_written", "2 marker(s)", verify_later=True)], None, True),
     ],
     ids=["missing-from-disk", "replaced"],
 )

@@ -39,7 +39,7 @@ from ..servers.registry import server_config_from_dict
 from ..utils import log_swallowed
 from ..web.settings_manager import get_settings_manager
 from . import share
-from .audio.fingerprint import ChromaprintState, chromaprint_state
+from .audio.fingerprint import CHROMAPRINT_RETRY_S, ChromaprintState, chromaprint_state
 from .audio.matcher import QUORUM
 from .audio.season import (
     SeasonOpenings,
@@ -63,7 +63,7 @@ from .audio.season import (
 from .carry_over import ReadNow, carry_over, is_carried_over, previous_decisions
 from .credits.detector import CPU_RECHECK_PHASE, CUT_SHORT, credits_text_spec, readable_end_from_reason
 from .credits.frames import gpu_failure_lines, tail_length_s
-from .credits.textdet_helper import TextDetState, text_detection_state
+from .credits.textdet_helper import CHECK_RETRY_S, TextDetState, text_detection_state
 from .decide import (
     APP_PUBLISH_WHEN,
     AUDIO_OR_SERVER,
@@ -219,15 +219,15 @@ from .source_counts import DecidedByTally, decided_groups
 from .sources import introdb, skipdb, theintrodb
 from .sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from .sources.introdb import IntroDbClient
-from .sources.online import DAILY_LIMIT_CODE, LookupResult, is_budget_exhausted
-from .sources.ratelimit import Acquire, after_reset, capped_waits, get_limiter
+from .sources.online import LookupResult, Refusal
+from .sources.ratelimit import after_reset, capped_waits, get_limiter
 from .sources.server_markers import (
     PLEX_CHECKED_SINCE,
     READER_VERSION,
     read_server_markers,
 )
 from .sources.skipdb import SkipDbClient
-from .sources.theintrodb import TheIntroDbClient, episode_address, is_key_refusal
+from .sources.theintrodb import TheIntroDbClient, episode_address
 from .store import (
     DURATION_REMEASURE_VERSION,
     EvidenceRow,
@@ -282,7 +282,7 @@ _ITEM_WIDE_MARKERS = frozenset({ServerType.PLEX, ServerType.EMBY})
 # Servers where a plugin can import a crowd skip database into the server's own markers; Plex detects its own.
 _IMPORTER_PLUGIN_SERVERS = frozenset({ServerType.JELLYFIN, ServerType.EMBY})
 PLUGINS_UNKNOWN_DETAIL = "Couldn't read this server's plugins, so its markers aren't used"
-# A Plex answer stored while Plex couldn't tell which of its markers were made for an earlier file (an agent older
+# A Plex answer stored while Plex couldn't tell which of its markers were made for an earlier file (a node older
 # than that answer, a busy database): counted as before, and asked again like an unusable answer until Plex can tell.
 STALENESS_UNKNOWN_DETAIL = "Plex couldn't tell yet whether these markers were made for this file; asked again"
 UNUSABLE_SERVER_MARKERS_DETAIL = (
@@ -400,12 +400,10 @@ class LocalDetectorSpec:
         failed_here: ``failed_here(file, ctx)``: whether it failed to read the file as it is now (credit text: a decode
             error or a timeout recorded for this identity), so a rule waiting for its answer stops waiting (None:
             never).
-        checks_chapters: It reads the file even for a type chapters decided alone, so the decision rules can check the
-            chapter against the file itself (credit text: a release's "Credits" chapter is often seconds to minutes
-            off the first card).
         reads_every_answer: It reads every answer of its types once per version, whoever decided it (credit text: the
-            sections and the first card only come from the file's own frames), except a type the user locked: a lock is
-            the user's whole answer, never re-decided and never read again.
+            sections and the first card only come from the file's own frames, and a release's "Credits" chapter is often
+            seconds to minutes off that card), except a type the user locked: a lock is the user's whole answer, never
+            re-decided and never read again.
         check_gave_up: ``check_gave_up(file, ctx)``: the failure to record when a read that only checks a file others
             decided (``reads_every_answer``, nothing waiting on the answer) timed out or stalled. ``failed_here`` then
             holds until the version changes, so the file isn't read again every run, or every day. None: such a read is
@@ -429,7 +427,6 @@ class LocalDetectorSpec:
     due: Callable[[FileRecord, PipelineContext], bool] | None = None
     needs_worker: Callable[[FileRecord, PipelineContext], bool] | None = None
     failed_here: Callable[[FileRecord, PipelineContext], bool] | None = None
-    checks_chapters: bool = False
     reads_every_answer: bool = False
     check_gave_up: Callable[[FileRecord, PipelineContext], str] | None = None
     compared: Callable[[FileRecord, PipelineContext], bool] | None = None
@@ -553,7 +550,7 @@ class PipelineContext:
     _capabilities: dict[str, tuple[float, CapabilityReport]] = field(default_factory=dict, repr=False)
     _capability_locks: dict[str, threading.Lock] = field(default_factory=dict, repr=False)
     _capability_guard: threading.Lock = field(default_factory=threading.Lock, repr=False)
-    # Server ids whose Plex can never tell on this job which of its markers were made for an earlier file (an agent
+    # Server ids whose Plex can never tell on this job which of its markers were made for an earlier file (a node
     # older than that answer, ``MarkerPublisher.stale_types_unanswerable``): not asked again for the job's other files.
     # A set's add and membership test are atomic under the GIL, so the check threads share it without a lock.
     _stale_unanswerable: set[str] = field(default_factory=set, repr=False)
@@ -577,7 +574,7 @@ class PipelineContext:
     # it changed on disk): the sources its earlier stages were checked without for the whole job's reason, with the
     # answer. The stage that finishes the file counts them even when it doesn't ask that source again (a forced run
     # asks each source once), and drops one that answers when it is asked again.
-    _pending_skips: dict[str, dict[Source, str]] = field(default_factory=dict, repr=False)
+    _pending_skips: dict[str, dict[Source, LookupResult]] = field(default_factory=dict, repr=False)
     # Sources whose running out this job already logged.
     _budget_warned: set[Source] = field(default_factory=set, repr=False)
     _budget_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -730,6 +727,45 @@ class PipelineContext:
             for source, (_detail, count) in self._key_refused.items():
                 skipped[_ONLINE_LABELS[source]] = skipped.get(_ONLINE_LABELS[source], 0) + count
         return [totals_line(outcome, sent, skipped)]
+
+    def snapshot(self) -> dict[str, Any]:
+        """The job's settled counts and promises, kept while it is parked; unfinished files are freshly checked.
+
+        Never holds clients, capability caches, file locks or detectors. The key names are what a job parked before an
+        update saved, so they stay as they are.
+
+        Returns:
+            JSON values for :meth:`restore`.
+        """
+        with self._budget_lock:
+            budget_exhausted = {source.value: count for source, count in self._budget_exhausted.items()}
+            key_refused = {source.value: refusal for source, refusal in self._key_refused.items()}
+        with self._summary_lock:
+            return {
+                "decided_by": self.decided_by.snapshot(),
+                "budget_exhausted": budget_exhausted,
+                "key_refused": key_refused,
+                "sent": dict(self._sent),
+                "missing": self._missing,
+                "busy_promised": sorted(self._busy_promised),
+                "replaced_at_start": dict(self._replaced_at_start),
+            }
+
+    def restore(self, saved: Mapping[str, Any]) -> None:
+        """Seed a fresh context with a parked job's :meth:`snapshot`, before any file is submitted.
+
+        Args:
+            saved: The snapshot; empty restores nothing.
+        """
+        self.decided_by.restore(saved.get("decided_by", {}))
+        with self._budget_lock:
+            self._budget_exhausted = {Source(key): value for key, value in saved.get("budget_exhausted", {}).items()}
+            self._key_refused = {Source(key): tuple(value) for key, value in saved.get("key_refused", {}).items()}
+        with self._summary_lock:
+            self._busy_promised = set(saved.get("busy_promised", []))
+            self._sent = dict(saved.get("sent", {}))
+            self._missing = int(saved.get("missing", 0))
+            self._replaced_at_start = dict(saved.get("replaced_at_start", {}))
 
 
 @dataclass(frozen=True)
@@ -1111,7 +1147,8 @@ def default_local_detectors(
         elif chromaprint is ChromaprintState.UNKNOWN:
             logger.warning(
                 "Season audio is on, but FFmpeg didn't answer the chromaprint check. No episode is matched "
-                "by this job. Saved season audio answers still count, and FFmpeg is checked again in 10 minutes."
+                "by this job. Saved season audio answers still count, and FFmpeg is checked again in "
+                f"{round(CHROMAPRINT_RETRY_S / 60)} minutes."
             )
         else:
             logger.warning(
@@ -1124,7 +1161,8 @@ def default_local_detectors(
         elif credits_text is TextDetState.UNKNOWN:
             logger.warning(
                 "Credit text is on, but the text detection check didn't answer. This job reads no credit "
-                "text. Saved credit text answers still count, and the check runs again in 10 minutes."
+                "text. Saved credit text answers still count, and the check runs again in "
+                f"{round(CHECK_RETRY_S / 60)} minutes."
             )
         else:
             logger.warning(
@@ -1514,7 +1552,9 @@ def _file_context(
     # Only episodes can use the scan window as an exception, and only when
     # credit text independently corroborates an online start (decide.py).
     credits_scan_window_ms = (
-        int(tail_length_s(is_episode=True, tv_s=ctx.settings.credits_tv_s) * 1000) if is_episode else 0
+        int(tail_length_s(is_episode=True, duration_ms=rec.duration_ms, tv_s=ctx.settings.credits_tv_s) * 1000)
+        if is_episode
+        else 0
     )
     return DecisionContext(
         rec.duration_ms or 0,
@@ -1739,12 +1779,26 @@ def _decide_by(
     shifts = listing_shifts(ctx, rec, evidence, set(order)) if MarkerType.INTRO in types else {}
     heard: Candidate | None = None
     later = False
+    unavailable = _unavailable_sources(ctx)
+    # A rule waiting for a local detector's answer (credit text checking a credits chapter SkipDB contradicts) must not
+    # wait for one with nothing stored that can't run here, that found nothing at its version now, or that failed to
+    # read the file as it is (decisions are automatic, never an open-ended wait). An older version's "nothing" is read
+    # again (``_detector_pending``), so the rule waits for that.
+    answered = {c.source.value for c in evidence}
+    cant_answer = frozenset(
+        Source(source_id)
+        for source_id in order
+        if source_id not in answered
+        and Source(source_id) in _LOCAL_DETECTOR_SOURCES
+        and (source_id in unavailable or not _may_still_answer(ctx, rec, Source(source_id)))
+    )
 
     def decide_from(sources: tuple[str, ...]) -> dict[MarkerType, TypeDecision]:
         enabled = set(sources)
         dctx = replace(
             file_ctx,
             source_order=sources,
+            answered_sources=cant_answer,
             season_opening_ends_ms=season_openings.others,
             confirmed_opening_ends_ms=season_openings.confirmed_before,
             copied_opening_unheard=unheard,
@@ -1757,34 +1811,20 @@ def _decide_by(
             _log_fitted(rec, fitted, readable_end_ms, ctx)
         return decide(fitted.candidates, dctx, locked, settle_intro=settle_intro)
 
-    unavailable = _unavailable_sources(ctx)
-    # A local detector with nothing stored stays in the order only while it may still answer this file: a rule waiting
-    # for its answer (credit text checking a credits chapter SkipDB contradicts) must not wait for
-    # a detector that can't run here, that found nothing at its version now, or that failed to read the file as it is
-    # (decisions are automatic, never an open-ended wait). An older version's
-    # "nothing" is read again (``_detector_pending``), so the rule waits for that.
-    answered = {c.source.value for c in evidence}
-    asked = order
-    order = tuple(
-        source_id
-        for source_id in asked
-        if source_id in answered
-        or Source(source_id) not in _LOCAL_DETECTOR_SOURCES
-        or (source_id not in unavailable and _may_still_answer(ctx, rec, Source(source_id)))
-    )
     decisions = decide_from(order)
     audio = Source.SEASON_AUDIO.value
     undecided = MarkerType.INTRO in types and decisions[MarkerType.INTRO].status is not DecisionStatus.DECIDED
-    if undecided and audio in asked and audio not in unavailable:
-        if audio in order:
-            later = opening_plays_later(ctx, rec, evidence, set(asked))
+    if undecided and audio in order and audio not in unavailable:
+        if Source.SEASON_AUDIO not in cant_answer:
+            later = opening_plays_later(ctx, rec, evidence, set(order))
         elif not settle_intro:  # season audio has no answer to give
-            heard = listed_opening_heard(ctx, rec, evidence, set(asked))
+            heard = listed_opening_heard(ctx, rec, evidence, set(order))
             if heard is not None and heard_to_ms is not None:
                 heard_ms = resolve_end_ms(heard, rec.duration_ms or 0)
                 if all(abs(heard_ms - end) > SEASON_OPENING_TOLERANCE_MS for end in heard_to_ms):
                     heard = None
-            order = tuple(source_id for source_id in asked if source_id in order or (heard and source_id == audio))
+            if heard is not None:
+                cant_answer -= {Source.SEASON_AUDIO}
         if heard or later:
             decisions = decide_from(order)
     if not any(c.source.value in unavailable and c.source.value in order for c in evidence):
@@ -2173,9 +2213,9 @@ def _detector_pending(
     A forced run runs it once per file, and again (on the worker after the checking thread ran it) only when its answer
     is due. A normal run runs it when its stored answer is from another version, even for decided types (like an older
     parser's answer), or when its answer is due and a type it can decide is still undecided, holds only what its
-    disagreeing sources have in common, or was decided with that answer, or (``checks_chapters``) by chapters alone, or
-    (``reads_every_answer``) whoever decided it, unless the user locked it. A read that only checks a decided file isn't
-    asked again once it failed on the file as it is now (``failed_here``).
+    disagreeing sources have in common, or was decided with that answer, or (``reads_every_answer``) whoever decided it,
+    unless the user locked it. A read that only checks a decided file isn't asked again once it failed on the file as it
+    is now (``failed_here``).
     """
     wanted = spec.types & types
     if spec.reads_every_answer:
@@ -2192,10 +2232,7 @@ def _detector_pending(
         )
         or _rests_on_detector(spec, decisions, wanted)
         or (
-            (
-                spec.reads_every_answer
-                or (spec.checks_chapters and any(_decided_by_chapters_alone(decisions[t]) for t in wanted))
-            )
+            spec.reads_every_answer
             # The decision stands without the answer: a file the detector failed on isn't read again for it.
             and not spec.has_failed(rec, ctx)
         )
@@ -2353,25 +2390,24 @@ def _warn_budget_exhausted(ctx: PipelineContext, source: Source) -> None:
         )
 
 
-def _job_wide_refusal(source: Source, result: LookupResult | None) -> str | None:
-    """The answer when a source refused a lookup for a reason that holds for the whole job: its daily budget ran out,
-    or (TheIntroDB) it refused the API key, requires one, or the key can't be sent. None for anything else."""
-    if result is None or result.status != "unavailable":
-        return None
-    if is_budget_exhausted(result.detail) or (source is Source.THEINTRODB and is_key_refusal(result.detail)):
-        return result.detail
-    return None
+# Refusals that hold for the whole job: a used-up daily budget, or an API key the source won't take.
+_JOB_WIDE_REFUSALS = frozenset({Refusal.BUDGET, Refusal.KEY_REFUSED, Refusal.ACCOUNT_LOCKED})
 
 
-def _count_skipped(ctx: PipelineContext, skipped: dict[Source, str]) -> None:
+def _job_wide_refusal(result: LookupResult | None) -> LookupResult | None:
+    """``result`` when the source refused the lookup for a reason that holds for the whole job, otherwise None."""
+    return result if result is not None and result.reason in _JOB_WIDE_REFUSALS else None
+
+
+def _count_skipped(ctx: PipelineContext, skipped: dict[Source, LookupResult]) -> None:
     """Count one file whose finished run was checked without these sources, each with the answer that stopped it (a
     used-up daily budget or a refused API key)."""
     with ctx._budget_lock:
-        for source, detail in skipped.items():
-            if is_budget_exhausted(detail):
+        for source, answer in skipped.items():
+            if answer.reason is Refusal.BUDGET:
                 ctx._budget_exhausted[source] = ctx._budget_exhausted.get(source, 0) + 1
             else:
-                first_detail, count = ctx._key_refused.get(source, (detail, 0))
+                first_detail, count = ctx._key_refused.get(source, (answer.detail, 0))
                 ctx._key_refused[source] = (first_detail, count + 1)
 
 
@@ -2476,13 +2512,9 @@ def _lookup(
             rec.id, source, list(result.candidates), detail=result.detail, version=PARSER_VERSIONS[source]
         )
         return result
-    if result.status == "unavailable" and result.code == DAILY_LIMIT_CODE:
-        # The source says so before its limiter does: this file is counted with the ones refused after it.
-        get_limiter(source.value).mark_exhausted()
-        result = replace(result, detail=f"{_ONLINE_LABELS[source]} {Acquire.BUDGET_EXHAUSTED.value}")
     # unavailable / not_applicable: nothing is stored, so the next run asks again. A refused TheIntroDB key is logged
     # by its client, once per client (a job builds its own clients).
-    if is_budget_exhausted(result.detail):
+    if result.reason is Refusal.BUDGET:
         _warn_budget_exhausted(ctx, source)
     else:
         logger.debug("{} lookup for {}: {}", _ONLINE_LABELS[source], rec.canonical_path, result)
@@ -2700,7 +2732,7 @@ def _drop_older_reader_answer(
     (``_read_server_markers``), it goes: kept, a stale Plex marker would still confirm online times timed on another
     release. A checked answer stays as it was stored, whatever ``READER_VERSION`` is now: counted, flagged as made for
     an earlier file (``Candidate.stale``), or counted while Plex couldn't tell (``STALENESS_UNKNOWN_DETAIL``; dropping
-    that one would take Plex's own marker away wherever Plex can never tell, e.g. an agent older than the answer). It
+    that one would take Plex's own marker away wherever Plex can never tell, e.g. a node older than the answer). It
     is recorded as today's reader's, so it isn't due, and its item looked up, on every run after a version bump.
 
     Args:
@@ -2787,8 +2819,8 @@ def _plex_types_not_made_for_file(
     Returns:
         Those types. Empty when this job may not use the server's database at all (Intro & Credits off, or the
         database write not confirmed): nothing will ever tell, so every marker counts as before. None when Plex
-        couldn't tell this time (an agent older than the answer, a busy or unreachable database): counted as before,
-        and asked again on the next run -- an agent too old to tell isn't asked again for this job's other files
+        couldn't tell this time (a node older than the answer, a busy or unreachable database): counted as before,
+        and asked again on the next run -- a node too old to tell isn't asked again for this job's other files
         (``ctx._stale_unanswerable``).
     """
     cfg = owner.config
@@ -3496,11 +3528,7 @@ class _ServerPublish:
         reason: str
         if not item_row.markers and not item_row.kept_types:
             return self._up_to_date(item_row.kept_types)  # nothing of ours there to look for
-        if item_row.markers and item_row.item_files is None and cfg.type is ServerType.PLEX:
-            # Recorded before this app kept a Plex item's versions, so a version added since can't be seen: one
-            # write records them (it changes nothing, and takes no write lock, while the item is as recorded).
-            reason = "the item's versions aren't recorded yet"
-        elif _one_version_shows_other_times(cfg, item_row, wanted):
+        if _one_version_shows_other_times(cfg, item_row, wanted):
             reason = "it shows other times than decided"
         else:
             shown = _shown_on_server(
@@ -3968,7 +3996,7 @@ class _FileRun:
         phase: Callable[[str], None],
         cancel_check: Callable[[], bool] | None,
         pause_check: Callable[[], bool] | None,
-        skipped: dict[Source, str],
+        skipped: dict[Source, LookupResult],
         notes: RunNotes,
         ffmpeg_threads: int | None = None,
         fallback_callback: Callable[[str], None] | None = None,
@@ -4332,7 +4360,7 @@ class _FileRun:
                 identity=self.servers.answered_identity(),
             )
             _note_series_answer(ctx, source, lookup_ids, self.path, result)
-            refusal = _job_wide_refusal(source, result)
+            refusal = _job_wide_refusal(result)
             if refusal is not None:
                 self.skipped[source] = refusal
             elif result is not None and result.status in _STORED_LOOKUPS:
@@ -4594,7 +4622,7 @@ class _FileRun:
             # The file is done: a problem describing it mustn't fail it.
             log_swallowed("WARNING", "Couldn't write the job log lines for {}: {!r}", self.path, exc, exc=exc)
         labels = tuple(
-            sorted(_ONLINE_LABELS[source] for source, answer in self.skipped.items() if is_budget_exhausted(answer))
+            sorted(_ONLINE_LABELS[source] for source, answer in self.skipped.items() if answer.reason is Refusal.BUDGET)
         )
         summary = _summary(decisions, types, labels)
         if read_failure:
@@ -4612,10 +4640,10 @@ _UNUSED_SERVER_MARKERS = {
 }
 
 
-# A limiter refusal's ``detail`` ends in its ``Acquire`` value; the job log says it in words.
+# A limiter refusal's ``detail`` carries the limiter's own term; the job log says it in words.
 _LIMITER_REFUSAL_WORDS = {
-    Acquire.BLOCKED.value: "no request allowed yet",
-    Acquire.CANCELLED.value: "the job was cancelled",
+    Refusal.BLOCKED: "no request allowed yet",
+    Refusal.CANCELLED: "the job was cancelled",
 }
 
 
@@ -4623,8 +4651,8 @@ def _unstored_lookup(source: Source, result: LookupResult | None) -> str:
     """What the job log says about an online lookup whose answer wasn't stored (the next run asks again)."""
     if result is None:
         return "lookup failed"
-    detail = result.detail.removeprefix(f"{_ONLINE_LABELS[source]} ")
-    detail = _LIMITER_REFUSAL_WORDS.get(detail, detail)
+    words = _LIMITER_REFUSAL_WORDS.get(result.reason) if result.reason else None
+    detail = words or result.detail.removeprefix(f"{_ONLINE_LABELS[source]} ")
     if result.status == "not_applicable":
         return f"not asked ({detail})" if detail else "not asked"
     return f"unavailable ({detail})" if detail else "unavailable"

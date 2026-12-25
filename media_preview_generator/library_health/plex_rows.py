@@ -1,6 +1,6 @@
 """The fixed queries Library Health runs on Plex's database, and their rows in one JSON-safe shape.
 
-The app runs them on a database it can open itself; a Plex database node (the Plex helper) runs the very same ones on
+The app runs them on a database it can open itself; a Plex database node runs the very same ones on
 Plex's machine and sends the rows back. Nothing here takes SQL from a caller: the only inputs are section ids, bound
 as parameters. Stdlib only, so the node's slim builds can import it.
 """

@@ -18,8 +18,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from ..markers.readiness import CRITICAL, RECOMMENDED
-from ..markers.readiness import _row as readiness_row
+from ..markers.readiness import CRITICAL, RECOMMENDED, readiness_row
 from . import protocol
 from .registry import (
     ACCESS_EMPTY,

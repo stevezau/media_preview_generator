@@ -6,14 +6,17 @@ import pytest
 
 from media_preview_generator.markers.external_ids import (
     FolderNames,
+    ServerIdentity,
     ids_from_path,
     ids_from_server_dict,
     is_extra,
+    is_multi_episode_file,
     is_season_folder,
     merge_ids,
     same_show_names,
     season_folder_number,
     season_label,
+    server_identity,
     show_folder,
     show_key,
 )
@@ -489,8 +492,6 @@ class TestIdsFromServerDict:
 
 
 def test_server_identity_reads_episode_tvdb_order_and_multi():
-    from media_preview_generator.markers.external_ids import ServerIdentity, server_identity
-
     got = server_identity(
         {
             "kind": "episode",
@@ -509,8 +510,6 @@ def test_server_identity_reads_episode_tvdb_order_and_multi():
 
 @pytest.mark.parametrize("value", ["0", "", 0, None, "  ", "abc", "12a", "-5", "1.5", "９００１"])
 def test_server_identity_drops_an_episode_tvdb_that_is_not_a_positive_id(value):
-    from media_preview_generator.markers.external_ids import server_identity
-
     assert server_identity({"kind": "episode", "episode_tvdb": value}).episode_tvdb is None
 
 
@@ -533,8 +532,6 @@ def test_server_identity_drops_an_episode_tvdb_that_is_not_a_positive_id(value):
     ],
 )
 def test_multi_episode_forms(name):
-    from media_preview_generator.markers.external_ids import is_multi_episode_file
-
     assert is_multi_episode_file(f"/m/Show/Season 1/{name}") is True
 
 
@@ -559,14 +556,10 @@ def test_multi_episode_forms(name):
     ],
 )
 def test_single_episode_and_resolution_suffix_are_not_multi(name):
-    from media_preview_generator.markers.external_ids import is_multi_episode_file
-
     assert is_multi_episode_file(f"/m/Show/Season 1/{name}") is False
 
 
 def test_usable_episode_tvdb_needs_an_id_that_is_not_the_series_id():
-    from media_preview_generator.markers.external_ids import ServerIdentity
-
     ids = MediaIds("episode", tvdb="275274", season=1, episode=1)
     assert ServerIdentity(ids, "9001").usable_episode_tvdb() == "9001"
     assert ServerIdentity(ids, "275274").usable_episode_tvdb() is None

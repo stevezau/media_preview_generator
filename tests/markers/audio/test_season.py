@@ -53,35 +53,19 @@ from tests.markers.audio.helpers import (
     season_intros,
     season_spec,
 )
-from tests.markers.audio.season_helpers import season_context
+from tests.markers.audio.season_helpers import (
+    _chapter_probe,
+    _Chapters,
+    _evidence,
+    _intro_decision,
+    _write,
+    season_context,
+)
 from tests.markers.audio.store_helpers import on_disk_identity, record, set_fingerprint, store_fingerprint
 from tests.markers.fakes import FakeRegistry, ready_publisher
 from tests.markers.pipeline_helpers import _clients, _ctx, _item, _registry, _run
 from tests.markers.store_seeds import count_rows, lock_marker, set_detector_run
 from tests.nodes.executor_fakes import NODE_ID, NODE_NAME, identity_registry
-
-
-@pytest.fixture
-def show(tmp_path):
-    root = tmp_path / "media" / "tv" / "Show (2020) {tvdb-1}"
-
-    def make(season_no: int, episodes: int) -> list[str]:
-        folder = root / f"Season {season_no:02d}"
-        folder.mkdir(parents=True, exist_ok=True)
-        paths = []
-        for e in range(1, episodes + 1):
-            p = folder / f"Show (2020) - S{season_no:02d}E{e:02d}.mkv"
-            if not p.exists():  # adding an episode later must not touch the ones already there
-                p.write_bytes(b"x" * (100 + e))
-            paths.append(str(p))
-        return paths
-
-    return make
-
-
-def _evidence(store, path, source):
-    rec = store.get_file(path)
-    return [c for c in store.get_evidence(rec.id) if c.source is source]
 
 
 def _detect_and_store(ctx, rec):
@@ -2327,50 +2311,9 @@ class TestDegenerateInput:
         assert season.season_audio_needs_worker(rec, season_context(store, s2e1)) is True
 
 
-def _chapter_probe(intro_ms: int | None, at_ms: int = 30_000, duration_ms: int = DUR) -> MediaProbe:
-    if intro_ms is None:
-        return MediaProbe(duration_ms, (Chapter(0, 600_000, "Chapter 1"), Chapter(600_000, None, "Chapter 2")))
-    return MediaProbe(
-        duration_ms,
-        (
-            Chapter(0, at_ms, "Chapter 1"),
-            Chapter(at_ms, at_ms + intro_ms, "Intro"),
-            Chapter(at_ms + intro_ms, None, "Chapter 2"),
-        ),
-    )
-
-
-class _Chapters:
-    """Each episode's ffprobe answer by episode number, for the pipeline and the season step."""
-
-    def __init__(self, lengths: dict[int, int | None], durations: dict[int, int] | None = None):
-        self.lengths = lengths
-        self.durations = durations if durations is not None else {}
-        self.probed: list[str] = []
-
-    def probe(self, path, *, ffprobe, timeout_s=60.0):
-        self.probed.append(path)
-        e = int(re.search(r"E(\d\d)", os.path.basename(path)).group(1))
-        return _chapter_probe(self.lengths[e], duration_ms=self.durations.get(e, DUR))
-
-    def __enter__(self):
-        self._patch = patch.object(season, "probe_media", side_effect=self.probe)
-        self._patch.start()
-        return self
-
-    def __exit__(self, *exc):
-        self._patch.stop()
-
-
 def _check(ctx, path, chapters, publisher=None):
     out, _ = _run(ctx, path, {"plex-1": publisher or ready_publisher()}, probe_effect=chapters.probe)
     return out
-
-
-def _intro_decision(store, path):
-    rec = store.get_file(path)
-    row = store.get_decisions(rec.id)[MarkerType.INTRO]
-    return row.status, row.reason, next(iter(store.get_markers(rec.id).get(MarkerType.INTRO, ())), None)
 
 
 class TestSeasonIntroChapters:
@@ -2449,11 +2392,6 @@ class TestSeasonIntroChapters:
             _check(ctx, paths[0], chapters)
         assert paths[2] not in chapters.probed and store.get_file(paths[2]) == stale
         assert _intro_decision(store, paths[0])[:2] == (DecisionStatus.DECIDED, "chapters")  # one other isn't a season
-
-
-def _write(path, size):
-    with open(path, "wb") as f:
-        f.write(b"x" * size)
 
 
 def _episode_noise(path):

@@ -19,13 +19,10 @@ from media_preview_generator.markers.pipeline import SEASON_CACHE_TTL_S
 from media_preview_generator.markers.probe import Chapter, MediaProbe, ProbeStalledError
 from media_preview_generator.markers.season_cache import SeasonCache
 from media_preview_generator.markers.store import MarkerStore
-from tests.markers.audio import test_season
 from tests.markers.audio.helpers import Audio
 from tests.markers.audio.season_helpers import season_context
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import _run, settle_folder
-
-show = test_season.show
 
 
 class TestListing:

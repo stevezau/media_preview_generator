@@ -21,13 +21,13 @@ from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.servers.base import ServerType
 from tests.markers import pipeline_helpers
-from tests.markers.fakes import ready_publisher, server_config
+from tests.markers.fakes import CREDIT_TEXT_START_S, ready_publisher, server_config
 from tests.markers.pipeline_helpers import DUR, _clients, _ctx, _probe, _registry, _run, store_file
 from tests.markers.pipeline_helpers import _rows as _rows_by_server
 from tests.markers.store_seeds import lock_marker
 
 T = MarkerType
-START_S = 1_290.25
+START_S = CREDIT_TEXT_START_S
 
 
 def settings(credits_window=None, **sources):
@@ -38,28 +38,6 @@ def settings(credits_window=None, **sources):
     if credits_window is not None:
         block["credits_window"] = credits_window
     return block
-
-
-@pytest.fixture
-def find(monkeypatch):
-    """The detector's decode + rule J, answering START_S with no end; tests change ``find.answer`` (a start, a
-    ``(start, end)`` pair, None or an exception)."""
-    calls: list[dict] = []
-
-    def fake(path, **kwargs):
-        calls.append({"path": path, **kwargs})
-        if isinstance(fake.answer, BaseException):
-            raise fake.answer
-        if isinstance(fake.answer, detector.CreditsTextResult):
-            return fake.answer
-        start, end = fake.answer if isinstance(fake.answer, tuple) else (fake.answer, None)
-        return detector.CreditsTextResult(start, end, (), (), ())
-
-    fake.answer = START_S
-    fake.calls = calls
-    monkeypatch.setattr(detector, "find_credits", fake)
-    monkeypatch.setattr(detector, "get_textdet_pool", MagicMock)
-    return fake
 
 
 def ctx_for(store, media, *, force=False, redo_older=False, clients=None, credits_window=None, **sources):
@@ -324,8 +302,8 @@ class TestWorkerHandOff:
         assert again is None  # handed to a worker to read again, as before
 
     def test_credits_a_chapter_decided_are_read_on_a_worker_against_the_chapter(self, store, media, find):
-        # Credit text reads a file whose credits a chapter decided alone (``checks_chapters``): a
-        # release's "Credits" chapter is often off the first card, and the frames move its start when they show it.
+        # Credit text reads a file whose credits a chapter decided alone (``reads_every_answer``): a release's
+        # "Credits" chapter is often off the first card, and the frames move its start when they show it.
         chapters = _probe((Chapter(0, 1_290_000, "Episode"), Chapter(1_290_000, None, "Credits")))
         ctx, publishers = ctx_for(store, media), pubs()  # one job: the worker stage carries on from the check stage
         out, _ = _run(ctx, media, publishers, probe=chapters, stage="check")
@@ -564,17 +542,22 @@ class TestCreditsWindow:
         assert call["is_episode"] is (name == "episode")
 
     @pytest.mark.parametrize(
-        ("season", "window", "scan_ms"),
-        [("s", None, 450_000), ("s", {"tv_s": 600}, 600_000), (None, None, 0)],
-        ids=["episode-automatic", "episode-window", "movie"],
+        ("season", "window", "duration_ms", "scan_ms"),
+        [
+            ("s", None, DUR, 450_000),
+            ("s", None, 6_000_000, 600_000),  # over 75 minutes the detector reads the last 10%
+            ("s", {"tv_s": 600}, DUR, 600_000),
+            (None, None, DUR, 0),
+        ],
+        ids=["episode-automatic", "long-episode-automatic", "episode-window", "movie"],
     )
     def test_the_decision_gets_the_episode_tail_for_agreeing_early_credits(
-        self, store, media, monkeypatch, season, window, scan_ms
+        self, store, media, monkeypatch, season, window, duration_ms, scan_ms
     ):
         seen = []
         monkeypatch.setattr(pipeline, "decide", lambda candidates, dctx, locked, **_kw: seen.append(dctx) or {})
         ctx = ctx_for(store, media, credits_window=window)
-        rec = store_file(store, media, season_key=season, is_movie=season is None)
+        rec = store_file(store, media, duration_ms=duration_ms, season_key=season, is_movie=season is None)
         pipeline._decide(ctx, rec, frozenset({T.CREDITS}))
         assert {dctx.credits_scan_window_ms for dctx in seen} == {scan_ms}
 

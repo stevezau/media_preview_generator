@@ -156,9 +156,9 @@ class TestSubmitWebhookJobs:
         with (
             patch("media_preview_generator.markers.triggers.submit_follow_ups", return_value=["ic-1"]) as follow_ups,
             patch(
-                "media_preview_generator.markers.triggers._submit_loudness_follow_up", return_value=["ld-1"]
+                "media_preview_generator.markers.triggers.submit_loudness_follow_up", return_value=["ld-1"]
             ) as loudness,
-            patch("media_preview_generator.markers.triggers._submit_voice_follow_up", return_value=["va-1"]) as voice,
+            patch("media_preview_generator.markers.triggers.submit_voice_follow_up", return_value=["va-1"]) as voice,
         ):
             queued = triggers.submit_webhook_jobs(
                 paths=["/a.mkv", "/b.mkv"], source="sonarr", pin="plex-1", item_id_hints=hints, delay_s=45
@@ -181,9 +181,9 @@ class TestSubmitWebhookJobs:
         with (
             patch("media_preview_generator.markers.triggers.submit_follow_ups", side_effect=RuntimeError("boom")),
             patch(
-                "media_preview_generator.markers.triggers._submit_loudness_follow_up", return_value=["ld-1"]
+                "media_preview_generator.markers.triggers.submit_loudness_follow_up", return_value=["ld-1"]
             ) as loudness,
-            patch("media_preview_generator.markers.triggers._submit_voice_follow_up", return_value=["va-1"]) as voice,
+            patch("media_preview_generator.markers.triggers.submit_voice_follow_up", return_value=["va-1"]) as voice,
         ):
             assert triggers.submit_webhook_jobs(paths=["/a.mkv"], source="sonarr", pin=None) == ["ld-1", "va-1"]
         loudness.assert_called_once_with(None, ["/a.mkv"], "sonarr", None, delay_s=0)

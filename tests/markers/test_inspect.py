@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import threading
 import time
@@ -199,22 +200,16 @@ _LOCK_DOMAIN = {
 
 
 @pytest.mark.parametrize(
-    ("report", "expect_hint"),
+    ("report", "added"),
     [
         (
-            CapabilityReport(
-                Capability.NEEDS_LOCAL_DB, "Plex is running, but not with the database file", _LOCK_DOMAIN
-            ),
-            True,
-        ),
-        (
-            # The Plex publisher's own lock-domain message already says to mount the same host path: no second hint.
+            # Plex has another file open: a local disk at the wrong path.
             CapabilityReport(
                 Capability.NEEDS_LOCAL_DB,
                 f"Plex is running, but not with the database file this app sees at /plex/db. {SAME_HOST_PATH_ADVICE}",
                 _LOCK_DOMAIN,
             ),
-            False,
+            {"network_filesystem": False},
         ),
         (
             CapabilityReport(
@@ -222,7 +217,15 @@ _LOCK_DOMAIN = {
                 "Plex's database is on a network share (nfs4).",
                 {"db_path": "/plex/db", "fs_type": "nfs4", "plex_pass": True, "plex_version": "1.43.0"},
             ),
-            False,
+            {"network_filesystem": True},
+        ),
+        (
+            CapabilityReport(
+                Capability.NEEDS_LOCAL_DB,
+                "Plex's database is on a filesystem this app doesn't recognise as a local disk (fuse.foo).",
+                {"db_path": "/plex/db", "fs_type": "fuse.foo", "plex_pass": True, "plex_version": "1.43.0"},
+            ),
+            {"network_filesystem": False},
         ),
         (
             CapabilityReport(
@@ -230,22 +233,18 @@ _LOCK_DOMAIN = {
                 "No Plex Pass",
                 {"db_path": "/plex/db", "plex_pass": False, "plex_version": "1.43.0"},
             ),
-            False,
+            {},
         ),
     ],
+    ids=["wrong-path", "network-share", "unrecognised-disk", "no-pass"],
 )
-def test_plex_capability_states_and_the_same_host_path_hint(factory, report, expect_hint):
+def test_plex_capability_says_whether_the_database_is_on_a_network_share(factory, report, added):
     factory.reports[ServerType.PLEX] = report
     cfg = server_config("plex", ServerType.PLEX, markers=_plex_markers(enabled=False))
     capability = inspect.server_status_payload(MagicMock(), cfg)["capability"]
     assert capability["state"] == report.state.value
     assert capability["message"] == report.message
-    expected = dict(report.details)
-    if expect_hint:
-        expected["hint"] = inspect.PLEX_SAME_HOST_PATH_HINT
-    assert capability["details"] == expected
-    assert "identical host path" in inspect.PLEX_SAME_HOST_PATH_HINT
-    assert "/mnt/user" in inspect.PLEX_SAME_HOST_PATH_HINT and "/mnt/cache" in inspect.PLEX_SAME_HOST_PATH_HINT
+    assert capability["details"] == {**report.details, **added}
 
 
 @pytest.mark.parametrize(
@@ -286,7 +285,8 @@ def test_ready_plex_whose_plex_pass_couldnt_be_checked_warns(factory, stype, sta
     cfg = server_config("srv", stype)
     capability = inspect.server_status_payload(MagicMock(), cfg)["capability"]
     assert (capability["state"], capability["warning"]) == (state.value, warning)
-    assert capability["details"] == details
+    added = {"network_filesystem": False} if state is Capability.NEEDS_LOCAL_DB else {}
+    assert capability["details"] == {**details, **added}
     assert "Plex Pass" in inspect.PLEX_PASS_UNCHECKED_WARNING
 
 
@@ -560,12 +560,12 @@ def _version_file(media_root, name, *, mapped=True):
 
 # Version ids as each server reports them for a two-version item (V1, V2), and the item ids a search row carries.
 # Plex: every version shares the item's rating key. Jellyfin: a merged item's id is its primary version's source id.
-# Emby: each version is its own item, and its media sources (named "mediasource_<item id>") list the other version too.
+# Emby: each version is its own item, and its media sources list the other version too.
 JF_V1, JF_V2 = "0123456789abcdef0123456789abcde1", "0123456789abcdef0123456789abcde2"
 _VERSION_IDS = {
     ServerType.PLEX: ("42", "42"),
     ServerType.JELLYFIN: (JF_V1, JF_V2),
-    ServerType.EMBY: ("mediasource_53", "mediasource_55"),
+    ServerType.EMBY: ("53", "55"),
 }
 
 
@@ -1240,6 +1240,21 @@ def test_plex_times_of_ours_within_the_version_tolerance_read_by_the_items_versi
     row = _row(inspect.item_payload(PATH, registry=registry, store=store), "plex")
 
     assert (row["plan"], row["version_count"]) == (plan, versions)
+
+
+def test_plex_credits_typed_before_plex_can_show_them_read_as_published(store, factory):
+    # Plex shows no credits in its first 2 s: the job publishes from 2 s, and the page must compare with that.
+    typed = Marker(T.CREDITS, 0, DURATION, ("user",), locked=True)
+    shown = dataclasses.replace(typed, start_ms=2_000)
+    rec = _known_file(store, {T.INTRO: _none(T.INTRO), T.CREDITS: _decided(typed)})
+    store.save_user_markers(rec.id, [typed], settings_fingerprint="fp")
+    _published(store, rec, "plex", "rk-1", [shown], basis_for=[shown])
+    registry = _registry(server_config("plex", ServerType.PLEX))
+    registry.get("plex").get_markers.return_value = _plex_rows(shown)
+
+    row = _row(inspect.item_payload(PATH, registry=registry, store=store), "plex")
+
+    assert row["plan"] == "up_to_date"
 
 
 def test_plex_own_marker_of_a_type_we_did_not_decide_is_left_out_of_the_comparison(store, factory):

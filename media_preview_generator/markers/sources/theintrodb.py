@@ -24,7 +24,7 @@ from ..models import (
     MediaIds,
     Source,
 )
-from .online import LookupResult, confidence_value, http_session, ms_value, paced_get_json, result_from
+from .online import LookupResult, Refusal, confidence_value, http_session, ms_value, paced_get_json, result_from
 from .ratelimit import SourceLimiter, get_limiter
 
 API_ROOT = "https://api.theintrodb.org/v4"
@@ -45,8 +45,8 @@ _OWN_TOLERANCE_MS = 1000
 # TheIntroDB reads a credits or preview that starts at 0 as "no segment".
 _START_ZERO_IS_NONE = frozenset({MarkerType.CREDITS, MarkerType.PREVIEW})
 _API_TYPES = {"movie": "movie", "episode": "tv"}
-# How a lookup's ``unavailable`` detail starts when TheIntroDB refused the key (or its lack of one) or the key can't be
-# sent: every lookup of the job then fails the same way (``is_key_refusal``). ``paced_get_json`` appends " (HTTP n)".
+# What a lookup's ``unavailable`` detail says when TheIntroDB refused the key (or its lack of one) or the key can't be
+# sent. ``paced_get_json`` appends " (HTTP n)".
 _KEY_REJECTED = f"{_LABEL} rejected the API key"
 _KEY_REQUIRED = f"{_LABEL} requires an API key"
 _KEY_INVALID = f"{_LABEL} API key contains invalid characters"
@@ -66,34 +66,6 @@ def sendable_api_key(key: str) -> bool:
         True when the client would send it.
     """
     return key.isascii() and key.isprintable() and not any(ch.isspace() for ch in key)
-
-
-def is_key_refusal(detail: str) -> bool:
-    """Whether an ``unavailable`` lookup's detail says TheIntroDB refused the API key, requires one, or the key can't
-    be sent, so every lookup of the job fails the same way until the key is changed in Settings.
-
-    Args:
-        detail: A ``LookupResult.detail``.
-
-    Returns:
-        True for a key refusal.
-    """
-    return detail.startswith((_KEY_REJECTED, _KEY_REQUIRED, _KEY_INVALID))
-
-
-def is_forbidden(detail: str) -> bool:
-    """Whether a key refusal was HTTP 403, which for TheIntroDB means the account is locked."""
-    return is_key_refusal(detail) and detail.endswith("(HTTP 403)")
-
-
-def is_rate_limited(detail: str) -> bool:
-    """Whether an ``unavailable`` lookup's detail says TheIntroDB answered 429 (a rate limit, not an outage)."""
-    return detail == f"{_LABEL} HTTP 429"
-
-
-def is_different_item(detail: str) -> bool:
-    """Whether an ``unavailable`` lookup's detail says TheIntroDB answered for another title than the one asked."""
-    return detail == _DIFFERENT_ITEM
 
 
 class TheIntroDbClient:
@@ -172,7 +144,7 @@ class TheIntroDbClient:
         if isinstance(params, LookupResult):
             return params
         if self._key_invalid:
-            refused = LookupResult("unavailable", detail=_KEY_INVALID)
+            refused = LookupResult("unavailable", detail=_KEY_INVALID, reason=Refusal.KEY_REFUSED)
             self._warn_key(refused.detail)
             return refused
         if details:
@@ -196,17 +168,17 @@ class TheIntroDbClient:
             rejects=(400, 422) if reject_bad_requests else (),
         )
         if isinstance(body, LookupResult):
-            if body.detail.startswith(auth_refused):
+            if body.reason in (Refusal.KEY_REFUSED, Refusal.ACCOUNT_LOCKED):
                 self._warn_key(body.detail)
             return body
         if _is_episode_list(body) and body.get("type") is not None:
             if not _answer_matches(body, ids, params, numbered=False):
-                return LookupResult("unavailable", detail=_DIFFERENT_ITEM)
+                return LookupResult("unavailable", detail=_DIFFERENT_ITEM, reason=Refusal.DIFFERENT_ITEM)
             return LookupResult("no_data")
         if not _has_echo_fields(body, ids):
             return LookupResult("unavailable", detail=f"{_LABEL} returned an unexpected response")
         if not _answer_matches(body, ids, params, numbered="tvdb_episode_id" not in params):
-            return LookupResult("unavailable", detail=_DIFFERENT_ITEM)
+            return LookupResult("unavailable", detail=_DIFFERENT_ITEM, reason=Refusal.DIFFERENT_ITEM)
         return result_from(self._candidates(body, ids, params), _present(body), _marked_none(body))
 
     def _candidates(self, body: dict[str, Any], ids: MediaIds, params: dict[str, object]) -> list[Candidate]:

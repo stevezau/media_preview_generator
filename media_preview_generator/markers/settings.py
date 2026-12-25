@@ -173,7 +173,7 @@ class ServerMarkersSettings:
     db_write_confirmed_at: str | None
     on_plex_redetect: str
     on_emby_redetect: str = "restore"
-    # The Plex marker agent beside a Plex on another machine (``publishers.plex_remote``). The server stores only
+    # The Plex database node beside a Plex on another machine (``publishers.plex_remote``). The server stores only
     # which node it is (``agent_node_id``); the address and key are read from that node's record.
     agent_enabled: bool = False
     agent_url: str = ""
@@ -401,7 +401,7 @@ def _node_choice_error(node_id: str) -> str:
     if find_node(stored_nodes(), node_id) is None:
         return "That node isn't on the Nodes page any more. Choose another node or add it again."
     view = get_registry().view(node_id)
-    # Roles are known once the node has answered; an older Plex helper only has this role.
+    # Roles are known once the node has answered; an old Plex helper only has this role.
     if view is not None and view.roles and not view.legacy and protocol.ROLE_PLEX_DB not in view.roles:
         return (
             f"{view.name or 'That node'} doesn't have its Plex database role turned on. Start it with that role "
@@ -416,8 +416,8 @@ def _normalise_agent(raw: object, stored: dict) -> tuple[dict | None, str]:
     The address and key live on the node's record (Nodes page); a server only says which node opens its database.
     Only a newly chosen node is looked up: a stored choice is never re-checked on load, so a hand-edited nodes list
     can't make the server's whole Intro & Credits block fall back to its defaults. For the same reason a stored
-    block that is switched on with no node (a helper the v24 upgrade couldn't move) is kept: its server is refused
-    with "no node" rather than opening this app's own copy of the database.
+    block that is switched on with no node (an old Plex helper the v24 upgrade couldn't move) is kept: its server
+    is refused with "no node" rather than opening this app's own copy of the database.
 
     Args:
         raw: The posted ``markers.plex.agent`` value (None → the stored node, switched off).
@@ -538,7 +538,7 @@ def mask_global(block: object) -> dict:
 
 
 def mask_server(block: object, server_type: str) -> dict:
-    """Return a copy of a per-server block with the Plex marker agent's key replaced by ``****`` when set.
+    """Return a copy of a per-server block with the Plex database node's key replaced by ``****`` when set.
 
     Args:
         block: The stored (unmasked) ``media_servers[].markers`` block.

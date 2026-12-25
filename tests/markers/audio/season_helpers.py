@@ -7,6 +7,7 @@ import os
 import re
 import zlib
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -14,7 +15,7 @@ from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
-from media_preview_generator.markers.probe import MediaProbe
+from media_preview_generator.markers.probe import Chapter, MediaProbe
 from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import DUR, N_POINTS, SEASON_RAW, Audio, Plant, noise, season_spec
 from tests.markers.fakes import ready_publisher
@@ -112,3 +113,54 @@ def _know(store, path: str, span: tuple[float, float], *, by=BY_TWO, locked=Fals
         return
     decision = TypeDecision(MarkerType.INTRO, DecisionStatus.DECIDED, (marker,), None, "sources agree", told_by_others)
     store.save_decisions(rec.id, {MarkerType.INTRO: decision}, settings_fingerprint="f")
+
+
+def _evidence(store, path, source):
+    rec = store.get_file(path)
+    return [c for c in store.get_evidence(rec.id) if c.source is source]
+
+
+def _chapter_probe(intro_ms: int | None, at_ms: int = 30_000, duration_ms: int = DUR) -> MediaProbe:
+    if intro_ms is None:
+        return MediaProbe(duration_ms, (Chapter(0, 600_000, "Chapter 1"), Chapter(600_000, None, "Chapter 2")))
+    return MediaProbe(
+        duration_ms,
+        (
+            Chapter(0, at_ms, "Chapter 1"),
+            Chapter(at_ms, at_ms + intro_ms, "Intro"),
+            Chapter(at_ms + intro_ms, None, "Chapter 2"),
+        ),
+    )
+
+
+class _Chapters:
+    """Each episode's ffprobe answer by episode number, for the pipeline and the season step."""
+
+    def __init__(self, lengths: dict[int, int | None], durations: dict[int, int] | None = None):
+        self.lengths = lengths
+        self.durations = durations if durations is not None else {}
+        self.probed: list[str] = []
+
+    def probe(self, path, *, ffprobe, timeout_s=60.0):
+        self.probed.append(path)
+        e = int(re.search(r"E(\d\d)", os.path.basename(path)).group(1))
+        return _chapter_probe(self.lengths[e], duration_ms=self.durations.get(e, DUR))
+
+    def __enter__(self):
+        self._patch = patch.object(season, "probe_media", side_effect=self.probe)
+        self._patch.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._patch.stop()
+
+
+def _intro_decision(store, path):
+    rec = store.get_file(path)
+    row = store.get_decisions(rec.id)[MarkerType.INTRO]
+    return row.status, row.reason, next(iter(store.get_markers(rec.id).get(MarkerType.INTRO, ())), None)
+
+
+def _write(path, size):
+    with open(path, "wb") as f:
+        f.write(b"x" * size)

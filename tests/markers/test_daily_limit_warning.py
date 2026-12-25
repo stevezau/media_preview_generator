@@ -6,6 +6,7 @@ import pytest
 
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.models import Source
+from media_preview_generator.markers.sources.online import LookupResult, Refusal
 from media_preview_generator.servers.base import ServerType
 from tests.markers.pipeline_helpers import _ctx, _registry
 
@@ -14,7 +15,8 @@ KEY_HINT = "add a TheIntroDB API key"
 
 def _warning(store, media, source: Source, settings_raw) -> str:
     ctx = _ctx(store, _registry(media, ServerType.PLEX), settings_raw=settings_raw)
-    pipeline._count_skipped(ctx, {source: f"{source.value} budget_exhausted"})
+    answer = LookupResult("unavailable", detail=f"{source.value} budget_exhausted", reason=Refusal.BUDGET)
+    pipeline._count_skipped(ctx, {source: answer})
     (warning,) = pipeline.budget_exhausted_warnings(ctx)
     return warning
 

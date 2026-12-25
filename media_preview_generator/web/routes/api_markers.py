@@ -580,8 +580,7 @@ def marker_item_remove_server_markers():
     targets = inspect.own_marker_targets(safe, registry=registry, store=get_marker_store(), server_id=server_id)
     rows = []
     for target in targets:
-        publisher = publisher_for(target.server, target.cfg, ui_details=False)
-        rows.append(_remove_row(target, publisher))
+        rows.append(_remove_row(target, publisher_for(target.server, target.cfg, ui_details=False)))
     if rows and all(row.get("error") for row in rows):
         # Nothing was removed and every server said why not: a failure, whatever the reason.
         return jsonify({"error": " ".join(row["message"] for row in rows), "results": rows}), 409
