@@ -12,7 +12,6 @@ found is confirmed to be this file's version.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable, Iterable, Sequence
 from enum import Enum
 from typing import TYPE_CHECKING, Any, cast
@@ -23,14 +22,15 @@ from loguru import logger
 from ...servers.ownership import apply_path_mappings
 from ..decide import EOF_CLAMP_MS
 from ..models import Marker, MarkerType
-from .base import (
-    Capability,
-    CapabilityReport,
-    ItemNotFoundError,
-    MarkerPublisher,
-    PublishError,
-    Shown,
-    compare_shown,
+from .base import Capability, ItemNotFoundError, PublishError, Shown, compare_shown
+from .bridge import MARKERS_FEATURE as MARKERS_FEATURE
+from .bridge import (
+    TICKS_PER_MS,
+    BridgeMarkerPublisher,
+    answer_body,
+    credentials_rejected,
+    file_size,
+    marker_times,
 )
 
 if TYPE_CHECKING:
@@ -39,12 +39,10 @@ if TYPE_CHECKING:
     from ..decide import FileLimits
     from ..settings import ServerMarkersSettings
 
-TICKS_PER_MS = 10_000
-MARKERS_FEATURE = "markers"
 CREDITS_BEFORE_END_NOTE = "Emby skips to the end of the file"
 ONE_CREDITS_START_NOTE = "Emby shows one credits start: the first."
 ONE_CREDITS_SPAN_NOTE = "Emby shows one credits span: the first."
-CREDENTIALS_REJECTED = "Emby rejected this server's credentials; reconnect it"
+CREDENTIALS_REJECTED = credentials_rejected("Emby")
 # Emby's chapter MarkerType values for each type we write (intro start and end come as a pair).
 _ROW_TYPES: dict[MarkerType, tuple[str, ...]] = {
     MarkerType.INTRO: ("IntroStart", "IntroEnd"),
@@ -91,17 +89,6 @@ def credits_note(markers: Iterable[Marker], duration_ms: int | None, *, native: 
         return ""
     early = any(m.type is MarkerType.CREDITS and m.end_ms < duration_ms - EOF_CLAMP_MS for m in markers)
     return CREDITS_BEFORE_END_NOTE if early else ""
-
-
-def _times(markers: Iterable[Marker]) -> list[tuple[MarkerType, int, int]]:
-    return [(m.type, m.start_ms, m.end_ms) for m in markers]
-
-
-def _file_size(path: str) -> int | None:
-    try:
-        return os.stat(path).st_size
-    except OSError:
-        return None
 
 
 def _has_rows(rows: list[dict[str, Any]], mtype: MarkerType) -> bool:
@@ -311,13 +298,14 @@ def own_version(
     return OwnVersion.YES, None
 
 
-class EmbyMarkerPublisher(MarkerPublisher):
+class EmbyMarkerPublisher(BridgeMarkerPublisher):
     """Pushes markers to the Emby Bridge plugin, which keeps them in Emby's chapter rows."""
 
     supported_types = frozenset(_ROW_TYPES)
     name = "emby_bridge"
-    # The plugin stores before its chapters are read back, so a PublishError can follow a POST that changed its store.
-    atomic_writes = False
+    vendor = "Emby"
+    plugin_name = "Media Preview Bridge for Emby"
+    _server: EmbyServer
 
     def __init__(
         self,
@@ -355,48 +343,14 @@ class EmbyMarkerPublisher(MarkerPublisher):
         """Say when Emby's credits skip goes past the end of our credits (see ``credits_note``)."""
         return credits_note(markers, duration_ms, native=self._native_credits())
 
-    def capability(self) -> CapabilityReport:
-        """Check the switch, the plugin (with the markers feature) and administrator access."""
-        if not self._settings.enabled:
-            return CapabilityReport(Capability.DISABLED, "Intro & Credits is off for this server")
-        info = self._server.get_bridge_info()
-        if info is None:
-            return CapabilityReport(Capability.UNREACHABLE, "Can't reach this Emby server")
-        if not info.get("installed"):
-            return CapabilityReport(
-                Capability.NEEDS_PLUGIN,
-                "Install the Media Preview Bridge for Emby plugin",
-                {"catalog_listed": self._server.bridge_catalog_listed()},
-            )
-        version = info.get("version")
-        if MARKERS_FEATURE not in (info.get("features") or []):
-            return CapabilityReport(
-                Capability.PLUGIN_OUTDATED,
-                f"Update Media Preview Bridge for Emby (installed {version or 'unknown'}) to get markers support",
-                {"plugin_version": version},
-            )
-        access = self._server.get_bridge_markers_access()
-        if access == "unauthorized":
-            return CapabilityReport(Capability.MISCONFIGURED, CREDENTIALS_REJECTED)
-        if access == "forbidden":
-            return CapabilityReport(
-                Capability.MISCONFIGURED,
-                "Emby refused the Media Preview Bridge markers endpoint; this server's API key or user needs "
-                "administrator rights",
-            )
-        if access != "ok":
-            return CapabilityReport(
-                Capability.UNREACHABLE, "Can't reach the Media Preview Bridge markers endpoint on this Emby server"
-            )
-        return CapabilityReport(
-            Capability.READY,
-            "Media Preview Bridge for Emby plugin",
-            {
-                "plugin_version": version,
-                "can_show": ["intro", "credits"],
-                "credits_end": "credits_end" in (info.get("features") or []),
-            },
-        )
+    def _not_installed_details(self) -> dict[str, Any]:
+        return {"catalog_listed": self._server.bridge_catalog_listed()}
+
+    def _ready_details(self, info: dict[str, Any]) -> dict[str, Any]:
+        return {"can_show": ["intro", "credits"], "credits_end": "credits_end" in (info.get("features") or [])}
+
+    def _delete_markers(self, item_id: str) -> requests.Response:
+        return self._server.delete_emby_markers(item_id)
 
     def write(
         self,
@@ -457,17 +411,15 @@ class EmbyMarkerPublisher(MarkerPublisher):
             rows, versions = item
             self._confirm_version(item_id, versions, canonical_path)
             replaced_own = (_embys_own_types(rows, wanted, prior, native=native) & locked) if keep else frozenset()
-            body = _post_body(wanted, _file_size(canonical_path), native=native)
+            body = _post_body(wanted, file_size(canonical_path), native=native)
             ours_before = [m for m in wanted if m.type not in kept_before]
-            if previous is not None and _times(prior) == _times(ours_before):
+            if previous is not None and marker_times(prior) == marker_times(ours_before):
                 kept = self._kept_if_nothing_to_send(item_id, rows, wanted, body, keep)
                 if kept is not None:
                     self.last_kept_types = kept
                     return [m for m in wanted if m.type not in kept]
         except requests.RequestException as exc:
-            raise PublishError(
-                f"Can't reach Emby ({type(exc).__name__}); markers not written", state=Capability.UNREACHABLE
-            ) from exc
+            raise self._cant_reach(exc) from exc
         # ReplaceOwn is per POST, not per type, so the whole set carries it only when every type in it is the user's
         # own; otherwise the locked types are replaced by the second POST below and the kept ones stay Emby's.
         replace_all = not keep or locked == {m.type for m in wanted}
@@ -525,17 +477,6 @@ class EmbyMarkerPublisher(MarkerPublisher):
         logger.debug("Emby {}: item {} now shows {} marker(s) of ours", self._config.name, item_id, len(ours))
         return ours
 
-    def item_missing(self, item_id: str) -> bool | None:
-        """Whether the server answers that it has no such item (``MediaServer.item_missing``: 404 or no match).
-
-        Args:
-            item_id: The server's item id.
-
-        Returns:
-            True when it doesn't exist, False when it does, None when the server couldn't be asked.
-        """
-        return self._server.item_missing(item_id)
-
     def shows(
         self,
         item_id: str,
@@ -585,9 +526,7 @@ class EmbyMarkerPublisher(MarkerPublisher):
         try:
             answer = self._check(self._server.put_emby_markers(item_id, **body, replace_own=replace_own), item_id)
         except requests.RequestException as exc:
-            raise PublishError(
-                f"Can't reach Emby ({type(exc).__name__}); markers not written", state=Capability.UNREACHABLE
-            ) from exc
+            raise self._cant_reach(exc) from exc
         if answer.get("Stale"):
             self._remove_unconfirmed(item_id)
             raise PublishError(
@@ -635,33 +574,10 @@ class EmbyMarkerPublisher(MarkerPublisher):
                 "library, check this server's path mappings"
             )
 
-    def _remove_unconfirmed(self, item_id: str) -> None:
-        try:
-            resp = self._server.delete_emby_markers(item_id)
-        except requests.RequestException as exc:
-            logger.warning(
-                "Emby {}: couldn't remove unconfirmed markers for item {} ({})",
-                self._config.name,
-                item_id,
-                type(exc).__name__,
-            )
-            return
-        if resp.status_code != 200:
-            logger.warning(
-                "Emby {}: couldn't remove unconfirmed markers for item {} (HTTP {})",
-                self._config.name,
-                item_id,
-                resp.status_code,
-            )
-
-    @staticmethod
-    def _check(resp: requests.Response, item_id: str) -> dict[str, Any]:
+    @classmethod
+    def _check(cls, resp: requests.Response, item_id: str) -> dict[str, Any]:
         """The plugin's ``MarkersResponse``; raises for anything but a 200 that stored or removed the markers."""
-        try:
-            body: Any = resp.json()
-        except ValueError:
-            body = None
-        body = body if isinstance(body, dict) else None
+        body = answer_body(resp)
         error = body.get("Error") if body is not None else None
         if resp.status_code == 200:
             if body is None:
@@ -676,15 +592,4 @@ class EmbyMarkerPublisher(MarkerPublisher):
                 "Media Preview Bridge for Emby isn't installed or has no markers endpoint",
                 state=Capability.NEEDS_PLUGIN,
             )
-        if resp.status_code == 401:
-            raise PublishError("Emby rejected this server's credentials (HTTP 401); reconnect it")
-        if resp.status_code == 403:
-            raise PublishError(
-                "Emby refused the markers write (HTTP 403); the server's API key or user needs administrator rights"
-            )
-        if resp.status_code in (502, 503, 504):
-            raise PublishError(
-                f"Emby is unavailable (HTTP {resp.status_code}); markers not written", state=Capability.UNREACHABLE
-            )
-        detail = f": {error}" if isinstance(error, str) and error else ""
-        raise PublishError(f"Media Preview Bridge for Emby returned HTTP {resp.status_code}{detail}")
+        raise cls._status_error(resp.status_code, error)
