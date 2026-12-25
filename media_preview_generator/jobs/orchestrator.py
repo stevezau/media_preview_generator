@@ -1764,7 +1764,8 @@ def _run_webhook_paths_phase(
 
     _log_webhook_owning_servers(config, server_configs, owners_per_path)
 
-    unresolved: list[str] = [*no_owners, *outside_media_root]
+    # Outside MEDIA_ROOT is kept apart: a path there is refused however often it is retried.
+    unresolved: list[str] = list(no_owners)
     failed_inputs: list[str] = []
     node_failed: dict[str, str] = {}
     # Path-keyed mismatch hints. Built per-path so a
@@ -1792,6 +1793,7 @@ def _run_webhook_paths_phase(
         if continuation_context is not None:
             continuation_context["webhook_resolution"] = {
                 "unresolved_paths": list(unresolved),
+                "outside_media_root": list(outside_media_root),
                 "total_paths": total_paths,
                 "input_by_canonical": dict(canonical_to_input),
                 "path_hint_map": dict(path_hint_map),
@@ -1815,9 +1817,10 @@ def _run_webhook_paths_phase(
 
     return {
         "unresolved_paths": unresolved,
+        "outside_media_root": outside_media_root,
         "failed_paths": failed_inputs,
         "node_failed": node_failed,
-        "resolved_count": total_paths - len(unresolved),
+        "resolved_count": total_paths - len(unresolved) - len(outside_media_root),
         "total_paths": total_paths,
         # ``path_hints`` is the flat, de-duplicated hint list; ``path_hint_map``
         # carries the per-path correspondence.
@@ -1942,7 +1945,8 @@ def run_processing(
                 resolution["unresolved_paths"] = list(dict.fromkeys(resolution.get("unresolved_paths", [])))
                 resolution["failed_paths"] = list(dict.fromkeys(failed_inputs))
                 resolution["node_failed"] = {**resolution.get("node_failed", {}), **node_failed}
-                resolution["resolved_count"] = max(0, resolution["total_paths"] - len(resolution["unresolved_paths"]))
+                refused = len(resolution["unresolved_paths"]) + len(resolution.get("outside_media_root", []))
+                resolution["resolved_count"] = max(0, resolution["total_paths"] - refused)
                 result["webhook_resolution"] = resolution
             return result
         sid_filter = getattr(config, "server_id_filter", None)

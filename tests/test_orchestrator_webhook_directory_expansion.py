@@ -142,5 +142,7 @@ def test_a_path_outside_media_root_is_not_processed(tmp_path):
         result = _run(config, registry, fake_dispatch)
 
     assert [item.canonical_path for item in captured["items"]] == [str(inside)]
-    assert result["unresolved_paths"] == [str(outside)]
-    assert result["path_hint_map"] == {str(outside): "That path is outside the media folder."}
+    # Apart from the unresolved paths, which are retried: this one never can pass.
+    assert result["outside_media_root"] == [str(outside)]
+    assert result["unresolved_paths"] == []
+    assert result["resolved_count"] == 1

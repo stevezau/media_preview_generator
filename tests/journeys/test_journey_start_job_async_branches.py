@@ -1165,6 +1165,39 @@ class TestStartJobAsyncSimplifiedPayload:
         )
 
 
+class TestPathOutsideMediaRoot:
+    """A webhook path outside MEDIA_ROOT can never pass, so it gets its row and no retry."""
+
+    def test_the_file_gets_its_row_and_no_retry(self, app):
+        path = "/elsewhere/Foo.mkv"
+        runs: list = []
+
+        def fake_run_processing(config, selected_gpus, **kwargs):
+            runs.append(config)
+            return {
+                "outcome": {},
+                "webhook_resolution": {
+                    "unresolved_paths": [],
+                    "outside_media_root": [path],
+                    "path_hint_map": {path: "That path is outside the media folder."},
+                    "resolved_count": 0,
+                    "total_paths": 1,
+                },
+            }
+
+        with _chain_env(app, fake_run_processing):
+            jm = get_job_manager()
+            job = jm.create_job(library_name="Movies", config={"source": "sonarr"})
+            _start_job_async(job.id, config_overrides={"webhook_paths": [path], "webhook_retry_count": 3})
+            done = jm.get_job(job.id)
+            rows = jm.get_file_results(job.id)
+
+        assert len(runs) == 1
+        assert [(row["file"], row["outcome"]) for row in rows] == [(path, "unresolved_vendor")]
+        assert "outside the media folder" in rows[0]["reason"]
+        assert done.error == "0/1 processed; 1 path(s) outside the media folder"
+
+
 class TestRetryReasonPersistedOnSpawn:
     """When a retry is spawned, the structured reason that triggered it
     MUST land on the spawned child's ``config["retry_reason"]``. The
