@@ -1415,20 +1415,18 @@ def _text_over_chapter(clusters: list[list[Candidate]], mtype: MarkerType, ctx: 
     """Credits decided by the agreeing clusters that contradict a credits chapter, when each holds credit text and a
     source of another group (rule 3): the file's own frames and an independent answer outvote the chapter (one season's
     run of episodes: a streaming release's "Credits" chapters 40-70 s late, credit text and SkipDB within 2 s of the
-    frame-checked start). A server's own marker counts: Plex and Emby markers are never read back from an item this app
+    frame-checked start). Every cluster spans two groups (:func:`_agreeing_cliques`), so one with credit text holds
+    another group's answer too. A server's own marker counts: Plex and Emby markers are never read back from an item this app
     published to, so it is the server's own reading of the frames (production server, 2026-12-06: 195 files left without credits,
     the chapter starting on the closing scene in 4 of 5 frame-checked). The start is credit text's; the rest is
     composed as rule 4 composes.
 
     Returns:
-        The decision, or None when a cluster lacks such a pair or the clusters disagree with each other: the chapter
+        The decision, or None when a cluster lacks credit text or the clusters disagree with each other: the chapter
         is then judged as before (``_decide_from_chapters``).
     """
-    for cluster in clusters:
-        if not any(c.source is Source.CREDITS_TEXT for c in cluster):
-            return None
-        if not any(_group(c) != Source.CREDITS_TEXT.value for c in cluster):
-            return None
+    if not all(any(c.source is Source.CREDITS_TEXT for c in cluster) for cluster in clusters):
+        return None
     decision = _decide_from_cliques(mtype, clusters, ctx, text_start=True)
     if not _agreed(decision):
         return None
@@ -1604,18 +1602,17 @@ def _audio_over_chapter(
     shares with the season's other episodes, so with an independent answer it outvotes a release's label: the chapter may
     run on into the episode, stop partway through the titles (before the title card, or at a chorus) or lie off them
     altogether (a release's chapters 60-100 s late, over the story). Composed as rule 4 composes. Without season audio
-    the online answers don't decide: they can agree on an end that runs into the episode.
+    the online answers don't decide: they can agree on an end that runs into the episode. Every cluster holds a source
+    that is neither a server's marker nor season audio (:func:`_agreeing_cliques`), so one with season audio has the
+    independent answer too.
 
     Returns:
-        The decision, or None when a cluster lacks such a pair, the clusters disagree with each other, or season audio
+        The decision, or None when a cluster lacks season audio, the clusters disagree with each other, or season audio
         agrees with the chapter too and the chapter ends first: the chapter is then judged as before
         (``_decide_from_chapters``).
     """
-    for cluster in clusters:
-        if not any(c.source is Source.SEASON_AUDIO for c in cluster):
-            return None
-        if not any(c.source not in SERVER_SOURCES and _group(c) != Source.SEASON_AUDIO.value for c in cluster):
-            return None
+    if not all(any(c.source is Source.SEASON_AUDIO for c in cluster) for cluster in clusters):
+        return None
     decision = _decide_from_cliques(MarkerType.INTRO, clusters, ctx)
     if not _agreed(decision):
         return None
