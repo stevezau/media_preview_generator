@@ -2260,7 +2260,6 @@ What an upgrade can redo ([After an upgrade, will files be redone?](faq.md#after
 | POST | `/api/servers/{id}/vendor-extraction` | Turn the server's own preview generation during its scans off or on. Body `{"scan_extraction": true\|false}`. |
 | POST | `/api/servers/{id}/scheduled-trickplay` | Jellyfin only. Turn the scheduled trickplay task off or on. Body `{"enabled": true\|false}`. |
 | POST | `/api/servers/{id}/trickplay-options` | Jellyfin only. Set the server-wide tile width, tile height and interval to the ones this app writes, and add its width to the resolution widths. No library setting changes. Returns `{ok, error, before, after}`. |
-| POST | `/api/servers/{id}/trickplay-fix-all` | Jellyfin only. Apply all recommended trickplay settings. No body. It doesn't install the plugin (`/install-plugin` does). Returns `{ok, steps, error}`. |
 
 ### Preview files (BIF viewer)
 

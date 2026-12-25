@@ -1270,16 +1270,6 @@ def undismiss_previews_readiness_check(server_id: str):
     return jsonify(payload), status
 
 
-@api.route("/servers/<server_id>/trickplay-fix-all", methods=["POST"])
-@setup_or_auth_required
-def jellyfin_trickplay_fix_all(server_id: str):
-    """Apply every recommended Jellyfin trickplay setting in one call. Installing the plugin is ``/install-plugin``.
-
-    Takes no body. Returns the same ``{"steps": [...], "ok": bool, "error": str}`` shape as ``/install-plugin``.
-    """
-    return _jellyfin_action(server_id, "trickplay-fix-all", lambda live: live.trickplay_fix_all())
-
-
 @api.route("/servers/<server_id>/trickplay-options", methods=["POST"])
 @setup_or_auth_required
 def jellyfin_trickplay_options(server_id: str):

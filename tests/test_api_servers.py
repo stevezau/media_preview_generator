@@ -1892,7 +1892,7 @@ class TestDisabledServerGates:
 
     The user disables a server to pause it. Every probe-style endpoint
     (test-connection, previews-readiness, health-check + apply, refresh-
-    libraries, install/uninstall-plugin, trickplay-fix-all,
+    libraries, install/uninstall-plugin, trickplay-options,
     vendor-extraction + status, scheduled-trickplay) must short-circuit
     *before* instantiating a live client — otherwise a stale tab, a
     bookmarked URL, or a third-party automation can wake a paused
@@ -2027,15 +2027,6 @@ class TestDisabledServerGates:
     def test_trickplay_options_short_circuits_when_disabled(self, client, auth_headers, probe_spy):
         self._seed_disabled_jellyfin()
         response = client.post("/api/servers/jf-paused/trickplay-options", headers=auth_headers, json={})
-        self._assert_disabled_envelope(response)
-        assert probe_spy.calls == []
-
-    def test_trickplay_fix_all_short_circuits_when_disabled(self, client, auth_headers, probe_spy):
-        self._seed_disabled_jellyfin()
-        response = client.post(
-            "/api/servers/jf-paused/trickplay-fix-all",
-            headers=auth_headers,
-        )
         self._assert_disabled_envelope(response)
         assert probe_spy.calls == []
 

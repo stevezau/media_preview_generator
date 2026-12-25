@@ -131,14 +131,6 @@ class TestPluginState:
         with patch.object(JellyfinServer, "_request", side_effect=requests.Timeout("t")):
             assert SCAN not in {s.flag for s in server._recommended_settings()}
 
-    def test_fix_all_stops_when_the_plugin_is_unknown(self):
-        server = _server()
-        with patch.object(JellyfinServer, "_request", side_effect=requests.Timeout("t")) as request:
-            result = server.trickplay_fix_all()
-        assert result["ok"] is False
-        assert [(s["step"], s["ok"]) for s in result["steps"]] == [("check_plugin", False)]
-        assert _urls(request) == [PING]
-
 
 class TestReportedTrickplayRoot:
     @pytest.mark.parametrize(
