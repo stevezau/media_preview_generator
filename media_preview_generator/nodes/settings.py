@@ -1,4 +1,4 @@
-"""The ``nodes`` list in settings.json: validation, key masking and lookups.
+"""The ``nodes`` list in settings.json: validation and lookups.
 
 A node record is ``{"id", "node_uid", "name", "url", "key", "enabled", "path_mappings", "added_at"}``. ``id`` is
 assigned here and never changes (worker group members and Plex servers point at it); ``node_uid`` is the id the node
@@ -6,7 +6,8 @@ itself reports, recorded on contact. A reinstalled worker node reports a new id,
 saved key at the saved address is what makes it this node; the id tells Add node that a node is already added. A
 Plex database node's new id replaces the old one only when its Plex is the server's; otherwise typing its key again
 (which clears the saved id) confirms it. The key
-is a secret: it leaves the app only in the node's Authorization header and comes back from the API as ``****``.
+is a secret: it leaves the app only in the node's Authorization header. The API never returns it, and posting ``****``
+for it keeps the stored one.
 """
 
 from __future__ import annotations
