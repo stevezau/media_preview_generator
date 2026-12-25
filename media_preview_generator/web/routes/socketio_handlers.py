@@ -51,27 +51,6 @@ def register_socketio_handlers(socketio):
         """Handle client disconnection."""
         logger.debug("Client disconnected from jobs namespace")
 
-    @socketio.on("subscribe", namespace="/jobs")
-    def handle_subscribe(data):
-        """Subscribe to job updates."""
-        if not is_authenticated():
-            disconnect()
-            return
-        job_id = data.get("job_id") if isinstance(data, dict) else None
-        if job_id:
-            join_room(job_id)
-            logger.debug("Client subscribed to job {}", job_id)
-
-    @socketio.on("unsubscribe", namespace="/jobs")
-    def handle_unsubscribe(data):
-        """Unsubscribe from job updates."""
-        if not is_authenticated():
-            disconnect()
-            return
-        job_id = data.get("job_id") if isinstance(data, dict) else None
-        if job_id:
-            leave_room(job_id)
-
     # ----- /logs namespace -----
 
     @socketio.on("connect", namespace="/logs")

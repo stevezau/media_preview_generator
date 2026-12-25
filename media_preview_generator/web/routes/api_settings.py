@@ -1,11 +1,13 @@
 """Settings and setup wizard API routes."""
 
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
@@ -13,6 +15,7 @@ from flask import jsonify, request, send_file
 from loguru import logger
 
 from ...config import MAX_CPU_THREADS, VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
+from ...config.validation import MAX_GPU_THREADS
 from ...jobs import routing
 from ...markers.settings import mask_global
 from ...processing.retry_queue import DEFAULT_RETRY_COUNT
@@ -20,7 +23,13 @@ from ...utils import is_docker_environment
 from ...worker_groups import legacy_group_view
 from .. import auth
 from ..auth import api_token_required, login_required, setup_or_auth_required
-from ..config_backup import BackupRejected, extract_full_backup, write_full_backup
+from ..config_backup import (
+    FULL_BACKUP_JSON_FILES,
+    MARKERS_DB,
+    BackupRejected,
+    extract_full_backup,
+    write_full_backup,
+)
 from ..jobs import PRIORITY_FROM_LABEL, PRIORITY_HIGH, PRIORITY_LABELS, parse_priority
 from . import api
 from ._helpers import (
@@ -29,6 +38,11 @@ from ._helpers import (
     PLEX_DATA_ROOT,
     _safe_resolve_within,
 )
+from ._paths import clean_absolute_path
+from ._request import json_object, json_str
+
+_FULL_PATH_NEEDED = "Enter the full path, starting with /."
+_INVALID_PATH = f"Invalid path. {_FULL_PATH_NEEDED}"
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
@@ -63,69 +77,6 @@ def _loopback_in_docker_warning(url: str) -> str | None:
     return None
 
 
-def _reconcile_live_gpu_workers(settings) -> None:
-    """Sync the live WorkerPool with the current gpu_config.
-
-    After gpu_config is persisted, rebuild the selected-GPU list and
-    reconcile the running pool so that disabled GPUs are removed and
-    newly enabled GPUs are added without requiring a restart.
-    """
-    try:
-        from ._helpers import _ensure_gpu_cache
-        from .api_jobs import _get_shared_worker_pool
-        from .job_runner import _build_selected_gpus
-
-        pool = _get_shared_worker_pool()
-        if pool is None:
-            return
-        # Detect GPUs (slow the first time) before taking the lock, and use that list under it: detection never
-        # runs while the lock is held. Then read gpu_config and resize under the lock, the same way the CPU count
-        # is handled, so a concurrent save can't be undone by this one's stale config.
-        detected_gpus = _ensure_gpu_cache()
-        with settings.locked():
-            pool.reconcile_gpu_workers(_build_selected_gpus(settings, detected=detected_gpus))
-    except Exception:
-        logger.warning(
-            "Could not reconcile the live worker pool with the new GPU settings. "
-            "The settings were saved, but you may need to restart the app for the GPU changes to fully "
-            "take effect. Currently-running jobs are unaffected. "
-            "See the traceback below for the underlying cause.",
-            exc_info=True,
-        )
-
-
-def _reconcile_live_cpu_workers(settings) -> int:
-    """Sync the live WorkerPool's CPU workers with the current cpu_threads.
-
-    After cpu_threads is persisted, resize the running pool so the new
-    count applies without a restart. Busy workers finish their current
-    task before they retire.
-
-    Returns:
-        How many busy CPU workers are still due to retire; 0 when there is no pool yet or the resize failed.
-    """
-    try:
-        from .api_jobs import _get_shared_worker_pool
-
-        pool = _get_shared_worker_pool()
-        if pool is None:
-            return 0
-        # Read the saved count and resize under the settings lock, which every save takes: no save can land between
-        # the read and the resize, so the last hook to run leaves the pool at the last saved count. Only the pool's
-        # own lock is taken inside it; nothing holding that lock reads settings.
-        with settings.locked():
-            return pool.reconcile_cpu_workers(settings.cpu_threads)["retiring"]
-    except Exception:
-        logger.warning(
-            "Could not resize the live worker pool to the new CPU worker count. "
-            "The setting was saved, but you may need to restart the app for it to take effect. "
-            "Currently-running jobs are unaffected. "
-            "See the traceback below for the underlying cause.",
-            exc_info=True,
-        )
-        return 0
-
-
 def _resize_text_detection_cpu_helpers() -> None:
     """Resize credit text detection's CPU helpers (one per CPU worker) to the saved CPU worker count.
 
@@ -144,24 +95,11 @@ def _resize_text_detection_cpu_helpers() -> None:
         )
 
 
-def _auto_pause_if_needed(settings) -> None:
-    """Pause processing when all worker counts drop to zero."""
-    if settings.processing_paused:
-        return
-    settings.pause_for_no_workers()
-    logger.info("Processing auto-paused: no workers configured")
-    try:
-        from ..jobs import get_job_manager
-
-        get_job_manager().emit_processing_paused_changed(True)
-    except Exception:
-        logger.debug("Could not emit pause event", exc_info=True)
-
-
 _PER_SERVER_FIELDS = frozenset(
     {
         "plex_url",
         "plex_token",
+        "plex_name",
         "plex_verify_ssl",
         "plex_config_folder",
         "selected_libraries",
@@ -175,8 +113,8 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
     """Pluck legacy Plex-flavoured fields out of ``updates`` and fold them into ``media_servers[0]``.
 
     The Setup Wizard and the legacy Settings page both POST flat
-    ``plex_url`` / ``plex_token`` / ``selected_libraries`` /
-    ``path_mappings`` / ``exclude_paths`` / ``plex_config_folder`` keys.
+    ``plex_url`` / ``plex_token`` / ``plex_name`` /
+    ``selected_libraries`` / ``path_mappings`` / ``exclude_paths`` / ``plex_config_folder`` keys.
     The multi-server refactor stops persisting those at the top level and
     instead writes them into the first Plex entry of the ``media_servers``
     list — the single source of truth every reader already prefers.
@@ -252,6 +190,10 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
 
     if "plex_url" in payload:
         plex_entry["url"] = str(payload["plex_url"] or "").strip()
+    # The wizard names the server it picked; a blank name leaves the one the server has.
+    name = str(payload.get("plex_name") or "").strip()
+    if name:
+        plex_entry["name"] = name
     if "plex_verify_ssl" in payload:
         plex_entry["verify_ssl"] = bool(payload["plex_verify_ssl"])
     if "plex_token" in payload:
@@ -259,10 +201,10 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
         # The GET endpoint returns "****" as a placeholder; ignore that
         # so the user's existing token isn't wiped by re-saving the form.
         if token_val and token_val != "****":
-            auth = dict(plex_entry.get("auth") or {})
-            auth.setdefault("method", "token")
-            auth["token"] = token_val
-            plex_entry["auth"] = auth
+            server_auth = dict(plex_entry.get("auth") or {})
+            server_auth.setdefault("method", "token")
+            server_auth["token"] = token_val
+            plex_entry["auth"] = server_auth
     if "plex_config_folder" in payload:
         output = dict(plex_entry.get("output") or {})
         output.setdefault("adapter", "plex_bundle")
@@ -309,35 +251,75 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
     return new_updates, media_servers
 
 
-def _auto_resume_if_needed(settings) -> None:
-    """Undo the zero-workers auto-pause once workers are available again.
-
-    Any other pause (Pause all, quiet hours) is the user's and a settings save leaves it in place.
-    """
-    if not settings.processing_auto_paused:
-        return
-    from ..scheduler import is_now_in_any_quiet_window
-
-    if is_now_in_any_quiet_window(settings.get("quiet_hours")):
-        # Quiet hours take the pause over; the window's end resumes processing.
-        settings.processing_paused = True
-        logger.info("Workers available again, but the Pause schedule is active: processing stays paused until it ends")
-        return
-    settings.processing_paused = False
-    logger.info("Processing auto-resumed: workers available")
-    try:
-        from ..jobs import get_job_manager
-        from .job_runner import resume_running_and_drain_pending
-
-        get_job_manager().emit_processing_paused_changed(False)
-        resume_running_and_drain_pending()
-    except Exception:
-        logger.debug("Could not emit resume event", exc_info=True)
-
-
 # ============================================================================
 # Settings
 # ============================================================================
+
+
+_FRAME_REUSE_DEFAULTS = {"enabled": True, "ttl_minutes": 60, "max_cache_disk_mb": 2048}
+
+# The limits of every whole-number setting. Saves are refused outside them and GET shows stored values inside them.
+_INT_SETTING_RANGES = {
+    "cpu_threads": (0, MAX_CPU_THREADS),
+    "gpu_threads": (0, MAX_GPU_THREADS),
+    "scan_workers": (0, 256),  # 0 = Auto
+    "ffmpeg_threads": (0, 32),
+    "thumbnail_interval": (1, 60),
+    "thumbnail_quality": (1, 10),
+    "loudness_nice_level": (0, 19),
+    "log_retention_count": (1, 50),
+    "job_history_days": (1, 365),
+    "webhook_delay": (1, 3600),  # as the ?delay= parameter of the webhooks
+    "webhook_retry_count": (0, 10),
+    "webhook_retry_delay": (10, 300),
+    "requeue_max_age_minutes": (5, 1440),
+    "config_backup_keep": (1, 100),
+    "config_backup_max_age_days": (0, 365),
+}
+
+_ROTATION_SIZE_RE = re.compile(r"\s*([0-9]+)\s*MB\s*", re.IGNORECASE)
+_ROTATION_SIZE_MB_RANGE = (1, 100)  # the limits of the Rotation size box
+
+# Stored values from before these had limits may lie outside them. The Settings page sends every field back on each
+# save, so one of these arriving as stored is left alone.
+_KEPT_WHEN_UNCHANGED = ("job_history_days", "log_rotation_size")
+
+
+def _whole_number(value: Any) -> int | None:
+    """``value`` as a whole number; None for a boolean, a fraction, infinity or anything that isn't a number."""
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _shown_int(settings, key: str, default: int) -> int:
+    """The stored whole number ``key`` inside its range, or ``default`` when it isn't a number."""
+    number = _whole_number(settings.get(key, default))
+    if number is None:
+        return default
+    low, high = _INT_SETTING_RANGES[key]
+    return max(low, min(high, number))
+
+
+def _shown_history_days(settings) -> int:
+    """``job_history_days`` as shown: a number below 1 reads as the default.
+
+    One above the range is shown as stored. Cutting it down would delete history the user asked to keep, as soon as
+    the page sends the shown value back.
+    """
+    days = _whole_number(settings.get("job_history_days", 30))
+    return days if days is not None and days >= 1 else 30
+
+
+def _plex_server_name(media_servers: object) -> str:
+    """The name of the first enabled Plex server, or "" when there is none."""
+    for entry in media_servers if isinstance(media_servers, list) else []:
+        if isinstance(entry, dict) and (entry.get("type") or "").lower() == "plex" and entry.get("enabled", True):
+            return str(entry.get("name") or "")
+    return ""
 
 
 @api.route("/settings")
@@ -364,7 +346,7 @@ def get_settings():
         {
             "plex_url": _from_view("plex_url", settings.plex_url or ""),
             "plex_token": "****" if (plex_view.get("plex_token") or settings.plex_token) else "",
-            "plex_name": settings.plex_name or "",
+            "plex_name": _plex_server_name(settings.get("media_servers")) or settings.plex_name or "",
             "plex_verify_ssl": plex_view.get("plex_verify_ssl", settings.plex_verify_ssl),
             "plex_config_folder": _from_view("plex_config_folder", settings.plex_config_folder or "/plex"),
             "selected_libraries": _from_view("selected_libraries", settings.selected_libraries),
@@ -378,44 +360,41 @@ def get_settings():
             "cpu_threads": settings.cpu_threads,
             "worker_groups": [{**group, **legacy_group_view(group)} for group in settings.worker_groups],
             "worker_groups_revision": settings.worker_groups_revision,
-            # Library-scanning concurrency for full scans. 0 = Auto. Clamped
-            # to [0, 256] so a manually-edited settings.json can't surface an
-            # absurd value in the UI. See issue #243.
-            "scan_workers": max(0, min(256, int(settings.get("scan_workers", 0) or 0))),
-            "ffmpeg_threads": settings.get("ffmpeg_threads", 2),
-            "thumbnail_interval": settings.thumbnail_interval,
-            "thumbnail_quality": settings.thumbnail_quality,
+            # Library-scanning concurrency for full scans. 0 = Auto. See issue #243.
+            "scan_workers": _shown_int(settings, "scan_workers", 0),
+            "ffmpeg_threads": _shown_int(settings, "ffmpeg_threads", 2),
+            "thumbnail_interval": _shown_int(settings, "thumbnail_interval", 10),
+            "thumbnail_quality": _shown_int(settings, "thumbnail_quality", 4),
             "tonemap_algorithm": settings.tonemap_algorithm,
             "log_level": settings.get("log_level", "INFO"),
             "log_rotation_size": settings.get("log_rotation_size", "10 MB"),
-            "log_retention_count": settings.get("log_retention_count", 5),
-            "job_history_days": settings.get("job_history_days", 30),
+            "log_retention_count": _shown_int(settings, "log_retention_count", 5),
+            "job_history_days": _shown_history_days(settings),
             "webhook_enabled": settings.get("webhook_enabled", True),
-            "webhook_delay": settings.get("webhook_delay", 60),
-            "webhook_retry_count": settings.get("webhook_retry_count", DEFAULT_RETRY_COUNT),
-            "webhook_retry_delay": settings.get("webhook_retry_delay", 30),
+            "webhook_delay": _shown_int(settings, "webhook_delay", 60),
+            "webhook_retry_count": _shown_int(settings, "webhook_retry_count", DEFAULT_RETRY_COUNT),
+            "webhook_retry_delay": _shown_int(settings, "webhook_retry_delay", 30),
             "webhook_secret": "****" if settings.get("webhook_secret") else "",
             "auto_requeue_on_restart": settings.get("auto_requeue_on_restart", True),
-            "requeue_max_age_minutes": settings.get("requeue_max_age_minutes", 720),
+            "requeue_max_age_minutes": _shown_int(settings, "requeue_max_age_minutes", 720),
             # Issue #285 — priority stamped on jobs the app creates for
             # itself (webhooks + Recently Added sweeps). Defaults to High
             # so newly-imported media overtakes a running full scan
             # without the user having to demote the scan by hand.
             "incoming_job_priority": parse_priority(settings.get("incoming_job_priority", PRIORITY_HIGH)),
-            "loudness_nice_level": settings.get("loudness_nice_level", 10),
+            "loudness_nice_level": _shown_int(settings, "loudness_nice_level", 10),
             # Every routing rule's switch (jobs.routing): as saved, else the rule's default.
             "routing_rules": routing.rule_states(settings.get("routing_rules")),
             # backup retention (count + max-age days). 0 max_age_days
             # disables age-based pruning so existing installs keep behaving
             # exactly as before until the user opts in.
-            "config_backup_keep": settings.get("config_backup_keep", 10),
-            "config_backup_max_age_days": settings.get("config_backup_max_age_days", 0),
+            "config_backup_keep": _shown_int(settings, "config_backup_keep", 10),
+            "config_backup_max_age_days": _shown_int(settings, "config_backup_max_age_days", 0),
             # frame_reuse block. The Settings → Processing UI
             # populates its toggle/TTL/disk-cap inputs from this field;
             # without it here the panel shows defaults forever and
             # POST below silently drops user changes.
-            "frame_reuse": settings.get("frame_reuse")
-            or {"enabled": True, "ttl_minutes": 60, "max_cache_disk_mb": 2048},
+            "frame_reuse": settings.get("frame_reuse") or dict(_FRAME_REUSE_DEFAULTS),
             # Intro & Credits global detection settings; TheIntroDB api_key is masked (never
             # sent to the client in the clear — see markers.settings.mask_global).
             "markers": mask_global(settings.get("markers")),
@@ -464,37 +443,7 @@ _SAVE_SETTINGS_ALLOWED_FIELDS = (
 )
 
 
-def _json_object() -> dict:
-    """Return the request's JSON body, or ``{}`` when it is empty or not an object (e.g. a list)."""
-    data = request.get_json()
-    return data if isinstance(data, dict) else {}
-
-
-_SAVE_SETTINGS_INT_RANGES = {
-    "thumbnail_interval": (1, 60),
-    "thumbnail_quality": (1, 10),
-    "ffmpeg_threads": (0, 32),
-    "loudness_nice_level": (0, 19),
-}
 _VALID_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
-
-_SAVE_SETTINGS_INT_FIELDS = (
-    "cpu_threads",
-    "scan_workers",
-    "gpu_threads",
-    "ffmpeg_threads",
-    "thumbnail_interval",
-    "thumbnail_quality",
-    "log_retention_count",
-    "job_history_days",
-    "webhook_delay",
-    "webhook_retry_count",
-    "webhook_retry_delay",
-    "requeue_max_age_minutes",
-    "loudness_nice_level",
-    "config_backup_keep",
-    "config_backup_max_age_days",
-)
 
 _SAVE_SETTINGS_BOOL_FIELDS = ("plex_verify_ssl", "webhook_enabled", "auto_requeue_on_restart")
 
@@ -503,10 +452,10 @@ def _merge_sources_update(stored: list[dict], posted: list) -> list:
     """Posted source entries over the stored ones, matched by id.
 
     A list naming every stored source sets their order (the Settings page sends them all); a shorter list updates the
-    named sources where they are. A list with an entry that isn't an object, or naming a source twice, is left for
-    ``validate_global`` to reject (merged by id, the second entry would silently win).
+    named sources where they are. A list with an entry that isn't an object with a text id, or naming a source twice, is
+    left for ``validate_global`` to reject (merged by id, the second entry would silently win).
     """
-    if not all(isinstance(entry, dict) for entry in posted):
+    if not all(isinstance(entry, dict) and isinstance(entry.get("id"), str) for entry in posted):
         return posted
     stored_by_id = {entry.get("id"): entry for entry in stored}
     posted_by_id = {entry.get("id"): entry for entry in posted}
@@ -543,8 +492,35 @@ def _merge_global_markers_update(stored: object, posted: object) -> object:
     return merged
 
 
+def _merge_frame_reuse(stored: object, posted: object) -> tuple[dict | None, str]:
+    """A posted ``frame_reuse`` block over the stored one, so a post may name some keys.
+
+    Args:
+        stored: The stored block, if any.
+        posted: The posted block.
+
+    Returns:
+        ``(block, "")``, or ``(None, error)``.
+    """
+    if not isinstance(posted, dict):
+        return None, "frame_reuse must be an object"
+    merged = {**_FRAME_REUSE_DEFAULTS, **(stored if isinstance(stored, dict) else {}), **posted}
+    if not isinstance(merged["enabled"], bool):
+        return None, "frame_reuse enabled must be true or false"
+    block: dict[str, bool | int] = {"enabled": merged["enabled"]}
+    for key, least in (("ttl_minutes", 1), ("max_cache_disk_mb", 64)):
+        number = _whole_number(merged[key] or _FRAME_REUSE_DEFAULTS[key])
+        if number is None:
+            return None, "frame_reuse ttl_minutes and max_cache_disk_mb must be integers"
+        block[key] = max(least, number)
+    return block, ""
+
+
 def _validate_and_coerce_settings_updates(
-    data: dict, existing_markers: object = None, existing_routing_rules: object = None
+    data: dict,
+    existing_markers: object = None,
+    existing_routing_rules: object = None,
+    existing_frame_reuse: object = None,
 ) -> tuple[dict | None, tuple | None]:
     """Filter, validate, and coerce an incoming settings POST payload.
 
@@ -555,6 +531,7 @@ def _validate_and_coerce_settings_updates(
             rather than read here so this function stays pure (no settings.json access).
         existing_routing_rules: The stored ``routing_rules``, which a post naming only some rules is
             merged over.
+        existing_frame_reuse: The stored ``frame_reuse`` block, merged under a post the same way.
 
     Returns:
         ``(updates, error_response)``. Exactly one is non-None:
@@ -564,27 +541,17 @@ def _validate_and_coerce_settings_updates(
         - ``(None, (jsonify, status))`` on validation failure — bubble up to the
           route as ``return *error_response``.
 
-    Validation covers: allow-listing, frame_reuse shape, typed-int coercion,
+    Validation covers: allow-listing, frame_reuse shape, whole numbers and their ranges, the log rotation size,
     typed-bool rejection, masked-secret sentinel handling, gpu_config
     sanitisation, the Intro & Credits ``markers`` block, and the ``routing_rules`` switches.
     """
     updates = {k: v for k, v in data.items() if k in _SAVE_SETTINGS_ALLOWED_FIELDS}
 
-    # Validate frame_reuse shape — the UI sends a dict with three keys.
-    # Reject malformed payloads early so we don't poison settings.json
-    # with garbage that the cache reader will then fail to parse.
+    # A garbled block is refused here: the cache reader couldn't parse it from settings.json.
     if "frame_reuse" in updates:
-        fr = updates["frame_reuse"]
-        if not isinstance(fr, dict):
-            return None, (jsonify({"error": "frame_reuse must be an object"}), 400)
-        try:
-            updates["frame_reuse"] = {
-                "enabled": bool(fr.get("enabled", True)),
-                "ttl_minutes": max(1, int(fr.get("ttl_minutes", 60) or 60)),
-                "max_cache_disk_mb": max(64, int(fr.get("max_cache_disk_mb", 2048) or 2048)),
-            }
-        except (TypeError, ValueError):
-            return None, (jsonify({"error": "frame_reuse ttl_minutes and max_cache_disk_mb must be integers"}), 400)
+        updates["frame_reuse"], error = _merge_frame_reuse(existing_frame_reuse, updates["frame_reuse"])
+        if error:
+            return None, (jsonify({"error": error}), 400)
 
     # Validate the Intro & Credits global block. ``validate_global`` needs the currently-stored
     # block to resolve a masked TheIntroDB api_key (``****``) back to the real key on save.
@@ -603,27 +570,25 @@ def _validate_and_coerce_settings_updates(
             return None, (jsonify({"error": err}), 400)
         updates["markers"] = block
 
-    # Coerce/reject typed-int fields so a malformed POST can't poison
-    # settings.json with a string (e.g. ``cpu_threads: "notanumber"``)
-    # that later crashes ``load_config``'s ``int()`` calls.
-    for field in _SAVE_SETTINGS_INT_FIELDS:
-        if field in updates:
-            try:
-                updates[field] = int(updates[field])
-            except (TypeError, ValueError):
-                return None, (jsonify({"error": f"{field} must be an integer"}), 400)
+    # A string, or a number outside its range, would stop later jobs or the next start (``load_config``).
+    for field, (low, high) in _INT_SETTING_RANGES.items():
+        if field not in updates:
+            continue
+        number = _whole_number(updates[field])
+        if number is None:
+            return None, (jsonify({"error": f"{field} must be an integer"}), 400)
+        if not low <= number <= high:
+            return None, (jsonify({"error": f"{field} must be between {low} and {high} (got {number})"}), 400)
+        updates[field] = number
 
-    # load_config rejects a CPU count above MAX_CPU_THREADS, so saving one would stop every later job from starting.
-    if "cpu_threads" in updates and not 0 <= updates["cpu_threads"] <= MAX_CPU_THREADS:
-        return None, (
-            jsonify({"error": f"cpu_threads must be between 0 and {MAX_CPU_THREADS} (got {updates['cpu_threads']})"}),
-            400,
-        )
-
-    # Same bounds as config/validation.py: a value outside them is saved but then stops every later job from starting.
-    for field, (low, high) in _SAVE_SETTINGS_INT_RANGES.items():
-        if field in updates and not low <= updates[field] <= high:
-            return None, (jsonify({"error": f"{field} must be between {low} and {high} (got {updates[field]})"}), 400)
+    if "log_rotation_size" in updates:
+        size = updates["log_rotation_size"]
+        match = _ROTATION_SIZE_RE.fullmatch(size) if isinstance(size, str) else None
+        least, most = _ROTATION_SIZE_MB_RANGE
+        if match is None or not least <= int(match.group(1)) <= most:
+            error = f"log_rotation_size must be a size from {least} to {most} MB, for example '10 MB'"
+            return None, (jsonify({"error": error}), 400)
+        updates["log_rotation_size"] = f"{int(match.group(1))} MB"
 
     if "tonemap_algorithm" in updates and updates["tonemap_algorithm"] not in VALID_TONEMAP_ALGORITHMS:
         return None, (
@@ -655,17 +620,6 @@ def _validate_and_coerce_settings_updates(
                 400,
             )
         updates["incoming_job_priority"] = parse_priority(raw)
-
-    # Library-scanning concurrency. 0 = Auto; an explicit value is bounded
-    # to [1, 256]. Reject out-of-range rather than silently clamping so Save
-    # shows the user what they get.
-    if "scan_workers" in updates:
-        value = updates["scan_workers"]
-        if value < 0 or value > 256:
-            return None, (
-                jsonify({"error": "scan_workers must be between 0 (Auto) and 256"}),
-                400,
-            )
 
     for field in _SAVE_SETTINGS_BOOL_FIELDS:
         if field in updates and not isinstance(updates[field], bool):
@@ -705,9 +659,15 @@ def _validate_and_coerce_settings_updates(
     # "no change requested" so the existing secret survives the round
     # trip.
     if "webhook_secret" in updates:
-        candidate = str(updates["webhook_secret"] or "").strip()
-        if not candidate or candidate == "****":
+        secret = updates["webhook_secret"]
+        if secret is not None and not isinstance(secret, str):
+            return None, (jsonify({"error": "webhook_secret must be text"}), 400)
+        # Stored without surrounding space: senders' header and ?token= values are stripped before comparing.
+        secret = (secret or "").strip()
+        if not secret or secret == "****":
             del updates["webhook_secret"]
+        else:
+            updates["webhook_secret"] = secret
 
     # Sanitize gpu_config: must be a list of dicts with a device key.
     # Normalize: workers <= 0 forces enabled=false (contradictory state).
@@ -719,6 +679,10 @@ def _validate_and_coerce_settings_updates(
         for entry in raw:
             if not isinstance(entry, dict) or not entry.get("device"):
                 continue
+            if not isinstance(entry["device"], str):
+                return None, (jsonify({"error": "gpu_config device must be text"}), 400)
+            if entry.get("workers") is not None and type(entry["workers"]) is not int:
+                return None, (jsonify({"error": "gpu_config workers must be a whole number"}), 400)
             if entry.get("enabled") and (entry.get("workers") or 0) <= 0:
                 entry["enabled"] = False
                 entry["workers"] = 0
@@ -750,25 +714,19 @@ def _reregister_plex_webhooks_after_secret_rotation(settings) -> list[str]:
     reregistered: list[str] = []
     try:
         from .. import plex_webhook_registration as pwh
-        from .api_plex_webhook import _plex_webhook_auth_token
+        from .api_plex_webhook import _plex_webhook_auth_token, listed_in_plex, server_token, stored_webhook_url
 
         for entry in settings.get("media_servers") or []:
             if not isinstance(entry, dict) or (entry.get("type") or "").lower() != "plex":
                 continue
-            token = (entry.get("auth") or {}).get("token") or entry.get("token") or ""
-            token = str(token).strip()
-            public_url = ((entry.get("output") or {}).get("webhook_public_url") or "").strip()
+            token = server_token(entry)
+            public_url = stored_webhook_url(entry)
             if not token or not public_url:
                 continue
             new_auth = _plex_webhook_auth_token()
-            if not new_auth:
-                continue
             name = entry.get("name") or entry.get("id")
             try:
-                # list_webhooks, not is_registered: that one reads a plex.tv failure as "not registered", which
-                # would skip the warning below and leave Plex posting with the old token.
-                target = pwh._base_url(public_url)
-                if not any(pwh._base_url(url) == target for url in pwh.list_webhooks(token)):
+                if not listed_in_plex(token, public_url):
                     logger.info("Plex webhook for {!r} isn't registered on plex.tv; leaving it unregistered", name)
                     continue
                 # No ``server_id=`` kwarg — the per-server path already
@@ -798,14 +756,12 @@ def _apply_post_save_hooks(settings, updates: dict, incoming_field_keys: set[str
 
     Hooks (in apply order):
 
-    1. **Worker reconciliation** — if ``gpu_config`` or ``cpu_threads``
-       changed, scale the live worker pool to match. A ``cpu_threads`` save
-       reports how many busy CPU workers will stop after their current file,
-       and resizes credit text detection's CPU helpers (one per CPU worker).
-    2. **Worker-count gate** — if total processing threads dropped to zero,
-       auto-pause; if they rose above zero while that auto-pause holds,
-       auto-resume. Any other pause is left alone. Reports the warning for
-       the response.
+    1. **Worker reconciliation** — if the worker groups or ``gpu_config``
+       changed (a ``cpu_threads`` or ``gpu_threads`` save changes the groups),
+       scale the live worker pool to match. A ``cpu_threads`` save reports how
+       many busy CPU workers will stop after their current file.
+    2. **No workers** — warn when none are enabled. Jobs then wait; the pause
+       state is left alone.
     3. **Library cache bust** — if any Plex connection field changed (URL,
        token, verify_ssl), invalidate the cached library list. Uses
        ``incoming_field_keys`` rather than ``updates`` so the hook still
@@ -823,18 +779,18 @@ def _apply_post_save_hooks(settings, updates: dict, incoming_field_keys: set[str
 
     Returns:
         Extra fields for the JSON response: ``warning`` when no workers are
-        configured, ``cpu_workers_retiring`` when ``cpu_threads`` was saved,
+        configured or the live pool couldn't be refreshed, ``cpu_workers_retiring`` when ``cpu_threads`` was saved,
         and ``plex_webhooks_reregistered`` (server names) after a secret rotation.
     """
     response_fields: dict = {}
-    grouped = isinstance(settings.get("worker_groups"), list)
-    if grouped and {"worker_groups", "gpu_config"} & updates.keys():
+    warnings: list[str] = []
+    if {"worker_groups", "gpu_config"} & updates.keys():
         from .api_worker_groups import reconcile_group_settings
 
         error = reconcile_group_settings(settings)
         if error:
-            response_fields["warning"] = error
-    if grouped and "cpu_threads" in incoming_field_keys:
+            warnings.append(error)
+    if "cpu_threads" in incoming_field_keys:
         from .api_jobs import _get_shared_worker_pool
         from .api_worker_groups import live_member_rows
 
@@ -842,25 +798,10 @@ def _apply_post_save_hooks(settings, updates: dict, incoming_field_keys: set[str
         response_fields["cpu_workers_retiring"] = sum(
             row.get("finishing", 0) for row in live_member_rows(pool).values() if row.get("resource") == "cpu"
         )
-    if not grouped and "gpu_config" in updates:
-        _reconcile_live_gpu_workers(settings)
-    if not grouped and "cpu_threads" in updates:
-        response_fields["cpu_workers_retiring"] = _reconcile_live_cpu_workers(settings)
-        _resize_text_detection_cpu_helpers()
 
-    ok, thread_warning = validate_processing_thread_totals(settings.get_all())
-    if grouped and not ok:
-        thread_warning = "No workers are enabled. Jobs will wait until you enable a worker group."
-    if not ok and not grouped:
-        logger.warning(
-            "Worker count check: {}. "
-            "Processing has been auto-paused so no new jobs run until you increase a worker count. "
-            "Open Settings → Workers and set GPU and/or CPU workers > 0, then save.",
-            thread_warning,
-        )
-        _auto_pause_if_needed(settings)
-    elif not grouped and settings.processing_paused:
-        _auto_resume_if_needed(settings)
+    ok, _ = validate_processing_thread_totals(settings.get_all())
+    if not ok:
+        warnings.append("No workers are enabled. Jobs will wait until you enable a worker group.")
 
     # Invalidate the Plex library cache when connection details change so
     # the next libraries request fetches fresh data. Use the pre-routing
@@ -890,29 +831,26 @@ def _apply_post_save_hooks(settings, updates: dict, incoming_field_keys: set[str
     # Propagate thumbnail_interval into every server's output.frame_interval.
     if "thumbnail_interval" in updates:
         new_interval = int(updates["thumbnail_interval"])
-        media_servers = settings.get("media_servers") or []
-        updated_servers = []
-        changed = False
-        for entry in media_servers:
-            if not isinstance(entry, dict):
+        with settings.locked():
+            updated_servers = []
+            changed = False
+            for entry in settings.get("media_servers") or []:
+                if not isinstance(entry, dict):
+                    updated_servers.append(entry)
+                    continue
+                output = dict(entry.get("output") or {})
+                if output.get("frame_interval") != new_interval:
+                    output["frame_interval"] = new_interval
+                    entry = dict(entry)
+                    entry["output"] = output
+                    changed = True
                 updated_servers.append(entry)
-                continue
-            output = dict(entry.get("output") or {})
-            if output.get("frame_interval") != new_interval:
-                output["frame_interval"] = new_interval
-                entry = dict(entry)
-                entry["output"] = output
-                changed = True
-            updated_servers.append(entry)
-        if changed:
-            settings.update({"media_servers": updated_servers})
-            logger.debug(
-                "Propagated thumbnail_interval={} to all server output configs",
-                new_interval,
-            )
+            if changed:
+                settings.update({"media_servers": updated_servers})
+                logger.debug("Propagated thumbnail_interval={} to all server output configs", new_interval)
 
-    if thread_warning:
-        response_fields["warning"] = thread_warning
+    if warnings:
+        response_fields["warning"] = " ".join(warnings)
     return response_fields
 
 
@@ -926,8 +864,6 @@ def _translate_legacy_worker_updates(settings, updates: dict) -> dict:
     from ...job_kinds import CPU_ONLY_KINDS, JOB_KINDS
     from ...worker_groups import validate_worker_groups
 
-    if not isinstance(settings.get("worker_groups"), list):
-        return updates
     updates = dict(updates)
     groups = settings.worker_groups
     changed = False
@@ -1015,37 +951,44 @@ def save_settings():
     from ..settings_manager import get_settings_manager
 
     settings = get_settings_manager()
-    data = _json_object()
+    data = json_object()
 
-    updates, error_response = _validate_and_coerce_settings_updates(
-        data, settings.get("markers"), settings.get("routing_rules")
-    )
-    if error_response is not None:
-        body, status = error_response
-        return body, status
-    # The secret field keeps its text after a save, so every later auto-save resends it: only a new value rotates.
-    if "webhook_secret" in updates and updates["webhook_secret"] == settings.get("webhook_secret"):
-        del updates["webhook_secret"]
-
-    # Route Plex-flavoured legacy fields into media_servers[0] instead of
-    # writing them as top-level keys. Readers already prefer the
-    # per-server view; this is the write half of the same flip.
-    # Capture which fields the *caller* tried to update before we strip
-    # them, so the post-save hooks (cache invalidation, webhook re-register)
-    # still fire even though the keys ended up nested under media_servers.
-    incoming_field_keys = set(updates.keys())
-    updates, new_media_servers = _route_legacy_plex_fields_into_media_servers(settings, updates)
-    if new_media_servers is not None:
-        updates["media_servers"] = new_media_servers
+    data = {
+        key: value
+        for key, value in data.items()
+        if not (key in _KEPT_WHEN_UNCHANGED and value is not None and value == settings.get(key))
+    }
 
     result = {"success": True}
-    if updates:
-        with settings.locked():
+    # One lock from reading the stored blocks and servers to writing them back, so an edit saved meanwhile isn't lost.
+    with settings.locked():
+        updates, error_response = _validate_and_coerce_settings_updates(
+            data, settings.get("markers"), settings.get("routing_rules"), settings.get("frame_reuse")
+        )
+        if error_response is not None:
+            body, status = error_response
+            return body, status
+        # The secret field keeps its text after a save, so every later auto-save resends it: only a new value rotates.
+        if updates.get("webhook_secret") == str(settings.get("webhook_secret") or "").strip():
+            updates.pop("webhook_secret", None)
+
+        # Route Plex-flavoured legacy fields into media_servers[0] instead of
+        # writing them as top-level keys. Readers already prefer the
+        # per-server view; this is the write half of the same flip.
+        # Capture which fields the *caller* tried to update before we strip
+        # them, so the post-save hooks (cache invalidation, webhook re-register)
+        # still fire even though the keys ended up nested under media_servers.
+        incoming_field_keys = set(updates.keys())
+        updates, new_media_servers = _route_legacy_plex_fields_into_media_servers(settings, updates)
+        if new_media_servers is not None:
+            updates["media_servers"] = new_media_servers
+        if updates:
             try:
                 updates = _translate_legacy_worker_updates(settings, updates)
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
             settings.update(updates)
+    if updates:
         logger.info("Settings updated: {}", list(updates.keys()))
         result.update(_apply_post_save_hooks(settings, updates, incoming_field_keys))
     return jsonify(result)
@@ -1058,11 +1001,14 @@ def update_log_level():
     from ...logging_config import setup_logging
     from ..settings_manager import get_settings_manager
 
-    data = _json_object()
+    data = json_object()
     raw_level = data.get("log_level")
-    if raw_level is not None and not isinstance(raw_level, str):
+    if raw_level is None or raw_level == "":
+        choices = ", ".join(_VALID_LOG_LEVELS)
+        return jsonify({"error": f"Couldn't change the log level: send log_level, one of {choices}."}), 400
+    if not isinstance(raw_level, str):
         return jsonify({"error": "log_level must be a string"}), 400
-    level = (raw_level or "INFO").upper()
+    level = raw_level.upper()
 
     if level not in _VALID_LOG_LEVELS:
         return jsonify({"error": f"Invalid log level. Must be one of {list(_VALID_LOG_LEVELS)}"}), 400
@@ -1093,14 +1039,15 @@ def validate_local_path():
         ``{"exists": bool, "readable": bool, "error": str|null}``
 
     """
-    data = _json_object()
-    raw_path = (data.get("path") or "").strip()
+    data = json_object()
+    raw_path = json_str(data, "path")
     if not raw_path:
         return jsonify({"exists": False, "readable": False, "error": None})
-    if "\x00" in raw_path:
-        return jsonify({"exists": False, "readable": False, "error": "Invalid path"})
+    path = clean_absolute_path(raw_path)
+    if path is None:
+        return jsonify({"exists": False, "readable": False, "error": _INVALID_PATH})
 
-    resolved = _safe_resolve_within(raw_path, MEDIA_ROOT)
+    resolved = _safe_resolve_within(path, MEDIA_ROOT)
     if resolved is None:
         return jsonify(
             {
@@ -1193,6 +1140,38 @@ def preview_file_path():
     )
 
 
+@dataclass(frozen=True)
+class _PlexFolder:
+    """What a look inside a Plex config folder found.
+
+    Attributes:
+        missing: The first folder Plex should have that isn't there, or "".
+        shard_count: How many of the 16 hash folders Media/localhost holds; None when it couldn't be listed.
+    """
+
+    missing: str = ""
+    shard_count: int | None = None
+
+
+def _inspect_plex_folder(folder: str) -> _PlexFolder:
+    """Look for Media, Media/localhost and its hash folders, for both Plex config folder checks."""
+    localhost = os.path.join(folder, "Media", "localhost")
+    if not os.path.exists(os.path.join(folder, "Media")):
+        return _PlexFolder(missing="Media")
+    if not os.path.exists(localhost):
+        return _PlexFolder(missing="Media/localhost")
+    try:
+        names = os.listdir(localhost)
+    except OSError:
+        logger.warning(
+            "Could not list {}, so the Plex config folder's structure is unverified. Check PUID and PGID.",
+            localhost,
+            exc_info=True,
+        )
+        return _PlexFolder()
+    return _PlexFolder(shard_count=sum(1 for name in names if len(name) == 1 and name in "0123456789abcdef"))
+
+
 @api.route("/settings/validate-plex-config-folder", methods=["POST"])
 @setup_or_auth_required
 def validate_plex_config_folder():
@@ -1209,32 +1188,28 @@ def validate_plex_config_folder():
         ``{"exists": bool, "valid_plex_structure": bool, "shard_count": int,
            "writable": bool, "detail": str, "error": str|null}``
     """
-    data = _json_object()
-    raw_path = (data.get("path") or "").strip()
-    if not raw_path:
+
+    def _resp(*, exists=False, valid=False, shard_count=0, writable=False, detail="", error=None):
         return jsonify(
             {
-                "exists": False,
-                "valid_plex_structure": False,
-                "shard_count": 0,
-                "writable": False,
-                "detail": "",
-                "error": None,
-            }
-        )
-    if "\x00" in raw_path:
-        return jsonify(
-            {
-                "exists": False,
-                "valid_plex_structure": False,
-                "shard_count": 0,
-                "writable": False,
-                "detail": "",
-                "error": "Invalid path",
+                "exists": exists,
+                "valid_plex_structure": valid,
+                "shard_count": shard_count,
+                "writable": writable,
+                "detail": detail,
+                "error": error,
             }
         )
 
-    resolved = _safe_resolve_within(raw_path, PLEX_DATA_ROOT)
+    data = json_object()
+    raw_path = json_str(data, "path")
+    if not raw_path:
+        return _resp()
+    path = clean_absolute_path(raw_path)
+    if path is None:
+        return _resp(error=_INVALID_PATH)
+
+    resolved = _safe_resolve_within(path, PLEX_DATA_ROOT)
     if resolved is None:
         # Path is outside PLEX_DATA_ROOT (defaults to /plex). The previous
         # message ("Path is outside the allowed Plex data root") was
@@ -1244,7 +1219,7 @@ def validate_plex_config_folder():
         # bind, and tell them they need to mount the folder at /plex.
         canonical_root = os.path.realpath(PLEX_DATA_ROOT)
         try:
-            probe_resolved = os.path.realpath(os.path.normpath(raw_path))
+            probe_resolved = os.path.realpath(path)
             exists_outside_root = os.path.isdir(probe_resolved)
         except OSError:
             exists_outside_root = False
@@ -1261,96 +1236,36 @@ def validate_plex_config_folder():
                 f"mount). Mount your host Plex config folder there with "
                 f"-v /your/host/path:{canonical_root}, then enter {canonical_root} here."
             )
-        return jsonify(
-            {
-                "exists": exists_outside_root,
-                "valid_plex_structure": False,
-                "shard_count": 0,
-                "writable": False,
-                "detail": "",
-                "error": msg,
-            }
-        )
+        return _resp(exists=exists_outside_root, error=msg)
     if not os.path.exists(resolved):
-        return jsonify(
-            {
-                "exists": False,
-                "valid_plex_structure": False,
-                "shard_count": 0,
-                "writable": False,
-                "detail": "",
-                "error": "Folder not found",
-            }
-        )
+        return _resp(error="Folder not found")
 
-    media_path = os.path.join(resolved, "Media")
-    localhost_path = os.path.join(media_path, "localhost")
-
-    if not os.path.exists(media_path):
-        return jsonify(
-            {
-                "exists": True,
-                "valid_plex_structure": False,
-                "shard_count": 0,
-                "writable": os.access(resolved, os.W_OK),
-                "detail": "",
-                "error": "No Media folder inside it. Is this the Plex config folder?",
-            }
-        )
-    if not os.path.exists(localhost_path):
-        return jsonify(
-            {
-                "exists": True,
-                "valid_plex_structure": False,
-                "shard_count": 0,
-                "writable": os.access(resolved, os.W_OK),
-                "detail": "",
-                "error": "No Media/localhost folder inside it. Is this the Plex config folder?",
-            }
-        )
-
-    try:
-        contents = os.listdir(localhost_path)
-        shard_count = sum(1 for d in contents if len(d) == 1 and d in "0123456789abcdef")
-    except OSError as exc:
-        logger.warning(
-            "validate-plex-config-folder: could not enumerate {} ({}: {})",
-            localhost_path,
-            type(exc).__name__,
-            exc,
-        )
-        shard_count = 0
-
+    found = _inspect_plex_folder(resolved)
     writable = os.access(resolved, os.W_OK)
+    if found.missing:
+        error = f"No {found.missing} folder inside it. Is this the Plex config folder?"
+        return _resp(exists=True, writable=writable, error=error)
+    shard_count = found.shard_count or 0
     if not writable:
-        return jsonify(
-            {
-                "exists": True,
-                "valid_plex_structure": True,
-                "shard_count": shard_count,
-                "writable": False,
-                "detail": "",
-                "error": "This app can't write to that folder. Check PUID and PGID, and that it isn't mounted :ro.",
-            }
+        return _resp(
+            exists=True,
+            valid=True,
+            shard_count=shard_count,
+            error="This app can't write to that folder. Check PUID and PGID, and that it isn't mounted :ro.",
         )
 
+    # The page shows these after "Looks like a ".
     if shard_count >= 10:
         detail = f"valid Plex structure ({shard_count} of 16 hash folders under Media/localhost)"
     elif shard_count > 0:
-        detail = f"Plex structure looks new: only {shard_count} of 16 hash folders so far. The rest appear as previews are made."
+        detail = (
+            f"new Plex config folder: only {shard_count} of 16 hash folders so far. "
+            "The rest appear as previews are made."
+        )
     else:
-        detail = "Media/localhost exists but has no hash folders yet. They appear as previews are made."
+        detail = "new Plex config folder: Media/localhost has no hash folders yet. They appear as previews are made."
 
-    return jsonify(
-        {
-            "exists": True,
-            "valid_plex_structure": True,
-            "shard_count": shard_count,
-            "writable": True,
-            "detail": detail,
-            "error": None,
-        }
-    )
+    return _resp(exists=True, valid=True, shard_count=shard_count, writable=True, detail=detail)
 
 
 @api.route("/settings/validate-jellyfin-config-folder", methods=["POST"])
@@ -1385,14 +1300,15 @@ def validate_jellyfin_config_folder():
             }
         )
 
-    data = _json_object()
-    raw_path = (data.get("path") or "").strip()
+    data = json_object()
+    raw_path = json_str(data, "path")
     if not raw_path:
         return _resp()
-    if "\x00" in raw_path:
-        return _resp(error="Invalid path")
+    path = clean_absolute_path(raw_path)
+    if path is None:
+        return _resp(error=_INVALID_PATH)
 
-    probe = os.path.realpath(os.path.normpath(raw_path))
+    probe = os.path.realpath(path)
     if not os.path.isdir(probe):
         return _resp(error="Folder not found in this container")
 
@@ -1464,7 +1380,7 @@ def save_setup_state():
     from ..settings_manager import get_settings_manager
 
     settings = get_settings_manager()
-    data = _json_object()
+    data = json_object()
 
     step = data.get("step", 1)
     step_data = data.get("data", {})
@@ -1517,10 +1433,12 @@ def set_setup_token():
     """Set a custom authentication token during setup."""
     from ..auth import set_auth_token
 
-    data = _json_object()
+    data = json_object()
     new_token = data.get("token", "")
     confirm_token = data.get("confirm_token", "")
 
+    if not isinstance(new_token, str) or not isinstance(confirm_token, str):
+        return jsonify({"success": False, "error": "The access token must be text."}), 400
     if new_token != confirm_token:
         return jsonify({"success": False, "error": "Access tokens do not match."}), 400
 
@@ -1545,12 +1463,13 @@ def _validate_plex_data_path(plex_data_path: str, result: dict) -> None:
         result["valid"] = False
         return
 
-    if "\x00" in plex_data_path:
-        result["errors"].append("Invalid Plex config folder")
+    path = clean_absolute_path(plex_data_path)
+    if path is None:
+        result["errors"].append(f"Invalid Plex config folder. {_FULL_PATH_NEEDED}")
         result["valid"] = False
         return
 
-    resolved = _safe_resolve_within(plex_data_path, PLEX_DATA_ROOT)
+    resolved = _safe_resolve_within(path, PLEX_DATA_ROOT)
     if resolved is None:
         canonical_root = os.path.realpath(PLEX_DATA_ROOT)
         result["errors"].append(f"The Plex config folder must be inside {canonical_root}")
@@ -1562,36 +1481,18 @@ def _validate_plex_data_path(plex_data_path: str, result: dict) -> None:
         result["valid"] = False
         return
 
-    media_path = os.path.join(resolved, "Media")
-    localhost_path = os.path.join(media_path, "localhost")
-
-    if not os.path.exists(media_path):
-        result["errors"].append(f"Plex config folder ({resolved}): no Media folder inside it")
+    found = _inspect_plex_folder(resolved)
+    if found.missing:
+        result["errors"].append(f"Plex config folder ({resolved}): no {found.missing} folder inside it")
         result["valid"] = False
-    elif not os.path.exists(localhost_path):
-        result["errors"].append(f"Plex config folder ({resolved}): no Media/localhost folder inside it")
-        result["valid"] = False
+    elif found.shard_count is None:
+        result["warnings"].append(f"Plex config folder ({resolved}): couldn't verify the structure")
+    elif found.shard_count >= 10:
+        result["info"].append(f"Plex config folder ({resolved}): valid structure ({found.shard_count} hash folders)")
     else:
-        try:
-            contents = os.listdir(localhost_path)
-            hex_dirs = [d for d in contents if len(d) == 1 and d in "0123456789abcdef"]
-            if len(hex_dirs) >= 10:
-                result["info"].append(
-                    f"Plex config folder ({resolved}): valid structure ({len(hex_dirs)} hash folders)"
-                )
-            else:
-                result["warnings"].append(
-                    f"Plex config folder ({resolved}): structure looks incomplete ({len(hex_dirs)} of 16 hash folders)"
-                )
-        except Exception:
-            logger.warning(
-                "Setup Wizard: could not verify the Plex config folder's internal structure. "
-                "The wizard will continue with a 'structure unverified' note instead of blocking. "
-                "Check the folder is the correct Plex 'Media' parent (it should contain a 'localhost' "
-                "subfolder with single-character hex directories like 0/1/2/.../f).",
-                exc_info=True,
-            )
-            result["warnings"].append(f"Plex config folder ({resolved}): couldn't verify the structure")
+        result["warnings"].append(
+            f"Plex config folder ({resolved}): structure looks incomplete ({found.shard_count} of 16 hash folders)"
+        )
 
     if os.access(resolved, os.W_OK):
         result["info"].append(f"Plex config folder ({resolved}): writable")
@@ -1600,29 +1501,18 @@ def _validate_plex_data_path(plex_data_path: str, result: dict) -> None:
         result["valid"] = False
 
 
-def _validate_local_media_folder(
-    local_path: str,
-    result: dict,
-    *,
-    label: str,
-    log_context: str,
-    warn_on_empty: bool = False,
-) -> None:
+def _validate_local_media_folder(local_path: str, result: dict, *, label: str) -> None:
     """Validate that a local media folder exists, sits inside MEDIA_ROOT, and is readable.
 
-    Shared by the path_mappings row loop AND the legacy ``plex_local_videos_path_mapping``
-    branch — both check identical things (sandbox containment, existence, readability)
-    and previously inlined the same 12-line error-handling cascade twice. ``label`` is
-    the user-facing prefix for messages (e.g. "Row 1 (path → local)" or "Local media
-    path (/data/Movies)"); ``log_context`` is the slot in the loguru error template
-    that names which validator failed.
+    ``label`` is the user-facing prefix of its messages, e.g. "Row 1 (path → local)".
     """
-    if "\x00" in local_path:
-        result["errors"].append(f"{label}: invalid path")
+    path = clean_absolute_path(local_path)
+    if path is None:
+        result["errors"].append(f"{label}: invalid path. {_FULL_PATH_NEEDED}")
         result["valid"] = False
         return
 
-    resolved = _safe_resolve_within(local_path, MEDIA_ROOT)
+    resolved = _safe_resolve_within(path, MEDIA_ROOT)
     if resolved is None:
         result["errors"].append(f"{label}: {PATH_OUTSIDE_MEDIA_ROOT}")
         result["valid"] = False
@@ -1640,17 +1530,14 @@ def _validate_local_media_folder(
             "Setup Wizard: cannot read {}. The wizard's validation will flag this in the UI. "
             "Check the folder exists, is readable by the app's user (Docker: PUID/PGID), "
             "and is inside the configured media root.",
-            log_context,
+            label,
             exc_info=True,
         )
         result["errors"].append(f"{label}: cannot read folder")
         result["valid"] = False
         return
 
-    if warn_on_empty and len(contents) == 0:
-        result["warnings"].append(f"{label}: folder is empty")
-    else:
-        result["info"].append(f"{label}: accessible ({len(contents)} items)")
+    result["info"].append(f"{label}: accessible ({len(contents)} items)")
 
 
 @api.route("/setup/validate-paths", methods=["POST"])
@@ -1659,11 +1546,16 @@ def validate_paths():
     """Validate path configuration (path_mappings or legacy plex/local pair)."""
     from ...config import normalize_path_mappings
 
-    data = _json_object()
-    plex_data_path = data.get("plex_config_folder", "/plex")
+    data = json_object()
+    plex_data_path = json_str(data, "plex_config_folder") if "plex_config_folder" in data else "/plex"
+    plex_media_path = json_str(data, "plex_videos_path_mapping")
+    local_media_path = json_str(data, "plex_local_videos_path_mapping")
+    rows = data.get("path_mappings")
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict):
+            for key in ("remote_prefix", "plex_prefix", "local_prefix"):
+                json_str(row, key)
     path_mappings = normalize_path_mappings(data)
-    plex_media_path = data.get("plex_videos_path_mapping", "")
-    local_media_path = data.get("plex_local_videos_path_mapping", "")
 
     result = {"valid": True, "errors": [], "warnings": [], "info": []}
 
@@ -1683,12 +1575,7 @@ def validate_paths():
             row_label = f"Row {i + 1}"
             path_desc = f"{remote_prefix} → {local_prefix}" if remote_prefix else local_prefix
             label = f"{row_label} ({path_desc})"
-            _validate_local_media_folder(
-                local_prefix,
-                result,
-                label=label,
-                log_context="the local path for one of the path-mapping rows",
-            )
+            _validate_local_media_folder(local_prefix, result, label=label)
     elif plex_media_path or local_media_path:
         if plex_media_path and not local_media_path:
             result["errors"].append("Local Media Path is required when Plex Media Path is set")
@@ -1696,20 +1583,6 @@ def validate_paths():
         elif local_media_path and not plex_media_path:
             result["errors"].append("Plex Media Path is required when Local Media Path is set")
             result["valid"] = False
-        elif local_media_path:
-            # Legacy single-pair branch — same per-folder checks as the new path_mappings
-            # rows above, but with a "local media path" label and a warn-on-empty flag
-            # (the legacy single-folder mount is more likely to be misconfigured than
-            # one row of a multi-row mapping).
-            resolved_preview = _safe_resolve_within(local_media_path, MEDIA_ROOT)
-            label = f"Local media path ({resolved_preview or local_media_path})"
-            _validate_local_media_folder(
-                local_media_path,
-                result,
-                label=label,
-                log_context="the configured Local Media Path",
-                warn_on_empty=True,
-            )
     else:
         result["info"].append("No path mapping configured (media mounted at same path as Plex)")
 
@@ -1848,7 +1721,7 @@ def list_backups():
     from ...markers.store import RESTORE_PENDING_SUFFIX
     from ..settings_manager import get_settings_manager
 
-    pending = os.path.join(str(get_settings_manager().config_dir), "markers.db" + RESTORE_PENDING_SUFFIX)
+    pending = os.path.join(str(get_settings_manager().config_dir), MARKERS_DB + RESTORE_PENDING_SUFFIX)
     return jsonify({"files": _backup_inventory(), "markers_restore_pending": os.path.exists(pending)})
 
 
@@ -1941,8 +1814,6 @@ def _settings_replaced(settings: Any) -> str | None:
     get_registry().settings_replaced()
     # A server's cached check names only its Plex database node: the restored file can give that node another address.
     clear_capability_cache()
-    if not isinstance(settings.get("worker_groups"), list):
-        return None
     from .api_worker_groups import reconcile_group_settings
 
     return reconcile_group_settings(settings)
@@ -2119,9 +1990,9 @@ def restore_backup():
     For backwards compatibility, ``backup`` is optional — if omitted, the
     newest available backup (timestamped or legacy) is restored.
     """
-    data = _json_object()
-    requested = (data.get("file") or "").strip()
-    backup_filename = (data.get("backup") or "").strip()
+    data = json_object()
+    requested = json_str(data, "file")
+    backup_filename = json_str(data, "backup")
 
     # The path is built from the managed list's own string, never the one from the request.
     name = next((managed for managed in _BACKUP_FILES if managed == requested), None)
@@ -2164,11 +2035,6 @@ def restore_backup():
     if warning:
         body["warning"] = warning
     return jsonify(body)
-
-
-# Settings first: the others are read against it. auth.json last, so a restore that stops early keeps the token the
-# script or browser in use already has.
-_FULL_RESTORE_ORDER = ("settings.json", "schedules.json", "webhook_history.json", "auth.json")
 
 
 @api.route("/settings/full-backup/download", methods=["POST"])
@@ -2234,7 +2100,9 @@ def _restore_staged(staged: dict[str, str], config_dir: str, settings: Any):
     from ...markers.store import RESTORE_PENDING_SUFFIX
 
     todo: list[str] = []
-    for name in _FULL_RESTORE_ORDER:
+    # In list order. Settings first: the others are read against it. auth.json last, so a restore that stops early
+    # keeps the token the script or browser in use already has.
+    for name in FULL_BACKUP_JSON_FILES:
         if name not in staged:
             continue
         refusal = _restore_refusal(name, staged[name], settings)
@@ -2255,14 +2123,14 @@ def _restore_staged(staged: dict[str, str], config_dir: str, settings: Any):
             return jsonify({"success": False, "error": _partial_failure(name, failure, restored)}), 500
 
     markers_pending = False
-    if "markers.db" in staged:
+    if MARKERS_DB in staged:
         try:
-            os.replace(staged["markers.db"], os.path.join(config_dir, "markers.db" + RESTORE_PENDING_SUFFIX))
+            os.replace(staged[MARKERS_DB], os.path.join(config_dir, MARKERS_DB + RESTORE_PENDING_SUFFIX))
         except OSError as exc:
-            return jsonify({"success": False, "error": _partial_failure("markers.db", str(exc), restored)}), 500
+            return jsonify({"success": False, "error": _partial_failure(MARKERS_DB, str(exc), restored)}), 500
         markers_pending = True
 
-    logger.info("Restored from a full backup: {}", ", ".join([*restored, *(["markers.db"] if markers_pending else [])]))
+    logger.info("Restored from a full backup: {}", ", ".join([*restored, *([MARKERS_DB] if markers_pending else [])]))
     body: dict[str, Any] = {
         "success": True,
         "restored": restored,

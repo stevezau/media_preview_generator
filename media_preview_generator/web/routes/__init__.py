@@ -13,6 +13,12 @@ from flask import Blueprint
 main = Blueprint("main", __name__)
 api: Blueprint = Blueprint("api", __name__, url_prefix="/api")
 
+
+def reset_routes_enabled() -> bool:
+    """Whether the e2e suite's ``/api/__test/`` routes exist: they wipe the app's state and ask for no sign-in."""
+    return os.environ.get("MPG_TEST_RESET") == "1"
+
+
 # Import sub-modules to register their route decorators with the blueprints.
 # Order doesn't matter; each module imports `main` or `api` from this package.
 from . import (  # noqa: E402
@@ -39,10 +45,7 @@ from . import (  # noqa: E402
     pages,  # noqa: F401
 )
 
-# Test-only reset endpoint. Loaded ONLY when MPG_TEST_RESET=1 — the
-# e2e test harness sets this in ``tests/e2e/conftest.py``. Production
-# builds never import this module, so the route never registers.
-if os.environ.get("MPG_TEST_RESET"):
+if reset_routes_enabled():
     from . import api_test  # noqa: E402, F401
 
 # Re-export names used by other modules (app.py, webhooks.py, tests)

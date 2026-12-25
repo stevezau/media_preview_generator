@@ -17,11 +17,14 @@ from typing import Any, cast
 from flask import jsonify, request
 from loguru import logger
 
+from ...config import VALID_TONEMAP_ALGORITHMS
 from ..auth import api_token_required
 from . import api
 from ._helpers import MEDIA_ROOT, PATH_NOT_IN_LIBRARY, _safe_resolve_within, limiter
-from .api_bif import _get_plex_config_folder, _validate_path_under_any_server
-from .api_markers import _library_file, _library_roots, _registry, _without_secrets
+from ._paths import clean_absolute_path, library_roots, path_under_roots
+from ._request import int_arg, json_object
+from .api_bif import _get_plex_config_folder
+from .api_markers import _library_file, _registry, _without_secrets
 
 MAX_STATUS_PATHS = 30
 MAX_SHOW_FOLDERS = 10
@@ -44,10 +47,7 @@ _ACTIVE_STATUSES = ("pending", "running")
 
 
 def _json_paths(limit: int) -> tuple[list[str] | None, tuple[Any, int] | None]:
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        return None, (jsonify({"error": "The request body must be a JSON object with paths"}), 400)
-    paths = data.get("paths")
+    paths = json_object().get("paths")
     if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p.strip() for p in paths):
         return None, (jsonify({"error": "paths must be a non-empty list of paths"}), 400)
     if len(paths) > limit:
@@ -146,45 +146,23 @@ def inspector_show():
     paths, refused = _json_paths(MAX_SHOW_FOLDERS)
     if refused is not None:
         return refused
-    roots = _library_roots(_registry())
+    roots = library_roots(_registry())
     folders = []
     for raw in paths:
-        safe = _validate_path_under_any_server(raw, roots)
-        if safe and os.path.isdir(safe) and _safe_resolve_within(safe, MEDIA_ROOT) is not None:
+        safe = path_under_roots(raw, roots)
+        if safe is not None and os.path.isdir(safe) and _safe_resolve_within(safe, MEDIA_ROOT) is not None:
             folders.append(safe)
     if not folders:
         return jsonify({"error": "None of those folders are in a server library."}), 400
     return jsonify({"seasons": show_seasons(folders, get_marker_store())})
 
 
-def _normalized(path: object) -> str | None:
-    """An absolute, normalised path without ``..`` inside the media root; None for anything else."""
-    if not isinstance(path, str) or not path.strip() or "\x00" in path:
+def _path_in_media_root(path: object) -> str | None:
+    """The caller's path, normalised, when it is absolute and inside the media root; None for anything else."""
+    cleaned = clean_absolute_path(path)
+    if cleaned is None or _safe_resolve_within(cleaned, MEDIA_ROOT) is None:
         return None
-    normalized = os.path.normpath(path.strip())
-    if not os.path.isabs(normalized) or ".." in normalized.split(os.sep):
-        return None
-    if _safe_resolve_within(normalized, MEDIA_ROOT) is None:
-        return None
-    return normalized
-
-
-def _under_any(path: str, roots: list[str]) -> bool:
-    for root in roots:
-        root_n = os.path.normpath(root)
-        if root_n and (path == root_n or path.startswith(root_n.rstrip(os.sep) + os.sep)):
-            return True
-    return False
-
-
-def _worker_files(job: Any) -> list[str]:
-    files = [getattr(job.progress, "current_file", "") or ""]
-    files.extend(getattr(job.progress, "current_files", None) or [])
-    for worker in getattr(job.progress, "workers", None) or []:
-        files.append(
-            worker.get("current_file", "") if isinstance(worker, dict) else getattr(worker, "current_file", "")
-        )
-    return [f for f in files if f]
+    return cleaned
 
 
 def active_job_for(path: str) -> dict | None:
@@ -200,14 +178,18 @@ def active_job_for(path: str) -> dict | None:
     from ..job_details import job_file_paths
     from ..jobs import get_job_manager
 
+    manager = get_job_manager()
+    # A scan's config names no files, so only its workers' live rows say which ones it has.
+    on_workers = {row.job_id for row in manager.get_worker_statuses() if row.current_file == path}
     found = []
-    for job in get_job_manager().get_all_jobs():
+    for job in manager.get_all_jobs():
         status = getattr(job.status, "value", job.status)
         if status not in _ACTIVE_STATUSES:
             continue
         cfg = job.config or {}
         listed = path in job_file_paths(job) or path in (cfg.get("webhook_paths") or [])
-        if listed or path in _worker_files(job):
+        in_progress = path == job.progress.current_file or path in job.progress.current_files
+        if listed or in_progress or job.id in on_workers:
             found.append((status != "running", job))
     if not found:
         return None
@@ -264,13 +246,13 @@ def inspector_file() -> Any:
     from ...markers.store import get_marker_store
     from ...servers.ownership import only_in_photo_libraries
 
-    path = _normalized(request.args.get("path"))
+    path = _path_in_media_root(request.args.get("path"))
     if path is None:
         return jsonify({"error": "Give the file's full path inside the media folder"}), 400
     registry = _registry(timeout_s=_SERVER_TIMEOUT_S)
     store = get_marker_store()
     rec = store.get_file(path)
-    in_library = _under_any(path, _library_roots(registry))
+    in_library = path_under_roots(path, library_roots(registry)) is not None
     payload: dict[str, Any] = {
         "canonical_path": path,
         # Only said of a file the app has a reason to know: anything else would answer "is there a file here?" for
@@ -329,9 +311,9 @@ def inspector_delete_preview() -> Any:
     from ...markers.ownership import owning_servers
     from ...output.delete_preview import delete_file_previews
 
-    data = request.get_json(silent=True)
+    data = json_object()
     registry = _registry(timeout_s=_SERVER_TIMEOUT_S)
-    path = _library_file(data.get("path") if isinstance(data, dict) else None, registry)
+    path = _library_file(data.get("path"), registry)
     if path is None:
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
     if active_job_for(path) is not None:
@@ -378,19 +360,9 @@ def _tonemap_setting() -> str:
     """The previews' tone-map curve (Settings), so HDR frames here look like the preview's."""
     from ..settings_manager import get_settings_manager
 
-    value = str(get_settings_manager().get("tonemap_algorithm") or "hable").strip().lower()
-    # Only a plain filter option name goes into the ffmpeg filter chain.
-    return value if value.isalpha() else "hable"
-
-
-def _int_arg(name: str, default: int) -> int | None:
-    raw = request.args.get(name)
-    if raw is None or raw == "":
-        return default
-    try:
-        return int(raw)
-    except ValueError:
-        return None
+    curve = get_settings_manager().tonemap_algorithm
+    # A hand-edited settings file can hold any text, and this becomes part of the FFmpeg filter chain.
+    return curve if curve in VALID_TONEMAP_ALGORITHMS else "hable"
 
 
 @api.route("/inspector/frames", methods=["GET"])
@@ -409,16 +381,24 @@ def inspector_frames():
         other frame reads keep every slot busy.
     """
     from ...config import _resolve_ffmpeg_path
-    from ...inspector.frames import MAX_FRAMES, WIDTHS, FramesBusyError, FramesError, exact_frames
+    from ...inspector.frames import (
+        DEFAULT_WIDTH,
+        MAX_FRAMES,
+        STEP_MS,
+        WIDTHS,
+        FramesBusyError,
+        FramesError,
+        exact_frames,
+    )
     from ...plex_client import VIDEO_EXTENSIONS
 
     registry = _registry(timeout_s=_SERVER_TIMEOUT_S)
     safe = _library_file(request.args.get("path"), registry)
     if safe is None or os.path.splitext(safe)[1].lower() not in VIDEO_EXTENSIONS:
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
-    start_ms = _int_arg("start_ms", 0)
-    count = _int_arg("count", DEFAULT_FRAME_COUNT)
-    width = _int_arg("width", 320)
+    start_ms = int_arg("start_ms", 0)
+    count = int_arg("count", DEFAULT_FRAME_COUNT)
+    width = int_arg("width", DEFAULT_WIDTH)
     if start_ms is None or count is None or width is None:
         return jsonify({"error": "start_ms, count and width must be whole numbers"}), 400
     if not 0 <= start_ms <= _MAX_START_MS or not 1 <= count <= MAX_FRAMES or width not in WIDTHS:
@@ -446,7 +426,7 @@ def inspector_frames():
         {
             "path": safe,
             "start_ms": start_ms,
-            "step_ms": 1000,
+            "step_ms": STEP_MS,
             "frames": [
                 {"t_ms": t_ms, "src": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")}
                 for t_ms, jpeg in frames

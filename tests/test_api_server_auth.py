@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 
 from media_preview_generator.servers.emby_auth import EmbyAuthResult
@@ -39,55 +41,6 @@ class TestEmbyPasswordAuth:
         assert body["user_id"] == "user-1"
         assert body["server_id"] == "srv-emby"
 
-    def test_invalid_creds_surfaces_message(self, client, auth_headers, monkeypatch):
-        monkeypatch.setattr(
-            "media_preview_generator.web.routes.api_server_auth.authenticate_emby_with_password",
-            lambda **kw: EmbyAuthResult(ok=False, message="Emby rejected the username/password (401)"),
-        )
-        response = client.post(
-            "/api/servers/auth/emby/password",
-            headers=auth_headers,
-            json={"url": "http://emby:8096", "username": "admin", "password": "wrong"},
-        )
-        # Status too, not just the body: a 500 with an ``ok=False`` body must fail.
-        assert response.status_code == 200, (
-            f"failed-creds path must return 200 with ok=False body (not 500); got {response.status_code}"
-        )
-        body = response.get_json()
-        assert body["ok"] is False
-        assert "401" in body["message"]
-
-    def test_missing_url_400(self, client, auth_headers):
-        response = client.post(
-            "/api/servers/auth/emby/password",
-            headers=auth_headers,
-            json={"username": "x", "password": "y"},
-        )
-        assert response.status_code == 400
-
-    def test_missing_username_400(self, client, auth_headers):
-        response = client.post(
-            "/api/servers/auth/emby/password",
-            headers=auth_headers,
-            json={"url": "http://x", "password": "y"},
-        )
-        assert response.status_code == 400
-
-    def test_unexpected_error_returns_500(self, client, auth_headers, monkeypatch):
-        def boom(**kw):
-            raise RuntimeError("kaboom")
-
-        monkeypatch.setattr(
-            "media_preview_generator.web.routes.api_server_auth.authenticate_emby_with_password",
-            boom,
-        )
-        response = client.post(
-            "/api/servers/auth/emby/password",
-            headers=auth_headers,
-            json={"url": "http://x", "username": "a", "password": "b"},
-        )
-        assert response.status_code == 500
-
 
 class TestJellyfinPasswordAuth:
     def test_success(self, client, auth_headers, monkeypatch):
@@ -110,6 +63,57 @@ class TestJellyfinPasswordAuth:
         body = response.get_json()
         assert body["ok"] is True
         assert body["access_token"] == "jf-tok"
+
+
+@pytest.mark.parametrize(
+    ("vendor", "helper", "result_class"),
+    [
+        ("emby", "authenticate_emby_with_password", EmbyAuthResult),
+        ("jellyfin", "authenticate_jellyfin_with_password", JellyfinAuthResult),
+    ],
+)
+class TestPasswordAuthFailures:
+    def test_invalid_creds_surfaces_message(self, client, auth_headers, monkeypatch, vendor, helper, result_class):
+        monkeypatch.setattr(
+            f"media_preview_generator.web.routes.api_server_auth.{helper}",
+            lambda **kw: result_class(ok=False, message="rejected the username/password (401)"),
+        )
+
+        response = client.post(
+            f"/api/servers/auth/{vendor}/password",
+            headers=auth_headers,
+            json={"url": "http://x:8096", "username": "admin", "password": "wrong"},
+        )
+
+        assert response.status_code == 200
+        body = response.get_json()
+        assert body["ok"] is False
+        assert body["message"] == "rejected the username/password (401)"
+
+    @pytest.mark.parametrize("missing", ["url", "username"])
+    def test_missing_field_400(self, client, auth_headers, vendor, helper, result_class, missing):
+        body = {"url": "http://x", "username": "x", "password": "y"}
+        del body[missing]
+
+        response = client.post(f"/api/servers/auth/{vendor}/password", headers=auth_headers, json=body)
+
+        assert response.status_code == 400
+        assert response.get_json() == {"ok": False, "message": f"{missing} is required"}
+
+    def test_unexpected_error_returns_500(self, client, auth_headers, monkeypatch, vendor, helper, result_class):
+        def boom(**kw):
+            raise RuntimeError("kaboom")
+
+        monkeypatch.setattr(f"media_preview_generator.web.routes.api_server_auth.{helper}", boom)
+
+        response = client.post(
+            f"/api/servers/auth/{vendor}/password",
+            headers=auth_headers,
+            json={"url": "http://x", "username": "a", "password": "b"},
+        )
+
+        assert response.status_code == 500
+        assert response.get_json() == {"ok": False, "message": "Couldn't sign in: kaboom"}
 
 
 class TestJellyfinQuickConnect:
@@ -198,20 +202,6 @@ class TestJellyfinQuickConnect:
         )
         assert response.status_code == 400
 
-    def test_endpoints_dont_persist_anything(self, client, auth_headers, monkeypatch):
-        # No matter which auth endpoint runs, settings.media_servers stays empty.
-        monkeypatch.setattr(
-            "media_preview_generator.web.routes.api_server_auth.authenticate_emby_with_password",
-            lambda **kw: EmbyAuthResult(ok=True, access_token="t", user_id="u"),
-        )
-        client.post(
-            "/api/servers/auth/emby/password",
-            headers=auth_headers,
-            json={"url": "http://emby", "username": "x", "password": "y"},
-        )
-        # Auth is stateless; media_servers stays empty.
-        assert get_settings_manager().get("media_servers") in (None, [])
-
 
 _SIGN_IN_ENDPOINTS = [
     (
@@ -242,12 +232,37 @@ _SIGN_IN_ENDPOINTS = [
 ]
 
 
+_SIGNED_IN = JellyfinAuthResult(ok=True, access_token="new-token", user_id="u")
+_SUCCESS_RESULTS = {
+    "authenticate_emby_with_password": EmbyAuthResult(ok=True, access_token="new-token", user_id="u"),
+    "authenticate_jellyfin_with_password": _SIGNED_IN,
+    "initiate_quick_connect": (QuickConnectInitiation(code="ABC123", secret="s"), "Initiated"),
+    "poll_quick_connect": (True, "Approved"),
+    "exchange_quick_connect": _SIGNED_IN,
+}
+
+
+@pytest.mark.parametrize(("endpoint", "helper", "fields"), [row[:3] for row in _SIGN_IN_ENDPOINTS])
+def test_a_successful_sign_in_saves_nothing(client, auth_headers, monkeypatch, endpoint, helper, fields):
+    saved = [{"id": "srv-1", "type": "emby", "name": "Saved", "url": "http://saved:8096"}]
+    get_settings_manager().set("media_servers", copy.deepcopy(saved))
+    monkeypatch.setattr(
+        f"media_preview_generator.web.routes.api_server_auth.{helper}", lambda **kw: _SUCCESS_RESULTS[helper]
+    )
+
+    response = client.post(endpoint, headers=auth_headers, json={"url": "http://new:8096", **fields})
+
+    assert response.status_code == 200
+    assert response.get_json()["ok"] is True
+    assert get_settings_manager().get("media_servers") == saved
+
+
 class TestSignInFollowsVerifySsl:
-    """Every sign-in endpoint hands the window's Verify SSL certificate switch to the sign-in call (#471)."""
+    """Every sign-in endpoint hands the typed fields and the Verify SSL switch to the sign-in call (#471)."""
 
     @pytest.mark.parametrize(("endpoint", "helper", "fields", "result"), _SIGN_IN_ENDPOINTS)
     @pytest.mark.parametrize(("sent", "expected"), [(False, False), (True, True), (None, True)])
-    def test_sign_in_passes_verify_ssl_when_the_switch_is_set_or_missing(
+    def test_sign_in_passes_the_typed_fields_and_the_switch(
         self, client, auth_headers, monkeypatch, endpoint, helper, fields, result, sent, expected
     ):
         seen: list[dict] = []
@@ -264,5 +279,28 @@ class TestSignInFollowsVerifySsl:
         response = client.post(endpoint, headers=auth_headers, json=body)
 
         assert response.status_code < 500
-        assert len(seen) == 1
+        assert seen == [{"base_url": "https://jf.lan:8920", **fields, "verify_ssl": expected}]
         assert seen[0]["verify_ssl"] is expected
+
+
+@pytest.mark.parametrize(
+    ("route", "body"),
+    [
+        ("emby/password", {"username": "admin"}),
+        ("jellyfin/password", {"username": "admin"}),
+        ("jellyfin/quick-connect/initiate", {}),
+        ("jellyfin/quick-connect/poll", {"secret": "s"}),
+        ("jellyfin/quick-connect/exchange", {"secret": "s"}),
+    ],
+)
+@pytest.mark.parametrize("url", ["http://nas..lan:8096", "http://[::1"])
+def test_an_address_that_cannot_be_parsed_is_a_json_answer_on_every_sign_in_route(
+    client, auth_headers, route, body, url
+):
+    response = client.post(f"/api/servers/auth/{route}", headers=auth_headers, json={"url": url, **body})
+
+    assert response.is_json
+    answer = response.get_json()
+    assert any(reason in answer["message"] for reason in ("Failed to parse", "InvalidURL"))
+    assert not answer.get("access_token")
+    assert not answer.get("authenticated")
