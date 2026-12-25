@@ -17,6 +17,13 @@ JOB_KIND_INTRO_CREDITS = "intro_credits"
 JOB_KIND_LOUDNESS = "loudness"
 JOB_KIND_VOICE = "voice"
 JOB_KINDS: tuple[str, ...] = (JOB_KIND_PREVIEWS, JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE)
+# What each kind is called wherever its name stands alone: a job's title, badge, filter or warning.
+JOB_KIND_LABELS: dict[str, str] = {
+    JOB_KIND_PREVIEWS: "Previews",
+    JOB_KIND_INTRO_CREDITS: "Intro & Credits",
+    JOB_KIND_LOUDNESS: "Plex loudness",
+    JOB_KIND_VOICE: "Plex voice activity",
+}
 # Kinds with their own runner and their own pause (a job pause of theirs is the user's, kept across Pause all and a
 # restart); preview jobs pause through the global flag.
 SELF_PAUSED_KINDS: frozenset[str] = frozenset({JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE})

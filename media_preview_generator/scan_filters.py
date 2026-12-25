@@ -111,10 +111,7 @@ def parse_added_at(value: Any, *, naive_is_utc: bool) -> datetime | None:
     """
     try:
         if isinstance(value, str):
-            # Emby/Jellyfin may emit seven fractional digits; Python 3.10
-            # accepts at most microsecond precision.
-            value = re.sub(r"(\.\d{6})\d+", r"\1", value.strip())
-            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            value = datetime.fromisoformat(value.strip())
         if not isinstance(value, datetime):
             return None
         if value.tzinfo is None and naive_is_utc:

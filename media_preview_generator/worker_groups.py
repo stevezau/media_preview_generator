@@ -42,18 +42,24 @@ def application_timezone() -> tzinfo:
 
 @lru_cache(maxsize=8)
 def _timezone_for_name(name: str) -> tzinfo:
-    if name:
+    # Linux also takes TZ as the path of a zone file, which ZoneInfo() refuses.
+    zone_files = ["/etc/localtime"]
+    if os.path.isabs(name):
+        zone_files.insert(0, name)
+    elif name:
         try:
             return ZoneInfo(name)
         except (ValueError, ZoneInfoNotFoundError):
             pass
-    try:
-        # A container bind mount can replace a symlink target's contents without
-        # changing its name. Read the mounted rules rather than infer an IANA name.
-        with open("/etc/localtime", "rb") as stream:
-            return ZoneInfo.from_file(stream, key="Local time")
-    except (OSError, ValueError, ZoneInfoNotFoundError):
-        return UTC
+    for path in zone_files:
+        try:
+            # A container bind mount can replace a symlink target's contents without
+            # changing its name. Read the mounted rules rather than infer an IANA name.
+            with open(path, "rb") as stream:
+                return ZoneInfo.from_file(stream, key="Local time")
+        except (OSError, ValueError, ZoneInfoNotFoundError):
+            continue
+    return UTC
 
 
 def local_now(now: datetime | None = None) -> datetime:
@@ -519,8 +525,11 @@ def groups_from_legacy(settings: dict, detected: list[dict] | None = None) -> li
         group_id = "legacy-gpu-" + hashlib.sha256(device.encode()).hexdigest()[:16]
         append(group_id, name[:80], "gpu", count, device, enabled)
 
-    cpu = settings.get("cpu_threads", 1)
-    cpu = int(cpu) if cpu not in (None, "") else 1
+    # As for the GPUs below: a count no group accepts would stop the upgrade, and with it the app.
+    try:
+        cpu = min(int(settings.get("cpu_threads", 1)), MAX_CPU_WORKERS)
+    except (TypeError, ValueError, OverflowError):
+        cpu = 1
     if cpu > 0:
         append("legacy-cpu", "CPU workers", "cpu", cpu, None, True)
     seen: set[str] = set()

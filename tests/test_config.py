@@ -5,10 +5,12 @@ Tests configuration loading, validation, path checking,
 FFmpeg detection, and environment-specific behavior.
 """
 
+import os
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from loguru import logger
 
 from media_preview_generator.config import (
     ConfigValidationError,
@@ -26,6 +28,13 @@ from media_preview_generator.config import (
     thread_totals_from_ui_settings,
     validate_processing_thread_totals,
 )
+from media_preview_generator.config.validation import (
+    PlexFolderLayout,
+    _validate_plex_config,
+    get_setting,
+    plex_folder_layout,
+)
+from media_preview_generator.worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
 
 
 @pytest.fixture(autouse=True)
@@ -41,44 +50,6 @@ def _isolate_config(tmp_path, monkeypatch):
     from media_preview_generator.config import clear_config_cache
 
     clear_config_cache()
-
-
-def _set_test_env(monkeypatch_or_patch_dict, args_ns):
-    """Convert a SimpleNamespace of 'CLI args' to environment variables.
-
-    Bridges old CLI-arg-based tests to the new settings.json/env-var model.
-    """
-    _field_to_env = {
-        "plex_url": "PLEX_URL",
-        "plex_token": "PLEX_TOKEN",
-        "plex_config_folder": "PLEX_CONFIG_FOLDER",
-        "plex_timeout": "PLEX_TIMEOUT",
-        "plex_libraries": "PLEX_LIBRARIES",
-        "plex_local_videos_path_mapping": "PLEX_LOCAL_VIDEOS_PATH_MAPPING",
-        "plex_videos_path_mapping": "PLEX_VIDEOS_PATH_MAPPING",
-        "plex_bif_frame_interval": "PLEX_BIF_FRAME_INTERVAL",
-        "thumbnail_quality": "THUMBNAIL_QUALITY",
-        "regenerate_thumbnails": "REGENERATE_THUMBNAILS",
-        "gpu_threads": "GPU_THREADS",
-        "cpu_threads": "CPU_THREADS",
-        "ffmpeg_threads": "FFMPEG_THREADS",
-        "tmp_folder": "TMP_FOLDER",
-        "log_level": "LOG_LEVEL",
-    }
-    env = {}
-    for field, env_key in _field_to_env.items():
-        val = getattr(args_ns, field, None)
-        if val is not None:
-            if isinstance(val, bool):
-                env[env_key] = "true" if val else "false"
-            else:
-                env[env_key] = str(val)
-    return env
-
-
-def _cli_args(**fields):
-    """The legacy "CLI args" namespace: every field unset except those given."""
-    return SimpleNamespace(**{"plex_url": None, "regenerate_thumbnails": False, **fields})
 
 
 class TestGetPathMappingPairs:
@@ -499,14 +470,14 @@ class TestIsPathExcluded:
         exclude = [{"value": "[invalid(regex", "type": "regex"}]
         assert is_path_excluded("/mnt/foo", exclude) is False
 
-    def test_is_path_excluded_first_match_wins(self):
-        """First matching rule excludes."""
+    def test_is_path_excluded_any_matching_rule_excludes(self):
         exclude = [
             {"value": "/mnt/media/archive", "type": "path"},
             {"value": r".*\.mkv$", "type": "regex"},
         ]
-        assert is_path_excluded("/mnt/media/archive/video.mkv", exclude) is True
-        assert is_path_excluded("/mnt/other/video.mkv", exclude) is True
+        assert is_path_excluded("/mnt/media/archive/video.srt", exclude) is True  # only the path rule
+        assert is_path_excluded("/mnt/other/video.mkv", exclude) is True  # only the regex rule
+        assert is_path_excluded("/mnt/other/video.srt", exclude) is False
 
 
 class TestPathToCanonicalLocal:
@@ -568,23 +539,19 @@ class TestPathToCanonicalLocal:
         assert path_to_canonical_local("/data_disk1/Movies/a.mkv", mappings) == "/data/Movies/a.mkv"
         assert path_to_canonical_local("/data_disk2/TV/b.mkv", mappings) == "/data/TV/b.mkv"
 
-    def test_first_match_wins_overlapping_prefixes(self):
-        """When multiple mappings could match, first matching row is used."""
-        # /data is before /data_disk1; path /data_disk1/... matches second row only
-        mappings = [
-            {
-                "plex_prefix": "/data",
-                "local_prefix": "/mnt/data",
-                "webhook_prefixes": [],
-            },
-            {
-                "plex_prefix": "/data_disk1",
-                "local_prefix": "/data",
-                "webhook_prefixes": [],
-            },
-        ]
-        assert path_to_canonical_local("/data/Movies/foo.mkv", mappings) == "/mnt/data/Movies/foo.mkv"
-        assert path_to_canonical_local("/data_disk1/Movies/foo.mkv", mappings) == "/data/Movies/foo.mkv"
+    @pytest.mark.parametrize(
+        ("rows", "expected"),
+        [
+            (["/data", "/data/tv"], "/mnt/data/tv/a.mkv"),
+            (["/data/tv", "/data"], "/mnt/shows/a.mkv"),
+        ],
+        ids=["wide-row-first", "narrow-row-first"],
+    )
+    def test_first_match_wins_overlapping_prefixes(self, rows, expected):
+        local = {"/data": "/mnt/data", "/data/tv": "/mnt/shows"}
+        mappings = [{"plex_prefix": row, "local_prefix": local[row], "webhook_prefixes": []} for row in rows]
+
+        assert path_to_canonical_local("/data/tv/a.mkv", mappings) == expected
 
     def test_case_sensitive_prefix_match(self):
         """Prefix matching is case-sensitive; /Data does not match plex_prefix /data."""
@@ -848,6 +815,7 @@ class TestDeriveLegacyPlexView:
                 "enabled": True,
                 "auth": {"token": "tok-a"},
                 "path_mappings": [{"plex_prefix": "/a", "local_prefix": "/mnt/a"}],
+                "exclude_paths": [{"value": "/a/Trailers", "type": "path"}],
             },
             {
                 "id": "plex-b",
@@ -857,12 +825,18 @@ class TestDeriveLegacyPlexView:
                 "enabled": True,
                 "auth": {"token": "tok-b"},
                 "path_mappings": [{"plex_prefix": "/b", "local_prefix": "/mnt/b"}],
+                "exclude_paths": [{"value": "/b/Trailers", "type": "path"}],
             },
         ]
         view = derive_legacy_plex_view(servers, server_id="plex-b")
         assert view["plex_url"] == "http://b:32400"
         assert view["plex_token"] == "tok-b"
         assert view["path_mappings"] == [{"plex_prefix": "/b", "local_prefix": "/mnt/b"}]
+        assert view["exclude_paths"] == [{"value": "/b/Trailers", "type": "path"}]
+        assert view["server_display_name"] == "Plex B"
+
+        # Without a pin, the first enabled Plex.
+        assert derive_legacy_plex_view(servers)["path_mappings"] == [{"plex_prefix": "/a", "local_prefix": "/mnt/a"}]
 
     def test_server_id_pin_unknown_falls_back_to_first_plex(self):
         """Unknown server_id must not raise — fall back to the first-enabled
@@ -909,136 +883,58 @@ class TestDeriveLegacyPlexView:
         )
         assert no_name["server_display_name"] == "plex-only"
 
-    def test_pinned_server_picks_its_own_path_mappings_in_multi_plex(self):
-        """When a job is pinned to plex-b, the derived view must carry
-        plex-b's path_mappings + exclude_paths, not plex-a's. Today's bug:
-        derive_legacy_plex_view called without server_id falls back to the
-        first Plex (plex-a), so a schedule pinned to plex-b silently runs
-        against plex-a's mappings.
-        """
-        servers = [
-            {
-                "id": "plex-a",
-                "type": "plex",
-                "name": "Plex A",
-                "url": "http://a",
-                "enabled": True,
-                "auth": {"token": "tok-a"},
-                "path_mappings": [{"plex_prefix": "/a/data", "local_prefix": "/mnt/a"}],
-                "exclude_paths": [{"value": "/a/Trailers", "type": "path"}],
-            },
-            {
-                "id": "plex-b",
-                "type": "plex",
-                "name": "Plex B",
-                "url": "http://b",
-                "enabled": True,
-                "auth": {"token": "tok-b"},
-                "path_mappings": [{"plex_prefix": "/b/data", "local_prefix": "/mnt/b"}],
-                "exclude_paths": [{"value": "/b/Trailers", "type": "path"}],
-            },
-        ]
-        view_pinned_b = derive_legacy_plex_view(servers, server_id="plex-b")
-        assert view_pinned_b["plex_url"] == "http://b"
-        assert view_pinned_b["path_mappings"] == [{"plex_prefix": "/b/data", "local_prefix": "/mnt/b"}]
-        assert view_pinned_b["exclude_paths"] == [{"value": "/b/Trailers", "type": "path"}]
-        assert view_pinned_b["server_display_name"] == "Plex B"
 
-        # Without pinning, falls back to the first enabled (plex-a's mappings).
-        view_unpinned = derive_legacy_plex_view(servers)
-        assert view_unpinned["path_mappings"] == [{"plex_prefix": "/a/data", "local_prefix": "/mnt/a"}]
+def _load(settings, **changes):
+    """Save ``changes`` over the settings, then load the config as a job would."""
+    from media_preview_generator.config import clear_config_cache
+
+    settings.apply_changes(changes)
+    clear_config_cache()
+    return load_config()
+
+
+def _load_errors(settings, **changes):
+    """The errors load_config raises with ``changes`` saved."""
+    with pytest.raises(ConfigValidationError) as refused:
+        _load(settings, **changes)
+    return refused.value.errors
+
+
+@pytest.fixture
+def plex_install(tmp_path, monkeypatch):
+    """A Plex-only install that loads: a real Plex folder, a faked FFmpeg and free space, saved settings."""
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    for name in ("PLEX_URL", "PLEX_TOKEN", "PLEX_CONFIG_FOLDER", "PLEX_LIBRARIES"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("media_preview_generator.config._resolve_ffmpeg_path", lambda: "/usr/bin/ffmpeg")
+    version = MagicMock(return_value=MagicMock(returncode=0, stdout="ffmpeg version 7.0.0"))
+    monkeypatch.setattr("media_preview_generator.config.subprocess.run", version)
+    # 1 GB free, so the working folder's space check doesn't depend on the machine.
+    free = SimpleNamespace(f_frsize=4096, f_bavail=1024 * 1024 * 250)
+    monkeypatch.setattr(os, "statvfs", lambda path: free, raising=False)
+    settings = get_settings_manager()
+    settings.apply_changes(
+        {
+            "plex_url": "http://localhost:32400",
+            "plex_token": "test_token",
+            "plex_config_folder": _plex_folder(tmp_path, *"0123456789abcdef"),
+            "cpu_threads": 1,
+        }
+    )
+    return settings
 
 
 class TestLoadConfig:
     """Test configuration loading and validation."""
 
-    @patch("shutil.which")
-    @patch("subprocess.run")
-    @patch("os.path.exists")
-    @patch("os.path.isdir")
-    @patch("os.listdir")
-    @patch("os.access")
-    @patch("os.statvfs", create=True)
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_all_required_present(
-        self,
-        mock_logging,
-        mock_statvfs,
-        mock_access,
-        mock_listdir,
-        mock_isdir,
-        mock_exists,
-        mock_run,
-        mock_which,
-    ):
-        """Test that valid config loads successfully."""
-        # Mock FFmpeg
-        mock_which.return_value = "/usr/bin/ffmpeg"
-        mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 7.0.0")
+    def test_load_config_all_required_present(self, plex_install, tmp_path):
+        config = _load(plex_install, tmp_folder=str(tmp_path))
 
-        # Mock file system - need to handle nested directory checks
-        def mock_exists_fn(path):
-            return True
-
-        def mock_listdir_fn(path):
-            # Check the specific path to determine what to return
-            if "tmp" in path or path.startswith("/tmp"):
-                # Tmp folder should be empty or not exist
-                return []
-            elif path.endswith("/localhost") or "/localhost" in path and not path.endswith("Media"):
-                # Inside localhost directory - return hex folders
-                return [
-                    "0",
-                    "1",
-                    "2",
-                    "3",
-                    "4",
-                    "5",
-                    "6",
-                    "7",
-                    "8",
-                    "9",
-                    "a",
-                    "b",
-                    "c",
-                    "d",
-                    "e",
-                    "f",
-                ]
-            elif path.endswith("/Media"):
-                # Inside Media directory - return localhost
-                return ["localhost"]
-            else:
-                # Top-level Plex directory - return standard folders
-                return ["Cache", "Media", "Metadata", "Plug-ins", "Logs"]
-
-        mock_exists.side_effect = mock_exists_fn
-        mock_isdir.return_value = True
-        mock_listdir.side_effect = mock_listdir_fn
-        mock_access.return_value = True
-
-        # Mock disk space
-        statvfs_result = MagicMock()
-        statvfs_result.f_frsize = 4096
-        statvfs_result.f_bavail = 1024 * 1024 * 250  # 1GB+ free
-        mock_statvfs.return_value = statvfs_result
-
-        args = _cli_args(
-            plex_url="http://localhost:32400",
-            plex_token="test_token",
-            plex_config_folder="/config/plex/Library/Application Support/Plex Media Server",
-            plex_timeout=60,
-            tmp_folder="/tmp/media_preview_generator",
-        )
-
-        env = _set_test_env(None, args)
-        with patch.dict("os.environ", env, clear=False):
-            config = load_config()
-
-        assert config is not None
         assert config.plex_url == "http://localhost:32400"
         assert config.plex_token == "test_token"
         assert config.plex_verify_ssl is True
+        assert config.tmp_folder == str(tmp_path)
 
     # Workers on a node aren't in gpu_threads / cpu_threads (this app's own pool) but run jobs: no warning then.
     @pytest.mark.parametrize(
@@ -1054,325 +950,71 @@ class TestLoadConfig:
         ],
         ids=["no-workers-anywhere", "workers-only-on-a-node"],
     )  # fmt: skip
-    @patch("shutil.which")
-    @patch("subprocess.run")
-    @patch("os.path.exists")
-    @patch("os.path.isdir")
-    @patch("os.listdir")
-    @patch("os.access")
-    @patch("os.statvfs", create=True)
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_succeeds_when_both_cpu_and_gpu_zero(
-        self,
-        mock_logging,
-        mock_statvfs,
-        mock_access,
-        mock_listdir,
-        mock_isdir,
-        mock_exists,
-        mock_run,
-        mock_which,
-        worker_groups,
-        warned,
-        loguru_caplog,
-    ):
+    def test_load_config_succeeds_when_both_cpu_and_gpu_zero(self, plex_install, worker_groups, warned, loguru_caplog):
         """Both CPU and GPU totals zero must return a valid Config (not crash/exit)."""
-        from media_preview_generator.config import clear_config_cache
-        from media_preview_generator.web.settings_manager import get_settings_manager
+        gpu = {"device": "/dev/dri/foo", "name": "GPU", "type": "vaapi", "enabled": True, "workers": 0}
+        groups = {"worker_groups": worker_groups} if worker_groups else {}
 
-        mock_which.return_value = "/usr/bin/ffmpeg"
-        mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 7.0.0")
+        config = _load(plex_install, cpu_threads=0, gpu_config=[{**gpu, "ffmpeg_threads": 2}], **groups)
 
-        def mock_exists_fn(path):
-            return True
-
-        def mock_listdir_fn(path):
-            if "tmp" in path or path.startswith("/tmp"):
-                return []
-            if path.endswith("/localhost") or ("/localhost" in path and not path.endswith("Media")):
-                return list("0123456789abcdef")
-            if path.endswith("/Media"):
-                return ["localhost"]
-            return ["Cache", "Media", "Metadata", "Plug-ins", "Logs"]
-
-        mock_exists.side_effect = mock_exists_fn
-        mock_isdir.return_value = True
-        mock_listdir.side_effect = mock_listdir_fn
-        mock_access.return_value = True
-        statvfs_result = MagicMock()
-        statvfs_result.f_frsize = 4096
-        statvfs_result.f_bavail = 1024 * 1024 * 250
-        mock_statvfs.return_value = statvfs_result
-
-        sm = get_settings_manager()
-        sm.apply_changes(
-            {
-                "plex_url": "http://localhost:32400",
-                "plex_token": "test_token",
-                "plex_config_folder": ("/config/plex/Library/Application Support/Plex Media Server"),
-                "cpu_threads": 0,
-                "gpu_config": [
-                    {
-                        "device": "/dev/dri/foo",
-                        "name": "GPU",
-                        "type": "vaapi",
-                        "enabled": True,
-                        "workers": 0,
-                        "ffmpeg_threads": 2,
-                    }
-                ],
-                **({"worker_groups": worker_groups} if worker_groups else {}),
-            }
-        )
-        clear_config_cache()
-
-        config = load_config()
-        assert config is not None
         assert config.gpu_threads == 0
         assert config.cpu_threads == 0
         assert ("Jobs stay pending" in loguru_caplog.text) is warned
 
-    @pytest.mark.parametrize("over", [0, 1], ids=["at-maximum", "one-above"])
-    @patch("shutil.which")
-    @patch("subprocess.run")
-    @patch("os.path.exists", return_value=True)
-    @patch("os.path.isdir", return_value=True)
-    @patch("os.listdir")
-    @patch("os.access", return_value=True)
-    @patch("os.statvfs", create=True)
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_cpu_threads_limit_is_max_cpu_threads(
-        self,
-        mock_logging,
-        mock_statvfs,
-        mock_access,
-        mock_listdir,
-        mock_isdir,
-        mock_exists,
-        mock_run,
-        mock_which,
-        over,
-    ):
+    def test_load_config_accepts_the_most_cpu_threads(self, plex_install):
         """The saved-count limit the web routes enforce is the one load_config enforces, so a saved maximum loads."""
-        from media_preview_generator.config import MAX_CPU_THREADS, ConfigValidationError, clear_config_cache
-        from media_preview_generator.web.settings_manager import get_settings_manager
+        assert _load(plex_install, cpu_threads=MAX_CPU_WORKERS).cpu_threads == MAX_CPU_WORKERS
 
-        mock_which.return_value = "/usr/bin/ffmpeg"
-        mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 7.0.0")
+    @pytest.mark.parametrize(
+        ("changes", "message"),
+        [
+            ({"cpu_threads": MAX_CPU_WORKERS + 1},
+             f"CPU workers must be between 0 and {MAX_CPU_WORKERS} (it is {MAX_CPU_WORKERS + 1})."),
+            ({"gpu_threads": 70}, f"GPU workers must be between 0 and {MAX_GPU_WORKERS} (it is 70)."),
+            ({"ffmpeg_threads": 50}, "FFmpeg threads must be between 0 and 32 (it is 50)."),
+            ({"plex_bif_frame_interval": 100}, "The preview interval must be between 1 and 60 seconds (it is 100)."),
+            ({"sort_by": "bogus"},
+             "SORT_BY must be one of ['default', 'newest', 'oldest', 'random'] or empty (got: bogus)"),
+        ],
+        ids=["cpu-workers", "gpu-workers", "ffmpeg-threads", "interval", "sort-by"],
+    )  # fmt: skip
+    def test_load_config_names_the_one_value_out_of_range(self, plex_install, changes, message):
+        assert _load_errors(plex_install, **changes) == [message]
 
-        def mock_listdir_fn(path):
-            if "tmp" in path or path.startswith("/tmp"):
-                return []
-            if path.endswith("/localhost") or ("/localhost" in path and not path.endswith("Media")):
-                return list("0123456789abcdef")
-            if path.endswith("/Media"):
-                return ["localhost"]
-            return ["Cache", "Media", "Metadata", "Plug-ins", "Logs"]
-
-        mock_listdir.side_effect = mock_listdir_fn
-        mock_statvfs.return_value = MagicMock(f_frsize=4096, f_bavail=1024 * 1024 * 250)
-        get_settings_manager().apply_changes(
-            {
-                "plex_url": "http://localhost:32400",
-                "plex_token": "test_token",
-                "plex_config_folder": "/config/plex/Library/Application Support/Plex Media Server",
-                "cpu_threads": MAX_CPU_THREADS + over,
-            }
-        )
-        clear_config_cache()
-
-        if over:
-            with pytest.raises(ConfigValidationError):
-                load_config()
-        else:
-            assert load_config().cpu_threads == MAX_CPU_THREADS
-
-    @patch("shutil.which")
-    @patch("subprocess.run")
-    @patch("os.path.exists")
-    @patch("os.path.isdir")
-    @patch("os.listdir")
-    @patch("os.access")
-    @patch("os.statvfs", create=True)
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_scan_workers_default_auto_and_clamp(
-        self,
-        mock_logging,
-        mock_statvfs,
-        mock_access,
-        mock_listdir,
-        mock_isdir,
-        mock_exists,
-        mock_run,
-        mock_which,
-    ):
+    def test_load_config_scan_workers_default_auto_and_clamp(self, plex_install):
         """scan_workers: missing→0 (Auto), explicit kept, out-of-range clamped."""
-        from media_preview_generator.config import clear_config_cache
-        from media_preview_generator.web.settings_manager import get_settings_manager
+        assert _load(plex_install).scan_workers == 0
+        assert _load(plex_install, scan_workers=64).scan_workers == 64
+        assert _load(plex_install, scan_workers=9999).scan_workers == 256
+        assert _load(plex_install, scan_workers=-5).scan_workers == 0
 
-        mock_which.return_value = "/usr/bin/ffmpeg"
-        mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 7.0.0")
-
-        def mock_listdir_fn(path):
-            if "tmp" in path or path.startswith("/tmp"):
-                return []
-            if path.endswith("/localhost") or ("/localhost" in path and not path.endswith("Media")):
-                return list("0123456789abcdef")
-            if path.endswith("/Media"):
-                return ["localhost"]
-            return ["Cache", "Media", "Metadata", "Plug-ins", "Logs"]
-
-        mock_exists.side_effect = lambda path: True
-        mock_isdir.return_value = True
-        mock_listdir.side_effect = mock_listdir_fn
-        mock_access.return_value = True
-        statvfs_result = MagicMock()
-        statvfs_result.f_frsize = 4096
-        statvfs_result.f_bavail = 1024 * 1024 * 250
-        mock_statvfs.return_value = statvfs_result
-
-        base = {
-            "plex_url": "http://localhost:32400",
-            "plex_token": "test_token",
-            "plex_config_folder": "/config/plex/Library/Application Support/Plex Media Server",
-            "cpu_threads": 1,
-        }
-        sm = get_settings_manager()
-
-        # Missing key → Auto sentinel 0 (orchestrator resolves it).
-        sm.apply_changes(dict(base))
-        clear_config_cache()
-        assert load_config().scan_workers == 0
-
-        # Explicit value preserved.
-        sm.apply_changes({**base, "scan_workers": 64})
-        clear_config_cache()
-        assert load_config().scan_workers == 64
-
-        # Above the ceiling clamps to 256.
-        sm.apply_changes({**base, "scan_workers": 9999})
-        clear_config_cache()
-        assert load_config().scan_workers == 256
-
-        # Negative garbage falls back to Auto.
-        sm.apply_changes({**base, "scan_workers": -5})
-        clear_config_cache()
-        assert load_config().scan_workers == 0
-
-    @patch("shutil.which")
-    @patch("subprocess.run")
-    @patch("os.path.exists")
-    @patch("os.path.isdir")
-    @patch("os.listdir")
-    @patch("os.access")
-    @patch("os.statvfs", create=True)
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_routing_rules_take_each_saved_switch_else_its_default(
-        self,
-        mock_logging,
-        mock_statvfs,
-        mock_access,
-        mock_listdir,
-        mock_isdir,
-        mock_exists,
-        mock_run,
-        mock_which,
-    ):
+    def test_load_config_routing_rules_take_each_saved_switch_else_its_default(self, plex_install):
         """Config holds every rule's switch: a saved true or false, else the rule's default."""
-        from media_preview_generator.config import clear_config_cache
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        mock_which.return_value = "/usr/bin/ffmpeg"
-        mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 7.0.0")
-        mock_exists.side_effect = lambda path: True
-        mock_isdir.return_value = True
-        mock_listdir.side_effect = lambda path: [] if "tmp" in path else ["Cache", "Media", "Metadata"]
-        mock_access.return_value = True
-        mock_statvfs.return_value = MagicMock(f_frsize=4096, f_bavail=1024 * 1024 * 250)
-        base = {
-            "plex_url": "http://localhost:32400",
-            "plex_token": "test_token",
-            "plex_config_folder": "/config/plex/Library/Application Support/Plex Media Server",
-            "cpu_threads": 1,
-        }
-        sm = get_settings_manager()
-
         defaults = {"dolby_vision": True, "hdr": False}
+        assert _load(plex_install).routing_rules == defaults
         for saved, expected in (
-            (None, defaults),
             ("hdr", defaults),
             ({"dolby_vision": False, "hdr": True, "gone": True}, {"dolby_vision": False, "hdr": True}),
             ({"dolby_vision": "false", "hdr": 1}, defaults),
         ):
-            sm.apply_changes(dict(base) if saved is None else {**base, "routing_rules": saved})
-            clear_config_cache()
-            assert load_config().routing_rules == expected, saved
+            assert _load(plex_install, routing_rules=saved).routing_rules == expected, saved
 
-    @patch("shutil.which")
-    @patch("subprocess.run")
-    @patch("os.path.exists")
-    @patch("os.path.isdir")
-    @patch("os.access")
-    @patch("os.statvfs", create=True)
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_succeeds_when_only_emby_configured(
-        self,
-        mock_logging,
-        mock_statvfs,
-        mock_access,
-        mock_isdir,
-        mock_exists,
-        mock_run,
-        mock_which,
-    ):
-        """An install with only an Emby/Jellyfin server (no Plex) must boot.
+    def test_load_config_succeeds_when_only_emby_configured(self, plex_install):
+        """An install with only an Emby/Jellyfin server (no Plex) must boot: Plex settings aren't asked for."""
+        emby = {
+            "id": "emby-1",
+            "type": "emby",
+            "name": "My Emby",
+            "url": "http://emby:8096",
+            "enabled": True,
+            "auth": {"method": "api_key", "api_key": "secret"},
+            "verify_ssl": True,
+            "timeout": 30,
+        }
 
-        Before the fix, _validate_plex_config unconditionally demanded
-        PLEX_URL / PLEX_TOKEN / PLEX_CONFIG_FOLDER and an Emby-only user could
-        not start the app. The new logic skips Plex validation when there is
-        no Plex entry in media_servers and no legacy plex_* globals.
-        """
-        from media_preview_generator.config import clear_config_cache
-        from media_preview_generator.web.settings_manager import get_settings_manager
+        config = _load(plex_install, plex_url="", plex_token="", plex_config_folder="", media_servers=[emby])
 
-        mock_which.return_value = "/usr/bin/ffmpeg"
-        mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 7.0.0")
-        mock_exists.return_value = True
-        mock_isdir.return_value = True
-        mock_access.return_value = True
-        statvfs_result = MagicMock()
-        statvfs_result.f_frsize = 4096
-        statvfs_result.f_bavail = 1024 * 1024 * 250
-        mock_statvfs.return_value = statvfs_result
-
-        sm = get_settings_manager()
-        sm.apply_changes(
-            {
-                "plex_url": "",
-                "plex_token": "",
-                "plex_config_folder": "",
-                "media_servers": [
-                    {
-                        "id": "emby-1",
-                        "type": "emby",
-                        "name": "My Emby",
-                        "url": "http://emby:8096",
-                        "enabled": True,
-                        "auth": {"method": "api_key", "api_key": "secret"},
-                        "verify_ssl": True,
-                        "timeout": 30,
-                    }
-                ],
-                "cpu_threads": 1,
-            }
-        )
-        clear_config_cache()
-
-        with patch.dict("os.environ", {}, clear=True):
-            config = load_config()
-        assert config is not None
         assert config.cpu_threads == 1
-        # Plex fields should remain empty (no Plex configured) — but no error.
         assert config.plex_url == ""
         assert config.plex_token == ""
 
@@ -1385,61 +1027,28 @@ class TestLoadConfig:
         ],
         ids=["sign-in-token-left-in-settings", "plex-token-env-var", "plex-url-env-var"],
     )
-    @patch("shutil.which", return_value="/usr/bin/ffmpeg")
-    @patch("subprocess.run")
-    @patch("os.path.exists", return_value=True)
-    @patch("os.path.isdir", return_value=True)
-    @patch("os.access", return_value=True)
-    @patch("os.statvfs", create=True)
-    @patch("media_preview_generator.logging_config.setup_logging")
     def test_load_config_succeeds_when_plex_removed_but_leftover_plex_values(
-        self,
-        mock_logging,
-        mock_statvfs,
-        mock_access,
-        mock_isdir,
-        mock_exists,
-        mock_run,
-        mock_which,
-        settings_token,
-        env,
+        self, plex_install, monkeypatch, settings_token, env
     ):
         """#459: a Jellyfin-only install with a leftover Plex token or URL must still load.
 
         Sign in with Plex writes a flat plex_token that survives deleting the Plex
         server, and the Unraid template seeds PLEX_TOKEN / PLEX_URL env vars.
         """
-        from media_preview_generator.config import clear_config_cache
-        from media_preview_generator.web.settings_manager import get_settings_manager
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        jellyfin = {
+            "id": "jf-1",
+            "type": "jellyfin",
+            "name": "My Jellyfin",
+            "url": "http://jellyfin:8096",
+            "enabled": True,
+            "auth": {"method": "api_key", "api_key": "secret"},
+        }
 
-        mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 7.0.0")
-        statvfs_result = MagicMock()
-        statvfs_result.f_frsize = 4096
-        statvfs_result.f_bavail = 1024 * 1024 * 250
-        mock_statvfs.return_value = statvfs_result
-
-        get_settings_manager().apply_changes(
-            {
-                "plex_url": "",
-                "plex_token": settings_token,
-                "plex_config_folder": "",
-                "media_servers": [
-                    {
-                        "id": "jf-1",
-                        "type": "jellyfin",
-                        "name": "My Jellyfin",
-                        "url": "http://jellyfin:8096",
-                        "enabled": True,
-                        "auth": {"method": "api_key", "api_key": "secret"},
-                    }
-                ],
-                "cpu_threads": 1,
-            }
+        config = _load(
+            plex_install, plex_url="", plex_token=settings_token, plex_config_folder="", media_servers=[jellyfin]
         )
-        clear_config_cache()
-
-        with patch.dict("os.environ", env, clear=True):
-            config = load_config()
 
         assert config.cpu_threads == 1
 
@@ -1447,673 +1056,78 @@ class TestLoadConfig:
         ("sort_by", "expected"),
         [("newest", "newest"), ("oldest", "oldest"), ("random", "random"), ("default", "default"), ("", "newest")],
     )
-    @patch("shutil.which")
-    @patch("subprocess.run")
-    @patch("os.path.exists")
-    @patch("os.path.isdir")
-    @patch("os.listdir")
-    @patch("os.access")
-    @patch("os.statvfs", create=True)
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_accepts_processing_order(
-        self,
-        mock_logging,
-        mock_statvfs,
-        mock_access,
-        mock_listdir,
-        mock_isdir,
-        mock_exists,
-        mock_run,
-        mock_which,
-        sort_by,
-        expected,
-    ):
+    def test_load_config_accepts_processing_order(self, plex_install, sort_by, expected):
         """Explicit default and legacy empty values keep distinct meanings."""
-        from media_preview_generator.config import clear_config_cache
-        from media_preview_generator.web.settings_manager import get_settings_manager
+        assert _load(plex_install, sort_by=sort_by).sort_by == expected
 
-        mock_which.return_value = "/usr/bin/ffmpeg"
-        mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 7.0.0")
-        mock_exists.return_value = True
-        mock_isdir.return_value = True
-        mock_listdir.side_effect = lambda path: (
-            []
-            if "tmp" in path or path.startswith("/tmp")
-            else list("0123456789abcdef")
-            if path.endswith("/localhost")
-            else ["localhost"]
-            if path.endswith("/Media")
-            else ["Cache", "Media", "Metadata", "Plug-ins", "Logs"]
-        )
-        mock_access.return_value = True
-        statvfs_result = MagicMock()
-        statvfs_result.f_frsize = 4096
-        statvfs_result.f_bavail = 1024 * 1024 * 250
-        mock_statvfs.return_value = statvfs_result
+    @pytest.mark.parametrize(
+        ("missing", "message"),
+        [
+            ("plex_url", "The Plex URL is required. Enter it on the Servers page, Connection tab."),
+            ("plex_token", "The Plex token is required. Enter it on the Servers page, Connection tab."),
+            ("plex_config_folder", "The Plex config folder is required. Enter it on the Servers page, Connection tab."),
+        ],
+    )
+    def test_load_config_refuses_when_a_required_field_is_missing(self, plex_install, missing, message):
+        assert _load_errors(plex_install, **{missing: ""}) == [message]
 
-        sm = get_settings_manager()
-        sm.apply_changes(
-            {
-                "plex_url": "http://localhost:32400",
-                "plex_token": "test_token",
-                "plex_config_folder": "/config/plex/Library/Application Support/Plex Media Server",
-                "sort_by": sort_by,
-            }
-        )
-        clear_config_cache()
+    def test_load_config_invalid_path(self, plex_install, tmp_path):
+        folder = str(tmp_path / "nonexistent")
 
-        config = load_config()
-        assert config.sort_by == expected
+        errors = _load_errors(plex_install, plex_config_folder=folder)
 
-    @patch("shutil.which")
-    @patch("subprocess.run")
-    @patch("os.path.exists")
-    @patch("os.path.isdir")
-    @patch("os.listdir")
-    @patch("os.access")
-    @patch("os.statvfs", create=True)
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_rejects_invalid_sort_by(
-        self,
-        mock_logging,
-        mock_statvfs,
-        mock_access,
-        mock_listdir,
-        mock_isdir,
-        mock_exists,
-        mock_run,
-        mock_which,
-    ):
-        """sort_by values outside the enum must raise ConfigValidationError."""
-        from media_preview_generator.config import clear_config_cache
-        from media_preview_generator.web.settings_manager import get_settings_manager
+        assert len(errors) == 1
+        assert errors[0].startswith(f"The Plex config folder ({folder}) does not exist")
 
-        mock_which.return_value = "/usr/bin/ffmpeg"
-        mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 7.0.0")
-        mock_exists.return_value = True
-        mock_isdir.return_value = True
-        mock_listdir.side_effect = lambda path: (
-            []
-            if "tmp" in path or path.startswith("/tmp")
-            else list("0123456789abcdef")
-            if path.endswith("/localhost")
-            else ["localhost"]
-            if path.endswith("/Media")
-            else ["Cache", "Media", "Metadata", "Plug-ins", "Logs"]
-        )
-        mock_access.return_value = True
-        statvfs_result = MagicMock()
-        statvfs_result.f_frsize = 4096
-        statvfs_result.f_bavail = 1024 * 1024 * 250
-        mock_statvfs.return_value = statvfs_result
+    def test_load_config_invalid_plex_structure(self, plex_install, tmp_path):
+        """A folder that isn't Plex's stops the load and says what was found there instead."""
+        folder = _plex_folder(tmp_path / "other", inside="random")
 
-        sm = get_settings_manager()
-        sm.apply_changes(
-            {
-                "plex_url": "http://localhost:32400",
-                "plex_token": "test_token",
-                "plex_config_folder": "/config/plex/Library/Application Support/Plex Media Server",
-                "sort_by": "bogus",
-            }
-        )
-        clear_config_cache()
+        errors = _load_errors(plex_install, plex_config_folder=folder)
 
-        with pytest.raises(ConfigValidationError):
-            load_config()
+        assert len(errors) == 1
+        assert "Found: ['random']" in errors[0]
 
-    @pytest.mark.parametrize("missing", ["plex_url", "plex_token", "plex_config_folder"])
-    @patch("shutil.which")
-    @patch("media_preview_generator.config.load_dotenv")
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_refuses_when_a_required_field_is_missing(
-        self, mock_logging, mock_load_dotenv, mock_which, missing
-    ):
-        mock_which.return_value = "/usr/bin/ffmpeg"
-        # Prevent load_dotenv from repopulating os.environ so missing_params is triggered
-        mock_load_dotenv.return_value = None
+    def test_load_config_tmp_folder_auto_creation(self, plex_install, tmp_path):
+        work = tmp_path / "work"
 
-        fields = {
-            "plex_url": "http://localhost:32400",
-            "plex_token": "token",
-            "plex_config_folder": "/config/plex",
-        }
-        fields[missing] = None
-        args = _cli_args(**fields)
+        config = _load(plex_install, tmp_folder=str(work))
 
-        env = _set_test_env(None, args)
-        with patch.dict("os.environ", env, clear=False):
-            with pytest.raises(ConfigValidationError):
-                load_config()
-
-    @patch("shutil.which")
-    @patch("subprocess.run")
-    @patch("os.path.exists")
-    @patch("media_preview_generator.config.load_dotenv")
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_invalid_path(self, mock_logging, mock_load_dotenv, mock_exists, mock_run, mock_which):
-        """Test error when config folder doesn't exist."""
-        mock_which.return_value = "/usr/bin/ffmpeg"
-        mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 7.0.0")
-        mock_exists.return_value = False
-
-        args = _cli_args(plex_url="http://localhost:32400", plex_token="token", plex_config_folder="/nonexistent/path")
-
-        env = _set_test_env(None, args)
-        with patch.dict("os.environ", env, clear=False):
-            with pytest.raises(ConfigValidationError):
-                load_config()
-
-    @patch("shutil.which")
-    @patch("subprocess.run")
-    @patch("os.listdir")
-    @patch("os.path.isdir")
-    @patch("os.path.exists")
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_invalid_plex_structure(
-        self, mock_logging, mock_exists, mock_isdir, mock_listdir, mock_run, mock_which
-    ):
-        """Test error when folder doesn't have Plex structure."""
-        mock_which.return_value = "/usr/bin/ffmpeg"
-        mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 7.0.0")
-        mock_exists.return_value = True
-        mock_isdir.return_value = True
-        mock_listdir.return_value = ["random", "folders"]  # Missing Cache and Media
-
-        args = _cli_args(plex_url="http://localhost:32400", plex_token="token", plex_config_folder="/wrong/folder")
-
-        env = _set_test_env(None, args)
-        with patch.dict("os.environ", env, clear=False):
-            with pytest.raises(ConfigValidationError):
-                load_config()
-
-    @patch("shutil.which")
-    @patch("subprocess.run")
-    @patch("os.statvfs", create=True)
-    @patch("os.access")
-    @patch("os.listdir")
-    @patch("os.path.isdir")
-    @patch("os.path.exists")
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_validates_numeric_ranges(
-        self,
-        mock_logging,
-        mock_exists,
-        mock_isdir,
-        mock_listdir,
-        mock_access,
-        mock_statvfs,
-        mock_run,
-        mock_which,
-    ):
-        """Test validation of numeric ranges."""
-        mock_which.return_value = "/usr/bin/ffmpeg"
-        mock_run.return_value = MagicMock(returncode=0)
-        mock_exists.return_value = True
-        mock_isdir.return_value = True
-        mock_listdir.side_effect = lambda path: (
-            ["Cache", "Media"] if "Plex Media Server" in path else ["0", "1", "2", "a", "b", "c"]
-        )
-        mock_access.return_value = True
-        statvfs_result = MagicMock()
-        statvfs_result.f_frsize = 4096
-        statvfs_result.f_bavail = 1024 * 1024 * 250
-        mock_statvfs.return_value = statvfs_result
-
-        args = SimpleNamespace(
-            plex_url="http://localhost:32400",
-            plex_token="token",
-            plex_config_folder=("/config/plex/Library/Application Support/Plex Media Server"),
-            plex_timeout=None,
-            plex_libraries=None,
-            plex_local_videos_path_mapping=None,
-            plex_videos_path_mapping=None,
-            plex_bif_frame_interval=100,  # Invalid: > 60
-            thumbnail_quality=None,
-            regenerate_thumbnails=False,
-            gpu_threads=None,
-            cpu_threads=None,
-            gpu_config=None,
-            tmp_folder="/tmp/media_preview_generator",
-            log_level=None,
-        )
-
-        env = _set_test_env(None, args)
-        with patch.dict("os.environ", env, clear=False):
-            with pytest.raises(ConfigValidationError):
-                load_config()
-
-    @patch("shutil.which")
-    @patch("subprocess.run")
-    @patch("os.statvfs", create=True)
-    @patch("os.access")
-    @patch("os.listdir")
-    @patch("os.path.isdir")
-    @patch("os.path.exists")
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_validates_thread_counts(
-        self,
-        mock_logging,
-        mock_exists,
-        mock_isdir,
-        mock_listdir,
-        mock_access,
-        mock_statvfs,
-        mock_run,
-        mock_which,
-    ):
-        """Test validation of thread counts."""
-        mock_which.return_value = "/usr/bin/ffmpeg"
-        mock_run.return_value = MagicMock(returncode=0)
-        mock_exists.return_value = True
-        mock_isdir.return_value = True
-        mock_listdir.side_effect = lambda path: (
-            ["Cache", "Media"] if "Plex Media Server" in path else ["0", "1", "a", "b"]
-        )
-        mock_access.return_value = True
-        statvfs_result = MagicMock()
-        statvfs_result.f_frsize = 4096
-        statvfs_result.f_bavail = 1024 * 1024 * 250
-        mock_statvfs.return_value = statvfs_result
-
-        args = SimpleNamespace(
-            plex_url="http://localhost:32400",
-            plex_token="token",
-            plex_config_folder=("/config/plex/Library/Application Support/Plex Media Server"),
-            plex_timeout=None,
-            plex_libraries=None,
-            plex_local_videos_path_mapping=None,
-            plex_videos_path_mapping=None,
-            plex_bif_frame_interval=None,
-            thumbnail_quality=None,
-            regenerate_thumbnails=False,
-            gpu_threads=70,  # Invalid: > 64
-            cpu_threads=None,
-            gpu_config=None,
-            tmp_folder="/tmp/media_preview_generator",
-            log_level=None,
-        )
-
-        env = _set_test_env(None, args)
-        with patch.dict("os.environ", env, clear=False):
-            with pytest.raises(ConfigValidationError):
-                load_config()
-
-    @patch("shutil.which")
-    @patch("subprocess.run")
-    @patch("os.statvfs", create=True)
-    @patch("os.access")
-    @patch("os.listdir")
-    @patch("os.path.isdir")
-    @patch("os.path.exists")
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_validates_ffmpeg_threads(
-        self,
-        mock_logging,
-        mock_exists,
-        mock_isdir,
-        mock_listdir,
-        mock_access,
-        mock_statvfs,
-        mock_run,
-        mock_which,
-    ):
-        """Test validation rejects ffmpeg_threads outside 0-32."""
-        mock_which.return_value = "/usr/bin/ffmpeg"
-        mock_run.return_value = MagicMock(returncode=0)
-        mock_exists.return_value = True
-        mock_isdir.return_value = True
-        mock_listdir.side_effect = lambda path: (
-            ["Cache", "Media"] if "Plex Media Server" in path else ["0", "1", "a", "b"]
-        )
-        mock_access.return_value = True
-        statvfs_result = MagicMock()
-        statvfs_result.f_frsize = 4096
-        statvfs_result.f_bavail = 1024 * 1024 * 250
-        mock_statvfs.return_value = statvfs_result
-
-        args = SimpleNamespace(
-            plex_url="http://localhost:32400",
-            plex_token="token",
-            plex_config_folder=("/config/plex/Library/Application Support/Plex Media Server"),
-            plex_timeout=None,
-            plex_libraries=None,
-            plex_local_videos_path_mapping=None,
-            plex_videos_path_mapping=None,
-            plex_bif_frame_interval=None,
-            thumbnail_quality=None,
-            regenerate_thumbnails=False,
-            gpu_threads=None,
-            cpu_threads=None,
-            ffmpeg_threads=50,  # Invalid: > 32
-            gpu_config=None,
-            tmp_folder="/tmp/media_preview_generator",
-            log_level=None,
-        )
-
-        env = _set_test_env(None, args)
-        with patch.dict("os.environ", env, clear=False):
-            with pytest.raises(ConfigValidationError):
-                load_config()
-
-    @patch("shutil.which")
-    @patch("subprocess.run")
-    @patch("os.statvfs", create=True)
-    @patch("os.access")
-    @patch("os.listdir")
-    @patch("os.path.isdir")
-    @patch("os.path.exists")
-    @patch("os.makedirs")
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_tmp_folder_auto_creation(
-        self,
-        mock_logging,
-        mock_makedirs,
-        mock_exists,
-        mock_isdir,
-        mock_listdir,
-        mock_access,
-        mock_statvfs,
-        mock_run,
-        mock_which,
-    ):
-        """Test that temp folder is auto-created if it doesn't exist."""
-        mock_which.return_value = "/usr/bin/ffmpeg"
-        mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 7.0.0")
-
-        # Mock that tmp_folder doesn't exist initially, but plex_config_folder does
-        def mock_exists_side_effect(path):
-            if path == "/tmp/media_preview_generator":
-                return False  # tmp folder doesn't exist
-            return True  # other paths exist
-
-        def mock_listdir_fn(path):
-            if "tmp" in path or path.startswith("/tmp"):
-                return []
-            elif path.endswith("/localhost") or "/localhost" in path and not path.endswith("Media"):
-                return [
-                    "0",
-                    "1",
-                    "2",
-                    "3",
-                    "4",
-                    "5",
-                    "6",
-                    "7",
-                    "8",
-                    "9",
-                    "a",
-                    "b",
-                    "c",
-                    "d",
-                    "e",
-                    "f",
-                ]
-            elif path.endswith("/Media"):
-                return ["localhost"]
-            else:
-                return ["Cache", "Media", "Metadata", "Plug-ins", "Logs"]
-
-        mock_exists.side_effect = mock_exists_side_effect
-        mock_isdir.return_value = True
-        mock_listdir.side_effect = mock_listdir_fn
-        mock_access.return_value = True
-
-        # Mock statvfs for disk space check
-        mock_stat = MagicMock()
-        mock_stat.f_frsize = 4096
-        mock_stat.f_bavail = 1024 * 1024  # Plenty of space
-        mock_statvfs.return_value = mock_stat
-
-        args = _cli_args(
-            plex_url="http://localhost:32400",
-            plex_token="token",
-            plex_config_folder="/config/plex",
-            tmp_folder="/tmp/media_preview_generator",
-        )
-
-        env = _set_test_env(None, args)
-        with patch.dict("os.environ", env, clear=False):
-            config = load_config()
-
-        # Should succeed and create the folder
-        assert config is not None
+        assert work.is_dir()
+        assert config.tmp_folder == str(work)
         assert config.tmp_folder_created_by_us is True
-        mock_makedirs.assert_called_once_with("/tmp/media_preview_generator", exist_ok=True)
 
-    @patch("shutil.which")
-    @patch("subprocess.run")
-    @patch("os.statvfs", create=True)
-    @patch("os.access")
-    @patch("os.listdir")
-    @patch("os.path.isdir")
-    @patch("os.path.exists")
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_tmp_folder_not_empty(
-        self,
-        mock_logging,
-        mock_exists,
-        mock_isdir,
-        mock_listdir,
-        mock_access,
-        mock_statvfs,
-        mock_run,
-        mock_which,
+    def test_load_config_ffmpeg_not_found(self, plex_install, monkeypatch):
+        monkeypatch.setattr("media_preview_generator.config._resolve_ffmpeg_path", lambda: None)
+
+        errors = _load_errors(plex_install)
+
+        assert len(errors) == 1
+        assert errors[0].startswith("FFmpeg is not installed")
+
+    @pytest.mark.parametrize(
+        ("in_docker", "shown", "not_shown"),
+        [
+            (True, "Docker environment detected", "finish the setup wizard"),
+            (False, "finish the setup wizard", "Docker environment detected"),
+        ],
+        ids=["docker", "no-container"],
+    )
+    def test_load_config_help_for_a_missing_setting_depends_on_docker(
+        self, plex_install, monkeypatch, loguru_caplog, in_docker, shown, not_shown
     ):
-        """Test that config loads successfully even if tmp folder is not empty."""
-        mock_which.return_value = "/usr/bin/ffmpeg"
-        mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 7.0.0")
+        monkeypatch.setattr("media_preview_generator.config.is_docker_environment", lambda: in_docker)
 
-        def mock_exists_side_effect(path):
-            return True  # All paths exist
+        _load_errors(plex_install, plex_url="")
 
-        def mock_listdir_side_effect(path):
-            if path == "/tmp/media_preview_generator":
-                return [
-                    "file1.txt",
-                    "file2.txt",
-                ]  # tmp folder has contents - should be OK
-            elif path.endswith("/localhost") or "/localhost" in path and not path.endswith("Media"):
-                return [
-                    "0",
-                    "1",
-                    "2",
-                    "3",
-                    "4",
-                    "5",
-                    "6",
-                    "7",
-                    "8",
-                    "9",
-                    "a",
-                    "b",
-                    "c",
-                    "d",
-                    "e",
-                    "f",
-                ]
-            elif path.endswith("/Media"):
-                return ["localhost"]
-            else:
-                return ["Cache", "Media", "Metadata", "Plug-ins", "Logs"]
+        assert shown in loguru_caplog.text
+        assert not_shown not in loguru_caplog.text
 
-        mock_exists.side_effect = mock_exists_side_effect
-        mock_isdir.return_value = True
-        mock_listdir.side_effect = mock_listdir_side_effect
-        mock_access.return_value = True
+    def test_load_config_reads_comma_separated_libraries_from_the_environment(self, plex_install, monkeypatch):
+        """Settings not saved yet still come from the env vars."""
+        monkeypatch.setenv("PLEX_LIBRARIES", "Movies, TV Shows, Anime")
 
-        # Mock statvfs for disk space check
-        mock_stat = MagicMock()
-        mock_stat.f_frsize = 4096
-        mock_stat.f_bavail = 1024 * 1024  # Plenty of space
-        mock_statvfs.return_value = mock_stat
-
-        args = _cli_args(
-            plex_url="http://localhost:32400",
-            plex_token="token",
-            plex_config_folder="/config/plex",
-            tmp_folder="/tmp/media_preview_generator",
-        )
-
-        env = _set_test_env(None, args)
-        with patch.dict("os.environ", env, clear=False):
-            config = load_config()
-
-        # Should succeed even though tmp folder is not empty
-        assert config is not None
-        assert config.tmp_folder == "/tmp/media_preview_generator"
-
-    @patch("shutil.which")
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_ffmpeg_not_found(self, mock_logging, mock_which):
-        """Test error when FFmpeg is not found."""
-        mock_which.return_value = None
-
-        args = _cli_args(plex_url="http://localhost:32400", plex_token="token", plex_config_folder="/config/plex")
-
-        env = _set_test_env(None, args)
-        with patch.dict("os.environ", env, clear=False):
-            with pytest.raises(ConfigValidationError, match="FFmpeg is not installed"):
-                load_config()
-
-    @patch("shutil.which")
-    @patch("subprocess.run")
-    @patch("os.statvfs", create=True)
-    @patch("os.access")
-    @patch("os.listdir")
-    @patch("os.path.isdir")
-    @patch("os.path.exists")
-    @patch("media_preview_generator.utils.is_docker_environment")
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_docker_environment(
-        self,
-        mock_logging,
-        mock_docker,
-        mock_exists,
-        mock_isdir,
-        mock_listdir,
-        mock_access,
-        mock_statvfs,
-        mock_run,
-        mock_which,
-    ):
-        """Test Docker-specific error messages."""
-        mock_docker.return_value = True
-        mock_which.return_value = "/usr/bin/ffmpeg"
-        mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 7.0.0")
-
-        # Setup filesystem mocks (even though we expect early failure)
-        mock_exists.return_value = True
-        mock_isdir.return_value = True
-        mock_listdir.return_value = ["Cache", "Media"]
-        mock_access.return_value = True
-        statvfs_result = MagicMock()
-        statvfs_result.f_frsize = 4096
-        statvfs_result.f_bavail = 1024 * 1024 * 250  # 1GB+ free
-        mock_statvfs.return_value = statvfs_result
-
-        args = SimpleNamespace(
-            plex_url=None,  # Missing required field
-            plex_token="token",
-            plex_config_folder="/config/plex",
-            plex_timeout=None,
-            plex_libraries=None,
-            plex_local_videos_path_mapping=None,
-            plex_videos_path_mapping=None,
-            plex_bif_frame_interval=None,
-            thumbnail_quality=None,
-            regenerate_thumbnails=False,
-            gpu_threads=None,
-            cpu_threads=None,
-            gpu_config=None,
-            tmp_folder=None,
-            log_level=None,
-        )
-
-        env = _set_test_env(None, args)
-        with patch.dict("os.environ", env, clear=False):
-            with pytest.raises(ConfigValidationError):
-                load_config()
-
-    @patch("shutil.which")
-    @patch("subprocess.run")
-    @patch("os.statvfs", create=True)
-    @patch("os.access")
-    @patch("os.listdir")
-    @patch("os.path.isdir")
-    @patch("os.path.exists")
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_comma_separated_libraries(
-        self,
-        mock_logging,
-        mock_exists,
-        mock_isdir,
-        mock_listdir,
-        mock_access,
-        mock_statvfs,
-        mock_run,
-        mock_which,
-    ):
-        """Test parsing comma-separated library list."""
-        mock_which.return_value = "/usr/bin/ffmpeg"
-        mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 7.0.0")
-        mock_exists.return_value = True
-        mock_isdir.return_value = True
-
-        def mock_listdir_fn(path):
-            # Check the specific path to determine what to return
-            if "tmp" in path or path.startswith("/tmp"):
-                # Tmp folder should be empty or not exist
-                return []
-            elif path.endswith("/localhost") or "/localhost" in path and not path.endswith("Media"):
-                # Inside localhost directory - return hex folders
-                return [
-                    "0",
-                    "1",
-                    "2",
-                    "3",
-                    "4",
-                    "5",
-                    "6",
-                    "7",
-                    "8",
-                    "9",
-                    "a",
-                    "b",
-                    "c",
-                    "d",
-                    "e",
-                    "f",
-                ]
-            elif path.endswith("/Media"):
-                # Inside Media directory - return localhost
-                return ["localhost"]
-            else:
-                # Top-level Plex directory - return standard folders
-                return ["Cache", "Media", "Metadata", "Plug-ins", "Logs"]
-
-        mock_listdir.side_effect = mock_listdir_fn
-        mock_access.return_value = True
-        statvfs_result = MagicMock()
-        statvfs_result.f_frsize = 4096
-        statvfs_result.f_bavail = 1024 * 1024 * 250
-        mock_statvfs.return_value = statvfs_result
-
-        args = _cli_args(
-            plex_url="http://localhost:32400",
-            plex_token="token",
-            plex_config_folder="/config/plex/Library/Application Support/Plex Media Server",
-            plex_libraries="Movies, TV Shows, Anime",
-            tmp_folder="/tmp/media_preview_generator",
-        )
-
-        env = _set_test_env(None, args)
-        with patch.dict("os.environ", env, clear=False):
-            config = load_config()
-
-        assert config is not None
-        assert "movies" in config.plex_libraries
-        assert "tv shows" in config.plex_libraries
-        assert "anime" in config.plex_libraries
+        assert _load(plex_install).plex_libraries == ["movies", "tv shows", "anime"]
 
 
 class TestValidateProcessingThreadTotals:
@@ -2273,7 +1287,7 @@ class TestThumbnailIntervalAlias:
 class TestWorkerGroupPeakWithinLoadConfigLimits:
     """Worker-group peaks become cpu/gpu_threads, so load_config must accept every peak the groups allow."""
 
-    @pytest.mark.parametrize(("cpu", "gpu"), [(64, 0), (0, 64), (64, 64)])
+    @pytest.mark.parametrize(("cpu", "gpu"), [(MAX_CPU_WORKERS, 0), (0, MAX_GPU_WORKERS), (MAX_CPU_WORKERS,) * 2])
     def test_accepts_the_group_maximum(self, cpu, gpu):
         from media_preview_generator.config.validation import _validate_thread_config
 
@@ -2282,14 +1296,124 @@ class TestWorkerGroupPeakWithinLoadConfigLimits:
 
         assert errors == []
 
-    @pytest.mark.parametrize(("cpu", "gpu", "fragment"), [(65, 0, "CPU workers"), (0, 65, "GPU workers")])
-    def test_rejects_above_the_group_maximum(self, cpu, gpu, fragment):
+    @pytest.mark.parametrize(
+        ("cpu", "gpu", "message"),
+        [
+            (MAX_CPU_WORKERS + 1, 0, f"CPU workers must be between 0 and {MAX_CPU_WORKERS}"),
+            (0, MAX_GPU_WORKERS + 1, f"GPU workers must be between 0 and {MAX_GPU_WORKERS}"),
+        ],
+    )
+    def test_rejects_above_the_group_maximum(self, cpu, gpu, message):
         from media_preview_generator.config.validation import _validate_thread_config
 
         errors: list[str] = []
         _validate_thread_config(gpu, cpu, 2, errors)
 
-        assert any(fragment in e and "between 0 and 64" in e for e in errors)
+        assert len(errors) == 1
+        assert errors[0].startswith(message)
+
+
+def _plex_folder(root, *hash_folders, inside="Media/localhost"):
+    folder = root / "plex"
+    (folder / inside).mkdir(parents=True)
+    for name in hash_folders:
+        (folder / inside / name).mkdir()
+    return str(folder)
+
+
+class TestPlexFolderLayout:
+    def test_counts_only_plexs_own_hash_folders(self, tmp_path):
+        """Anything else in Media/localhost, such as a NAS's own folders, is not one of the 16."""
+        folder = _plex_folder(tmp_path, "0", "9", "a", "f", "g", "@eaDir", "ab")
+
+        assert plex_folder_layout(folder) == PlexFolderLayout(media=True, localhost=True, hash_folders=4, writable=True)
+
+    @pytest.mark.parametrize(("inside", "media"), [("Metadata", False), ("Media", True)])
+    def test_says_which_folder_is_missing(self, tmp_path, inside, media):
+        layout = plex_folder_layout(_plex_folder(tmp_path, inside=inside))
+
+        assert (layout.media, layout.localhost, layout.hash_folders) == (media, False, 0)
+
+    def test_a_folder_this_app_cant_write_to(self, tmp_path):
+        folder = _plex_folder(tmp_path)
+
+        with patch("os.access", return_value=False) as access:
+            assert plex_folder_layout(folder).writable is False
+
+        access.assert_called_once_with(folder, os.W_OK)
+
+
+class TestPlexConfigFolderCheck:
+    """What load_config says about a Plex config folder that exists."""
+
+    def _errors(self, folder):
+        missing: list[str] = []
+        errors: list[str] = []
+        _validate_plex_config("http://plex:32400", "token", folder, missing, errors)
+        assert missing == []
+        return errors
+
+    def test_a_used_plex_folder_passes(self, tmp_path):
+        assert self._errors(_plex_folder(tmp_path, "0", "f")) == []
+
+    @pytest.mark.parametrize(
+        ("inside", "expected"),
+        [
+            ("Metadata", "Expected a Media folder inside it\nFound: ['Metadata']"),
+            ("Media", "has no Media/localhost folder"),
+        ],
+    )
+    def test_a_missing_folder_is_named(self, tmp_path, inside, expected):
+        [error] = self._errors(_plex_folder(tmp_path, inside=inside))
+
+        assert expected in error
+
+    def test_a_new_plex_with_no_previews_yet_is_a_warning(self, tmp_path):
+        """An error here would stop Emby and Jellyfin jobs too: this runs every time the settings are loaded."""
+        warnings: list[str] = []
+        handler_id = logger.add(warnings.append, level="WARNING", format="{message}")
+        try:
+            assert self._errors(_plex_folder(tmp_path)) == []
+        finally:
+            logger.remove(handler_id)
+
+        assert ["Media/localhost is empty" in line for line in warnings] == [True]
+
+    def test_a_folder_this_app_cant_read_is_an_error(self, tmp_path):
+        folder = _plex_folder(tmp_path)
+
+        with patch("os.listdir", side_effect=PermissionError(13, "Permission denied", folder)):
+            [error] = self._errors(folder)
+
+        assert "Couldn't read the Plex config folder" in error and "Permission denied" in error
+
+
+class TestGetSettingBooleans:
+    """bool("false") is True, so on/off text is read, not cast."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [("false", False), ("False", False), ("0", False), ("no", False), ("off", False),
+         ("true", True), ("1", True), ("yes", True), (" ON ", True)],
+    )  # fmt: skip
+    @pytest.mark.parametrize("source", ["settings", "env"])
+    def test_text_is_read(self, monkeypatch, source, text, expected):
+        monkeypatch.delenv("SWITCH", raising=False)
+        settings = {"switch": text} if source == "settings" else {}
+        if source == "env":
+            monkeypatch.setenv("SWITCH", text)
+
+        assert get_setting(settings, "switch", "SWITCH", not expected, bool) is expected
+
+    @pytest.mark.parametrize("default", [True, False])
+    @pytest.mark.parametrize("source", ["settings", "env"])
+    def test_a_typo_keeps_the_default(self, monkeypatch, source, default):
+        monkeypatch.delenv("SWITCH", raising=False)
+        settings = {"switch": "ture"} if source == "settings" else {}
+        if source == "env":
+            monkeypatch.setenv("SWITCH", "ture")
+
+        assert get_setting(settings, "switch", "SWITCH", default, bool) is default
 
 
 class TestNfdPathMapping:

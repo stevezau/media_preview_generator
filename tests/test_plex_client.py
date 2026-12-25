@@ -4,15 +4,17 @@ Tests for plex_client.py module.
 Tests Plex server connection, retry logic, partial scans and path expansion.
 """
 
+import logging
 import os
 import threading
 import xml.etree.ElementTree as ET
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import MagicMock, call, patch
 
 import pytest
 import requests
 
-from media_preview_generator import plex_client
+from media_preview_generator import plex_client, utils
 from media_preview_generator.config.paths import (
     expand_path_mapping_candidates,
     plex_path_to_local,
@@ -26,6 +28,15 @@ from media_preview_generator.plex_client import (
     trigger_plex_partial_scan,
 )
 from tests.conftest import tls_error
+
+
+def _lines(caplog, level=logging.DEBUG) -> list[str]:
+    """``LEVEL|message`` for each of the app's own log lines at ``level`` or above."""
+    return [
+        f"{record.levelname}|{record.getMessage()}"
+        for record in caplog.records
+        if record.levelno >= level and record.name.startswith("media_preview_generator")
+    ]
 
 
 class TestPlexServerConnection:
@@ -57,18 +68,15 @@ class TestPlexServerConnection:
 
     @patch("plexapi.server.PlexServer")
     @patch("media_preview_generator.plex_client._PlexSession")
-    def test_job_log_lines_do_not_carry_the_server_address(self, mock_session, mock_plex_server, mock_config):
+    def test_job_log_lines_do_not_carry_the_server_address(
+        self, mock_session, mock_plex_server, mock_config, loguru_caplog
+    ):
         """A job's log (INFO and up) is what a user reads and shares; the address is in app.log at DEBUG."""
-        from loguru import logger
-
         mock_config.server_display_name = "Plex"
-        lines: list[str] = []
-        sink = logger.add(lambda m: lines.append(str(m).rstrip()), level="DEBUG", format="{level}|{message}")
-        try:
-            plex_server(mock_config)
-        finally:
-            logger.remove(sink)
 
+        plex_server(mock_config)
+
+        lines = _lines(loguru_caplog)
         assert [line for line in lines if line.startswith("INFO|")] == [
             "INFO|[Plex] Connecting to Plex...",
             "INFO|[Plex] Successfully connected to Plex",
@@ -93,40 +101,16 @@ class TestPlexServerConnection:
         with pytest.raises(ConnectionError):
             plex_server(mock_config)
 
-    @patch("plexapi.server.PlexServer")
-    def test_plex_server_retry_strategy(self, mock_plex_server, mock_config):
-        """Verify the Session is mounted with an HTTPAdapter whose Retry config
-        matches what plex_client wants — total=3, backoff_factor=0.3, and
-        the 5xx status_forcelist. Just asserting "Session was called" let
-        a regression where retries are silently disabled slip through.
-        """
-        from requests.adapters import HTTPAdapter
+    def test_the_adapter_retries_only_the_replies_of_a_starting_plex(self):
+        """A missing reply is retry_plex_call's: an adapter that retried it too would multiply the requests."""
+        session = plex_client._PlexSession("http://plex:32400", "")
 
-        mock_plex_server.return_value = MagicMock()
-
-        with patch("media_preview_generator.plex_client._PlexSession") as mock_session_cls:
-            session_instance = MagicMock()
-            mock_session_cls.return_value = session_instance
-
-            plex_server(mock_config)
-
-        # Session.mount should be called for both http and https with the
-        # SAME HTTPAdapter instance.
-        mount_calls = session_instance.mount.call_args_list
-        schemes = sorted(call.args[0] for call in mount_calls)
-        assert schemes == ["http://", "https://"], f"expected both http:// and https:// mounted; got {schemes}"
-
-        adapters = [call.args[1] for call in mount_calls]
-        assert all(isinstance(a, HTTPAdapter) for a in adapters), "non-HTTPAdapter mounted on session"
-        # Same adapter instance used for both schemes (single Retry config).
-        assert adapters[0] is adapters[1]
-
-        retry = adapters[0].max_retries
-        assert retry.total == 3, f"Retry.total expected 3, got {retry.total}"
-        assert retry.backoff_factor == 0.3, f"Retry.backoff_factor expected 0.3, got {retry.backoff_factor}"
-        assert sorted(retry.status_forcelist) == [500, 502, 503, 504], (
-            f"Retry.status_forcelist expected [500,502,503,504], got {sorted(retry.status_forcelist)}"
-        )
+        adapter = session.get_adapter("http://plex:32400")
+        assert session.get_adapter("https://plex:32400") is adapter
+        retry = adapter.max_retries
+        assert (retry.total, retry.connect, retry.read, retry.other) == (3, 0, False, 0)
+        assert sorted(retry.status_forcelist) == [500, 502, 503, 504]
+        assert "PUT" not in retry.allowed_methods
 
     @patch("plexapi.server.PlexServer")
     @patch("media_preview_generator.plex_client._PlexSession")
@@ -148,28 +132,18 @@ class TestPlexServerCertificateChecks:
     def _fresh_warnings(self, monkeypatch):
         monkeypatch.setattr(plex_client, "_unchecked_certificate_warned", set())
 
-    @staticmethod
-    def _capture():
-        from loguru import logger
-
-        lines: list[str] = []
-        sink = logger.add(lambda m: lines.append(str(m).rstrip()), level="INFO", format="{level}|{message}")
-        return lines, lambda: logger.remove(sink)
-
     @patch("plexapi.server.PlexServer")
-    def test_unchecked_certificate_warns_once_per_address_when_verify_is_off(self, mock_plex_server, mock_config):
+    def test_unchecked_certificate_warns_once_per_address_when_verify_is_off(
+        self, mock_plex_server, mock_config, loguru_caplog
+    ):
         mock_config.plex_verify_ssl = False
         mock_config.server_display_name = "Plex"
-        lines, stop = self._capture()
-        try:
-            for _ in range(3):
-                plex_server(mock_config)
-            mock_config.plex_url = "https://other:32400"
+        for _ in range(3):
             plex_server(mock_config)
-        finally:
-            stop()
+        mock_config.plex_url = "https://other:32400"
+        plex_server(mock_config)
 
-        warnings = [line for line in lines if line.startswith("WARNING|")]
+        warnings = [line for line in _lines(loguru_caplog) if line.startswith("WARNING|")]
         assert (
             warnings
             == [
@@ -180,32 +154,29 @@ class TestPlexServerCertificateChecks:
         )
 
     @patch("plexapi.server.PlexServer")
-    def test_no_certificate_warning_when_verify_is_on(self, mock_plex_server, mock_config):
+    def test_no_certificate_warning_when_verify_is_on(self, mock_plex_server, mock_config, loguru_caplog):
         mock_config.plex_verify_ssl = True
-        lines, stop = self._capture()
-        try:
-            plex_server(mock_config)
-        finally:
-            stop()
 
-        assert not [line for line in lines if line.startswith("WARNING|")]
+        plex_server(mock_config)
 
-    @patch("plexapi.server.PlexServer")
-    def test_refused_certificate_names_the_reason_when_verify_is_on(self, mock_plex_server, mock_config):
+        assert not [line for line in _lines(loguru_caplog) if line.startswith("WARNING|")]
+
+    def test_refused_certificate_names_the_reason_when_verify_is_on(self, mock_config, monkeypatch, loguru_caplog):
         mock_config.plex_url = "https://192.168.178.2:32400"
         mock_config.plex_verify_ssl = True
-        mock_plex_server.side_effect = tls_error(
+        mock_config.server_display_name = None
+        monkeypatch.setattr(plex_client, "_plex_outages", {})
+        monkeypatch.setattr(plex_client.time, "sleep", lambda _seconds: None)
+        refused = tls_error(
             "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed",
             verify_message="IP address mismatch, certificate is not valid for '192.168.178.2'.",
         )
-        lines, stop = self._capture()
-        try:
-            with pytest.raises(ConnectionError):
-                plex_server(mock_config)
-        finally:
-            stop()
+        # The transport under the session: plex_server's own session is what logs the failure.
+        monkeypatch.setattr(requests.Session, "request", MagicMock(side_effect=refused))
+        with pytest.raises(ConnectionError):
+            plex_server(mock_config)
 
-        [error] = [line for line in lines if line.startswith("ERROR|")]
+        [error] = [line for line in _lines(loguru_caplog) if line.startswith("ERROR|")]
         assert error.startswith(
             "ERROR|Couldn't connect to Plex at https://192.168.178.2:32400. Couldn't verify the SSL certificate: "
             "IP address mismatch, certificate is not valid for '192.168.178.2'. If the certificate is your own"
@@ -221,7 +192,7 @@ class TestPlexSessionVerify:
         bundle = tmp_path / "ca.pem"
         bundle.write_text("")
         monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(bundle))
-        session = plex_client._PlexSession()
+        session = plex_client._PlexSession("https://plex:32400", "")
         session.verify = False
 
         settings = session.merge_environment_settings("https://plex:32400/", {}, None, None, None)
@@ -232,7 +203,7 @@ class TestPlexSessionVerify:
         bundle = tmp_path / "ca.pem"
         bundle.write_text("")
         monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(bundle))
-        session = plex_client._PlexSession()
+        session = plex_client._PlexSession("https://plex:32400", "")
         session.verify = True
 
         settings = session.merge_environment_settings("https://plex:32400/", {}, None, None, None)
@@ -243,7 +214,7 @@ class TestPlexSessionVerify:
         bundle = tmp_path / "ca.pem"
         bundle.write_text("")
         monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(bundle))
-        session = plex_client._PlexSession()
+        session = plex_client._PlexSession("https://plex:32400", "")
         session.verify = False
 
         settings = session.merge_environment_settings("https://plex:32400/", {}, None, True, None)
@@ -263,38 +234,135 @@ class TestRetryPlexCall:
         assert result == "success"
         mock_func.assert_called_once_with("arg1", "arg2", kwarg1="value1")
 
-    def test_retry_plex_call_xml_error_retry(self):
-        """Test retry on XML parse error."""
-        mock_func = MagicMock()
-        # Fail first time, succeed second time
-        mock_func.side_effect = [ET.ParseError("syntax error"), "success"]
+    BUSY_PLEX_ERRORS = [
+        ET.ParseError("syntax error"),
+        ConnectionError("reset"),
+        TimeoutError("timed out"),
+        requests.exceptions.ConnectionError("refused"),
+        requests.exceptions.Timeout("slow"),
+    ]
+    BUSY_PLEX_IDS = ["unreadable-reply", "connection", "timeout", "requests-connection", "requests-timeout"]
 
-        result = retry_plex_call(mock_func, max_retries=2, retry_delay=0.01)
+    @pytest.mark.parametrize("error", BUSY_PLEX_ERRORS, ids=BUSY_PLEX_IDS)
+    def test_a_missing_or_unreadable_reply_is_tried_again(self, monkeypatch, error):
+        waits: list[float] = []
+        monkeypatch.setattr(plex_client.time, "sleep", waits.append)
+        mock_func = MagicMock(side_effect=[error, "success"])
 
-        assert result == "success"
+        assert retry_plex_call(mock_func) == "success"
+
         assert mock_func.call_count == 2
+        assert waits == [2.5]
 
-    def test_retry_plex_call_max_retries(self):
-        """Test give up after max retries."""
-        mock_func = MagicMock()
-        mock_func.side_effect = ET.ParseError("syntax error")
+    @pytest.mark.parametrize("error", BUSY_PLEX_ERRORS, ids=BUSY_PLEX_IDS)
+    def test_the_last_error_is_raised_after_three_retries_with_longer_waits(self, monkeypatch, error):
+        waits: list[float] = []
+        monkeypatch.setattr(plex_client.time, "sleep", waits.append)
+        mock_func = MagicMock(side_effect=error)
 
-        with pytest.raises(ET.ParseError):
-            retry_plex_call(mock_func, max_retries=2, retry_delay=0.01)
+        with pytest.raises(type(error)):
+            retry_plex_call(mock_func)
 
-        # Should try 3 times (initial + 2 retries)
-        assert mock_func.call_count == 3
+        assert mock_func.call_count == 4
+        assert waits == [2.5, 3.75, 5.625]
 
-    def test_retry_plex_call_non_xml_error(self):
-        """Test non-XML errors are not retried."""
-        mock_func = MagicMock()
-        mock_func.side_effect = ValueError("Some other error")
+    def test_an_unexpected_error_is_not_retried(self):
+        mock_func = MagicMock(side_effect=ValueError("Some other error"))
 
         with pytest.raises(ValueError):
             retry_plex_call(mock_func, max_retries=2)
 
-        # Should only try once (no retry for non-XML errors)
         assert mock_func.call_count == 1
+
+    def test_a_cancel_ends_the_wait_and_raises_the_last_error(self, monkeypatch):
+        waits: list[float] = []
+        monkeypatch.setattr(plex_client.time, "sleep", waits.append)
+        mock_func = MagicMock(side_effect=requests.exceptions.Timeout("slow"))
+
+        with pytest.raises(requests.exceptions.Timeout):
+            retry_plex_call(mock_func, cancel_check=lambda: len(waits) >= 2)
+
+        assert mock_func.call_count == 1
+        assert waits == [0.5, 0.5]
+
+    def test_a_wait_that_is_not_cancelled_lasts_its_whole_delay(self, monkeypatch):
+        waits: list[float] = []
+        monkeypatch.setattr(plex_client.time, "sleep", waits.append)
+        mock_func = MagicMock(side_effect=[requests.exceptions.Timeout("slow"), "success"])
+
+        assert retry_plex_call(mock_func, retry_delay=1.2, cancel_check=lambda: False) == "success"
+        assert sum(waits) == pytest.approx(1.2)
+
+
+class _SlowPlex(BaseHTTPRequestHandler):
+    """A Plex on localhost: ``/`` answers, every other path does what ``server.mode`` says."""
+
+    def _answer(self):
+        if self.path != "/":
+            self.server.requests.append((self.command, self.path))
+            if self.server.mode == "hang":
+                self.server.release.wait(10)
+                return
+        body = b'<MediaContainer version="1.43.0" friendlyName="test"/>'
+        self.send_response(503 if self.path != "/" and self.server.mode == "starting" else 200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_PUT = _answer
+
+    def log_message(self, *args):
+        pass
+
+
+class TestRequestsSentToPlex:
+    """One layer retries, so a Plex that doesn't answer gets a known number of requests."""
+
+    @pytest.fixture
+    def server(self, monkeypatch):
+        monkeypatch.setattr(plex_client, "_plex_outages", {})
+        monkeypatch.setattr(plex_client.time, "sleep", lambda _seconds: None)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), _SlowPlex)
+        httpd.mode, httpd.requests, httpd.release = "hang", [], threading.Event()
+        thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        yield httpd
+        httpd.release.set()
+        httpd.shutdown()
+        httpd.server_close()
+
+    @pytest.fixture
+    def plex(self, server, mock_config):
+        mock_config.plex_url = f"http://127.0.0.1:{server.server_address[1]}"
+        mock_config.plex_timeout = 0.3
+        return plex_server(mock_config)
+
+    @pytest.mark.parametrize(("max_retries", "requests_sent"), [(3, 4), (0, 1)])
+    def test_a_wrapped_read_is_sent_once_per_try(self, server, plex, max_retries, requests_sent):
+        with pytest.raises(requests.exceptions.ReadTimeout):
+            retry_plex_call(plex.query, "/library/sections", max_retries=max_retries)
+
+        assert len(server.requests) == requests_sent
+
+    def test_a_read_nobody_wrapped_still_gets_its_retries(self, server, plex):
+        with pytest.raises(requests.exceptions.ReadTimeout):
+            plex.query("/library/sections")
+
+        assert len(server.requests) == 4
+
+    def test_a_put_is_never_sent_again(self, server, plex):
+        with pytest.raises(requests.exceptions.ReadTimeout):
+            plex.query("/library/metadata/1/analyze", method=plex._session.put)
+
+        assert server.requests == [("PUT", "/library/metadata/1/analyze")]
+
+    def test_a_starting_plex_is_retried_by_the_adapter_alone(self, server, plex):
+        server.mode = "starting"
+
+        with pytest.raises(requests.exceptions.RetryError):
+            retry_plex_call(plex.query, "/library/sections")
+
+        assert len(server.requests) == 4
 
 
 class TestTriggerPlexPartialScan:
@@ -524,6 +592,29 @@ class TestTriggerPlexPartialScan:
             ),
         ]
 
+    @pytest.mark.parametrize(
+        "replies",
+        [
+            [requests.RequestException("boom")],
+            ["sections", MagicMock(status_code=403)],
+            ["sections", requests.RequestException("boom")],
+        ],
+        ids=["no-library-list", "scan-refused", "scan-unanswered"],
+    )
+    @patch("requests.get")
+    def test_a_failed_scan_request_names_the_server_and_claims_nothing_was_saved(
+        self, mock_get, replies, loguru_caplog
+    ):
+        """It is sent on arrival, for files Plex doesn't list yet and by audio jobs: often nothing has been saved."""
+        sections = MagicMock()
+        sections.json.return_value = {"MediaContainer": {"Directory": [{"key": "7", "Location": [{"path": "/m"}]}]}}
+        mock_get.side_effect = [sections if reply == "sections" else reply for reply in replies]
+        trigger_plex_partial_scan("http://plex:32400", "token", ["/m/A/a.mkv"], server_display_name="Den")
+
+        [line] = _lines(loguru_caplog, logging.WARNING)
+        assert line.partition("|")[2].startswith("[Den] ")
+        assert "saved" not in line
+
 
 class _FakePlex:
     """Stands in for ``requests.get``: answers the section list and records every scan request."""
@@ -593,20 +684,15 @@ class TestPartialScanThrottle:
         assert first_result == [self.EP1]
         assert second_result == [second]
 
-    def test_suppressed_request_is_not_logged_as_a_scan(self, plex, clock):
-        from loguru import logger
-
+    def test_suppressed_request_is_not_logged_as_a_scan(self, plex, clock, loguru_caplog):
         self._scan(self.EP1)
-        records: list[tuple[str, str]] = []
-        sink = logger.add(lambda m: records.append((m.record["level"].name, m.record["message"])), level="DEBUG")
-        try:
-            self._scan(self.EP2)
-        finally:
-            logger.remove(sink)
+        loguru_caplog.clear()
 
-        assert [message for level, message in records if level != "DEBUG"] == []
-        assert [message for _level, message in records if "suppressed" in message] == [
-            f"Partial scan suppressed for section 2: {self.SHOW} (requested less than 60s ago)"
+        self._scan(self.EP2)
+
+        assert _lines(loguru_caplog, logging.INFO) == []
+        assert [line for line in _lines(loguru_caplog) if "suppressed" in line] == [
+            f"DEBUG|Partial scan suppressed for section 2: {self.SHOW} (requested less than 60s ago)"
         ]
 
     def test_different_folder_sends_both(self, plex, clock):
@@ -933,13 +1019,62 @@ class TestExpandDirectoryToMediaFiles:
         """Every extension in VIDEO_EXTENSIONS is picked up from a directory."""
         media_dir = tmp_path / "media"
         media_dir.mkdir()
-        for ext in VIDEO_EXTENSIONS:
-            (media_dir / f"test{ext}").write_text("")
+        for ext in utils.VIDEO_EXTENSIONS:
+            (media_dir / f"test{ext.upper()}").write_text("")
         (media_dir / "test.txt").write_text("")
 
         result = _expand_directory_to_media_files([str(media_dir)])
 
-        assert len(result) == len(VIDEO_EXTENSIONS)
+        assert len(result) == len(utils.VIDEO_EXTENSIONS)
+        assert {".m2ts", ".mpg", ".mpeg"} <= utils.VIDEO_EXTENSIONS
+
+    def test_a_season_scan_still_leaves_out_the_three_unmeasured_types(self):
+        assert VIDEO_EXTENSIONS == {".mkv", ".mp4", ".avi", ".m4v", ".ts", ".wmv", ".mov", ".flv", ".webm"}
+
+    @pytest.mark.parametrize("target", [".", ".."], ids=["to-itself", "to-its-parent"])
+    def test_a_link_back_into_the_walk_lists_each_video_once(self, tmp_path, target):
+        season = tmp_path / "Show" / "Season 01"
+        season.mkdir(parents=True)
+        (season / "e.mkv").write_text("")
+        (season / "loop").symlink_to(target)
+
+        result = _expand_directory_to_media_files([str(tmp_path / "Show") + "/"])
+
+        assert result == [str(season / "e.mkv")]
+
+    def test_two_links_to_one_show_give_both_paths(self, tmp_path):
+        """A server may know the files by either path, so neither is dropped."""
+        real = tmp_path / "real"
+        real.mkdir()
+        (real / "e.mkv").write_text("")
+        root = tmp_path / "library"
+        root.mkdir()
+        (root / "A").symlink_to(real)
+        (root / "B").symlink_to(real)
+
+        result = _expand_directory_to_media_files([str(root)])
+
+        assert result == [str(root / "A" / "e.mkv"), str(root / "B" / "e.mkv")]
+
+    def test_an_unreadable_subfolder_is_named_in_the_log(self, tmp_path, loguru_caplog):
+        show = tmp_path / "Show"
+        for season in ("Season 1", "Season 2"):
+            (show / season).mkdir(parents=True)
+            (show / season / "e.mkv").write_text("")
+        locked = str(show / "Season 2")
+        scandir = os.scandir
+
+        def refuse_one(path):
+            if path == locked:
+                raise PermissionError(13, "Permission denied", path)
+            return scandir(path)
+
+        with patch("os.scandir", refuse_one):
+            result = _expand_directory_to_media_files([str(show)])
+
+        assert result == [str(show / "Season 1" / "e.mkv")]
+        [line] = _lines(loguru_caplog, logging.WARNING)
+        assert locked in line and "Permission denied" in line
 
     def test_mapped_directory_expanded_via_path_mappings(self, tmp_path):
         """Directory that only exists under a mapped prefix is expanded."""
@@ -1012,7 +1147,7 @@ class TestMismatchCoveredByMappings:
         """Returns True when a mapping row has the webhook prefix in webhook_prefixes."""
         mappings = [
             {
-                "plex_prefix": "/series",
+                "remote_prefix": "/series",
                 "local_prefix": "/series",
                 "webhook_prefixes": ["/Volumes/NAS2/series"],
             }
@@ -1020,10 +1155,10 @@ class TestMismatchCoveredByMappings:
         assert _mismatch_covered_by_mappings("/Volumes/NAS2/series", "/series", mappings)
 
     def test_plex_and_local_cover_mismatch(self):
-        """Returns True when plex_prefix and local_prefix span the mismatch."""
+        """Returns True when remote_prefix and local_prefix span the mismatch."""
         mappings = [
             {
-                "plex_prefix": "/media",
+                "remote_prefix": "/media",
                 "local_prefix": "/data/media",
                 "webhook_prefixes": [],
             }
@@ -1038,7 +1173,7 @@ class TestMismatchCoveredByMappings:
         """Returns False when the configured mapping covers different prefixes."""
         mappings = [
             {
-                "plex_prefix": "/movies",
+                "remote_prefix": "/movies",
                 "local_prefix": "/mnt/movies",
                 "webhook_prefixes": ["/nas/movies"],
             }
@@ -1049,7 +1184,7 @@ class TestMismatchCoveredByMappings:
         """Matching is case-insensitive for cross-platform paths."""
         mappings = [
             {
-                "plex_prefix": "/Series",
+                "remote_prefix": "/Series",
                 "local_prefix": "/Series",
                 "webhook_prefixes": ["/Volumes/NAS2/Series"],
             }
@@ -1060,7 +1195,7 @@ class TestMismatchCoveredByMappings:
         """Trailing slashes on prefixes don't affect matching."""
         mappings = [
             {
-                "plex_prefix": "/media/",
+                "remote_prefix": "/media/",
                 "local_prefix": "/data/media/",
                 "webhook_prefixes": [],
             }
@@ -1075,88 +1210,102 @@ class TestMismatchCoveredByMappings:
         """Returns True when the second mapping row covers the mismatch."""
         mappings = [
             {
-                "plex_prefix": "/movies",
+                "remote_prefix": "/movies",
                 "local_prefix": "/mnt/movies",
                 "webhook_prefixes": [],
             },
             {
-                "plex_prefix": "/tv",
+                "remote_prefix": "/tv",
                 "local_prefix": "/tv",
                 "webhook_prefixes": ["/nas/tv"],
             },
         ]
         assert _mismatch_covered_by_mappings("/nas/tv", "/tv", mappings)
 
+    @pytest.mark.parametrize("key", ["remote_prefix", "plex_prefix"], ids=["current-key", "legacy-key"])
+    def test_the_server_side_prefix_is_read_from_either_key(self, key):
+        mappings = [{key: "/media", "local_prefix": "/data/media", "webhook_prefixes": []}]
+        assert _mismatch_covered_by_mappings("/data/media", "/media", mappings)
+
 
 class TestPlexOutageLogging:
-    """A Plex outage logs one error, then debug lines, and says when Plex is back."""
+    """A Plex outage logs one error per cause, then debug lines, and says when Plex is back."""
 
     @pytest.fixture(autouse=True)
     def _fresh_outage_state(self, monkeypatch):
-        monkeypatch.setattr("media_preview_generator.plex_client._unreachable_plex_urls", set())
+        monkeypatch.setattr(plex_client, "_plex_outages", {})
+        monkeypatch.setattr(plex_client.time, "sleep", lambda _seconds: None)
+
+    UP = 200
+    DOWN = requests.exceptions.ConnectionError("Connection refused")
 
     @staticmethod
-    def _call(mock_config, plex_class, outcome) -> list[str]:
-        from loguru import logger
+    def _call(mock_config, caplog, outcome) -> list[str]:
+        """Connect once with every request answered by ``outcome``; the lines at INFO-less-progress levels."""
+
+        def transport(self, method, url, *args, **kwargs):
+            if isinstance(outcome, Exception):
+                raise outcome
+            response = requests.Response()
+            response.status_code = outcome
+            response._content = b'<MediaContainer version="1.43.0" friendlyName="test"/>'
+            return response
 
         mock_config.server_display_name = "Plex"
-        plex_class.side_effect = outcome
-        lines: list[str] = []
-        sink = logger.add(lambda m: lines.append(str(m).rstrip()), level="DEBUG", format="{level}|{message}")
-        try:
+        caplog.clear()
+        with patch.object(requests.Session, "request", transport):
             try:
                 plex_server(mock_config)
             except ConnectionError:
                 pass
-        finally:
-            logger.remove(sink)
-        return [line for line in lines if not line.startswith(("INFO|[", "DEBUG|[Plex] Plex address"))]
+        quiet = (
+            "INFO|[Plex] Connecting",
+            "INFO|[Plex] Successfully",
+            "DEBUG|[Plex] Plex address",
+            "DEBUG|[Plex] Couldn",
+        )
+        return [line for line in _lines(caplog) if not line.startswith(quiet) and "(try " not in line]
 
-    @patch("plexapi.server.PlexServer")
-    @patch("media_preview_generator.plex_client._PlexSession")
-    def test_first_failure_is_an_error_repeats_are_debug_and_recovery_is_info(
-        self, mock_session, mock_plex_server, mock_config
-    ):
-        down = requests.exceptions.ConnectionError("Connection refused")
-
-        first = self._call(mock_config, mock_plex_server, down)
-        assert len(first) == 1
-        assert first[0].startswith("ERROR|Can't reach Plex at ")
-        assert "keeps retrying" not in first[0]
-        assert "Further failures are logged at debug level until Plex answers." in first[0]
+    def test_first_failure_is_an_error_repeats_are_debug_and_recovery_is_info(self, mock_config, loguru_caplog):
+        [first] = self._call(mock_config, loguru_caplog, self.DOWN)
+        assert first.startswith(f"ERROR|[Plex] Can't reach Plex at {mock_config.plex_url} ")
+        assert "Further failures are logged at debug level until Plex answers." in first
+        assert "job" not in first
 
         for _ in range(3):
-            again = self._call(mock_config, mock_plex_server, down)
-            assert len(again) == 1
-            assert again[0].startswith("DEBUG|Can't reach Plex at ")
+            [again] = self._call(mock_config, loguru_caplog, self.DOWN)
+            assert again.startswith("DEBUG|[Plex] Still can't reach Plex at ")
 
-        assert self._call(mock_config, mock_plex_server, [MagicMock()]) == ["INFO|Plex is reachable again"]
-        assert self._call(mock_config, mock_plex_server, [MagicMock()]) == []
+        assert self._call(mock_config, loguru_caplog, self.UP) == ["INFO|[Plex] Plex is reachable again"]
+        assert self._call(mock_config, loguru_caplog, self.UP) == []
 
-        new_outage = self._call(mock_config, mock_plex_server, down)
-        assert len(new_outage) == 1
-        assert new_outage[0].startswith("ERROR|Can't reach Plex at ")
+        [new_outage] = self._call(mock_config, loguru_caplog, self.DOWN)
+        assert new_outage.startswith("ERROR|")
 
-    @patch("plexapi.server.PlexServer")
-    @patch("media_preview_generator.plex_client._PlexSession")
-    def test_a_503_that_exhausts_the_retries_counts_as_an_outage_too(self, mock_session, mock_plex_server, mock_config):
+    def test_a_refused_certificate_is_one_error_and_another_cause_than_no_reply(self, mock_config, loguru_caplog):
+        refused = tls_error("certificate verify failed", verify_message="certificate has expired")
+
+        assert self._call(mock_config, loguru_caplog, self.DOWN)[0].startswith("ERROR|[Plex] Can't reach Plex")
+        assert self._call(mock_config, loguru_caplog, refused)[0].startswith(
+            "ERROR|[Plex] Couldn't connect to Plex at "
+        )
+        assert self._call(mock_config, loguru_caplog, refused)[0].startswith("DEBUG|")
+
+    def test_an_error_reply_from_a_starting_plex_counts_as_an_outage_too(self, mock_config, loguru_caplog):
         down = requests.exceptions.RetryError("too many 503 error responses")
 
-        assert self._call(mock_config, mock_plex_server, down)[0].startswith("ERROR|")
-        assert self._call(mock_config, mock_plex_server, down)[0].startswith("DEBUG|")
+        assert self._call(mock_config, loguru_caplog, down)[0].startswith("ERROR|")
+        assert self._call(mock_config, loguru_caplog, down)[0].startswith("DEBUG|")
 
-    @patch("plexapi.server.PlexServer")
-    @patch("media_preview_generator.plex_client._PlexSession")
-    def test_two_servers_have_their_own_outages(self, mock_session, mock_plex_server, mock_config):
-        down = requests.exceptions.ConnectionError("Connection refused")
+    def test_two_servers_have_their_own_outages(self, mock_config, loguru_caplog):
         mock_config.plex_url = "http://plex-a:32400"
-        assert self._call(mock_config, mock_plex_server, down)[0].startswith("ERROR|")
-        assert self._call(mock_config, mock_plex_server, down)[0].startswith("DEBUG|")
+        assert self._call(mock_config, loguru_caplog, self.DOWN)[0].startswith("ERROR|")
+        assert self._call(mock_config, loguru_caplog, self.DOWN)[0].startswith("DEBUG|")
 
         mock_config.plex_url = "http://plex-b:32400"
-        assert self._call(mock_config, mock_plex_server, down)[0].startswith("ERROR|")
+        assert self._call(mock_config, loguru_caplog, self.DOWN)[0].startswith("ERROR|")
 
         # B answering ends only B's outage: A is still down, and B is quiet.
-        assert self._call(mock_config, mock_plex_server, [MagicMock()]) == ["INFO|Plex is reachable again"]
+        assert self._call(mock_config, loguru_caplog, self.UP) == ["INFO|[Plex] Plex is reachable again"]
         mock_config.plex_url = "http://plex-a:32400"
-        assert self._call(mock_config, mock_plex_server, down)[0].startswith("DEBUG|")
+        assert self._call(mock_config, loguru_caplog, self.DOWN)[0].startswith("DEBUG|")

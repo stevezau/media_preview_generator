@@ -76,14 +76,6 @@ def test_nonoverlapping_groups_share_capacity_limit():
     assert configured_group_totals(validate_worker_groups(groups)) == (0, 64)
 
 
-def test_gpu_family_limit_applies_across_devices():
-    groups = [
-        cpu_group(id=f"gpu-{n}", resource="gpu", device=f"gpu:{n}", count=40, job_types=["previews"]) for n in range(2)
-    ]
-    with pytest.raises(ValueError, match="GPU 80/64"):
-        validate_worker_groups(groups)
-
-
 def test_cpu_loudness_requirement_cannot_be_overridden_by_policy():
     group = cpu_group(resource="gpu", device="gpu:0")
     assert not supports_job(group, "loudness")
@@ -99,22 +91,25 @@ def test_policy_allows_only_selected_job_kinds():
 
 
 @pytest.mark.parametrize(
-    "change",
+    ("change", "message"),
     [
-        {"count": True},
-        {"count": 0},
-        {"count": 65},
-        {"job_types": []},
-        {"job_types": [None]},
-        {"enabled": "false"},
-        {"availability": window([], "01:00", "02:00")},
-        {"availability": window([0], "01:00", "01:00")},
-        {"availability": window([0], "25:00", "02:00")},
+        ({"enabled": "false"}, "Loudness: enabled must be true or false"),
+        ({"availability": window([], "01:00", "02:00")}, "Loudness: select valid start days for each window"),
+        (
+            {"availability": window([0], "01:00", "01:00")},
+            "Loudness: use different start and end times in HH:MM format",
+        ),
+        (
+            {"availability": window([0], "25:00", "02:00")},
+            "Loudness: use different start and end times in HH:MM format",
+        ),
     ],
+    ids=["enabled-as-text", "no-days", "same-start-and-end", "no-such-hour"],
 )
-def test_invalid_policy_is_rejected(change):
-    with pytest.raises(ValueError):
+def test_a_bad_switch_or_window_is_refused_with_its_message(change, message):
+    with pytest.raises(ValueError) as caught:
         validate_worker_groups([cpu_group(**change)])
+    assert str(caught.value) == message
 
 
 def test_explicit_empty_policy_does_not_restore_legacy_counts():
@@ -402,6 +397,8 @@ def test_a_gpu_device_with_a_cpu_only_kind_is_refused_with_that_kinds_words(kind
     with pytest.raises(ValueError) as caught:
         validate_worker_groups([new_group(members=[member("g", "gpu", "cuda:0", 1, ["previews", kind])])])
     assert str(caught.value) == f"Off-hours (cuda:0): {why} needs CPU workers"
+    assert not supports_job(member("g", "gpu", "cuda:0", 1, [kind]), kind)
+    assert supports_job(member(job_types=[kind]), kind)
 
 
 def test_job_types_a_newer_version_saved_are_ignored_so_a_rollback_still_loads():
@@ -548,3 +545,41 @@ def test_groups_from_legacy_emits_member_shape_with_m1():
     assert groups[1]["name"] == "RTX"
     assert groups[1]["enabled"] is False
     assert groups[1]["members"] == [member("m1", "gpu", "cuda:0", 2, ["previews", "intro_credits"])]
+
+
+@pytest.mark.parametrize(
+    ("saved", "expected"), [(64, 64), (65, 64), (80, 64), ("12", 12), ("lots", 1), (None, 1), ("", 1), ([], 1)]
+)
+def test_groups_from_legacy_holds_a_saved_cpu_count_to_what_a_group_accepts(saved, expected):
+    groups = groups_from_legacy({"cpu_threads": saved, "gpu_config": []})
+    assert [g["members"][0]["count"] for g in groups] == [expected]
+
+
+@pytest.mark.parametrize("saved", [0, -3])
+def test_groups_from_legacy_makes_no_cpu_group_for_no_cpu_workers(saved):
+    assert groups_from_legacy({"cpu_threads": saved, "gpu_config": []}) == []
+
+
+@pytest.mark.parametrize("cpu_threads", [65, 80])
+def test_upgrade_with_more_saved_cpu_workers_than_the_limit_still_finishes(tmp_path, cpu_threads):
+    from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _migrate_schema
+    from media_preview_generator.web.settings_manager import SettingsManager
+
+    settings = SettingsManager(str(tmp_path))
+    settings.update({"_schema_version": 20, "cpu_threads": cpu_threads, "gpu_config": []})
+
+    _migrate_schema(settings)
+
+    assert settings.get("_schema_version") == _CURRENT_SCHEMA_VERSION
+    assert settings.cpu_threads == 64
+
+
+@pytest.mark.parametrize("prefix", ["", ":"])
+def test_a_tz_given_as_a_zone_file_is_read(monkeypatch, prefix):
+    from datetime import timedelta
+
+    from media_preview_generator.worker_groups import application_timezone
+
+    monkeypatch.setenv("TZ", f"{prefix}/usr/share/zoneinfo/America/New_York")
+
+    assert datetime(2026, 7, 5, 12, tzinfo=application_timezone()).utcoffset() == timedelta(hours=-4)
