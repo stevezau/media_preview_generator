@@ -313,16 +313,6 @@ _INSTALLED = {"installed": True, "version": "1.4.0", "features": [MARKERS_FEATUR
     [
         (_INSTALLED, "ok", "ready", "Media Preview Bridge plugin"),
         (_INSTALLED, "forbidden", "misconfigured", "needs administrator rights"),
-        (_INSTALLED, "unauthorized", "misconfigured", "rejected this server's credentials"),
-        (_INSTALLED, None, "unreachable", "markers endpoint"),
-        (
-            {"installed": False, "version": None, "features": []},
-            "ok",
-            "needs_plugin",
-            "Install the Media Preview Bridge",
-        ),
-        ({"installed": True, "version": "1.0.0", "features": []}, "ok", "plugin_outdated", "installed 1.0.0"),
-        (None, "ok", "unreachable", "Can't reach this Jellyfin server"),
     ],
 )
 @pytest.mark.parametrize("stored_enabled", [False, True])

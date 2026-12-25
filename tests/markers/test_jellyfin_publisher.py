@@ -68,34 +68,59 @@ def _media(tmp_path, size=4321):
 
 
 @pytest.mark.parametrize(
-    ("enabled", "info", "access", "state"),
+    ("enabled", "info", "access", "state", "message_part"),
     [
-        pytest.param(False, READY_INFO, "ok", Capability.DISABLED, id="disabled"),
-        pytest.param(True, None, "ok", Capability.UNREACHABLE, id="unreachable"),
+        pytest.param(False, READY_INFO, "ok", Capability.DISABLED, "", id="disabled"),
+        pytest.param(True, None, "ok", Capability.UNREACHABLE, "Can't reach this Jellyfin server", id="unreachable"),
         pytest.param(
-            True, {"installed": False, "version": None, "features": []}, "ok", Capability.NEEDS_PLUGIN, id="no-plugin"
+            True,
+            {"installed": False, "version": None, "features": []},
+            "ok",
+            Capability.NEEDS_PLUGIN,
+            "Install the Media Preview Bridge",
+            id="no-plugin",
         ),
         pytest.param(
             True,
             {"installed": True, "version": "10.11.0.3", "features": []},
             "ok",
             Capability.PLUGIN_OUTDATED,
+            "installed 10.11.0.3",
             id="no-markers-feature",
         ),
-        pytest.param(True, READY_INFO, "ok", Capability.READY, id="ready-10.11"),
-        pytest.param(True, {**READY_INFO, "version": "12.0.1.0"}, "ok", Capability.READY, id="ready-12.0"),
-        pytest.param(True, READY_INFO, "forbidden", Capability.MISCONFIGURED, id="not-admin"),
-        pytest.param(True, READY_INFO, "unauthorized", Capability.MISCONFIGURED, id="credentials-rejected"),
-        pytest.param(True, READY_INFO, None, Capability.UNREACHABLE, id="access-unknown"),
-        pytest.param(True, READY_INFO, "teapot", Capability.UNREACHABLE, id="access-unexpected-value"),
+        pytest.param(True, READY_INFO, "ok", Capability.READY, "Media Preview Bridge plugin", id="ready-10.11"),
+        pytest.param(
+            True,
+            {**READY_INFO, "version": "12.0.1.0"},
+            "ok",
+            Capability.READY,
+            "Media Preview Bridge plugin",
+            id="ready-12.0",
+        ),
+        pytest.param(
+            True, READY_INFO, "forbidden", Capability.MISCONFIGURED, "needs administrator rights", id="not-admin"
+        ),
+        pytest.param(
+            True,
+            READY_INFO,
+            "unauthorized",
+            Capability.MISCONFIGURED,
+            "rejected this server's credentials",
+            id="credentials-rejected",
+        ),
+        pytest.param(True, READY_INFO, None, Capability.UNREACHABLE, "markers endpoint", id="access-unknown"),
+        pytest.param(
+            True, READY_INFO, "teapot", Capability.UNREACHABLE, "markers endpoint", id="access-unexpected-value"
+        ),
     ],
 )
-def test_capability_matrix(enabled, info, access, state):
+def test_capability_matrix(enabled, info, access, state, message_part):
     server = _server()
     server.get_bridge_info.return_value = info
     server.get_bridge_markers_access.return_value = access
     report = _pub(server, enabled).capability()
     assert report.state is state
+    assert message_part in report.message
     if state is Capability.READY:
         assert report.details == {
             "plugin_version": info["version"],
