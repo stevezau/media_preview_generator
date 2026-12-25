@@ -3161,7 +3161,7 @@ class JobManager:
             file_path = record.get("file") or ""
             if not file_path:
                 continue
-            seen_by_path.pop(record.get("replaces"), None)
+            seen_by_path.pop(record.get("replaces", ""), None)
             seen_by_path[file_path] = idx
         keep_indices = set(seen_by_path.values())
         deduped: list[dict] = []
