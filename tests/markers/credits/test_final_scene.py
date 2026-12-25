@@ -150,6 +150,13 @@ class TestSceneEnd:
         assert final_scene.scene_end([SCENE] * scene_s) == expected
         assert final_scene.scene_end([SCENE] * scene_s + [CARD] * 20) == expected
 
+    def test_the_seconds_past_those_looked_at_never_change_the_answer(self) -> None:
+        # What lets the detector decode no further: over random stretches, from mostly footage to mostly cards.
+        rng = np.random.default_rng(620)
+        for _ in range(3000):
+            plain = (rng.random(int(rng.integers(1, 320))) < rng.random()).tolist()
+            assert final_scene.scene_end(plain) == final_scene.scene_end(plain[: final_scene.LOOKED_AT_S]), plain
+
     def test_nothing_read_has_no_scene(self) -> None:
         assert final_scene.scene_end([]) is None
 
@@ -328,6 +335,11 @@ class TestTheDetectorsStep:
         result = step.run()
         assert (result.start_s, result.end_s, result.scene_start_s) == (1292.0, None, 1262.0)
         assert result.sections == (Section(1292.0, None, ("co-producer",)),)
+
+    def test_a_long_section_is_decoded_only_as_far_as_the_answer_looks(self, monkeypatch) -> None:
+        step = Step(monkeypatch, [SCENE] * 30 + [CARD] * 300)
+        assert step.run().start_s == DURATION_S - 300
+        assert step.decodes[1] == (step.start_s, final_scene.LOOKED_AT_S)
 
     def test_only_the_scenes_own_seconds_are_listened_to(self, monkeypatch: pytest.MonkeyPatch) -> None:
         step = Step(monkeypatch, [SCENE] * 30 + [CARD] * 8)

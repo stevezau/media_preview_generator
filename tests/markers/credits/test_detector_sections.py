@@ -840,7 +840,7 @@ class TestServerSections:
         edges = [(380.0, 440.0)]
         result = detector._proven_server_sections(
             "/media/Show - S01E01-E02.mkv", found, edges, decode=decode_arguments(), read_text=lambda planes: [],
-            show=lambda text: None, earliest_start_s=600.0, edges_s=edges,
+            show=lambda text: None, earliest_start_s=600.0, edges_s=edges, kind=detector.EPISODE_EDGE,
         )  # fmt: skip
 
         assert 399.0 <= result.sections[0].start_s <= 402.0
@@ -856,7 +856,7 @@ class TestServerSections:
         edges = [(380.0, 440.0)]
         result = detector._proven_server_sections(
             "/media/Show - S01E01-E02.mkv", found, edges, decode=decode_arguments(), read_text=lambda planes: [],
-            show=lambda text: None, earliest_start_s=600.0, edges_s=edges,
+            show=lambda text: None, earliest_start_s=600.0, edges_s=edges, kind=detector.EPISODE_EDGE,
         )  # fmt: skip
 
         assert [s.start_s for s in result.sections] == [760.0]
@@ -868,7 +868,7 @@ class TestServerSections:
         edges = [(300.0, 600.0)]
         detector._proven_server_sections(
             "/media/Show - S01E01-E02.mkv", found, edges, decode=decode_arguments(), read_text=lambda planes: [],
-            show=lambda text: None, earliest_start_s=700.0, edges_s=edges,
+            show=lambda text: None, earliest_start_s=700.0, edges_s=edges, kind=detector.EPISODE_EDGE,
         )  # fmt: skip
 
         assert 0 < len(set(fake.reads)) <= detector.EDGE_MAX_READS
@@ -881,7 +881,7 @@ class TestServerSections:
         edges = [(380.0, 440.0)]
         result = detector._proven_server_sections(
             "/media/Show - S01E01-E02.mkv", found, edges, decode=decode_arguments(), read_text=lambda planes: [],
-            show=lambda text: None, earliest_start_s=600.0, edges_s=edges,
+            show=lambda text: None, earliest_start_s=600.0, edges_s=edges, kind=detector.EPISODE_EDGE,
         )  # fmt: skip
 
         assert [s.start_s for s in result.sections] == [760.0]
@@ -894,7 +894,7 @@ class TestServerSections:
         edges = [(400.0, 590.0)]
         detector._proven_server_sections(
             "/media/Show - S01E01-E02.mkv", found, edges, decode=decode_arguments(), read_text=lambda planes: [],
-            show=lambda text: None, earliest_start_s=700.0, edges_s=edges, timeout_s=150.0,
+            show=lambda text: None, earliest_start_s=700.0, edges_s=edges, kind=detector.EPISODE_EDGE, timeout_s=150.0,
         )  # fmt: skip
 
         picks = sorted(set(fake.reads))
@@ -1198,3 +1198,186 @@ ROLL_OF_NAMES = ["Eduardo Strauch RAFAEL FEDERMAN", "VALENTINO ALONSO", "TOMÁS 
 def test_a_roll_of_names_can_start_a_servers_section(lines: list[str], starts: bool) -> None:
     assert detector.cards.is_roll(ROLL_OF_NAMES)
     assert detector._starts_section(lines) is starts
+
+
+class TestReadOn:
+    """The sections going on past where the 320x180 decode ended them, and starting at the cards that open them."""
+
+    def _read_on(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        words: Callable[[float], list[str]],
+        *,
+        start_s: float,
+        sections: tuple[Section, ...],
+        picture_end: float = DURATION_S,
+    ) -> tuple[CreditsTextResult, CreditsTextResult]:
+        fake = Fake(video_of(), words)
+        monkeypatch.setattr(detector.frames, "read_text_at", fake.read_text_at)
+        roll_end = next((s.end_s for s in sections if s.start_s <= start_s), None)
+        found = CreditsTextResult(start_s, roll_end, (), (), (), sections=sections)
+        return found, self._call(found, picture_end)
+
+    @staticmethod
+    def _call(found: CreditsTextResult, picture_end: float = DURATION_S) -> CreditsTextResult:
+        return detector._read_on(
+            "/media/Movie.mkv", found, decode=decode_arguments(), read_text=lambda planes: [], show=lambda text: None,
+            picture_end=picture_end,
+        )  # fmt: skip
+
+    def test_cards_after_the_rolls_section_move_its_end(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _, result = self._read_on(
+            monkeypatch, spoken((600, 700, DARK_ROLE)), start_s=500.0, sections=(Section(500.0, 600.0, ("cast",)),)
+        )
+
+        assert (result.start_s, result.end_s) == (500.0, 696.0)
+        assert result.sections == (Section(500.0, 696.0, ("cast",)),)
+
+    def test_an_opening_card_right_before_the_roll_moves_the_start(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _, result = self._read_on(
+            monkeypatch, spoken((495, 500, DARK_ROLE)), start_s=500.0, sections=(Section(500.0, None, ("cast",)),)
+        )
+
+        assert result.start_s == result.sections[0].start_s == 495.5
+
+    def test_a_start_moved_past_prose_stays_where_it_is(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The section holds cards before the start (an epilogue was passed over): its opening card moves the section.
+        _, result = self._read_on(
+            monkeypatch, spoken((475, 480, DARK_ROLE)), start_s=500.0, sections=(Section(480.0, None, ("cast",)),)
+        )
+
+        assert result.sections[0].start_s == 475.5
+        assert result.start_s == 500.0
+
+    def test_another_section_going_on_leaves_the_roll_alone(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        sections = (Section(500.0, 600.0, ("crew",)), Section(800.0, None, ("cast",)))
+
+        _, result = self._read_on(monkeypatch, spoken((600, 650, DARK_ROLE)), start_s=800.0, sections=sections)
+
+        assert [s.end_s for s in result.sections] == [648.0, None]
+        assert (result.start_s, result.end_s) == (800.0, None)
+
+    def test_a_read_past_the_last_frame_on_a_gpu_reads_as_no_text(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The sound runs on past the picture by less than the 30 s that would shorten picture_end.
+        def read_text_at(path: str, *, at_s: float, **kwargs: Any) -> list[str]:
+            if at_s > 985.0:
+                raise detector.frames.GpuReadNothingError("no frame")
+            return DARK_ROLE if at_s >= 900.0 else []
+
+        monkeypatch.setattr(detector.frames, "read_text_at", read_text_at)
+        found = CreditsTextResult(900.0, 955.0, (), (), (), sections=(Section(900.0, 955.0, ("cast",)),))
+
+        result = self._call(found)
+
+        assert (result.start_s, result.end_s) == (900.0, 979.0)
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            detector.frames.GpuDecodeError("gpu"),
+            detector.frames.ReadStalledError("stalled"),
+            detector.TextDetUnavailableError("no detector"),
+        ],
+    )
+    def test_a_gpu_failure_stall_or_missing_detector_is_raised(
+        self, monkeypatch: pytest.MonkeyPatch, error: Exception
+    ) -> None:
+        monkeypatch.setattr(detector.frames, "read_text_at", MagicMock(side_effect=error))
+        found = CreditsTextResult(500.0, 600.0, (), (), (), sections=(Section(500.0, 600.0, ("cast",)),))
+
+        with pytest.raises(type(error)):
+            self._call(found)
+
+    def test_a_frame_no_decoder_reads_keeps_the_sections_as_they_were(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        error = detector.frames.FrameDecodeError("unreadable")
+        monkeypatch.setattr(detector.frames, "read_text_at", MagicMock(side_effect=error))
+        found = CreditsTextResult(500.0, 600.0, (), (), (), sections=(Section(500.0, 600.0, ("cast",)),))
+
+        assert self._call(found) == found
+
+    def test_no_time_left_reads_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        read_text_at = MagicMock(return_value=DARK_ROLE)
+        monkeypatch.setattr(detector.frames, "read_text_at", read_text_at)
+        monkeypatch.setattr(detector, "SECTIONS_TIMEOUT_S", 0.0)
+        found = CreditsTextResult(500.0, 600.0, (), (), (), sections=(Section(500.0, 600.0, ("cast",)),))
+
+        assert self._call(found) == found
+        read_text_at.assert_not_called()
+
+
+class TestEpisodeEdges:
+    """A file holding several episodes has the end of each but the last read, after the servers' sections."""
+
+    SERVER = [(600.0, 660.0)]
+
+    def _calls(self, monkeypatch: pytest.MonkeyPatch, path: str, *, duration_ms: int) -> list[dict[str, Any]]:
+        calls: list[dict[str, Any]] = []
+        monkeypatch.setattr(detector.frames, "container_start_s", lambda *a, **k: 0.0)
+        monkeypatch.setattr(detector.frames, "keyframe_thinning", lambda *a, **k: MagicMock())
+        monkeypatch.setattr(detector, "_the_roll", lambda path, read: CreditsTextResult(None, None, (), (), ()))
+        monkeypatch.setattr(detector, "_with_server_sections", lambda path, found, **kw: calls.append(kw) or found)
+        detector.find_credits(
+            path, duration_ms=duration_ms, is_episode=True, ffmpeg="ffmpeg", detect_boxes=lambda planes: [], gpu=None,
+            gpu_device_path=None, read_text=lambda planes: [], server_sections_s=self.SERVER, earliest_start_s=900.0,
+        )  # fmt: skip
+        return calls
+
+    @pytest.mark.parametrize("duration_ms", [2_600_000, 3_900_000], ids=["short-episodes", "long-episodes"])
+    def test_each_edge_is_read_after_the_servers_sections_with_a_limit_of_its_own(
+        self, monkeypatch: pytest.MonkeyPatch, duration_ms: int
+    ) -> None:
+        path = "/media/Show - S01E01-E02.mkv"
+        ((lo_ms, hi_ms),) = detector.part_edges_ms(duration_ms, detector.episode_parts(path))
+        edge = (lo_ms / 1000, hi_ms / 1000)
+        reads = min(detector.EDGE_MAX_READS, (edge[1] - edge[0]) / detector.EDGE_STEP_S)
+
+        server, read_edge = self._calls(monkeypatch, path, duration_ms=duration_ms)
+
+        assert server["server_sections_s"] == self.SERVER
+        assert server["earliest_start_s"] == read_edge["earliest_start_s"] == 900.0
+        assert server["edges_s"] == read_edge["edges_s"] == [edge]
+        assert read_edge["server_sections_s"] == [edge]
+        assert read_edge["timeout_s"] == max(detector.SERVER_SECTIONS_TIMEOUT_S, reads * detector.EDGE_READ_S)
+        assert read_edge["kind"] is detector.EPISODE_EDGE
+        assert "timeout_s" not in server and "kind" not in server
+
+    def test_one_episode_has_no_edge(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls = self._calls(monkeypatch, "/media/Show - S01E01.mkv", duration_ms=2_600_000)
+
+        assert [call["server_sections_s"] for call in calls] == [self.SERVER]
+
+    def test_an_edge_running_out_of_time_leaves_the_servers_sections_checked(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        phases: list[str] = []
+        monkeypatch.setattr(
+            detector.frames,
+            "read_text_at",
+            MagicMock(side_effect=detector.frames.DecodeTimeoutError("slow")),
+        )
+        found = CreditsTextResult(760.0, None, (), (), ())
+
+        result = detector._with_server_sections(
+            "/media/Show - S01E01-E02.mkv", found, server_sections_s=[(380.0, 440.0)], decode=decode_arguments(),
+            read_text=lambda planes: [], show=phases.append, earliest_start_s=600.0, edges_s=[(380.0, 440.0)],
+            kind=detector.EPISODE_EDGE,
+        )  # fmt: skip
+
+        assert not result.server_sections_unread
+        assert phases == [detector.READING_EPISODE_ENDS_PHASE]
+
+    @pytest.mark.parametrize(
+        "error", [detector.frames.DecodeTimeoutError("slow"), detector.frames.FrameDecodeError("unreadable")]
+    )
+    def test_the_servers_sections_left_unread_are_flagged(
+        self, monkeypatch: pytest.MonkeyPatch, error: Exception
+    ) -> None:
+        monkeypatch.setattr(detector.frames, "read_text_at", MagicMock(side_effect=error))
+        found = CreditsTextResult(760.0, None, (), (), ())
+
+        result = detector._with_server_sections(
+            "/media/Movie.mkv", found, server_sections_s=[(380.0, 440.0)], decode=decode_arguments(),
+            read_text=lambda planes: [], show=lambda text: None, earliest_start_s=None,
+        )  # fmt: skip
+
+        assert result.server_sections_unread

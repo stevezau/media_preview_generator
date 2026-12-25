@@ -21,7 +21,7 @@ from pathlib import Path, PurePath
 # Credit roles and phrases in several languages, lower case, accents optional (OCR drops them). A phrase matches as
 # consecutive words. "presents" is left out on purpose: one edit makes it "present", the word of a time card
 # ("PRESENT DAY") on story.
-ROLE_WORDS: tuple[str, ...] = (
+FUZZY_ROLE_WORDS: tuple[str, ...] = (
     "directed by", "director", "written by", "screenplay", "teleplay", "story by", "created by", "developed by",
     "based on", "produced by", "producer", "producers", "executive producer", "executive producers",
     "co-producer", "co-producers", "line producer", "associate producer", "associate producers",
@@ -61,8 +61,7 @@ EXACT_ROLE_WORDS: tuple[str, ...] = (
     "scenariul", "imaginea", "montaj", "producator", "distributia",
     "sutradara", "penulis skenario", "produser", "pemeran", "penata musik",
 )  # fmt: skip
-_FUZZY_ROLE_WORDS = ROLE_WORDS
-ROLE_WORDS = (*ROLE_WORDS, *EXACT_ROLE_WORDS)
+ROLE_WORDS = (*FUZZY_ROLE_WORDS, *EXACT_ROLE_WORDS)
 # Roles in Japanese, Chinese (simplified and traditional) and Korean. These scripts run a role into the name beside
 # it with no space ("脚本金日一士"), so a role matches anywhere in a line. Two characters or more: one ("歌", "音")
 # turns up in any sentence.
@@ -86,7 +85,7 @@ FUZZY_MIN_LETTERS = 6
 # Roles matched exactly even when long: one edit turns "Camera 2" (a live shot's label) into "kamera".
 EXACT_ONLY: frozenset[str] = frozenset({"kamera"}) | (
     {word for role in EXACT_ROLE_WORDS for word in role.split()}
-    - {word for role in _FUZZY_ROLE_WORDS for word in role.split()}
+    - {word for role in FUZZY_ROLE_WORDS for word in role.split()}
 )
 # A line of more than this many words is a sentence or a merged row, not a role line: its words match exactly only (a
 # Spanish epilogue's "REPORTÓ" is one letter from "reparto").

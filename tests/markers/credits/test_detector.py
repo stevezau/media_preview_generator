@@ -1908,6 +1908,20 @@ class TestDetect:
         # What ffmpeg said goes with it, for the job log's line before the CPU rerun.
         assert frames.gpu_failure_lines(excinfo.value) == said
 
+    @pytest.mark.parametrize(
+        "kind",
+        [None, "codec", "hwaccel", "stopped_part_way", "io_error", "stall", "signal"],
+    )
+    def test_a_gpu_decode_failure_keeps_why_it_failed_for_the_worker(self, monkeypatch, pool, ctx, kind):
+        # The worker keeps a read error or a stall away from the other GPUs by this kind.
+        failure = frames.GpuDecodeError("ffmpeg failed", fallback_kind=kind)
+        self._find(monkeypatch, failure)
+
+        with pytest.raises(CodecNotSupportedError) as excinfo:
+            detector.detect_credits_text(MOVIE, ctx=ctx, gpu="NVIDIA", gpu_device_path="cuda:0")
+
+        assert excinfo.value.kind == (kind or "codec")
+
     @pytest.mark.parametrize(("gpu", "device"), [("NVIDIA", "cuda:0"), (None, None)], ids=["gpu-worker", "cpu-worker"])
     def test_a_video_no_device_can_decode_is_the_files_failure_and_isnt_rerun_on_the_cpu(
         self, monkeypatch, pool, ctx, gpu, device
