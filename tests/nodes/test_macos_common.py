@@ -17,7 +17,7 @@ import pytest
 
 from tests.nodes.macos_sh import MACOS, run_bash
 
-INSTALLERS = ("install.sh", "install-worker.sh", "uninstall-worker.sh")
+INSTALLERS = ("install.sh", "install-worker.sh", "uninstall.sh", "uninstall-worker.sh")
 
 # On Windows "bash" may be WSL's, which can't see this checkout; Linux and macOS CI run these.
 pytestmark = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="needs a POSIX bash")
