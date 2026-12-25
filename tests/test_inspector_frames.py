@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import shutil
 import subprocess
+import time
 from unittest.mock import patch
 
 import pytest
@@ -151,6 +153,7 @@ class TestFrames:
             {"start_ms": 6_000, "count": 3, "width": 320},
             {"start_ms": 5_000, "count": 4, "width": 320},
             {"start_ms": 5_000, "count": 3, "width": 480},
+            {"start_ms": 5_000, "count": 3, "width": 320, "tonemap": "mobius"},
         ],
     )
     def test_different_request_misses_the_cache(self, cache, video, no_nice, other):
@@ -330,6 +333,16 @@ class TestPrune:
         assert len(os.listdir(cache)) == 1
         assert run.call_count == 1
 
+    def test_scratch_folders_a_dead_process_left_are_removed_after_an_hour(self, cache, video, no_nice):
+        now = time.time()
+        self._old_answer(cache, ".work-left", 10, now - 3700)
+        self._old_answer(cache, ".work-in-use", 10, now - 3500)
+
+        with patch("media_preview_generator.inspector.frames._run", side_effect=_ffmpeg_writing(1)):
+            exact_frames(video, start_ms=0, count=1, width=320, ffmpeg=FFMPEG)
+
+        assert [n for n in os.listdir(cache) if n.startswith(".")] == [".work-in-use"]
+
     def test_a_strip_being_pruned_is_gone_for_readers_before_its_pictures_go(self, cache, video, no_nice, monkeypatch):
         with patch("media_preview_generator.inspector.frames._run", side_effect=_ffmpeg_writing(3)):
             whole = exact_frames(video, start_ms=0, count=3, width=320, ffmpeg=FFMPEG)
@@ -414,6 +427,38 @@ class TestColorTransfer:
         assert "zscale" in " ".join(run.call_args.args[0])
         assert len(os.listdir(cache)) == 1
 
+    @pytest.mark.parametrize(
+        ("transfer", "tone_mapped"), [("smpte2084", True), ("arib-std-b67", True), ("bt709", False)]
+    )
+    def test_ffprobes_transfer_of_the_first_video_stream_decides_tone_mapping(
+        self, cache, video, no_nice, monkeypatch, log, transfer, tone_mapped
+    ):
+        asked = []
+
+        def popen(cmd, **kwargs):
+            asked.append(cmd)
+            return _Probe(0, json.dumps({"streams": [{"color_transfer": transfer}]}).encode())
+
+        monkeypatch.setattr(frames.subprocess, "Popen", popen)
+        with patch("media_preview_generator.inspector.frames._run", side_effect=_ffmpeg_writing(2)) as run:
+            exact_frames(video, start_ms=0, count=2, width=320, ffmpeg=FFMPEG)
+
+        assert asked == [
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=color_transfer",
+                "-of",
+                "json",
+                f"file:{video}",
+            ]
+        ]
+        assert ("zscale" in " ".join(run.call_args.args[0])) is tone_mapped
+
     @pytest.mark.parametrize("out", [b'{"streams": [{}]}', b'{"streams": []}', b"{}"])
     def test_a_video_that_states_no_transfer_is_sdr_and_kept(self, cache, video, no_nice, monkeypatch, log, out):
         monkeypatch.setattr(frames.subprocess, "Popen", lambda *a, **k: _Probe(0, out))
@@ -474,6 +519,24 @@ class TestHdrAndStalls:
         assert killed[0]["reaper_name"] == frames._REAPER
         assert _free_slots() == before
 
+    def test_run_returns_ffmpegs_exit_code_and_error_text(self, monkeypatch):
+        class Finished:
+            returncode = 1
+
+            def communicate(self, timeout=None):
+                self.timeout = timeout
+                return None, b"Invalid data found\n"
+
+        proc = Finished()
+        started = []
+        monkeypatch.setattr(frames.subprocess, "Popen", lambda cmd, **kwargs: started.append((cmd, kwargs)) or proc)
+
+        assert frames._run(["ffmpeg", "-i", "x"], timeout=7.0) == (1, b"Invalid data found\n")
+        assert proc.timeout == 7.0
+        [(cmd, kwargs)] = started
+        assert cmd == ["ffmpeg", "-i", "x"]
+        assert kwargs["stderr"] == subprocess.PIPE
+
     def test_a_cache_folder_that_is_a_link_is_refused(self, tmp_path, video, no_nice, monkeypatch):
         elsewhere = tmp_path / "elsewhere"
         elsewhere.mkdir()
@@ -490,6 +553,15 @@ class TestHdrAndStalls:
         assert os.listdir(elsewhere) == []
 
     def test_the_cache_folder_is_private(self, cache, video, no_nice):
+        with patch("media_preview_generator.inspector.frames._run", side_effect=_ffmpeg_writing(1)):
+            exact_frames(video, start_ms=0, count=1, width=320, ffmpeg=FFMPEG)
+
+        assert os.stat(cache).st_mode & 0o777 == 0o700
+
+    def test_a_cache_folder_others_can_read_is_made_private(self, cache, video, no_nice):
+        cache.mkdir()
+        cache.chmod(0o755)
+
         with patch("media_preview_generator.inspector.frames._run", side_effect=_ffmpeg_writing(1)):
             exact_frames(video, start_ms=0, count=1, width=320, ffmpeg=FFMPEG)
 
