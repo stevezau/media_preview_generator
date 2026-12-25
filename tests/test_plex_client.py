@@ -128,10 +128,6 @@ class TestPlexServerConnection:
 class TestPlexServerCertificateChecks:
     """Verify SSL certificate off: warn once per address; on: say why the certificate was refused (#471)."""
 
-    @pytest.fixture(autouse=True)
-    def _fresh_warnings(self, monkeypatch):
-        monkeypatch.setattr(plex_client, "_unchecked_certificate_warned", set())
-
     @patch("plexapi.server.PlexServer")
     def test_unchecked_certificate_warns_once_per_address_when_verify_is_off(
         self, mock_plex_server, mock_config, loguru_caplog
@@ -165,7 +161,6 @@ class TestPlexServerCertificateChecks:
         mock_config.plex_url = "https://192.168.178.2:32400"
         mock_config.plex_verify_ssl = True
         mock_config.server_display_name = None
-        monkeypatch.setattr(plex_client, "_plex_outages", {})
         monkeypatch.setattr(plex_client.time, "sleep", lambda _seconds: None)
         refused = tls_error(
             "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed",
@@ -725,14 +720,7 @@ class TestPartialScanThrottle:
 
 
 class TestPathMappingProduction:
-    """Tests against the real path-mapping helpers in ``config.paths``.
-
-    The previous ``TestPathMapping`` class only exercised ``str.replace`` —
-    it never invoked any project code, and one case actively bug-locked the
-    wrong behaviour (``/database`` -> ``/mediabase``). These tests pin the
-    contract of the production helpers (``plex_path_to_local``,
-    ``expand_path_mapping_candidates``).
-    """
+    """The path-mapping helpers in ``config.paths`` (``plex_path_to_local``, ``expand_path_mapping_candidates``)."""
 
     def _row(self, plex_prefix: str, local_prefix: str, webhook_prefixes=None) -> dict:
         """Build a single normalised path-mapping row."""
@@ -748,12 +736,7 @@ class TestPathMappingProduction:
         assert plex_path_to_local("/data/Movies/x.mkv", mappings) == "/media/Movies/x.mkv"
 
     def test_plex_path_to_local_partial_prefix_avoidance(self):
-        """``/database`` must NOT be mapped by a ``/data`` rule.
-
-        Pins the production fix to the bug-locking case the deleted
-        ``test_path_mapping_partial_match_avoided`` froze in place. If
-        ``_path_matches_prefix`` regresses to a substring check this fails.
-        """
+        """``/database`` must NOT be mapped by a ``/data`` rule: a prefix is matched by whole folder names."""
         mappings = [self._row("/data", "/media")]
         assert plex_path_to_local("/database/x.mkv", mappings) == "/database/x.mkv"
 
@@ -1150,8 +1133,7 @@ class TestPlexOutageLogging:
     """A Plex outage logs one error per cause, then debug lines, and says when Plex is back."""
 
     @pytest.fixture(autouse=True)
-    def _fresh_outage_state(self, monkeypatch):
-        monkeypatch.setattr(plex_client, "_plex_outages", {})
+    def _no_backoff_sleeps(self, monkeypatch):
         monkeypatch.setattr(plex_client.time, "sleep", lambda _seconds: None)
 
     UP = 200
