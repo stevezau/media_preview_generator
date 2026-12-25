@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -138,7 +138,7 @@ def _replace(feature: str, **changes: Any) -> None:
         state = entries.get(feature)
         if state is None:
             return
-        entries[feature] = FeatureState(**{**state.__dict__, **changes})
+        entries[feature] = replace(state, **changes)
         _write(entries)
 
 
@@ -180,7 +180,7 @@ def keep_pending(only: Collection[str] | None = None) -> list[str]:
         entries = read_state()
         pending = [key for key, state in entries.items() if state.offer == "pending" and (only is None or key in only)]
         for key in pending:
-            entries[key] = FeatureState(**{**entries[key].__dict__, "offer": "keep"})
+            entries[key] = replace(entries[key], offer="keep")
         if pending:
             _write(entries)
     return pending
