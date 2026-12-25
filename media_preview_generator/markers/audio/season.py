@@ -125,6 +125,8 @@ if TYPE_CHECKING:
 
 # The season step's own version, stored with its answers: raise it with any change that can alter an answer (the matcher,
 # the guards, how a group is picked or retimed, what is read for the show's name), so older answers can be told apart.
+# A raise alone reads no file again: older answers are kept until the user redoes older results (``markers.versions``) or
+# forces a run, or the season's files change.
 SEASON_AUDIO_VERSION = 21
 # What a pair's cached runs are versioned by (with the speeds, below). Apart from the season step's own version, so a
 # change to how runs are picked keeps the cached pairs: raise it only with a change to what a pair's runs are
