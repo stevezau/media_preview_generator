@@ -321,7 +321,7 @@ def test_readback_names_a_plex_that_did_not_answer(served):
 def test_a_reply_plex_never_completed_is_checked_again(served, error):
     db, server, expected, _, _ = served
     db._identity_proven_at = time.monotonic()
-    server._connect.return_value.query.side_effect = error
+    server.connect.return_value.query.side_effect = error
     with pytest.raises(PublishError, match="Plex didn't answer") as caught:
         db.verify_streams([expected])
     assert caught.value.state is Capability.UNREACHABLE
@@ -331,7 +331,7 @@ def test_a_reply_plex_never_completed_is_checked_again(served, error):
 def test_a_programming_error_in_the_request_is_not_blamed_on_plex(served, error):
     db, server, expected, _, _ = served
     db._identity_proven_at = time.monotonic()
-    server._connect.return_value.query.side_effect = error("a bug in this app")
+    server.connect.return_value.query.side_effect = error("a bug in this app")
     with pytest.raises(error):
         db.verify_streams([expected])
 
