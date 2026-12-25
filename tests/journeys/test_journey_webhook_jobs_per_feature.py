@@ -121,14 +121,42 @@ class TestPreviewsOffIntroCreditsOn:
         assert 50 < _starts_in(markers) <= 60  # the webhook delay, so Plex can add the file first
         assert previews == []
 
-    @pytest.mark.parametrize("source", ["sonarr", "radarr", "plex", "recently_added"])
-    def test_every_sender_route_makes_only_the_intro_credits_job(self, app, source):
+    @pytest.mark.parametrize(
+        ("route", "payload"),
+        [
+            (
+                "sonarr",
+                {"eventType": "Download", "series": {"title": "Show"}, "episodeFile": {"path": EPISODE}},
+            ),
+            (
+                "radarr",
+                {"eventType": "Download", "movie": {"title": "Show"}, "movieFile": {"path": EPISODE}},
+            ),
+            (
+                "plex",
+                {
+                    "event": "library.new",
+                    "Metadata": {
+                        "ratingKey": "42",
+                        "type": "episode",
+                        "title": "Show",
+                        "Media": [{"Part": [{"file": EPISODE}]}],
+                    },
+                },
+            ),
+        ],
+        ids=["sonarr", "radarr", "plex"],
+    )
+    def test_every_sender_route_makes_only_the_intro_credits_job(self, app, route, payload):
         from media_preview_generator.web import webhooks as wh
 
-        with app.app_context(), patch.object(wh.threading, "Timer", MagicMock()):
-            assert wh._schedule_webhook_job(source, "Show S01E01", EPISODE, early_scan=False) is True
+        client = app.test_client()
+        with patch.object(wh.threading, "Timer", MagicMock()), patch.object(wh, "_kick_early_scan"):
+            response = client.post(f"/api/webhooks/{route}", json=payload, headers={"X-Auth-Token": TOKEN})
+        assert response.status_code == 202, response.get_json()
         assert _jobs(JOB_KIND_PREVIEWS) == []
-        assert len(_jobs(JOB_KIND_INTRO_CREDITS)) == 1
+        (markers,) = _jobs(JOB_KIND_INTRO_CREDITS)
+        assert markers.config["file_paths"] == [EPISODE]
         assert wh._pending_batches == {}
 
     def test_a_vendor_webhook_makes_only_the_intro_credits_job(self, app):
@@ -164,13 +192,17 @@ class TestPreviewsOffIntroCreditsOn:
 
         with app.app_context():
             assert _sonarr(EPISODE)
+            (queued,) = _jobs(JOB_KIND_INTRO_CREDITS)
+            due = queued.config["retry_not_before"]
             with jobs_mod._job_lock:
                 jobs_mod._job_manager = None
             jobs_mod.get_job_manager(app.config_dir)
             app_mod._requeue_interrupted_on_startup(app.config_dir)
         (markers,) = _jobs(JOB_KIND_INTRO_CREDITS)
         assert markers.status is JobStatus.PENDING
-        assert _starts_in(markers) > 0  # still waits out what's left of the delay, not the whole delay again
+        assert (
+            markers.config["retry_not_before"] == due
+        )  # waits out what's left of the delay, not the whole delay again
 
 
 class TestLibraryOffInTheApp:
@@ -219,7 +251,7 @@ class TestPreviewsOn:
         (plex_cfg / "Media" / "localhost").mkdir(parents=True)
         plex = _server("plex-1", "plex", loudness=True)
         plex["output"] = {"adapter": "plex_bundle", "plex_config_folder": str(plex_cfg)}
-        return make_app([plex, _server("jf-1", "jellyfin")])
+        return make_app([plex, _server("jf-1", "jellyfin"), _server("emby-1", "emby")])
 
     def test_previews_intro_credits_and_loudness_are_queued_together_and_none_waits(self, app, previews):
         from media_preview_generator.web import webhooks as wh
@@ -242,10 +274,11 @@ class TestPreviewsOn:
         ("hints", "server_id_filter", "expected_pin"),
         [
             ({"jf-1": "abc"}, None, "jf-1"),  # a non-Plex originator publishes to itself
+            ({"emby-1": "7"}, None, "emby-1"),
             ({"plex-1": "9"}, None, None),  # a Plex originator fans out
             ({"jf-1": "abc"}, "plex-1", "plex-1"),  # the explicit pin wins
         ],
-        ids=["jellyfin", "plex", "explicit-pin"],
+        ids=["jellyfin", "emby", "plex", "explicit-pin"],
     )
     def test_a_vendor_webhooks_intro_credits_job_publishes_where_its_previews_do(
         self, app, hints, server_id_filter, expected_pin
