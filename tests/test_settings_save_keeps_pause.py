@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.jobs.dispatcher import reset_dispatcher
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
 
@@ -17,13 +16,6 @@ NO_GPU = [{"device": "cuda:0", "name": "GPU", "enabled": False, "workers": 0, "f
 
 SHARED_FLASK_APP = True
 MODULE_APP_ENV = {"CONFIG_DIR": "{config_dir}", "WEB_AUTH_TOKEN": TOKEN}
-
-
-@pytest.fixture(autouse=True)
-def _reset_singletons():
-    reset_dispatcher()
-    yield
-    reset_dispatcher()
 
 
 @pytest.fixture()

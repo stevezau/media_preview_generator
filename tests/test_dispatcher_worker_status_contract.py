@@ -13,7 +13,6 @@ import pytest
 from media_preview_generator.jobs.dispatcher import (
     FALLBACK_SHOWN_AFTER_S,
     JobDispatcher,
-    reset_dispatcher,
 )
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.jobs.worker_naming import cpu_worker_label
@@ -70,12 +69,6 @@ def _cpu_row(worker, **busy) -> dict:
 
 
 class TestBuildWorkerStatusesContract:
-    @pytest.fixture(autouse=True)
-    def _reset(self):
-        reset_dispatcher()
-        yield
-        reset_dispatcher()
-
     def test_busy_worker_payload_carries_the_workers_progress(self):
         pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
         dispatcher = JobDispatcher(pool)
@@ -280,12 +273,6 @@ def _status_rows(pool: WorkerPool) -> list[dict]:
 
 
 class TestMemberIdOnStatusRows:
-    @pytest.fixture(autouse=True)
-    def _reset(self):
-        reset_dispatcher()
-        yield
-        reset_dispatcher()
-
     def test_idle_and_busy_rows_name_their_own_member(self):
         pool = _two_member_pool()
         busy = next(w for w in pool.workers if w.member_id == "c1")

@@ -20,10 +20,9 @@ KEY = "/dev/dri/renderD128"
 
 @pytest.fixture(autouse=True)
 def _fresh():
-    get_gpu_fallback_tracker().reset()
+    """conftest resets the tracker; this also forgets the notifications dismissed for the session."""
     reset_session()
     yield
-    get_gpu_fallback_tracker().reset()
     reset_session()
 
 

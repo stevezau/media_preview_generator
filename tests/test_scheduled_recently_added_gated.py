@@ -31,12 +31,10 @@ MODULE_APP_AUTH_TOKEN = "test-token-12345678"
 
 
 @pytest.fixture(autouse=True)
-def _reset_singletons():
-    import media_preview_generator.web.job_gate as gate_mod
+def _forget_inflight_jobs():
     import media_preview_generator.web.routes.job_runner as jr_mod
 
     def reset():
-        gate_mod.reset_job_gate()
         with jr_mod._inflight_lock:
             jr_mod._inflight_jobs.clear()
 

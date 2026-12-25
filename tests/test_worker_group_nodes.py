@@ -12,7 +12,7 @@ import pytest
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
 from media_preview_generator.jobs import dispatcher as dispatcher_module
 from media_preview_generator.jobs import parking
-from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker, reset_dispatcher
+from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
 from media_preview_generator.jobs.group_runtime import capacity_wait_message, refresh_worker_groups
 from media_preview_generator.jobs.node_members import NODE_GPU_FFMPEG_THREADS, read_node_hardware, worker_node_id
 from media_preview_generator.jobs.worker import WorkerPool
@@ -27,7 +27,6 @@ from media_preview_generator.nodes.registry import (
     set_registry,
 )
 from media_preview_generator.processing.types import ProcessableItem
-from media_preview_generator.web.settings_manager import reset_settings_manager
 from media_preview_generator.worker_groups import (
     configured_group_totals,
     configured_node_totals,
@@ -553,14 +552,6 @@ def _hours_from_now(start: int, end: int) -> dict:
 class TestWaitingForAnAwayNode:
     """A file only an away node can see: the kind still has open capacity elsewhere, so the job never parks."""
 
-    @pytest.fixture(autouse=True)
-    def _reset(self):
-        reset_settings_manager()
-        reset_dispatcher()
-        yield
-        reset_settings_manager()
-        reset_dispatcher()
-
     @staticmethod
     def _tracker(*excluded: dict[str, str] | None) -> JobTracker:
         """A job whose queued files are left out on ``excluded`` (one per file; None for none)."""
@@ -654,12 +645,6 @@ class TestWaitingForAnAwayNode:
 
 
 class TestWorkerStatuses:
-    @pytest.fixture(autouse=True)
-    def _reset(self):
-        reset_dispatcher()
-        yield
-        reset_dispatcher()
-
     def test_node_workers_are_named_after_their_node_and_carry_a_node_field(self, registry):
         registry.put("tower", name="Tower box")
         pool = WorkerPool(0, 0, LOCAL_GPU)
