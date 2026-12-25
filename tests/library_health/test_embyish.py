@@ -533,3 +533,20 @@ def test_one_unanswered_file_is_worded_as_one():
     result = _run(_cfg(), _Server([_item(1)], segments={}))
 
     assert _cells(result)[Feature.INTRO].reason == "Jellyfin didn't answer for 1 file"
+
+
+def test_a_folder_gone_from_a_disk_mapped_inside_a_library_is_to_do(tmp_path):
+    first, second = tmp_path / "disk1", tmp_path / "disk2"
+    first.mkdir()
+    (second / "Other film").mkdir(parents=True)
+    mappings = [
+        {"remote_prefix": "/srv/movies/b", "local_prefix": str(second)},
+        {"remote_prefix": "/srv/movies", "local_prefix": str(first)},
+    ]
+    library = Library(id="L1", name="Lib", remote_paths=("/srv/movies",), enabled=True, kind="movies")
+    cfg = replace(_cfg(ServerType.EMBY, markers={"enabled": False}, path_mappings=mappings), libraries=[library])
+
+    result = _run(cfg, _Server([_item(1, "/srv/movies/b/Film/a.mkv")]))
+
+    cell = _cells(result)[Feature.PREVIEWS]
+    assert (cell.state, cell.todo) == (CellState.COUNTED, 1)

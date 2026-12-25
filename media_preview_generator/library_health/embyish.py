@@ -21,6 +21,7 @@ from ..output.base import BifBundle
 from ..output.factory import adapter_for_server
 from ..servers._embyish import NO_BOXSET_COLLAPSE, EmbyApiClient, format_emby_title
 from ..servers.base import MediaServer, ServerConfig, ServerType
+from ..servers.ownership import library_local_folders
 from .disk import UNANSWERED_LIMIT, DiskLook, unseen_previews
 from .markers_db import path_key
 from .models import Cell, CellState, CheckCancelled, Feature, LibraryResult, ServerResult, TodoFile
@@ -204,7 +205,12 @@ def _library_folders(cfg: ServerConfig, library_id: str) -> list[str]:
     """The library's media folders as this app sees them."""
     library = next((lib for lib in cfg.libraries if lib.id == library_id), None)
     remote_paths = library.remote_paths if library is not None else ()
-    return [path_to_canonical_local(path, cfg.path_mappings).rstrip("/") for path in remote_paths if path]
+    return [
+        local.rstrip("/")
+        for path in remote_paths
+        if path
+        for local in library_local_folders(path, cfg.path_mappings or [])
+    ]
 
 
 def _root_of(path: str, roots: list[str]) -> str:
