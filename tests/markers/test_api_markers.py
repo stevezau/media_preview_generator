@@ -924,7 +924,11 @@ def test_plugin_install_routes_forget_the_cached_capability(client, servers, mon
     assert resp.status_code == 200
     expected = {"ok": True, "steps": [], "error": ""} if outcome == "ok" else {"ok": False, "error": "Jellyfin said no"}
     assert resp.get_json() == expected
-    assert set(inspect._CAPABILITY_CACHE._entries) == {("plex-1", "status")}
+    # Only the changed server's answer is dropped, so only its status is checked again.
+    checked: list[str] = []
+    for cfg in (jf, plex):
+        inspect._CAPABILITY_CACHE.get(cfg, "status", lambda cfg=cfg: checked.append(cfg.id))
+    assert checked == ["jf-1"]
 
 
 @pytest.mark.parametrize(
@@ -951,7 +955,8 @@ def test_emby_plugin_install_answers_the_clients_result_and_forgets_the_capabili
     assert resp.status_code == 200
     assert resp.get_json() == answer and resp.get_json()["manual"] is manual
     assert calls == ["emby-1"]
-    assert ("emby-1", "status") not in inspect._CAPABILITY_CACHE._entries
+    again = {"state": "ready", "message": "", "details": {}}
+    assert inspect._CAPABILITY_CACHE.get(emby, "status", lambda: again) == again  # checked again, not the old answer
 
 
 def test_plugin_install_is_refused_for_plex(client, servers, monkeypatch):
