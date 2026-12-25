@@ -16,7 +16,6 @@ tools:
 **Goal:** every word a user reads in the diff is accurate, needed, and follows `.claude/rules/writing.md`.
 
 **Input:** the base branch (`origin/dev`). Review `git diff <base>...HEAD`.
-Given a pull request number, review `gh pr diff <n>` instead.
 
 ## Check
 

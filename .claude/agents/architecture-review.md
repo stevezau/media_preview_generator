@@ -19,7 +19,6 @@ key, logic in packages and not in routes. Per-file reviewers read line by line; 
 **Input:** the base branch (`origin/dev`) and the approved plan, if there is one. Read `ARCHITECTURE.md` first.
 Review `git diff <base>...HEAD`, or `git diff HEAD` when the caller names no base. Then read the changed files in
 full and the code they call or are called by.
-Given a pull request number, review `gh pr diff <n>` instead.
 
 ## Check
 

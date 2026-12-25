@@ -21,7 +21,6 @@ between workers. Each check below comes from a bug that shipped before.
 
 **Input:** the base branch (`origin/dev`) and the approved plan, if there is one. Review `git diff <base>...HEAD`;
 otherwise `git diff --staged`, or `git diff HEAD` if nothing is staged. Read each changed function in full.
-Given a pull request number, review `gh pr diff <n>` instead.
 
 ## Check
 

@@ -88,11 +88,9 @@ Keep the repository setting "Require approval for all external contributors" (Se
   scrubbed from what it runs. `tests/test_ai_workflow_policy.py` fails CI if a workflow gives Claude tools on a
   stranger's text.
 - Every bot job can reach only GitHub, Anthropic and the package registries it needs.
-- Rulesets: `dev` and `main` take only pull requests with green required checks, and can't be force-pushed or
-  deleted. Only the owner creates or moves tags. Merging is not limited to the owner: a token with write access could
-  merge a green pull request. That publishes nothing, because CI publishes images, plugin releases and the docs site
-  only for the owner's own push, and an `owner-pushes-only` job fails loudly on anyone else's.
-  `tests/test_workflow_policy.py` pins that publish gate, not the rulesets.
+- Rulesets: only the owner updates `dev` and `main` (pull request merges included) and only the owner creates or
+  moves tags. CI publishes images, plugin releases and the docs site only for the owner's own push, and an
+  `owner-pushes-only` job fails loudly on anyone else's. `tests/test_workflow_policy.py` pins both.
 - The Jellyfin plugin manifest lists only release files uploaded by the owner or by CI.
 - Still open: a hijacked `@claude` run could still add or replace a file on an existing GitHub release. The manifest ignores
   such files, but a person downloading from the release page would not know.
