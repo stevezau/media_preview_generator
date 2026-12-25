@@ -1163,14 +1163,23 @@ class TestWorkerProgressCount:
 class TestWorkerCancellation:
     """Test that cancellation is properly handled by workers."""
 
+    @pytest.mark.parametrize(
+        ("error", "row_reason"),
+        [
+            (CancellationError("cancelled"), "cancelled by user"),
+            (CodecNotSupportedError("unsupported on GPU"), "cancelled before CPU fallback"),
+        ],
+        ids=["cancelled", "codec-error-after-cancel"],
+    )
+    @patch("media_preview_generator.jobs.worker._notify_file_result")
     @patch("media_preview_generator.processing.multi_server.process_canonical_path")
-    def test_worker_cancellation_does_not_fallback_to_cpu(self, mock_process):
-        """Cancellation on GPU worker must not trigger an in-place CPU retry."""
+    def test_worker_cancellation_does_not_fallback_to_cpu(self, mock_process, mock_notify, error, row_reason):
+        """A cancelled GPU file is never rerun on the CPU, even when FFmpeg reported a codec error."""
         worker = Worker(0, "GPU", "NVIDIA", "cuda", 0, "RTX 3080")
         config = MagicMock()
         config.cpu_threads = 2
         registry = MagicMock()
-        mock_process.side_effect = CancellationError("cancelled")
+        mock_process.side_effect = error
 
         worker.assign_task(
             _pi("test_key", title="Cancelled Movie", media_type="movie"), config, registry, cancel_check=lambda: True
@@ -1182,8 +1191,9 @@ class TestWorkerCancellation:
         assert worker.failed == 1
         assert worker.completed == 0
         assert worker.fallback_active is False
-        # Only one call — cancellation short-circuits the CPU retry path.
-        assert mock_process.call_count == 1
+        mock_process.assert_called_once()
+        assert mock_process.call_args.kwargs["gpu"] == "NVIDIA"
+        assert mock_notify.call_args.args[2] == row_reason
 
     @patch("media_preview_generator.processing.multi_server.process_canonical_path")
     def test_worker_passes_cancel_check_to_process_item(self, mock_process):

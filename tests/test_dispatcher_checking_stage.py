@@ -18,13 +18,14 @@ import threading
 import time
 from unittest.mock import MagicMock, patch
 
-from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.processing.multi_server import (
     MultiServerResult,
     MultiServerStatus,
 )
 from tests.conftest import _ms, _pi_list_or_passthrough
+
+pytest_plugins = ("tests.helpers.dispatcher",)
 
 PCP = "media_preview_generator.processing.multi_server.process_canonical_path"
 
@@ -44,9 +45,9 @@ def _needs_gen(canonical_path):
     return MultiServerResult(canonical_path=canonical_path, status=MultiServerStatus.NEEDS_GENERATION)
 
 
-def test_fresh_item_recorded_without_processing_worker():
+def test_fresh_item_recorded_without_processing_worker(make_dispatcher):
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     gen_calls: list[str] = []
 
     def pcp(**kwargs):
@@ -67,12 +68,11 @@ def test_fresh_item_recorded_without_processing_worker():
     assert gen_calls == [], "a fresh item must never reach a processing/generation call"
     assert tracker.successful == 1
     assert tracker.outcome_counts.get("skipped_bif_exists", 0) == 1
-    dispatcher.shutdown()
 
 
-def test_needs_generation_item_reaches_processing_worker():
+def test_needs_generation_item_reaches_processing_worker(make_dispatcher):
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     gen_calls: list[str] = []
 
     def pcp(**kwargs):
@@ -93,12 +93,11 @@ def test_needs_generation_item_reaches_processing_worker():
     assert len(gen_calls) == 1, "a NEEDS_GENERATION item must be processed by a worker"
     assert tracker.successful == 1
     assert tracker.outcome_counts.get("generated", 0) == 1
-    dispatcher.shutdown()
 
 
-def test_mixed_skip_and_generate_accounting_matches_item_count():
+def test_mixed_skip_and_generate_accounting_matches_item_count(make_dispatcher):
     pool = WorkerPool(cpu_workers=2, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
 
     def pcp(**kwargs):
         path = kwargs["canonical_path"]
@@ -121,16 +120,15 @@ def test_mixed_skip_and_generate_accounting_matches_item_count():
     assert tracker.completed == 5, "every item must be recorded exactly once"
     assert tracker.outcome_counts.get("skipped_bif_exists", 0) == 3
     assert tracker.outcome_counts.get("generated", 0) == 2
-    dispatcher.shutdown()
 
 
-def test_processing_cap_holds_under_high_check_concurrency():
+def test_processing_cap_holds_under_high_check_concurrency(make_dispatcher):
     """Core #243 property on the dispatcher: even though the checking pool is
     wide, simultaneous generation never exceeds the processing-worker count.
     """
     cap = 2
     pool = WorkerPool(cpu_workers=cap, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
 
     active = 0
     max_active = 0
@@ -162,10 +160,9 @@ def test_processing_cap_holds_under_high_check_concurrency():
 
     assert max_active <= cap, f"generation concurrency {max_active} exceeded processing cap {cap}"
     assert tracker.completed == 20
-    dispatcher.shutdown()
 
 
-def test_checked_item_gone_from_disk_is_a_finished_skip_with_its_reason():
+def test_checked_item_gone_from_disk_is_a_finished_skip_with_its_reason(make_dispatcher):
     """A webhook file replaced by a newer one before the check: counted as gone from disk (not failed, not not-found, so
     job_runner queues no retry), never handed to a processing worker, and its Files-panel row carries the reason."""
     from media_preview_generator.processing.generator import set_file_result_callback
@@ -174,7 +171,7 @@ def test_checked_item_gone_from_disk_is_a_finished_skip_with_its_reason():
     # The row only reaches this job's callback because the check thread runs inside failure_scope(job_id);
     # outside it the row lands in the anonymous bucket and is dropped.
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     gen_calls: list[str] = []
     rows: list[tuple] = []
 
@@ -196,7 +193,6 @@ def test_checked_item_gone_from_disk_is_a_finished_skip_with_its_reason():
             assert tracker.wait(timeout=10)
     finally:
         set_file_result_callback(None, job_id="j-gone")
-        dispatcher.shutdown()
 
     assert gen_calls == []
     assert tracker.successful == 1
@@ -209,7 +205,7 @@ def test_checked_item_gone_from_disk_is_a_finished_skip_with_its_reason():
     ]
 
 
-def test_check_forwards_resolved_pin_to_process_canonical_path():
+def test_check_forwards_resolved_pin_to_process_canonical_path(make_dispatcher):
     """The check call must forward the resolved per-item pin as
     server_id_filter, exactly like the processing worker — a wrong pin here
     means a wrong skip decision (missing preview). resolve_per_item_pin's
@@ -217,7 +213,7 @@ def test_check_forwards_resolved_pin_to_process_canonical_path():
     path forwards whatever it returns.
     """
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     captured: dict = {}
 
     def pcp(**kwargs):
@@ -241,12 +237,11 @@ def test_check_forwards_resolved_pin_to_process_canonical_path():
     assert captured.get("server_id_filter") == "pinned-srv", (
         f"check call must forward the resolved pin; got {captured.get('server_id_filter')!r}"
     )
-    dispatcher.shutdown()
 
 
-def test_cancel_during_checking_completes_cleanly():
+def test_cancel_during_checking_completes_cleanly(make_dispatcher):
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     cancelled = {"v": False}
     checked = []
 
@@ -271,6 +266,7 @@ def test_cancel_during_checking_completes_cleanly():
         )
         # Must terminate (not hang) and mark done.
         assert tracker.wait(timeout=10)
+        dispatcher.shutdown()  # a check may still be running: stop it while the patch is in place
     assert len(checked) < 50, "the check stage must stop checking once cancel_check turns true"
     # Accounting invariant on cancel: no item is recorded more than once
     # (over-count would mean a check + a cancel-drain both counted it). An
@@ -279,10 +275,9 @@ def test_cancel_during_checking_completes_cleanly():
     assert tracker.successful + tracker.failed <= tracker.total_items, (
         f"over-counted on cancel: {tracker.successful}+{tracker.failed} > {tracker.total_items}"
     )
-    dispatcher.shutdown()
 
 
-def test_frame_sources_aggregated_per_server():
+def test_frame_sources_aggregated_per_server(make_dispatcher):
     """Cross-server reuse is surfaced per-server: each publisher row's
     frame_source folds into that server's frame_sources tally in the
     publishers aggregate — the source of the per-server "Generated / Reused /
@@ -296,7 +291,7 @@ def test_frame_sources_aggregated_per_server():
     )
 
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
 
     def _pub(sid, frame_source):
         return PublisherResult(
@@ -331,4 +326,3 @@ def test_frame_sources_aggregated_per_server():
     assert by_server["s2"] == {"cache_hit": 1}, "s2 reused s1's frames"
     assert by_server["s3"] == {"cache_hit": 1}, "s3 reused s1's frames"
     assert tracker.outcome_counts.get("generated", 0) == 1, "the file itself is one generated item"
-    dispatcher.shutdown()
