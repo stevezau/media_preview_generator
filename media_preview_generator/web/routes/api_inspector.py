@@ -21,10 +21,10 @@ from ...config import VALID_TONEMAP_ALGORITHMS
 from ...servers.base import ItemLookupError
 from ...utils import log_failure
 from ..auth import api_token_required
-from . import api
+from . import _shared_requests, api
 from ._helpers import PATH_NOT_IN_LIBRARY, limiter, read_json_object
 from ._request import int_arg
-from ._shared_requests import active_job_for, get_plex_config_folder, library_file, server_registry, without_secrets
+from ._shared_requests import get_plex_config_folder, library_file, server_registry, without_secrets
 
 MAX_STATUS_PATHS = 30
 MAX_SHOW_FOLDERS = 10
@@ -234,7 +234,7 @@ def inspector_file() -> Any:
     if not payload["exists"] or not payload["in_library"]:
         return jsonify(payload)
     try:
-        payload["job"] = active_job_for(path)
+        payload["job"] = _shared_requests.active_job_for(path)
     except Exception as exc:
         log_failure("DEBUG", "Inspector: couldn't list the jobs for a file", exc)
     owners = owning_servers(path, registry)
@@ -276,7 +276,7 @@ def inspector_delete_preview() -> Any:
     path = library_file(data.get("path"), registry)
     if path is None:
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
-    if active_job_for(path) is not None:
+    if _shared_requests.active_job_for(path) is not None:
         return jsonify({"error": "A job is working on this file. Try again when it finishes."}), 409
     results = delete_file_previews(path, owning_servers(path, registry), plex_config_folder=get_plex_config_folder())
     return jsonify(without_secrets({"results": results}, registry))
