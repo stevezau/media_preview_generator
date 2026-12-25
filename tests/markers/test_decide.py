@@ -2113,7 +2113,7 @@ class TestShortOpeningAtTheFileStart:
     )
     @pytest.mark.parametrize("season_ends", [(), ((16_000,),) * 2], ids=["unconfirmed", "season-confirms"])
     def test_a_short_opening_never_changes_what_the_other_answers_decide(self, audio, others, season_ends):
-        """It counts as season audio having found nothing: the pipeline then leaves the source out of the order."""
+        """It counts as season audio having found nothing."""
         types = (T.INTRO, T.RECAP)
         x = replace(ctx(publish_when="medium", types=types), season_opening_ends_ms=season_ends)
         found_nothing = replace(x, source_order=tuple(s for s in x.source_order if s != "season_audio"))
@@ -2125,6 +2125,16 @@ class TestShortOpeningAtTheFileStart:
         assert {t: (d.status, d.markers) for t, d in got.items()} == {
             t: (d.status, d.markers) for t, d in without.items()
         }
+
+    def test_an_opening_left_unconfirmed_leaves_season_audio_its_place_in_the_order(self):
+        # Season audio has read the file, so no rule waits for it, but its other answer still ranks where the user put it.
+        order = ("season_audio", *(s for s in ORDER if s != "season_audio"))
+        x = ctx(publish_when="medium", order=order)
+        cands = [intro(S.SEASON_AUDIO, 300_000, 340_000), intro(S.SKIPDB, 296_000, 336_000)]
+        alone = decide(cands, x, {})[T.INTRO]
+        assert alone.markers[0].end_ms == 340_000
+        with_opening = decide([*cands, intro(S.SEASON_AUDIO, 0, 15_000)], x, {})[T.INTRO]
+        assert (with_opening.status, with_opening.markers) == (alone.status, alone.markers)
 
     def test_a_recap_over_a_confirmed_opening_stays(self):
         x = ctx(publish_when="medium", types=(T.INTRO, T.RECAP))
@@ -2654,7 +2664,7 @@ def _ref_decide_type(mtype, cands, x):
     """A type by the usual rules, season audio's own short opening counting as season audio having found nothing."""
     of_type = [c for c in cands if c.type is mtype and not _ref_audio_opening(c, x)]
     if any(_ref_audio_opening(c, x) for c in cands):
-        x = replace(x, source_order=tuple(s for s in x.source_order if s != "season_audio"))
+        x = replace(x, answered_sources=frozenset({S.SEASON_AUDIO}))
     return _ref_decide_sane(mtype, of_type, [c for c in of_type if _ref_is_sane(c, x)], x)
 
 
@@ -3037,6 +3047,7 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
         text_can_check = (
             credits_chapter
             and "credits_text" in x.source_order
+            and S.CREDITS_TEXT not in x.answered_sources
             and not any(c.source is S.CREDITS_TEXT for c in others)
             and not any(abs(c.start_ms - result.start_ms) <= tol for c in others)
         )
@@ -3048,6 +3059,7 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
             mtype is T.INTRO
             and not overruled
             and "season_audio" in x.source_order
+            and S.SEASON_AUDIO not in x.answered_sources
             and not any(c.source in _REF_AUDIO for c in others)
             and not any(abs(_ref_end(c, d) - result.end_ms) <= tol for c in others)
             and any(c.source in online and result.start_ms < _ref_end(c, d) < result.end_ms - tol for c in others)

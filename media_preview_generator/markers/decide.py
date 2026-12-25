@@ -424,6 +424,8 @@ class DecisionContext:
             season play, as season audio's answer; None when season audio has an answer of its own or they don't.
         listing_shifts_ms: How much later than IntroDB or TheIntroDB lists them this file plays its titles, where at least
             two other episodes of the season do by the same (``audio.season.listing_shifts``).
+        answered_sources: Sources that have read the file though no answer of theirs is weighed here, so no rule waits
+            for them. They keep their place in ``source_order``.
         intro_anywhere: An intro may start anywhere in the file: only :func:`late_intro` asks that, with two proofs.
     """
 
@@ -444,6 +446,7 @@ class DecisionContext:
     heard_opening: Candidate | None = None
     listing_shifts_ms: Mapping[Source, int] = field(default_factory=dict)
     intro_anywhere: bool = False
+    answered_sources: frozenset[Source] = frozenset()
 
 
 # A file holding several episodes, as Sonarr and Plex name one: "S01E04-E05" (a range) or "S01E04E05".
@@ -1633,6 +1636,11 @@ def _audio_over_chapter(
     return replace(decision, reason=AUDIO_OVER_CHAPTER_REASON + ", ".join(_decided_marker(decision).decided_by))
 
 
+def _may_still_answer(source: Source, ctx: DecisionContext) -> bool:
+    """Whether a rule can wait for this source's answer: it is turned on and hasn't read the file yet."""
+    return source.value in ctx.source_order and source not in ctx.answered_sources
+
+
 def _audio_should_check_chapter(chapter: Marker, others: list[Candidate], ctx: DecisionContext) -> bool:
     """Whether an intro chapter waits for season audio (rule 3): an online answer (IntroDB, TheIntroDB, SkipDB or an
     importer plugin's copy of one) ends inside the chapter, more than the tolerance before its end, nothing else agrees
@@ -1640,7 +1648,7 @@ def _audio_should_check_chapter(chapter: Marker, others: list[Candidate], ctx: D
     asks: the chapter may then skip into the episode. Any other lone answer leaves the chapter deciding without the
     season being read for it: one source still never overrides a chapter. Season audio agreeing with the online answer
     does, wherever they end (:func:`_audio_over_chapter`)."""
-    if Source.SEASON_AUDIO.value not in ctx.source_order:
+    if not _may_still_answer(Source.SEASON_AUDIO, ctx):
         return False
     if any(c.source in _SEASON_AUDIO_GROUP for c in others):
         return False
@@ -1662,7 +1670,7 @@ def _text_should_check_chapter(chapter_value: int, others: list[Candidate], ctx:
     answered. SkipDB matches this file's duration, so its disagreement is worth reading the frames for; one source
     still never overrides a chapter. A server's marker made for an earlier file never reaches here (it confirms
     nothing, :func:`decide`)."""
-    if Source.CREDITS_TEXT.value not in ctx.source_order or any(c.source is Source.CREDITS_TEXT for c in others):
+    if not _may_still_answer(Source.CREDITS_TEXT, ctx) or any(c.source is Source.CREDITS_TEXT for c in others):
         return False
     tol = _tolerance_ms(MarkerType.CREDITS)
     if any(abs(c.start_ms - chapter_value) <= tol for c in others):
@@ -2787,7 +2795,7 @@ def decide(
 
 def _with_audio_answered(ctx: DecisionContext) -> DecisionContext:
     """The context once season audio read the file and found nothing: no rule waits for its answer."""
-    return replace(ctx, source_order=tuple(s for s in ctx.source_order if s != Source.SEASON_AUDIO.value))
+    return replace(ctx, answered_sources=ctx.answered_sources | {Source.SEASON_AUDIO})
 
 
 def _decide_types(
