@@ -1912,6 +1912,32 @@ class TestMigrateToV12:
             "plex.tv's existing registration; Re-register updates it"
         )
 
+    def test_closes_jobs_db_after_rewriting_it(self, settings_manager, monkeypatch):
+        import sqlite3
+        from pathlib import Path
+
+        from media_preview_generator.upgrade import _migrate_to_v12
+
+        settings_manager.apply_changes(updates={"media_servers": [{"id": "plex-default", "type": "plex"}]})
+        jobs_db = Path(settings_manager.config_dir) / "jobs.db"
+        with sqlite3.connect(jobs_db) as setup:
+            setup.execute("CREATE TABLE jobs (id TEXT, server_id TEXT)")
+        setup.close()
+        opened: list[sqlite3.Connection] = []
+        connect = sqlite3.connect
+
+        def record(*args, **kwargs):
+            opened.append(connect(*args, **kwargs))
+            return opened[-1]
+
+        monkeypatch.setattr(sqlite3, "connect", record)
+
+        _migrate_to_v12(settings_manager)
+
+        assert len(opened) == 1
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            opened[0].execute("SELECT 1")
+
     def test_rewrites_jobs_db_server_id(self, settings_manager, tmp_path):
         """``UPDATE jobs SET server_id = <new_id> WHERE server_id = 'plex-default'``."""
         import sqlite3

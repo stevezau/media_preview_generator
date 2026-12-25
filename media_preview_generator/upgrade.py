@@ -18,6 +18,7 @@ import re
 import shutil
 import sqlite3
 import uuid
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -1471,7 +1472,8 @@ def _migrate_to_v12(sm) -> list:
     jobs_db = config_dir / "jobs.db"
     if jobs_db.exists():
         try:
-            with sqlite3.connect(str(jobs_db)) as conn:
+            # closing(): a connection's own "with" commits but leaves it open.
+            with closing(sqlite3.connect(str(jobs_db))) as conn:
                 cur = conn.execute(
                     "UPDATE jobs SET server_id = ? WHERE server_id = 'plex-default'",
                     (new_id,),
