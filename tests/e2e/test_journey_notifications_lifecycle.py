@@ -1,21 +1,21 @@
 """Backend-real E2E: the notification bell's cards, and dismissing them from the page.
 
 Two cards the app builds without probing the host are seeded: "Settings migrated", from
-``_pending_migration_notice`` in settings.json, and the deprecated-image card, from ``DOCKER_IMAGE_NAME``.
+``_pending_migration_notice`` in settings.json, and "previews are made but Plex isn't showing them", from the Library
+Health results in the config folder.
 """
 
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
-from media_preview_generator.web.notifications import (
-    DEPRECATED_IMAGE_ID,
-    DEPRECATED_IMAGE_NAME,
-    SCHEMA_MIGRATION_ID,
-)
+from media_preview_generator.library_health.models import Cell, CellState, Feature, LibraryResult, ServerResult
+from media_preview_generator.library_health.store import HealthStore
+from media_preview_generator.web.notifications import LIBRARY_HEALTH_NOT_SHOWING_ID, SCHEMA_MIGRATION_ID
 
 _SEEDED_OVERRIDES = {
     "_pending_migration_notice": {
@@ -27,8 +27,15 @@ _SEEDED_OVERRIDES = {
     },
 }
 
-# Read at boot by the deprecated-image notification builder; the module's shared backend starts with it.
-SHARED_BACKEND_ENV = {"DOCKER_IMAGE_NAME": DEPRECATED_IMAGE_NAME}
+
+@pytest.fixture(autouse=True)
+def previews_plex_is_not_showing(shared_backend_app: tuple[str, str]) -> None:
+    """A stored Library Health result with previews Plex hasn't re-read: the card that can be dismissed for good."""
+    _, config_dir = shared_backend_app
+    cell = Cell(CellState.COUNTED, total=100, done=100, not_showing=7)
+    library = LibraryResult("1", "Movies", "movie", 100, {Feature.PREVIEWS: cell})
+    store = HealthStore(str(Path(config_dir) / "library_health.db"))
+    store.replace_server(ServerResult("plex-1", "Plex", "plex", [library], []))
 
 
 def _entry(page: Page, notification_id: str) -> Locator:
@@ -52,7 +59,7 @@ class TestNotificationsLifecycle:
         shared_backend_page.goto(f"{app_url}/")
 
         expect(_entry(shared_backend_page, SCHEMA_MIGRATION_ID)).to_have_count(1, timeout=8000)
-        expect(_entry(shared_backend_page, DEPRECATED_IMAGE_ID)).to_have_count(1)
+        expect(_entry(shared_backend_page, LIBRARY_HEALTH_NOT_SHOWING_ID)).to_have_count(1)
         badge = shared_backend_page.locator("#notificationBellBadge")
         expect(badge).not_to_have_class(re.compile(r"\bd-none\b"))
         assert int(badge.inner_text().strip()) >= 2
@@ -64,21 +71,21 @@ class TestNotificationsLifecycle:
     ) -> None:
         """Both buttons, clicked: the card stays gone across a reload, and Restore dismissed brings it back."""
         app_url, _ = shared_backend_app
-        deprecated = _entry(shared_backend_page, DEPRECATED_IMAGE_ID)
+        not_showing = _entry(shared_backend_page, LIBRARY_HEALTH_NOT_SHOWING_ID)
         migrated = _entry(shared_backend_page, SCHEMA_MIGRATION_ID)
         bell = shared_backend_page.locator("#notificationBellBtn")
 
         shared_backend_page.goto(f"{app_url}/")
-        expect(deprecated).to_have_count(1, timeout=8000)
+        expect(not_showing).to_have_count(1, timeout=8000)
         bell.click()
-        deprecated.get_by_role("button", name="Dismiss permanently").click()
-        expect(deprecated).to_have_count(0)
+        not_showing.get_by_role("button", name="Dismiss permanently").click()
+        expect(not_showing).to_have_count(0)
 
         shared_backend_page.reload()
         # The other card proves the list has rendered, so the dismissed one is really gone.
         expect(migrated).to_have_count(1, timeout=8000)
-        expect(deprecated).to_have_count(0)
+        expect(not_showing).to_have_count(0)
 
         bell.click()
         shared_backend_page.locator("#notificationResetBtn").click()
-        expect(deprecated).to_have_count(1)
+        expect(not_showing).to_have_count(1)

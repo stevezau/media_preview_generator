@@ -690,13 +690,10 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          # 2 jobs: amd64 + arm64 of the canonical image.
           - platform: linux/amd64
             runner: ubuntu-latest
-            image_flavour: canonical
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
-            image_flavour: canonical
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
 
@@ -802,7 +799,7 @@ jobs:
       - name: Upload digest
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: digest-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}-${{ matrix.image_flavour }}
+          name: digest-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}
           path: /tmp/digests/*
           if-no-files-found: error
           retention-days: 1
@@ -828,7 +825,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/digests/canonical
-          pattern: digest-*-canonical
+          pattern: digest-*
           merge-multiple: true
 
       - name: Set up Docker Buildx
