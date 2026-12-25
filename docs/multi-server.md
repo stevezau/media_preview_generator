@@ -100,13 +100,16 @@ Plex has no way to send a header, so the `token` query parameter is required the
 | Jellyfin | Install the Jellyfin Webhook plugin, then Plugins → Webhook |
 | Sonarr / Radarr | Settings → Connect → +Webhook |
 
+A Sonarr or Radarr webhook makes a job only when they import a file.
+
 ### Add the webhook in Emby <a id="emby-webhook"></a>
 
 In Emby's settings, under your user's **Preferences**, open **Notifications**, click **Add Notification** and choose **Webhooks**. In Emby 4.7 and older, open the server dashboard's **Webhooks** page and click **Add Webhook**.
 
 Paste the URL above and tick **New Media Added** under **Events**. Webhooks are built into Emby, so there is no plugin to install.
 
-To check an Emby or Jellyfin webhook, open **Servers → Edit → Webhook & Scanner**. The card says **Working** once a webhook from that server arrives (Emby's **Test** button counts), or **Rejected** with the reason, such as a wrong secret.
+To check an Emby or Jellyfin webhook, open **Servers → Edit → Webhook & Scanner**. The card says **Working** once a webhook from that server arrives (Emby's **Test** button counts), or **Rejected** with the reason, such as a wrong secret. A wrong secret shows there only when the webhook uses the URL
+on that card: on the `/incoming` URL the app can't tell which server sent it.
 
 The delay before processing, the per-server URL and the path column are covered in [Webhook integration](guides.md#webhook-integration) and [Set a delay per webhook URL](guides.md#set-a-delay-per-webhook-url).
 
