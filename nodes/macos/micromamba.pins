@@ -2,6 +2,7 @@
 # (micromamba_sha256 is the osx-arm64 one, which install-worker.sh checks). Pin only a release GitHub marks immutable:
 # the files of an ordinary one can be replaced, which breaks every new install.
 # Plain name=value lines: both scripts source this file.
+# After changing it, run lock-worker-env.sh and commit worker-env.lock.
 micromamba_version=2.10.0-1
 micromamba_url=https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-1/micromamba-osx-arm64
 micromamba_sha256=488515013ecdeb3756bb81439a58d612866abecd0b3f3bbbc69de5e31a04efff
