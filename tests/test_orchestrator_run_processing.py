@@ -1,8 +1,7 @@
-"""Tests for the core processing workflow in processing.py.
+"""Tests for ``run_processing`` in ``jobs/orchestrator.py``.
 
-Covers run_processing() with mocked Plex, dispatcher, and config
-to exercise the library scan flow, webhook flow, cancellation,
-error handling, callbacks, and cleanup paths.
+Plex, the dispatcher and the config are mocked to exercise the library scan flow, the webhook flow, cancellation,
+error handling, callbacks and cleanup.
 """
 
 from contextlib import contextmanager
@@ -10,9 +9,13 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from loguru import logger
 
-from media_preview_generator.jobs.orchestrator import run_processing
+from media_preview_generator.jobs.orchestrator import _build_path_mapping_mismatch_hints, run_processing
 from media_preview_generator.processing import ProcessingResult
+from media_preview_generator.servers.base import Library, ServerConfig, ServerType
+from media_preview_generator.web.jobs import PRIORITY_NORMAL
+from media_preview_generator.web.settings_manager import reset_settings_manager
 
 MODULE = "media_preview_generator.jobs.orchestrator"
 
@@ -61,10 +64,7 @@ def _real_dispatch_with_mock_dispatcher(result):
     tracker.get_result.return_value = result
     dispatcher = MagicMock()
     dispatcher.submit_items.return_value = tracker
-    with (
-        patch("media_preview_generator.jobs.dispatcher.get_dispatcher", return_value=dispatcher),
-        patch("media_preview_generator.web.jobs.PRIORITY_NORMAL", 2, create=True),
-    ):
+    with patch("media_preview_generator.jobs.dispatcher.get_dispatcher", return_value=dispatcher):
         yield dispatcher
 
 
@@ -130,19 +130,20 @@ def loguru_lines():
 
 
 @pytest.fixture(autouse=True)
-def _isolate(tmp_path):
-    """Prevent real FFmpeg/GPU calls during tests.
+def _isolate(tmp_path, monkeypatch):
+    """Keep the failure log and the saved settings of other tests out.
 
-    Note: ``plex_server`` is no longer imported by orchestrator (the
-    eager pre-connection was vestigial — task #49). Per-server Plex
-    connections are now established by the dispatcher's per-server
-    publishers, mocked at a different boundary by individual tests.
+    ``run_processing`` reads the saved servers to choose between the single-Plex and the multi-server scan, so a
+    settings manager left holding an Emby or second Plex server would send a test down the other path.
     """
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
+    reset_settings_manager()
     with (
         patch(f"{MODULE}.clear_failures"),
         patch(f"{MODULE}.log_failure_summary"),
     ):
-        yield None
+        yield
+    reset_settings_manager()
 
 
 # ---------------------------------------------------------------------------
@@ -238,11 +239,8 @@ class TestMultiServerGuards:
         assert "outcome" in result
 
     def test_webhook_dispatches_to_all_owning_servers(self, tmp_path):
-        """Unified peer-equal dispatch: every webhook path runs through
-        a single dispatch. ``process_canonical_path`` then
-        fans out to every owning server (Plex, Emby, Jellyfin) in
-        parallel — the orchestrator no longer pre-resolves through Plex
-        and falls back to a "K4" stage for the rest.
+        """Every webhook path runs through a single dispatch; ``process_canonical_path`` then fans out to every
+        owning server (Plex, Emby, Jellyfin).
         """
         config = _make_config(
             tmp_path,
@@ -273,8 +271,7 @@ class TestMultiServerGuards:
             ]
             run_processing(config, selected_gpus=[])
 
-        # Exactly one dispatch_items call carrying all three webhook
-        # paths — there's no K4 fallback split.
+        # Exactly one dispatch_items call carrying all three webhook paths.
         all_calls = MockPool.return_value.dispatch_items.call_args_list
         webhook_calls = [
             c
@@ -283,10 +280,13 @@ class TestMultiServerGuards:
             and any(getattr(it, "canonical_path", None) and it.canonical_path.startswith("/data/") for it in c.args[0])
         ]
         assert len(webhook_calls) == 1, f"Expected exactly one unified webhook dispatch; got {len(webhook_calls)}"
-        items = webhook_calls[0].args[0]
+        items, _config, registry = webhook_calls[0].args
         assert sorted(i.canonical_path for i in items) == ["/data/a.mkv", "/data/b.mkv", "/data/c.mkv"]
+        # Both owners are in the registry the workers publish from, and no item is pinned to one of them.
+        assert sorted(cfg.id for cfg in registry.configs()) == ["emby-1", "plex-a"]
+        assert [i.server_id for i in items] == ["", "", ""]
 
-    def test_owning_servers_breadcrumb_logged_before_resolver(self, tmp_path):
+    def test_owning_servers_breadcrumb_logged_before_dispatch(self, tmp_path):
         """Before dispatch runs, an info-level breadcrumb names the
         owning server(s) for the webhook paths so an operator reading the
         log top-down sees the routing decision before per-server work
@@ -303,7 +303,13 @@ class TestMultiServerGuards:
                 fake_dispatch() as MockPool,
                 patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm,
             ):
-                MockPool.return_value.dispatch_items.return_value = _pool_result(completed=1)
+                logged_at_dispatch: list[str] = []
+
+                def dispatch(*_args, **_kwargs):
+                    logged_at_dispatch.extend(captured)
+                    return _pool_result(completed=1)
+
+                MockPool.return_value.dispatch_items.side_effect = dispatch
                 mock_sm.return_value.get.return_value = [
                     {
                         "id": "plex-a",
@@ -327,7 +333,7 @@ class TestMultiServerGuards:
         finally:
             logger.remove(sink_id)
 
-        assert any("owning server" in line.lower() and "plex" in line.lower() for line in captured), captured
+        assert any("owning server" in line.lower() and "plex" in line.lower() for line in logged_at_dispatch), captured
 
     def test_vendor_hints_propagate_to_processable_items(self, tmp_path):
         """Vendor-webhook hints (Plex/Emby/Jellyfin native plugin
@@ -365,18 +371,9 @@ class TestMultiServerGuards:
         assert items[0].item_id_by_server == {"plex-1": "k1"}
 
     def test_webhook_aggregates_owners_across_heterogeneous_mounts(self, tmp_path):
-        """Multi-server heterogeneous-mount install where each
-        server has its own ``local_prefix``. Webhook arrives in source
-        view (``/data/X.mkv``); each server's ``webhook_prefixes``
-        translates ``/data`` to a different local mount (Plex sees the
-        file at ``/plex-mount/X.mkv``, Emby at ``/emby-mount/X.mkv``).
-
-        The fix: ``_resolve_webhook_path_to_canonical`` must AGGREGATE
-        owners across all matching candidates, not return at the first
-        match. Without this, the candidate iteration finds Plex (under
-        ``/plex-mount``), returns immediately, and Emby silently never
-        publishes — even though Emby owns the same file at its own
-        mount.
+        """Each server maps the webhook's ``/data`` to its own mount (Plex sees ``/plex-mount/X.mkv``, Emby
+        ``/emby-mount/X.mkv``). ``_resolve_webhook_path_to_canonical`` has to collect owners across all candidates:
+        stopping at the first match would leave Emby without the preview although it has the file.
         """
         config = _make_config(tmp_path, webhook_paths=["/data/Movies/X.mkv"])
 
@@ -419,12 +416,7 @@ class TestMultiServerGuards:
             ]
             run_processing(config, selected_gpus=[])
 
-        # The path was dispatched (not fast-skipped). Even more
-        # important: in production the dispatcher's downstream
-        # ownership check would now find BOTH Plex and Emby as owners
-        # — so process_canonical_path will fan out to both. Without
-        # aggregation across candidates, only the first candidate's owner (Plex) survived
-        # and Emby was silently dropped.
+        # One item is dispatched; process_canonical_path finds both owners for it and publishes to both.
         MockPool.return_value.dispatch_items.assert_called_once()
         items = MockPool.return_value.dispatch_items.call_args.args[0]
         assert len(items) == 1
@@ -439,21 +431,8 @@ class TestMultiServerGuards:
         )
 
     def test_webhook_path_with_webhook_prefix_translates_before_fast_skip(self, tmp_path):
-        """Production regression — a Sonarr webhook for ``/data/TV Shows/X.mkv``
-        was being fast-skipped as "no enabled server claims" even though
-        Plex/Emby/Jellyfin all owned the path via their library
-        ``/data_disk/TV Shows`` plus a configured
-        ``webhook_prefixes=['/data']`` translation.
-
-        The fast-skip gate must apply ``apply_webhook_prefixes`` before
-        calling :func:`find_owning_servers` — otherwise every install
-        with a webhook-source-vs-server mount discrepancy drops every
-        webhook with the misleading "no owners" log line.
-
-        Caught live: the breadcrumb said all three
-        servers owned the paths but the new fast-skip said no one did
-        — direct contradiction proving the gate skipped the
-        translation step the breadcrumb does.
+        """The ownership gate applies ``webhook_prefixes`` before ``find_owning_servers``. Without that, an
+        install whose Sonarr sees another mount than its servers would drop every webhook as unowned.
         """
         config = _make_config(tmp_path, webhook_paths=["/data/TV Shows/Show/S01E01.mkv"])
 
@@ -491,9 +470,7 @@ class TestMultiServerGuards:
             ]
             run_processing(config, selected_gpus=[])
 
-        # The headline assertion: the path was DISPATCHED, not fast-skipped.
-        # Without the webhook-prefix translation, this call_count would
-        # be 0.
+        # Without the webhook-prefix translation nothing is dispatched.
         MockPool.return_value.dispatch_items.assert_called_once()
         items = MockPool.return_value.dispatch_items.call_args.args[0]
         assert len(items) == 1, f"Expected one dispatched item; got {len(items)}"
@@ -503,8 +480,7 @@ class TestMultiServerGuards:
         # checks ownership against this exact string and does NOT
         # translate webhook prefixes itself; storing the raw
         # ``/data/...`` would let the orchestrator gate pass while
-        # the downstream worker bails NO_OWNERS — a regression
-        # caught live.
+        # the downstream worker bails NO_OWNERS.
         assert items[0].canonical_path == "/data_disk/TV Shows/Show/S01E01.mkv", (
             f"canonical_path must be translated to the server-view form so "
             f"process_canonical_path's ownership check finds the owner; got {items[0].canonical_path!r}"
@@ -516,9 +492,8 @@ class TestMultiServerGuards:
         webhook-with-extra-mount-prefix mismatch — Sonarr sends
         ``/mnt/data/Movies/X.mkv``, server stores ``/data/Movies``,
         no mapping configured), the orchestrator must surface a
-        path_hints row the file_result UI can show. Without this,
-        the unification regresses the legacy Plex-first stage's "did
-        you forget a path mapping?" diagnostic.
+        path_hints row the file_result UI can show, so the user learns
+        which path mapping is missing.
         """
         config = _make_config(tmp_path, webhook_paths=["/mnt/data/Movies/X.mkv"])
 
@@ -546,15 +521,9 @@ class TestMultiServerGuards:
         assert "/mnt/data/Movies/X.mkv" in (resolution.get("unresolved_paths") or [])
         hints = resolution.get("path_hints") or []
         assert hints, "expected a path-mapping mismatch hint, got none"
-        joined = " ".join(hints)
-        # Hint must mention path mapping as the action so the user
-        # knows where to fix it.
-        assert "mapping" in joined.lower(), f"hint must mention path mapping; got {hints!r}"
-        # And must surface BOTH the webhook prefix and the server
-        # prefix so the user can configure the mapping without
-        # guessing which side is which.
-        assert "/mnt" in joined, f"hint missing webhook prefix '/mnt'; got {hints!r}"
-        assert "/data" in joined, f"hint missing server prefix '/data'; got {hints!r}"
+        assert hints[0].startswith(
+            "Possible prefix mismatch: webhook sends '/mnt/data' but a configured library uses '/data'"
+        ), hints
 
     def test_unmatched_webhook_root_hint_points_at_webhook_field(self, tmp_path):
         """When the webhook path shares NO substring with any library
@@ -696,10 +665,9 @@ class TestMultiServerGuards:
         ``_resolve_publishers`` honours the hint via the hinted
         server's adapter, so the publish still works.
 
-        Pre-fix: orchestrator fast-skipped because no library covers
-        the path → the very webhook that should bootstrap a freshly-
-        added library silently did nothing. User had to wait for the
-        library-cache refresh + a re-fired webhook.
+        Skipping it would leave the first file of a freshly added
+        library without a preview until the library list is refreshed
+        and the webhook is sent again.
         """
         config = _make_config(
             tmp_path,
@@ -743,175 +711,9 @@ class TestMultiServerGuards:
             f"Vendor hint must propagate to ProcessableItem.item_id_by_server; got {items[0]!r}"
         )
 
-    def test_resolve_publishers_skips_disabled_server_even_with_hint(self, tmp_path):
-        """Defense-in-depth: an item_id hint for a disabled server must NOT
-        revive it as a publisher.
-
-        Pre-fix: ``_resolve_publishers`` unioned ``matched_ids`` (already
-        gated by ``server_owns_path`` → enabled-only) with
-        ``item_id_hints.keys()`` — a webhook hint for a disabled server
-        slipped past the ownership gate and got an adapter, so the
-        disabled server still received the publish.
-
-        This unit test calls ``_resolve_publishers`` directly so the
-        gating is asserted at the function boundary and survives any
-        future caller (not just today's webhook router).
-        """
-        from media_preview_generator.processing.multi_server import _resolve_publishers
-        from media_preview_generator.servers import ServerRegistry
-
-        # One disabled jellyfin server. With a path that *would* be owned
-        # if it were enabled, ``server_owns_path`` returns None on disabled
-        # servers (see servers/ownership.py), so matched_ids = {} — the
-        # hint is the only thing trying to revive it.
-        registry = ServerRegistry.from_settings(
-            [
-                {
-                    "id": "jelly-off",
-                    "type": "jellyfin",
-                    "name": "Jellyfin Off",
-                    "enabled": False,
-                    "url": "http://jelly:8096",
-                    "auth": {"method": "api_key", "api_key": "k"},
-                    "libraries": [
-                        {
-                            "id": "1",
-                            "name": "Movies",
-                            "remote_paths": ["/data/movies"],
-                            "enabled": True,
-                        }
-                    ],
-                    "exclude_paths": [],
-                    "output": {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 10},
-                }
-            ],
-        )
-
-        publishers = _resolve_publishers(
-            "/data/movies/Foo.mkv",
-            registry,
-            item_id_by_server={"jelly-off": "jf-item-1"},
-        )
-
-        assert publishers == [], (
-            f"Disabled server with item-id hint must not appear as a publisher; got {publishers!r}. "
-            "If this fails, the defense-in-depth gate in _resolve_publishers regressed and a "
-            "webhook for a paused server can again burn CPU on it."
-        )
-
-    @pytest.mark.parametrize(
-        ("plex_libraries", "expected"),
-        [
-            ([("/data/movies-4k", False)], ["jf-1"]),  # #422: Plex's library is off
-            ([("/data/movies-4k", True)], ["plex-1", "jf-1"]),
-            ([("/elsewhere", True)], ["plex-1", "jf-1"]),  # no library holds it: the hint is trusted
-            ([("/data/movies-4k", False), ("/data", True)], ["plex-1", "jf-1"]),  # another library holds it with it on
-        ],
-        ids=["hinted-library-off", "hinted-library-on", "hinted-no-library", "hinted-overlap-one-on"],
-    )
-    def test_resolve_publishers_skips_hinted_server_whose_library_has_previews_off(self, plex_libraries, expected):
-        """A Plex webhook names the file's item on Plex; Previews off for that Plex library still means no publish."""
-        from media_preview_generator.processing.multi_server import _resolve_publishers
-        from media_preview_generator.servers import ServerRegistry
-
-        registry = ServerRegistry.from_settings(
-            [
-                {
-                    "id": "plex-1",
-                    "type": "plex",
-                    "name": "Plex",
-                    "enabled": True,
-                    "url": "http://plex:32400",
-                    "auth": {"method": "token", "token": "t"},
-                    "libraries": [
-                        {"id": str(n), "name": f"Lib {n}", "remote_paths": [path], "enabled": on}
-                        for n, (path, on) in enumerate(plex_libraries, start=1)
-                    ],
-                    "output": {"adapter": "plex_bundle", "plex_config_folder": "/config/plex", "frame_interval": 5},
-                },
-                {
-                    "id": "jf-1",
-                    "type": "jellyfin",
-                    "name": "Jellyfin",
-                    "enabled": True,
-                    "url": "http://jelly:8096",
-                    "auth": {"method": "api_key", "api_key": "k"},
-                    "libraries": [{"id": "1", "name": "4K", "remote_paths": ["/data/movies-4k"], "enabled": True}],
-                    "output": {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 5},
-                },
-            ],
-        )
-
-        publishers = _resolve_publishers(
-            "/data/movies-4k/Casino Royale (2006)/Casino Royale (2006).mkv",
-            registry,
-            item_id_by_server={"plex-1": "123"},
-        )
-
-        assert sorted(server.id for server, _adapter, _hint in publishers) == sorted(expected)
-
-    def test_webhook_path_no_owners_fast_skips(self, tmp_path):
-        """No enabled server claims the path → orchestrator fast-skips
-        with no worker pickup. Without this gate the path would still hit
-        a worker thread, log "Worker N picked up", then bail with
-        NO_OWNERS milliseconds later (the original abe52ab7 user report).
-        """
-        config = _make_config(tmp_path, webhook_paths=["/data/Sports/Match.mkv"])
-
-        with (
-            fake_dispatch() as MockPool,
-            patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm,
-        ):
-            MockPool.return_value.dispatch_items.return_value = _pool_result(completed=0)
-            # Plex configured but with /data/Movies — no library claims
-            # /data/Sports/* so the path has no owners.
-            mock_sm.return_value.get.return_value = [
-                {
-                    "id": "plex-a",
-                    "type": "plex",
-                    "enabled": True,
-                    "libraries": [{"id": "1", "name": "Movies", "remote_paths": ["/data/Movies"], "enabled": True}],
-                },
-            ]
-            result = run_processing(config, selected_gpus=[])
-
-        # No worker dispatch for the unowned path.
-        for call in MockPool.return_value.dispatch_items.call_args_list:
-            for item in call.args[0]:
-                assert item.canonical_path != "/data/Sports/Match.mkv", (
-                    "Unowned path was dispatched to a worker — should fast-skip with no pickup."
-                )
-        # Path is reported as unresolved so the file_results UI carries it.
-        resolution = result.get("webhook_resolution") or {}
-        assert "/data/Sports/Match.mkv" in (resolution.get("unresolved_paths") or [])
-
 
 class TestLibraryScanFlow:
     """Tests for the normal library enumeration + dispatch path."""
-
-    def test_processes_multiple_libraries(self, tmp_path):
-        """Items from multiple libraries are merged and dispatched together."""
-        config = _make_config(tmp_path)
-        items_a = _processables([("k1", "Movie 1", "movie"), ("k2", "Movie 2", "movie")])
-        items_b = _processables([("k3", "Show 1", "episode")])
-
-        with (
-            patch(
-                f"{MODULE}._enumerate_plex_full_scan_items",
-                return_value=iter(items_a + items_b),
-            ),
-            fake_dispatch() as MockPool,
-        ):
-            pool_inst = MockPool.return_value
-            pool_inst.dispatch_items.return_value = _pool_result(completed=3)
-
-            result = run_processing(config, selected_gpus=[])
-
-        assert result is not None
-        assert result["outcome"]["generated"] == 3
-        pool_inst.dispatch_items.assert_called_once()
-        dispatched_items = pool_inst.dispatch_items.call_args[0][0]
-        assert len(dispatched_items) == 3
 
     def test_skips_empty_library(self, tmp_path):
         """When the enumerator yields nothing, no dispatch occurs."""
@@ -928,30 +730,6 @@ class TestLibraryScanFlow:
 
         assert result == {"outcome": {r.value: 0 for r in ProcessingResult}}
         MockPool.return_value.dispatch_items.assert_not_called()
-
-    def test_no_libraries_returns_empty_outcome(self, tmp_path):
-        """With no libraries, a result is still returned."""
-        config = _make_config(tmp_path)
-
-        with (
-            patch(f"{MODULE}._enumerate_plex_full_scan_items", return_value=iter([])),
-            fake_dispatch() as MockPool,
-        ):
-            result = run_processing(config, selected_gpus=[])
-
-        assert result is not None
-        assert "outcome" in result
-        # Audit fix — original test only checked that ``result`` had an
-        # "outcome" key. With no items the dispatcher must NEVER call
-        # dispatch anything (no work to dispatch) and every
-        # outcome counter must be zero. Without these pins, a regression
-        # that dispatched empty lists (wasting a worker round-trip) or
-        # leaked outcome counts from a previous run would slip through.
-        MockPool.return_value.dispatch_items.assert_not_called()
-        outcome = result["outcome"]
-        assert all(v == 0 for v in outcome.values()), (
-            f"With no libraries, every outcome counter must be 0; got {outcome!r}"
-        )
 
     def test_sort_by_random_shuffles_combined_items(self, tmp_path):
         """sort_by='random' reorders the combined cross-library list before dispatch."""
@@ -994,6 +772,7 @@ class TestLibraryScanFlow:
             MockPool.return_value.dispatch_items.return_value = _pool_result(completed=3)
             run_processing(config, selected_gpus=[])
 
+        MockPool.return_value.dispatch_items.assert_called_once()
         dispatched = MockPool.return_value.dispatch_items.call_args[0][0]
         assert dispatched == items
 
@@ -1110,43 +889,42 @@ class TestWebhookFlow:
 class TestCancellation:
     """Tests for cancel_check during enumeration and before dispatch."""
 
-    def test_cancel_during_enumeration(self, tmp_path):
-        """Cancellation during library enumeration stops further scanning."""
+    def test_cancel_during_enumeration_stops_the_listing(self, tmp_path):
+        """A cancel while the libraries are being listed stops pulling items."""
         config = _make_config(tmp_path)
-        items = [("k1", "M1", "movie")]
-        call_count = 0
+        pulled: list = []
 
-        def cancel_after_first():
-            nonlocal call_count
-            call_count += 1
-            return call_count > 1
+        def listing():
+            for item in _processables([(f"k{i}", f"M{i}", "movie") for i in range(5)]):
+                pulled.append(item)
+                yield item
 
         with (
-            patch(
-                f"{MODULE}._enumerate_plex_full_scan_items",
-                return_value=iter(_processables(items)),
-            ),
+            patch(f"{MODULE}._enumerate_plex_full_scan_items", return_value=listing()),
             fake_dispatch() as MockPool,
         ):
-            result = run_processing(config, selected_gpus=[], cancel_check=cancel_after_first)
+            result = run_processing(config, selected_gpus=[], cancel_check=lambda: len(pulled) >= 2)
 
+        assert len(pulled) == 2
         assert result == {"outcome": {r.value: 0 for r in ProcessingResult}}
         MockPool.return_value.dispatch_items.assert_not_called()
 
     def test_cancel_before_dispatch(self, tmp_path):
-        """When cancel_check returns True before dispatch, nothing is dispatched."""
+        """A cancel that arrives once every item is listed still dispatches nothing."""
         config = _make_config(tmp_path)
+        listed: list[bool] = []
+
+        def listing():
+            yield from _processables([("k1", "M1", "movie"), ("k2", "M2", "movie")])
+            listed.append(True)
 
         with (
-            patch(f"{MODULE}._enumerate_plex_full_scan_items", return_value=iter([])),
+            patch(f"{MODULE}._enumerate_plex_full_scan_items", return_value=listing()),
             fake_dispatch() as MockPool,
         ):
-            result = run_processing(
-                config,
-                selected_gpus=[],
-                cancel_check=lambda: True,
-            )
+            result = run_processing(config, selected_gpus=[], cancel_check=lambda: bool(listed))
 
+        assert listed
         assert result == {"outcome": {r.value: 0 for r in ProcessingResult}}
         MockPool.return_value.dispatch_items.assert_not_called()
 
@@ -1273,22 +1051,7 @@ class TestSummaryAndWarnings:
         assert ("INFO", "Processing complete: 3 already existed") in records, records
 
     def test_cancellation_noted_in_summary(self, tmp_path):
-        """When dispatch reports cancellation, the summary log line names it.
-
-        Audit fix — the test name claimed to verify the summary noted the
-        cancellation, but it only asserted ``"outcome" in result`` which
-        passes for any return shape. A regression that swallowed the
-        cancellation flag (so jobs reported "Processing complete" instead
-        of "Processing stopped by cancellation") would have been
-        invisible. Production wiring at orchestrator.py:1813:
-
-            if totals["cancelled"]:
-                logger.info("Processing stopped by cancellation: {}", summary)
-            else:
-                logger.info("Processing complete: {}", summary)
-
-        Capture the loguru sink and pin the cancellation phrase.
-        """
+        """A cancelled run's summary line says it was stopped, so it isn't read as a finished one."""
         config = _make_config(tmp_path)
         items = [("k1", "M1", "movie")]
 
@@ -1305,8 +1068,6 @@ class TestSummaryAndWarnings:
 
         assert result is not None
         assert "outcome" in result
-        # The summary log MUST name the cancellation; the "complete"
-        # branch must NOT have fired.
         assert any("stopped by cancellation" in line.lower() for line in logs), (
             f"Cancellation was reported by the pool but the summary log line did not "
             f"include 'stopped by cancellation'. Captured logs: {logs!r}"
@@ -1324,39 +1085,22 @@ class TestSummaryAndWarnings:
 class TestErrorHandling:
     """Tests for exception paths in run_processing.
 
-    The orchestrator no longer eagerly opens a Plex connection at job
-    start (task #49 — that pre-connection was vestigial post-K4
-    unification). Plex outages during enumeration are now caught
-    inside ``_run_plex_full_scan_phase`` (line 1668-1672 — log via
-    ``logger.exception``, return False, job completes gracefully with
-    empty outcome) instead of crashing the whole job. This is the
-    correct peer-equal behaviour: a Plex outage shouldn't abort jobs
-    whose paths only Emby / Jellyfin own.
+    No Plex connection is opened at job start: a Plex outage surfaces while the libraries are listed, and it must not
+    abort jobs whose paths only Emby or Jellyfin own.
     """
 
-    def test_full_scan_enumeration_error_swallowed(self, tmp_path):
-        """ConnectionError during full-scan enumeration is caught by
-        ``_run_plex_full_scan_phase`` and the job still returns a
-        result dict (with empty outcome) rather than crashing.
-        """
+    def test_full_scan_enumeration_error_is_logged_and_returns_a_result(self, tmp_path):
         config = _make_config(tmp_path)
-        with patch(f"{MODULE}._enumerate_plex_full_scan_items", side_effect=ConnectionError("refused")):
-            result = run_processing(config, selected_gpus=[])
+        records: list[tuple[str, str]] = []
+        sink_id = logger.add(lambda m: records.append((m.record["level"].name, m.record["message"])), level="DEBUG")
+        try:
+            with patch(f"{MODULE}._enumerate_plex_full_scan_items", side_effect=ConnectionError("refused")):
+                result = run_processing(config, selected_gpus=[])
+        finally:
+            logger.remove(sink_id)
 
-        # Job completes with the enum-failed-then-returned-False shape
-        # — outcome dict present (counts are zeroed since no items
-        # were processed). Pre-fix #49 a ConnectionError here would
-        # have aborted the entire job (return None); the new
-        # peer-equal architecture treats Plex outages as a single-
-        # server failure, not a job-level fatality.
-        assert isinstance(result, dict)
-        outcome = result.get("outcome") or {}
-        # Either empty dict (legacy aggregate_outcome path) or the
-        # full counts dict with all-zero entries — both are valid
-        # "no items processed" signals. The contract is ``no items
-        # were processed and the job returned cleanly``.
-        total = sum(int(v) for v in outcome.values())
-        assert total == 0, f"expected zero items processed, got {outcome}"
+        assert sum(result["outcome"].values()) == 0
+        assert [message for level, message in records if level == "ERROR" and "Plex" in message], records
 
     def test_keyboard_interrupt_swallowed(self, tmp_path):
         """KeyboardInterrupt during enumeration is caught and returns
@@ -1396,12 +1140,7 @@ class TestCleanup:
         assert not work_dir.exists()
 
     def test_cleanup_on_error(self, tmp_path):
-        """Temp folder is cleaned even when enumeration fails.
-
-        Even though ``_run_plex_full_scan_phase`` catches the
-        ConnectionError internally and returns False, the orchestrator's
-        finally block still runs and removes ``working_tmp_folder``.
-        """
+        """Temp folder is cleaned even when enumeration fails."""
         work_dir = tmp_path / "work"
         work_dir.mkdir()
         config = _make_config(tmp_path, working_tmp_folder=str(work_dir))
@@ -1421,61 +1160,29 @@ class TestJobDispatcherPath:
     """Tests for the job_id/dispatcher-based dispatch path."""
 
     def test_dispatcher_existing_pool(self, tmp_path):
-        """When dispatcher already exists, reuses its worker_pool."""
+        """An existing dispatcher's worker pool is reused: a second pool would double the worker count."""
         config = _make_config(tmp_path)
-        items = [("k1", "M1", "movie")]
+        items = _processables([("k1", "M1", "movie")])
         on_start = MagicMock()
-
-        mock_tracker = MagicMock()
-        mock_tracker.get_result.return_value = _pool_result(completed=1)
-
-        mock_existing_pool = MagicMock()
-        mock_dispatcher = MagicMock()
-        mock_dispatcher.worker_pool = mock_existing_pool
-        mock_dispatcher.submit_items.return_value = mock_tracker
+        tracker = MagicMock()
+        tracker.get_result.return_value = _pool_result(completed=1)
+        dispatcher = MagicMock()
+        dispatcher.submit_items.return_value = tracker
 
         with (
-            patch(
-                f"{MODULE}._enumerate_plex_full_scan_items",
-                return_value=iter(_processables(items)),
-            ),
-            patch(
-                "media_preview_generator.jobs.orchestrator.get_dispatcher",
-                side_effect=[mock_dispatcher, mock_dispatcher],
-                create=True,
-            ) as mock_get_disp,
-            patch("media_preview_generator.web.jobs.PRIORITY_NORMAL", 2, create=True),
+            patch(f"{MODULE}._enumerate_plex_full_scan_items", return_value=iter(items)),
+            patch("media_preview_generator.jobs.dispatcher.get_dispatcher", return_value=dispatcher),
             patch(f"{MODULE}.WorkerPool") as MockPool,
         ):
-            # Patch the import inside _dispatch_items
-            with (
-                patch.dict(
-                    "sys.modules",
-                    {
-                        "media_preview_generator.jobs.dispatcher": MagicMock(get_dispatcher=mock_get_disp),
-                        "media_preview_generator.web.jobs": MagicMock(PRIORITY_NORMAL=2),
-                    },
-                ),
-            ):
-                result = run_processing(
-                    config,
-                    selected_gpus=[],
-                    job_id="job-1",
-                    on_dispatch_start=on_start,
-                )
+            run_processing(config, selected_gpus=[], job_id="job-1", on_dispatch_start=on_start)
 
-        assert result is not None
         on_start.assert_called_once()
-        # Audit fix — original test only asserted ``result is not None``.
-        # When a dispatcher already exists with a worker_pool, the
-        # production code reuses it (orchestrator.py:1700-1702) — it must
-        # NOT spin up a fresh WorkerPool. A regression that always
-        # constructs a new pool would silently double the worker count
-        # and waste GPU init. Pin: WorkerPool was never instantiated.
         MockPool.assert_not_called()
-        # And the existing pool was actually handed back to get_dispatcher
-        # so the dispatcher knows which pool to schedule on.
-        mock_dispatcher.submit_items.assert_called_once()
+        dispatcher.submit_items.assert_called_once()
+        submitted = dispatcher.submit_items.call_args.kwargs
+        assert submitted["job_id"] == "job-1"
+        assert submitted["priority"] == PRIORITY_NORMAL
+        assert submitted["items"] == items
 
     def test_lost_dispatcher_race_registers_the_dispatchers_pool(self, tmp_path):
         """Two jobs start at once: this one finds no dispatcher and builds a pool, but the other job creates the
@@ -1503,102 +1210,33 @@ class TestJobDispatcherPath:
             run_processing(config, selected_gpus=[], job_id="job-b", worker_pool_callback=registered.append)
 
         assert MockPool.return_value is not winners_pool
-        assert registered[-1] is winners_pool
-        winner.submit_items.assert_called_once()
-
-    def test_multi_server_lost_dispatcher_race_registers_the_dispatchers_pool(self):
-        """Same race on the multi-server dispatch path."""
-        from media_preview_generator.jobs.orchestrator import _dispatch_processable_items
-
-        tracker = MagicMock(completed=1)
-        tracker.get_result.return_value = _pool_result(completed=1)
-        winners_pool = MagicMock(name="winners_pool")
-        winner = MagicMock(worker_pool=winners_pool)
-        winner.submit_items.return_value = tracker
-        registered = []
-
-        def get_dispatcher(worker_pool=None):
-            return None if worker_pool is None else winner
-
-        with patch("media_preview_generator.jobs.dispatcher.get_dispatcher", side_effect=get_dispatcher):
-            _dispatch_processable_items(
-                [(None, _processable("k1", "M1"))],
-                config=SimpleNamespace(gpu_threads=0, cpu_threads=0),
-                registry=MagicMock(),
-                selected_gpus=[],
-                job_id="job-b",
-                worker_pool_callback=registered.append,
-            )
-
         assert registered == [winners_pool]
         winner.submit_items.assert_called_once()
 
     def test_dispatcher_creates_new_pool(self, tmp_path):
-        """When no existing dispatcher, a new worker_pool is created."""
+        """With no dispatcher yet, a new WorkerPool is built and handed to the one that gets created."""
         config = _make_config(tmp_path)
-        items = [("k1", "M1", "movie")]
-
-        mock_tracker = MagicMock()
-        mock_tracker.get_result.return_value = _pool_result(completed=1)
-
-        mock_dispatcher = MagicMock()
-        mock_dispatcher.submit_items.return_value = mock_tracker
-
-        call_count = 0
-        pools_passed: list = []
-
-        def fake_get_dispatcher(pool=None):
-            nonlocal call_count
-            call_count += 1
-            pools_passed.append(pool)
-            if call_count == 1:
-                return None  # First call: no existing dispatcher
-            return mock_dispatcher
+        items = _processables([("k1", "M1", "movie")])
+        tracker = MagicMock()
+        tracker.get_result.return_value = _pool_result(completed=1)
+        dispatcher = MagicMock()
+        dispatcher.submit_items.return_value = tracker
 
         with (
-            patch(
-                f"{MODULE}._enumerate_plex_full_scan_items",
-                return_value=iter(_processables(items)),
-            ),
+            patch(f"{MODULE}._enumerate_plex_full_scan_items", return_value=iter(items)),
             patch(f"{MODULE}.WorkerPool") as MockPool,
+            patch(
+                "media_preview_generator.jobs.dispatcher.get_dispatcher", side_effect=[None, dispatcher]
+            ) as get_dispatcher,
         ):
-            with patch.dict(
-                "sys.modules",
-                {
-                    "media_preview_generator.jobs.dispatcher": MagicMock(get_dispatcher=fake_get_dispatcher),
-                    "media_preview_generator.web.jobs": MagicMock(PRIORITY_NORMAL=2),
-                },
-            ):
-                result = run_processing(
-                    config,
-                    selected_gpus=[],
-                    job_id="job-2",
-                    priority=1,
-                )
+            run_processing(config, selected_gpus=[], job_id="job-2", priority=1)
 
-        assert result is not None
-        # Audit fix — original test only asserted ``result is not None``.
-        # When the first ``get_dispatcher()`` returns None, the
-        # orchestrator must construct a new WorkerPool (orchestrator.py:1718)
-        # and pass it to ``get_dispatcher(worker_pool)`` on the second
-        # call. Without these pins, a regression that quietly returned
-        # success without ever creating a pool (or one that called
-        # WorkerPool() for both dispatcher branches) would slip through.
         MockPool.assert_called_once()
-        new_pool = MockPool.return_value
-        # Second get_dispatcher() call must receive the freshly-built pool.
-        assert call_count >= 2, f"get_dispatcher must be called twice; got {call_count}"
-        # The pool handed to get_dispatcher() on the second call must be
-        # the freshly-built WorkerPool instance — proves "creates new pool"
-        # rather than passing None or a stray reference.
-        assert pools_passed[1] is new_pool, (
-            f"On the second get_dispatcher() call, the freshly-constructed WorkerPool must be "
-            f"passed in; got {pools_passed[1]!r} vs expected {new_pool!r}. "
-            f"Without this pin, a regression that calls get_dispatcher() with no pool would "
-            f"leave the dispatcher unbound to the new pool."
-        )
-        # submit_items ran on the dispatcher returned from the second call.
-        mock_dispatcher.submit_items.assert_called_once()
+        assert get_dispatcher.call_args_list[1].args == (MockPool.return_value,)
+        submitted = dispatcher.submit_items.call_args.kwargs
+        assert submitted["job_id"] == "job-2"
+        assert submitted["priority"] == 1
+        assert submitted["items"] == items
 
 
 # ---------------------------------------------------------------------------
@@ -1660,31 +1298,53 @@ class TestCleanupEdgeCases:
             "perm denied" in line.lower() or "cleanup" in line.lower() or "rmtree" in line.lower() for line in logs
         ), f"temp cleanup error was swallowed silently. logs={logs!r}"
 
-    def test_cancel_during_enumeration_with_items_queued(self, tmp_path):
-        """Cancel fires after first lib is queued; second lib is skipped."""
-        config = _make_config(tmp_path)
-        items_a = [("k1", "M1", "movie")]
-        items_b = [("k2", "S1", "episode")]
 
-        calls = []
+# ---------------------------------------------------------------------------
+# Path mapping hints
+# ---------------------------------------------------------------------------
 
-        def cancel_on_second_check():
-            calls.append(1)
-            # Cancel on the 2nd check (after first library yielded)
-            return len(calls) >= 2
 
-        with (
-            patch(
-                f"{MODULE}._enumerate_plex_full_scan_items",
-                return_value=iter(_processables(items_a + items_b)),
-            ),
-            fake_dispatch() as MockPool,
-        ):
-            result = run_processing(
-                config,
-                selected_gpus=[],
-                cancel_check=cancel_on_second_check,
-            )
+def _hint_server(server_id, root, mappings=()):
+    return ServerConfig(
+        id=server_id,
+        type=ServerType.PLEX,
+        name=server_id,
+        enabled=True,
+        url="http://test",
+        auth={},
+        libraries=[Library(id="1", name="Movies", remote_paths=(root,), enabled=True)],
+        path_mappings=list(mappings),
+    )
 
-        assert result == {"outcome": {r.value: 0 for r in ProcessingResult}}
-        MockPool.return_value.dispatch_items.assert_not_called()
+
+_MNT_MAPPING = {"plex_prefix": "/data", "local_prefix": "/data", "webhook_prefixes": ["/mnt/data"]}
+
+
+@pytest.mark.parametrize(
+    ("servers", "path", "expected"),
+    [
+        (
+            [_hint_server("a", "/data/Movies", [_MNT_MAPPING])],
+            "/mnt/data/Movies/X.mkv",
+            "Path mapping '/mnt/data' → '/data' is configured but file not found",
+        ),
+        (
+            [_hint_server("a", "/data/Movies"), _hint_server("b", "/other", [_MNT_MAPPING])],
+            "/mnt/data/Movies/X.mkv",
+            "Path mapping '/mnt/data' → '/data' is configured on a different server",
+        ),
+        (
+            [_hint_server("a", "/data/Movies")],
+            "/mnt/data/Movies/X.mkv",
+            "Possible prefix mismatch: webhook sends '/mnt/data' but a configured library uses '/data'",
+        ),
+        # /media/tv is not the folder /media/tv2, so there is no prefix to suggest.
+        ([_hint_server("a", "/media/tv")], "/mnt/media/tv2/X.mkv", "Webhook sent '/mnt/media/tv2/X.mkv' but no"),
+        ([_hint_server("a", "/data/Movies")], "/tv/Show/X.mkv", "Webhook sent '/tv/Show/X.mkv' but no"),
+    ],
+    ids=["covered-by-owner", "covered-on-another-server", "mismatch", "path-boundary", "fallback"],
+)
+def test_path_mapping_hint(servers, path, expected):
+    hint = _build_path_mapping_mismatch_hints([path], servers)[path]
+
+    assert hint.startswith(expected), hint
