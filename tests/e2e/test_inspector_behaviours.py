@@ -18,6 +18,8 @@ from urllib.parse import parse_qs, quote, urlparse
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from media_preview_generator.markers.models import MAX_CREDITS_SPANS
+
 from . import _inspector_fixtures as fx
 from ._helpers import _SOCKET_STUB, _emit, settle, wait_until
 
@@ -394,6 +396,23 @@ class TestAdjustEditing:
                 ],
             }
         ]
+
+    def test_no_more_credits_sections_past_the_cap(self, authed_page: Page, app_url: str) -> None:
+        file, item = fx.checked_episode()
+        # One short of the cap, with room after the last one.
+        item["decisions"]["credits"]["markers"] = [
+            fx.marker("credits", 1_200_000 + i * 20_000, 1_210_000 + i * 20_000, ["chapters"])
+            for i in range(MAX_CREDITS_SPANS - 1)
+        ]
+        fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
+        authed_page.locator("#inspAdjust").click()
+
+        add = authed_page.locator("#inspAddSection")
+        add.click()
+
+        expect(authed_page.locator("[data-adjust='credits'] .insp-sec")).to_have_count(MAX_CREDITS_SPANS)
+        expect(add).to_be_disabled()
 
     def test_remove_a_credits_section(self, authed_page: Page, app_url: str) -> None:
         file, item = fx.checked_episode()

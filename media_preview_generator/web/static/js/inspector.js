@@ -61,7 +61,7 @@
     const ADD_HEAD_MS = 30000;
     const ADD_TAIL_MS = 60000;
     // A new credits section starts this long after the last one ends and runs this long. MAX_CREDITS_SECTIONS is the
-    // server's cap (markers.models.MAX_CREDITS_SPANS): change both together.
+    // server's cap (markers.models.MAX_CREDITS_SPANS); tests/markers/test_models.py compares the two.
     const NEW_SECTION_GAP_MS = 10000;
     const NEW_SECTION_MS = 30000;
     const MAX_CREDITS_SECTIONS = 8;
@@ -2481,9 +2481,6 @@
         ok: 'shows this app\'s markers', waiting: 'waiting', failed: 'failed', skipped: 'skipped', none: 'nothing sent yet',
         off: 'Intro & Credits is off',
     };
-    // Matches markers.audio.season.MAX_GROUP_EPISODES: a folder with more episodes is capped to the nearest this many.
-    const MAX_GROUP_EPISODES = 40;
-
     function scopeToggle() {
         const row = el('div', 'insp-scope');
         const seg = el('div', 'insp-seg');
@@ -2648,8 +2645,8 @@
         const head = el('div', 'insp-season-headrow');
         const titles = el('div', 'insp-season-titles');
         const total = counts.total_episodes || counts.episodes || 0;
-        const title = el('div', 'insp-season-title', `${payload.season || ''} · ${total > MAX_GROUP_EPISODES
-            ? `${total} episodes (showing the ${MAX_GROUP_EPISODES} nearest)` : `${total} episode${total === 1 ? '' : 's'}`}`);
+        const title = el('div', 'insp-season-title', `${payload.season || ''} · ${total > counts.episodes
+            ? `${total} episodes (showing the ${counts.episodes} nearest)` : `${total} episode${total === 1 ? '' : 's'}`}`);
         titles.append(title, seasonSummary(episodes, list));
         const acts = el('div', 'insp-season-acts');
         const legend = el('div', 'insp-legend');
