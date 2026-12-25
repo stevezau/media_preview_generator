@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.audio_jobs import follow_ups
 from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.jobs import orchestrator
 from media_preview_generator.loudness import job as loudness_job
@@ -94,7 +95,7 @@ def test_a_file_joining_a_waiting_audio_job_gets_its_delay_too(world, monkeypatc
     (job,) = _voice(world.manager)
     created = datetime.fromisoformat(job.created_at)
     job.config["retry_not_before"] = (created + timedelta(seconds=60)).isoformat()
-    monkeypatch.setattr(triggers, "_utcnow", lambda: created + timedelta(seconds=joins_at))
+    monkeypatch.setattr(follow_ups, "_utcnow", lambda: created + timedelta(seconds=joins_at))
 
     triggers.submit_webhook_jobs(paths=[B], source="sonarr", pin=None, delay_s=60)
 
