@@ -16,6 +16,7 @@ from typing import Any
 from loguru import logger
 
 from .decide import APP_PUBLISH_WHEN
+from .models import Source
 from .sources.theintrodb import sendable_api_key
 
 SOURCE_IDS: tuple[str, ...] = (
@@ -115,6 +116,16 @@ class GlobalMarkersSettings:
         """Whether ``source_id`` is enabled."""
         s = self.source(source_id)
         return bool(s and s.enabled)
+
+    @property
+    def reads_credit_text(self) -> bool:
+        """Whether a run has credit text read a file: credits are detected and the source is on."""
+        return self.detect_credits and self.source_enabled(Source.CREDITS_TEXT.value)
+
+    @property
+    def matches_season_audio(self) -> bool:
+        """Whether a run compares a file's audio across its season: intros are detected and the source is on."""
+        return self.detect_intro and self.source_enabled(Source.SEASON_AUDIO.value)
 
     def ordered_enabled_sources(self) -> tuple[str, ...]:
         """Enabled source ids in the user's order (also the timestamp precedence order)."""

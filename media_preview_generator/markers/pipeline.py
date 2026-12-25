@@ -1102,7 +1102,7 @@ def default_local_detectors(
                 "Season audio is on, but this FFmpeg has no chromaprint support, so TV intros come from the other "
                 "sources only."
             )
-    if settings.detect_credits and settings.source_enabled(Source.CREDITS_TEXT.value):
+    if settings.reads_credit_text:
         if credits_text is TextDetState.AVAILABLE:
             detectors.append(credits_text_spec())
         elif credits_text is TextDetState.UNKNOWN:
@@ -1141,11 +1141,7 @@ def run_detector_checks(
         if settings.source_enabled(Source.SEASON_AUDIO.value)
         else ChromaprintState.ABSENT
     )
-    credits_text = (
-        text_detection_state()
-        if settings.detect_credits and settings.source_enabled(Source.CREDITS_TEXT.value)
-        else TextDetState.ABSENT
-    )
+    credits_text = text_detection_state() if settings.reads_credit_text else TextDetState.ABSENT
     return chromaprint, credits_text
 
 
