@@ -318,6 +318,12 @@ def _build_schema_migration_notification() -> dict[str, Any] | None:
         if backup
         else ""
     )
+    earlier = notice.get("earlier_backup") or ""
+    if backup and isinstance(earlier, str) and os.path.isfile(earlier):
+        backup_html += (
+            "<div class='small mt-2'>An update was interrupted, and settings.json changed before it ran again. "
+            f"The copy from before the first try is at <code>{escape(earlier)}</code>.</div>"
+        )
     # A retry boot finishes a migration whose schema bump already happened,
     # so there is no version move to report — printing "from v14 to v14" (or
     # "from v? to v?") reads like a bug. Lead with the change itself instead.
