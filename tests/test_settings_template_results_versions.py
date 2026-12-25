@@ -4,10 +4,9 @@ import re
 
 import pytest
 
+from media_preview_generator.results_versions.registry import FEATURES
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.sign_in import sign_in
-
-FEATURES = ("previews", "chapter_thumbnails", "intro_credits", "loudness")
 
 
 @pytest.fixture
