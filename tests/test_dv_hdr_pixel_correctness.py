@@ -1,75 +1,38 @@
-"""Pixel-correctness tests for DV / HDR tone-mapping.
+"""Pixel-correctness tests for HDR10 tone-mapping.
 
 What this test catches
 ----------------------
-The HDR / Dolby-Vision tone-mapping path in
-``media_preview_generator.processing.generator.generate_images`` is the
-highest-bug-rate code path in the repo (9 recurring fixes in 90 days).
+The unit suite in ``tests/test_media_processing.py`` asserts the filter strings.  These tests run the real production
+code path (``processing.generator.generate_images``) on a small HDR10 fixture and compare the output JPEG to a
+checked-in golden frame by PSNR, so they catch a chain that FFmpeg rejects, a broken scale step, a collapsed
+histogram and drift in the tone-mapped picture.
 
-The unit suite in ``tests/test_media_processing.py`` only asserts
-**filter-string ordering**.  Real failures look nothing like that:
+The fixture is HDR10, which takes the zscale chain.  Nothing here reaches libplacebo or the Dolby Vision Profile 5
+paths: synthetic DV5 content with a real RPU needs ``dovi_tool`` and a DV-aware encoder (see
+``tests/fixtures/media/generate.sh``).
 
-* ``70cba4e`` -- ``VK_ERROR_OUT_OF_DEVICE_MEMORY`` because ``fps`` was
-  inside the ``libplacebo`` filter (Vulkan allocator exhausted).
-* ``a06ed98`` -- pure-green overlay because ``zscale`` ran on a DV5
-  stream that has no HDR10 base layer to read.
-* RPU side-data getting silently dropped by a CPU filter that
-  precedes ``hwupload``.
-
-None of those bugs change the ffmpeg argv in a way the existing tests
-look at.  They produce a JPEG that is structurally the right shape but
-either crashes outright, comes out all-green, or has a wildly wrong
-luminance histogram.
-
-This module runs the *real* production code path against a small HDR10
-fixture and compares the output JPEG to a checked-in golden frame
-using PSNR -- the same metric the ``70cba4e`` commit message cites
-when claiming "pixel-identical (PSNR=inf) across dark, mid, and bright
-ranges".
+What runs where
+---------------
+The CPU row needs no GPU and is marked ``integration``.  The vendor rows are marked ``gpu`` and skip only when their
+hardware is absent.  On hardware that is there, no output, no frames or a missing golden is a failure.
 
 How to (re)generate the golden frames
 -------------------------------------
-Each vendor path has its own golden under ``tests/fixtures/golden/``
-because hardware tone-mappers quantise differently than the CPU
-chain (e.g. the NVIDIA scale_cuda + zscale combo lands ~28 dB PSNR
-relative to the CPU output -- not a bug, just legitimate
-encoder-level divergence).  Comparing each vendor against its own
-prior run keeps the floor tight (~45 dB) so a real regression
-(green overlay, collapsed histogram, RPU drop) cannot hide.
+Each vendor path has its own golden under ``tests/fixtures/golden/`` because hardware tone-mappers quantise
+differently than the CPU chain (the NVIDIA scale_cuda + zscale combo lands about 28 dB PSNR from the CPU output,
+which is not a bug).  Comparing each vendor against its own prior run keeps the floor tight.  Regenerate only when
+asked to, then commit the files with the change::
 
-Delete a golden and re-run the test; the fixture below regenerates
-it from that vendor's path on first invocation::
+    MPG_REGENERATE_GOLDENS=1 pytest tests/test_dv_hdr_pixel_correctness.py --no-cov --override-ini="addopts="
 
-    rm tests/fixtures/golden/hdr10_cpu_frame.jpg          # CPU baseline
-    rm tests/fixtures/golden/hdr10_nvidia_cuda_frame.jpg  # NVIDIA baseline
-    pytest tests/test_dv_hdr_pixel_correctness.py \
-        --no-cov --override-ini="addopts="
-
-Commit the regenerated files alongside the change.
-
-When to bump the baseline PSNR
-------------------------------
-The default tolerance is ``MIN_PSNR_DB = 45.0`` -- the same number
-the ``70cba4e`` commit message cites for "pixel-identical (PSNR=inf)
-across dark, mid, and bright ranges" after rounding for JPEG
-re-encoding.  Same-vendor re-renders should comfortably exceed this;
-if the assertion fails after a deliberate algorithm change (e.g.
-swapping ``hable`` for ``mobius``), regenerate the goldens and
-explain the new behaviour in the commit message.
-
-The HDR10 fixture is used as a stand-in for DV5 because synthetic DV5
-content with a real RPU requires ``dovi_tool`` and a DV-aware encoder
-(see ``tests/fixtures/media/generate.sh`` for the on-repo limitation).
-The bug shape we care about -- tone-map ratios, gamut conversion,
-hwaccel interop -- is the same.
-
-All tests are gated on ``@pytest.mark.gpu`` and additionally
-``pytest.skip`` themselves when their vendor's hardware is unavailable.
+If the assertion fails after a deliberate algorithm change (for example swapping ``hable`` for ``mobius``),
+regenerate and explain the new behaviour in the commit message.
 """
 
 from __future__ import annotations
 
 import functools
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -81,7 +44,8 @@ import pytest
 # infrastructure cannot possibly run (no ffmpeg, no Pillow, no numpy).
 # This keeps a CI box without ffmpeg from erroring out -- it just
 # reports the module as skipped with a clear reason.
-if shutil.which("ffmpeg") is None:
+FFMPEG = shutil.which("ffmpeg")
+if FFMPEG is None:
     pytest.skip("ffmpeg binary not available on PATH", allow_module_level=True)
 
 pytest.importorskip("PIL", reason="Pillow required for pixel comparison")
@@ -127,22 +91,20 @@ def _make_config(tmp_folder: str) -> MagicMock:
     c.plex_bif_frame_interval = 2
     c.thumbnail_quality = 4
     c.tmp_folder = tmp_folder
-    c.ffmpeg_path = "/usr/bin/ffmpeg"
+    c.ffmpeg_path = FFMPEG
     c.ffmpeg_threads = 2
     c.tonemap_algorithm = "hable"
     return c
 
 
 def _render_first_frame(gpu: str | None, gpu_device_path: str | None, tmp_path: Path) -> Path:
-    """Run the production code path against the HDR10 fixture and
-    return the path to the first JPEG produced.
+    """Run the production code path against the HDR10 fixture and return the first JPEG produced.
 
-    Raises pytest.skip if the run fails for an environmental reason
-    (vendor hwaccel unusable in this container).
+    Raises:
+        AssertionError: The run failed or wrote no frame. The caller has already established the hardware is there.
     """
     fixture = FIXTURE_DIR / "hdr10_tiny.mkv"
-    if not fixture.exists():
-        pytest.skip(f"HDR10 fixture missing at {fixture} -- run tests/fixtures/media/generate.sh")
+    assert fixture.exists(), f"HDR10 fixture missing at {fixture} -- run tests/fixtures/media/generate.sh"
 
     out_dir = tmp_path / "frames"
     out_dir.mkdir()
@@ -156,12 +118,9 @@ def _render_first_frame(gpu: str | None, gpu_device_path: str | None, tmp_path: 
         config,
     )
 
-    if not success or image_count == 0:
-        pytest.skip(f"generate_images produced no output for gpu={gpu!r}: {err_summary or 'no error message'}")
-
+    assert success and image_count > 0, f"no output for gpu={gpu!r}: {err_summary or 'no error message'}"
     frames = sorted(out_dir.glob("*.jpg"))
-    if not frames:
-        pytest.skip(f"No JPEGs written by generate_images for gpu={gpu!r}")
+    assert frames, f"no JPEGs written for gpu={gpu!r}"
     return frames[0]
 
 
@@ -246,7 +205,6 @@ def _vaapi_node_for(vendor: str) -> str | None:
 # still catch the green-overlay / black-frame bug shapes -- those would
 # drop PSNR below 15 dB regardless of vendor.
 VENDOR_MATRIX = [
-    pytest.param("cpu", None, None, lambda: True, "", "hdr10_cpu_frame.jpg", id="cpu"),
     pytest.param(
         "nvidia",
         "NVIDIA",
@@ -282,80 +240,66 @@ VENDOR_MATRIX = [
 # --------------------------------------------------------------------- #
 
 
+def _check_pixels(label: str, gpu: str | None, device: str | None, golden_filename: str, tmp_path: Path) -> None:
+    """Render the fixture on one path and check the frame.
+
+    Three assertions, each tied to a way the chain has broken: the dimensions (a broken scale_cuda / scale_vaapi
+    step), the luma variance (an all-black, all-white or single-colour frame), and the PSNR against the path's own
+    golden (drift in the tone-mapped picture).
+    """
+    produced = _render_first_frame(gpu=gpu, gpu_device_path=device, tmp_path=tmp_path)
+
+    assert produced.stat().st_size > 0, f"{label} output JPEG is zero bytes"
+
+    img = Image.open(produced)
+    assert img.size == (EXPECTED_W, EXPECTED_H), (
+        f"{label} output dims {img.size} != expected ({EXPECTED_W}, {EXPECTED_H}) -- "
+        "GPU scale segment or aspect-ratio handling regressed"
+    )
+
+    variance = _luma_variance(img)
+    assert variance > MIN_LUMA_VARIANCE, (
+        f"{label} output luma variance {variance:.1f} below floor {MIN_LUMA_VARIANCE} -- "
+        "tone-map collapsed the histogram (the pure-green / black-frame failure mode)"
+    )
+
+    golden_path = GOLDEN_DIR / golden_filename
+    if os.environ.get("MPG_REGENERATE_GOLDENS"):
+        GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(produced, golden_path)
+        pytest.skip(f"golden frame written to {golden_path}: commit it")
+    assert golden_path.exists(), f"no golden at {golden_path}: run with MPG_REGENERATE_GOLDENS=1 and commit it"
+
+    golden = np.asarray(Image.open(golden_path).convert("RGB"))
+    current = np.asarray(img.convert("RGB"))
+    psnr = _compute_psnr(golden, current)
+    assert psnr >= MIN_PSNR_DB, (
+        f"{label} PSNR {psnr:.2f} dB below floor {MIN_PSNR_DB} dB vs {golden_path.name} -- "
+        "tone-map output drifted from the committed golden; "
+        "if intentional, regenerate the golden and explain in the commit message."
+    )
+
+
+@pytest.mark.integration
+def test_cpu_path_pixel_correctness(tmp_path):
+    _check_pixels("cpu", None, None, "hdr10_cpu_frame.jpg", tmp_path)
+
+
 @pytest.mark.gpu
 @pytest.mark.parametrize(
     "vendor_id, gpu, device, available, skip_reason, golden_filename",
     VENDOR_MATRIX,
 )
 def test_vendor_path_pixel_correctness(vendor_id, gpu, device, available, skip_reason, golden_filename, tmp_path):
-    """Run a vendor's HDR10 tone-map path and check pixel correctness.
-
-    Three orthogonal assertions, each tied to a real failure mode from
-    the bug history:
-
-      1. **Dimensions** -- the GPU-scale segment must produce
-         ``320x180`` (the 16:9 fixture under decrease aspect).  A
-         broken scale_cuda / scale_vaapi step was the root cause of
-         the b3a4f81 regression.
-      2. **Luma variance > MIN_LUMA_VARIANCE** -- catches the
-         all-black / all-white / pure-green failure mode (a06ed98)
-         where the tone-map collapses the histogram.
-      3. **PSNR vs the per-vendor golden >= MIN_PSNR_DB** -- catches
-         drift in the tone-map output between commits, exactly the
-         metric 70cba4e used to validate "no visual change" after the
-         fps-before-hwupload reorder.
-
-    Skip semantics:
-      * Vendor hardware missing, or its device can't be opened -> skip
-        with the available_predicate's skip_reason (no fail).
-      * generate_images returns success=False -- skip, not fail (this
-        means the vendor driver is unusable in the runner, not that
-        the code under test is broken).
-      * Golden file missing -- write it from this run and skip with a
-        message; commit the file and re-run.  Tests can't fail on
-        first run if the test author hasn't yet committed the
-        baseline.
-    """
     if not available():
         pytest.skip(skip_reason)
     if callable(device):
         device = device()
 
-    produced = _render_first_frame(gpu=gpu, gpu_device_path=device, tmp_path=tmp_path)
-
-    assert produced.stat().st_size > 0, f"{vendor_id} output JPEG is zero bytes"
-
-    img = Image.open(produced)
-    assert img.size == (EXPECTED_W, EXPECTED_H), (
-        f"{vendor_id} output dims {img.size} != expected ({EXPECTED_W}, {EXPECTED_H}) -- "
-        "GPU scale segment or aspect-ratio handling regressed"
-    )
-
-    variance = _luma_variance(img)
-    assert variance > MIN_LUMA_VARIANCE, (
-        f"{vendor_id} output luma variance {variance:.1f} below floor {MIN_LUMA_VARIANCE} -- "
-        "tone-map collapsed the histogram (the pure-green / black-frame failure mode)"
-    )
-
-    golden_path = GOLDEN_DIR / golden_filename
-    GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
-    if not golden_path.exists():
-        shutil.copy2(produced, golden_path)
-        pytest.skip(
-            f"Golden frame written to {golden_path} on first run -- "
-            "commit it and re-run the suite to enable PSNR comparisons."
-        )
-
-    golden = np.asarray(Image.open(golden_path).convert("RGB"))
-    current = np.asarray(img.convert("RGB"))
-    psnr = _compute_psnr(golden, current)
-    assert psnr >= MIN_PSNR_DB, (
-        f"{vendor_id} PSNR {psnr:.2f} dB below floor {MIN_PSNR_DB} dB vs {golden_path.name} -- "
-        "tone-map output drifted from the committed golden; "
-        "if intentional, regenerate the golden and explain in the commit message."
-    )
+    _check_pixels(vendor_id, gpu, device, golden_filename, tmp_path)
 
 
+@pytest.mark.tooling
 @pytest.mark.parametrize(
     ("devices", "opens", "vendor", "expected"),
     [
