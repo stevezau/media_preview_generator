@@ -61,6 +61,10 @@ that break them.
      temp names (`.<name>.trickplay.staging`, `.<name>.trickplay.old`, `*.bif-tmp`, `<output>.meta.tmp`) belong to a
      write in flight. The media folder clean-up removes them by their exact names, and only once untouched for an
      hour. An off-media publish does the same to the `.<id>.staging` and `.<id>.old` folders beside the one it writes.
+   - A BIF write also removes its own target's leftover temps: the fixed `<stem>.bif-tmp` name whatever its age, and a
+     `<stem>.<32 hex digits>.bif-tmp` once untouched for an hour or since before the app started.
+   - A chapter run removes, under the folder's lock, the `.mpg-chapter-<8 characters>` folders and
+     `.mpg-chapters-<8 characters>.json` files in the bundle's `Contents/Chapters/` once untouched for an hour.
    - Never delete anything under `/data*` that isn't one of the outputs above.
 
 5. **Write atomically and re-check the source.** A BIF is packed to a temp file beside the target and renamed over
