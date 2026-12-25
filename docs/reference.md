@@ -224,7 +224,6 @@ These are the top-level keys `POST /api/settings` accepts, besides `frame_reuse`
 `plex_config_folder`, `selected_libraries`, `path_mappings` and `exclude_paths` are written to the first Plex server.
 A `plex_url` with another scheme, host or port than the saved one needs `plex_token` in the same request, or the save
 is refused. `plex_name` names that server when the same save creates it or changes its URL; a blank one is ignored.
-`plex_videos_path_mapping` and `plex_local_videos_path_mapping` are saved as top-level settings.
 
 | Setting | Settings page | Default | Description |
 |---------|---------------|---------|-------------|
@@ -1273,8 +1272,7 @@ Current settings. Secrets are masked as `"****"`.
 ```
 
 `plex_url`, `plex_token`, `plex_verify_ssl`, `plex_config_folder`, `selected_libraries`, `path_mappings` and
-`exclude_paths` come from the first Plex server. The response also includes `plex_videos_path_mapping`,
-`plex_local_videos_path_mapping` and `gpu_threads`. `incoming_job_priority`
+`exclude_paths` come from the first Plex server. The response also includes `gpu_threads`. `incoming_job_priority`
 is `1` (high), `2` (normal) or `3` (low). `path_mappings[].remote_prefix` is the key for Plex, Emby and Jellyfin.
 
 On a worker group with exactly one member, `worker_groups` also shows that member's `resource`, `device`, `count` and
@@ -2015,7 +2013,8 @@ The three `plex_webhook` routes below need a signed-in session or the access tok
 Registers the direct Plex webhook with the plex.tv account of a Plex server, using that server's token. The registered URL
 points at `/api/webhooks/server/{server_id}` and carries the webhook secret. The server's earlier webhook entries are
 removed: its saved address and `/api/webhooks/plex` on the old and new host. A `/api/webhooks/incoming` entry on those
-hosts keeps its address and takes the webhook secret. A URL another Plex server has saved stays.
+hosts keeps its address and takes the webhook secret, also when you unregister or delete the server, unless it is the
+saved address itself. A URL another Plex server has saved stays.
 
 **Request:**
 

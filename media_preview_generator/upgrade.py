@@ -2228,6 +2228,10 @@ _RULES_NOT_ON_A_SERVER = _CardNote(
     "each server on the Servers page if you need them. The copy of settings.json taken before this upgrade still has "
     "them."
 )
+_SET_THE_PLEX_FOLDER = _CardNote(
+    "The saved Plex config folder was for another address than your Plex server, so it wasn't copied to that server. "
+    "Set it for that server on the Servers page."
+)
 _SIGN_IN_AGAIN = _CardNote(
     "The saved Plex sign-in was for another address than your Plex server, so it wasn't copied to that server. "
     "Sign in to Plex again for it on the Servers page."
@@ -2240,7 +2244,8 @@ def _delete_flat_plex_keys(sm, notes: list[str]) -> None:
     First, what only they say is saved where it is read now: a finished setup gets ``setup_complete`` (an install that
     stored a Plex address and token was finished, and without the flag losing them would leave the app open with no
     sign-in), the sign-in token goes onto a Plex server saved without one, and the Plex config folder and old webhook
-    address go onto a Plex server that has none. No server is created: with no Plex entry, the owner deleted it.
+    address go onto a Plex server that has none (the folder only when a saved Plex
+    address is that server's). No server is created: with no Plex entry, the owner deleted it.
 
     Until setup is finished, an install with no Plex server keeps what its wizard still offers.
     """
@@ -2268,8 +2273,11 @@ def _delete_flat_plex_keys(sm, notes: list[str]) -> None:
         output = plex.get("output")
         output = output if isinstance(output, dict) else {}
         if not output.get("plex_config_folder"):
-            plex["output"] = {**output, "plex_config_folder": folder}
-            changed = True
+            if saved_url and _text(plex.get("url")).strip().rstrip("/") != saved_url:
+                notes.append(_SET_THE_PLEX_FOLDER)
+            else:
+                plex["output"] = {**output, "plex_config_folder": folder}
+                changed = True
     webhook_url = _text(sm.get("plex_webhook_public_url"))
     if webhook_url and plex is not None:
         output = plex.get("output")

@@ -204,3 +204,54 @@ def test_the_secret_is_in_no_log_line_or_error(account, log_lines):
     text = "".join(log_lines) + str(caught.value)
     assert "Removed Plex webhook" in text
     assert "SECRET" not in text
+
+
+_USERS_INCOMING = "http://app:8080/api/webhooks/incoming"
+
+
+@pytest.mark.parametrize(("secret", "token"), [("NEW", "NEW"), ("", "access")], ids=["a-secret", "no-secret"])
+def test_unregister_keeps_an_incoming_entry_at_another_address(account, secret, token):
+    account.urls = [f"{_USERS_INCOMING}?token=access", f"{BASE}?token=x"]
+
+    pwh.unregister("t", BASE, auth_token=secret)
+
+    assert account.urls == [f"{_USERS_INCOMING}?token={token}"]
+
+
+def test_unregister_removes_the_incoming_entry_at_the_saved_address(account):
+    account.urls = [f"{_USERS_INCOMING}?token=NEW"]
+
+    pwh.unregister("t", _USERS_INCOMING, auth_token="NEW")
+
+    assert account.urls == []
+
+
+def test_another_copy_of_the_app_under_a_path_is_left_alone(account):
+    others = [f"http://app:8080/other/api/webhooks/{path}?token=theirs" for path in ("incoming", "plex")]
+    account.urls = list(others)
+
+    pwh.register("t", BASE, auth_token="NEW")
+    pwh.unregister("t", BASE, auth_token="NEW")
+
+    assert account.urls == others
+
+
+def test_the_saved_addresses_own_path_prefix_is_followed(account):
+    saved = "http://app:8080/previews/api/webhooks/server/abc"
+    root = "http://app:8080/api/webhooks/incoming?token=theirs"
+    account.urls = [root, "http://app:8080/previews/api/webhooks/incoming?token=old"]
+
+    pwh.swap_token("t", [saved], "NEW")
+
+    assert account.urls == [root, "http://app:8080/previews/api/webhooks/incoming?token=NEW"]
+
+
+@pytest.mark.parametrize(
+    ("saved", "registered"), [(_USERS_INCOMING, True), (BASE, False)], ids=["saved-address", "another-address"]
+)
+def test_an_incoming_entry_counts_as_registered_only_at_the_saved_address(account, saved, registered):
+    from media_preview_generator.web.routes.api_plex_webhook import listed_in_plex
+
+    account.urls = [f"{_USERS_INCOMING}?token=NEW"]
+
+    assert listed_in_plex("t", BASE, saved, keep=[]) is registered

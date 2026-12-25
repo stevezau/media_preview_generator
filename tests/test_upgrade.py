@@ -4590,6 +4590,27 @@ class TestMigrateToV28FlatPlexKeys:
 
         assert settings_manager.get("media_servers")[0]["output"]["plex_config_folder"] == kept
 
+    @pytest.mark.parametrize(
+        ("flat_url", "url", "copied"),
+        [
+            ("http://plex:32400/", "http://plex:32400", True),
+            (None, "http://plex:32400", True),
+            ("http://plex:32400", "http://other:32400", False),
+        ],
+        ids=["same-address", "no-flat-address", "another-address"],
+    )
+    def test_the_plex_folder_goes_only_to_a_server_at_its_address(self, settings_manager, flat_url, url, copied):
+        from media_preview_generator.upgrade import _CardNote
+
+        flat = {"plex_config_folder": "/plex/config", **({"plex_url": flat_url} if flat_url else {})}
+
+        notes = self._run(settings_manager, media_servers=[self._plex(url=url)], **flat)
+
+        output = settings_manager.get("media_servers")[0]["output"]
+        assert output.get("plex_config_folder") == ("/plex/config" if copied else None)
+        said = [n for n in notes if isinstance(n, _CardNote) and "Plex config folder" in n]
+        assert len(said) == (0 if copied else 1)
+
     def test_rules_a_server_already_holds_say_nothing(self, settings_manager):
         entry = self._plex(path_mappings=self._FLAT["path_mappings"], exclude_paths=self._FLAT["exclude_paths"])
 

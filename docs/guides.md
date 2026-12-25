@@ -1003,7 +1003,9 @@ Plex sends an event whenever a new item is added, and the app creates a job for 
 servers, set up their own webhooks.
 **Register with Plex** adds your webhook secret to the stored URL as `?token=…`, and makes a secret first if you have
 none. The URL never holds your access token. Saving a new webhook secret updates the registered URL by itself, and so does
-the next start for a webhook registered with another token. Click **Re-register with Plex** if the log says that failed.
+the next start for a webhook registered with another token. At start-up the app updates only webhooks at the address
+saved on the server, and changes their token, not their address. Click **Re-register with Plex** if the log says that
+failed.
 
 ### Recently added scan<a id="option-b--recently-added-scanner-universal"></a>
 

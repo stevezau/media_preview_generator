@@ -908,39 +908,37 @@ class TestPlexWebhooksMoveToTheSecret:
             yield manager
 
     @staticmethod
-    def _check(settings, *, listed=None, error=None):
-        with (
-            patch(
-                "media_preview_generator.web.plex_webhook_registration.list_webhooks",
-                return_value=listed,
-                side_effect=error,
-            ),
-            patch("media_preview_generator.web.plex_webhook_registration.register") as register,
-        ):
+    def _check(settings, *, listed=(), error=None):
+        """One round against a fake plex.tv account that lists ``listed``."""
+        account = FakeAccount()
+        account.urls = list(listed)
+        if error:
+            account.errors["webhooks"] = error
+        with patch("media_preview_generator.web.plex_webhook_registration._account", return_value=account):
             done = _app_module._plex_webhooks_use_the_secret(settings)
-        return done, register
+        return done, account
 
-    def test_a_webhook_with_the_access_token_is_registered_again_with_a_new_secret(self, settings):
-        done, register = self._check(settings, listed=[f"{self.URL}?token=the-access-token"])
+    def test_a_webhook_with_the_access_token_is_given_a_new_secret(self, settings):
+        done, account = self._check(settings, listed=[f"{self.URL}?token=the-access-token"])
 
         secret = settings.get("webhook_secret")
         assert secret
-        register.assert_called_once_with("plex-token", self.URL, auth_token=secret, keep=[])
+        assert account.urls == [f"{self.URL}?token={secret}"]
         assert done is False, "the next round has to see it on plex.tv"
 
     def test_a_webhook_with_the_secret_is_left_alone(self, settings):
         settings.set("webhook_secret", "the-secret")
 
-        done, register = self._check(settings, listed=[f"{self.URL}?token=the-secret"])
+        done, account = self._check(settings, listed=[f"{self.URL}?token=the-secret"])
 
         assert done is True
-        register.assert_not_called()
+        assert account.added == []
 
     def test_a_webhook_plex_no_longer_lists_is_not_brought_back(self, settings):
-        done, register = self._check(settings, listed=["https://elsewhere.example.test/hook?token=x"])
+        done, account = self._check(settings, listed=["https://elsewhere.example.test/hook?token=x"])
 
         assert done is True
-        register.assert_not_called()
+        assert account.added == []
         assert not settings.get("webhook_secret")
 
     @pytest.mark.parametrize(
@@ -950,10 +948,14 @@ class TestPlexWebhooksMoveToTheSecret:
     def test_only_an_answer_that_may_change_is_asked_for_again(self, settings, reason, done):
         from media_preview_generator.web.plex_webhook_registration import PlexWebhookError
 
-        answered, register = self._check(settings, error=PlexWebhookError("no", reason=reason))
+        with patch(
+            "media_preview_generator.web.plex_webhook_registration.list_webhooks",
+            side_effect=PlexWebhookError("no", reason=reason),
+        ):
+            answered, account = self._check(settings)
 
         assert answered is done
-        register.assert_not_called()
+        assert account.added == []
 
     HOST = "https://previews.example.test"
     INCOMING = f"{HOST}/api/webhooks/incoming"
@@ -1004,16 +1006,21 @@ class TestPlexWebhooksMoveToTheSecret:
         assert account.added == []
         assert account.urls == [f"{self.INCOMING}?token=the-secret&delay=30"]
 
-    def test_the_apps_own_registration_of_an_older_version_moves_to_the_server_address(self, settings):
-        """3.x registered /plex; the upgrade rewrote the stored address to /incoming."""
+    @pytest.mark.parametrize(
+        ("stored", "path"),
+        [(INCOMING, "plex"), (URL, "plex"), (INCOMING, "server/plex-1")],
+        ids=["upgraded-from-3x", "old-entry-beside-a-server-address", "server-entry-beside-incoming"],
+    )
+    def test_only_the_token_of_an_entry_changes_at_start_up(self, settings, stored, path):
         entry = settings.get("media_servers")[0]
-        settings.set("media_servers", [{**entry, "output": {"webhook_public_url": self.INCOMING}}])
-        account = self._account(f"{self.OLD_PLEX}?token=access")
+        settings.set("media_servers", [{**entry, "output": {"webhook_public_url": stored}}])
+        settings.set("webhook_secret", "the-secret")
+        account = self._account(f"{self.HOST}/api/webhooks/{path}?token=access&delay=30")
 
         self._start(settings, account)
 
-        assert account.urls == [f"{self.URL}?token={settings.get('webhook_secret')}"]
-        assert settings.get("media_servers")[0]["output"]["webhook_public_url"] == self.URL
+        assert account.urls == [f"{self.HOST}/api/webhooks/{path}?token=the-secret&delay=30"]
+        assert settings.get("media_servers")[0]["output"]["webhook_public_url"] == stored
 
     @pytest.mark.parametrize("path", ["server/plex-1", "incoming"])
     def test_a_delete_plex_tv_keeps_refusing_is_tried_once_a_start(self, settings, path):

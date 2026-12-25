@@ -191,15 +191,35 @@ def test_registering_at_a_new_address_removes_this_servers_old_webhook(client, a
     assert _stored_url("plex-a") == "http://new-host/api/webhooks/server/plex-a"
 
 
+@pytest.mark.parametrize("typed", ["", "https://new.example/anything"], ids=["saved-host", "typed-host"])
+@pytest.mark.parametrize("listed", ["incoming", "plex"])
+def test_registering_keeps_a_saved_every_server_address(client, auth_headers, plex_tv, listed, typed):
+    """Plex must not send every event twice, and Emby and Jellyfin must not stop getting them."""
+    _seed(_server("plex-a", "TOKEN-A", "https://app.example/api/webhooks/incoming"))
+    get_settings_manager().set("webhook_secret", "my-secret")
+    plex_tv["TOKEN-A"].urls = [f"https://app.example/api/webhooks/{listed}?token=old"]
+    host = "https://new.example" if typed else "https://app.example"
+
+    shown = client.get(STATUS, headers=auth_headers, query_string={"server_id": "plex-a"}).get_json()["public_url"]
+    response = client.post(REGISTER, headers=auth_headers, json={"server_id": "plex-a", "public_url": typed or shown})
+
+    assert response.status_code == 200
+    assert shown == "https://app.example/api/webhooks/incoming"
+    assert plex_tv["TOKEN-A"].urls == [f"{host}/api/webhooks/incoming?token=my-secret"]
+    assert _stored_url("plex-a") == f"{host}/api/webhooks/incoming"
+
+
 def test_a_webhook_another_server_still_uses_is_kept(client, auth_headers, plex_tv):
     shared = "http://host/api/webhooks/incoming"
     _seed(_server("plex-a", "TOKEN-A", shared), _server("plex-b", "TOKEN-A", shared))
     plex_tv["TOKEN-A"].urls = [f"{shared}?token=s"]
 
-    client.post(REGISTER, headers=auth_headers, json={"server_id": "plex-a"})
+    get_settings_manager().set("webhook_secret", "my-secret")
 
-    assert f"{shared}?token=s" in plex_tv["TOKEN-A"].urls
-    assert len(plex_tv["TOKEN-A"].urls) == 2
+    body = {"server_id": "plex-a", "public_url": "http://other/api/webhooks/incoming"}
+    client.post(REGISTER, headers=auth_headers, json=body)
+
+    assert plex_tv["TOKEN-A"].urls == [f"{shared}?token=s", "http://other/api/webhooks/incoming?token=my-secret"]
 
 
 def test_the_registration_stands_when_the_old_webhook_cannot_be_removed(client, auth_headers, plex_tv, monkeypatch):
@@ -274,14 +294,14 @@ def test_status_does_not_count_the_legacy_entry_another_server_stores(client, au
     assert body["registered_in_plex"] is False
 
 
-def test_saving_a_new_secret_replaces_an_entry_still_on_the_oldest_path(client, auth_headers, plex_tv):
+def test_saving_a_new_secret_changes_only_the_token_of_an_entry_on_the_oldest_path(client, auth_headers, plex_tv):
     _seed(_server("plex-a", "TOKEN-A", "http://host/api/webhooks/incoming"))
     plex_tv["TOKEN-A"].urls = ["http://host/api/webhooks/plex?token=old"]
 
     response = client.post("/api/settings", headers=auth_headers, json={"webhook_secret": "rotated"})
 
     assert response.get_json()["plex_webhooks_reregistered"] == ["plex-a"]
-    assert plex_tv["TOKEN-A"].urls == ["http://host/api/webhooks/incoming?token=rotated"]
+    assert plex_tv["TOKEN-A"].urls == ["http://host/api/webhooks/plex?token=rotated"]
 
 
 def test_deleting_a_server_removes_its_legacy_entry_and_keeps_the_other_servers(client, auth_headers, plex_tv):

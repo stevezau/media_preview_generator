@@ -50,6 +50,20 @@ def _rebuild_path_preserving_host(url: str | None, server_id: str | None) -> str
     return urlunparse((parsed.scheme, parsed.netloc, new_path, "", "", ""))
 
 
+def _address_to_register(typed: str, stored: str, server_id: str | None) -> str:
+    """The address Register uses: the host typed or saved, and this server's own path.
+
+    A saved every-server address keeps its path. Moving it would stop Plex events from reaching the Emby and Jellyfin
+    servers, and adding the server's own address beside it would make Plex send every event twice.
+    """
+    from .. import plex_webhook_registration as pwh
+
+    address = _rebuild_path_preserving_host(typed or stored, server_id)
+    if stored and pwh.is_incoming(stored, stored):
+        return _rebuild_path_preserving_host(address, None)
+    return address
+
+
 def _resolve_plex_server_for_webhook(server_id: str | None) -> tuple[dict | None, str | None, int | None]:
     """Look up the Plex server entry the webhook endpoint should operate on.
 
@@ -90,12 +104,10 @@ def stored_webhook_url(server_entry: dict | None) -> str:
     return str((server_entry.get("output") or {}).get("webhook_public_url") or "").strip()
 
 
-def registration_url(server_entry: dict) -> str:
-    """Where this server's own webhook belongs: its stored URL, or its per-server form when that is ``/incoming``."""
-    from .. import plex_webhook_registration as pwh
-
+def own_webhook_urls(server_entry: dict) -> list[str]:
+    """The addresses a webhook of this server may be at: the stored URL and its per-server form."""
     url = stored_webhook_url(server_entry)
-    return _rebuild_path_preserving_host(url, server_entry.get("id")) if pwh.is_incoming(url) else url
+    return [url, _rebuild_path_preserving_host(url, server_entry.get("id"))]
 
 
 def other_webhook_urls(server_entry: dict | None) -> list[str]:
@@ -113,19 +125,23 @@ def other_webhook_urls(server_entry: dict | None) -> list[str]:
 def listed_in_plex(token: str, *urls: str, keep: Iterable[str]) -> bool:
     """Whether plex.tv lists a webhook at one of these URLs, or an older one of this server's (``app_webhooks``).
 
-    An every-server (``/api/webhooks/incoming``) entry never counts: people add those by hand.
+    An every-server (``/api/webhooks/incoming``) entry counts only at the URL the server stores (the last of
+    ``urls``): people add others by hand.
 
     Raises:
         PlexWebhookError: plex.tv couldn't be asked, so nothing is known either way.
     """
     from .. import plex_webhook_registration as pwh
 
-    registered = [url for url in pwh.list_webhooks(token) if not pwh.is_incoming(url)]
+    saved = pwh.base_url(urls[-1])
+    registered = [
+        url for url in pwh.list_webhooks(token) if pwh.base_url(url) == saved or not pwh.is_incoming(url, *urls)
+    ]
     wanted = {pwh.base_url(url) for url in urls if url}
     return any(pwh.base_url(url) in wanted for url in registered) or bool(pwh.app_webhooks(registered, urls, keep=keep))
 
 
-def persist_server_webhook_url(server_entry: dict | None, public_url: str) -> None:
+def _persist_server_webhook_url(server_entry: dict | None, public_url: str) -> None:
     """Write the public URL back onto the server entry's ``output``."""
     if not server_entry:
         return
@@ -176,14 +192,12 @@ def plex_webhook_status() -> Any:
         return jsonify({"error": err, "error_reason": "server_not_found"}), status
 
     token = server_token(server_entry)
-    # The input field always pre-fills with the per-server recommended
-    # URL (path rebuilt; host preserved from any stored override or
-    # falling back to the request host). The badge probe also accepts
+    # The input field pre-fills with the address Register would use. The badge probe also accepts
     # the stored URL and legacy entries, so the UI never claims "Not
     # registered" while an older webhook of this server is still firing.
     stored_url = stored_webhook_url(server_entry)
-    recommended_id = server_entry.get("id") if server_entry else None
-    public_url = _rebuild_path_preserving_host(stored_url, recommended_id)
+    own_id = server_entry.get("id") if server_entry else None
+    public_url = _address_to_register("", stored_url, own_id)
 
     has_pass: bool | None
     registered = False
@@ -196,7 +210,8 @@ def plex_webhook_status() -> Any:
         error_reason = "missing_token"
     else:
         try:
-            registered = listed_in_plex(token, public_url, stored_url, keep=other_webhook_urls(server_entry))
+            own_url = _rebuild_path_preserving_host(stored_url, own_id)
+            registered = listed_in_plex(token, own_url, stored_url, keep=other_webhook_urls(server_entry))
             has_pass = True
         except pwh.PlexWebhookError as exc:
             has_pass = False if exc.reason == "plex_pass_required" else None
@@ -250,15 +265,10 @@ def plex_webhook_register():
         )
 
     registered_server_id = server_entry.get("id") if server_entry else None
-    # The user's input can override the *host* (reverse proxy DNS,
-    # different LAN address, etc.) — the *path* is ours and always
-    # gets rebuilt to the per-server form. This self-heals legacy
-    # ``/api/webhooks/incoming`` registrations without losing the
-    # user's reverse-proxy host. Source preference: typed input →
-    # stored override → request host.
-    raw_url = (data.get("public_url") or "").strip()
-    source_url = raw_url or stored_webhook_url(server_entry)
-    public_url = _rebuild_path_preserving_host(source_url, registered_server_id)
+    # The user's input can override the *host* (reverse proxy DNS, different LAN address, etc.); the *path* is ours.
+    public_url = _address_to_register(
+        (data.get("public_url") or "").strip(), stored_webhook_url(server_entry), registered_server_id
+    )
 
     try:
         pwh.register(
@@ -277,7 +287,7 @@ def plex_webhook_register():
             status_code,
         )
 
-    persist_server_webhook_url(server_entry, public_url)
+    _persist_server_webhook_url(server_entry, public_url)
 
     return jsonify(
         {

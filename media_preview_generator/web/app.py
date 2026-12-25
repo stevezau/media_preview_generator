@@ -309,7 +309,7 @@ def _start_plex_webhook_secret_move() -> None:
 
 
 def _plex_webhooks_use_the_secret(settings: Any, attempted: set[str] | None = None) -> bool:
-    """Re-register the Plex webhooks plex.tv lists with a token other than the webhook secret.
+    """Put the webhook secret on the Plex webhooks plex.tv lists with another token.
 
     Args:
         settings: The settings manager.
@@ -321,12 +321,7 @@ def _plex_webhooks_use_the_secret(settings: Any, attempted: set[str] | None = No
         and has still to be seen with the secret.
     """
     from . import plex_webhook_registration as pwh
-    from .routes.api_plex_webhook import (
-        other_webhook_urls,
-        registration_url,
-        server_token,
-        stored_webhook_url,
-    )
+    from .routes.api_plex_webhook import own_webhook_urls, server_token, stored_webhook_url
     from .routes.api_settings import reregister_plex_webhooks_after_secret_rotation
 
     secret = (settings.get("webhook_secret") or "").strip()
@@ -335,8 +330,8 @@ def _plex_webhooks_use_the_secret(settings: Any, attempted: set[str] | None = No
     for entry in settings.get("media_servers") or []:
         if not isinstance(entry, dict) or (entry.get("type") or "").lower() != "plex":
             continue
-        token, url = server_token(entry), stored_webhook_url(entry)
-        if not token or not url:
+        token = server_token(entry)
+        if not token or not stored_webhook_url(entry):
             continue
         try:
             listed = pwh.list_webhooks(token)
@@ -347,14 +342,9 @@ def _plex_webhooks_use_the_secret(settings: Any, attempted: set[str] | None = No
                 return False
             logger.warning("Couldn't check the Plex webhook of {!r}: {}", entry.get("name") or entry.get("id"), exc)
             continue
-        target = pwh.base_url(registration_url(entry))
-        # The stored URL itself (servers upgraded from a shared one store the same) and this server's older entries.
-        older = pwh.app_webhooks(listed, [url], keep=other_webhook_urls(entry))
-        own = [w for w in listed if pwh.base_url(w) in (target, pwh.base_url(url)) or w in older]
-        moves = [(w, target) for w in own if not pwh.is_incoming(w)]
-        moves += [(w, pwh.base_url(w)) for w in pwh.incoming_entries(listed, [url])]
-        for webhook, moved_to in moves:
-            replaced = any(pwh.base_url(w) == moved_to and pwh.has_token(w, secret) for w in listed)
+        for webhook in pwh.app_webhooks(listed, own_webhook_urls(entry)):
+            base = pwh.base_url(webhook)
+            replaced = any(pwh.base_url(other) == base and pwh.has_token(other, secret) for other in listed)
             if not pwh.has_token(webhook, secret) and not (webhook in attempted and replaced):
                 outdated.add(webhook)
     if not outdated:

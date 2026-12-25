@@ -149,9 +149,21 @@ def _build_authenticated_url(url: str, auth_token: str | None) -> str:
     return f"{base}?{urlencode({'token': auth_token})}"
 
 
-def is_incoming(url: str) -> bool:
-    """Whether ``url`` is at the address that covers every server."""
-    return urlparse(base_url(url)).path.endswith(_INCOMING_PATH)
+def _path_prefix(url: str) -> str:
+    """The path a reverse proxy puts this app under in ``url``, or ``""``."""
+    path = urlparse(base_url(url)).path
+    return path[: path.find("/api/webhooks/")] if "/api/webhooks/" in path else ""
+
+
+def is_incoming(url: str, *saved: str) -> bool:
+    """Whether ``url`` is this app's address that covers every server.
+
+    Args:
+        url: A webhook URL.
+        saved: The URLs the server stores; their path prefixes are this app's. None means no prefix.
+    """
+    prefixes = {_path_prefix(other) for other in saved if other} or {""}
+    return urlparse(base_url(url)).path in {prefix + _INCOMING_PATH for prefix in prefixes}
 
 
 def has_token(url: str, auth_token: str | None) -> bool:
@@ -170,8 +182,8 @@ def _with_token(url: str, auth_token: str | None) -> str:
 
 def incoming_entries(registered: Iterable[str], urls: Iterable[str]) -> list[str]:
     """The ``registered`` entries at the every-server address on the host of one of ``urls``."""
-    hosts = {(parsed.scheme, parsed.netloc) for parsed in (urlparse(base_url(url)) for url in urls if url)}
-    return [url for url in registered if is_incoming(url) and (urlparse(url).scheme, urlparse(url).netloc) in hosts]
+    saved = [(urlparse(base_url(url))[:2], url) for url in urls if url]
+    return [url for url in registered if any(urlparse(url)[:2] == host and is_incoming(url, o) for host, o in saved)]
 
 
 def _replace(account, current: list[str], wanted: list[str], stale: list[str]) -> list[str]:
@@ -206,11 +218,16 @@ def _replace(account, current: list[str], wanted: list[str], stale: list[str]) -
         return [*current, *missing]
 
 
-def move_incoming(token: str, url: str, auth_token: str) -> bool:
-    """Give the every-server entries on the host of ``url`` the token ``auth_token``, each at its own address.
+def swap_token(token: str, urls: Iterable[str], auth_token: str) -> bool:
+    """Give every entry at an address of this app the token ``auth_token``. No entry's address changes.
+
+    Args:
+        token: Plex token used to talk to plex.tv.
+        urls: The webhook URLs of the server (``app_webhooks``).
+        auth_token: The webhook secret.
 
     Returns:
-        True when there was an entry to move.
+        True when there was an entry to change.
 
     Raises:
         PlexWebhookError: On any failure to read or add.
@@ -220,7 +237,7 @@ def move_incoming(token: str, url: str, auth_token: str) -> bool:
         current = _read_webhooks(account)
     except Exception as exc:
         raise _webhook_error(account, exc, "read the existing Plex webhooks") from exc
-    stale = [u for u in incoming_entries(current, [url]) if not has_token(u, auth_token)]
+    stale = [u for u in app_webhooks(current, urls) if not has_token(u, auth_token)]
     if not stale:
         return False
     _replace(account, current, list(dict.fromkeys(_with_token(u, auth_token) for u in stale)), stale)
@@ -246,7 +263,7 @@ def app_webhooks(registered: Iterable[str], urls: Iterable[str], *, keep: Iterab
     """The entries on plex.tv that are this app's webhook for one server.
 
     An entry is the server's when it is at the host of one of ``urls``, on the path of one of them or on a path earlier
-    versions registered. The host alone never decides: other tools' webhooks share it.
+    versions registered, under the same path prefix. The host alone never decides: other tools' webhooks share it.
 
     Args:
         registered: The account's webhook URLs, as plex.tv stores them.
@@ -256,8 +273,10 @@ def app_webhooks(registered: Iterable[str], urls: Iterable[str], *, keep: Iterab
     Returns:
         The matching entries, as given.
     """
-    bases = [urlparse(base_url(url)) for url in urls if url]
-    paths = {*_LEGACY_PATHS, *(base.path for base in bases)}
+    urls = [url for url in urls if url]
+    bases = [urlparse(base_url(url)) for url in urls]
+    paths = {base.path for base in bases}
+    paths |= {_path_prefix(url) + legacy for url in urls if url for legacy in _LEGACY_PATHS}
     mine = {urlunparse((base.scheme, base.netloc, path, "", "", "")) for base in bases for path in paths}
     mine -= {base_url(url) for url in keep}
     return [url for url in registered if base_url(url) in mine]
@@ -302,17 +321,16 @@ def register(
     except Exception as exc:
         raise _webhook_error(account, exc, "read the existing Plex webhooks") from exc
 
-    # This server's every-server entries keep their address and take the new token.
+    # Every-server entries people added keep their address and take the new token. The one at the saved address is the
+    # app's own, so the new address replaces it.
     theirs = {base_url(other) for other in keep}
-    incoming = [
-        u
-        for u in incoming_entries(current, [target_base, previous])
-        if base_url(u) != target_base and base_url(u) not in theirs
-    ]
+    saved = base_url(previous)
+    every_server = [u for u in incoming_entries(current, [target_base, previous]) if base_url(u) not in theirs]
+    incoming = [u for u in every_server if base_url(u) not in {target_base, saved}]
     wanted = list(dict.fromkeys([target_with_auth, *(_with_token(u, auth_token) for u in incoming)]))
     # Stale: the same base URL with another (or no) token, for example after a secret change, and this server's
     # entries at its earlier address or a legacy path. All of them would fire next to the new one.
-    replaced = {*app_webhooks(current, [target_base, previous], keep=keep), *incoming}
+    replaced = {*app_webhooks(current, [target_base, previous], keep=keep), *every_server}
     stale = [u for u in current if u not in wanted and (base_url(u) == target_base or u in replaced)]
     if not stale and all(u in current for u in wanted):
         logger.debug("Plex webhook already registered: {}", target_base)
@@ -326,7 +344,7 @@ def unregister(token: str, url: str, *, keep: Iterable[str] = (), auth_token: st
 
     Removes every entry :func:`app_webhooks` matches: with or without
     the ``?token=...`` query param, and at a legacy path on the same host.
-    An every-server entry that carries ``auth_token`` stays.
+    An every-server entry at another address than ``url`` was added by the user: it stays, and takes ``auth_token``.
 
     Args:
         token: Plex authentication token.
@@ -352,9 +370,12 @@ def unregister(token: str, url: str, *, keep: Iterable[str] = (), auth_token: st
     except Exception as exc:
         raise _webhook_error(account, exc, "read the existing Plex webhooks") from exc
 
-    matches = [
-        u for u in app_webhooks(current, [target_base], keep=keep) if not (is_incoming(u) and has_token(u, auth_token))
-    ]
+    matches = app_webhooks(current, [target_base], keep=keep)
+    theirs = [u for u in matches if is_incoming(u, target_base) and base_url(u) != target_base]
+    matches = [u for u in matches if u not in theirs]
+    moved = [u for u in theirs if auth_token and not has_token(u, auth_token)]
+    if moved:
+        current = _replace(account, current, list(dict.fromkeys(_with_token(u, auth_token) for u in moved)), moved)
     if not matches:
         logger.debug("Plex webhook not registered (no-op): {}", target_base)
         return current
