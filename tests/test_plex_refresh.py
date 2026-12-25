@@ -1,5 +1,6 @@
 """Background Plex notification capacity, coalescing and Analyze API contracts."""
 
+import logging
 from contextlib import contextmanager
 from datetime import datetime
 from threading import Event
@@ -335,35 +336,15 @@ def test_a_file_counts_as_asked_while_queued_and_after_plex_analyzed_it(outcome)
         queue.close()
 
 
-def _log_messages(level: str):
-    """Capture loguru records at exactly ``level`` while the caller runs; returns (sink id, messages)."""
-    from loguru import logger
-
-    messages: list[str] = []
-    sink_id = logger.add(
-        lambda message: messages.append(message.record["message"]),
-        level=level,
-        filter=lambda record: record["level"].name == level,
-    )
-    return sink_id, messages
-
-
 @pytest.mark.parametrize("quiet", [False, True])
-def test_a_full_queue_tells_the_job_log_without_a_warning(quiet):
-    from loguru import logger
-
+def test_a_full_queue_tells_the_job_log_without_a_warning(quiet, loguru_caplog):
     server = SimpleNamespace(id="plex", name="Plex", refresh_preview_metadata=MagicMock(return_value=True))
     queue = PlexRefreshQueue(capacity=0)
-    expected_id, expected = _log_messages("INFO")
-    unexpected_id, unexpected = _log_messages("WARNING")
     try:
         assert not queue.enqueue(server, "/media/video.mkv", None, quiet=quiet)
     finally:
-        logger.remove(expected_id)
-        logger.remove(unexpected_id)
         queue.close()
-    assert any("video.mkv" in message for message in expected)
-    assert not any("video.mkv" in message for message in unexpected)
+    assert [r.levelname for r in loguru_caplog.records if "video.mkv" in r.getMessage()] == ["INFO"]
     server.refresh_preview_metadata.assert_not_called()
 
 
@@ -605,9 +586,7 @@ class TestHeldWhileScheduledJobsWait:
             queue.close()
 
 
-def test_the_job_log_says_when_scheduled_jobs_make_plex_wait(monkeypatch):
-    from loguru import logger
-
+def test_the_job_log_says_when_scheduled_jobs_make_plex_wait(monkeypatch, loguru_caplog):
     from media_preview_generator.processing import multi_server
     from media_preview_generator.servers import plex_scheduled_jobs as jobs
 
@@ -618,37 +597,35 @@ def test_the_job_log_says_when_scheduled_jobs_make_plex_wait(monkeypatch):
         window_start=2,
         window_end=5,
     )
-    messages: list[str] = []
-    sink = logger.add(lambda m: messages.append(str(m)), level="INFO")
-    try:
-        monkeypatch.setattr(multi_server, "cached_settings", lambda _id: settings)
-        monkeypatch.setattr(multi_server, "datetime", SimpleNamespace(now=lambda: datetime(2026, 10, 21, 12)))
-        assert multi_server._log_held_refresh(server, "/media/Film/Film.mkv", "1") is True
-        assert len(messages) == 1
-        assert "Film.mkv: Plex runs intro markers and loudness analysis as a scheduled task" in messages[0]
-        assert "(2:00 to 5:00)" in messages[0]
 
-        messages.clear()
-        monkeypatch.setattr(multi_server, "datetime", SimpleNamespace(now=lambda: datetime(2026, 10, 21, 3)))
-        assert multi_server._log_held_refresh(server, "/media/Film/Film.mkv", "1") is False
-        monkeypatch.setattr(multi_server, "cached_settings", lambda _id: None)
-        assert multi_server._log_held_refresh(server, "/media/Film/Film.mkv", "1") is False
-        assert messages == []
+    def logged() -> list[str]:
+        return [r.getMessage() for r in loguru_caplog.records if r.levelno >= logging.INFO]
 
-        # Chapter thumbnails never hold, so the log must not say the preview waits.
-        monkeypatch.setattr(multi_server, "cached_settings", lambda _id: settings)
-        monkeypatch.setattr(multi_server, "datetime", SimpleNamespace(now=lambda: datetime(2026, 10, 21, 12)))
-        chapters = SimpleNamespace(id="plex-1", server_config=SimpleNamespace(output={"chapter_thumbnails": True}))
-        assert multi_server._log_held_refresh(chapters, "/media/Film/Film.mkv", "1") is False
-        assert messages == []
-    finally:
-        logger.remove(sink)
+    monkeypatch.setattr(multi_server, "cached_settings", lambda _id: settings)
+    monkeypatch.setattr(multi_server, "datetime", SimpleNamespace(now=lambda: datetime(2026, 10, 21, 12)))
+    assert multi_server._log_held_refresh(server, "/media/Film/Film.mkv", "1") is True
+    messages = logged()
+    assert len(messages) == 1
+    assert "Film.mkv: Plex runs intro markers and loudness analysis as a scheduled task" in messages[0]
+    assert "(2:00 to 5:00)" in messages[0]
+
+    loguru_caplog.clear()
+    monkeypatch.setattr(multi_server, "datetime", SimpleNamespace(now=lambda: datetime(2026, 10, 21, 3)))
+    assert multi_server._log_held_refresh(server, "/media/Film/Film.mkv", "1") is False
+    monkeypatch.setattr(multi_server, "cached_settings", lambda _id: None)
+    assert multi_server._log_held_refresh(server, "/media/Film/Film.mkv", "1") is False
+    assert logged() == []
+
+    # Chapter thumbnails never hold, so the log must not say the preview waits.
+    monkeypatch.setattr(multi_server, "cached_settings", lambda _id: settings)
+    monkeypatch.setattr(multi_server, "datetime", SimpleNamespace(now=lambda: datetime(2026, 10, 21, 12)))
+    chapters = SimpleNamespace(id="plex-1", server_config=SimpleNamespace(output={"chapter_thumbnails": True}))
+    assert multi_server._log_held_refresh(chapters, "/media/Film/Film.mkv", "1") is False
+    assert logged() == []
 
 
 @pytest.mark.parametrize(("library_id", "logged"), [("5", 0), ("1", 1), ("9", 1)], ids=["photo", "movie", "unknown"])
-def test_the_job_log_never_says_a_photo_library_waits(monkeypatch, library_id, logged):
-    from loguru import logger
-
+def test_the_job_log_never_says_a_photo_library_waits(monkeypatch, library_id, logged, loguru_caplog):
     from media_preview_generator.processing import multi_server
     from media_preview_generator.servers import plex_scheduled_jobs as jobs
 
@@ -657,14 +634,9 @@ def test_the_job_log_never_says_a_photo_library_waits(monkeypatch, library_id, l
     )
     monkeypatch.setattr(multi_server, "cached_settings", lambda _id: settings)
     monkeypatch.setattr(multi_server, "datetime", SimpleNamespace(now=lambda: datetime(2026, 10, 21, 12)))
-    messages: list[str] = []
-    sink = logger.add(lambda m: messages.append(str(m)), level="INFO")
-    try:
-        server = SimpleNamespace(id="plex-1", server_config=SimpleNamespace(output={}))
-        held = multi_server._log_held_refresh(server, "/photos/a.mp4", library_id)
-    finally:
-        logger.remove(sink)
-    assert len(messages) == logged
+    server = SimpleNamespace(id="plex-1", server_config=SimpleNamespace(output={}))
+    held = multi_server._log_held_refresh(server, "/photos/a.mp4", library_id)
+    assert len([r for r in loguru_caplog.records if r.levelno >= logging.INFO]) == logged
     assert held is bool(logged)
 
 

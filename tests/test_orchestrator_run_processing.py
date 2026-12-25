@@ -110,25 +110,6 @@ def _processables(items, *, server_id="plex-1", library_id="lib-1"):
 # ---------------------------------------------------------------------------
 
 
-@contextmanager
-def loguru_lines():
-    """Capture loguru log lines as a list. Used by ``test_..._is_logged`` tests.
-
-    The codebase uses ``loguru`` (not stdlib logging), so pytest's ``caplog``
-    doesn't see anything. Add a temporary sink, yield the list, remove it
-    on exit. Plain (non-underscore-prefixed) name so pytest doesn't try to
-    auto-discover it as a fixture.
-    """
-    from loguru import logger as _loguru_logger
-
-    captured: list[str] = []
-    sink_id = _loguru_logger.add(lambda msg: captured.append(str(msg)), level="DEBUG")
-    try:
-        yield captured
-    finally:
-        _loguru_logger.remove(sink_id)
-
-
 @pytest.fixture(autouse=True)
 def _isolate(tmp_path, monkeypatch):
     """Keep the failure log and the saved settings of other tests out.
@@ -1050,7 +1031,7 @@ class TestSummaryAndWarnings:
 
         assert ("INFO", "Processing complete: 3 already existed") in records, records
 
-    def test_cancellation_noted_in_summary(self, tmp_path):
+    def test_cancellation_noted_in_summary(self, tmp_path, loguru_caplog):
         """A cancelled run's summary line says it was stopped, so it isn't read as a finished one."""
         config = _make_config(tmp_path)
         items = [("k1", "M1", "movie")]
@@ -1063,8 +1044,8 @@ class TestSummaryAndWarnings:
             fake_dispatch() as MockPool,
         ):
             MockPool.return_value.dispatch_items.return_value = _pool_result(completed=0, cancelled=True)
-            with loguru_lines() as logs:
-                result = run_processing(config, selected_gpus=[])
+            result = run_processing(config, selected_gpus=[])
+            logs = [r.getMessage() for r in loguru_caplog.records]
 
         assert result is not None
         assert "outcome" in result
@@ -1280,7 +1261,7 @@ class TestSummaryBranches:
 class TestCleanupEdgeCases:
     """Cover error handling within the finally block."""
 
-    def test_temp_cleanup_error_is_logged(self, tmp_path):
+    def test_temp_cleanup_error_is_logged(self, tmp_path, loguru_caplog):
         """Error removing temp folder is caught AND surfaced in the log, so an operator can debug a stuck folder."""
         work_dir = tmp_path / "work"
         work_dir.mkdir()
@@ -1290,8 +1271,8 @@ class TestCleanupEdgeCases:
             patch(f"{MODULE}._enumerate_plex_full_scan_items", return_value=iter([])),
             patch(f"{MODULE}.shutil.rmtree", side_effect=OSError("perm denied")),
         ):
-            with loguru_lines() as logs:
-                result = run_processing(config, selected_gpus=[])
+            result = run_processing(config, selected_gpus=[])
+            logs = [r.getMessage() for r in loguru_caplog.records]
 
         assert result is not None
         assert any(
