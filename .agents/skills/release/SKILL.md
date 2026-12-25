@@ -45,6 +45,10 @@ git log origin/dev..origin/main --no-merges --oneline # must be empty: main has 
 
 Everything downstream (notes, release PR, tag) describes `origin/dev`, which the preflight made equal to local `dev`.
 
+CI has no graphics cards, so the tests marked `gpu` never run there. Run them on a machine that has graphics cards with
+`pytest -m gpu --no-cov`. A failure stops the release. If no such machine is available, say so in the confirmation
+block.
+
 ### 2. Find the last release and draft notes
 
 ```bash

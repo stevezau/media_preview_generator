@@ -4184,7 +4184,7 @@ The setup steps are in [Webhook Integration](https://mediapreviewgenerator.dev/g
 |---------|---------|--------|-------------|
 | `webhook_enabled` | `true` | Yes | Turns webhook processing on or off. |
 | `webhook_delay` | `60` | Yes | Default wait before a webhook job starts, in seconds. The slider allows 10-300, the API 1-3600. A `delay` URL parameter overrides it. See [Webhook delay parameter](https://mediapreviewgenerator.dev/reference/#webhook-delay-parameter). |
-| `webhook_secret` | empty | Yes | Secret for webhook authentication. Falls back to the access token. In `POST /api/settings`, `null` removes it and an empty string keeps it. |
+| `webhook_secret` | empty | Yes | Secret for webhook authentication. Falls back to the access token. Registering the Plex webhook makes one if empty. In `POST /api/settings`, `null` removes it and an empty string keeps it. |
 | `webhook_retry_count` | `5` | Processing options → Retry policy | See [Other processing settings](https://mediapreviewgenerator.dev/reference/#other-processing-settings). |
 | `webhook_retry_delay` | `30` | Processing options → Retry policy | See [Other processing settings](https://mediapreviewgenerator.dev/reference/#other-processing-settings). |
 

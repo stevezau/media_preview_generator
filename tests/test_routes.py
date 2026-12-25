@@ -9,10 +9,12 @@ Uses Flask's test client with an in-memory config dir.
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from loguru import logger
 
 from media_preview_generator.job_kinds import JOB_KINDS
 from media_preview_generator.jobs import admission
@@ -6110,6 +6112,65 @@ class TestPerServerPlexWebhook:
         assert resp.status_code == status, resp.get_json()
         assert resp.get_json()["success"] is False
         assert resp.get_json()["reason"] == reason
+
+    def test_two_registrations_at_once_share_one_new_secret(self, client):
+        from media_preview_generator.web.routes.api_plex_webhook import plex_webhook_auth_token
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        settings = get_settings_manager()
+        read = settings.get
+
+        def slow_get(key, default=None):
+            value = read(key, default)
+            time.sleep(0.05)
+            return value
+
+        with patch.object(settings, "get", side_effect=slow_get), ThreadPoolExecutor(2) as pool:
+            first, second = pool.map(lambda _: plex_webhook_auth_token(), range(2))
+
+        assert first == second == settings.get("webhook_secret")
+
+    def test_a_failed_registration_keeps_the_secret_and_says_neither(self, client):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        self._seed_two_plex_servers()
+        get_settings_manager().set("webhook_secret", "kept-webhook-secret")
+        account = self._plex_tv()
+        account.addWebhook.side_effect = OSError(
+            "POST https://plex.tv/api/v2/user/webhooks?token=kept-webhook-secret&auth=test-token-12345678"
+        )
+        messages = []
+        sink = logger.add(lambda m: messages.append(str(m)), level="DEBUG")
+        try:
+            with patch("plexapi.myplex.MyPlexAccount", return_value=account):
+                resp = client.post(
+                    "/api/settings/plex_webhook/register", headers=_api_headers(), json={"server_id": "plex-b"}
+                )
+        finally:
+            logger.remove(sink)
+
+        assert resp.status_code == 502
+        assert get_settings_manager().get("webhook_secret") == "kept-webhook-secret"
+        assert "kept-webhook-secret" not in resp.get_data(as_text=True) + "".join(messages)
+
+    def test_senders_using_the_access_token_keep_working_after_registering(self, client):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        self._seed_two_plex_servers()
+        account = self._plex_tv()
+
+        with patch("plexapi.myplex.MyPlexAccount", return_value=account):
+            resp = client.post(
+                "/api/settings/plex_webhook/register", headers=_api_headers(), json={"server_id": "plex-b"}
+            )
+
+        assert resp.status_code == 200, resp.get_json()
+        secret = get_settings_manager().get("webhook_secret")
+        assert secret and secret != "test-token-12345678"
+        assert account.addWebhook.call_args.args[0].endswith(f"?token={secret}")
+        for token in (secret, "test-token-12345678"):
+            sent = client.post("/api/webhooks/radarr", headers={"X-Auth-Token": token}, json={"eventType": "Test"})
+            assert sent.status_code == 200, sent.get_json()
 
     def test_status_warns_about_a_loopback_url_in_docker(self, client):
         self._seed_two_plex_servers()

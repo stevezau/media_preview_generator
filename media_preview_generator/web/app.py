@@ -319,7 +319,7 @@ def _plex_webhooks_use_the_secret(settings: Any) -> bool:
         and has still to be seen with the secret.
     """
     from . import plex_webhook_registration as pwh
-    from .routes.api_plex_webhook import server_token, stored_webhook_url
+    from .routes.api_plex_webhook import other_webhook_urls, server_token, stored_webhook_url
     from .routes.api_settings import reregister_plex_webhooks_after_secret_rotation
 
     secret = (settings.get("webhook_secret") or "").strip()
@@ -339,10 +339,10 @@ def _plex_webhooks_use_the_secret(settings: Any) -> bool:
                 return False
             logger.warning("Couldn't check the Plex webhook of {!r}: {}", entry.get("name") or entry.get("id"), exc)
             continue
-        outdated = outdated or any(
-            pwh.base_url(webhook) == pwh.base_url(url) and parse_qs(urlparse(webhook).query).get("token") != [secret]
-            for webhook in listed
-        )
+        # The stored URL itself (servers upgraded from a shared one store the same) and this server's older entries.
+        mine = [webhook for webhook in listed if pwh.base_url(webhook) == pwh.base_url(url)]
+        mine += pwh.app_webhooks(listed, [url], keep=other_webhook_urls(entry))
+        outdated = outdated or any(parse_qs(urlparse(webhook).query).get("token") != [secret] for webhook in mine)
     if not outdated:
         return True
     reregister_plex_webhooks_after_secret_rotation(settings)

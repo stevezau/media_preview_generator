@@ -434,6 +434,19 @@ def _device_vendor(device: str) -> str | None:
     return None
 
 
+def _check_nvidia() -> VulkanCheck:
+    """Why an NVIDIA GPU has no hardware Vulkan, from what is in the container."""
+    cause = nvidia_cause(diagnose_nvidia_environment())
+    title, why, fix = _NVIDIA_CHECKS[cause]
+    return VulkanCheck(False, cause, title, why, fix, {})
+
+
+def _nvidia_check_beside(other: str) -> VulkanCheck:
+    """:func:`_check_nvidia` where Vulkan runs on an ``other`` (Intel or AMD) GPU, which does the Profile 5 work."""
+    check = _check_nvidia()
+    return replace(check, why=f"{check.why} Vulkan found only the {other} GPU.", facts={"other_gpu": other})
+
+
 def check_gpus(
     gpus: list[dict[str, Any]],
     probe: VulkanProbeResult,
@@ -450,17 +463,18 @@ def check_gpus(
         debug_buffer: The loader's debug capture, for its own failing line.
 
     Returns:
-        One entry per GPU, in order. None where nothing is known about that GPU (including every GPU whose vendor is
-        not the one the probe found, when the probe found hardware).
+        One entry per GPU, in order. None where nothing is known about that GPU: when the probe found hardware, every
+        GPU of another vendor, except an NVIDIA GPU next to a working Intel or AMD one. The probe tries NVIDIA's driver
+        before it settles for another vendor's, so that one is known to have failed.
     """
     if probe.device is not None and not probe.is_software:
         ready_vendor = _device_vendor(probe.device)
-        return [
-            VulkanCheck(True, "ready", "Vulkan ready", probe.device, "", {})
-            if gpu.get("type") == ready_vendor
-            else None
-            for gpu in gpus
-        ]
+        ready = VulkanCheck(True, "ready", "Vulkan ready", probe.device, "", {})
+        by_vendor = {ready_vendor: ready}
+        other = _VENDOR_LABELS.get(ready_vendor or "")
+        if other and any(gpu.get("type") == ready_vendor for gpu in gpus):
+            by_vendor["NVIDIA"] = _nvidia_check_beside(other)
+        return [by_vendor.get(gpu.get("type")) for gpu in gpus]
     loader_line = loader_failure_line(debug_buffer)
     checks: list[VulkanCheck | None] = []
     for gpu in gpus:
@@ -479,9 +493,7 @@ def check_gpus(
                 )
             )
         elif vendor == "NVIDIA":
-            cause = nvidia_cause(diagnose_nvidia_environment())
-            title, why, fix = _NVIDIA_CHECKS[cause]
-            checks.append(_unless_unfinished(VulkanCheck(False, cause, title, why, fix, {}), probe))
+            checks.append(_unless_unfinished(_check_nvidia(), probe))
         else:
             checks.append(_unless_unfinished(_check_render_node(gpu.get("device") or "", vendor, loader_line), probe))
     return checks
@@ -544,12 +556,13 @@ def get_vulkan_checks(gpus: list[dict[str, Any]]) -> list[VulkanCheck | None]:
 
 def shown_check(gpu: dict[str, Any], check: VulkanCheck | None) -> dict[str, Any] | None:
     """A GPU's check as the web pages read it, here and from a node: ``to_dict()`` plus ``dv5_needs_vulkan``, whether
-    Profile 5 on that GPU is tone-mapped on Vulkan. None where there is no check."""
+    Profile 5 on that GPU needs this GPU's own Vulkan. None where there is no check."""
     from .vulkan_probe import dv5_needs_vulkan
 
     if not check:
         return None
-    return {**check.to_dict(), "dv5_needs_vulkan": dv5_needs_vulkan(gpu)}
+    # With another GPU running Vulkan, Profile 5 is tone-mapped there, so only credits text misses it.
+    return {**check.to_dict(), "dv5_needs_vulkan": dv5_needs_vulkan(gpu) and "other_gpu" not in check.facts}
 
 
 def startup_warning(gpu: dict[str, Any], check: VulkanCheck) -> str:
@@ -560,7 +573,9 @@ def startup_warning(gpu: dict[str, Any], check: VulkanCheck) -> str:
     effects = []
     if gpu.get("type") in VULKAN_WEBGPU_VENDORS:
         effects.append("credits text is read on the CPU (just as accurate, slower)")
-    if dv5_uses_cuda(gpu.get("type")):
+    if "other_gpu" in check.facts:
+        pass  # Profile 5 is tone-mapped, on CUDA or on the other GPU's Vulkan.
+    elif dv5_uses_cuda(gpu.get("type")):
         effects.append(
             "Dolby Vision Profile 5 is tone-mapped with CUDA, without a Vulkan retry if that fails for a file"
         )

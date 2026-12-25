@@ -302,19 +302,54 @@ class TestOtherCauses:
 
 class TestHardwareProbe:
     @pytest.mark.parametrize(
-        ("device", "ready_index"),
+        ("device", "ready_index", "checked"),
         [
-            ("Intel(R) Graphics (RPL-S) (integrated) (0xa780)", 0),
-            ("AMD Radeon RX 6600 (RADV NAVI23)", 1),
-            ("NVIDIA GeForce RTX 3060 (discrete)", 2),
+            ("Intel(R) Graphics (RPL-S) (integrated) (0xa780)", 0, {0, 2}),
+            ("AMD Radeon RX 6600 (RADV NAVI23)", 1, {1, 2}),
+            ("NVIDIA GeForce RTX 3060 (discrete)", 2, {2}),
         ],
     )
-    def test_only_the_gpu_of_the_probes_vendor_is_ready(self, host, device, ready_index):
+    def test_only_the_gpu_of_the_probes_vendor_is_ready(self, host, monkeypatch, device, ready_index, checked):
+        monkeypatch.setattr(vc, "diagnose_nvidia_environment", nvidia_diagnosis)
         checks = vc.check_gpus([INTEL, AMD, NVIDIA], VulkanProbeResult(device=device, is_software=False))
-        assert [c is not None for c in checks] == [i == ready_index for i in range(3)]
+        assert [c is not None for c in checks] == [i in checked for i in range(3)]
+        assert [bool(c and c.ok) for c in checks] == [i == ready_index for i in range(3)]
         ready = checks[ready_index]
         assert (ready.ok, ready.title, ready.why, ready.fix) == (True, "Vulkan ready", device, "")
         assert host.ioctl_calls == []
+
+    @pytest.mark.parametrize(
+        ("device", "label"),
+        [("Intel(R) Graphics (RPL-S) (integrated) (0xa780)", "Intel"), ("AMD Radeon RX 6600 (RADV NAVI23)", "AMD")],
+    )
+    def test_an_nvidia_gpu_is_checked_when_the_probe_found_another_vendors(self, host, monkeypatch, device, label):
+        monkeypatch.setattr(vc, "diagnose_nvidia_environment", lambda: nvidia_diagnosis(nvidia_icd_json_path=None))
+        gpus = [INTEL if label == "Intel" else AMD, NVIDIA]
+
+        ready, nvidia = vc.check_gpus(gpus, VulkanProbeResult(device=device, is_software=False))
+
+        assert ready.ok
+        assert (nvidia.ok, nvidia.cause) == (False, "nvidia_icd_missing")
+        assert nvidia.why.endswith(f"Vulkan found only the {label} GPU.")
+        assert nvidia.fix
+
+    def test_an_nvidia_gpu_alone_is_not_called_broken_by_another_vendors_device(self, host):
+        checks = vc.check_gpus([NVIDIA], VulkanProbeResult(device="Intel(R) Graphics", is_software=False))
+        assert checks == [None]
+
+    @pytest.mark.parametrize("cuda", [False, True], ids=["ffmpeg-without-tonemap-cuda", "tonemap-cuda"])
+    def test_dolby_vision_is_not_called_tinted_when_another_gpu_has_vulkan(self, host, monkeypatch, cuda):
+        from media_preview_generator.gpu import ffmpeg_capabilities
+
+        monkeypatch.setattr(ffmpeg_capabilities, "dv5_uses_cuda", lambda gpu_type: cuda)
+        monkeypatch.setattr(vc, "diagnose_nvidia_environment", lambda: nvidia_diagnosis(nvidia_icd_json_path=None))
+        check = vc.check_gpus([INTEL, NVIDIA], VulkanProbeResult(device="Intel(R) Graphics", is_software=False))[1]
+
+        text = vc.startup_warning(NVIDIA, check)
+
+        assert "tint" not in text
+        assert "credits text is read on the CPU" in text
+        assert vc.shown_check(NVIDIA, check)["dv5_needs_vulkan"] is False
 
 
 class TestCacheAndLogs:

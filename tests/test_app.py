@@ -926,6 +926,16 @@ class TestPlexWebhooksMoveToTheSecret:
         register.assert_called_once_with("plex-token", self.URL, auth_token=secret, keep=[])
         assert done is False, "the next round has to see it on plex.tv"
 
+    def test_an_entry_at_an_earlier_versions_path_is_moved_too(self, settings):
+        settings.set("webhook_secret", "the-secret")
+
+        done, register = self._check(
+            settings, listed=["https://previews.example.test/api/webhooks/incoming?token=the-access-token"]
+        )
+
+        assert done is False
+        register.assert_called_once_with("plex-token", self.URL, auth_token="the-secret", keep=[])
+
     def test_a_webhook_with_the_secret_is_left_alone(self, settings):
         settings.set("webhook_secret", "the-secret")
 
