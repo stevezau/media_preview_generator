@@ -398,17 +398,12 @@ class TestItemCompleteLogLevel:
         ],
         ids=["check-stage-done", "check-stage-failed", "worker-done", "worker-failed"],
     )
-    def test_level(self, display_name, success, level):
-        from loguru import logger
-
+    def test_level(self, loguru_caplog, display_name, success, level):
         from media_preview_generator.web.routes.job_runner import _log_item_complete
 
-        records: list[tuple[str, str]] = []
-        sink = logger.add(lambda m: records.append((m.record["level"].name, m.record["message"])), level="DEBUG")
-        try:
-            _log_item_complete(display_name, "CSI S05E06", success)
-        finally:
-            logger.remove(sink)
+        _log_item_complete(display_name, "CSI S05E06", success)
+
+        records = [(r.levelname, r.getMessage()) for r in loguru_caplog.records]
         outcome = "success" if success else "failed"
         assert records == [(level, f"{display_name} completed: 'CSI S05E06' ({outcome})")]
 
