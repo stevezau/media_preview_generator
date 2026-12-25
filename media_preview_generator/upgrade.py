@@ -15,7 +15,6 @@ import glob
 import json
 import os
 import re
-import shutil
 import sqlite3
 import uuid
 from contextlib import closing
@@ -27,6 +26,7 @@ from typing import Any
 from dotenv import load_dotenv
 from loguru import logger
 
+from . import utils
 from .config.limits import SETTING_INT_RANGES, VALID_LOG_LEVELS
 from .config.paths import legacy_settings_to_path_mappings, path_mapping_counts_differ
 from .config.validation import VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
@@ -491,7 +491,7 @@ def _backup_settings_before_migrating(sm, from_schema: int) -> str:
     if os.path.isfile(bak_path):
         bak_path = f"{settings_file}.pre-v{from_schema}.{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}.bak"
     try:
-        shutil.copy2(settings_file, bak_path)
+        utils.copy_file_atomic(settings_file, bak_path)
         return bak_path
     except OSError as exc:
         logger.warning(

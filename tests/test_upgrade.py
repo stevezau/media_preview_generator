@@ -2920,21 +2920,22 @@ class TestMigrationNoticeBackupAndDismissal:
         assert str(named) not in timestamped_backups(str(sm.settings_file))  # saves never prune it
 
     def test_notice_names_no_backup_when_none_could_be_written(self, tmp_path, monkeypatch):
-        from media_preview_generator import upgrade
         from media_preview_generator.upgrade import _migrate_schema
 
         sm = self._boot(tmp_path, self._seed("version_move"))
 
-        def no_space(*_args, **_kwargs):
+        def full_disk_half_way(src, dst, **_kwargs):
+            Path(dst).write_bytes(Path(src).read_bytes()[:5])
             raise OSError("No space left on device")
 
-        monkeypatch.setattr(upgrade.shutil, "copy2", no_space)
+        monkeypatch.setattr("media_preview_generator.utils.shutil.copy2", full_disk_half_way)
 
         _migrate_schema(sm)
 
         assert sm.get("_schema_version") == _CURRENT_SCHEMA_VERSION
         assert sm.get("_pending_migration_notice")["backup"] == ""
-        assert not Path(f"{sm.settings_file}.pre-v13.bak").exists()
+        # Neither the backup's name nor a temp copy is left holding the first bytes.
+        assert not list(Path(sm.settings_file).parent.glob("settings.json.*pre-v13*"))
 
     @pytest.mark.parametrize("kind", ["version_move", "retry_boot"])
     def test_a_new_notice_shows_even_when_the_card_was_dismissed_permanently_before(self, tmp_path, kind):

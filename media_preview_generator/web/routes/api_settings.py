@@ -20,7 +20,7 @@ from ...jobs import routing
 from ...markers.settings import mask_global
 from ...processing.retry_queue import DEFAULT_RETRY_COUNT
 from ...servers.base import PLEX_SECTION_KINDS
-from ...utils import is_docker_environment
+from ...utils import copy_file_atomic, is_docker_environment
 from ...worker_groups import legacy_group_view
 from .. import auth
 from ..auth import api_token_required, login_required, setup_or_auth_required
@@ -1894,7 +1894,8 @@ def _put_back(name: str, src_path: str, live: str, settings: Any) -> tuple[bool,
 
     # settings.json too: its pre-v4 upgrade creates a schedule, under this same order.
     schedules = get_schedule_manager() if name in ("schedules.json", "settings.json") else None
-    tmp_path = f"{live}.restore.tmp"
+    # A name of its own, so two restores never share a half-made copy.
+    tmp_path = f"{live}.{uuid.uuid4().hex}.restore.tmp"
     replaced = False
     paused_before = False
     failure = None
@@ -1906,7 +1907,7 @@ def _put_back(name: str, src_path: str, live: str, settings: Any) -> tuple[bool,
             paused_before = settings.processing_paused
             live_servers = settings.get("media_servers")
             # Copied before the snapshot: trimming the backups to the number kept (or by age) can delete this one.
-            shutil.copy2(src_path, tmp_path)
+            copy_file_atomic(src_path, tmp_path)
             os.chmod(tmp_path, 0o600)
             _snapshot_before_restore(live)
             os.replace(tmp_path, live)
