@@ -19,13 +19,6 @@ if TYPE_CHECKING:
     from ...servers.base import ServerConfig
 
 # Bump when reading a server changes what a stored answer would hold, so servers are read again.
-# 2: an importer-plugin row names every importer plugin, not just the first (its copy's database is read from them).
-# 3: an Emby item that isn't the file's own version gives no evidence (its markers describe another cut).
-# 4: Emby's markers leave out the chapter rows our Bridge plugin wrote (its store says which), as Jellyfin's do.
-# 5: a Plex item whose library hides a marker type (its own intro or credits setting off) gives no answer; its empty
-#    answer was stored as "none there". Plex markers made for an earlier file at the path are stored flagged (the
-#    pipeline asks Plex's database), so answers stored before are read again to be flagged; one from a Plex server that
-#    shows our markers now can't be read again, so it stops counting instead (``pipeline._drop_older_reader_answer``).
 READER_VERSION = 5
 # The first reader version whose Plex answers were checked for markers made for an earlier file. An older answer from a
 # Plex server that shows our markers now can't be read again to be checked, so it stops counting

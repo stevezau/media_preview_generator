@@ -325,7 +325,7 @@ END_PICTURE_RETRY = timedelta(days=1)
 # intro would (the v3 matcher keeps that behaviour).
 SILENCE_POINT = 0x256DF977
 # An intro whose points are more than half silence (points the matcher would take for the silence value) is dropped.
-# The 91 useful intros of the 118-episode eval hold at most 17.5 %.
+# The 91 useful intros of the 118-episode eval (truth: each episode's intro chapter) hold at most 17.5 %.
 MAX_INTRO_SILENCE = 0.5
 # A pair whose shift search expands more point pairs than this (about 60 ms) is matched on a worker rather than a
 # checking thread. Two silent 900 s openings are 53 million (about 1.2 s); the most any same-season pair of the
