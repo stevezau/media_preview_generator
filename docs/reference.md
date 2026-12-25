@@ -772,7 +772,7 @@ the config directory isn't writable.
 **Request:** `{"path", "on"}`, `on` being `true` or `false`.
 
 **Response:** turning it on answers `202` with `{"use_ours": true, "job_id"}`. Turning it off answers `200` with
-`{"use_ours": false}`, and markers already sent stay until the next job. `400` for a bad body or a path that isn't a file
+`{"use_ours": false}`, and markers already sent stay until the server detects its own again. `400` for a bad body or a path that isn't a file
 inside a server library. `409` when the file was never checked, or a job is working on it while turning it on. `503` when
 the config directory isn't writable.
 

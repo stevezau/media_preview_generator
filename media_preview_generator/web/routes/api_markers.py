@@ -467,7 +467,7 @@ def marker_item_use_ours():
 
     Returns:
         202 with ``{"use_ours": true, "job_id"}`` when turned on; 200 with ``{"use_ours": false}`` when turned off
-        (no job: markers already sent stay until the next job); 400 for a body it can't read, a path outside every
+        (no job: markers already sent stay until the server detects its own again); 400 for a body it can't read, a path outside every
         library or an ``on`` that isn't a boolean; 409 when the file was never checked or (turning on) a job is
         working on it; 503 when the config directory isn't writable.
     """

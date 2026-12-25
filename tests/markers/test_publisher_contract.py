@@ -1450,6 +1450,26 @@ def _check_servers(item: PlexItem) -> list[tuple[str, tuple[str, ...]]]:
     return [(drift.item_id, drift.files) for drift in drifts]
 
 
+class TestSwitchingUseOursOff:
+    def test_our_markers_stay_until_plex_detects_its_own_again(self, plex_item):
+        item = _published_then_replaced(plex_item, "keep_plex")
+        item.run("1080p")
+        file_id = item.store.get_file(item.paths["1080p"]).id
+        item.store.set_use_ours(file_id, True)
+        item.run("1080p")
+        assert item.served() == [SHOWN_INTRO, SHOWN_CREDITS]
+        item.store.set_use_ours(file_id, False)
+        commits = item.commits
+
+        item.run("1080p")
+        item.run("1080p", force=True)
+
+        assert item.served() == [SHOWN_INTRO, SHOWN_CREDITS] and item.commits == commits
+        _native_intro(item)
+        item.run("1080p")
+        assert item.served() == [PLEX_INTRO, SHOWN_CREDITS]
+
+
 class TestKeepPlexsPerType:
     @staticmethod
     def _expect(item: PlexItem, setting: str) -> None:
@@ -1915,6 +1935,7 @@ def emby_run(emby, tmp_path):
         return None if row is None else {t.value for t in row.kept_types}
 
     run.kept = kept
+    run.store = store
     yield run
     store.close()
 
@@ -2023,6 +2044,22 @@ class TestEmbyThroughThePipeline:
         emby.cfg.markers["emby"] = {"on_emby_redetect": "restore"}
         assert _row_of(emby_run()) == ("markers_written", "2 marker(s)")
         assert emby.shown() == SHOWN_EMBY_BOTH and emby_run.kept() == set()
+
+    def test_switching_use_ours_off_leaves_what_was_sent(self, emby, emby_run):
+        emby.cfg.markers["emby"] = {"on_emby_redetect": "keep_emby"}
+        emby.fake.rows += EMBY_OWN_INTRO
+        emby_run()
+        file_id = emby_run.store.get_file(emby.path).id
+        emby_run.store.set_use_ours(file_id, True)
+        emby_run()
+        assert emby.shown() == SHOWN_EMBY_BOTH
+        emby_run.store.set_use_ours(file_id, False)
+        emby.server.put_emby_markers.reset_mock()
+
+        assert _row_of(emby_run()) == ("markers_up_to_date", "Up to date")
+
+        assert emby.shown() == SHOWN_EMBY_BOTH
+        emby.server.put_emby_markers.assert_not_called()
 
     def test_a_kept_only_item_with_nothing_decided_any_more_clears_the_plugin_store(self, emby, emby_run):
         # The plugin still stores our intro under Keep Emby's; left there, it would show once Emby's intro is gone.

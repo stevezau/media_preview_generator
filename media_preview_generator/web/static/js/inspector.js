@@ -1199,7 +1199,7 @@
     function askUseOurs(on) {
         const text = on
             ? 'Send this app\'s Intro & Credits markers for this file to its servers, replacing the ones they detected themselves? The file is read again as a job. You can switch back from this menu.'
-            : 'Go back to each server\'s setting for this file? Markers already sent stay until the next job.';
+            : 'Go back to each server\'s setting for this file? Markers already sent stay until the server detects its own again.';
         return confirmReset(text, on ? 'Use this app\'s markers' : 'Keep the server\'s markers', function () {
             return runReset('/api/markers/item/use-ours', { path: state.path, on: on }, 'change which markers this file uses', function () {
                 toast('Intro & Credits', on ? 'Pending. This page updates when the job finishes.' : 'Each server\'s own setting applies to this file again.', 'success');
