@@ -35,6 +35,7 @@ from ..jobs import (
     get_job_manager,
     is_user_visible_job,
 )
+from ..scheduler import fold_regenerate_alias
 from ..settings_manager import saved_server_labels
 from . import api
 from ._helpers import (
@@ -883,6 +884,7 @@ def _create_scan_job(
         "selected_library_ids",
     }
     config_overrides = {k: v for k, v in raw_config.items() if k in _ALLOWED_OVERRIDES}
+    fold_regenerate_alias(config_overrides)
     if "redo_older" in config_overrides:
         config_overrides["redo_older"] = redo_scope(config_overrides["redo_older"])
     dropped = sorted(str(k) for k in raw_config if k not in _ALLOWED_OVERRIDES)

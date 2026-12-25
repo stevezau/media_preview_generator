@@ -171,12 +171,20 @@ class TestPreviewsSkip:
         env.jobs.append(_job(config={"selected_libraries": [], "force_generate": False}))
         schedule = _previews_schedule(env, ["2"], "TV Shows")
 
-        _fire(schedule, ["2"], "TV Shows", {"force": True})
+        _fire(schedule, ["2"], "TV Shows", {"force_generate": True})
 
         env.callback.assert_called_once()
 
     def test_regenerate_tick_skipped_when_covering_job_also_regenerates(self, env):
         env.jobs.append(_job(config={"selected_libraries": [], "force_generate": True}))
+        schedule = _previews_schedule(env, ["2"], "TV Shows")
+
+        _fire(schedule, ["2"], "TV Shows", {"force_generate": True})
+
+        env.callback.assert_not_called()
+
+    def test_a_tick_with_force_only_scans_so_a_covering_scan_skips_it(self, env):
+        env.jobs.append(_job(config={"selected_libraries": [], "force_generate": False}))
         schedule = _previews_schedule(env, ["2"], "TV Shows")
 
         _fire(schedule, ["2"], "TV Shows", {"force": True})

@@ -147,10 +147,18 @@ def _quiet_hours_resume() -> None:
     _quiet_hours_recompute_and_apply()
 
 
-def _asks_to_regenerate(config: dict | None) -> bool:
+def asks_to_regenerate(config: dict | None) -> bool:
     """Whether a previews job config rebuilds existing previews (``regenerate_thumbnails`` is the other name)."""
     cfg = config or {}
     return bool(cfg.get("force_generate") or cfg.get("regenerate_thumbnails"))
+
+
+def fold_regenerate_alias(config: dict) -> None:
+    """Turn ``regenerate_thumbnails`` in a config just read from a request into ``force_generate``, in place."""
+    if "regenerate_thumbnails" in config:
+        regenerate = asks_to_regenerate(config)
+        del config["regenerate_thumbnails"]
+        config["force_generate"] = regenerate
 
 
 def normalize_schedule_config(config: dict | None) -> dict:
@@ -173,10 +181,7 @@ def normalize_schedule_config(config: dict | None) -> dict:
 
     result = dict(config or {})
     result.pop("reconcile", None)
-    if "regenerate_thumbnails" in result:
-        regenerate = _asks_to_regenerate(result)
-        del result["regenerate_thumbnails"]
-        result["force_generate"] = regenerate
+    fold_regenerate_alias(result)
     job_type = str(result.get("job_type") or "full_library")
     if "job_kinds" in result:
         requested = result["job_kinds"]
@@ -455,7 +460,7 @@ def _find_covering_scan(
         if job.parent_schedule_id == schedule_id or "schedule" in job_pause_reasons(job):
             continue
         cfg = job.config or {}
-        if force and not _asks_to_regenerate(cfg):
+        if force and not asks_to_regenerate(cfg):
             continue
         scope = _scan_scope(job)
         if scope is None:
@@ -1101,7 +1106,7 @@ def execute_scheduled_job(
                     preview_cfg,
                     priority,
                     server_id,
-                    force=_asks_to_regenerate(cfg) or bool(cfg.get("force")),
+                    force=asks_to_regenerate(cfg),
                 )
             elif kind == JOB_KIND_INTRO_CREDITS:
                 queued |= _start_scheduled_intro_credits_job(

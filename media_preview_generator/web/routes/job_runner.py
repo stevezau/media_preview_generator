@@ -37,6 +37,7 @@ from ..jobs import (
     is_live_retry_chain,
     parse_priority,
 )
+from ..scheduler import asks_to_regenerate
 
 _RUNNER_STATE_KEYS = frozenset(
     {"pause_reasons", "paused", "paused_by_schedule", "_paused_by_schedule", "resource_wait", "parked_checkpoint"}
@@ -1921,9 +1922,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         for key in ("force_generate", "regenerate_thumbnails", "webhook_deleted_paths", "redo_older"):
                             if job_config.get(key):
                                 retry_async_config[key] = job_config[key]
-                        if regenerated_paths and (
-                            retry_async_config.get("force_generate") or retry_async_config.get("regenerate_thumbnails")
-                        ):
+                        if regenerated_paths and asks_to_regenerate(retry_async_config):
                             retry_async_config["regenerated_paths"] = regenerated_paths
                         # Thread server_id through so the retry's worker
                         # builds Config from the right per-server view.

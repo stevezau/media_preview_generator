@@ -904,6 +904,19 @@ class TestJobsAPI:
         assert overrides["sort_by"] == "oldest"
         assert key not in get_job_manager().get_job(job_id).config
 
+    def test_create_job_saves_regenerate_thumbnails_under_its_one_name(self, client):
+        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
+            resp = client.post(
+                "/api/jobs",
+                headers=_api_headers(),
+                json={"library_name": "Movies", "config": {"regenerate_thumbnails": True}},
+            )
+
+        assert resp.status_code == 201
+        _job_id, overrides = mock_start.call_args.args
+        assert overrides["force_generate"] is True
+        assert "regenerate_thumbnails" not in overrides
+
     def test_get_specific_job(self, client, make_job):
         job_id = make_job(library_name="TV").id
         resp = client.get(f"/api/jobs/{job_id}", headers=_api_headers())
