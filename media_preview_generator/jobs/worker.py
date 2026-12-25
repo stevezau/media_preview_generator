@@ -147,9 +147,10 @@ def resolve_per_item_pin(config: Any, item: ProcessableItem, registry: Any) -> s
 
     1. Caller-supplied ``config.server_id_filter`` always wins (explicit
        "publish to this server only" pin from the job config).
-    2. No caller pin + non-Plex originator → scope to that originator's id
+    2. No caller pin + an originator that is still configured and isn't Plex → scope to that originator's id
        (``item.server_id`` carries the vendor that fired the webhook).
-    3. No caller pin + Plex originator → fan out (return None).
+    3. No caller pin + a Plex originator, or one that was removed since → fan out (return None). A removed server's
+       type isn't stored, and each file still only goes to servers whose enabled libraries hold it.
 
     A job that picked libraries on several servers (``config.library_ids_by_server``) has no single pin; its picked
     servers are the allow-list for every item that isn't scoped to its own non-Plex originator (rule 2 still holds),
@@ -157,15 +158,14 @@ def resolve_per_item_pin(config: Any, item: ProcessableItem, registry: Any) -> s
     """
     from ..servers.base import ServerType as _ST
 
-    _config_pin = getattr(config, "server_id_filter", None) or None
-    if _config_pin:
-        return _config_pin
+    if config.server_id_filter:
+        return config.server_id_filter
+    # The Intro & Credits follow-up's stand-in config carries only the pin.
     picked = getattr(config, "library_ids_by_server", None)
     allow_list = frozenset(picked) if isinstance(picked, dict) and picked else None
-    if getattr(item, "server_id", None):
-        origin_cfg = registry.get_config(item.server_id) if registry else None
-        origin_is_plex = bool(origin_cfg and origin_cfg.type is _ST.PLEX)
-        return item.server_id if not origin_is_plex else allow_list
+    origin_cfg = registry.get_config(item.server_id) if registry and item.server_id else None
+    if origin_cfg is not None and origin_cfg.type is not _ST.PLEX:
+        return item.server_id
     return allow_list
 
 
