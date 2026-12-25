@@ -10,15 +10,15 @@ import tempfile
 import threading
 from collections.abc import Callable
 
-from ..audio_jobs import supervise
+from .. import supervise
 from ..audio_jobs.file_fault import HELPER_EXIT_FILE_FAULT
-from ..audio_jobs.supervise import KILL_WAIT_S
-from ..audio_jobs.supervise import MAX_TIMEOUT_S as MAX_TIMEOUT_S
-from ..audio_jobs.supervise import MIN_TIMEOUT_S as MIN_TIMEOUT_S
-from ..audio_jobs.supervise import POLL_S as _POLL_S
-from ..audio_jobs.supervise import timeout_for as timeout_for
 from ..ffprobe import NO_DECODER_HINTS, StalledMountError
 from ..freeze import Freeze
+from ..supervise import KILL_WAIT_S
+from ..supervise import MAX_TIMEOUT_S as MAX_TIMEOUT_S
+from ..supervise import MIN_TIMEOUT_S as MIN_TIMEOUT_S
+from ..supervise import POLL_S as _POLL_S
+from ..supervise import timeout_for as timeout_for
 
 REAPER = "voice-reaper"
 _ERROR_TAIL = 300
