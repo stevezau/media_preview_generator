@@ -12,7 +12,7 @@ import sqlite3
 import threading
 import time
 from datetime import UTC, datetime, timedelta
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -23,6 +23,7 @@ from media_preview_generator.web.jobs import (
     JobProgress,
     JobStatus,
 )
+from tests.job_history import keep_history_days
 
 
 @pytest.fixture
@@ -140,47 +141,43 @@ class TestJobLogPersistence:
 class TestLogRetentionEnforcement:
     """_enforce_log_retention removes jobs + log files older than job_history_days."""
 
-    def test_enforce_retention_removes_expired_jobs(self, config_dir):
-        """Terminal jobs older than job_history_days are deleted along with log files."""
-        os.makedirs(config_dir, exist_ok=True)
+    @pytest.mark.parametrize("days", [7, 90])
+    def test_enforce_retention_removes_jobs_older_than_the_saved_days(self, config_dir, days):
+        """A terminal job past ``job_history_days`` goes, with its log file; one inside it stays."""
         jm = JobManager(config_dir=config_dir)
-        job = jm.create_job(library_name="Old Job")
-        jm.start_job(job.id)
-        jm.add_log(job.id, "INFO - test")
-        jm.complete_job(job.id)
+        jobs = {}
+        for name, age in (("expired", days + 1), ("recent", days - 1)):
+            job = jobs[name] = jm.create_job(library_name=name)
+            jm.start_job(job.id)
+            jm.add_log(job.id, "INFO - test")
+            jm.complete_job(job.id)
+            jm._jobs[job.id].completed_at = (datetime.now(UTC) - timedelta(days=age)).isoformat()
+            jm._persist_job(jm._jobs[job.id])
 
-        log_path = os.path.join(config_dir, "logs", "jobs", f"{job.id}.log")
-        assert os.path.isfile(log_path)
-
-        # Backdate completed_at to 60 days ago
-        old_time = (datetime.now(UTC) - timedelta(days=60)).isoformat()
-        jm._jobs[job.id].completed_at = old_time
-        jm._persist_job(jm._jobs[job.id])
-
-        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as m:
-            m.return_value.get.return_value = 30
+        with keep_history_days(days):
             jm._enforce_log_retention()
 
-        assert jm.get_job(job.id) is None
-        assert not os.path.isfile(log_path)
+        logs = os.path.join(config_dir, "logs", "jobs")
+        assert jm.get_job(jobs["expired"].id) is None
+        assert not os.path.isfile(os.path.join(logs, f"{jobs['expired'].id}.log"))
+        assert jm.get_job(jobs["recent"].id) is not None
+        assert os.path.isfile(os.path.join(logs, f"{jobs['recent'].id}.log"))
 
-    def test_enforce_retention_keeps_recent_jobs(self, config_dir):
-        """Jobs younger than job_history_days are kept."""
-        os.makedirs(config_dir, exist_ok=True)
+    def test_enforce_retention_keeps_30_days_when_the_settings_cannot_be_read(self, config_dir):
         jm = JobManager(config_dir=config_dir)
-        job = jm.create_job(library_name="New Job")
-        jm.start_job(job.id)
-        jm.add_log(job.id, "INFO - test")
-        jm.complete_job(job.id)
+        jobs = {}
+        for name, age in (("expired", 31), ("recent", 29)):
+            job = jobs[name] = jm.create_job(library_name=name)
+            jm.complete_job(job.id)
+            jm._jobs[job.id].completed_at = (datetime.now(UTC) - timedelta(days=age)).isoformat()
 
-        log_path = os.path.join(config_dir, "logs", "jobs", f"{job.id}.log")
-
-        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as m:
-            m.return_value.get.return_value = 30
+        with patch(
+            "media_preview_generator.web.settings_manager.get_settings_manager", side_effect=OSError("unreadable")
+        ):
             jm._enforce_log_retention()
 
-        assert jm.get_job(job.id) is not None
-        assert os.path.isfile(log_path)
+        assert jm.get_job(jobs["expired"].id) is None
+        assert jm.get_job(jobs["recent"].id) is not None
 
     def test_enforce_retention_keeps_running_jobs(self, config_dir):
         """Running jobs are never removed by retention regardless of age."""
@@ -194,8 +191,7 @@ class TestLogRetentionEnforcement:
         old_time = (datetime.now(UTC) - timedelta(days=90)).isoformat()
         jm._jobs[job.id].created_at = old_time
 
-        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as m:
-            m.return_value.get.return_value = 30
+        with keep_history_days(30):
             jm._enforce_log_retention()
 
         assert jm.get_job(job.id) is not None
@@ -209,8 +205,7 @@ class TestLogRetentionEnforcement:
             f.write("orphaned\n")
 
         jm = JobManager(config_dir=config_dir)
-        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as m:
-            m.return_value.get.return_value = 30
+        with keep_history_days(30):
             jm._enforce_log_retention()
 
         assert not os.path.isfile(orphan_path)
@@ -1096,8 +1091,7 @@ class TestSqliteJobsBackend:
         jm._storage._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         size_before = os.path.getsize(db_path)
 
-        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as m:
-            m.return_value.get.return_value = 30
+        with keep_history_days(30):
             with jm._lock:
                 jm._enforce_log_retention()
         jm._storage._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -1868,13 +1862,6 @@ def _warnings(records, text):
 
 
 class TestHistoryCleanUpSurvivesABadSetting:
-    @staticmethod
-    def _keep_days(value):
-        return patch(
-            "media_preview_generator.web.settings_manager.get_settings_manager",
-            return_value=MagicMock(get=lambda key, default=None: value if key == "job_history_days" else default),
-        )
-
     @pytest.mark.parametrize("days", [999_999, 10**9, 0, -5])
     def test_the_app_starts_and_keeps_a_job_that_just_finished(self, config_dir, days):
         jm = JobManager(config_dir=config_dir)
@@ -1882,7 +1869,7 @@ class TestHistoryCleanUpSurvivesABadSetting:
         jm.complete_job(job.id)
         jm.close()
 
-        with self._keep_days(days):
+        with keep_history_days(days):
             restarted = JobManager(config_dir=config_dir)
 
         assert restarted.get_job(job.id) is not None

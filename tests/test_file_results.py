@@ -14,6 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.web.jobs import JobManager
+from tests.job_history import keep_history_days
 
 
 @pytest.fixture
@@ -146,8 +147,7 @@ class TestFileResultRetention:
         jm._jobs[job.id].completed_at = old_time
         jm._persist_job(jm._jobs[job.id])
 
-        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as m:
-            m.return_value.get.return_value = 30
+        with keep_history_days(30):
             jm._enforce_log_retention()
 
         assert jm.get_job(job.id) is None
@@ -181,8 +181,7 @@ class TestFileResultRetention:
         with open(orphan_path, "w") as f:
             f.write('{"file":"x","outcome":"generated"}\n')
 
-        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as m:
-            m.return_value.get.return_value = 30
+        with keep_history_days(30):
             jm._enforce_log_retention()
 
         assert not os.path.isfile(orphan_path)
