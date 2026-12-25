@@ -200,7 +200,7 @@ def test_the_settings_line_counts_what_a_redo_reads(app, store, media_root, monk
     elsewhere = media_root / "removed library"
     elsewhere.mkdir()
     _file(store, str(elsewhere / "c.mkv"), Source.CREDITS_TEXT, detector.CREDITS_TEXT_VERSION - 1)
-    monkeypatch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: os.path.dirname(store.db_path))
+    monkeypatch.setenv("CONFIG_DIR", os.path.dirname(store.db_path))
     get_settings_manager().set("markers", markers)
     get_settings_manager().set("media_servers", [{**editor_server("jf-1", "jellyfin", media_root), **server}])
 

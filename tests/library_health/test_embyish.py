@@ -255,11 +255,12 @@ def test_emby_previews_from_sidecar_files(tmp_path):
     assert {t.item_id for t in result.todo} == {"i1", "i2"}
 
 
-def test_emby_sidecars_are_looked_for_at_the_servers_own_width_and_interval(tmp_path):
+def test_emby_sidecars_are_looked_for_at_the_servers_width_and_the_global_interval(tmp_path, set_frame_interval):
+    set_frame_interval(5)
     for name in ("Film-480-5.bif", "Other-320-10.bif", "Other-480-10.bif", "Other-320-5.bif"):
         (tmp_path / name).write_bytes(b"bif")
     server = _Server([_item(1, str(tmp_path / "Film.mkv")), _item(2, str(tmp_path / "Other.mkv"))])
-    cfg = _cfg(ServerType.EMBY, kind="movies", markers={"enabled": False}, output={"width": 480, "frame_interval": 5})
+    cfg = _cfg(ServerType.EMBY, kind="movies", markers={"enabled": False}, output={"width": 480})
 
     result = _run(cfg, server)
 

@@ -93,14 +93,11 @@ class PlexAuth {
 
                     if (result.authenticated) {
                         this.cleanup();
-                        // Resolve with the actual auth_token (not the
-                        // boolean) so the multi-server "Add Plex Server"
-                        // wizard can populate the per-server auth.token
-                        // field. The legacy single-Plex setup.html flow
-                        // ignores the resolve value and reads the saved
-                        // settings.plex_token, so it isn't affected.
-                        // Falls back to the boolean for back-compat with
-                        // any consumer that pre-dated the auth_token field.
+                        // Resolve with the auth_token (not the boolean): the
+                        // "Add Plex Server" wizard stores it as the server's
+                        // auth.token, and the setup wizard lists servers with
+                        // it and saves it with the one picked. Falls back to
+                        // the boolean when the answer carries no token.
                         resolve(result.auth_token || result.authenticated);
                         return;
                     }

@@ -940,6 +940,33 @@ class TestMigrateToV4:
             assert settings_manager.get(key) is None
         assert any("v4: created" in n for n in notes)
 
+    @pytest.mark.parametrize(("error", "warnings"), [("JobLookupError", 0), ("RuntimeError", 1)])
+    def test_only_a_missing_old_system_job_is_ignored(
+        self, settings_manager, _fresh_schedule_manager, loguru_caplog, error, warnings
+    ):
+        from apscheduler.jobstores.base import JobLookupError
+
+        from media_preview_generator.upgrade import _migrate_to_v4
+        from media_preview_generator.web.scheduler import get_schedule_manager
+
+        raised = JobLookupError("system_recently_added_scan") if error == "JobLookupError" else RuntimeError("locked")
+        settings_manager.apply_changes(updates={"recently_added_enabled": True})
+        manager = get_schedule_manager(config_dir=_fresh_schedule_manager)
+
+        real_remove = manager.scheduler.remove_job
+
+        def remove_job(job_id, *args, **kwargs):
+            if job_id == "system_recently_added_scan":
+                raise raised
+            return real_remove(job_id, *args, **kwargs)
+
+        with patch.object(manager.scheduler, "remove_job", side_effect=remove_job):
+            _migrate_to_v4(settings_manager)
+
+        assert len([r for r in loguru_caplog.records if r.levelname == "WARNING"]) == warnings
+        assert len(manager.get_all_schedules()) == 1
+        assert settings_manager.get("recently_added_enabled") is None
+
     def test_no_schedule_when_scanner_was_disabled(self, settings_manager, _fresh_schedule_manager):
         """Legacy keys present but disabled → legacy keys still cleaned up, no schedule."""
         from media_preview_generator.upgrade import _migrate_to_v4
@@ -2923,21 +2950,22 @@ class TestMigrationNoticeBackupAndDismissal:
         assert str(named) not in timestamped_backups(str(sm.settings_file))  # saves never prune it
 
     def test_notice_names_no_backup_when_none_could_be_written(self, tmp_path, monkeypatch):
-        from media_preview_generator import upgrade
         from media_preview_generator.upgrade import _migrate_schema
 
         sm = self._boot(tmp_path, self._seed("version_move"))
 
-        def no_space(*_args, **_kwargs):
+        def full_disk_half_way(src, dst, **_kwargs):
+            Path(dst).write_bytes(Path(src).read_bytes()[:5])
             raise OSError("No space left on device")
 
-        monkeypatch.setattr(upgrade.shutil, "copy2", no_space)
+        monkeypatch.setattr("media_preview_generator.utils.shutil.copy2", full_disk_half_way)
 
         _migrate_schema(sm)
 
         assert sm.get("_schema_version") == _CURRENT_SCHEMA_VERSION
         assert sm.get("_pending_migration_notice")["backup"] == ""
-        assert not Path(f"{sm.settings_file}.pre-v13.bak").exists()
+        # Neither the backup's name nor a temp copy is left holding the first bytes.
+        assert not list(Path(sm.settings_file).parent.glob("settings.json.*pre-v13*"))
 
     @pytest.mark.parametrize("kind", ["version_move", "retry_boot"])
     def test_a_new_notice_shows_even_when_the_card_was_dismissed_permanently_before(self, tmp_path, monkeypatch, kind):
@@ -3724,9 +3752,7 @@ class TestMigrateToV25:
 
     @pytest.fixture(autouse=True)
     def config_dir(self, tmp_path, monkeypatch):
-        from media_preview_generator.web import auth
-
-        monkeypatch.setattr(auth, "CONFIG_DIR", str(tmp_path / "not-this-settings-folder"))
+        monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "not-this-settings-folder"))
         return tmp_path
 
     @staticmethod
@@ -4179,6 +4205,37 @@ class TestWrongTypedSettings:
         run_migrations(sm)
 
         assert sm.get("_schema_version") == _CURRENT_SCHEMA_VERSION
+
+
+class TestWorkerGroupUpgradeSavedCpuCount:
+    @pytest.mark.parametrize("saved", [65, 80])
+    def test_more_saved_cpu_workers_than_the_cap_become_one_full_group_and_a_warning(
+        self, settings_manager, warnings_logged, saved
+    ):
+        from media_preview_generator.upgrade import run_migrations
+
+        settings_manager.apply_changes({"_env_migrated": True, "_schema_version": 20, "cpu_threads": saved})
+
+        run_migrations(settings_manager)
+
+        assert settings_manager.get("_schema_version") == _CURRENT_SCHEMA_VERSION
+        members = [m for group in settings_manager.get("worker_groups") for m in group["members"]]
+        assert [(m["resource"], m["count"]) for m in members] == [("cpu", 64)]
+        assert f"The saved CPU worker count is {saved}, outside 0-64. Saved 64 instead." in warnings_logged
+
+    @pytest.mark.parametrize("saved", ["four", None])
+    def test_a_saved_cpu_count_that_is_not_a_number_becomes_one_worker_and_a_warning(
+        self, settings_manager, warnings_logged, saved
+    ):
+        from media_preview_generator.upgrade import run_migrations
+
+        settings_manager.apply_changes({"_env_migrated": True, "_schema_version": 20, "cpu_threads": saved})
+
+        run_migrations(settings_manager)
+
+        members = [m for group in settings_manager.get("worker_groups") for m in group["members"]]
+        assert [(m["resource"], m["count"]) for m in members] == [("cpu", 1)]
+        assert f"The saved CPU worker count is {saved!r}, not a number. Using 1 instead." in warnings_logged
 
 
 class TestCpuFallbackFold:

@@ -800,7 +800,7 @@ class TestTriggerRefresh:
             ("POST", "/Items/..%2FSystem%2FRestart%3Fx%3D/Refresh"),
         ]
 
-    def test_plugin_registration_uses_adapter_width_and_interval_not_hardcoded_defaults(self):
+    def test_plugin_registration_uses_adapter_width_and_interval_not_hardcoded_defaults(self, set_frame_interval):
         """The plugin checks that ``<basename>.trickplay/<width> - 10x10/`` exists before it registers the row, so
         a width or interval other than the adapter's means a 404 and no previews until the next 3 AM scan.
         """
@@ -809,7 +809,8 @@ class TestTriggerRefresh:
         )
         # Inject non-default output settings on the wrapped config so
         # the plugin call has to read them, not fall back to defaults.
-        custom_jelly._config.output = {"adapter": "jellyfin_trickplay", "width": 480, "frame_interval": 5}
+        custom_jelly._config.output = {"adapter": "jellyfin_trickplay", "width": 480}
+        set_frame_interval(5)
 
         plugin_resp = MagicMock(status_code=204, text="")
         refresh_resp = MagicMock()
@@ -827,7 +828,7 @@ class TestTriggerRefresh:
             "Any other width is a silent 404, and registration waits for the next 3 AM scan."
         )
         assert params.get("intervalMs") == 5000, (
-            f"Plugin intervalMs must equal frame_interval * 1000 (5*1000=5000); got {params!r}."
+            f"Plugin intervalMs must be the thumbnail interval in ms (5*1000=5000); got {params!r}."
         )
         # save_with_media unset → media-adjacent (the historical default).
         assert params.get("saveWithMedia") == "true", (

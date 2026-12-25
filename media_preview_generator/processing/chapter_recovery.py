@@ -6,7 +6,6 @@ import bisect
 import io
 import json
 import os
-import struct
 import subprocess
 import sys
 import threading
@@ -16,7 +15,7 @@ from typing import IO, TYPE_CHECKING, cast
 
 from PIL import Image
 
-from ..bif_reader import BIF_MAGIC, interval_from_index
+from ..bif_reader import read_checked_index
 from ..output.journal import outputs_have_content
 from ..output.plex_hash import (
     SourceFileChangedError,
@@ -297,40 +296,21 @@ def recover_bif_frame(plan: ChapterPlan, chapter: Chapter, output: Path) -> dict
             return None
         before = get_source_fingerprint(bif)
         with bif.open("rb") as stream:
-            header = stream.read(64)
-            if len(header) != 64 or header[:8] != BIF_MAGIC:
+            frames = read_checked_index(stream, str(bif), before[2])
+            count = len(frames.frame_offsets)
+            if not 0 < count <= _MAX_FRAMES:
                 return None
-            version, count, multiplier = struct.unpack_from("<III", header, 8)
-            table_end = 64 + (count + 1) * 8
-            if version != 0 or not 0 < count <= _MAX_FRAMES or table_end > before[2]:
-                return None
-            table = stream.read((count + 1) * 8)
-            if len(table) != (count + 1) * 8:
-                return None
-            entries = list(struct.iter_unpack("<II", table))
-            if entries[-1][0] != 0xFFFFFFFF or entries[-1][1] != before[2]:
-                return None
-            if any(
-                not table_end <= a[1] < b[1] <= before[2] or (i < count - 1 and a[0] >= b[0])
-                for i, (a, b) in enumerate(zip(entries, entries[1:], strict=False))
-            ):
-                return None
-            stamps = [entry[0] for entry in entries[:-1]]
-            # The multiplier of 0 means 1000 ms (Roku's BIF spec).
-            timestamps = [stamp * (multiplier or 1000) for stamp in stamps]
-            interval_ms = interval_from_index(multiplier, stamps)
-            index = bisect.bisect_left(timestamps, chapter.start_ms)
+            index = bisect.bisect_left(frames.timestamps_ms, chapter.start_ms)
             if index >= count:
                 return None
-            timestamp = timestamps[index]
+            timestamp = frames.timestamps_ms[index]
             # In an evenly spaced preview the next frame is at most one interval away; farther means a hole.
-            if timestamp >= chapter.end_ms or timestamp - chapter.start_ms > interval_ms:
+            if timestamp >= chapter.end_ms or timestamp - chapter.start_ms > frames.interval_ms:
                 return None
-            offset = entries[index][1]
-            length = entries[index + 1][1] - offset
+            length = frames.frame_sizes[index]
             if length > _MAX_JPEG_BYTES:
                 return None
-            stream.seek(offset)
+            stream.seek(frames.frame_offsets[index])
             data = stream.read(length)
             with Image.open(io.BytesIO(data)) as image:
                 if image.format != "JPEG" or image.width * image.height > _MAX_IMAGE_PIXELS:

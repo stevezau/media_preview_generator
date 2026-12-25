@@ -30,7 +30,7 @@ def get_current_version() -> str:
 
         return importlib.metadata.version("media-preview-generator")
     except Exception:
-        logger.debug("importlib.metadata version lookup failed", exc_info=True)
+        logger.opt(exception=True).debug("importlib.metadata version lookup failed")
 
     logger.debug("Could not determine current version, using fallback")
     return "0.0.0"
@@ -115,11 +115,10 @@ def _github_json(path: str, what: str) -> dict | None:
         logger.debug("{} got an invalid response from GitHub: {}", what, e)
         return None
     except Exception:
-        logger.warning(
+        logger.opt(exception=True).warning(
             "{} against GitHub failed unexpectedly. "
             "The dashboard's 'New release available' badge will be silent until the next check succeeds.",
             what,
-            exc_info=True,
         )
         return None
     if not isinstance(data, dict):

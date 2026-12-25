@@ -2151,7 +2151,7 @@
         }
 
         // Jellyfin off-media trickplay settings live under output too. Spread
-        // the existing output so width / frame_interval / webhook keys survive.
+        // the existing output so width / webhook keys survive.
         if ((server.type || '').toLowerCase() === 'jellyfin') {
             const offMedia = !!($('#editJellyfinSaveOffMedia') || {}).checked;
             payload.output = {

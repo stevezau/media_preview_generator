@@ -538,7 +538,7 @@ def get_jobs() -> Any:
         logger.exception(
             "Could not load the jobs list for the dashboard. "
             "The Jobs page will show empty until this is resolved: running jobs are unaffected. "
-            "The traceback above identifies the cause; if it persists, please open a GitHub issue "
+            "The app log has the traceback; if it persists, please open a GitHub issue "
             "with these lines."
         )
         return jsonify({"error": "Couldn't load jobs", "jobs": []}), 500
@@ -1443,7 +1443,7 @@ def set_job_priority(job_id):
             if dispatcher is not None:
                 dispatcher.update_job_priority(job_id, priority)
         except Exception:
-            logger.debug("Could not update dispatcher priority", exc_info=True)
+            logger.opt(exception=True).debug("Could not update dispatcher priority")
 
     return jsonify(job.to_dict())
 
@@ -1707,7 +1707,7 @@ def _get_shared_worker_pool():
         if dispatcher is not None:
             return dispatcher.worker_pool
     except Exception:
-        logger.debug("Could not retrieve worker pool from dispatcher", exc_info=True)
+        logger.opt(exception=True).debug("Could not retrieve worker pool from dispatcher")
     return None
 
 
@@ -1940,7 +1940,7 @@ def get_worker_statuses():
             "Could not load the worker statuses for the dashboard. "
             "The 'Workers' panel will be empty until this is resolved: "
             "actual job processing is unaffected. "
-            "The traceback above identifies the cause."
+            "The app log has the traceback."
         )
         return jsonify({"error": "Couldn't load worker statuses", "workers": []}), 500
 
@@ -1964,7 +1964,7 @@ def _get_dispatcher_worker_statuses():
         if dispatcher is not None:
             return dispatcher._build_worker_statuses()
     except Exception:
-        logger.debug("Could not get dispatcher worker statuses", exc_info=True)
+        logger.opt(exception=True).debug("Could not get dispatcher worker statuses")
         return []
 
     return _build_idle_workers_from_config()
@@ -1985,7 +1985,7 @@ def _build_idle_workers_from_config():
 
         groups = get_settings_manager().worker_groups
     except Exception:
-        logger.debug("Could not read worker counts from settings", exc_info=True)
+        logger.opt(exception=True).debug("Could not read worker counts from settings")
         return []
 
     gpus = {info.get("device"): info for info in _ensure_gpu_cache() if info.get("status") != "failed"}
@@ -2254,6 +2254,6 @@ def get_job_stats():
             "Could not compute job statistics for the dashboard. "
             "The stat counters will show empty until this is resolved: "
             "running jobs are unaffected. "
-            "The traceback above identifies the cause."
+            "The app log has the traceback."
         )
         return jsonify({"error": "Couldn't load job statistics"}), 500

@@ -916,7 +916,7 @@ def create_ffmpeg_runner(
         # default log surface.
         logger.debug("FFmpeg command: {}", " ".join(args))
 
-        # When the Layer-3 probe retry in gpu_detection succeeded only with
+        # When the Layer-3 probe retry in gpu/vulkan_probe succeeded only with
         # VK_DRIVER_FILES set, propagate those env overrides to the real
         # FFmpeg invocation on the libplacebo DV Profile 5 path. On every
         # other path the override dict is empty and we pass env=None so

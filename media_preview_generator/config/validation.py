@@ -254,42 +254,31 @@ def _validate_thread_config(
     return False, ""
 
 
-def get_setting(ui_settings: dict[str, Any], settings_key: str, env_key: str, default: Any, value_type: type = str):
-    """Read a setting from ``settings.json``, falling back to the env var, then ``default``.
+def get_setting(ui_settings: dict[str, Any], settings_key: str, default: Any, value_type: type = str):
+    """Read a setting from ``settings.json``, else ``default``.
+
+    Environment variables are never read here: ``upgrade._migrate_env_vars`` copies them into settings.json once.
 
     Args:
         ui_settings: Settings dict (e.g. merged ``settings.json`` content).
         settings_key: Key in ``ui_settings``.
-        env_key: Environment variable consulted when the key is missing or empty.
-        default: Value when neither source has a usable value.
+        default: Value when the key is missing or empty.
         value_type: ``str``, ``int`` or ``bool``.
 
     Returns:
         The value converted to ``value_type``, or ``default`` when it cannot be converted.
     """
-    if settings_key in ui_settings and ui_settings[settings_key] not in (None, ""):
-        val = ui_settings[settings_key]
-        if value_type is bool:
-            return parse_bool(val, default)
-        if value_type is int:
-            try:
-                return int(val)
-            except (ValueError, TypeError):
-                return default
-        return str(val) if val else default
-
-    env_value = os.environ.get(env_key, "")
-    if env_value:
-        if value_type is bool:
-            return parse_bool(env_value, default)
-        if value_type is int:
-            try:
-                return int(env_value)
-            except (ValueError, TypeError):
-                return default
-        return env_value
-
-    return default
+    val = ui_settings.get(settings_key)
+    if val in (None, ""):
+        return default
+    if value_type is bool:
+        return parse_bool(val, default)
+    if value_type is int:
+        try:
+            return int(val)
+        except (ValueError, TypeError):
+            return default
+    return str(val) if val else default
 
 
 def usable_gpu_config(ui_settings: dict[str, Any]) -> list[dict[str, Any]]:
@@ -308,7 +297,7 @@ def gpu_worker_total(gpu_config: list[dict[str, Any]]) -> int:
 def thread_totals_from_ui_settings(ui_settings: dict[str, Any]) -> tuple[int, int]:
     """Compute ``gpu_threads`` and ``cpu_threads`` like ``load_config``.
 
-    Uses the same precedence as ``load_config`` (settings.json, then env, then defaults).
+    Uses the same precedence as ``load_config`` (settings.json, then defaults).
 
     Args:
         ui_settings: Settings dict (e.g. merged ``settings.json`` content).
@@ -326,9 +315,9 @@ def thread_totals_from_ui_settings(ui_settings: dict[str, Any]) -> tuple[int, in
     if gpu_config:
         gpu_threads = gpu_worker_total(gpu_config)
     else:
-        gpu_threads = get_setting(ui_settings, "gpu_threads", "GPU_THREADS", 1, int)
+        gpu_threads = get_setting(ui_settings, "gpu_threads", 1, int)
 
-    cpu_threads = get_setting(ui_settings, "cpu_threads", "CPU_THREADS", 1, int)
+    cpu_threads = get_setting(ui_settings, "cpu_threads", 1, int)
     return gpu_threads, cpu_threads
 
 

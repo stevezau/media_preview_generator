@@ -25,7 +25,7 @@ from ..config.limits import SETTING_INT_RANGES
 from ..join_delay import MAX_JOIN_WAIT_S, joined_start_in_s, max_join_wait_s
 from ..processing.retry_queue import retry_policy
 from ..shutdown import is_shutting_down
-from ..utils import normalise_server_path
+from ..utils import get_config_dir, normalise_server_path
 from .auth import api_token_required, tokens_match, validate_token
 from .job_start import fail_unstarted_job
 from .jobs import Job, JobStatus, get_job_manager, incoming_job_priority
@@ -98,8 +98,7 @@ _history_save_lock = threading.Lock()
 
 def _history_file_path() -> Path:
     """Resolve the persistent webhook history file inside the config directory."""
-    config_dir = os.environ.get("CONFIG_DIR", "/config")
-    return Path(config_dir) / "webhook_history.json"
+    return Path(get_config_dir()) / "webhook_history.json"
 
 
 def _load_history_from_disk() -> None:
@@ -1698,7 +1697,7 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
         logger.exception(
             "Webhook from {}: could not start the processing job for {!r} due to an unexpected error. "
             "Other webhooks are still being accepted. The job is marked as failed; reprocess it. "
-            "See the traceback below for the underlying cause; if it repeats, please open a GitHub issue "
+            "The app log has the traceback; if it repeats, please open a GitHub issue "
             "with the recent log lines.",
             source,
             title_label,
@@ -2028,14 +2027,15 @@ def _resolve_plex_files_from_rating_key(
     Returns ``([], None)`` on any failure (item not found, Plex
     unreachable, no media parts).
     """
-    from ..config import derive_legacy_plex_view, load_config
+    from ..config import load_config
     from ..plex_client import plex_server, retry_plex_call
 
     try:
         # log_validation_errors=False — the warning below is the
         # user-facing message; the ❌ Configuration Error preamble
         # would just duplicate it on every Plex webhook fire.
-        config = load_config(log_validation_errors=False)
+        # The server that sent the webhook, so a second Plex is asked with its own address, token and certificate check.
+        config = load_config(log_validation_errors=False, server_id=server_id)
     except Exception as exc:
         logger.warning(
             "Plex webhook lookup: could not load this app's saved settings ({}: {}). "
@@ -2045,26 +2045,6 @@ def _resolve_plex_files_from_rating_key(
             exc,
         )
         return [], None
-
-    # Multi-Plex routing: when the caller knows which Plex sent the
-    # webhook (matched the payload's Server.uuid against
-    # server_identity), project that Plex's connection settings onto
-    # ``config`` so the plex_server() call connects to the right server.
-    # Without this, ``load_config`` returns the legacy view derived
-    # from media_servers[0], and a Plex-B-only ratingKey lookup
-    # silently fails with "ratingKey not recognised".
-    try:
-        raw_servers = get_settings_manager().get("media_servers") or []
-        plex_view = derive_legacy_plex_view(raw_servers, server_id=server_id)
-        for key in ("plex_url", "plex_token", "plex_verify_ssl", "plex_timeout"):
-            if key in plex_view:
-                setattr(config, key, plex_view[key])
-    except Exception as exc:
-        logger.debug(
-            "Plex webhook lookup: per-server view projection failed ({}). "
-            "Falling back to load_config()'s default Plex.",
-            exc,
-        )
 
     try:
         plex = plex_server(config)

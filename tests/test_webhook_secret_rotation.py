@@ -256,26 +256,21 @@ class TestReregisterAfterSecretRotation:
         )
         assert reregistered == ["Plex plex-live"]
 
-    def test_plex_tv_lookup_failure_warns_instead_of_reading_as_unregistered(self, app, plex_tv_webhooks):
+    def test_plex_tv_lookup_failure_warns_instead_of_reading_as_unregistered(
+        self, app, plex_tv_webhooks, loguru_caplog
+    ):
         """A plex.tv outage mid-rotation must reach the manual re-register warning, not a quiet skip."""
         from media_preview_generator.web.plex_webhook_registration import PlexWebhookError
 
         plex_tv_webhooks["plex-tok"] = PlexWebhookError("Failed to list Plex webhooks: timeout", reason="unknown")
-        warnings: list[str] = []
         with app.app_context():
             _seed_servers([_plex_entry("plex-a")])
-            with (
-                patch("media_preview_generator.web.plex_webhook_registration.register") as mock_register,
-                patch(
-                    "media_preview_generator.web.routes.api_settings.logger.warning",
-                    side_effect=lambda msg, *a, **kw: warnings.append(msg),
-                ),
-            ):
+            with patch("media_preview_generator.web.plex_webhook_registration.register") as mock_register:
                 reregistered = _reregister_plex_webhooks_after_secret_rotation(get_settings_manager())
 
         mock_register.assert_not_called()
         assert reregistered == []
-        assert any("Could not re-register Plex webhook" in w for w in warnings)
+        assert "Could not re-register Plex webhook" in loguru_caplog.text
 
     def test_no_register_calls_when_no_plex_servers_configured(self, app):
         """Pure Emby/Jellyfin install — rotation is a no-op for the Plex side."""

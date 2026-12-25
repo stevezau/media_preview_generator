@@ -36,7 +36,7 @@ from ..job_kinds import (
 )
 from ..shutdown import is_shutting_down
 from ..sqlite_maintenance import add_missing_columns, ensure_incremental_autovacuum, reclaim_space
-from ..utils import redact_secrets
+from ..utils import get_config_dir, redact_secrets
 from .job_gate import format_wait_message
 
 # This module's clock, so a test can freeze it without freezing every other thread's.
@@ -1185,7 +1185,7 @@ class JobManager:
             # a sender for all of them. Left set, the flag would stop every later event from being sent.
             with self._pending_events_lock:
                 self._event_sender_running = False
-            logger.debug("Could not start the SocketIO sender thread for {}", event, exc_info=True)
+            logger.opt(exception=True).debug("Could not start the SocketIO sender thread for {}", event)
 
     def _send_pending_events(self) -> None:
         """Send queued SocketIO events in order; return once the queue is empty."""
@@ -1202,7 +1202,7 @@ class JobManager:
                 try:
                     self.socketio.emit(event, data, namespace="/jobs")
                 except Exception:
-                    logger.debug("SocketIO emit failed for {}", event, exc_info=True)
+                    logger.opt(exception=True).debug("SocketIO emit failed for {}", event)
         finally:
             if not drained:
                 # Ended some other way (an error that isn't an Exception). Left set, the flag would stop every later
@@ -1246,7 +1246,7 @@ class JobManager:
             sm = get_settings_manager()
             return max(1, min(int(sm.get("job_history_days", 30)), MAX_JOB_HISTORY_DAYS))
         except Exception:
-            logger.debug("Could not read job_history_days from settings", exc_info=True)
+            logger.opt(exception=True).debug("Could not read job_history_days from settings")
             return 30
 
     def _enforce_log_retention(self) -> None:
@@ -3390,14 +3390,6 @@ _job_manager: JobManager | None = None
 _job_lock = threading.Lock()
 
 
-def _resolve_default_config_dir() -> str:
-    """Return ``CONFIG_DIR`` from the environment, read on every call.
-
-    Read lazily rather than at import so a test that sets ``CONFIG_DIR`` after this module loads still takes effect.
-    """
-    return os.environ.get("CONFIG_DIR", "/config")
-
-
 # Each running job's log sink by job id (JobLogSink registers itself, stop() takes it off).
 _job_log_sinks: dict[str, "JobLogSink"] = {}
 
@@ -3502,7 +3494,7 @@ def get_job_manager(config_dir: str | None = None, socketio=None) -> JobManager:
     global _job_manager
     with _job_lock:
         if _job_manager is None:
-            _job_manager = JobManager(config_dir=config_dir or _resolve_default_config_dir(), socketio=socketio)
+            _job_manager = JobManager(config_dir=config_dir or get_config_dir(), socketio=socketio)
         else:
             if config_dir and _job_manager.config_dir != config_dir:
                 _job_manager.close()

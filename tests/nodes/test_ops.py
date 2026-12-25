@@ -33,7 +33,7 @@ def ctx(tmp_path):
 
 @pytest.fixture(autouse=True)
 def _node_ffmpeg(monkeypatch):
-    monkeypatch.setattr(ops, "_node_ffmpeg", lambda: "/node/ffmpeg")
+    monkeypatch.setattr(ops, "ffmpeg_binary", lambda: "/node/ffmpeg")
     # credits_find points the process pool's CPU helper count at the node's own tasks; undone after each test.
     monkeypatch.setattr(textdet_helper, "_cpu_limit_source", None)
     monkeypatch.setattr(ops, "_cpu_credits_running", 0)

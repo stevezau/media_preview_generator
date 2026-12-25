@@ -166,6 +166,26 @@ class TestConfigHealthEndpoint:
         assert body["config"]["writable"] is True
         assert "media_mount_issues" in body
 
+    def test_names_every_servers_empty_and_missing_media_folder(self, client, tmp_path):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        empty, missing = tmp_path / "empty", tmp_path / "missing"
+        empty.mkdir()
+        get_settings_manager().set(
+            "media_servers",
+            [
+                {"id": "a", "type": "plex", "path_mappings": [{"plex_prefix": "/a", "local_prefix": str(empty)}]},
+                {"id": "b", "type": "emby", "path_mappings": [{"plex_prefix": "/b", "local_prefix": str(missing)}]},
+            ],
+        )
+
+        body = client.get("/api/system/config-health", headers=_headers()).get_json()
+
+        assert body["media_mount_issues"] == [
+            {"path": str(empty), "issue": "empty"},
+            {"path": str(missing), "issue": "missing"},
+        ]
+
 
 class TestScanGuard:
     def test_create_job_blocked_503_when_config_unwritable(self, client):

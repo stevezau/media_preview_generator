@@ -15,7 +15,6 @@ import glob
 import json
 import os
 import re
-import shutil
 import sqlite3
 import uuid
 from contextlib import closing
@@ -24,8 +23,10 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from dotenv import load_dotenv
 from loguru import logger
 
+from . import utils
 from .config.limits import SETTING_INT_RANGES, VALID_LOG_LEVELS
 from .config.paths import legacy_settings_to_path_mappings, path_mapping_counts_differ
 from .config.validation import VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
@@ -34,6 +35,7 @@ from .servers.legacy import legacy_plex_to_media_server
 from .setting_values import int_setting as _int_setting
 from .setting_values import list_setting as _list
 from .setting_values import text_setting as _text
+from .setting_values import whole_number_setting
 
 # -------------------------------------------------------------------------
 # Schema version — bump when adding new migrations
@@ -312,7 +314,7 @@ def _migrate_env_vars(sm, notes: list[str] | None = None) -> bool:
     """Seed settings.json from environment variables.
 
     Only runs once.  After migration, settings.json is the sole source of
-    truth and env var fallbacks are no longer consulted.  Writes a
+    truth.  Writes a
     ``_env_migrated`` flag into settings to prevent re-running.
 
     Also migrates legacy GPU env vars (GPU_THREADS, GPU_SELECTION,
@@ -326,6 +328,8 @@ def _migrate_env_vars(sm, notes: list[str] | None = None) -> bool:
     Returns:
         True when at least one setting was seeded from the environment.
     """
+    # A .env file counts as the environment here, and only here does the app read it for settings.
+    load_dotenv()
     for env_name in _IGNORED_ENV_VARS:
         if os.environ.get(env_name):
             logger.warning(
@@ -466,7 +470,7 @@ def _backup_settings_before_migrating(sm, from_schema: int) -> str:
     if os.path.isfile(bak_path):
         bak_path = f"{settings_file}.pre-v{from_schema}.{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}.bak"
     try:
-        shutil.copy2(settings_file, bak_path)
+        utils.copy_file_atomic(settings_file, bak_path)
         return bak_path
     except OSError as exc:
         logger.warning(
@@ -862,6 +866,8 @@ def _migrate_to_v4(sm) -> list:
     Raises:
         _StepUnfinished: The schedules couldn't be made; the old keys are kept for the next start.
     """
+    from apscheduler.jobstores.base import JobLookupError
+
     notes: list[str] = []
     legacy_keys = [
         "recently_added_enabled",
@@ -928,8 +934,10 @@ def _migrate_to_v4(sm) -> list:
             # the persistent APScheduler jobstore.
             try:
                 manager.scheduler.remove_job("system_recently_added_scan")
-            except Exception:
+            except JobLookupError:
                 pass
+            except Exception as exc:
+                logger.warning("Couldn't remove the old 'Recently Added' system job: {}", exc)
         except Exception as exc:
             logger.warning(
                 "Could not migrate your old 'Recently Added' scanner settings into the new schedules system: {}. "
@@ -1789,8 +1797,13 @@ def _migrate_to_v21(sm) -> list[str]:
             notes.append(_NO_GROUP_FOR_GPU)
         detected = [gpu for gpu in detected or [] if gpu.get("status") != "failed"]
         gpu_config = _list(stored.get("gpu_config"))
-        cpu_low, cpu_high = SETTING_INT_RANGES["cpu_threads"]
-        cpu_threads = _int_setting(stored.get("cpu_threads"), 1, cpu_low, cpu_high)
+        # More than the cap would fail the group validation and stop the app from starting.
+        raw_cpu = stored.get("cpu_threads", 1)
+        saved_cpu = whole_number_setting(raw_cpu)
+        if saved_cpu is None:
+            logger.warning("The saved CPU worker count is {!r}, not a number. Using 1 instead.", raw_cpu)
+            saved_cpu = 1
+        cpu_threads = _clamp_seeded("cpu_threads", saved_cpu, "The saved CPU worker count")
         groups = groups_from_legacy({**stored, "cpu_threads": cpu_threads, "gpu_config": gpu_config}, detected)
         configured = {str(e["device"]) for e in gpu_config if isinstance(e, dict) and e.get("device")}
         added = sorted({str(g["device"]) for g in detected if g.get("device")} - configured)
@@ -2095,13 +2108,14 @@ def _migrate_to_v25(sm) -> list[str]:
     An entry that is already readable is kept, so a retry boot or a second call changes nothing. Returns no notes:
     the offer reaches the user through its own bell card, not the "Settings migrated" card.
     """
+    from .markers.store import markers_db_file
     from .markers.versions import count_files_with_older_answers
     from .results_versions.state import seed_missing_entries
 
     def _is_pending(feature: str) -> bool:
         if feature != "intro_credits":
             return False
-        return bool(count_files_with_older_answers(os.path.join(str(sm.config_dir), "markers.db")))
+        return bool(count_files_with_older_answers(markers_db_file(str(sm.config_dir))))
 
     seed_missing_entries(sm, _is_pending)
     return []

@@ -33,7 +33,7 @@ class TestATracebackIsLogged:
         (warning,) = [r for r in records if r["level"].name == "WARNING"]
         assert warning["exception"].type is FileNotFoundError
         # loguru prints the traceback after the message.
-        assert "The traceback is below." in warning["message"]
+        assert "The app log has the traceback." in warning["message"]
 
     def test_when_a_denied_device_cant_be_inspected(self, monkeypatch, records):
         node = "/dev/dri/renderD128"

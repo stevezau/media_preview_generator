@@ -5,6 +5,7 @@ import json
 import re
 import sqlite3
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -28,7 +29,6 @@ def config_dir(tmp_path, monkeypatch):
     auth_file.chmod(0o600)
     (folder / "settings.json").write_text(json.dumps({"setup_complete": True, "log_retention_count": 9}))
     monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", str(auth_file))
-    monkeypatch.setattr("media_preview_generator.web.auth.CONFIG_DIR", str(folder))
     monkeypatch.setenv("CONFIG_DIR", str(folder))
     monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
     sm_mod.reset_settings_manager()
@@ -240,6 +240,19 @@ class TestRestore:
 
         assert resp.status_code == 200, resp.get_data(as_text=True)
         assert resp.get_json()["restored"] == list(config_backup.FULL_BACKUP_JSON_FILES)
+
+    def test_a_copy_that_fails_half_way_changes_nothing_and_leaves_no_part_of_it(self, post, config_dir, monkeypatch):
+        def full_disk_half_way(src, dst, **_kwargs):
+            Path(dst).write_bytes(Path(src).read_bytes()[:5])
+            raise OSError("No space left on device")
+
+        live = (config_dir / "auth.json").read_bytes()
+        monkeypatch.setattr("media_preview_generator.utils.shutil.copy2", full_disk_half_way)
+
+        _restore(post, {"auth.json": _json_bytes({"token": TOKEN_BACKUP})})
+
+        assert (config_dir / "auth.json").read_bytes() == live
+        assert not list(config_dir.glob("auth.json*.tmp"))
 
     def test_restored_files_are_private(self, post, config_dir):
         resp = _restore(post, _backup_entries())

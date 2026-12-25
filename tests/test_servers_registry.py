@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from media_preview_generator.config import derive_legacy_plex_view
 from media_preview_generator.servers import (
     Library,
     PlexServer,
@@ -235,7 +236,7 @@ class TestServerRegistryFromSettings:
                     "auth": {"method": "token", "token": "t-xyz"},
                     "verify_ssl": True,
                     "timeout": 15,
-                    "output": {"plex_config_folder": "/plex", "frame_interval": 5},
+                    "output": {"plex_config_folder": "/plex"},
                     "libraries": [
                         {"id": "1", "name": "Movies", "remote_paths": ["/m"], "enabled": True},
                         {"id": "2", "name": "TV", "remote_paths": ["/tv"], "enabled": False},
@@ -255,7 +256,6 @@ class TestServerRegistryFromSettings:
         assert plex._config.plex_verify_ssl is True
         assert plex._config.plex_timeout == 15
         assert plex._config.plex_config_folder == "/plex"
-        assert plex._config.plex_bif_frame_interval == 5
         # Only enabled libraries flow through to the id list.
         assert plex._config.plex_library_ids == ["1"]
 
@@ -367,3 +367,14 @@ class TestFindOwningServers:
 
         no_match = registry.find_owning_servers("/elsewhere/Foo.mkv")
         assert no_match == []
+
+
+@pytest.mark.parametrize(("stored", "expected"), [("false", False), ("true", True), (False, False), ("ture", True)])
+def test_a_certificate_check_saved_as_text_is_read_as_written(stored, expected):
+    """``bool("false")`` is True: a hand-edited file or an old scripted save must not switch the check back on."""
+    entry = {"id": "p1", "type": "plex", "url": "https://plex:32400", "auth": {"token": "t"}, "verify_ssl": stored}
+
+    (server,) = ServerRegistry.from_settings([entry]).configs()
+
+    assert server.verify_ssl is expected
+    assert derive_legacy_plex_view([entry])["plex_verify_ssl"] is expected

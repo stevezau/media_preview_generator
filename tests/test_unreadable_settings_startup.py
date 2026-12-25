@@ -29,7 +29,7 @@ def _make_app(tmp_path):
 def _isolated_auth(tmp_path, monkeypatch):
     monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
     monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", str(tmp_path / "auth.json"))
-    monkeypatch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
     from media_preview_generator.web.routes import clear_gpu_cache
 
     clear_gpu_cache()

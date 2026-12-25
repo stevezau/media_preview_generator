@@ -253,26 +253,6 @@ def test_saving_a_plex_field_reads_the_server_list_under_the_settings_lock(clien
     assert get_settings_manager().get("media_servers")[0]["url"] == "http://new:32400"
 
 
-def test_a_new_thumbnail_interval_is_copied_to_servers_under_the_settings_lock(client, auth_headers, monkeypatch):
-    _seed(_server("plex-a", "TOKEN-A"))
-    settings = get_settings_manager()
-    held: list[bool] = []
-    update = settings.update
-
-    def recording_update(values: dict) -> None:
-        if list(values) == ["media_servers"]:
-            held.append(_lock_is_held())
-        update(values)
-
-    monkeypatch.setattr(settings, "update", recording_update)
-
-    response = client.post("/api/settings", headers=auth_headers, json={"thumbnail_interval": 7})
-
-    assert response.status_code == 200
-    assert held == [True]
-    assert settings.get("media_servers")[0]["output"]["frame_interval"] == 7
-
-
 def test_the_token_comes_from_the_global_setting_only_without_a_server_entry(monkeypatch):
     from media_preview_generator.web.routes.api_plex_webhook import server_token
 

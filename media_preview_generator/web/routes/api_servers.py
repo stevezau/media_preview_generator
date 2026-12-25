@@ -30,7 +30,7 @@ from ...servers import (
     server_config_from_dict,
     server_config_to_dict,
 )
-from ...utils import redact_secrets
+from ...utils import parse_bool, redact_secrets
 from ..auth import setup_or_auth_required
 from ..settings_manager import get_settings_manager, saved_server
 from . import api
@@ -51,8 +51,6 @@ VOICE_CHECK_FAILED = "Couldn't check voice activity. Check the Plex connection, 
 
 _SECRET_AUTH_KEYS = ("token", "api_key", "password", "access_token")
 _REDACTED_PLACEHOLDER = "***REDACTED***"
-# The longest interval between thumbnails the Settings page accepts.
-_MAX_FRAME_INTERVAL_S = 60
 
 
 def _redact_auth(entry: dict) -> dict:
@@ -381,9 +379,6 @@ def _validate_output(output: object, stored: dict, type_value: str) -> str:
     width = changed.get("width", 1)
     if type(width) is not int or width < 1:
         return "output.width must be a whole number of pixels, 1 or more"
-    interval = changed.get("frame_interval", 1)
-    if type(interval) is not int or not 1 <= interval <= _MAX_FRAME_INTERVAL_S:
-        return f"output.frame_interval must be a whole number of seconds from 1 to {_MAX_FRAME_INTERVAL_S}"
     # The BIF publisher writes into the Plex config folder, so a typo or a missing mount is caught here.
     folder = str(changed.get("plex_config_folder") or "").strip() if type_value == "plex" else ""
     if not folder:
@@ -532,9 +527,9 @@ def _output_block(data: dict, base: dict, type_value: str) -> dict:
         output = {**stored, **posted}
     else:
         output = posted
-    # The global thumbnail interval is the source of truth for an entry that names none of its own.
-    if isinstance(output, dict) and "frame_interval" not in output:
-        output = {**output, "frame_interval": get_settings_manager().thumbnail_interval}
+    # Frames are taken at the global thumbnail interval, so a server has none of its own to save.
+    if isinstance(output, dict):
+        output = {key: value for key, value in output.items() if key != "frame_interval"}
     error = _validate_output(output, stored, type_value)
     if error:
         raise _InvalidPayload(error)
@@ -555,7 +550,7 @@ def _connection_flags(data: dict, base: dict) -> tuple[bool, bool, int]:
     for key in ("enabled", "verify_ssl"):
         if key in data and not isinstance(data[key], bool):
             raise _InvalidPayload(f"{key} must be true or false")
-        flags[key] = bool(data.get(key, base.get(key, True)))
+        flags[key] = parse_bool(data.get(key, base.get(key, True)), True)
 
     posted = data.get("timeout")
     if posted == "":

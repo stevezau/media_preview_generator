@@ -705,7 +705,7 @@ async function saveQuietHours() {
             }
             return;
         }
-        if (enabled && w.start === w.end) {
+        if (w.start === w.end) {
             if (typeof showToast === 'function') {
                 showToast('Pause schedule', 'Window #' + (i + 1) + ": Pause and Resume can't be the same time.", 'warning');
             }

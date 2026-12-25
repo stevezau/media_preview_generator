@@ -206,7 +206,6 @@ _NON_MEDIA_EXTS: frozenset[str] = frozenset(
 
 # Library kinds that hold movies: Plex's section METADATA_TYPE and Emby/Jellyfin's CollectionType.
 MOVIE_LIBRARY_KINDS: frozenset[str] = frozenset({"movie", "movies"})
-_MOVIE_LIBRARY_KINDS = MOVIE_LIBRARY_KINDS
 
 
 def _emby_sidecar_sizes(registry: ServerRegistry) -> frozenset[tuple[int, int]]:
@@ -1011,7 +1010,7 @@ def _in_movie_library(canonical_path: str, configs: list[ServerConfig]) -> bool:
     kinds = {
         kind_by_library.get((m.server_id, m.library_id), "") for m in find_library_matches(canonical_path, configs)
     }
-    return bool(kinds) and kinds <= _MOVIE_LIBRARY_KINDS
+    return bool(kinds) and kinds <= MOVIE_LIBRARY_KINDS
 
 
 def _air_date(file_name: str) -> tuple[str, str, str] | None:
@@ -2280,9 +2279,7 @@ def _process_canonical_path_previews(
                 logger.exception(
                     "Could not extract preview frames from {} ({}: {}). "
                     "The file is marked failed. It may be damaged, use an unsupported codec, or hit a crash in "
-                    "FFmpeg's hardware acceleration. "
-                    + JOB_CONTINUES
-                    + " The traceback above shows the failure. If it keeps "
+                    "FFmpeg's hardware acceleration. " + JOB_CONTINUES + " The app log has the traceback. If it keeps "
                     "happening on the same file, turn hardware acceleration off in Settings → Processing options → GPU device tuning.",
                     canonical_path,
                     type(exc).__name__,

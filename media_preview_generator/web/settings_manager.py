@@ -6,7 +6,6 @@ configuration.  Migration/upgrade logic lives in ``upgrade.py``.
 """
 
 import copy
-import os
 import threading
 import uuid
 from collections.abc import Callable, Iterator
@@ -16,7 +15,7 @@ from typing import Any, TypedDict
 
 from loguru import logger
 
-from ..utils import atomic_write_bytes
+from ..utils import atomic_write_bytes, get_config_dir
 from .state_files import check_shape, newest_readable_backup, read_state_file
 
 # Present (True) only while processing is paused because a settings save left no workers.
@@ -72,7 +71,7 @@ class SettingsManager:
     def __init__(self, config_dir: str | None = None):
         """Initialize settings manager with config directory."""
         if config_dir is None:
-            config_dir = os.environ.get("CONFIG_DIR", "/config")
+            config_dir = get_config_dir()
         self.config_dir = Path(config_dir)
         self.settings_file = self.config_dir / "settings.json"
         self.client_id_file = self.config_dir / "client_id"

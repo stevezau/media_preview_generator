@@ -141,3 +141,43 @@ class TestLibraryPicker:
 
         (saved,) = [body for body in mocks.settings_saved if "plex_url" in body]
         assert saved["plex_name"] == "Attic Plex"
+
+
+@pytest.mark.e2e
+class TestSignInWithPlex:
+    def test_the_signed_in_token_lists_the_servers_and_is_saved(self, wizard_page: Page, app_url_wizard: str) -> None:
+        """Without the token in the save, the Plex server is stored with none and nothing can sign in to it."""
+        server_tokens: list[str | None] = []
+        posts: list[dict] = []
+        pin = {"id": 1, "code": "x", "auth_url": "about:blank", "authenticated": True, "auth_token": "signed-in"}
+        server = {"name": "Loft", "machine_id": "bbb", "host": "192.168.1.11", "port": 32400, "ssl": False,
+                  "local": True, "uri": "http://192.168.1.11:32400", "owned": True}  # fmt: skip
+
+        def servers(route: Route) -> None:
+            server_tokens.append(route.request.headers.get("x-plex-token"))
+            _fulfill_json(route, {"servers": [server]})
+
+        def settings(route: Route) -> None:
+            if route.request.method != "POST":
+                route.continue_()
+                return
+            posts.append(route.request.post_data_json)
+            _fulfill_json(route, {"success": True})
+
+        wizard_page.route("**/api/plex/auth/pin**", lambda route: _fulfill_json(route, pin))
+        wizard_page.route("**/api/plex/servers", servers)
+        wizard_page.route("**/api/settings", settings)
+        mock_plex_libraries(wizard_page)
+
+        wizard_page.goto(app_url_wizard + "/setup")
+        wizard_page.locator('.wizard-vendor-btn[data-vendor="plex"]').click()
+        wizard_page.locator("#plexSignInBtn").click()
+        expect(wizard_page.locator("#step1Next")).to_be_enabled(timeout=10000)
+        wizard_page.locator("#step1Next").click()
+        wizard_page.locator("#serverSelect").select_option(index=1)
+        wizard_page.locator(".library-card").first.click()
+        wizard_page.locator("#step2Next").click()
+
+        expect(wizard_page.locator('div.setup-step[data-step="3"]')).to_have_class("setup-step active")
+        assert server_tokens[0] == "signed-in"
+        assert posts[0]["plex_token"] == "signed-in"

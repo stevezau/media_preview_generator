@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from loguru import logger
 
 from ..results_versions import store
+from ..utils import get_config_dir
 from .plex_db import AudioStream
 
 _lock = threading.Lock()
@@ -38,7 +39,7 @@ CREATE TABLE IF NOT EXISTS undecodable_streams (
 
 def db_path() -> str:
     """Where the store lives: ``<CONFIG_DIR>/loudness.db``."""
-    return os.path.join(os.environ.get("CONFIG_DIR", "/config"), "loudness.db")
+    return os.path.join(get_config_dir(), "loudness.db")
 
 
 @functools.cache

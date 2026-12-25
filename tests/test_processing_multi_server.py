@@ -1419,6 +1419,10 @@ class TestCrossServerBifReuse:
     regardless of when it was created, as long as the files are the same."
     """
 
+    @pytest.fixture(autouse=True)
+    def _five_second_interval(self, set_frame_interval):
+        set_frame_interval(5)
+
     @staticmethod
     def _write_real_bif(path: Path, frames: list[bytes], *, interval_ms: int, timestamp_step: int = 1) -> None:
         """Write a minimally valid BIF that round-trips through unpack_bif_to_jpegs.
@@ -1448,7 +1452,9 @@ class TestCrossServerBifReuse:
             for frame in frames:
                 f.write(frame)
 
-    def test_emby_existing_bif_feeds_jellyfin_without_running_ffmpeg(self, mock_config_for_processing, tmp_path):
+    def test_emby_existing_bif_feeds_jellyfin_without_running_ffmpeg(
+        self, mock_config_for_processing, tmp_path, set_frame_interval
+    ):
         """Two publishers: Emby has a fresh BIF, Jellyfin doesn't have a
         manifest. The BIF reuse helper must unpack Emby's BIF for the
         Jellyfin publish so generate_images is NEVER called.
@@ -1475,6 +1481,7 @@ class TestCrossServerBifReuse:
             real_frames.append(buf.getvalue())
         self._write_real_bif(existing_bif, real_frames, interval_ms=10_000)
         mock_config_for_processing.plex_bif_frame_interval = 10
+        set_frame_interval(10)
         # Force the source mtime to NOT be newer than the BIF; otherwise
         # outputs_fresh_for_source can return False on systems where
         # _seed_canonical_file's touch happens after our BIF write.
@@ -1616,14 +1623,13 @@ class TestCrossServerBifReuse:
                     output={
                         "adapter": "plex_bundle",
                         "plex_config_folder": str(tmp_path / "plexcfg"),
-                        "frame_interval": 5,
                     },
                 ),
                 _server_config(
                     server_id="emby-1",
                     server_type=ServerType.EMBY,
                     libraries=[library],
-                    output={"adapter": "emby_sidecar", "width": 320, "frame_interval": 5},
+                    output={"adapter": "emby_sidecar", "width": 320},
                 ),
             ],
         )

@@ -572,6 +572,30 @@ class TestGetConfigDir:
 
         assert get_config_dir() == folder
 
+    def test_every_store_in_it_reads_a_blank_variable_the_same_way(self, monkeypatch):
+        from media_preview_generator.library_health.markers_db import markers_db_path
+        from media_preview_generator.loudness import plex_db, undecodable
+        from media_preview_generator.voice import written
+        from media_preview_generator.web import webhooks
+
+        monkeypatch.setenv("CONFIG_DIR", "")
+
+        paths = [
+            markers_db_path(),
+            plex_db.write_log_path(),
+            undecodable.db_path(),
+            written.db_path(),
+            str(webhooks._history_file_path()),
+        ]
+
+        assert paths == [
+            "/config/markers.db",
+            "/config/loudness-writes.jsonl",
+            "/config/loudness.db",
+            "/config/voice.db",
+            "/config/webhook_history.json",
+        ]
+
 
 class TestParseBool:
     @pytest.mark.parametrize("default", [True, False])
@@ -797,6 +821,18 @@ class TestAtomicJsonSaveWithBackup:
             monkeypatch.setenv("CONFIG_BACKUP_KEEP", env)
 
         assert utils._backup_retention() == expected
+
+    def test_a_backup_limit_that_cannot_be_read_is_warned_about(self, monkeypatch, loguru_caplog):
+        from media_preview_generator import utils
+
+        manager = MagicMock(get=MagicMock(side_effect=OSError("disk")))
+        monkeypatch.setattr("media_preview_generator.web.settings_manager.peek_settings_manager", lambda: manager)
+        monkeypatch.delenv("CONFIG_BACKUP_KEEP", raising=False)
+
+        assert utils._backup_retention() == 10
+
+        (record,) = [r for r in loguru_caplog.records if r.levelname == "WARNING"]
+        assert "config_backup_keep" in record.getMessage()
 
     def test_legacy_single_bak_is_not_disturbed(self, tmp_path):
         """A legacy plain .bak from an older app version stays alongside the new

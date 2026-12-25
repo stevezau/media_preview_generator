@@ -10,10 +10,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from dotenv import load_dotenv
 from loguru import logger
 
-from ..utils import is_docker_environment
+from ..utils import get_config_dir, is_docker_environment, parse_bool
 from .limits import MAX_CPU_THREADS as MAX_CPU_THREADS
 from .limits import VALID_LOG_LEVELS
 from .paths import (  # noqa: F401
@@ -22,11 +21,10 @@ from .paths import (  # noqa: F401
     get_path_mapping_pairs,
     is_path_excluded,
     legacy_settings_to_path_mappings,
-    local_path_to_webhook_aliases,
+    media_mount_issues,
     normalize_exclude_paths,
     normalize_path_mappings,
     path_to_canonical_local,
-    plex_path_to_local,
     split_library_selectors,
 )
 from .validation import (  # noqa: F401
@@ -44,23 +42,26 @@ from .validation import (  # noqa: F401
 )
 
 # When both are installed we always prefer the Jellyfin build.
-_JELLYFIN_FFMPEG_PATH = "/usr/lib/jellyfin-ffmpeg/ffmpeg"
+JELLYFIN_FFMPEG_PATH = "/usr/lib/jellyfin-ffmpeg/ffmpeg"
 
 # Seconds between frames when none is saved: the interval most BIF files use (Emby's ``<name>-320-10.bif``).
 DEFAULT_FRAME_INTERVAL = 10
 # Thumbnail width in pixels when a server saves none: Emby's default, the 320 in the same file name.
 DEFAULT_PREVIEW_WIDTH = 320
 
+# The processing orders a job can ask for ("default" keeps the order the server lists files in).
+SORT_ORDERS = ("default", "newest", "oldest", "random")
 
-def _resolve_ffmpeg_path() -> str | None:
+
+def resolve_ffmpeg_path() -> str | None:
     """Pick the FFmpeg binary to use.
 
     Returns the path to jellyfin-ffmpeg when installed and executable,
     otherwise whatever ``ffmpeg`` resolves to via ``PATH``.  ``None``
     means no working FFmpeg was found.
     """
-    if os.path.isfile(_JELLYFIN_FFMPEG_PATH) and os.access(_JELLYFIN_FFMPEG_PATH, os.X_OK):
-        return _JELLYFIN_FFMPEG_PATH
+    if os.path.isfile(JELLYFIN_FFMPEG_PATH) and os.access(JELLYFIN_FFMPEG_PATH, os.X_OK):
+        return JELLYFIN_FFMPEG_PATH
     return shutil.which("ffmpeg")
 
 
@@ -248,22 +249,19 @@ def _global_frame_interval(read: Callable[[str], Any]) -> int:
             return int(value)
         except (TypeError, ValueError):
             logger.debug("Ignoring the saved {}: {!r} isn't a number", key, value)
-    return get_setting({}, "", "PLEX_BIF_FRAME_INTERVAL", DEFAULT_FRAME_INTERVAL, int)
+    return DEFAULT_FRAME_INTERVAL
 
 
-def resolve_frame_interval(server_output: dict | None) -> int:
-    """Resolve a server entry's effective frame interval, in seconds.
+def resolve_frame_interval(server_output: dict | None = None) -> int:
+    """The seconds between frames, the same for every server: what ``load_config`` extracts at.
 
     Args:
-        server_output: The server's ``output`` settings. A valid ``frame_interval`` there wins over the global one.
+        server_output: A server's ``output`` settings. Nothing in them changes the answer: a ``frame_interval`` an
+            older version stored there would label previews with an interval their frames weren't taken at.
 
     Returns:
-        That value, else the global interval ``load_config`` extracts at. Always at least 1: callers divide by it.
+        The global interval. Always at least 1: callers divide by it.
     """
-    if isinstance(server_output, dict):
-        val = server_output.get("frame_interval")
-        if isinstance(val, int) and val > 0:
-            return val
     try:
         # Imported here: servers/plex.py and processing/multi_server.py must not import web/ at module load.
         from ..web.settings_manager import get_settings_manager
@@ -340,7 +338,7 @@ def get_cached_config():
 
     """
     global _cached_config, _cached_config_mtime
-    settings_path = os.path.join(os.environ.get("CONFIG_DIR", "/config"), "settings.json")
+    settings_path = os.path.join(get_config_dir(), "settings.json")
     mtime = os.path.getmtime(settings_path) if os.path.exists(settings_path) else 0.0
     if _cached_config is not None and _cached_config_mtime == mtime:
         return _cached_config
@@ -421,7 +419,7 @@ def derive_legacy_plex_view(media_servers: list, server_id: str | None = None) -
     if token:
         view["plex_token"] = token
     if "verify_ssl" in plex_entry:
-        view["plex_verify_ssl"] = bool(plex_entry["verify_ssl"])
+        view["plex_verify_ssl"] = parse_bool(plex_entry["verify_ssl"], True)
     if "timeout" in plex_entry:
         try:
             view["plex_timeout"] = int(plex_entry["timeout"])
@@ -446,12 +444,11 @@ def derive_legacy_plex_view(media_servers: list, server_id: str | None = None) -
     return view
 
 
-def load_config(*, log_validation_errors: bool = True) -> Config:
+def load_config(*, log_validation_errors: bool = True, server_id: str | None = None) -> Config:
     """Load and validate configuration from settings.json.
 
     ``upgrade._migrate_env_vars`` copies the documented environment variables into settings.json once, on the first
-    start. A setting missing there gets its default, but the Plex connection and libraries, the worker and FFmpeg
-    thread counts, the thumbnail interval and the temp folder read their variable before that.
+    start. They aren't read here: a setting missing from settings.json gets its default.
 
     Within settings.json, when a Plex entry exists in ``media_servers``,
     its fields take precedence over the legacy flat ``plex_*`` keys —
@@ -466,6 +463,9 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
             (e.g. webhook router falling back to a minimal shim) should
             pass ``False`` so a non-Plex deployment doesn't spam ERROR
             lines on every webhook.
+        server_id: The server a job or webhook is pinned to. Its Plex entry supplies the ``plex_*`` settings,
+            libraries, path mappings and excluded paths. None, or an id that isn't an enabled Plex server, means the
+            first enabled Plex entry.
 
     Returns:
         Validated configuration object.
@@ -477,8 +477,6 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
             valid Config is returned so the web UI remains usable.
 
     """
-    # Load .env file so environment variables are available
-    load_dotenv()
     # Try to load settings from settings.json (UI-configured settings)
     ui_settings = {}
     try:
@@ -489,20 +487,20 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
         if ui_settings:
             logger.debug("Loaded {} settings from settings.json", len(ui_settings))
     except Exception as e:
-        logger.debug("Could not load settings.json: {}", e)
+        logger.warning("Could not load settings.json, so default settings are used: {}", e)
 
     # Overlay the derived per-server Plex view on top of the legacy flat keys
-    # so reads prefer media_servers[0] when it exists (without the legacy keys
+    # so reads prefer the server's own entry when it exists (without the legacy keys
     # being removed yet — they're still the back-compat fallback).
-    plex_view = derive_legacy_plex_view(ui_settings.get("media_servers") or [])
+    plex_view = derive_legacy_plex_view(ui_settings.get("media_servers") or [], server_id=server_id)
     if plex_view:
         ui_settings = {**ui_settings, **plex_view}
 
-    def get_value(settings_key: str, default: Any, value_type: type = str, *, env_key: str = "") -> Any:
-        return get_setting(ui_settings, settings_key, env_key, default, value_type)
+    def get_value(settings_key: str, default: Any, value_type: type = str) -> Any:
+        return get_setting(ui_settings, settings_key, default, value_type)
 
-    plex_url = get_value("plex_url", "", env_key="PLEX_URL")
-    plex_token = get_value("plex_token", "", env_key="PLEX_TOKEN")
+    plex_url = get_value("plex_url", "")
+    plex_token = get_value("plex_token", "")
     plex_timeout = get_value("plex_timeout", 60, int)
     plex_verify_ssl = get_value("plex_verify_ssl", True, bool)
 
@@ -514,14 +512,10 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
         plex_libraries = selected_titles
         plex_library_ids = selected_ids or None
     else:
-        plex_libraries_raw = get_value("selected_libraries", "", env_key="PLEX_LIBRARIES")
+        plex_libraries_raw = get_value("selected_libraries", "")
         plex_libraries = [library.strip().lower() for library in plex_libraries_raw.split(",") if library.strip()]
 
-    plex_config_folder = get_value(
-        "plex_config_folder",
-        "/path_to/plex/Library/Application Support/Plex Media Server",
-        env_key="PLEX_CONFIG_FOLDER",
-    )
+    plex_config_folder = get_value("plex_config_folder", "/path_to/plex/Library/Application Support/Plex Media Server")
     plex_local_videos_path_mapping = get_value("plex_local_videos_path_mapping", "")
     plex_videos_path_mapping = get_value("plex_videos_path_mapping", "")
 
@@ -550,10 +544,10 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
         enabled_ffmpeg = [entry.get("ffmpeg_threads", 2) for entry in gpu_config if entry.get("enabled", True)]
         ffmpeg_threads = max(enabled_ffmpeg) if enabled_ffmpeg else 2
     else:
-        gpu_threads = get_value("gpu_threads", 1, int, env_key="GPU_THREADS")
-        ffmpeg_threads = get_value("ffmpeg_threads", 2, int, env_key="FFMPEG_THREADS")
+        gpu_threads = get_value("gpu_threads", 1, int)
+        ffmpeg_threads = get_value("ffmpeg_threads", 2, int)
 
-    cpu_threads = get_value("cpu_threads", 1, int, env_key="CPU_THREADS")
+    cpu_threads = get_value("cpu_threads", 1, int)
     worker_groups = None
     # Workers on nodes: not in gpu_threads / cpu_threads (those size this app's own pool), but they run jobs.
     node_workers = 0
@@ -573,7 +567,7 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
     elif scan_workers > 256:
         scan_workers = 256
 
-    tmp_folder = get_value("tmp_folder", tempfile.gettempdir(), env_key="TMP_FOLDER")
+    tmp_folder = get_value("tmp_folder", tempfile.gettempdir())
 
     log_level = get_value("log_level", "INFO").upper()
 
@@ -586,11 +580,10 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
         validation_errors.append(f"The log level must be one of {', '.join(VALID_LOG_LEVELS)} (it is {log_level}).")
 
     # Validate sort_by
-    valid_sort_by = ["default", "newest", "oldest", "random"]
-    if sort_by not in valid_sort_by:
-        validation_errors.append(f"The processing order must be one of {', '.join(valid_sort_by)} (it is {sort_by}).")
+    if sort_by not in SORT_ORDERS:
+        validation_errors.append(f"The processing order must be one of {', '.join(SORT_ORDERS)} (it is {sort_by}).")
 
-    ffmpeg_path = _resolve_ffmpeg_path()
+    ffmpeg_path = resolve_ffmpeg_path()
     if not ffmpeg_path:
         message = (
             "FFmpeg is not installed (or not on the system PATH). This app cannot generate any previews without it. "
@@ -660,7 +653,7 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
     )
     if has_plex_server or not raw_media_servers:
         # Once media_servers exists it is the only source of truth. The legacy
-        # plex_url/plex_token globals and PLEX_* env vars can outlive a deleted
+        # plex_url/plex_token globals can outlive a deleted
         # Plex server (Sign in with Plex writes a flat plex_token), so they must
         # not force Plex validation on an Emby/Jellyfin-only install (#459).
         # No media_servers at all = fresh install; the Plex-first wizard wants it.
@@ -737,11 +730,8 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
         ffmpeg_path=ffmpeg_path,
         log_level=log_level,
         plex_library_ids=plex_library_ids,
-        # server_display_name intentionally NOT set here — load_config()
-        # always projects from media_servers[0] (no server_id param), so
-        # surfacing that name on the returned Config would be misleading
-        # for any job pinned to a non-first Plex server. job_runner sets
-        # this field explicitly per-job after looking up the right entry.
+        # server_display_name intentionally NOT set here: a job pinned to an Emby or Jellyfin server still gets the
+        # first Plex entry's settings, so that name would be wrong. job_runner sets it per job.
         server_display_name=None,
     )
 

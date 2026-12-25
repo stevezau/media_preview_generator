@@ -26,7 +26,7 @@ _HIT_PATH = f"{_HIT_LIBRARY_REMOTE_PATH}/Test Movie H264 (2024)/Test Movie H264 
 
 
 @pytest.fixture
-def jellyfin_under_test():
+def jellyfin_under_test(set_frame_interval):
     url = os.environ.get("JELLYFIN_URL", "http://fake-jellyfin.local:8096")
     token = os.environ.get("JELLYFIN_TOKEN", "fake-token")
     user_id = os.environ.get("JELLYFIN_USER_ID", "")
@@ -47,8 +47,9 @@ def jellyfin_under_test():
         # Use non-default output settings so the L1 contract test
         # asserts the params reflect adapter config, not hardcoded
         # defaults.
-        output={"adapter": "jellyfin_trickplay", "width": 480, "frame_interval": 5},
+        output={"adapter": "jellyfin_trickplay", "width": 480},
     )
+    set_frame_interval(5)
     return JellyfinServer(cfg)
 
 

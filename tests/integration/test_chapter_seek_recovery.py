@@ -18,7 +18,7 @@ import pytest
 from PIL import Image, ImageChops
 
 from media_preview_generator.bif_reader import read_bif_frame
-from media_preview_generator.config import _resolve_ffmpeg_path
+from media_preview_generator.config import resolve_ffmpeg_path
 from media_preview_generator.output.plex_hash import calculate_plex_hash, get_source_fingerprint
 from media_preview_generator.processing import chapters
 from media_preview_generator.processing.generator import generate_bif
@@ -77,7 +77,7 @@ def _damage_index(source: Path, destination: Path, kind: str) -> None:
 
 @pytest.fixture
 def synthetic_movie(tmp_path):
-    ffmpeg = _resolve_ffmpeg_path()
+    ffmpeg = resolve_ffmpeg_path()
     if not ffmpeg:
         pytest.skip("Real FFmpeg is required for this integration proof")
     source = tmp_path / "valid.mkv"

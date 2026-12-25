@@ -1181,6 +1181,20 @@ class TestSchedulePersistence:
         assert s["id"] in registered_ids
         assert f"{s['id']}__stop" in registered_ids, f"stop-cron missing after restart; got {registered_ids}"
 
+    def test_a_damaged_jobstore_is_replaced_and_the_schedules_come_back(
+        self, start_scheduler_manager, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr("media_preview_generator.web.scheduler.SQLAlchemyJobStore", SQLAlchemyJobStore)
+        manager1 = start_scheduler_manager()
+        schedule = manager1.create_schedule(name="kept", cron_expression="0 1 * * *")
+        manager1.stop()
+        (tmp_path / "config" / "scheduler.db").write_bytes(b"this is not a database, " * 200)
+
+        manager2 = start_scheduler_manager()
+
+        assert schedule["id"] in {job.id for job in manager2.scheduler.get_jobs()}
+        assert list((tmp_path / "config").glob("scheduler.db.corrupt-*"))
+
     def test_a_restart_on_a_kept_jobstore_keeps_each_job_once_and_drops_orphans(
         self, start_scheduler_manager, tmp_path, monkeypatch
     ):

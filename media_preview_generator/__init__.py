@@ -45,6 +45,3 @@ def _get_version() -> str:
 
 
 __version__ = _get_version()
-
-__author__ = "stevezau"
-__description__ = "Generate video preview thumbnails for Plex, Emby and Jellyfin"

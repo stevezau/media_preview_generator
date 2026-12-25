@@ -24,7 +24,7 @@ from typing import Any
 
 from loguru import logger
 
-from ...utils import atomic_json_save
+from ...utils import atomic_json_save, get_config_dir
 from ..protocol import KEY_MAX_LEN, sendable_key
 from .nodelog import SECRET_EXTRA
 
@@ -209,11 +209,6 @@ class NodeIdentity:
         return f"NodeIdentity(id={self.id!r}, name={self.name!r}, key_source={self.key_source!r})"
 
 
-def default_config_dir() -> str:
-    """``CONFIG_DIR``, or ``/config`` (the image's volume)."""
-    return os.environ.get("CONFIG_DIR", "").strip() or "/config"
-
-
 def check_key(key: str, source: str, *, min_length: int = 0) -> str:
     """A key this node may use, refused at start rather than by a 401 on every request.
 
@@ -386,7 +381,7 @@ def load_identity(config_dir: str | None = None, *, key: str | None = None) -> N
     """Read (or create on first start) this node's identity.
 
     Args:
-        config_dir: Where ``node.json`` lives (default :func:`default_config_dir`).
+        config_dir: Where ``node.json`` lives (default :func:`~media_preview_generator.utils.get_config_dir`).
         key: An explicit key; wins over the environment and node.json.
 
     Returns:
@@ -396,7 +391,7 @@ def load_identity(config_dir: str | None = None, *, key: str | None = None) -> N
         SystemExit: node.json can't be read or written, or the key isn't printable ASCII, is a docs example, or
             (from ``NODE_KEY``) is shorter than :data:`MIN_KEY_LENGTH`.
     """
-    folder = config_dir or default_config_dir()
+    folder = config_dir or get_config_dir()
     stored = _load_or_create(folder)
     name = os.environ.get("NODE_NAME", "").strip() or socket.gethostname()
     if key is not None:

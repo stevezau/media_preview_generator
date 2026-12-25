@@ -660,7 +660,8 @@ def _backup_limit(key: str, env: str, default: int) -> int:
         sm = peek_settings_manager()
         if sm is not None:
             raw = sm.get(key)
-    except Exception:
+    except Exception as exc:
+        logger.warning("Couldn't read the {} setting, so {} or its default is used: {}", key, env, exc)
         raw = None
     if raw in (None, ""):
         raw = os.environ.get(env, str(default))

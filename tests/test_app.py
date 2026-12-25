@@ -350,7 +350,6 @@ class TestWsgiModule:
         # retarget it — we must monkeypatch the attribute directly.
         from media_preview_generator.web import auth as _auth_mod
 
-        monkeypatch.setattr(_auth_mod, "CONFIG_DIR", str(config_dir))
         monkeypatch.setattr(_auth_mod, "AUTH_FILE", str(config_dir / "auth.json"))
 
         # Force a fresh import — if a previous test (or our own re-run)

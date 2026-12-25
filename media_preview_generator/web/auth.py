@@ -16,11 +16,9 @@ from typing import Any, NamedTuple
 from flask import current_app, jsonify, redirect, request, session, url_for
 from loguru import logger
 
-from ..utils import atomic_json_save, backup_file
+from ..utils import atomic_json_save, backup_file, get_config_dir
 
-# Default config directory
-CONFIG_DIR = os.environ.get("CONFIG_DIR", "/config")
-AUTH_FILE = os.path.join(CONFIG_DIR, "auth.json")
+AUTH_FILE = os.path.join(get_config_dir(), "auth.json")
 
 # Auth method constants (mirrors *arr ecosystem AuthenticationMethod convention)
 AUTH_METHOD_INTERNAL = "internal"
@@ -58,11 +56,6 @@ class _KnownToken(NamedTuple):
 _token_lock = threading.RLock()  # guards auth.json, and the two names below
 _known_token: _KnownToken | None = None
 _logged_unreadable = ""  # the auth.json already named in the log as unreadable, so one bad file is one line
-
-
-def get_config_dir() -> str:
-    """Get the configuration directory path."""
-    return CONFIG_DIR
 
 
 def generate_token() -> str:

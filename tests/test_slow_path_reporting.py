@@ -187,7 +187,7 @@ class TestResultCarriesTheInterval:
 
         with (
             patch(f"{GENERATOR}.generate_images", side_effect=fake_generate),
-            patch.object(ops, "_node_ffmpeg", return_value="/usr/bin/ffmpeg"),
+            patch.object(ops, "ffmpeg_binary", return_value="/usr/bin/ffmpeg"),
         ):
             assert ops.preview_frames(ctx, "/media/film.mkv", params)["slow_path"] is True
 

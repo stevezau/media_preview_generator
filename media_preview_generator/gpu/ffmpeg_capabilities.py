@@ -42,9 +42,9 @@ def no_answer_wait_s(failures: int) -> int:
 
 def ffmpeg_binary() -> str:
     """Return the FFmpeg binary jobs run (jellyfin-ffmpeg when installed), so probes test the same build."""
-    from ..config import _resolve_ffmpeg_path
+    from ..config import resolve_ffmpeg_path
 
-    return _resolve_ffmpeg_path() or "ffmpeg"
+    return resolve_ffmpeg_path() or "ffmpeg"
 
 
 def _get_ffmpeg_version() -> tuple[int, int, int] | None:

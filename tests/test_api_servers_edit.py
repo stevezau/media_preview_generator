@@ -165,7 +165,7 @@ class TestDeleteAndSwitch:
 
 class TestSaveValues:
     def test_output_keys_the_caller_leaves_out_are_kept(self, client, auth_headers, tmp_path):
-        _seed(_entry("plex", output={"webhook_public_url": "http://app/hook", "frame_interval": 5}))
+        _seed(_entry("plex", output={"webhook_public_url": "http://app/hook", "width": 320}))
 
         response = client.put(
             "/api/servers/s1", headers=auth_headers, json={"output": {"plex_config_folder": str(tmp_path)}}
@@ -174,15 +174,14 @@ class TestSaveValues:
         assert response.status_code == 200, response.get_json()
         assert _saved()["output"] == {
             "webhook_public_url": "http://app/hook",
-            "frame_interval": 5,
+            "width": 320,
             "plex_config_folder": str(tmp_path),
         }
 
     @pytest.mark.parametrize("server_type", TYPES)
     @pytest.mark.parametrize(
         "output",
-        ["abc", [1], {"width": "wide"}, {"width": 0}, {"frame_interval": "5"}, {"frame_interval": 61}]
-        + [{"save_with_media": "false"}],
+        ["abc", [1], {"width": "wide"}, {"width": 0}] + [{"save_with_media": "false"}],
     )
     def test_output_of_the_wrong_type_is_refused(self, client, auth_headers, server_type, output):
         _seed(_entry(server_type, output={"width": 320}))
@@ -200,15 +199,14 @@ class TestSaveValues:
 
         assert response.status_code == 200, response.get_json()
 
-    def test_interval_defaults_to_ten_when_no_global_one_is_saved(self, client, auth_headers, probe):
-        get_settings_manager().delete("thumbnail_interval")
+    def test_a_saved_frame_interval_is_dropped_by_the_next_save(self, client, auth_headers):
+        """Older versions stored one per server; nothing reads it, so a save doesn't carry it on."""
+        _seed(_entry("emby", output={"width": 320, "frame_interval": 5}))
 
-        response = client.post(
-            "/api/servers", headers=auth_headers, json={"type": "emby", "name": "E", "url": "http://e:1"}
-        )
+        response = client.put("/api/servers/s1", headers=auth_headers, json={"name": "N"})
 
-        assert response.status_code == 201
-        assert _saved()["output"]["frame_interval"] == 10
+        assert response.status_code == 200, response.get_json()
+        assert _saved()["output"] == {"width": 320}
 
     @pytest.mark.parametrize(
         "body",
@@ -222,6 +220,24 @@ class TestSaveValues:
 
         assert response.status_code == 400
         assert (_saved()["enabled"], _saved()["verify_ssl"], _saved()["timeout"]) == (True, True, 30)
+
+    def test_a_certificate_check_saved_as_text_stays_off_through_an_edit(self, client, auth_headers):
+        _seed(_entry("emby", verify_ssl="false"))
+
+        response = client.put("/api/servers/s1", headers=auth_headers, json={"name": "New"})
+
+        assert response.status_code == 200, response.get_json()
+        assert _saved()["verify_ssl"] is False
+
+    def test_fix_all_refuses_install_plugin_text(self, client, auth_headers, probe):
+        _seed(_entry("jellyfin"))
+
+        response = client.post(
+            "/api/servers/s1/trickplay-fix-all", headers=auth_headers, json={"install_plugin": "false"}
+        )
+
+        assert response.status_code == 400
+        probe.live.trickplay_fix_all.assert_not_called()
 
 
 class TestMissingFolders:

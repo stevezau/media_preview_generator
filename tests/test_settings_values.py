@@ -34,6 +34,26 @@ def _plex_servers() -> list[dict]:
     return [entry for entry in get_settings_manager().get("media_servers") or [] if entry["type"] == "plex"]
 
 
+class TestSignInTokenReachesThePlexServer:
+    """Sign in with Plex saves the token under the flat key; a server entry is what every client is built from."""
+
+    @pytest.mark.parametrize("posted", [{}, {"plex_token": "****"}], ids=["none-posted", "placeholder-posted"])
+    def test_a_plex_server_saved_without_a_token_gets_the_signed_in_one(self, save, posted):
+        get_settings_manager().plex_token = "signed-in"
+
+        assert save(plex_url="http://a:32400", **posted).status_code == 200
+
+        assert [entry["auth"].get("token") for entry in _plex_servers()] == ["signed-in"]
+
+    def test_a_server_keeps_its_own_token_over_the_signed_in_one(self, save):
+        save(plex_url="http://a:32400", plex_token="its-own")
+        get_settings_manager().plex_token = "signed-in"
+
+        assert save(plex_url="http://b:32400").status_code == 200
+
+        assert [entry["auth"]["token"] for entry in _plex_servers()] == ["its-own"]
+
+
 class TestPlexServerName:
     def test_the_posted_name_names_the_server_and_follows_a_second_pick(self, save, read):
         assert save(plex_url="http://a:32400", plex_name="Living room", plex_token="t").status_code == 200

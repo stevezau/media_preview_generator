@@ -293,7 +293,7 @@ def _test_hwaccel_functionality(
         logger.opt(exception=True).warning(
             "{} hardware-decode test failed with an unexpected error on {}. "
             "This GPU is skipped and the CPU is used instead. "
-            "The traceback is below. Paste it into a GitHub issue if you can't tell what went wrong.",
+            "The app log has the traceback. Paste it into a GitHub issue if you can't tell what went wrong.",
             hwaccel,
             device,
         )

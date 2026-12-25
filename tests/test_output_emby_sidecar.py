@@ -477,7 +477,7 @@ class TestInterruptedWriteTempsSwept:
         assert dir_link.is_symlink() and (outside_dir / "keep.jpg").read_bytes() == b"user"
 
 
-def test_every_configured_emby_servers_size_is_kept_and_other_formats_are_ignored():
+def test_every_configured_emby_servers_size_is_kept_and_other_formats_are_ignored(set_frame_interval):
     """Two Emby servers on one media folder each keep their own sidecar; a disabled one keeps its too."""
     from media_preview_generator.output import adapter_for_server
     from media_preview_generator.processing.multi_server import _emby_sidecar_sizes
@@ -485,23 +485,26 @@ def test_every_configured_emby_servers_size_is_kept_and_other_formats_are_ignore
     def _cfg(sid: str, kind: ServerType, output: dict, enabled: bool = True) -> ServerConfig:
         return ServerConfig(id=sid, type=kind, name=sid, enabled=enabled, url="http://x", auth={}, output=output)
 
+    set_frame_interval(6)
     registry = MagicMock()
     registry.configs.return_value = [
-        _cfg("emby-a", ServerType.EMBY, {"frame_interval": 6}),
-        _cfg("emby-b", ServerType.EMBY, {"width": 480, "frame_interval": 10}, enabled=False),
-        _cfg("jf", ServerType.JELLYFIN, {"width": 640, "frame_interval": 2}),
-        _cfg("plex", ServerType.PLEX, {"frame_interval": 5}),
+        _cfg("emby-a", ServerType.EMBY, {}),
+        _cfg("emby-b", ServerType.EMBY, {"width": 480}, enabled=False),
+        _cfg("jf", ServerType.JELLYFIN, {"width": 640}),
+        _cfg("plex", ServerType.PLEX, {}),
     ]
 
     sizes = _emby_sidecar_sizes(registry)
 
-    assert sizes == frozenset({(320, 6), (480, 10)})
+    assert sizes == frozenset({(320, 6), (480, 6)})
     adapter = adapter_for_server(registry.configs.return_value[0], sizes)
     assert isinstance(adapter, EmbyBifAdapter)
     assert adapter._keep_sizes == sizes
 
 
-def test_two_emby_servers_on_one_folder_keep_each_others_sidecars_through_a_real_publish(mock_config, tmp_path):
+def test_two_emby_servers_on_one_folder_keep_each_others_sidecars_through_a_real_publish(
+    mock_config, tmp_path, set_frame_interval
+):
     """Without the configured sizes reaching the adapters, each server's publish would delete the other's sidecar and
     every scan would make both again. A size no server uses any more is still removed."""
     from unittest.mock import patch
@@ -512,6 +515,7 @@ def test_two_emby_servers_on_one_folder_keep_each_others_sidecars_through_a_real
 
     mock_config.working_tmp_folder = str(tmp_path / "tmp")
     mock_config.plex_bif_frame_interval = 6
+    set_frame_interval(6)
     folder = tmp_path / "data" / "movies" / "Test (2024)"
     media_file = seed_canonical_file(folder)
     stale = folder / "Test (2024)-480-10.bif"
@@ -524,9 +528,9 @@ def test_two_emby_servers_on_one_folder_keep_each_others_sidecars_through_a_real
                 server_id=sid,
                 server_type=ServerType.EMBY,
                 libraries=libraries,
-                output={"adapter": "emby_sidecar", "width": 320, "frame_interval": interval},
+                output={"adapter": "emby_sidecar", "width": width},
             )
-            for sid, interval in (("emby-a", 10), ("emby-b", 6))
+            for sid, width in (("emby-a", 320), ("emby-b", 480))
         ]
     )
 
@@ -538,6 +542,6 @@ def test_two_emby_servers_on_one_folder_keep_each_others_sidecars_through_a_real
         result = process_canonical_path(canonical_path=str(media_file), registry=registry, config=mock_config)
 
     assert result.status is MultiServerStatus.PUBLISHED
-    assert (folder / "Test (2024)-320-10.bif").is_file()
     assert (folder / "Test (2024)-320-6.bif").is_file()
+    assert (folder / "Test (2024)-480-6.bif").is_file()
     assert not stale.exists()

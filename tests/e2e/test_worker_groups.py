@@ -203,6 +203,24 @@ def test_group_refresh_preserves_worker_nodes_and_per_job_pause_occupancy(
     assert group_api["state"]["capacity"]["groups"][0]["available"] == 0
 
 
+def test_equal_pause_times_are_refused_with_the_schedule_switched_off(authed_page: Page, app_url: str, group_api: dict):
+    """The server refuses such a window whether or not the schedule is on, so the page says which one first."""
+    page = authed_page
+    posts: list[str] = []
+    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" and "quiet-hours" in r.url else None)
+    page.goto(f"{app_url}/settings#section-worker-quiet-hours")
+    page.locator("#quietHoursEnabled").uncheck()
+    page.locator("#quietHoursAddWindowBtn").click()
+    window = page.locator("#quietHoursWindows .qh-window").last
+    window.locator(".qh-window-start").fill("08:00")
+    window.locator(".qh-window-end").fill("08:00")
+
+    page.locator("#quietHoursSaveBtn").click()
+
+    expect(page.get_by_text("Pause and Resume can't be the same time.")).to_be_visible()
+    assert posts == []
+
+
 def test_quiet_hours_has_one_editor_and_schedules_links_to_it(authed_page: Page, app_url: str, group_api: dict) -> None:
     open_worker_groups_settings(authed_page, app_url)
     page = authed_page

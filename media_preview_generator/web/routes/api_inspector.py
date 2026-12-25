@@ -380,7 +380,7 @@ def inspector_frames():
         404 for a file no server lists and markers.db doesn't have; 502 when ffmpeg can't read the frames; 503 when
         other frame reads keep every slot busy.
     """
-    from ...config import _resolve_ffmpeg_path
+    from ...config import resolve_ffmpeg_path
     from ...inspector.frames import (
         DEFAULT_WIDTH,
         MAX_FRAMES,
@@ -413,7 +413,7 @@ def inspector_frames():
             start_ms=start_ms,
             count=count,
             width=width,
-            ffmpeg=_resolve_ffmpeg_path(),
+            ffmpeg=resolve_ffmpeg_path(),
             tonemap=_tonemap_setting(),
         )
     except ValueError as exc:

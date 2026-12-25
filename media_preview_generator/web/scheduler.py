@@ -27,7 +27,9 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from loguru import logger
 
-from ..quiet_hours import DAYS
+from ..sqlite_maintenance import set_aside_if_corrupt
+from ..utils import get_config_dir
+from ..worker_groups import parse_hhmm
 from .builtin_jobs import CHECK_SERVERS_ID, LIBRARY_HEALTH_ID, load_builtin_jobs, parse_time
 
 
@@ -48,17 +50,7 @@ def _parse_hhmm(value: str | None, *, field: str = "time") -> tuple[int, int] | 
     raw = str(value).strip()
     if not raw:
         return None
-    parts = raw.split(":")
-    if len(parts) != 2:
-        raise ValueError(f"{field} must be HH:MM, got {value!r}")
-    try:
-        hour = int(parts[0])
-        minute = int(parts[1])
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{field} must be HH:MM, got {value!r}") from exc
-    if not (0 <= hour < 24 and 0 <= minute < 60):
-        raise ValueError(f"{field} out of range, got {value!r}")
-    return hour, minute
+    return parse_hhmm(raw, field=field)
 
 
 # Quiet-hours job ids. The per-minute recheck is the only live job; the other
@@ -71,9 +63,6 @@ _QUIET_HOURS_RECHECK = "__qh_recheck"
 _LIBRARY_HEALTH_NIGHTLY = "__library_health_nightly"
 _MARKERS_CHECK_SERVERS_DAILY = "__markers_check_servers_daily"
 _PLEX_HELD_REREADS = "__plex_held_rereads"
-
-# The name the Pause schedule routes import.
-_QUIET_HOURS_DAYS = DAYS
 
 
 def _saved_stop_hm(schedule: dict) -> tuple[int, int] | None:
@@ -119,9 +108,8 @@ def _quiet_hours_recompute_and_apply(*, drain: bool = True) -> None:
         try:
             get_job_manager().emit_processing_paused_changed(effective)
         except Exception:
-            logger.debug(
+            logger.opt(exception=True).debug(
                 "Could not emit processing_paused_changed on quiet-hours flip",
-                exc_info=True,
             )
         if effective:
             logger.info("Pause schedule: processing paused, jobs wait until it ends")
@@ -971,10 +959,9 @@ def execute_scheduled_job(
             )
             return
     except Exception:
-        logger.debug(
+        logger.opt(exception=True).debug(
             "Could not check processing_paused gate for schedule {}; allowing dispatch",
             schedule_id,
-            exc_info=True,
         )
 
     # Auto-resume the jobs this schedule's stop time paused
@@ -1282,7 +1269,8 @@ class ScheduleManager:
         # Ensure config directory exists
         os.makedirs(config_dir, exist_ok=True)
 
-        # Initialize scheduler with SQLite job store
+        # Initialize scheduler with SQLite job store. It only holds what schedules.json can register again.
+        set_aside_if_corrupt(self.db_path, "Scheduler DB")
         jobstores = {"default": SQLAlchemyJobStore(url=f"sqlite:///{self.db_path}")}
 
         self.scheduler = BackgroundScheduler(
@@ -1590,7 +1578,7 @@ class ScheduleManager:
         try:
             jobs = self.scheduler.get_jobs()
         except Exception:
-            logger.warning("Could not list scheduler jobs to find leftovers of old schedules", exc_info=True)
+            logger.opt(exception=True).warning("Could not list scheduler jobs to find leftovers of old schedules")
             return
         with self._lock:
             enabled = {sid: dict(s) for sid, s in self._schedules.items() if s.get("enabled")}
@@ -1604,7 +1592,7 @@ class ScheduleManager:
                 self._remove_cron(job.id)
                 logger.info("Removed scheduler job {} left by a deleted or changed schedule", job.id)
             except Exception:
-                logger.warning("Could not remove leftover scheduler job {}", job.id, exc_info=True)
+                logger.opt(exception=True).warning("Could not remove leftover scheduler job {}", job.id)
 
     @staticmethod
     def _daily_stop(schedule: dict) -> tuple[int, int] | None:
@@ -1692,10 +1680,9 @@ class ScheduleManager:
             if schedule.get("enabled"):
                 self._register_schedule(schedule_id, schedule, keep_timing=True)
         except Exception:
-            logger.warning(
+            logger.opt(exception=True).warning(
                 "Could not put back the timers of schedule {!r}; restart the app to rebuild them",
                 schedule.get("name") or schedule_id,
-                exc_info=True,
             )
 
     def _reregister_loaded_schedules(self) -> None:
@@ -1800,7 +1787,7 @@ class ScheduleManager:
             try:
                 job = self.scheduler.get_job(event.job_id)
             except Exception:
-                logger.debug("Could not fetch next_run for schedule {}", event.job_id, exc_info=True)
+                logger.opt(exception=True).debug("Could not fetch next_run for schedule {}", event.job_id)
                 return
             next_run = job.next_run_time.isoformat() if job and job.next_run_time else None
             if schedule.get("next_run") == next_run:
@@ -1871,7 +1858,7 @@ class ScheduleManager:
                 misfire_grace_time=3600,
             )
         except Exception:
-            logger.warning("Could not register the daily Check servers run", exc_info=True)
+            logger.opt(exception=True).warning("Could not register the daily Check servers run")
 
     def apply_builtin_jobs(self) -> None:
         """Register both built-in daily jobs again from the saved ``builtin_jobs`` settings."""
@@ -1894,7 +1881,7 @@ class ScheduleManager:
                 max_instances=1,
             )
         except Exception:
-            logger.warning("Could not register the held Plex re-reads job", exc_info=True)
+            logger.opt(exception=True).warning("Could not register the held Plex re-reads job")
 
     def _register_library_health_nightly(self) -> None:
         """Add the internal daily library-health check (03:00 unless changed), or remove it when switched off.
@@ -1922,7 +1909,7 @@ class ScheduleManager:
                 misfire_grace_time=3600,
             )
         except Exception:
-            logger.warning("Could not register the nightly library health check", exc_info=True)
+            logger.opt(exception=True).warning("Could not register the nightly library health check")
 
     def apply_quiet_hours(self, settings_dict: dict | None, *, drain: bool = True) -> None:
         """Re-evaluate quiet hours now and (re)register the per-minute recheck.
@@ -2301,7 +2288,7 @@ def get_schedule_manager(config_dir: str | None = None, run_job_callback: Callab
     with _schedule_lock:
         if _schedule_manager is None:
             _schedule_manager = ScheduleManager(
-                config_dir=config_dir or os.environ.get("CONFIG_DIR", "/config"),
+                config_dir=config_dir or get_config_dir(),
                 run_job_callback=run_job_callback,
             )
         elif run_job_callback and _schedule_manager.run_job_callback is None:

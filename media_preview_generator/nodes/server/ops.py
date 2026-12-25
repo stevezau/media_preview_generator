@@ -24,6 +24,7 @@ from dataclasses import asdict, dataclass, is_dataclass
 from typing import Any, Literal, overload
 
 from ...audio_jobs.file_fault import FILE_FAULT
+from ...gpu.ffmpeg_capabilities import ffmpeg_binary
 from .. import protocol
 from ..protocol import OpError, OpFn, TaskContext
 
@@ -43,13 +44,6 @@ def _jsonable(value: object) -> object:
     if isinstance(value, np.ndarray):
         return value.tolist()
     return value
-
-
-def _node_ffmpeg() -> str:
-    """This node's FFmpeg, chosen by the app's own rule (jellyfin-ffmpeg when installed, else ``ffmpeg`` on PATH)."""
-    from ...config import _resolve_ffmpeg_path
-
-    return _resolve_ffmpeg_path() or "ffmpeg"
 
 
 class _Reporter:
@@ -175,7 +169,7 @@ def preview_frames(ctx: TaskContext, node_path: str, params: dict) -> dict:
         ffmpeg_threads=int(params["ffmpeg_threads"]),
         log_level=str(params.get("log_level") or "INFO"),
         server_display_name=params.get("server_display_name"),
-        ffmpeg_path=_node_ffmpeg(),
+        ffmpeg_path=ffmpeg_binary(),
     )
     out = os.path.join(ctx.temp_dir, "frames")
     os.makedirs(out, exist_ok=True)
@@ -235,7 +229,7 @@ def loudness_analyze(ctx: TaskContext, node_path: str, params: dict) -> dict:
     from ...loudness import analyze
 
     tracks = [(int(index), str(codec), None if ms is None else int(ms)) for index, codec, ms in params["tracks"]]
-    ffmpeg = analyze.resolve_ffmpeg(_node_ffmpeg())
+    ffmpeg = analyze.resolve_ffmpeg(ffmpeg_binary())
     nice_level = int(params.get("nice_level", 10))
     reporter = _Reporter(ctx)
     longest_s = max(((ms or 0) / 1000 for _i, _c, ms in tracks), default=0.0)
@@ -297,7 +291,7 @@ def voice_analyze(ctx: TaskContext, node_path: str, params: dict) -> dict:
 
     try:
         bits = analyze.run(
-            _node_ffmpeg(),
+            ffmpeg_binary(),
             node_path,
             int(params["stream_index"]),
             n_seconds,
@@ -318,7 +312,7 @@ def intro_fingerprint(ctx: TaskContext, node_path: str, params: dict) -> dict:
     from ...markers.audio import fingerprint
     from ...markers.progress import StepProgress
 
-    ffmpeg = fingerprint.chromaprint_ffmpeg(_node_ffmpeg())
+    ffmpeg = fingerprint.chromaprint_ffmpeg(ffmpeg_binary())
     if ffmpeg is None:
         raise OpError(protocol.KIND_FAILED, "This node has no ffmpeg with chromaprint", error_type="FingerprintError")
     reporter = _Reporter(ctx)
@@ -355,7 +349,7 @@ def intro_end_picture(ctx: TaskContext, node_path: str, params: dict) -> dict:
             node_path,
             float(params["start_s"]),
             float(params["length_s"]),
-            ffmpeg=_node_ffmpeg(),
+            ffmpeg=ffmpeg_binary(),
             gpu=gpu,
             gpu_device_path=device,
             container_start_s=float(params["container_start_s"]),
@@ -422,7 +416,7 @@ def intro_title_text(ctx: TaskContext, node_path: str, params: dict) -> dict:
             words = title_text.read_opening(
                 node_path,
                 float(params["end_s"]),
-                ffmpeg=_node_ffmpeg(),
+                ffmpeg=ffmpeg_binary(),
                 start_s=float(params["start_s"]),
                 gpu=gpu,
                 gpu_device_path=device,
@@ -473,7 +467,7 @@ def credits_find(ctx: TaskContext, node_path: str, params: dict) -> dict:
                 duration_ms=int(params["duration_ms"]),
                 is_episode=bool(params["is_episode"]),
                 tail_s=_optional_float(params, "tail_s"),
-                ffmpeg=_node_ffmpeg(),
+                ffmpeg=ffmpeg_binary(),
                 detect_boxes=lambda planes: pool.detect_boxes(planes, **detect),
                 read_text=(lambda planes: pool.read_text(planes, **detect)) if params.get("read_text", True) else None,
                 gpu=gpu,

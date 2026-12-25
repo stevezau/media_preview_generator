@@ -51,7 +51,7 @@ def app_boot_payload(port: int, host: str = "127.0.0.1") -> str:
     ``tests/conftest.py::_isolate_dotenv_from_tests`` neuters ``load_dotenv``
     inside the pytest process, but the e2e app runs in a *subprocess* and so
     escapes it. A developer's untracked repo-root ``.env`` then reaches
-    ``config.load_dotenv()`` and injects real PLEX_URL/PLEX_TOKEN: config
+    ``upgrade.load_dotenv()`` and injects real PLEX_URL/PLEX_TOKEN: config
     validation starts passing instead of failing, and jobs these tests expect
     to fail fast become 60s retry chains. CI never saw it — runners have no
     ``.env`` — so it presented as "passes in CI, fails locally".
@@ -59,10 +59,10 @@ def app_boot_payload(port: int, host: str = "127.0.0.1") -> str:
     Patching ``dotenv.load_dotenv`` here rather than relying on cwd is
     deliberate: ``find_dotenv()`` only consults ``os.getcwd()`` because
     ``python -c`` leaves ``__main__`` without a ``__file__``. Under any other
-    launcher it walks up from ``config/__init__.py`` instead, which under the
+    launcher it walks up from ``upgrade.py`` instead, which under the
     editable install lives *inside* the repo — so a cwd-only fix would go
     silently decorative the moment this becomes ``python -m``. The patch runs
-    before ``config`` is imported, so its ``from dotenv import load_dotenv``
+    before ``upgrade`` is imported, so its ``from dotenv import load_dotenv``
     binds the no-op.
     """
     # PR_SET_PDEATHSIG=SIGKILL (Linux only): a parent that is killed (timeout, OOM, Ctrl-C twice) never stops the app,

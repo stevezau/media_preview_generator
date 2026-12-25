@@ -35,6 +35,7 @@ from ..job_kinds import (
 )
 from ..nodes.protocol import APP_INSTANCE_HEADER
 from ..shutdown import on_shutdown
+from ..utils import get_config_dir
 from .auth import log_token_on_startup, validate_proxy_auth_config
 from .jobs import Job, JobStatus, get_job_manager
 from .scheduler import get_schedule_manager
@@ -461,14 +462,9 @@ def _warn_unhealthy_media_mounts(media_servers: list) -> list[dict[str, str]]:
 
     Returns the issue list (also handy for tests / API surfacing).
     """
-    from ..config import detect_unhealthy_media_mounts
+    from ..config import media_mount_issues
 
-    all_mappings: list[dict] = []
-    for server in media_servers or []:
-        if isinstance(server, dict):
-            all_mappings.extend(server.get("path_mappings") or [])
-
-    issues = detect_unhealthy_media_mounts(all_mappings)
+    issues = media_mount_issues(media_servers)
     for issue in issues:
         if issue["issue"] == "empty":
             logger.warning(
@@ -476,6 +472,12 @@ def _warn_unhealthy_media_mounts(media_servers: list) -> list[dict[str, str]]:
                 "probably not mounted (stale bind-mount / unmounted NFS). Every preview job for "
                 "files on this disk will fail as 'missing on disk'. Recreate the container after "
                 "the share is mounted, or use slave bind-mount propagation.",
+                issue["path"],
+            )
+        elif issue["issue"] == "not_answering":
+            logger.warning(
+                "Media mount {!r} isn't answering: the share or disk behind it may be offline or stalled. Jobs for "
+                "files on it wait or fail until it answers. Check the share on the host.",
                 issue["path"],
             )
         else:
@@ -804,7 +806,7 @@ def create_app(config_dir: str | None = None) -> Flask:
     validate_proxy_auth_config()
 
     if config_dir is None:
-        config_dir = os.environ.get("CONFIG_DIR", "/config")
+        config_dir = get_config_dir()
 
     # Preflight the config directory FIRST so a read-only / wrong-owner
     # /config surfaces as one clear log line at boot (issue #278) instead of
@@ -1018,7 +1020,7 @@ def create_app(config_dir: str | None = None) -> Flask:
             if schedule_manager.scheduler.running:
                 schedule_manager.scheduler.shutdown(wait=False)
         except Exception:
-            logger.debug("Scheduler shutdown error during exit", exc_info=True)
+            logger.opt(exception=True).debug("Scheduler shutdown error during exit")
 
     on_shutdown(_shutdown_scheduler, name="scheduler")
 

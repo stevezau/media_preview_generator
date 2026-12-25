@@ -469,7 +469,8 @@ def _read_frame_reuse_setting() -> tuple[int, int]:
         from ..web.settings_manager import get_settings_manager
 
         block = get_settings_manager().get("frame_reuse") or {}
-    except Exception:
+    except Exception as exc:
+        logger.warning("Couldn't read the frame reuse settings, so the defaults are used: {}", exc)
         return _DEFAULT_TTL_SECONDS, _DEFAULT_MAX_DISK_MB
 
     if not isinstance(block, dict):

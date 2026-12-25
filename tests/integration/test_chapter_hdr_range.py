@@ -12,7 +12,7 @@ import pytest
 from PIL import Image, ImageChops, ImageStat
 from pymediainfo import MediaInfo
 
-from media_preview_generator.config import _resolve_ffmpeg_path
+from media_preview_generator.config import resolve_ffmpeg_path
 from media_preview_generator.processing import chapters
 
 pytestmark = pytest.mark.integration
@@ -20,7 +20,7 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture
 def hdr_movie(tmp_path, request):
-    ffmpeg = _resolve_ffmpeg_path()
+    ffmpeg = resolve_ffmpeg_path()
     if not ffmpeg:
         pytest.skip("Real FFmpeg is required")
     transfer = request.param

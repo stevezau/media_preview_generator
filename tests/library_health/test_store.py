@@ -156,7 +156,7 @@ def test_default_store_is_created_once_at_config_dir(tmp_path, monkeypatch):
     from media_preview_generator.library_health import store as store_module
 
     monkeypatch.setattr(store_module, "_default", None)
-    monkeypatch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
 
     first = store_module.default_store()
     assert store_module.default_store() is first
@@ -312,3 +312,14 @@ def test_a_failure_of_a_feature_this_version_doesnt_have_is_left_out(store):
         store._conn.execute("INSERT INTO permanent_failures VALUES ('future', '/b', 1, 2, 'x', 1.0)")
 
     assert store.failures() == {(Feature.PREVIEWS, "/a"): (1, 2)}
+
+
+def test_a_damaged_database_file_is_replaced_by_a_new_store(tmp_path):
+    db = tmp_path / "library_health.db"
+    db.write_bytes(b"this is not a database, " * 200)
+
+    store = HealthStore(str(db))
+    store.replace_server(_result())
+
+    assert [server.server_id for server in store.load()] == ["s1"]
+    assert [path.name for path in tmp_path.glob("library_health.db.corrupt-*")] != []

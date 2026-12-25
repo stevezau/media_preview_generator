@@ -53,7 +53,6 @@ def singletons():
 
 def test_first_leaves_everything_behind(tmp_path, monkeypatch):
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
-    monkeypatch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: str(tmp_path))
     left_behind["scheduler"] = scheduler.get_schedule_manager(config_dir=str(tmp_path))
     left_behind["scheduler"].start()
     jobs.get_job_manager(config_dir=str(tmp_path))
