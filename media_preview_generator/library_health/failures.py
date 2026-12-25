@@ -10,6 +10,7 @@ import os
 
 from loguru import logger
 
+from .disk import DiskLook
 from .markers_db import path_key
 from .models import Feature
 from .store import HealthStore, default_store
@@ -42,16 +43,19 @@ def clear_failure(features: tuple[Feature, ...], path: str) -> None:
 def unreadable_paths(store: HealthStore) -> dict[Feature, frozenset[str]]:
     """Per feature, the recorded paths whose file still has the size and mtime it had when it failed.
 
-    Only the few recorded paths are stat'ed, never the library. Paths come back as ``path_key``s. A record whose
-    file is gone or has changed is deleted; one that couldn't be looked at is kept.
+    Only the few recorded paths are stat'ed (and their folders listed), never the library. Paths come back as
+    ``path_key``s. A record whose file is gone or has changed is deleted; one that couldn't be looked at is kept, and
+    so is one whose folder lists nothing, as an unmounted share's does (``disk``).
     """
     still_failing: dict[Feature, set[str]] = {}
     stale: list[tuple[Feature, str, int, int]] = []
+    look = DiskLook()
     for (feature, path), (size, mtime_ns) in store.failures().items():
         try:
             info = os.stat(path)
-        except (FileNotFoundError, NotADirectoryError):
-            stale.append((feature, path, size, mtime_ns))
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            if not look.why_unseen(os.path.dirname(path), exc):
+                stale.append((feature, path, size, mtime_ns))
             continue
         except OSError as exc:
             logger.debug("Could not look at {}: {}", path, exc)

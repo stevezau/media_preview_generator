@@ -61,20 +61,32 @@ def test_a_name_stored_with_decomposed_accents_comes_back_composed(store, tmp_pa
     assert failures.unreadable_paths(store) == {Feature.PREVIEWS: frozenset({unicodedata.normalize("NFC", str(video))})}
 
 
-@pytest.mark.parametrize("gone", ["file", "folder"])
-def test_a_record_for_a_file_that_is_gone_is_deleted(store, tmp_path, gone):
+def test_a_record_for_a_file_that_is_gone_is_deleted(store, tmp_path):
     folder = tmp_path / "Film"
     folder.mkdir()
+    (folder / "poster.jpg").write_bytes(b"x")
     video = folder / "a.mkv"
     video.write_bytes(b"x")
     failures.record_failure((Feature.PREVIEWS,), str(video), "no decoder")
     video.unlink()
-    if gone == "folder":
-        folder.rmdir()
-        folder.write_bytes(b"now a file")
 
     assert failures.unreadable_paths(store) == {}
     assert store.failures() == {}
+
+
+@pytest.mark.parametrize("unmounted", ["empty mount point", "no folder"])
+def test_a_record_is_kept_while_its_share_is_not_mounted(store, tmp_path, unmounted):
+    share = tmp_path / "media"
+    share.mkdir()
+    video = share / "a.mkv"
+    video.write_bytes(b"x")
+    failures.record_failure((Feature.PREVIEWS,), str(video), "no decoder")
+    video.unlink()
+    if unmounted == "no folder":
+        share.rmdir()
+
+    assert failures.unreadable_paths(store) == {}
+    assert list(store.failures()) == [(Feature.PREVIEWS, str(video))]
 
 
 def test_a_record_is_kept_while_its_file_cant_be_looked_at(store, video, monkeypatch):
