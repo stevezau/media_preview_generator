@@ -57,10 +57,6 @@ def emby_under_test():
 class TestEmbyResolveOnePathContract:
     """``GET /Items?Path=<exact>`` scoped to movies and episodes answers an indexed file in one request."""
 
-    # The cassette keeps the name it was recorded under.
-    @pytest.mark.default_cassette(
-        "TestEmbyResolveOnePathContract.test_known_path_resolves_via_pass0_namestartswith.yaml"
-    )
     def test_an_indexed_file_is_found_by_its_exact_path(self, emby_under_test, vcr):
         assert emby_under_test._uncached_resolve_remote_path_to_item_id(_HIT_PATH) == "7"
         assert vcr.play_count == 1
