@@ -1,6 +1,7 @@
 """The durable park handoff never loses admitted work on I/O failure or cancellation."""
 
 import sqlite3
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
@@ -52,19 +53,21 @@ def handoff(tmp_path, monkeypatch):
     manager.close()
 
 
-@pytest.mark.parametrize("failure", ["checkpoint", "job-database"])
+@pytest.mark.parametrize("failure", ["checkpoint", "job-database", "job-refused"])
 def test_failed_handoff_keeps_registered_work_running(handoff, monkeypatch, failure):
-    manager, job, dispatcher, snapshot = handoff
+    manager, job, dispatcher, _ = handoff
     if failure == "checkpoint":
         monkeypatch.setattr(parking, "write_checkpoint", MagicMock(side_effect=OSError("full")))
-    else:
+    elif failure == "job-database":
         monkeypatch.setattr(manager._storage, "upsert", MagicMock(side_effect=sqlite3.OperationalError("full")))
+    else:
+        monkeypatch.setattr(manager, "park_job", MagicMock(return_value=False))
     parking.park_if_unavailable(
         dispatcher, _tracker(requested=True), manager, job.id, "loudness", lambda: {"retry": ["x"]}
     )
     dispatcher.detach_parked.assert_not_called()
     assert job.status is JobStatus.RUNNING and "parked_checkpoint" not in job.config
-    assert dispatcher.park_snapshot.return_value is snapshot
+    assert not list((Path(manager.config_dir) / "job_checkpoints").glob("*"))
     assert manager.get_running_jobs() == [job]
 
 

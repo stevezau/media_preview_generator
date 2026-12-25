@@ -496,30 +496,46 @@ class TestNodeWorkerLogLines:
             worker_mod.logger.remove(sink)
         return lines
 
+    # Keyword arguments, not Workers: a Worker built at import keeps what a run changed (start_logged, decoding_on_cpu).
     @pytest.mark.parametrize(
-        ("worker", "tag"),
+        ("worker_args", "tag"),
         [
-            (Worker(0, "GPU", "INTEL", DEVICE, 0, "Arc A380", node_id="n1", node_name="NAS"), "NAS/GPU0 ·"),
-            (Worker(1, "CPU", node_id="n2", node_name="lab-cpu"), "lab-cpu/CPU ·"),
-            (Worker(2, "GPU", "INTEL", DEVICE, 1, "Arc A380"), "[GPU 1]:"),
-            (Worker(3, "CPU"), "[CPU]:"),
+            (
+                dict(worker_id=0, worker_type="GPU", gpu="INTEL", gpu_device=DEVICE, gpu_index=0, gpu_name="Arc A380",
+                     node_id="n1", node_name="NAS"),
+                "NAS/GPU0 ·",
+            ),
+            (dict(worker_id=1, worker_type="CPU", node_id="n2", node_name="lab-cpu"), "lab-cpu/CPU ·"),
+            (
+                dict(worker_id=2, worker_type="GPU", gpu="INTEL", gpu_device=DEVICE, gpu_index=1, gpu_name="Arc A380"),
+                "[GPU 1]:",
+            ),
+            (dict(worker_id=3, worker_type="CPU"), "[CPU]:"),
         ],
         ids=["node-gpu", "node-cpu", "local-gpu", "local-cpu"],
-    )
-    def test_started_and_progress_lines_name_where_the_file_runs(self, worker, tag):
-        lines = self._lines(worker, (40.0, 4.0, 10.0, "3.0x", 2.0))
+    )  # fmt: skip
+    def test_started_and_progress_lines_name_where_the_file_runs(self, worker_args, tag):
+        lines = self._lines(Worker(**worker_args), (40.0, 4.0, 10.0, "3.0x", 2.0))
         assert lines == [f"{tag} Started processing /m/film.mkv", f"{tag} Film - 40.0% (speed=3.0x)"]
 
     @pytest.mark.parametrize(
-        ("worker", "tag"),
+        ("worker_args", "tag"),
         [
-            (Worker(0, "GPU", "INTEL", DEVICE, 0, "Arc A380", node_id="n1", node_name="NAS"), "NAS/CPU ·"),
-            (Worker(2, "GPU", "INTEL", DEVICE, 1, "Arc A380"), "[CPU]:"),
+            (
+                dict(worker_id=0, worker_type="GPU", gpu="INTEL", gpu_device=DEVICE, gpu_index=0, gpu_name="Arc A380",
+                     node_id="n1", node_name="NAS"),
+                "NAS/CPU ·",
+            ),
+            (
+                dict(worker_id=2, worker_type="GPU", gpu="INTEL", gpu_device=DEVICE, gpu_index=1, gpu_name="Arc A380"),
+                "[CPU]:",
+            ),
         ],
         ids=["node-gpu", "local-gpu"],
-    )
-    def test_a_gpu_workers_cpu_fallback_lines_name_the_cpu(self, worker, tag):
+    )  # fmt: skip
+    def test_a_gpu_workers_cpu_fallback_lines_name_the_cpu(self, worker_args, tag):
         # The GPU couldn't take the file and this worker retries it on the CPU: "GPU" lines read as the GPU working.
+        worker = Worker(**worker_args)
         worker.decoding_on_cpu = True
         lines = self._lines(worker, (40.0, 4.0, 10.0, "3.0x", 2.0))
         assert lines == [f"{tag} Started processing /m/film.mkv", f"{tag} Film - 40.0% (speed=3.0x)"]
