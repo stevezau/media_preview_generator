@@ -8,7 +8,7 @@ from media_preview_generator.servers.base import Library, ServerConfig, ServerTy
 from media_preview_generator.voice import settings as vs
 
 
-def _cfg(voice, *, type_=ServerType.PLEX, server_id="p1", remote="/data/movies", exclude=None):
+def _cfg(voice, *, type_=ServerType.PLEX, server_id="p1", exclude=None):
     return ServerConfig(
         id=server_id,
         type=type_,
@@ -17,7 +17,7 @@ def _cfg(voice, *, type_=ServerType.PLEX, server_id="p1", remote="/data/movies",
         url="http://plex",
         auth={},
         libraries=[
-            Library(id="1", name="Films", remote_paths=(remote,), enabled=True, kind="movie"),
+            Library(id="1", name="Films", remote_paths=("/data/movies",), enabled=True, kind="movie"),
             Library(id="3", name="Music", remote_paths=("/data/music",), enabled=True, kind="track"),
         ],
         exclude_paths=exclude or [],

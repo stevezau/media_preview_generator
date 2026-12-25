@@ -32,7 +32,7 @@ def _forget_cached_pings():
 SYNTH_SEASON = "/media/synth-chapters/Synth Chapters (2021)/Season 01"
 # S01E02: one version on both lab Embys (Emby 4.10 groups S01E01 with its "- Extended" copy of another length).
 SYNTH_E02 = f"{SYNTH_SEASON}/Synth Chapters (2021) - S01E02.webm"
-SYNTH_E02_SIZE = 6_441_241  # bytes of that file (synth_chapters.sh output)
+SYNTH_E02_SIZE = 6_441_241  # bytes of that file (tests/cassettes/generate_synth_media.sh output)
 SYNTH_E01 = f"{SYNTH_SEASON}/Synth Chapters (2021) - S01E01.webm"
 SYNTH_E01_EXTENDED = f"{SYNTH_SEASON}/Synth Chapters (2021) - S01E01 - Extended.webm"
 

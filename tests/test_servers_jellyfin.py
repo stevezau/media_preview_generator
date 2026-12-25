@@ -1,9 +1,10 @@
 """Tests for the Jellyfin server client.
 
 Covers the same MediaServer surface as the Emby tests but with Jellyfin's
-particularities (Quick Connect-derived auth shape, NotificationType
-webhook payload, ``/Items/{id}/Refresh`` instead of
-``/Library/Media/Updated``).
+particularities: Quick Connect-derived auth shape, NotificationType
+webhook payload, and a refresh that sends the plugin call plus
+``/Items/{id}/Refresh`` when the item id is known, or
+``/Library/Media/Updated`` when only the path is.
 """
 
 from __future__ import annotations
