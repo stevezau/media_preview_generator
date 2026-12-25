@@ -512,14 +512,6 @@ class TestListItems:
         items = list(wrapper.list_items("1"))
         assert items[0].id == "777"
 
-    def test_unknown_library_yields_nothing(self, mock_config):
-        wrapper = PlexServer(mock_config)
-        plex = MagicMock()
-        plex.library.sections.return_value = []
-        wrapper._plex = plex
-
-        assert list(wrapper.list_items("missing")) == []
-
     def test_captures_bundle_metadata_from_plexapi_parts(self, mock_config):
         """Enumeration must capture ``item.media[*].parts[*].(hash, file)``.
 
@@ -2615,9 +2607,30 @@ class TestListItemsPaging:
 
         section.search.side_effect = search
 
-        items = list(wrapper.list_items("2"))
+        items = []
+        with pytest.raises(requests.exceptions.ConnectionError, match="Plex went away"):
+            for item in wrapper.list_items("2"):
+                items.append(item)
 
         assert [i.remote_path for i in items] == ["/data/a.mkv", "/data/b.mkv"]
+
+    def test_a_library_the_server_no_longer_has_is_not_an_empty_one(self, mock_config):
+        wrapper, _section = self._wrapper_with_section(mock_config, "movie", ["a"])
+
+        with pytest.raises(LookupError, match="no longer exists"):
+            list(wrapper.list_items("99"))
+
+    def test_a_cancel_ends_the_wait_for_a_page_to_be_tried_again(self, mock_config, monkeypatch):
+        sleeps: list[float] = []
+        monkeypatch.setattr("media_preview_generator.plex_client.time.sleep", sleeps.append)
+        wrapper, section = self._wrapper_with_section(mock_config, "movie", ["a"])
+        section.search.side_effect = requests.exceptions.ConnectionError("Plex went away")
+
+        with pytest.raises(requests.exceptions.ConnectionError):
+            list(wrapper.list_items("2", cancel_check=lambda: True))
+
+        assert section.search.call_count == 1
+        assert sleeps == []
 
 
 class TestEpisodeIdentity:

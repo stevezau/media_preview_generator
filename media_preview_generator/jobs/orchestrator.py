@@ -16,6 +16,7 @@ from loguru import logger
 
 from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE
 from ..markers.models import utcnow as _utcnow
+from ..processing._shared import LibrariesNotListedError
 from ..processing.generator import ProcessingResult, clear_failures, log_failure_summary
 from ..processing.retry_queue import CHAPTER_PUBLISHER_STATUSES, PENDING_PUBLISHER_STATUSES, publisher_needs_retry
 from ..scan_filters import ScanFilters
@@ -1944,11 +1945,13 @@ def _run_plex_full_scan_phase(
     cancel_check: Callable[[], bool] | None,
     totals: dict,
     aggregate_outcome: dict,
+    work_context: dict,
 ) -> bool:
     """Enumerate the full Plex library and dispatch every item.
 
     Mutates ``totals`` (keys: ``processed``, ``successful``, ``failed``,
-    ``cancelled``) and ``aggregate_outcome`` in place. Returns ``True`` if
+    ``cancelled``) and ``aggregate_outcome`` in place. A library that couldn't be listed puts the job warning in
+    ``work_context["warning"]``, and the files that were listed are still dispatched. Returns ``True`` if
     enumeration completed (even if no items were found); ``False`` if the
     enumeration itself raised — the caller should treat that as a fatal
     job error.
@@ -1969,6 +1972,12 @@ def _run_plex_full_scan_phase(
                 totals["cancelled"] = True
                 break
             all_media_items.append(item)
+    except LibrariesNotListedError as exc:
+        work_context["warning"] = (
+            f"Couldn't list all of the Plex libraries: {exc}. Files that weren't listed were skipped. "
+            "Run the job again once the server is healthy."
+        )
+        logger.warning(work_context["warning"])
     except Exception:
         logger.exception(
             "Couldn't list the Plex libraries. Check that Plex is reachable and that the token on the server's "
@@ -2246,7 +2255,10 @@ def run_processing(
                 cancel_check=cancel_check,
                 totals=totals,
                 aggregate_outcome=aggregate_outcome,
+                work_context=work_context,
             )
+            if work_context.get("warning"):
+                return_data["warning"] = work_context["warning"]
             if not ok:
                 return {
                     "outcome": aggregate_outcome,

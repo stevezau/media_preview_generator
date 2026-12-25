@@ -13,6 +13,7 @@ from loguru import logger
 
 from media_preview_generator.jobs.orchestrator import _build_path_mapping_mismatch_hints, run_processing
 from media_preview_generator.processing import ProcessingResult
+from media_preview_generator.processing._shared import LibrariesNotListedError
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.web.jobs import PRIORITY_NORMAL
 from media_preview_generator.web.settings_manager import reset_settings_manager
@@ -730,6 +731,24 @@ class TestLibraryScanFlow:
 
         assert result == {"outcome": {r.value: 0 for r in ProcessingResult}}
         MockPool.return_value.dispatch_items.assert_not_called()
+
+    def test_a_library_that_cant_be_listed_still_processes_the_rest_and_warns(self, tmp_path):
+        config = _make_config(tmp_path)
+        items = _processables([("k1", "Movie A", "movie")])
+
+        def listing():
+            yield from items
+            raise LibrariesNotListedError([("Shows", "ReadTimeout: too slow")])
+
+        with (
+            patch(f"{MODULE}._enumerate_plex_full_scan_items", return_value=listing()),
+            fake_dispatch() as MockPool,
+        ):
+            MockPool.return_value.dispatch_items.return_value = _pool_result(completed=1)
+            result = run_processing(config, selected_gpus=[])
+
+        assert MockPool.return_value.dispatch_items.call_args[0][0] == items
+        assert result["warning"].startswith("Couldn't list all of the Plex libraries: Shows (ReadTimeout: too slow).")
 
     def test_sort_by_random_shuffles_combined_items(self, tmp_path):
         """sort_by='random' reorders the combined cross-library list before dispatch."""

@@ -15,12 +15,14 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from typing import Any
 
 from loguru import logger
 
 from ..plex_client import _build_episode_title, _extract_item_locations, retry_plex_call
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType, different_title
 from ..servers.plex import PlexServer, _listed_original_title, _plex_item_id, photo_videos_key
+from ..utils import to_utc_naive
 from ._shared import _MediaServerProcessor, previews_library_ids
 from .registry import register_processor
 from .types import ProcessableItem
@@ -44,27 +46,13 @@ class PlexProcessor(_MediaServerProcessor):
         filter when the filter syntax isn't supported (some plexapi/PMS
         combinations reject it for certain section types). A photo library's videos
         come from :func:`photo_videos_key`, which filters and sorts by itself.
-        """
-        client = PlexServer(server_config)
-        try:
-            plex = client._connect()  # noqa: SLF001 — sibling-module access by design
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "Could not connect to Plex server {!r} for recently-added scan: {}. This job finds no items.",
-                server_config.name or server_config.id,
-                exc,
-            )
-            return
 
-        try:
-            sections = retry_plex_call(plex.library.sections)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "Could not list Plex sections on server {!r}: {}.",
-                server_config.name or server_config.id,
-                exc,
-            )
-            return
+        Raises:
+            LibrariesNotListedError: After the last library, when any of them couldn't be searched.
+            Exception: Plex couldn't be reached or couldn't list its libraries.
+        """
+        plex = PlexServer(server_config)._connect()  # noqa: SLF001 — sibling-module access by design
+        sections = retry_plex_call(plex.library.sections)
 
         wanted = previews_library_ids(server_config, library_ids)
         if wanted == []:
@@ -74,6 +62,7 @@ class PlexProcessor(_MediaServerProcessor):
         cutoff = datetime.now(UTC) - timedelta(hours=lookback_hours)
         cutoff_naive = cutoff.replace(tzinfo=None)
 
+        searched: list[Any] = []
         for section in sections:
             section_id = str(getattr(section, "key", "") or "")
             if wanted_ids is not None and section_id not in wanted_ids:
@@ -86,6 +75,11 @@ class PlexProcessor(_MediaServerProcessor):
                 section_id in saved and saved[section_id].enabled_as(metadata_type)
             ):
                 continue  # nobody has switched it on
+            searched.append(section)
+
+        def recent(section: Any) -> Iterator[ProcessableItem]:
+            section_id = str(getattr(section, "key", "") or "")
+            metadata_type = getattr(section, "METADATA_TYPE", "")
             libtype = "movie" if metadata_type == "movie" else "episode"
             if metadata_type == PHOTO_LIBRARY_KIND:
                 # One request already filters and sorts, so the fallback below only repeats it.
@@ -103,23 +97,11 @@ class PlexProcessor(_MediaServerProcessor):
                     getattr(section, "title", "?"),
                     exc,
                 )
-                try:
-                    results = retry_plex_call(newest_first)
-                except Exception as exc2:  # noqa: BLE001
-                    logger.warning(
-                        "Recently-added scan: could not search Plex library {!r} ({}: {}). "
-                        "Skipping this library for this run.",
-                        getattr(section, "title", "?"),
-                        type(exc2).__name__,
-                        exc2,
-                    )
-                    continue
+                results = retry_plex_call(newest_first)
 
             # GitHub #226 — see utils.to_utc_naive docstring; comparing
             # a naive UTC cutoff to a naive *local* added_at silently
             # dropped every item on UTC-behind hosts.
-            from ..utils import to_utc_naive
-
             for item in results or []:
                 added_at = getattr(item, "addedAt", None)
                 if isinstance(added_at, datetime):
@@ -153,6 +135,11 @@ class PlexProcessor(_MediaServerProcessor):
                             library_id=section_id or None,
                             original_title=original_title,
                         )
+
+        yield from self._walk_libraries(
+            server_config,
+            ((str(getattr(section, "title", "") or section.key), recent(section)) for section in searched),
+        )
 
 
 register_processor(ServerType.PLEX, PlexProcessor())

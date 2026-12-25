@@ -88,21 +88,6 @@ class _MediaServerProcessor:
         return apply_path_mappings(remote_path, server_config.path_mappings or [])
 
     # -------------------------------------------------------- VendorProcessor
-    def list_libraries(self, server_config: ServerConfig) -> list[Library]:
-        client = self._make_client(server_config)
-        try:
-            return client.list_libraries()
-        except Exception as exc:  # noqa: BLE001 — protocol contract is "empty list on failure"
-            logger.warning(
-                "Could not list libraries on {} server {!r}: {}. "
-                "It is skipped until this works. "
-                "Check its URL, token and library access.",
-                self.vendor_name,
-                server_config.name or server_config.id,
-                exc,
-            )
-            return []
-
     def list_canonical_paths(
         self,
         server_config: ServerConfig,
@@ -146,7 +131,7 @@ class _MediaServerProcessor:
             if progress_callback is not None:
                 progress_callback(position, len(targets), f"Querying {library.name} ({position}/{len(targets)})…")
 
-            media_items = client.list_items(library.id, sort_by=sort_by)
+            media_items = client.list_items(library.id, sort_by=sort_by, cancel_check=cancel_check)
             excluded: Counter[str] = Counter()
             if filters is not None and filters.active:
                 media_items = filters.select(
@@ -209,6 +194,10 @@ class _MediaServerProcessor:
             try:
                 yield from items
             except Exception as exc:
+                # A cancel ends the wait for a retry by raising what that try raised: nothing was missed.
+                if cancel_check is not None and cancel_check():
+                    logger.info("Cancelled. Stopping the {} scan.", self.vendor_name)
+                    return
                 reason = redact_secrets(f"{type(exc).__name__}: {exc}")
                 logger.warning(
                     "Couldn't list all of library {!r} on {} server {!r}: {}. "

@@ -380,23 +380,27 @@ class EmbyApiClient(MediaServer):
         return {"ok": True, "error": ""}
 
     # ------------------------------------------------ Public query helpers
-    def query_items(self, params: dict[str, Any]) -> list[dict[str, Any]]:
-        """Run a parameterised ``GET /Items`` query and return the ``Items`` list.
+    def fetch_items(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """Run one ``GET /Items`` query and return its ``Items`` list.
 
-        Public counterpart to the private :meth:`_request` so callers in the
-        :mod:`processing` package don't need to reach across module boundaries
-        for the recently-added scan (``SortBy=DateCreated``) or any other
-        ad-hoc Items-endpoint query both Emby and Jellyfin share.
+        For callers in other packages, such as the recently-added scan, that must know a query failed.
 
-        Returns the parsed ``Items`` array (empty list on transport failure;
-        the failure is logged so the caller can stay quiet on routine
-        outages without losing diagnostic signal).
+        Raises:
+            Exception: The server couldn't be reached, refused, or sent no ``Items`` list.
         """
+        response = self._request("GET", "/Items", params=params)
+        response.raise_for_status()
+        payload = response.json()
+        items = payload.get("Items") if isinstance(payload, dict) else None
+        if not isinstance(items, list):
+            raise ValueError("the answer has no list of items")
+        return items
+
+    def query_items(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """:meth:`fetch_items` for a search box: a query that fails is logged and finds nothing."""
         try:
-            response = self._request("GET", "/Items", params=params)
-            response.raise_for_status()
-            payload = response.json()
-        except Exception as exc:  # noqa: BLE001 — protocol contract is "empty list on failure"
+            return self.fetch_items(params)
+        except Exception as exc:  # noqa: BLE001 — a search shows no hits rather than an error
             logger.warning(
                 "Could not query /Items on {} server {!r} ({}: {}). "
                 "Returning empty list: verify the server is reachable and the token is valid.",
@@ -406,8 +410,6 @@ class EmbyApiClient(MediaServer):
                 exc,
             )
             return []
-        items = payload.get("Items") if isinstance(payload, dict) else None
-        return items if isinstance(items, list) else []
 
     # ------------------------------------------------------------ MediaServer
     def test_connection(self) -> ConnectionResult:
@@ -1026,8 +1028,8 @@ class EmbyApiClient(MediaServer):
     ) -> Iterator[MediaItem]:
         """Yield every video :class:`MediaItem` inside the given library (paged by :meth:`iter_items`).
 
-        A library whose first page can't be read is skipped with a warning. A later page that can't be read raises:
-        returning quietly would pass off part of a library as the whole of it.
+        Raises:
+            Exception: A page couldn't be read. The items yielded by then are only part of the library.
         """
         fields = "Path,MediaSourceCount,DateCreated,OriginalTitle"
         if self.type is ServerType.EMBY:
@@ -1047,56 +1049,29 @@ class EmbyApiClient(MediaServer):
         if sort_by in ("newest", "oldest"):
             params["SortBy"] = "DateCreated"
             params["SortOrder"] = "Descending" if sort_by == "newest" else "Ascending"
-        received = 0
-        try:
-            for raw in self.iter_items(params, cancel_check=cancel_check):
-                received += 1
-                if not isinstance(raw, dict):
-                    continue
-                title = _format_emby_title(raw)
-                # A single library item can hold several
-                # versions (alternate/merged versions), each a distinct file.
-                # Emit one MediaItem per version so every version gets a
-                # preview; single-version items pay no extra round-trip.
-                media_type = str(raw.get("Type") or "").lower() or None
-                original_title = different_title(raw.get("OriginalTitle"), title) if media_type == "movie" else None
-                for version_id, version_path in self.media_item_versions(raw):
-                    yield MediaItem(
-                        id=version_id,
-                        library_id=library_id,
-                        title=title,
-                        remote_path=version_path,
-                        added_at=parse_added_at(raw.get("DateCreated"), naive_is_utc=True),
-                        media_type=media_type,
-                        series_id=metadata_id(raw.get("SeriesId")),
-                        season_number=metadata_integer(raw.get("ParentIndexNumber")),
-                        year=metadata_integer(raw.get("ProductionYear"), minimum=1),
-                        original_title=original_title,
-                    )
-        except Exception as exc:
-            if not received:
-                logger.warning(
-                    "Could not list items in {} library {} ({}: {}). This library will be skipped for this run: "
-                    "verify the server is reachable, the API key / token is still valid, and that the library "
-                    "hasn't been deleted on the server side.",
-                    self.vendor_name,
-                    library_id,
-                    type(exc).__name__,
-                    exc,
+        for raw in self.iter_items(params, cancel_check=cancel_check):
+            if not isinstance(raw, dict):
+                continue
+            title = _format_emby_title(raw)
+            # A single library item can hold several
+            # versions (alternate/merged versions), each a distinct file.
+            # Emit one MediaItem per version so every version gets a
+            # preview; single-version items pay no extra round-trip.
+            media_type = str(raw.get("Type") or "").lower() or None
+            original_title = different_title(raw.get("OriginalTitle"), title) if media_type == "movie" else None
+            for version_id, version_path in self.media_item_versions(raw):
+                yield MediaItem(
+                    id=version_id,
+                    library_id=library_id,
+                    title=title,
+                    remote_path=version_path,
+                    added_at=parse_added_at(raw.get("DateCreated"), naive_is_utc=True),
+                    media_type=media_type,
+                    series_id=metadata_id(raw.get("SeriesId")),
+                    season_number=metadata_integer(raw.get("ParentIndexNumber")),
+                    year=metadata_integer(raw.get("ProductionYear"), minimum=1),
+                    original_title=original_title,
                 )
-                return
-            logger.error(
-                "Partial enumeration of {} library {}: the page starting at StartIndex={} couldn't be read "
-                "({}: {}). {} item(s) already listed; this library is INCOMPLETE. Re-run the scan once the "
-                "server is healthy to pick up the rest.",
-                self.vendor_name,
-                library_id,
-                received,
-                type(exc).__name__,
-                exc,
-                received,
-            )
-            raise
 
     def _user_scope(self) -> dict[str, str]:
         """``UserId`` when the sign-in has one: without it Jellyfin lists nothing outside the public catalogue."""

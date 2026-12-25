@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.processing._shared import LibrariesNotListedError
 from media_preview_generator.processing.emby import EmbyProcessor
 from media_preview_generator.processing.jellyfin import JellyfinProcessor
 from media_preview_generator.processing.plex import PlexProcessor
@@ -156,50 +157,6 @@ class TestEmbyishRecentlyAdded:
     """Both Emby and Jellyfin share the recently-added scan via the
     embyish helper; one combined test covers the path."""
 
-    def test_within_lookback_iso_with_z_suffix(self):
-        from datetime import datetime, timedelta
-
-        from media_preview_generator.processing._embyish import _within_lookback
-
-        now = datetime.now(UTC)
-        cutoff = now - timedelta(hours=1)
-        recent_iso = now.isoformat().replace("+00:00", "Z")
-        old_iso = (now - timedelta(hours=2)).isoformat().replace("+00:00", "Z")
-        assert _within_lookback(recent_iso, cutoff)
-        assert not _within_lookback(old_iso, cutoff)
-
-    def test_within_lookback_strips_subnano_precision(self):
-        from datetime import datetime, timedelta
-
-        from media_preview_generator.processing._embyish import _within_lookback
-
-        cutoff = datetime.now(UTC) - timedelta(hours=1)
-        # Jellyfin / Emby emit .NET-style 7-digit fractional seconds.
-        candidate = (datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%S.1234567+00:00")
-        assert _within_lookback(candidate, cutoff)
-
-    def test_within_lookback_rejects_garbage(self):
-        from datetime import datetime, timedelta
-
-        from media_preview_generator.processing._embyish import _within_lookback
-
-        cutoff = datetime.now(UTC) - timedelta(hours=1)
-        assert not _within_lookback("not a date", cutoff)
-        assert not _within_lookback("", cutoff)
-
-    def test_format_title_episode_and_movie(self):
-        from media_preview_generator.processing._embyish import _format_title
-
-        episode = {
-            "Name": "Pilot",
-            "SeriesName": "Show",
-            "ParentIndexNumber": 1,
-            "IndexNumber": 1,
-        }
-        movie = {"Name": "Cool Movie"}
-        assert _format_title(episode) == "Show - S01E01 - Pilot"
-        assert _format_title(movie) == "Cool Movie"
-
     def test_scan_recently_added_filters_window_and_path_maps(self):
         from datetime import datetime, timedelta
 
@@ -216,7 +173,7 @@ class TestEmbyishRecentlyAdded:
         with patch("media_preview_generator.servers.emby.EmbyServer") as klass:
             instance = MagicMock()
             klass.return_value = instance
-            instance.query_items.return_value = [
+            instance.fetch_items.return_value = [
                 {"Id": "i1", "Name": "Recent", "Path": "/r/recent.mkv", "DateCreated": recent_iso},
                 {"Id": "i2", "Name": "Old", "Path": "/r/old.mkv", "DateCreated": old_iso},
             ]
@@ -232,7 +189,7 @@ class TestEmbyishRecentlyAdded:
         assert items[0].canonical_path == "/l/recent.mkv"
         assert items[0].title == "Recent"
         assert items[0].item_id_by_server == {"srv-x": "i1"}
-        assert instance.query_items.call_args.args[0]["CollapseBoxSetItems"] == "false"
+        assert instance.fetch_items.call_args.args[0]["CollapseBoxSetItems"] == "false"
 
     def test_scan_recently_added_fans_out_multi_version(self):
         """A recently-added multi-version item must yield one ProcessableItem
@@ -251,7 +208,7 @@ class TestEmbyishRecentlyAdded:
         with patch("media_preview_generator.servers.emby.EmbyServer") as klass:
             instance = MagicMock()
             klass.return_value = instance
-            instance.query_items.return_value = [
+            instance.fetch_items.return_value = [
                 {
                     "Id": "item1",
                     "Name": "Multi",
@@ -286,7 +243,7 @@ class TestEmbyishRecentlyAdded:
         with patch("media_preview_generator.servers.emby.EmbyServer") as klass:
             instance = MagicMock()
             klass.return_value = instance
-            instance.query_items.return_value = [
+            instance.fetch_items.return_value = [
                 {"Id": i, "Type": kind, "Name": name, "OriginalTitle": original, "Path": f"/r/{i}.mkv",
                  "DateCreated": recent_iso}
                 for i, kind, name, original in rows
@@ -296,7 +253,7 @@ class TestEmbyishRecentlyAdded:
             items = list(proc.scan_recently_added(cfg, lookback_hours=24))
 
         assert [i.original_title for i in items] == ["PREZIDENTKA", None, None]
-        assert "OriginalTitle" in instance.query_items.call_args.args[0]["Fields"]
+        assert "OriginalTitle" in instance.fetch_items.call_args.args[0]["Fields"]
 
 
 class TestPlexProcessorRecentlyAdded:
@@ -457,7 +414,7 @@ class TestPlexRecentlyAddedPhotoLibraries:
         assert item.canonical_path == "/r/phone/IMG_0001.mp4"
         assert item.original_title is None
 
-    def test_a_failing_listing_warns_and_the_next_library_still_runs(self, monkeypatch):
+    def test_a_failing_listing_is_named_at_the_end_and_the_next_library_still_runs(self, monkeypatch):
         from loguru import logger
 
         movies = self._section("2", "movie")
@@ -470,7 +427,8 @@ class TestPlexRecentlyAddedPhotoLibraries:
                 plex_obj = klass.return_value._connect.return_value
                 plex_obj.library.sections.return_value = [self._section("5", "photo"), movies]
                 plex_obj.fetchItems.side_effect = RuntimeError("boom")
-                assert list(PlexProcessor().scan_recently_added(self._CONFIG, lookback_hours=1)) == []
+                with pytest.raises(LibrariesNotListedError, match=r"Library 5 \(RuntimeError: boom\)"):
+                    list(PlexProcessor().scan_recently_added(self._CONFIG, lookback_hours=1))
         finally:
             logger.remove(sink)
 
@@ -565,10 +523,10 @@ class TestRecentlyAddedSkipsPreviewsOffLibraries:
         server_type = ServerType.EMBY if processor is EmbyProcessor else ServerType.JELLYFIN
         cfg = replace(_config("srv-x", server_type), libraries=libraries)
         with patch(client_path) as klass:
-            klass.return_value.query_items.return_value = []
+            klass.return_value.fetch_items.return_value = []
             list(processor().scan_recently_added(cfg, lookback_hours=24, library_ids=library_ids))
 
-        queried = [c.args[0].get("ParentId") for c in klass.return_value.query_items.call_args_list]
+        queried = [c.args[0].get("ParentId") for c in klass.return_value.fetch_items.call_args_list]
         assert queried == parent_ids
 
     def test_embyish_yields_recent_items_from_every_library(self):
@@ -583,7 +541,7 @@ class TestRecentlyAddedSkipsPreviewsOffLibraries:
         }
         with patch("media_preview_generator.servers.emby.EmbyServer") as klass:
             client = klass.return_value
-            client.query_items.side_effect = lambda params: rows[params["ParentId"]]
+            client.fetch_items.side_effect = lambda params: rows[params["ParentId"]]
             client.media_item_versions.side_effect = lambda raw: [(raw["Id"], raw["Path"])]
             items = list(EmbyProcessor().scan_recently_added(cfg, lookback_hours=24))
 
@@ -597,4 +555,4 @@ class TestRecentlyAddedSkipsPreviewsOffLibraries:
             items = list(EmbyProcessor().scan_recently_added(cfg, lookback_hours=24, library_ids=["1"]))
 
         assert items == []
-        klass.return_value.query_items.assert_not_called()
+        klass.return_value.fetch_items.assert_not_called()

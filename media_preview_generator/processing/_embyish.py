@@ -118,7 +118,7 @@ def _rows_added_since(client: EmbyApiClient, params: dict[str, Any], cutoff: dat
     """
     start_index = 0
     while True:
-        rows = client.query_items({**params, "StartIndex": start_index})
+        rows = client.fetch_items({**params, "StartIndex": start_index})
         for raw in rows:
             if not isinstance(raw, dict):
                 continue
@@ -136,43 +136,3 @@ def _rows_added_since(client: EmbyApiClient, params: dict[str, Any], cutoff: dat
         if len(rows) < params["Limit"]:
             return
         start_index += len(rows)
-
-
-def _within_lookback(created_iso: str, cutoff: datetime) -> bool:
-    """Parse Emby/Jellyfin ISO datetime + decide if it lies after ``cutoff``."""
-    candidate = created_iso.strip()
-    if not candidate:
-        return False
-    # Both vendors emit ``2026-04-30T13:35:43.1234567Z`` style strings.
-    try:
-        if candidate.endswith("Z"):
-            candidate = candidate[:-1] + "+00:00"
-        # Drop sub-microsecond precision (Python's datetime can't parse 7+ digits).
-        if "." in candidate:
-            head, _, rest = candidate.partition(".")
-            frac, sign, tz = (rest, "", "")
-            for marker in ("+", "-"):
-                if marker in rest:
-                    frac, sign, tz = rest.partition(marker)
-                    break
-            frac = frac[:6]
-            candidate = f"{head}.{frac}{sign}{tz}" if sign else f"{head}.{frac}"
-        parsed = datetime.fromisoformat(candidate)
-    except ValueError:
-        return False
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed >= cutoff
-
-
-def _format_title(raw: dict[str, Any]) -> str:
-    """Build a display title from an Emby/Jellyfin item dict."""
-    name = str(raw.get("Name") or "")
-    series = str(raw.get("SeriesName") or "")
-    if series:
-        season = raw.get("ParentIndexNumber")
-        episode = raw.get("IndexNumber")
-        if season is not None and episode is not None:
-            return f"{series} - S{int(season):02d}E{int(episode):02d} - {name}"
-        return f"{series} - {name}"
-    return name or str(raw.get("Path") or "<unknown>")
