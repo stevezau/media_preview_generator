@@ -79,6 +79,23 @@ class TestDashboardWithServers:
 
 
 @pytest.mark.e2e
+class TestDashboardReconnect:
+    def test_the_pause_button_reflects_a_pause_made_while_disconnected(self, authed_page: Page, app_url: str) -> None:
+        mock_dashboard_defaults(authed_page)
+        state = {"paused": False, "reasons": []}
+        authed_page.route("**/api/processing/state", lambda r: _fulfill_json(r, state))
+        authed_page.goto(f"{app_url}/")
+        header = authed_page.locator("#globalPauseResumeQueue")
+        expect(header).to_contain_text("Pause")
+        authed_page.wait_for_function("() => socket && socket.connected")
+
+        state["paused"] = True
+        authed_page.evaluate("() => socket.io.engine.close()")
+
+        expect(header).to_contain_text("Resume")
+
+
+@pytest.mark.e2e
 class TestDashboardWorkerGroups:
     def test_groups_show_detected_hardware(self, dashboard_page: Page) -> None:
         expect(dashboard_page.locator("#workerGroupDashboard")).to_contain_text("GPU 0")
