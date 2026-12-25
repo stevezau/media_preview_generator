@@ -449,6 +449,7 @@ def _ignored(
     http_status: int = 202,
     server_cfg: ServerConfig | None = None,
     advice: str = "",
+    listed: bool = True,
 ) -> tuple[Response, int]:
     """Log a delivery that queues nothing, put it in the webhook history and answer it.
 
@@ -460,6 +461,7 @@ def _ignored(
         http_status: The answer's status code.
         server_cfg: The server the delivery is from, when known.
         advice: What the user can do about it; makes the log line a warning.
+        listed: Whether the delivery gets a row in the webhook history.
 
     Returns:
         The response.
@@ -472,7 +474,8 @@ def _ignored(
         reason,
         f". {advice}" if advice else "",
     )
-    _add_history_entry(kind, event or "Webhook", "", history_status, **_server_labels(server_cfg))
+    if listed:
+        _add_history_entry(kind, event or "Webhook", "", history_status, **_server_labels(server_cfg))
     body = {"status": "ignored", "kind": kind, "reason": reason}
     if http_status >= 400:
         body["error"] = reason
@@ -495,6 +498,30 @@ def _record_contact(server_id: str, contact: str, ignored_because: str = "") -> 
     record_server_contact(
         server_id, "accepted", f"{contact}, ignored: {ignored_because}" if ignored_because else contact
     )
+
+
+def _would_queue(kind: str, payload: dict[str, Any], live_server: MediaServer | None) -> bool:
+    """Whether a delivery announces a new file, read without looking anything up or remembering it.
+
+    Args:
+        kind: The classified payload kind.
+        payload: The parsed body.
+        live_server: The configured server a vendor payload came from, if one matched.
+    """
+    if kind in ("sonarr", "radarr", "path"):
+        if _path_from_path_payload(payload):
+            return True
+        if kind == "path":
+            return False
+        arr = _read_radarr_event(payload) if kind == "radarr" else _read_sonarr_event(payload)
+        return arr.about_new_file and bool(arr.paths)
+    if live_server is None:
+        return False
+    try:
+        return live_server.parse_webhook(payload, headers=dict(request.headers)) is not None
+    except Exception as exc:
+        logger.debug("parse_webhook raised for {}: {}", live_server.name, exc)
+        return False
 
 
 def _handle_delivery(
@@ -606,7 +633,14 @@ def webhook_incoming():
         event = _event_name(payload)
         if server_cfg is not None:
             _record_contact(server_cfg.id, event or "webhook", "webhook processing is turned off")
-        return _ignored(kind, "webhooks disabled", event=event, history_status="disabled", server_cfg=server_cfg)
+        return _ignored(
+            kind,
+            "webhooks disabled",
+            event=event,
+            history_status="disabled",
+            server_cfg=server_cfg,
+            listed=_would_queue(kind, payload, live_server),
+        )
 
     return _handle_delivery(
         kind=kind,
@@ -654,7 +688,15 @@ def webhook_per_server(server_id: str):
     contact = "test ping" if event.lower() in _TEST_EVENTS else event or "webhook"
     if not _webhooks_enabled():
         _record_contact(server_id, contact, "webhook processing is turned off")
-        return _ignored(kind, "webhooks disabled", event=event, history_status="disabled", server_cfg=server_cfg)
+        live_server, _ = _explicit_registry_server(registry, kind=kind, server_id=server_id)
+        return _ignored(
+            kind,
+            "webhooks disabled",
+            event=event,
+            history_status="disabled",
+            server_cfg=server_cfg,
+            listed=_would_queue(kind, payload, live_server),
+        )
 
     if server_cfg is None:
         return _ignored(kind, f"server {server_id!r} not configured", event=event, http_status=404)
