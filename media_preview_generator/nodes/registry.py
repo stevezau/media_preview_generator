@@ -10,7 +10,6 @@ answering, a file it couldn't see, a GPU that failed); every state change bumps 
 from __future__ import annotations
 
 import copy
-import math
 import threading
 import time
 from collections import deque
@@ -55,7 +54,9 @@ OFFLINE_NOT_A_NODE = "not_a_node"
 OFFLINE_RESTARTING = "restarting"
 OFFLINE_STUCK = "stuck"
 OFFLINE_RATE_LIMITED = "rate_limited"
-# Why a worker node needs an update (``NodeView.cause``) when this app is the older side: this app is updated.
+# It answered, with something this app's check couldn't read.
+OFFLINE_UNREADABLE = "unreadable_answer"
+# Why a node needs an update (``NodeView.cause``) when this app is the older side: this app is updated.
 UPDATE_APP_BEHIND = "app_behind"
 
 # What Test access found for one library folder (:func:`library_outcome`). Only "failed" is about the node.
@@ -182,7 +183,8 @@ class NodeCapacity:
 class NodeDetails:
     """What the Nodes page shows beyond :class:`NodeView`: the last ``/v1/info`` facts and the last Test access.
 
-    ``gpus`` keeps each GPU's ``error`` (the view drops it); ``busy`` is how many tasks the node was running.
+    ``gpus`` keeps each GPU's ``error`` and test results (the view drops them); ``busy`` is how many tasks the node was
+    running; ``lost_gpus`` are the devices that failed here and haven't passed a check since.
     """
 
     view: NodeView
@@ -193,6 +195,7 @@ class NodeDetails:
     access_result: dict | None
     access_checked_at: float | None
     gpus: tuple[dict, ...] = ()
+    lost_gpus: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -257,8 +260,10 @@ class _Live:
     not_visible: deque = field(default_factory=lambda: deque(maxlen=64))
     access_problem: str = ""
     next_access_check: float = 0.0
+    # Why no GPU detection has worked on the node yet ("" once one has).
     gpu_lost: str = ""
-    lost_device: str = ""
+    # Device -> why, for each GPU that failed there and hasn't passed a check since.
+    lost_gpus: dict[str, str] = field(default_factory=dict)
     next_gpu_check: float = 0.0
     access_result: dict | None = None
     access_checked_at: float | None = None
@@ -381,16 +386,17 @@ def _default_library_names(app_paths: list[str]) -> list[str]:
     return names
 
 
-def _temp_folder_advice(problem: str) -> str:
+def _temp_folder_advice(problem: str, path: str) -> str:
     """What to do about a node's temp folder, by the cause in the node's words (its own, or the OS's error text).
 
     Args:
         problem: The node's sentence about its temp folder.
+        path: The folder, which the sentence names: its own words ("quota", "read-only") aren't the cause.
 
     Returns:
         One sentence of advice.
     """
-    said = problem.lower()
+    said = (problem.replace(path, "") if path else problem).lower()
     if any(cause in said for cause in (" is full", "filled up", "no space left", "quota")):
         return "Free up space there, or set NODE_TEMP_DIR on the node to a folder with more room."
     if "read-only" in said:
@@ -405,6 +411,11 @@ def _temp_folder_advice(problem: str) -> str:
     return "Set NODE_TEMP_DIR on the node to a folder it can write to."
 
 
+def minutes_text(seconds: float) -> str:
+    """A time span as the node messages say it: ``"5 minutes"``."""
+    return f"{seconds / 60:g} minutes"
+
+
 def _restarting_reason(name: object) -> str:
     """A restarting node's reason (``OFFLINE_RESTARTING``)."""
     return f"{name or 'The node'} is restarting; it gets no files until it is back."
@@ -415,6 +426,36 @@ def no_id_reason(name: object) -> str:
     return (
         f"{name or 'The node'} answers as an older release that gives no id, so this app can't confirm it is the same "
         "Plex. Update the node, or type its key again on its Settings tab if it is the same Plex."
+    )
+
+
+def other_protocol(name: str, node_block: dict, app_version: str) -> tuple[str, str]:
+    """What to say about a node that refused this app's node protocol, and which side to update.
+
+    Args:
+        name: What the message calls the node.
+        node_block: The ``node`` block of its refusal.
+        app_version: This app's version.
+
+    Returns:
+        The sentence, and ``UPDATE_APP_BEHIND`` when this app is the side to update ("" for the node).
+    """
+    node_older = protocol.only_older(node_block.get("protocols"), protocol.NODE_PROTOCOL)
+    cause = "" if node_older else UPDATE_APP_BEHIND
+    roles = node_block.get("roles") or []
+    if roles and protocol.ROLE_WORKER not in roles:
+        # A Plex database node's version need not match this app's.
+        update = "Update the node." if node_older else "Update this app."
+        return f"{name} and this app don't speak the same node protocol. {update}", cause
+    version = str(node_block.get("version") or "")
+    if node_older:
+        update = f"Update the node to {app_version}."
+    else:
+        update = f"Update this app to {version}." if version else "Update this app."
+    return (
+        f"{name} runs version {version or 'unknown'} and this app runs {app_version}, and they don't speak the same "
+        f"node protocol. {update}",
+        cause,
     )
 
 
@@ -441,7 +482,16 @@ def _clean_vulkan(raw: object) -> dict | None:
     cleaned: dict[str, Any] = {"ok": raw.get("ok") is True}
     for key in ("cause", "title", "why", "fix"):
         cleaned[key] = protocol.relayed_text(raw.get(key), VULKAN_TEXT_MAX)
+    if "dv5_uses_cuda" in raw:  # NVIDIA only: Dolby Vision 5 doesn't need Vulkan there
+        cleaned["dv5_uses_cuda"] = raw["dv5_uses_cuda"] is True
     return cleaned
+
+
+def _clean_credit_text(raw: object) -> dict | None:
+    """Where a node's GPU runs credits text detection, or None until a credits task has run there."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("on_gpu"), bool):
+        return None
+    return {"on_gpu": raw["on_gpu"], "reason": protocol.relayed_text(raw.get("reason"), VULKAN_TEXT_MAX)}
 
 
 def _clean_gpus(raw: object) -> tuple[dict, ...]:
@@ -458,9 +508,10 @@ def _clean_gpus(raw: object) -> tuple[dict, ...]:
             "status": str(g.get("status") or ""),
             "error": str(g.get("error") or ""),
         }
-        vulkan = _clean_vulkan(g.get("vulkan"))
-        if vulkan is not None:
-            gpu["vulkan"] = vulkan
+        for key, clean in (("vulkan", _clean_vulkan), ("credit_text", _clean_credit_text)):
+            cleaned = clean(g.get(key))
+            if cleaned is not None:
+                gpu[key] = cleaned
         gpus.append(gpu)
     return tuple(gpus)
 
@@ -472,29 +523,26 @@ def _count(raw: Any) -> int:
         return 0
 
 
-def _bounded(value: object, depth: int = 0) -> Any:
-    """A JSON value a node sent, cut to the ``INFO_*`` bounds, each text one line; a number that isn't finite becomes
-    null.
+# The objects in a node's answer whose fields are read here, by the pages and by Setup Health.
+_ANSWER_BLOCKS = ("node", "platform", "agent", "plex_db", "worker")
+_WORKER_BLOCKS = ("cpu", "temp", "ffmpeg")
 
-    JSON's ``1e400`` parses to infinity, which ``int()`` refuses, a 400-digit whole number is too big for a float, and a
-    deeply nested answer breaks ``deepcopy``.
+
+def _node_answer(raw: object) -> Any:
+    """A node's ``/v1/info`` or GPU rescan answer, cut to the ``INFO_*`` bounds, without any block that should be an
+    object and isn't one.
+
+    Such a block is dropped, not emptied: an empty one reads as a role that is there, or a node without FFmpeg.
     """
-    if value is None or isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return protocol.relayed_text(value, INFO_TEXT_MAX)
-    if isinstance(value, int | float):
-        try:
-            return value if math.isfinite(value) else None
-        except OverflowError:  # isfinite turns a whole number into a float first
-            return None
-    if depth >= INFO_DEPTH_MAX:
-        return None
-    if isinstance(value, dict):
-        return {str(k)[:INFO_TEXT_MAX]: _bounded(v, depth + 1) for k, v in list(value.items())[:INFO_LIST_MAX]}
-    if isinstance(value, list | tuple):
-        return [_bounded(v, depth + 1) for v in value[:INFO_LIST_MAX]]
-    return None
+    answer = protocol.relayed_json(raw, text_max=INFO_TEXT_MAX, entries_max=INFO_LIST_MAX, depth_max=INFO_DEPTH_MAX)
+    if not isinstance(answer, dict):
+        return answer
+    for holder, names in ((answer, _ANSWER_BLOCKS), (answer.get("worker"), _WORKER_BLOCKS)):
+        if isinstance(holder, dict):
+            for name in names:
+                if name in holder and not isinstance(holder[name], dict):
+                    del holder[name]
+    return answer
 
 
 def _gpus_in(answer: object) -> tuple[dict, ...]:
@@ -548,12 +596,14 @@ class NodeRegistry:
         record_uid: Persists the ``node_uid`` a node reported, given the address it answered at.
         quick_access: Checks one file per library on a node, and the files it couldn't see; True when every one is
             visible.
+        library_names: The names of the libraries holding some of this app's paths, for the access problem's message.
         served_plex_ids: The machine identifiers of the Plex servers that use a node as their Plex database node.
         app_version: This app's version (a worker node must match it exactly).
         app_build: This app's git commit, "" when unknown (a worker node reporting another one needs an update).
         attempt_gap_s: Seconds between the attempts of one check.
         clock: Monotonic seconds.
         wall_clock: Epoch seconds (for ``last_seen``).
+        access_store: Keeps each node's last Test access across restarts; None keeps it in memory only.
     """
 
     def __init__(
@@ -575,7 +625,6 @@ class NodeRegistry:
         access_store: AccessResultStore | None = None,
     ) -> None:
         self._revision_provider = revision_provider
-        # Keeps each node's last Test access across restarts; None keeps it in memory only.
         self._access_store = access_store
         self._nodes_provider = nodes_provider
         self._client_factory = client_factory
@@ -648,6 +697,7 @@ class NodeRegistry:
                 access_result=copy.deepcopy(live.access_result),
                 access_checked_at=live.access_checked_at,
                 gpus=copy.deepcopy(live.gpus),
+                lost_gpus=tuple(sorted(live.lost_gpus)),
             )
 
     def client(self, node_id: str) -> NodeClient:
@@ -676,7 +726,9 @@ class NodeRegistry:
                     return NodeCapacity(False, False, "node doesn't run workers")
                 return NodeCapacity(True, True, "")
             if state == STATE_GPU_LOST:
-                return NodeCapacity(True, False, reason)
+                # A member whose own GPU is lost gets none from the node's list (``NodeHardware.member``).
+                gpu_left = self._gpu_left(live)
+                return NodeCapacity(True, gpu_left, "" if gpu_left else reason)
             if state in _CAUSE_STATES and live.probe_cause in _CAUSE_CAPACITY_REASONS:
                 return NodeCapacity(False, False, _CAUSE_CAPACITY_REASONS[live.probe_cause])
             return NodeCapacity(False, False, _CAPACITY_REASONS.get(state, reason))
@@ -847,22 +899,26 @@ class NodeRegistry:
                 return
             name = live.record.get("name") or "The node"
             live.access_problem = (
-                f"{name} couldn't see {len(distinct)} different files{where} in 10 minutes (the last one: "
-                f"{protocol.not_visible_text(reason)}). Its workers are paused until it can see your media again "
-                "(checked every 5 minutes): run Test access and fix the folder mappings."
+                f"{name} couldn't see {len(distinct)} different files{where} in "
+                f"{minutes_text(NOT_VISIBLE_WINDOW_S)} (the last one: {protocol.not_visible_text(reason)}). Its workers "
+                f"are paused until it can see your media again (checked every "
+                f"{minutes_text(ACCESS_PROBLEM_RECHECK_S)}): run Test access and fix the folder mappings."
             )
             live.next_access_check = now + ACCESS_PROBLEM_RECHECK_S
             logger.warning(
-                "Node {} couldn't see {} different files{} in 10 minutes; pausing its workers until media access "
-                "is fixed",
+                "Node {} couldn't see {} different files{} in {}; pausing its workers until media access is fixed",
                 name,
                 len(distinct),
                 where,
+                minutes_text(NOT_VISIBLE_WINDOW_S),
             )
             self._touch()
 
     def report_gpu_error(self, node_id: str, device: str) -> None:
-        """A GPU failed on a node: rescan its GPUs, and mark it lost when that GPU is missing or not OK."""
+        """A GPU failed on a node: rescan its GPUs, and mark it lost when that GPU is missing or not OK.
+
+        Only that GPU's workers stop; the node's CPU and its other GPUs keep running.
+        """
         self._sync()
         with self._lock:
             if node_id not in self._nodes:
@@ -959,18 +1015,16 @@ class NodeRegistry:
         return view
 
     def rescan_gpus(self, node_id: str) -> NodeView | None:
-        """Ask a node to detect its GPUs again (blocking); clears ``gpu_lost`` when the lost GPU is back.
+        """Ask a node to detect its GPUs again (blocking); a lost GPU that is back is no longer lost.
 
         Raises:
             NodeError: The node couldn't be asked, so the GPUs it reported before are all there is.
         """
         self._sync()
         with self._lock:
-            live = self._nodes.get(node_id)
-            if live is None:
+            if node_id not in self._nodes:
                 return None
-            device = live.lost_device
-        self._gpu_check(node_id, device or None, raise_unreachable=True)
+        self._gpu_check(node_id, None, raise_unreachable=True)
         return self.view(node_id)
 
     # ------------------------------------------------------------------ lifecycle
@@ -1030,13 +1084,13 @@ class NodeRegistry:
                 if live.next_check <= now:
                     live.checking = True
                     due_checks.append(node_id)
-                elif live.gpu_lost and live.next_gpu_check <= now:
+                elif (live.gpu_lost or live.lost_gpus) and live.next_gpu_check <= now:
                     live.next_gpu_check = now + GPU_LOST_RECHECK_S
-                    due_gpus.append((node_id, live.lost_device))
+                    due_gpus.append(node_id)
         for node_id in due_checks:
             self._submit(self._run_check, node_id, False, True)
-        for node_id, device in due_gpus:
-            self._submit(self._gpu_check, node_id, device)
+        for node_id in due_gpus:
+            self._submit(self._gpu_check, node_id, None)
 
     # ------------------------------------------------------------------ settings
 
@@ -1157,7 +1211,8 @@ class NodeRegistry:
             live.access_problem = ""
             live.not_visible.clear()
             if address_changed:
-                live.gpu_lost = live.lost_device = ""
+                live.gpu_lost = ""
+                live.lost_gpus.clear()
                 # A test held aside was another machine's answer, or one asked with the old key.
                 live.pending_access = None
         if address_changed or old.get("path_mappings") != record.get("path_mappings"):
@@ -1193,9 +1248,25 @@ class NodeRegistry:
             return live.probe_state, live.probe_reason
         if live.access_problem:
             return STATE_ACCESS_PROBLEM, live.access_problem
+        if live.lost_gpus:
+            return STATE_GPU_LOST, self._lost_gpus_reason(live)
         if live.gpu_lost:
             return STATE_GPU_LOST, live.gpu_lost
         return STATE_READY, ""
+
+    @staticmethod
+    def _gpu_left(live: _Live) -> bool:
+        """Whether a node that lost GPUs still has one that works."""
+        return bool(live.lost_gpus) and any(
+            gpu["status"] == "ok" and gpu["device"] not in live.lost_gpus for gpu in live.gpus
+        )
+
+    def _lost_gpus_reason(self, live: _Live) -> str:
+        name = live.record.get("name") or "The node"
+        lost = ", ".join(f"{device} ({why})" for device, why in sorted(live.lost_gpus.items()))
+        plural = "s" if len(live.lost_gpus) > 1 else ""
+        others = " and its other GPUs" if self._gpu_left(live) else ""
+        return f"{name} lost its GPU{plural} {lost}. Its CPU workers{others} keep running. Check the GPU driver on the node."
 
     def _view(self, live: _Live) -> NodeView:
         state, reason = self._state(live)
@@ -1270,6 +1341,7 @@ class NodeRegistry:
                         STATE_OFFLINE,
                         f"{name} answered in a way this app couldn't read. Check that the address is the node's and "
                         "that the node runs this app's version.",
+                        cause=OFFLINE_UNREADABLE,
                     )
                 with self._lock:
                     if self._nodes.get(node_id) is not live or live.client is not client:
@@ -1346,15 +1418,30 @@ class NodeRegistry:
                 live.untied_uid = outcome.uid if record.get("node_uid") else ""
             else:
                 # ``heard_uid`` stays None: it holds only the saved id or one accepted here.
-                if live.unconfirmed_uid != outcome.uid:
-                    logger.warning(
-                        "{} reports a new id and isn't next to a Plex this app can confirm; its Plex database work "
-                        "waits until its key is typed again",
-                        record.get("name") or node_id,
-                    )
-                live.unconfirmed_uid = outcome.uid
+                self._hold_uid(live, outcome.uid)
         if confirmed:
             self._record_uid(node_id, outcome.uid, str(record.get("url") or ""))
+
+    @staticmethod
+    def _hold_uid(live: _Live, uid: str) -> None:
+        """Hold the node's Plex database work until its key is typed again: nothing ties its new id to its Plex (the
+        caller holds the lock)."""
+        if live.unconfirmed_uid != uid:
+            logger.warning(
+                "{} reports a new id and isn't next to a Plex this app can confirm; its Plex database work waits "
+                "until its key is typed again",
+                live.record.get("name") or live.record.get("id"),
+            )
+        live.unconfirmed_uid = uid
+
+    def _served_or_none(self, node_id: str) -> list[str] | None:
+        """The machine identifier of every Plex server that writes through the node, None while the settings can't be
+        read."""
+        try:
+            return self._served_plex_ids(node_id)
+        except Exception as exc:
+            logger.debug("Couldn't read which Plex servers use node {}: {}", node_id, exc)
+            return None
 
     def _new_uid_confirmed(self, node_id: str, record: dict, outcome: _Outcome) -> bool | None:
         """Whether a node's new id may replace the saved one without asking, or None when that can't be told yet.
@@ -1370,10 +1457,8 @@ class NodeRegistry:
         """
         if not record.get("node_uid"):
             return True
-        try:
-            served = self._served_plex_ids(node_id)
-        except Exception as exc:  # noqa: BLE001 - unreadable settings can't confirm anything
-            logger.debug("Couldn't read which Plex servers use node {}: {}", node_id, exc)
+        served = self._served_or_none(node_id)
+        if served is None:
             return None
         if not served:
             return True  # No server writes through it now; one switched on later ties it first (``_tie_new_uid``).
@@ -1392,10 +1477,8 @@ class NodeRegistry:
             if live is None or not uid or live.record.get("node_uid") != uid:
                 return True
             info = copy.deepcopy(live.info)
-        try:
-            served = self._served_plex_ids(node_id)
-        except Exception as exc:  # noqa: BLE001 - unreadable settings can't tie anything
-            logger.debug("Couldn't read which Plex servers use node {}: {}", node_id, exc)
+        served = self._served_or_none(node_id)
+        if served is None:
             return False
         if not served:
             return True  # Still nothing to protect: no switched-on server writes through it.
@@ -1408,13 +1491,7 @@ class NodeRegistry:
                 if live.unconfirmed_uid == uid:
                     live.unconfirmed_uid = ""
                 return True
-            if live.unconfirmed_uid != uid:
-                logger.warning(
-                    "{} reports a new id and isn't next to a Plex this app can confirm; its Plex database work "
-                    "waits until its key is typed again",
-                    live.record.get("name") or node_id,
-                )
-            live.unconfirmed_uid = uid
+            self._hold_uid(live, uid)
         return True
 
     def _apply(self, live: _Live, outcome: _Outcome, number: int) -> None:
@@ -1457,16 +1534,17 @@ class NodeRegistry:
             live.version = outcome.version
             live.roles = outcome.roles
             live.gpus = _gpus_in(outcome.info)
-            if live.gpu_lost and live.lost_device and _gpu_ok(live.gpus, live.lost_device)[0]:
-                live.gpu_lost = live.lost_device = ""
+            # An answer with no worker block (another node protocol, an old helper) says nothing about its GPUs.
+            if outcome.info is not None and "worker" in outcome.info:
+                self._note_lost_gpus(live, outcome.info)
             self._note_gpu_detection(live, outcome.info)
         self._touch()
 
     def _note_gpu_detection(self, live: _Live, answer: object) -> None:
         """Pause a worker node's GPU members while it couldn't detect its GPUs yet (the caller holds the lock).
 
-        Read as a GPU check still to come (``gpu_lost`` with no ``lost_device``), so its members come back once a
-        detection works rather than waiting on someone.
+        Read as a GPU check still to come, so its members come back once a detection works rather than waiting on
+        someone.
         """
         error = _gpu_detection_pending(answer) if protocol.ROLE_WORKER in live.roles else ""
         if error and not live.gpu_lost:
@@ -1479,8 +1557,30 @@ class NodeRegistry:
                 "keep running."
             )
             live.next_gpu_check = self._clock() + GPU_LOST_RECHECK_S
-        elif not error and live.gpu_lost and not live.lost_device:
+        elif not error:
             live.gpu_lost = ""
+
+    def _note_lost_gpus(self, live: _Live, answer: object, reported: str | None = None) -> None:
+        """Check each lost GPU, and the one job code ``reported``, against the node's new list in ``live.gpus`` (the
+        caller holds the lock)."""
+        detection_failed = bool(_gpu_detection_pending(answer))
+        for device in dict.fromkeys([*live.lost_gpus, *([reported] if reported else [])]):
+            if detection_failed and device != reported:
+                continue  # No list to look in: what was known about it stands.
+            ok, why = _gpu_ok(live.gpus, device)
+            if ok:
+                live.lost_gpus.pop(device, None)
+                continue
+            if device not in live.lost_gpus:
+                logger.warning(
+                    "Node {} lost its GPU {} ({}); the workers on that GPU are paused",
+                    live.record.get("name") or "The node",
+                    device,
+                    why,
+                )
+            live.lost_gpus[device] = why
+            if device == reported:
+                live.next_gpu_check = self._clock() + GPU_LOST_RECHECK_S
 
     def _probe(self, record: dict, client: NodeClient, *, seen_before: bool = False) -> _Outcome:
         name = str(record.get("name") or "The node")
@@ -1491,16 +1591,18 @@ class NodeRegistry:
         why = ""
         for attempt in range(CHECK_ATTEMPTS):
             try:
-                info = _bounded(client.info())
+                info = _node_answer(client.info())
                 break
             except NodeAuthError:
                 return _Outcome(
                     STATE_KEY_REFUSED,
-                    f"{name} refused the key. Copy the key from the node's log (Docker) or node.json (Windows) into this node's key field.",
+                    f"{name} refused the key. Copy the key from the node's log (Docker) or "
+                    "node.json (Windows and macOS) into this node's key field.",
                 )
             except NodeProtocolError as exc:
                 if exc.node is not None:
-                    return self._other_protocol(name, _bounded(exc.node))
+                    block = _node_answer({"node": exc.node}).get("node", {})
+                    return self._other_protocol(name, block)
                 return self._probe_legacy(record)
             except NodeError as exc:
                 # A wait (429) is tried again too: the node lets one more key through every few seconds, so a check
@@ -1532,13 +1634,14 @@ class NodeRegistry:
         """A node that refused this app's node protocol: one of the two needs an update (it is a node: no ping)."""
         version = str(block.get("version") or "")
         roles = tuple(r for r in (block.get("roles") or []) if r in protocol.ROLES)
+        reason, cause = other_protocol(name, block, self._app_version())
         return _Outcome(
             STATE_UPDATE_NEEDED,
-            f"{name} runs version {version or 'unknown'} and this app runs {self._app_version()}, and they don't "
-            "speak the same node protocol. Update the older one so both run the same version.",
+            reason,
             info={"node": dict(block)},
             version=version,
             roles=roles,
+            cause=cause,
         )
 
     def _read_info(self, record: dict, info: dict) -> _Outcome:
@@ -1610,7 +1713,7 @@ class NodeRegistry:
             return _Outcome(
                 STATE_TEMP_PROBLEM,
                 f"{name}'s temp folder can't be used, so it gets no files: {said[:1].lower()}{said[1:]}. "
-                f"{_temp_folder_advice(said)}",
+                f"{_temp_folder_advice(temp_problem, str(temp.get('path') or ''))}",
                 **outcome,
             )
         agent = info.get("agent")
@@ -1631,10 +1734,12 @@ class NodeRegistry:
         ):
             # Its role ignores the node id this app names, so this app sends it the protocol that carries the id,
             # which it refuses: every Plex database request would fail while the node read as ready.
+            newer = bool(agent_protocols) and not protocol.only_older(agent_protocols, AGENT_PROTOCOL_NODE_UID)
+            side = "too new for this app. Update this app." if newer else "too old for this app. Update the node."
             return _Outcome(
                 STATE_UPDATE_NEEDED,
-                f"{name}'s Plex database role is version {agent_version or 'unknown'}, too old for this app. Update "
-                "the node.",
+                f"{name}'s Plex database role is version {agent_version or 'unknown'}, {side}",
+                cause=UPDATE_APP_BEHIND if newer else "",
                 **outcome,
             )
         return _Outcome(STATE_READY, **outcome)
@@ -1668,7 +1773,12 @@ class NodeRegistry:
                     "newer. Update it."
                 )
             else:
-                reason = f"{name} speaks a newer protocol than this app. Update this app to match it."
+                return _Outcome(
+                    STATE_UPDATE_NEEDED,
+                    f"{name} speaks a newer protocol than this app. Update this app to match it.",
+                    cause=UPDATE_APP_BEHIND,
+                    **legacy,
+                )
             return _Outcome(STATE_UPDATE_NEEDED, reason, **legacy)
         return _Outcome(
             STATE_OFFLINE,
@@ -1706,7 +1816,7 @@ class NodeRegistry:
                 return
             client, name = live.client, str(live.record.get("name") or "The node")
         try:
-            answer = _bounded(client.rescan_gpus())
+            answer = _node_answer(client.rescan_gpus())
             gpus = _gpus_in(answer)
         except NodeError as exc:
             logger.debug("GPU rescan on node {} failed: {}", name, exc)
@@ -1718,20 +1828,7 @@ class NodeRegistry:
             if self._nodes.get(node_id) is not live or live.client is not client:
                 return
             live.gpus = gpus
-            if device:
-                ok, why = _gpu_ok(gpus, device)
-                if ok:
-                    if live.lost_device == device:
-                        live.gpu_lost = live.lost_device = ""
-                else:
-                    if not live.gpu_lost:
-                        logger.warning("Node {} lost its GPU {} ({}); its GPU workers are paused", name, device, why)
-                    live.gpu_lost = (
-                        f"{name} lost its GPU {device} ({why}). Its CPU workers keep running. Check the GPU driver on "
-                        "the node."
-                    )
-                    live.lost_device = device
-                    live.next_gpu_check = self._clock() + GPU_LOST_RECHECK_S
+            self._note_lost_gpus(live, answer, device)
             self._note_gpu_detection(live, answer)
             self._touch()
 

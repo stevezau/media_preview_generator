@@ -24,13 +24,16 @@ from . import protocol
 from .registry import (
     ACCESS_EMPTY,
     ACCESS_OK,
+    ACCESS_PROBLEM_RECHECK_S,
     ACCESS_SKIPPED,
     ACCESS_UNMAPPED,
     ACCESS_UNREADABLE,
+    HEALTH_INTERVAL_S,
     OFFLINE_NOT_A_NODE,
     OFFLINE_RATE_LIMITED,
     OFFLINE_RESTARTING,
     OFFLINE_STUCK,
+    OFFLINE_UNREADABLE,
     STATE_ACCESS_PROBLEM,
     STATE_CONNECTING,
     STATE_DISABLED,
@@ -41,9 +44,11 @@ from .registry import (
     STATE_OFFLINE,
     STATE_TEMP_PROBLEM,
     STATE_UPDATE_NEEDED,
+    UPDATE_APP_BEHIND,
     NodeDetails,
     NodeView,
     library_outcome,
+    minutes_text,
     no_id_reason,
 )
 
@@ -67,6 +72,7 @@ _last_reports: dict[tuple[str, str, str], Any] = {}
 _last_reports_lock = threading.Lock()
 # The Linux Plex database node's image, still published under the Plex marker agent's name (nodes/plex-db/README.md).
 PLEX_DB_IMAGE = "ghcr.io/stevezau/plex-marker-agent"
+_HEALTH_CHECKS = f"The app checks every node every {HEALTH_INTERVAL_S:g} seconds."
 # Node-only row keys; the shared row builder doesn't know them.
 _NODE_KEYS = ("fix_tab", "fix_field", "suggestion", "help_url", "help_label", "docs_url")
 # An offline node that answered at its address: (row label, where the fix is). A restart ends by itself, and a node
@@ -153,7 +159,7 @@ def _connection(
                 label.format(name=view.name),
                 severity=CRITICAL,
                 ok=False,
-                explanation="The app checks every node every 30 seconds.",
+                explanation=_HEALTH_CHECKS,
                 reason=view.reason,
                 fix_where=fix_where,
             )
@@ -162,6 +168,8 @@ def _connection(
         label = f"{view.name} answers"
     elif view.cause == OFFLINE_NOT_A_NODE:
         label = f"Something else answers at {view.name}'s address"
+    elif view.cause == OFFLINE_UNREADABLE:
+        label = f"This app can't read {view.name}'s answer"
     else:
         label = f"{view.name} isn't answering"
     rows = [
@@ -170,7 +178,7 @@ def _connection(
             label,
             severity=CRITICAL,
             ok=reachable,
-            explanation="The app checks every node every 30 seconds.",
+            explanation=_HEALTH_CHECKS,
             reason=None if reachable else view.reason,
             fix_tab=TAB_SETTINGS,
             fix_label="Check the address",
@@ -211,13 +219,13 @@ def _connection(
             )
         )
         return rows
-    from ..markers.publishers.plex_remote import MIN_AGENT_VERSION, agent_older_than
+    from ..markers.publishers.plex_remote import MIN_AGENT_VERSION
 
     # A saved id means a node that gives one answered here before: an older release that gives none is refused.
     rolled_back = view.legacy and bool(node_uid)
     version_ok = view.state != STATE_UPDATE_NEEDED and not rolled_back
-    # A worker node ahead of this app is matched by updating this app, so nothing points at the node's machine.
-    app_behind = not version_ok and protocol.ROLE_WORKER in view.roles and agent_older_than(app_version, view.version)
+    # A node ahead of this app is matched by updating this app, so nothing points at the node's machine.
+    app_behind = not version_ok and view.cause == UPDATE_APP_BEHIND
     # The registry holds a worker to this app's exact version, a Plex database node only to a minimum one.
     worker = protocol.ROLE_WORKER in view.roles or not view.roles
     if worker:
@@ -308,7 +316,8 @@ def _media_access(details: NodeDetails) -> list[dict[str, Any]]:
                 f"{view.name} couldn't see files it was sent",
                 severity=CRITICAL,
                 ok=False,
-                explanation="Its workers are paused until a Test access, or the check every 5 minutes, passes.",
+                explanation="Its workers are paused until a Test access, or the check every "
+                f"{minutes_text(ACCESS_PROBLEM_RECHECK_S)}, passes.",
                 reason=view.reason,
                 fix_tab=TAB_MEDIA,
                 fix_label="Test access",
@@ -423,7 +432,7 @@ def _sampled_library(check_id: str, label: str, lib: dict[str, Any], *, ok: bool
     )
 
 
-def _members_using(node_id: str, groups: object, resource: str | None = None) -> int:
+def _members_using(node_id: str, groups: object, resource: str | None = None, device: str | None = None) -> int:
     if not isinstance(groups, list):
         return 0
     return sum(
@@ -434,11 +443,15 @@ def _members_using(node_id: str, groups: object, resource: str | None = None) ->
         if isinstance(member, dict)
         and member.get("node") == node_id
         and (resource is None or member.get("resource") == resource)
+        and (device is None or member.get("device") == device)
     )
 
 
 def _workers(details: NodeDetails, worker_groups: object) -> list[dict[str, Any]]:
+    from .server.info import GPU_RECHECK_S
+
     view = details.view
+    gpu_checks = f"The node tests each GPU when it starts, every {minutes_text(GPU_RECHECK_S)}, and after a GPU error."
     used = _members_using(view.id, worker_groups) > 0
     rows = [
         _row(
@@ -463,7 +476,7 @@ def _workers(details: NodeDetails, worker_groups: object) -> list[dict[str, Any]
                 f"{name} works" if ok else f"{name} failed its test",
                 severity=CRITICAL,
                 ok=ok,
-                explanation="The node tests each GPU when it starts, every 5 minutes, and after a GPU error.",
+                explanation=gpu_checks,
                 current=gpu.get("status") or "unknown",
                 recommended="ok",
                 reason=None if ok else _gpu_reason(errors.get(gpu.get("device"))),
@@ -471,17 +484,26 @@ def _workers(details: NodeDetails, worker_groups: object) -> list[dict[str, Any]
             )
         )
     explained = any(gpu.get("status") != "ok" for gpu in view.gpus)
-    if view.state == STATE_GPU_LOST and not explained:
-        # The GPU is gone from the node's list, or no detection has worked yet: no GPU row above says why its GPU
-        # workers are paused. A node used only for CPU work has none to pause.
-        paused = _members_using(view.id, worker_groups, resource="gpu") > 0
+    listed = {gpu.get("device") for gpu in view.gpus}
+    gone = [device for device in details.lost_gpus if device not in listed]
+    if view.state == STATE_GPU_LOST and (gone or not explained):
+        # A lost GPU is gone from the node's list, or no detection has worked yet: no GPU row above says why workers
+        # are paused. A node used only for CPU work has none to pause.
+        others_work = any(gpu.get("status") == "ok" and gpu.get("device") not in details.lost_gpus for gpu in view.gpus)
+        if others_work:
+            paused = any(_members_using(view.id, worker_groups, resource="gpu", device=device) for device in gone)
+            named = ", ".join(gone)
+            label = f"{view.name}'s workers on {named} are paused" if paused else f"{view.name} lost GPU {named}"
+        else:
+            paused = _members_using(view.id, worker_groups, resource="gpu") > 0
+            label = f"{view.name}'s GPU workers are paused" if paused else f"{view.name} can't use its GPU"
         rows.append(
             _row(
                 "node_gpu_lost",
-                f"{view.name}'s GPU workers are paused" if paused else f"{view.name} can't use its GPU",
+                label,
                 severity=CRITICAL,
                 ok=False,
-                explanation="The node tests each GPU when it starts, every 5 minutes, and after a GPU error.",
+                explanation=gpu_checks,
                 reason=view.reason,
                 fix_where=FIX_ON_NODE,
             )

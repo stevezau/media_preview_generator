@@ -653,7 +653,8 @@ def test_a_worker_newer_than_this_app_says_to_update_this_app_not_the_node():
     # It said "The node needs an update", "Fix on the node" and recommended the node go back to this app's version.
     reason = "nuc runs version 9.9.10 and this app runs 9.9.9. Update this app to 9.9.10."
     details = _details(reg.STATE_UPDATE_NEEDED, reason=reason)
-    details = dataclasses.replace(details, view=dataclasses.replace(details.view, version="9.9.10"))
+    view = dataclasses.replace(details.view, version="9.9.10", cause=reg.UPDATE_APP_BEHIND)
+    details = dataclasses.replace(details, view=view)
     row = _check(_envelope(details), "node_version")
     assert (row["ok"], row["label"], row["reason"], row["current"]) == (
         False,
@@ -663,6 +664,44 @@ def test_a_worker_newer_than_this_app_says_to_update_this_app_not_the_node():
     )
     assert not row.get("recommended")
     assert not {"fix_where", "docs_url", "help_label"} & row.keys()
+
+
+def test_a_plex_database_node_ahead_of_this_app_says_to_update_this_app():
+    """Its version doesn't say which side is behind (the check does), so this asked for the node to be updated."""
+    details = _details(reg.STATE_UPDATE_NEEDED, roles=(ROLE_PLEX_DB,), gpus=(), reason="Update this app.")
+    details = dataclasses.replace(details, view=dataclasses.replace(details.view, cause=reg.UPDATE_APP_BEHIND))
+    row = _check(_envelope(details, file_checks=lambda *a: None), "node_version")
+    assert (row["label"], row.get("fix_where")) == ("This app needs an update", None)
+
+
+def test_an_answer_this_app_cant_read_isnt_labelled_as_no_answer():
+    assert _check(_envelope(_offline(reg.OFFLINE_UNREADABLE)), "node_reachable")["label"] == (
+        "This app can't read nuc's answer"
+    )
+
+
+@pytest.mark.parametrize(
+    ("device", "label"),
+    [("cuda:1", "nuc's workers on cuda:1 are paused"), ("cuda:0", "nuc lost GPU cuda:1")],
+    ids=["a_member_uses_it", "no_member_uses_it"],
+)
+def test_one_gpu_gone_of_two_says_which_workers_are_paused(device, label):
+    """The other GPU keeps working, so "GPU workers are paused" would be wrong, and its row can't explain the loss."""
+    groups = [{"id": "g", "members": [{"id": "m1", "node": "n1", "resource": "gpu", "device": device}]}]
+    details = _details(reg.STATE_GPU_LOST, gpus=(GPU,), reason="why")
+    details = dataclasses.replace(details, lost_gpus=("cuda:1",))
+    assert _check(_envelope(details, groups=groups), "node_gpu_lost")["label"] == label
+
+
+def test_the_gpu_and_access_rows_say_the_times_the_checks_run_at(monkeypatch):
+    from media_preview_generator.nodes import readiness
+    from media_preview_generator.nodes.server import info
+
+    monkeypatch.setattr(info, "GPU_RECHECK_S", 420.0)
+    monkeypatch.setattr(readiness, "ACCESS_PROBLEM_RECHECK_S", 540.0)
+    assert "every 7 minutes" in _check(_envelope(_details()), "node_gpu_cuda:0")["explanation"]
+    paused = _envelope(_details(reg.STATE_ACCESS_PROBLEM, reason="why"))
+    assert "every 9 minutes" in _check(paused, "node_access_problem")["explanation"]
 
 
 def test_a_worker_nodes_version_row_says_it_matches():

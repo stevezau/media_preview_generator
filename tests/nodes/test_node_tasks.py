@@ -288,7 +288,7 @@ class TestTempFolder:
         message = state["error"]["message"]
         assert message.startswith(f"The node can't write to its temp folder {table.temp_root} ("), message
         assert "twice its frames' size" not in message
-        assert "check PUID and PGID" in _temp_folder_advice(message), message
+        assert "check PUID and PGID" in _temp_folder_advice(message, table.temp_root), message
 
     @pytest.mark.parametrize("code", [errno.EACCES, errno.EPERM], ids=["no-permission", "not-permitted"])
     def test_a_permission_error_in_a_temp_folder_the_node_can_write_is_the_files(self, make_table, media, code):
