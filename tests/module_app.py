@@ -86,11 +86,10 @@ def module_flask_app(request, tmp_path_factory):
 
     noop = lambda *a, **kw: None  # noqa: E731
     with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("CONFIG_DIR", str(config_dir))
         for name, value in env.items():
             mp.setenv(name, value.format(config_dir=config_dir) if isinstance(value, str) else value)
         mp.setattr("media_preview_generator.web.auth.AUTH_FILE", str(config_dir / "auth.json"))
-        mp.setattr("media_preview_generator.web.auth.CONFIG_DIR", str(config_dir))
-        mp.setattr("media_preview_generator.web.auth.get_config_dir", lambda: str(config_dir))
         registry_mod.set_registry(None)
         reset_settings_manager()
         clear_gpu_cache()

@@ -9,6 +9,7 @@ import urllib.parse
 
 from loguru import logger
 
+from ..utils import get_config_dir
 from .models import Feature
 
 _NOTHING_FOUND_SQL = (
@@ -28,9 +29,9 @@ def path_key(path: str) -> str:
 
 def markers_db_path() -> str:
     """Where the live app keeps markers.db (same rule as ``get_marker_store``)."""
-    from ..web.auth import get_config_dir
+    from ..markers.store import markers_db_file
 
-    return os.path.join(get_config_dir(), "markers.db")
+    return markers_db_file(get_config_dir())
 
 
 def nothing_found(db_path: str) -> dict[str, set[Feature]]:

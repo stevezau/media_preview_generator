@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 import threading
 import time
@@ -16,6 +15,7 @@ from typing import TYPE_CHECKING, cast
 from loguru import logger
 
 from ..servers.plex_scheduled_jobs import read_settings, should_hold
+from ..utils import get_config_dir
 
 if TYPE_CHECKING:
     from ..servers.plex import PlexServer
@@ -47,7 +47,7 @@ class HeldReread:
 @contextmanager
 def _connect() -> Iterator[sqlite3.Connection]:
     """A connection to the held list in CONFIG_DIR, committed and closed on exit."""
-    conn = sqlite3.connect(Path(os.environ.get("CONFIG_DIR", "/config")) / _DB_NAME, timeout=10)
+    conn = sqlite3.connect(Path(get_config_dir()) / _DB_NAME, timeout=10)
     try:
         with conn:
             conn.execute(_SCHEMA)

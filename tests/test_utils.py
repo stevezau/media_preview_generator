@@ -570,6 +570,30 @@ class TestGetConfigDir:
 
         assert get_config_dir() == folder
 
+    def test_every_store_in_it_reads_a_blank_variable_the_same_way(self, monkeypatch):
+        from media_preview_generator.library_health.markers_db import markers_db_path
+        from media_preview_generator.loudness import plex_db, undecodable
+        from media_preview_generator.voice import written
+        from media_preview_generator.web import webhooks
+
+        monkeypatch.setenv("CONFIG_DIR", "")
+
+        paths = [
+            markers_db_path(),
+            plex_db.write_log_path(),
+            undecodable.db_path(),
+            written.db_path(),
+            str(webhooks._history_file_path()),
+        ]
+
+        assert paths == [
+            "/config/markers.db",
+            "/config/loudness-writes.jsonl",
+            "/config/loudness.db",
+            "/config/voice.db",
+            "/config/webhook_history.json",
+        ]
+
 
 class TestParseBool:
     @pytest.mark.parametrize("default", [True, False])

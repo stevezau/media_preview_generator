@@ -12,7 +12,7 @@ from typing import Any
 
 from loguru import logger
 
-from ..utils import is_docker_environment, parse_bool
+from ..utils import get_config_dir, is_docker_environment, parse_bool
 from .limits import VALID_LOG_LEVELS
 from .paths import (  # noqa: F401
     detect_unhealthy_media_mounts,
@@ -319,7 +319,7 @@ def get_cached_config():
 
     """
     global _cached_config, _cached_config_mtime
-    settings_path = os.path.join(os.environ.get("CONFIG_DIR", "/config"), "settings.json")
+    settings_path = os.path.join(get_config_dir(), "settings.json")
     mtime = os.path.getmtime(settings_path) if os.path.exists(settings_path) else 0.0
     if _cached_config is not None and _cached_config_mtime == mtime:
         return _cached_config

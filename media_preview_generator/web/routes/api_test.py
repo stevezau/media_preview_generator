@@ -35,6 +35,7 @@ from typing import Any
 from flask import jsonify, request
 from loguru import logger
 
+from ...utils import get_config_dir
 from . import api, reset_routes_enabled
 from ._request import json_object
 
@@ -159,7 +160,7 @@ def __test_reset() -> Any:
     # 5. Delete on-disk state files from CONFIG_DIR. Each wizard test
     #    expects a pristine first-run state; the reset endpoint
     #    nukes everything that persists between requests.
-    config_dir = os.environ.get("CONFIG_DIR", "/config")
+    config_dir = get_config_dir()
     files_to_delete = (
         "jobs.db",
         "jobs.db-shm",

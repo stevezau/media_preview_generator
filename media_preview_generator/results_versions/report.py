@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from loguru import logger
 
+from ..utils import get_config_dir
 from . import registry, state
 from .registry import FEATURES
 
@@ -88,10 +88,10 @@ def _count_older(key: str) -> int | None:
     try:
         if key == "intro_credits":
             from ..markers.settings import get_global_settings
+            from ..markers.store import markers_db_file
             from ..markers.versions import count_files_to_redo
-            from ..web.auth import get_config_dir
 
-            db_path = os.path.join(get_config_dir(), "markers.db")
+            db_path = markers_db_file(get_config_dir())
             return count_files_to_redo(db_path, get_global_settings(), _server_configs())
         if key in registry.RECORD_STORE_KEYS:
             return registry.record_store(key).count_older(registry.current_version(key)[0])

@@ -29,7 +29,6 @@ def config_dir(tmp_path, monkeypatch):
     auth_file.chmod(0o600)
     (folder / "settings.json").write_text(json.dumps({"setup_complete": True, "log_retention_count": 9}))
     monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", str(auth_file))
-    monkeypatch.setattr("media_preview_generator.web.auth.CONFIG_DIR", str(folder))
     monkeypatch.setenv("CONFIG_DIR", str(folder))
     monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
     sm_mod.reset_settings_manager()

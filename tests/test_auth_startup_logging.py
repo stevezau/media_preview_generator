@@ -18,8 +18,7 @@ def auth_file(tmp_path, monkeypatch):
     """Point the auth module at a temp config dir and return the path of its auth.json."""
     path = str(tmp_path / "auth.json")
     monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", path)
-    monkeypatch.setattr("media_preview_generator.web.auth.CONFIG_DIR", str(tmp_path))
-    monkeypatch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
     return path
 
 

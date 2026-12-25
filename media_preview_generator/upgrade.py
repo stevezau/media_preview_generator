@@ -2198,13 +2198,14 @@ def _migrate_to_v25(sm) -> list[str]:
     An entry that is already readable is kept, so a retry boot or a second call changes nothing. Returns no notes:
     the offer reaches the user through its own bell card, not the "Settings migrated" card.
     """
+    from .markers.store import markers_db_file
     from .markers.versions import count_files_with_older_answers
     from .results_versions.state import seed_missing_entries
 
     def _is_pending(feature: str) -> bool:
         if feature != "intro_credits":
             return False
-        return bool(count_files_with_older_answers(os.path.join(str(sm.config_dir), "markers.db")))
+        return bool(count_files_with_older_answers(markers_db_file(str(sm.config_dir))))
 
     seed_missing_entries(sm, _is_pending)
     return []

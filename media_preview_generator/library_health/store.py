@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from loguru import logger
 
 from ..sqlite_maintenance import ensure_incremental_autovacuum, reclaim_space, set_aside_if_corrupt
+from ..utils import get_config_dir
 from .markers_db import path_key
 from .models import Feature, ServerResult, TodoFile, known_value
 
@@ -297,7 +298,5 @@ def default_store() -> HealthStore:
     global _default
     with _default_lock:
         if _default is None:
-            from ..web.auth import get_config_dir
-
             _default = HealthStore(os.path.join(get_config_dir(), "library_health.db"))
         return _default

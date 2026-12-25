@@ -429,7 +429,7 @@ def change_source(path, how: str) -> None:
 def mock_auth_config(tmp_path, monkeypatch):
     """Point the auth module and settings singleton at ``tmp_path``."""
     monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", str(tmp_path / "auth.json"))
-    monkeypatch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
     from media_preview_generator.web.routes import clear_gpu_cache
     from media_preview_generator.web.settings_manager import reset_settings_manager
 

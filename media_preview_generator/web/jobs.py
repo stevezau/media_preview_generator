@@ -28,7 +28,7 @@ from loguru import logger
 from ..job_kinds import JOB_KIND_PREVIEWS, JOB_KIND_VOICE, LEDGER_KINDS, parse_job_kind
 from ..shutdown import is_shutting_down
 from ..sqlite_maintenance import ensure_incremental_autovacuum, reclaim_space
-from ..utils import redact_secrets
+from ..utils import get_config_dir, redact_secrets
 from .job_gate import format_wait_message
 
 # This module's clock, so a test can freeze it without freezing every other thread's.
@@ -3382,14 +3382,6 @@ _job_manager: JobManager | None = None
 _job_lock = threading.Lock()
 
 
-def _resolve_default_config_dir() -> str:
-    """Return ``CONFIG_DIR`` from the environment, read on every call.
-
-    Read lazily rather than at import so a test that sets ``CONFIG_DIR`` after this module loads still takes effect.
-    """
-    return os.environ.get("CONFIG_DIR", "/config")
-
-
 # Each running job's log sink by job id (JobLogSink registers itself, stop() takes it off).
 _job_log_sinks: dict[str, "JobLogSink"] = {}
 
@@ -3494,7 +3486,7 @@ def get_job_manager(config_dir: str | None = None, socketio=None) -> JobManager:
     global _job_manager
     with _job_lock:
         if _job_manager is None:
-            _job_manager = JobManager(config_dir=config_dir or _resolve_default_config_dir(), socketio=socketio)
+            _job_manager = JobManager(config_dir=config_dir or get_config_dir(), socketio=socketio)
         else:
             if config_dir and _job_manager.config_dir != config_dir:
                 _job_manager.close()

@@ -1681,10 +1681,10 @@ def _backup_inventory() -> list[dict]:
 @setup_or_auth_required
 def list_backups():
     """List per-file backup status for the Settings > Backups panel."""
-    from ...markers.store import RESTORE_PENDING_SUFFIX
+    from ...markers.store import RESTORE_PENDING_SUFFIX, markers_db_file
     from ..settings_manager import get_settings_manager
 
-    pending = os.path.join(str(get_settings_manager().config_dir), MARKERS_DB + RESTORE_PENDING_SUFFIX)
+    pending = markers_db_file(str(get_settings_manager().config_dir)) + RESTORE_PENDING_SUFFIX
     return jsonify({"files": _backup_inventory(), "markers_restore_pending": os.path.exists(pending)})
 
 
@@ -2061,7 +2061,7 @@ def restore_full_backup():
 
 
 def _restore_staged(staged: dict[str, str], config_dir: str, settings: Any):
-    from ...markers.store import RESTORE_PENDING_SUFFIX
+    from ...markers.store import RESTORE_PENDING_SUFFIX, markers_db_file
 
     todo: list[str] = []
     # In list order. Settings first: the others are read against it. auth.json last, so a restore that stops early
@@ -2089,7 +2089,7 @@ def _restore_staged(staged: dict[str, str], config_dir: str, settings: Any):
     markers_pending = False
     if MARKERS_DB in staged:
         try:
-            os.replace(staged[MARKERS_DB], os.path.join(config_dir, MARKERS_DB + RESTORE_PENDING_SUFFIX))
+            os.replace(staged[MARKERS_DB], markers_db_file(config_dir) + RESTORE_PENDING_SUFFIX)
         except OSError as exc:
             return jsonify({"success": False, "error": _partial_failure(MARKERS_DB, str(exc), restored)}), 500
         markers_pending = True

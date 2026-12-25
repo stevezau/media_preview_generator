@@ -60,8 +60,6 @@ def app(tmp_path, monkeypatch):
     with open(os.path.join(config_dir, "settings.json"), "w") as f:
         json.dump({"setup_complete": True}, f)
     monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", auth_file)
-    monkeypatch.setattr("media_preview_generator.web.auth.CONFIG_DIR", config_dir)
-    monkeypatch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: config_dir)
     monkeypatch.setenv("CONFIG_DIR", config_dir)
     monkeypatch.setenv("WEB_AUTH_TOKEN", TOKEN)
     flask_app = create_app(config_dir=config_dir)

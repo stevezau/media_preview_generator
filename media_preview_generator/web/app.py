@@ -31,6 +31,7 @@ from ..job_kinds import (
 )
 from ..nodes.protocol import APP_INSTANCE_HEADER
 from ..shutdown import on_shutdown
+from ..utils import get_config_dir
 from .auth import log_token_on_startup, validate_proxy_auth_config
 from .jobs import Job, JobStatus, get_job_manager
 from .scheduler import get_schedule_manager
@@ -733,7 +734,7 @@ def create_app(config_dir: str | None = None) -> Flask:
     validate_proxy_auth_config()
 
     if config_dir is None:
-        config_dir = os.environ.get("CONFIG_DIR", "/config")
+        config_dir = get_config_dir()
 
     # Preflight the config directory FIRST so a read-only / wrong-owner
     # /config surfaces as one clear log line at boot (issue #278) instead of

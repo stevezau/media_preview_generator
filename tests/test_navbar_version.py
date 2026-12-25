@@ -92,7 +92,7 @@ class TestNavbarVersionInfo:
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", str(tmp_path / "auth.json"))
-    monkeypatch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
     # The startup pre-warm would race these tests for the cache.
     monkeypatch.setattr("media_preview_generator.web.app._prewarm_caches", lambda: None)
     from media_preview_generator.web.auth import get_auth_token

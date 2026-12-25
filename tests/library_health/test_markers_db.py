@@ -48,7 +48,7 @@ def test_a_damaged_file_is_an_error_not_an_empty_answer(tmp_path):
 
 
 def test_markers_db_path_uses_config_dir(monkeypatch):
-    monkeypatch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: "/cfg")
+    monkeypatch.setenv("CONFIG_DIR", "/cfg")
     assert markers_db_path() == "/cfg/markers.db"
 
 

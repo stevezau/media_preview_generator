@@ -23,7 +23,7 @@ from loguru import logger
 
 from ..processing.retry_queue import retry_policy
 from ..shutdown import is_shutting_down
-from ..utils import sanitize_path
+from ..utils import get_config_dir, sanitize_path
 from .auth import api_token_required, tokens_match, validate_token
 from .job_start import fail_unstarted_job
 from .jobs import Job, JobStatus, get_job_manager, incoming_job_priority
@@ -96,8 +96,7 @@ _history_save_lock = threading.Lock()
 
 def _history_file_path() -> Path:
     """Resolve the persistent webhook history file inside the config directory."""
-    config_dir = os.environ.get("CONFIG_DIR", "/config")
-    return Path(config_dir) / "webhook_history.json"
+    return Path(get_config_dir()) / "webhook_history.json"
 
 
 def _load_history_from_disk() -> None:

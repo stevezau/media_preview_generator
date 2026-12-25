@@ -3753,9 +3753,7 @@ class TestMigrateToV25:
 
     @pytest.fixture(autouse=True)
     def config_dir(self, tmp_path, monkeypatch):
-        from media_preview_generator.web import auth
-
-        monkeypatch.setattr(auth, "CONFIG_DIR", str(tmp_path / "not-this-settings-folder"))
+        monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "not-this-settings-folder"))
         return tmp_path
 
     @staticmethod

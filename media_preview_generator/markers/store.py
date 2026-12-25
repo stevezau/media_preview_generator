@@ -25,6 +25,7 @@ from typing import Any, NamedTuple, cast
 
 from loguru import logger
 
+from ..utils import get_config_dir
 from .decide import (
     KNOWN_PICTURES_REASON,
     KNOWN_TITLES_REASON,
@@ -3891,6 +3892,11 @@ _store: MarkerStore | None = None
 _store_lock = threading.Lock()
 
 
+def markers_db_file(config_dir: str) -> str:
+    """The ``markers.db`` inside ``config_dir``."""
+    return os.path.join(config_dir, "markers.db")
+
+
 def get_marker_store(config_dir: str | None = None) -> MarkerStore:
     """Process-wide store at ``<CONFIG_DIR>/markers.db``.
 
@@ -3900,8 +3906,7 @@ def get_marker_store(config_dir: str | None = None) -> MarkerStore:
     global _store
     with _store_lock:
         if _store is None:
-            base = config_dir or os.environ.get("CONFIG_DIR", "/config")
-            db_path = os.path.join(base, "markers.db")
+            db_path = markers_db_file(config_dir or get_config_dir())
             apply_pending_restore(db_path)
             try:
                 _store = MarkerStore(db_path)

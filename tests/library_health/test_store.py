@@ -156,7 +156,7 @@ def test_default_store_is_created_once_at_config_dir(tmp_path, monkeypatch):
     from media_preview_generator.library_health import store as store_module
 
     monkeypatch.setattr(store_module, "_default", None)
-    monkeypatch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
 
     first = store_module.default_store()
     assert store_module.default_store() is first
