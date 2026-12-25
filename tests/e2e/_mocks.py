@@ -639,21 +639,24 @@ def mock_system_rescan_gpus(page: Page, gpus: list[dict] | None = None) -> list[
     return called
 
 
-def mock_browse_directories(page: Page, entries: list[dict] | None = None, path: str | None = None) -> None:
+def mock_browse_directories(
+    page: Page,
+    entries: list[dict] | None = None,
+    path: str | None = None,
+    *,
+    tree: dict[str, list[dict]] | None = None,
+) -> None:
     """GET /api/system/browse — folder picker contents.
 
     If `path` is None, the mock echoes back the requested ``?path=`` query
     string so the picker can navigate. Pass an explicit `path` to pin the
-    response (useful for "always return /plex" tests).
+    response (useful for "always return /plex" tests). ``tree`` gives each
+    folder its own entries, for tests that move between folders.
     """
     from urllib.parse import parse_qs, urlparse
 
     if entries is None:
-        entries = [
-            {"name": "data", "path": "/data"},
-            {"name": "plex", "path": "/plex"},
-            {"name": "config", "path": "/config"},
-        ]
+        entries = [{"name": name, "path": f"/{name}", "is_dir": True} for name in ("data", "plex", "config")]
 
     def handler(route: Route) -> None:
         if path is not None:
@@ -665,8 +668,8 @@ def mock_browse_directories(page: Page, entries: list[dict] | None = None, path:
             route,
             {
                 "path": resolved,
-                "parent": None if resolved == "/" else "/",
-                "entries": entries,
+                "parent": None if resolved == "/" else os.path.dirname(resolved),
+                "entries": entries if tree is None else tree.get(resolved, []),
                 "error": None,
             },
         )
