@@ -51,13 +51,7 @@ def _mixed_jobs() -> list[dict]:
                 "current_item": "Waiting to retry 1 file",
             },
         ),
-        _job(
-            "queued-preview",
-            status="pending",
-            completed_at=None,
-            library_name="Sports",
-            progress={"percent": 0, "processed_items": 0, "total_items": 100},
-        ),
+        # Newest first, as the API lists them: the follow-up comes before the job it follows.
         _job(
             "queued-loudness",
             kind="loudness",
@@ -65,6 +59,13 @@ def _mixed_jobs() -> list[dict]:
             completed_at=None,
             library_name="Sports loudness",
             config={"follows_job_id": "queued-preview"},
+            progress={"percent": 0, "processed_items": 0, "total_items": 100},
+        ),
+        _job(
+            "queued-preview",
+            status="pending",
+            completed_at=None,
+            library_name="Sports",
             progress={"percent": 0, "processed_items": 0, "total_items": 100},
         ),
         _job("finished-preview", library_name="Finished programme"),
