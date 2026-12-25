@@ -476,7 +476,6 @@ class TestAllFreshFastPathRegistrationRetry:
                 canonical_path=str(live_mkv),
                 registry=registry,
                 config=mock_config,
-                schedule_retry_on_not_indexed=False,
             )
 
         # Aggregate status reflects PENDING (treated as published-shaped).
@@ -563,7 +562,6 @@ class TestAllFreshFastPathRegistrationRetry:
                 canonical_path=str(live_mkv),
                 registry=registry,
                 config=mock_config,
-                schedule_retry_on_not_indexed=False,
             )
 
         assert result.publishers[0].status is PublisherStatus.SKIPPED_OUTPUT_EXISTS

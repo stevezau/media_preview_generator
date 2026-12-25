@@ -248,7 +248,6 @@ class TestDispatcherLookupPolicy:
                 registry=registry,
                 config=mock_config_for_processing,
                 item_id_by_server=item_id_by_server,
-                schedule_retry_on_not_indexed=False,
             )
 
         return result

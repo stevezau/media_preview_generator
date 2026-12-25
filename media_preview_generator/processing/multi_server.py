@@ -337,7 +337,6 @@ def cleanup_orphaned_outputs(
     *,
     deleted_paths: list[str] | None,
     registry: ServerRegistry,
-    config: Config,
 ) -> list[Path]:
     """Remove orphaned per-media sidecars next to ``canonical_path``.
 
@@ -372,8 +371,6 @@ def cleanup_orphaned_outputs(
     effort: per-path errors are logged at warning level but never
     propagate — cleanup must not fail the surrounding job.
     """
-    del config  # reserved for future settings (e.g. opt-out flag)
-
     removed: list[Path] = []
     adapters = _adapters_for_cleanup(registry)
     if not adapters:
@@ -1751,14 +1748,10 @@ def _process_canonical_path_previews(
     pause_check=None,
     regenerate: bool = False,
     use_frame_cache: bool = True,
-    schedule_retry_on_not_indexed: bool = True,
-    retry_attempt: int = 0,
     server_id_filter: str | Collection[str] | None = None,
     phase_callback=None,
     deleted_paths: list[str] | None = None,
-    display_name: str | None = None,
     source: str | None = None,
-    originating_job_id: str | None = None,
     check_only: bool = False,
     source_fingerprint: SourceFingerprint | None = None,
 ) -> MultiServerResult:
@@ -2118,7 +2111,6 @@ def _process_canonical_path_previews(
                         canonical_path,
                         deleted_paths=deleted_paths,
                         registry=registry,
-                        config=config,
                     )
                 except Exception as exc:
                     logger.warning(
@@ -2530,7 +2522,6 @@ def _process_canonical_path_previews(
                 canonical_path,
                 deleted_paths=deleted_paths,
                 registry=registry,
-                config=config,
             )
         except Exception as exc:
             logger.warning(
@@ -2577,15 +2568,11 @@ def process_canonical_path(
     pause_check=None,
     regenerate: bool = False,
     use_frame_cache: bool = True,
-    schedule_retry_on_not_indexed: bool = True,
-    retry_attempt: int = 0,
     server_id_filter: str | Collection[str] | None = None,
     phase_callback=None,
     chapter_progress_callback=None,
     deleted_paths: list[str] | None = None,
-    display_name: str | None = None,
     source: str | None = None,
-    originating_job_id: str | None = None,
     check_only: bool = False,
 ) -> MultiServerResult:
     """Publish scrubber previews and independently complete enabled Plex chapters.
@@ -2604,14 +2591,10 @@ def process_canonical_path(
         pause_check=pause_check,
         regenerate=regenerate,
         use_frame_cache=use_frame_cache,
-        schedule_retry_on_not_indexed=schedule_retry_on_not_indexed,
-        retry_attempt=retry_attempt,
         server_id_filter=server_id_filter,
         phase_callback=phase_callback,
         deleted_paths=deleted_paths,
-        display_name=display_name,
         source=source,
-        originating_job_id=originating_job_id,
         check_only=check_only,
     )
     enabled = {

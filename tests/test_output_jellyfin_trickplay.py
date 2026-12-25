@@ -612,7 +612,7 @@ class TestInterruptedWritesSwept:
         assert sorted(p.name for p in folder.iterdir()) == before
         assert (elsewhere / "320 - 10x10" / "0.jpg").exists()
 
-    def test_the_folder_clean_up_reaches_them(self, folder, an_hour_later, mock_config):
+    def test_the_folder_clean_up_reaches_them(self, folder, an_hour_later):
         from media_preview_generator.processing.multi_server import cleanup_orphaned_outputs
         from media_preview_generator.servers.base import ServerConfig, ServerType
 
@@ -622,9 +622,7 @@ class TestInterruptedWritesSwept:
             ServerConfig(id="jf", type=ServerType.JELLYFIN, name="jf", enabled=True, url="http://x", auth={}, output={})
         ]
 
-        removed = cleanup_orphaned_outputs(
-            str(folder / "Foo.mkv"), deleted_paths=None, registry=registry, config=mock_config
-        )
+        removed = cleanup_orphaned_outputs(str(folder / "Foo.mkv"), deleted_paths=None, registry=registry)
 
         assert removed == [leftover]
         assert not leftover.exists()
