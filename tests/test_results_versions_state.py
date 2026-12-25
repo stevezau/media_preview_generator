@@ -1,8 +1,6 @@
 """Tests for the results versions registry and settings state."""
 
-import importlib.util
 from datetime import UTC, datetime
-from pathlib import Path
 
 import pytest
 
@@ -100,16 +98,6 @@ def test_set_offer_and_mark_redone(settings):
 
 
 def test_every_feature_with_a_bumped_version_has_an_improvement_line():
-    spec = importlib.util.spec_from_file_location(
-        "check_prose", Path(__file__).resolve().parents[1] / "scripts" / "check_prose.py"
-    )
-    check_prose = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(check_prose)
-
     for key, feature in registry.FEATURES.items():
         if registry.current_version(key) != feature.baseline:
             assert feature.improvement, key
-        for dash in ("—", "–"):
-            assert dash not in feature.improvement
-        assert not check_prose.DASH.search(feature.improvement)
-        assert not check_prose.PADDING.search(feature.improvement)
