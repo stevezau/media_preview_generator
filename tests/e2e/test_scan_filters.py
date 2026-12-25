@@ -113,6 +113,8 @@ def test_markers_job_blocks_the_start_on_an_invalid_filter(filter_page: Page) ->
     posted = []
     page.route("**/api/markers/jobs", lambda route: (posted.append(1), _fulfill_json(route, {"job_id": "x"})))
     page.locator("#newJobModal .modal-footer .btn-primary").click()
+    # Shown only by the check the click ran, so nothing can still be on its way.
+    expect(page.locator('#jobScanFilters [data-filter-error="added_last_days"]')).to_be_visible()
     expect(page.locator("#newJobModal")).to_be_visible()
     assert posted == []
 
@@ -203,7 +205,8 @@ def test_invalid_filters_block_submission(filter_page: Page, invalid_case: str) 
             page.locator("#jobMovieYearFrom").fill("2026")
             page.locator("#jobMovieYearTo").fill("2020")
     page.locator("#newJobModal .modal-footer .btn-primary").click()
-    expect(page.locator("#jobScanFilters input:invalid").first).to_be_visible()
+    # The inline message appears only once the click has run the check; some inputs are :invalid before it.
+    expect(page.locator("#jobScanFilters [data-filter-error]:not([hidden])").first).to_be_visible()
     assert not sent
 
 

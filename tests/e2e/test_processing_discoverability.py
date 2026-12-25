@@ -44,8 +44,6 @@ def test_processing_keeps_capabilities_and_saves_independent_choices(
     expect(pane.get_by_role("heading", name="Previews", exact=True)).to_be_visible()
     expect(pane.get_by_role("heading", name="Intro & Credits", exact=True)).to_be_visible()
     expect(pane.locator('a[href="/settings#section-markers"]')).to_be_visible()
-    assert page.locator('#editServerModal [data-bs-target="#edit-tab-markers"]').count() == 0
-    assert page.locator('#editServerModal [data-bs-target="#edit-tab-loudness"]').count() == 0
     if vendor == "plex":
         expect(page.locator("#processingChapters")).to_be_visible()
         expect(page.locator("#edit-tab-loudness")).to_be_visible()

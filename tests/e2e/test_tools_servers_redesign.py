@@ -213,6 +213,7 @@ class TestLogsPage:
 
         expect(authed_page.locator("#logFeedback")).to_contain_text("Couldn't load log history")
         expect(authed_page.locator("#logFeedbackRetry")).to_be_visible()
+        expect(authed_page.locator("#logContainer")).not_to_contain_text("No log history")
 
     def test_view_menu_holds_view_source_wrap_and_group_controls(self, authed_page: Page, app_url: str) -> None:
         _logs(authed_page)

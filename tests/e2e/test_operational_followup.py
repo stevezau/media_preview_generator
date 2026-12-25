@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import expect
 
-from ._helpers import _activity, _logs, _resume
+from ._helpers import _activity, _logs, _resume, wait_until
 from ._mocks import (
     _fulfill_json,
     capture_settings_save,
@@ -124,13 +124,6 @@ def test_logs_raw_structured_group_filter_and_download_keep_facts(authed_page, a
     expect(authed_page.locator("#logFeedback")).to_contain_text("invalid")
 
 
-def test_logs_history_failure_is_not_empty_state(authed_page, app_url):
-    authed_page.route("**/api/logs/history**", lambda route: _fulfill_json(route, {"error": "offline"}, status=503))
-    authed_page.goto(app_url + "/logs")
-    expect(authed_page.locator("#logFeedback")).to_contain_text("Couldn't load log history")
-    expect(authed_page.locator("#logContainer")).not_to_contain_text("No log history")
-
-
 def test_older_logs_failure_remains_visible_after_filtering(authed_page, app_url):
     _logs(authed_page)
 
@@ -160,11 +153,16 @@ def test_pending_resume_cannot_override_new_vendor_choice(wizard_page, app_url_w
     _resume(wizard_page, "emby")
     pending = []
     wizard_page.route("**/api/servers/saved-server", lambda route: pending.append(route))
-    wizard_page.goto(app_url_wizard + "/setup")
-    wizard_page.wait_for_timeout(200)
-    assert pending
+    with wizard_page.expect_request("**/api/servers/saved-server"):
+        wizard_page.goto(app_url_wizard + "/setup")
+    # The browser announces the request before the route handler holds it.
+    wait_until(wizard_page, lambda: pending)
     wizard_page.locator('.wizard-vendor-btn[data-vendor="plex"]').click()
-    _fulfill_json(pending[0], {"id": "saved-server", "type": "emby", "name": "Old Emby"})
+    with wizard_page.expect_response("**/api/servers/saved-server") as stale:
+        _fulfill_json(pending[0], {"id": "saved-server", "type": "emby", "name": "Old Emby"})
+    stale.value.finished()
+    # The page has acted on the stale answer once a task queued after it has run.
+    wizard_page.evaluate("new Promise(resolve => setTimeout(resolve, 0))")
     expect(wizard_page.locator("#plexSignInPanel")).to_be_visible()
     expect(wizard_page.locator('[data-step="1"].setup-step')).to_be_visible()
     expect(wizard_page.locator("#setupResumeNotice")).to_have_count(0)

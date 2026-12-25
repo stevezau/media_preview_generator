@@ -316,6 +316,26 @@ class TestDesktopHover:
         expect(help_menu).to_be_visible()
         _expect_closed(nav_page, "tools")
 
+    @pytest.mark.parametrize("name", list(MENUS))
+    def test_clicking_the_caret_opens_the_list_and_stays_on_the_page(
+        self, nav_page: Page, app_url: str, name: str
+    ) -> None:
+        _open(nav_page, app_url)
+        url = nav_page.url
+        word = _box(nav_page, MENUS[name]["toggle"])
+
+        nav_page.mouse.click(word["x"] + word["width"] - 10, word["y"] + word["height"] / 2)
+
+        _expect_open(nav_page, name)
+        assert nav_page.url == url
+
+    def test_the_settings_list_is_in_two_named_groups(self, nav_page: Page, app_url: str) -> None:
+        _open(nav_page, app_url)
+
+        nav_page.locator(MENUS["settings"]["toggle"]).hover()
+
+        expect(nav_page.locator(f"{MENUS['settings']['list']} .dropdown-header")).to_have_text(["Processing", "System"])
+
 
 @pytest.mark.e2e
 class TestKeyboard:
@@ -525,6 +545,18 @@ class TestPhoneMenu:
         nav_page.locator(TOOLS["toggle"]).click()
         _expect_closed(nav_page, "tools")
         expect(nav_page.locator("#navbarNav.show")).to_be_visible()
+
+    def test_log_out_stays_in_view_with_the_menus_open(self, nav_page: Page, app_url: str) -> None:
+        _open(nav_page, app_url, viewport=PHONE)
+        nav_page.locator(".navbar-toggler").click()
+        drawer = nav_page.locator("#navbarNav.show")
+        expect(drawer).to_be_visible()
+
+        for name, menu in HOVER_MENUS.items():
+            nav_page.locator(menu["toggle"]).click()
+            _expect_open(nav_page, name)
+
+        expect(drawer.locator("#navLogoutBtn")).to_be_in_viewport()
 
     def test_a_tools_page_closes_the_menu_and_opens(self, nav_page: Page, app_url: str) -> None:
         _open(nav_page, app_url, viewport=PHONE)

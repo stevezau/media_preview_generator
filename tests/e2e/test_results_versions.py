@@ -241,13 +241,13 @@ def test_settings_line_appears_and_redo_hides_it(authed_page: Page, app_url: str
 def test_settings_lines_stay_hidden_when_nothing_is_older(authed_page: Page, app_url: str) -> None:
     mock_dashboard_defaults(authed_page)
     authed_page.route("**/api/results-versions", lambda route: _fulfill_json(route, _versions_body(show_intro=False)))
-    seen: list[bool] = []
-    authed_page.on("response", lambda r: seen.append(r.url.endswith("/api/results-versions")))
-    authed_page.goto(f"{app_url}/settings")
+    with authed_page.expect_response("**/api/results-versions") as answered:
+        authed_page.goto(f"{app_url}/settings")
+    answered.value.finished()
+    # The lines are filled from the answer; a task queued after it runs once that is done.
+    authed_page.evaluate("new Promise(resolve => setTimeout(resolve, 0))")
 
-    authed_page.wait_for_function("() => document.querySelectorAll('.results-version-line').length === 4")
-    authed_page.wait_for_load_state("load")
-    assert any(seen)
+    expect(authed_page.locator(".results-version-line")).to_have_count(4)
     expect(authed_page.locator(".results-version-line:not([hidden])")).to_have_count(0)
 
 

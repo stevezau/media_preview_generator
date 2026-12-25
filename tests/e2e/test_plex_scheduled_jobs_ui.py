@@ -124,7 +124,7 @@ class TestSetupHealthRow:
 
 @pytest.mark.e2e
 class TestServerCardPill:
-    def test_card_shows_amber_to_fix_pill(self, authed_page: Page, app_url: str) -> None:
+    def test_card_shows_amber_recommended_pill(self, authed_page: Page, app_url: str) -> None:
         _mock_servers(authed_page)
         authed_page.goto(f"{app_url}/servers")
         authed_page.wait_for_load_state("domcontentloaded")
@@ -191,7 +191,7 @@ class TestLibraryHealthWaiting:
 
         card = authed_page.locator(".lh-server")
         expect(card.get_by_role("button", name="3 not showing in Plex")).to_be_visible()
-        expect(card).not_to_contain_text("maintenance window")
+        expect(card).not_to_contain_text("waiting to show in Plex")
 
     def test_review_and_fix_body_mentions_scheduled_jobs(
         self, authed_page: Page, app_url: str, health_store: HealthStore

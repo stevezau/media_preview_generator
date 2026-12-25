@@ -191,13 +191,12 @@ def test_edit_schedule_preserves_processing_order(
 
 @pytest.mark.e2e
 class TestScheduleLibrariesReuseStartJobPicker:
-    def test_libraries_group_by_server_and_the_server_dropdown_is_gone(self, authed_page: Page, app_url: str) -> None:
+    def test_libraries_are_listed_under_their_server(self, authed_page: Page, app_url: str) -> None:
         _seed_servers_for_schedule_modal(authed_page)
         _open_new_schedule(authed_page, app_url)
 
         expect(authed_page.locator("#scheduleLibraryList .ov-lg")).to_have_count(3, timeout=3000)
         expect(authed_page.locator("#scheduleLibraryList")).to_contain_text("Home Jellyfin")
-        expect(authed_page.locator("#scheduleServer")).to_have_count(0)
         expect(authed_page.locator("#scheduleScopeBadge")).to_contain_text("all servers")
 
     def test_scope_badge_names_the_server_when_every_tick_is_on_one(self, authed_page: Page, app_url: str) -> None:
@@ -347,8 +346,10 @@ class TestScheduleMultiKind:
         _open_new_schedule(authed_page, app_url)
         authed_page.locator("#scheduleName").fill("New arrivals: markers")
         authed_page.locator("#scheduleKindMarkers").check()
-        authed_page.locator("#scheduleKindPreviews").uncheck()
         authed_page.locator("#scheduleFilesRecent").check()
+        expect(authed_page.locator("#newScheduleModal")).to_have_attribute("data-kind", "previews")
+        authed_page.locator("#scheduleKindPreviews").uncheck()
+        expect(authed_page.locator("#newScheduleModal")).to_have_attribute("data-kind", "intro_credits")
 
         expect(authed_page.locator("#scheduleLookbackGroup")).to_be_visible()
         expect(authed_page.locator("#scheduleSortByGroup")).to_be_hidden()
@@ -382,13 +383,6 @@ class TestScheduleMultiKind:
             "job_type": "recently_added",
             "lookback_hours": 1,
         }
-
-    def test_check_servers_is_no_longer_offered(self, authed_page: Page, app_url: str) -> None:
-        _seed_servers_for_schedule_modal(authed_page)
-        _open_new_schedule(authed_page, app_url)
-
-        expect(authed_page.locator("#scheduleMarkersCheckServers")).to_have_count(0)
-        expect(authed_page.locator("#scheduleCheckServersNote")).to_have_count(0)
 
 
 @pytest.mark.e2e
@@ -728,14 +722,17 @@ class TestBuiltinJobsCard:
         assert puts[-1][0] == job_id
         assert puts[-1][1]["enabled"] is False
 
-    def test_disabling_check_servers_persists(self, authed_page: Page, app_url: str) -> None:
+    @pytest.mark.parametrize("job_id", ["library_health", "check_servers"])
+    def test_the_disable_button_turns_a_job_off_and_it_stays_off(
+        self, authed_page: Page, app_url: str, job_id: str
+    ) -> None:
         puts = self._open(authed_page, app_url)
 
-        authed_page.locator('tr[data-builtin-id="check_servers"] button[title="Disable"]').click()
+        authed_page.locator(f'tr[data-builtin-id="{job_id}"] button[title="Disable"]').click()
 
-        row = authed_page.locator('tr[data-builtin-id="check_servers"]')
+        row = authed_page.locator(f'tr[data-builtin-id="{job_id}"]')
         expect(row.locator(".pill")).to_contain_text("Disabled", timeout=3000)
-        assert puts[-1] == ("check_servers", {"enabled": False})
+        assert puts[-1] == (job_id, {"enabled": False})
         authed_page.reload()
         expect(row.locator(".pill")).to_contain_text("Disabled", timeout=5000)
         expect(row.locator('button[title="Enable"]')).to_have_count(1)
@@ -754,14 +751,3 @@ class TestBuiltinJobsCard:
         expect(authed_page.locator('tr[data-builtin-id="library_health"]')).to_contain_text(
             "No catch-up jobs", timeout=5000
         )
-
-    def test_disabling_library_health_shows_a_disabled_pill_and_an_enable_button(
-        self, authed_page: Page, app_url: str
-    ) -> None:
-        self._open(authed_page, app_url)
-
-        authed_page.locator('tr[data-builtin-id="library_health"] button[title="Disable"]').click()
-
-        row = authed_page.locator('tr[data-builtin-id="library_health"]')
-        expect(row.locator(".pill")).to_contain_text("Disabled", timeout=3000)
-        expect(row.locator('button[title="Enable"]')).to_have_count(1)

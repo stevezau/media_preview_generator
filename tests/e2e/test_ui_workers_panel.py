@@ -506,7 +506,8 @@ class TestMemberRows:
         assert write["url"] == f"{app_url}/api/worker-groups/cpu/members/m1/scale"
         assert write["method"] == "POST"
         assert write["body"] == {"delta": 1}
-        block.locator("[data-member-scale='-1']").click()
+        with authed_page.expect_response("**/api/worker-groups/cpu/members/m1/scale"):
+            block.locator("[data-member-scale='-1']").click()
         assert api["writes"][-1]["body"] == {"delta": -1}
         assert api["state"]["groups"][0]["members"][0]["count"] == 2
         assert not legacy  # scaling never writes the old worker settings
@@ -557,7 +558,8 @@ class TestMemberRows:
         authed_page.goto(f"{app_url}/")
         section = authed_page.locator("[data-worker-group-shell='cpu']")
         expect(section.locator("[data-member-scale]")).to_have_count(0)
-        section.locator("[data-group-enable]").click()
+        with authed_page.expect_response("**/api/worker-groups/cpu/scale"):
+            section.locator("[data-group-enable]").click()
         assert api["writes"][-1]["url"] == f"{app_url}/api/worker-groups/cpu/scale"
         assert api["writes"][-1]["body"] == {"enabled": True}
 

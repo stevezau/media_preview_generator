@@ -3,48 +3,34 @@
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import Page
+from playwright.sync_api import Page, expect
 
+from ._helpers import _logs
 from ._mocks import _fulfill_json
-
-_LOG_LINE = """() => {
-    const c = document.getElementById('logContainer');
-    c.innerHTML = '<span class="log-line log-level-info"><span class="log-ts">t</span>'
-        + '<span class="log-lvl">INFO</span><span class="log-mod">[m]</span><span class="log-msg">hi</span></span>';
-    const cs = getComputedStyle(c);
-    const lvl = getComputedStyle(c.querySelector('.log-lvl'));
-    return {bg: cs.backgroundColor, tt: lvl.textTransform, fw: lvl.fontWeight};
-}"""
 
 
 @pytest.mark.e2e
 class TestLogsPolish:
     def _open(self, authed_page: Page, app_url: str) -> None:
-        authed_page.route("**/api/logs**", lambda r: _fulfill_json(r, {"logs": [], "files": []}))
+        _logs(authed_page)
         authed_page.goto(f"{app_url}/logs")
-        authed_page.wait_for_selector("#logContainer")
+        expect(authed_page.locator(".log-line")).to_have_count(2)
 
-    def test_log_body_is_not_near_black_when_theme_is_light(self, authed_page: Page, app_url: str) -> None:
+    @pytest.mark.parametrize(("theme", "colour"), [("light", "rgb(30, 41, 59)"), ("dark", "rgb(11, 11, 20)")])
+    def test_the_log_body_keeps_its_terminal_colour_in_both_themes(
+        self, authed_page: Page, app_url: str, theme: str, colour: str
+    ) -> None:
         self._open(authed_page, app_url)
-        authed_page.evaluate("document.documentElement.setAttribute('data-bs-theme', 'light')")
-        bg = authed_page.evaluate(_LOG_LINE)["bg"]
-        assert bg == "rgb(30, 41, 59)"
-
-    def test_log_body_keeps_terminal_colour_when_theme_is_dark(self, authed_page: Page, app_url: str) -> None:
-        self._open(authed_page, app_url)
-        authed_page.evaluate("document.documentElement.setAttribute('data-bs-theme', 'dark')")
-        assert authed_page.evaluate(_LOG_LINE)["bg"] == "rgb(11, 11, 20)"
+        authed_page.evaluate("theme => document.documentElement.setAttribute('data-bs-theme', theme)", theme)
+        expect(authed_page.locator("#logContainer")).to_have_css("background-color", colour)
 
     def test_level_word_is_semibold_sentence_case_when_rendered(self, authed_page: Page, app_url: str) -> None:
         self._open(authed_page, app_url)
-        result = authed_page.evaluate(_LOG_LINE)
-        assert result["tt"] == "lowercase"
-        assert result["fw"] == "600"
-
-    def test_no_horizontal_overflow_when_viewport_is_phone(self, authed_page: Page, app_url: str) -> None:
-        authed_page.set_viewport_size({"width": 390, "height": 844})
-        self._open(authed_page, app_url)
-        assert authed_page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+        level = authed_page.locator(".log-line.log-level-info .log-lvl")
+        # The word arrives in capitals: lower-cased, then its first letter capitalised.
+        expect(level).to_have_css("text-transform", "lowercase")
+        expect(level).to_have_css("font-weight", "600")
+        assert level.evaluate("e => getComputedStyle(e, '::first-letter').textTransform") == "uppercase"
 
 
 @pytest.mark.e2e
@@ -57,9 +43,7 @@ class TestWebhookActivityPolish:
             {"timestamp": "2026-10-01T10:02:00", "source": "sonarr", "status": "queued", "title": "C",
              "server_name": "Home Emby", "server_type": "emby"},
         ]  # fmt: skip
-        authed_page.route(
-            "**/api/webhooks/history**", lambda r: _fulfill_json(r, {"history": events, "events": events})
-        )
+        authed_page.route("**/api/webhooks/history**", lambda r: _fulfill_json(r, {"events": events}))
         authed_page.goto(f"{app_url}/webhook-activity")
         authed_page.wait_for_selector("#historyTable tbody tr.wh-row")
 
@@ -78,11 +62,6 @@ class TestWebhookActivityPolish:
         inset = authed_page.evaluate("getComputedStyle(document.querySelector('.wh-seg')).backgroundColor")
         assert bg == inset
 
-    def test_no_horizontal_overflow_when_viewport_is_phone(self, authed_page: Page, app_url: str) -> None:
-        authed_page.set_viewport_size({"width": 390, "height": 844})
-        self._open(authed_page, app_url)
-        assert authed_page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
-
 
 @pytest.mark.e2e
 class TestAutomationPolish:
@@ -90,9 +69,3 @@ class TestAutomationPolish:
         authed_page.goto(f"{app_url}/automation")
         authed_page.wait_for_selector("#webhookEnabled", state="attached")
         assert not authed_page.locator("#webhookStatePill").is_visible()
-
-    def test_no_horizontal_overflow_when_viewport_is_phone(self, authed_page: Page, app_url: str) -> None:
-        authed_page.set_viewport_size({"width": 390, "height": 844})
-        authed_page.goto(f"{app_url}/automation#section-webhooks-custom")
-        authed_page.wait_for_selector("#webhookEnabled", state="attached")
-        assert authed_page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")

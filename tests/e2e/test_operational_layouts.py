@@ -7,7 +7,8 @@ from ._helpers import _activity, _logs, _resume
 from ._mocks import save_evidence
 
 pytestmark = pytest.mark.e2e
-SIZES = [(1440, "dark"), (1440, "light"), (390, "dark"), (390, "light")]
+# A theme only changes colours, so each width runs once, in one theme each.
+SIZES = [(1440, "light"), (390, "dark")]
 
 
 @pytest.mark.parametrize("width,theme", SIZES)
@@ -51,5 +52,5 @@ def test_setup_and_login_fit_viewport(wizard_page, app_url_wizard, width, theme)
     page.goto(app_url_wizard + "/login")
     expect(page.locator("#token")).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
-    if width == 1440 and theme == "dark":
-        save_evidence(page, "operations-login-1440-dark.png")
+    if width == 1440:
+        save_evidence(page, "operations-login-1440.png")

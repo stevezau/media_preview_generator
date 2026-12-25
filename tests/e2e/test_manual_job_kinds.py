@@ -13,27 +13,32 @@ from ._mocks import _fulfill_json, pick_job_kind
 pytestmark = pytest.mark.e2e
 
 _KINDS = [
-    ("previews", "manualKindPreviews", "/api/jobs/manual", "2"),
-    ("intro_credits", "manualKindMarkers", "/api/markers/jobs", "3"),
-    ("loudness", "manualKindLoudness", "/api/loudness/jobs", "3"),
+    ("previews", "manualKindPreviews", "Start previews job", "/api/jobs/manual", "2"),
+    ("intro_credits", "manualKindMarkers", "Start Intro & Credits job", "/api/markers/jobs", "3"),
+    ("loudness", "manualKindLoudness", "Start loudness job", "/api/loudness/jobs", "3"),
 ]
 
 
-@pytest.mark.parametrize(("kind", "radio", "endpoint", "priority"), _KINDS)
+@pytest.mark.parametrize(("kind", "radio", "label", "endpoint", "priority"), _KINDS)
 @pytest.mark.parametrize("force", [False, True])
 def test_manual_kind_posts_only_its_supported_fields(
-    creation_page: tuple[Page, list[dict]], kind: str, radio: str, endpoint: str, priority: str, force: bool
+    creation_page: tuple[Page, list[dict]], kind: str, radio: str, label: str, endpoint: str, priority: str, force: bool
 ) -> None:
     page, writes = creation_page
     _open_manual(page)
     page.locator("#manualServerScope").select_option("jf-1")
     page.locator("#" + radio).check()
     expect(page.locator("#manualPriority")).to_have_value(priority)
+    expect(page.locator("#manualStartLabel")).to_have_text(label)
+    expect(page.locator("#manualKindHelp")).not_to_be_empty()
+    assert len(page.locator("#manualKindHelp").inner_text()) <= 90
     if kind != "previews":
         expect(page.locator("#manualPublishServerGroup")).to_be_hidden()
         page.locator("#manualSearchServer").select_option("plex-1")
     if kind == "previews":
         page.locator("#manualForceRegenerate" if force else "#manualMissingOnly").check()
+        if force:
+            expect(page.locator("#manualProcessingModeHint")).to_contain_text("Rebuilds every preview")
     elif kind == "intro_credits":
         page.locator("#manualMarkersForce").set_checked(force)
     else:
@@ -63,6 +68,10 @@ def test_manual_cannot_submit_empty_or_non_container_paths(creation_page: tuple[
     _open_manual(page)
     _paste_paths(page, paths)
     expect(page.locator("#manualStartButton")).to_be_disabled()
+    # Beside the field; an empty field has nothing to correct.
+    expect(page.locator("#manualPathValidation")).to_have_text(
+        "Paths must start with / and can't contain .." if paths else ""
+    )
     page.evaluate("() => startManualJob()")
     expect(page.locator("#manualSubmissionError")).not_to_be_empty()
     assert writes == []

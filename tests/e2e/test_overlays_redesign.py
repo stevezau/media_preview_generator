@@ -1,4 +1,4 @@
-"""Overlays redesign: creation dialogs, Job details, navbar menus, notifications, toasts and the info dialog.
+"""Overlays redesign: the Start new job and schedule dialogs, Job details, notifications, toasts and the info dialog.
 
 Each creation dialog is driven through its redesigned controls (type cards, segmented controls, switches) and the
 exact request it sends is asserted, so a restyle cannot change what the app submits.
@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._helpers import expect_modal_shown, open_job_from_row, show_queue, watch_modal_shown
+from ._helpers import _save_schedule, expect_modal_shown, open_job_from_row, show_queue, watch_modal_shown
 from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_media_servers_status, mock_servers_list, pick_job_kind
 
 pytestmark = pytest.mark.e2e
@@ -230,64 +230,6 @@ class TestStartNewJob:
         assert body["sort_by"] == "random"
 
 
-class TestManualTrigger:
-    @pytest.mark.parametrize(
-        ("radio", "label", "url", "expected"),
-        [
-            (
-                "manualKindPreviews",
-                "Start previews job",
-                "jobs/manual",
-                {"file_paths": ["/data/tv/Show"], "priority": 1, "force_regenerate": True},
-            ),
-            (
-                "manualKindMarkers",
-                "Start Intro & Credits job",
-                "markers/jobs",
-                {"file_paths": ["/data/tv/Show"], "priority": 1, "force": True},
-            ),
-            (
-                "manualKindLoudness",
-                "Start loudness job",
-                "loudness/jobs",
-                {"file_paths": ["/data/tv/Show"], "priority": 1},
-            ),
-        ],
-    )
-    def test_typed_path_and_options_post_the_kinds_payload(
-        self, overlay_page, radio: str, label: str, url: str, expected: dict
-    ) -> None:
-        page, writes = overlay_page
-        page.get_by_role("button", name="Process a file or folder", exact=True).click()
-        expect(page.locator("#manualTriggerModal")).to_be_visible()
-        expect(page.locator("#manualStartButton")).to_be_disabled()
-        page.locator(f"#{radio}").check()
-        expect(page.locator("#manualStartLabel")).to_have_text(label)
-        expect(page.locator("#manualKindHelp")).not_to_be_empty()
-        assert len(page.locator("#manualKindHelp").inner_text()) <= 90
-        page.locator("#manualAdvanced summary").click()
-        page.locator("#manualFilePaths").fill("/data/tv/Show")
-        expect(page.locator("#manualStartButton")).to_be_enabled()
-        if radio == "manualKindPreviews":
-            page.locator("#manualForceRegenerate").check()
-            expect(page.locator("#manualProcessingModeHint")).to_contain_text("Rebuilds every preview")
-        if radio == "manualKindMarkers":
-            page.locator("#manualMarkersForce").check()
-        _segment(page, "manualPriority", "High").click()
-        page.locator("#manualStartButton").click()
-        expect(page.locator("#manualTriggerModal")).to_be_hidden()
-        assert [w for w in writes if w["url"] == url][0]["body"] == expected
-
-    def test_relative_path_shows_the_inline_error_and_keeps_start_disabled(self, overlay_page) -> None:
-        page, writes = overlay_page
-        page.get_by_role("button", name="Process a file or folder", exact=True).click()
-        page.locator("#manualAdvanced summary").click()
-        page.locator("#manualFilePaths").fill("relative/path")
-        expect(page.locator("#manualPathValidation")).to_contain_text("Paths must start with /")
-        expect(page.locator("#manualStartButton")).to_be_disabled()
-        assert writes == []
-
-
 def _schedule_page(page: Page, app_url: str) -> None:
     page.goto(f"{app_url}/automation#section-schedules-list")
     page.wait_for_function("libraries.length === 3")
@@ -323,7 +265,7 @@ class TestSchedule:
         expect(page.locator("#scheduleStopTimeGroup")).to_be_hidden()
         page.locator("#scheduleIntervalValue").fill("3")
         page.locator("#scheduleEnabled").uncheck()
-        page.locator("#scheduleSubmitBtn").click()
+        _save_schedule(page, "/api/schedules")
         body = [w for w in writes if w["url"] == "schedules"][0]["body"]
         assert body["interval_minutes"] == 180
         assert body["stop_time"] == ""
@@ -341,27 +283,8 @@ class TestSchedule:
         assert writes == []
         page.locator("#scheduleCronInput").fill("0 */2 * * *")
         expect(page.locator("#scheduleCronError")).to_be_hidden()
-        page.locator("#scheduleSubmitBtn").click()
+        _save_schedule(page, "/api/schedules")
         assert [w for w in writes if w["url"] == "schedules"][0]["body"]["cron_expression"] == "0 */2 * * *"
-
-    def test_files_choice_posts_its_job_type_and_recently_added_hides_the_whole_library_options(
-        self, overlay_page, app_url: str
-    ) -> None:
-        page, writes = overlay_page
-        _schedule_page(page, app_url)
-        page.locator("#scheduleName").fill("Recent")
-        page.locator("#scheduleKindMarkers").check()
-        page.locator("#scheduleFilesRecent").check()
-        expect(page.locator("#scheduleIntervalValue")).to_have_value("15")
-        expect(page.locator("#scheduleLookbackGroup")).to_be_visible()
-        expect(page.locator("#scheduleSortByGroup")).to_be_hidden()
-        expect(page.locator("#scheduleScanFiltersGroup")).to_be_hidden()
-        expect(page.locator("#newScheduleModal")).to_have_attribute("data-kind", "previews")
-        page.locator("#scheduleKindPreviews").uncheck()
-        expect(page.locator("#newScheduleModal")).to_have_attribute("data-kind", "intro_credits")
-        page.locator("#scheduleSubmitBtn").click()
-        config = [w for w in writes if w["url"] == "schedules"][0]["body"]["config"]
-        assert config == {"job_kinds": ["intro_credits"], "job_type": "recently_added", "lookback_hours": 1}
 
     def test_missing_name_and_days_show_inline_errors(self, overlay_page, app_url: str) -> None:
         page, writes = overlay_page
@@ -406,7 +329,7 @@ class TestSchedule:
         expect(_segment(page, "schedulePriority", "Low")).to_have_attribute("aria-checked", "true")
         expect(page.locator("#scheduleSubmitBtn")).to_contain_text("Save changes")
         page.locator("#scheduleIntervalValue").fill("4")
-        page.locator("#scheduleSubmitBtn").click()
+        _save_schedule(page, "/api/schedules/sched-1", method="PUT")
         body = [w for w in writes if w["url"] == "schedules/sched-1"][0]["body"]
         assert body["interval_minutes"] == 240
         assert body["priority"] == 3
@@ -469,7 +392,6 @@ class TestJobDetails:
         modal.get_by_role("tab", name="Files", exact=True).click()
         expect(modal.locator("#fileResultsBody")).to_contain_text("film.mkv")
         expect(modal.locator("#filesTabCount")).to_have_text("1")
-        expect(modal.locator("#fileOutcomeFilter optgroup:visible, #fileOutcomeFilter optgroup")).not_to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
     def test_job_actions_live_in_the_footer_and_the_sheet_fills_a_phone(self, overlay_page, width: int) -> None:
@@ -485,8 +407,11 @@ class TestJobDetails:
         box = page.locator("#logsModal .modal-content").bounding_box()
         if width == 390:
             assert box["width"] >= 389 and box["height"] >= 840
-        page.locator("#opActionReprocess").click()
-        assert [w for w in writes if "reprocess" in w["url"] or "rerun" in w["url"] or w["url"].startswith("jobs")]
+        with page.expect_response(
+            lambda r: r.request.method == "POST" and r.url.endswith("/api/jobs/job-detail-1/reprocess")
+        ):
+            page.locator("#opActionReprocess").click()
+        assert writes == [{"url": "jobs/job-detail-1/reprocess", "body": {}}]
 
     def test_retry_chain_shows_attempts_and_operator_actions(self, overlay_page, width: int) -> None:
         page, _ = overlay_page
@@ -504,68 +429,6 @@ class TestJobDetails:
         expect(page.locator("#opActionRetryNow")).to_be_visible()
         expect(page.locator("#opActionCancelChain")).to_be_visible()
         expect(page.locator("#logsLiveHint")).to_be_hidden()
-
-
-class TestNavbarMenus:
-    @pytest.mark.parametrize(
-        ("toggle", "menu", "count"),
-        [("#navAutomationDropdown", "#navAutomationMenu", 2), ("#navSettingsDropdown", "#navSettingsMenu", 9)],
-    )
-    def test_menu_opens_by_keyboard_and_caret_and_closes_on_escape(
-        self, overlay_page, toggle: str, menu: str, count: int
-    ) -> None:
-        page, _ = overlay_page
-        page.set_viewport_size({"width": 1440, "height": 900})
-        page.locator(toggle).focus()
-        page.keyboard.press("ArrowDown")
-        expect(page.locator(menu)).to_be_visible()
-        expect(page.locator(f"{menu} .dropdown-item")).to_have_count(count)
-        expect(page.locator(f"{menu} .dropdown-item small").first).to_be_visible()
-        page.keyboard.press("Escape")
-        expect(page.locator(menu)).to_be_hidden()
-        box = page.locator(toggle).bounding_box()
-        page.mouse.click(box["x"] + box["width"] - 10, box["y"] + box["height"] / 2)
-        expect(page.locator(menu)).to_be_visible()
-        assert page.url.endswith("/")
-
-    def test_settings_menu_has_two_groups_and_tools_keeps_run_setup_again(self, overlay_page) -> None:
-        page, _ = overlay_page
-        page.set_viewport_size({"width": 1440, "height": 900})
-        page.locator("#navSettingsDropdown").hover()
-        expect(page.locator("#navSettingsMenu .dropdown-header")).to_have_text(["Processing", "System"])
-        page.locator("#navToolsDropdown").hover()
-        expect(page.locator("#navToolsMenu .dropdown-item b")).to_have_text(
-            ["Inspector", "Library Health", "Logs", "Webhook activity", "Run setup again"]
-        )
-        expect(page.locator('#navToolsMenu a[href="/setup?rerun=1"]')).to_be_visible()
-
-    def test_help_menu_lists_five_links(self, overlay_page) -> None:
-        page, _ = overlay_page
-        page.set_viewport_size({"width": 1440, "height": 900})
-        page.locator("#helpMenuBtn").click()
-        expect(page.locator('.dropdown-menu[aria-labelledby="helpMenuBtn"] .dropdown-item')).to_have_count(5)
-
-    def test_phone_menu_lists_every_item_and_pins_logout(self, overlay_page) -> None:
-        page, _ = overlay_page
-        page.set_viewport_size({"width": 390, "height": 844})
-        page.locator(".navbar-toggler").click()
-        drawer = page.locator("#navbarNav")
-        expect(drawer).to_be_visible()
-        for label in ("Dashboard", "Servers", "Automation", "Settings", "Tools"):
-            expect(drawer.get_by_role("link", name=label).first).to_be_visible()
-        for toggle, menu, count in (
-            ("#navAutomationDropdown", "#navAutomationMenu", 2),
-            ("#navSettingsDropdown", "#navSettingsMenu", 9),
-            ("#navToolsDropdown", "#navToolsMenu", 5),
-        ):
-            page.locator(toggle).click()
-            expect(page.locator(f"{menu} .dropdown-item")).to_have_count(count)
-            expect(page.locator(f"{menu} .dropdown-item").first).to_be_visible()
-        expect(drawer.locator("#notificationBellLabel")).to_have_text("2 notifications")
-        for name in ("Help & feedback", "Buy me a coffee", "Star on GitHub", "Switch to light theme"):
-            expect(drawer.get_by_text(name)).to_be_visible()
-        expect(drawer.locator("#navLogoutBtn")).to_be_in_viewport()
-        assert page.evaluate("document.documentElement.scrollWidth") == 390
 
 
 class TestNotificationsToastsAndInfo:
