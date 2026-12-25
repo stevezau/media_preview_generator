@@ -414,6 +414,13 @@ function setSecretShown(button, shown) {
     button.setAttribute('aria-pressed', String(shown));
 }
 
+// Every reveal button on a page carries data-toggle-secret; delegated, so one added later works too.
+function _onSecretToggleClick(event) {
+    const button = event.target.closest('[data-toggle-secret]');
+    if (button) setSecretShown(button, button.getAttribute('aria-pressed') !== 'true');
+}
+document.addEventListener('click', _onSecretToggleClick);
+
 // Initialize dashboard
 function initDashboard() {
     connectSocket();

@@ -954,10 +954,24 @@ class TestAddFlow:
         authed_page.locator('label[for="auth-key"]').click()
         field = authed_page.locator("#authApiKey")
         expect(field).to_have_attribute("type", "password")
-        authed_page.locator("#authApiKeyShow").click()
+        eye = authed_page.locator("#authApiKeyShow")
+        expect(eye).to_have_attribute("aria-pressed", "false")
+        eye.click()
         expect(field).to_have_attribute("type", "text")
-        authed_page.locator("#authApiKeyShow").click()
+        expect(eye).to_have_attribute("aria-pressed", "true")
+        eye.click()
         expect(field).to_have_attribute("type", "password")
+        expect(eye).to_have_attribute("aria-pressed", "false")
+
+        # Opening the dialog again hides the key, and the button says so.
+        eye.click()
+        authed_page.locator("#addServerModal .btn-close").click()
+        expect(authed_page.locator("#addServerModal")).to_be_hidden()
+        authed_page.locator(".page-actions button").click()
+        expect(authed_page.locator("#addServerModal")).to_be_visible()
+        expect(field).to_have_attribute("type", "password")
+        expect(eye).to_have_attribute("aria-pressed", "false")
+        expect(eye.locator("i.bi-eye")).to_have_count(1)
 
     def test_quick_connect_card_walks_expired_retry_and_cancel_when_the_code_times_out(
         self, authed_page: Page, app_url: str

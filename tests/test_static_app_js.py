@@ -157,3 +157,27 @@ console.log(JSON.stringify(relativeTimeText(Date.UTC(2020, 2, 5, 12))));
     assert _run(snippet) == _run(
         "console.log(JSON.stringify(new Date(Date.UTC(2020, 2, 5, 12)).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })))"
     )
+
+
+def test_a_click_on_a_reveal_button_shows_the_secret_and_the_next_one_hides_it() -> None:
+    snippet = f"""
+const input = {{ type: 'password' }};
+const icon = {{ className: '' }};
+const state = {{ 'aria-pressed': 'false' }};
+const button = {{
+    parentElement: {{ querySelector: () => input }},
+    querySelector: () => icon,
+    getAttribute: (name) => state[name],
+    setAttribute: (name, value) => {{ state[name] = value; }},
+}};
+const event = {{ target: {{ closest: (sel) => sel === '[data-toggle-secret]' ? button : null }} }};
+{_function("setSecretShown")}
+{_function("_onSecretToggleClick")}
+const seen = [];
+for (let i = 0; i < 2; i++) {{
+    _onSecretToggleClick(event);
+    seen.push([input.type, state['aria-pressed'], icon.className]);
+}}
+console.log(JSON.stringify(seen));
+"""
+    assert _run(snippet) == [["text", "true", "bi bi-eye-slash"], ["password", "false", "bi bi-eye"]]

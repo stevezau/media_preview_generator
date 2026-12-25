@@ -659,7 +659,7 @@
         clearFieldErrors();
         clearFormError();
         clearFormError('#saveFormError');
-        $('#authApiKey').type = 'password';
+        setSecretShown(document.getElementById('authApiKeyShow'), false);
     }
 
     // Switch the connection form into "connect to <vendor>" mode and reveal
@@ -762,14 +762,6 @@
             });
         });
 
-        const apiKeyShow = document.getElementById('authApiKeyShow');
-        if (apiKeyShow) {
-            apiKeyShow.addEventListener('click', () => {
-                const input = $('#authApiKey');
-                input.type = input.type === 'password' ? 'text' : 'password';
-                apiKeyShow.innerHTML = `<i class="bi ${input.type === 'password' ? 'bi-eye' : 'bi-eye-slash'}"></i>`;
-            });
-        }
         $('#serverUrl').addEventListener('input', syncVerifySslRow);
         $('#step-connect-test').addEventListener('click', (ev) => whileBusy(ev.currentTarget, testConnection));
         $('#step-result-back').addEventListener('click', () => showStep('step-connect'));
