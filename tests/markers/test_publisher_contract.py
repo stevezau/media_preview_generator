@@ -1232,7 +1232,7 @@ class TestReadBackVerify:
         out = pipeline.check_item(path, ctx=ctx)
 
         assert out.outcome_key == "failed"
-        assert "Markers are only written while Plex is running" in out.publisher_rows[0]["message"]
+        assert "Plex's database is only written while Plex is running" in out.publisher_rows[0]["message"]
         assert item.commits == 1
 
     def test_a_write_that_finds_nothing_left_to_do_under_the_lock_is_up_to_date(self, plex_item, monkeypatch):

@@ -155,6 +155,13 @@ def test_identity_is_checked_again_after_an_earlier_success(guarded):
             pytest.fail("Cached readiness allowed a write to another server")
 
 
+def test_a_stopped_plex_is_named_without_another_features_wording(guarded):
+    _, cfg, server = guarded
+    report = loudness_capability(server, cfg)
+    assert report.state is Capability.UNREACHABLE
+    assert report.message.endswith("Plex's database is only written while Plex is running.")
+
+
 def test_connection_errors_do_not_expose_tokens(guarded):
     db, _, server = guarded
     server._connect.side_effect = RuntimeError("http://plex/?X-Plex-Token=secret-token")

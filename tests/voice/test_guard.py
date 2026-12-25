@@ -99,11 +99,11 @@ def test_blobs_file_not_ready_blocks_write(guarded, monkeypatch):
     conn.close()
 
 
-def test_file_checks_use_voice_wording(guarded):
+def test_a_stopped_plex_is_named_without_another_features_wording(guarded):
     db, _, _ = guarded
     report = db.file_checks(deadline=1e12)
     assert not report.ready
-    assert "arkers" not in report.message
+    assert report.message.endswith("Plex's database is only written while Plex is running.")
 
 
 def _out_of_wal(db, which):

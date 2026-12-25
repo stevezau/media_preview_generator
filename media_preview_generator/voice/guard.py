@@ -46,15 +46,6 @@ VOICE_AGENT_VERSION = "1.3.0"
 UNREADABLE = "The Plex database node sent a voice activity answer this app can't read"
 
 
-def _voice_wording(message: str) -> str:
-    """The shared file checks talk about markers; this says voice activity."""
-    return (
-        message.replace("Markers are only written", "Voice activity is only written")
-        .replace("markers", "voice activity")
-        .replace("Markers", "Voice activity")
-    )
-
-
 class VoicePlexDb(LocalVoiceDb, LoudnessPlexDb):
     """The shared SQLite writer for a Plex on this machine: the library database and ``blobs.db``, both proven to be
     the connected Plex's before each use."""
@@ -90,11 +81,9 @@ class VoicePlexDb(LocalVoiceDb, LoudnessPlexDb):
             yield conn
 
     def file_checks(self, *, deadline: float) -> CapabilityReport:
-        """Both files found, on a local disk, writable and held open by Plex, in voice activity wording."""
+        """Both files found, on a local disk, writable and held open by Plex."""
         report = LocalPlexDb.file_checks(self, deadline=deadline)
-        if report.ready:
-            report = self.blobs.file_checks(deadline=deadline)
-        return CapabilityReport(report.state, _voice_wording(report.message), report.details)
+        return self.blobs.file_checks(deadline=deadline) if report.ready else report
 
     def capability(self, *, deadline: float) -> CapabilityReport:
         """The file checks, then the identity and both databases' tables: ready to read and write, or why not."""

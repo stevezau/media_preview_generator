@@ -157,13 +157,11 @@ class LoudnessPlexDb(LocalPlexDb):
             yield conn
 
     def file_checks(self, *, deadline: float) -> CapabilityReport:
-        """Retain the shared readiness states with loudness-specific wording; MISCONFIGURED while the undo record
-        has nowhere lasting to go."""
+        """The shared file checks; MISCONFIGURED while the undo record has nowhere lasting to go."""
         report = super().file_checks(deadline=deadline)
         if report.ready and self._undo_problem:
             return CapabilityReport(Capability.MISCONFIGURED, self._undo_problem)
-        message = report.message.replace("markers", "loudness metadata").replace("Markers", "Loudness metadata")
-        return CapabilityReport(report.state, message, report.details)
+        return report
 
     def capability(self, *, deadline: float) -> CapabilityReport:
         """The file checks, then the identity and the loudness tables: ready to read and write, or why not."""

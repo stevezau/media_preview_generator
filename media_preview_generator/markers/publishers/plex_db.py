@@ -1859,7 +1859,7 @@ class LocalPlexDb(PlexDatabase):
             return CapabilityReport(
                 Capability.UNREACHABLE,
                 "Plex doesn't have its database open through this folder right now (Plex is stopped, or this app "
-                "sees a different path to the file). Markers are only written while Plex is running.",
+                "sees a different path to the file). Plex's database is only written while Plex is running.",
                 details,
             )
         return CapabilityReport(Capability.READY, "", details)
