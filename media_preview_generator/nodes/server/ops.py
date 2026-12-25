@@ -114,6 +114,11 @@ def _optional_float(params: dict, name: str) -> float | None:
     return None if value is None else float(value)
 
 
+def _optional_int(params: dict, name: str) -> int | None:
+    value = params.get(name)
+    return None if value is None else int(value)
+
+
 def _op_error(ctx: TaskContext, exc: BaseException, *, gpu_failed: bool = False, **extra: object) -> OpError:
     """The OpError for an exception the app raises again by name: cancelled once the job is, else a GPU or plain failure."""
     if ctx.cancel_check():
@@ -165,7 +170,6 @@ def preview_frames(ctx: TaskContext, node_path: str, params: dict) -> dict:
     os.makedirs(out, exist_ok=True)
     gpu, device = ctx.gpu or (None, None)
     reporter = _Reporter(ctx)
-    threads = params.get("ffmpeg_threads_override")
     slow_path = False
 
     def note_slow_path() -> None:
@@ -182,7 +186,7 @@ def preview_frames(ctx: TaskContext, node_path: str, params: dict) -> dict:
                 device,
                 config,  # type: ignore[arg-type]
                 reporter.worker_progress,
-                ffmpeg_threads_override=None if threads is None else int(threads),
+                ffmpeg_threads_override=_optional_int(params, "ffmpeg_threads_override"),
                 cancel_check=ctx.cancel_check,
                 pause_check=ctx.pause_check,
                 slow_path_callback=note_slow_path,
@@ -333,7 +337,6 @@ def intro_end_picture(ctx: TaskContext, node_path: str, params: dict) -> dict:
 
     gpu, device = ctx.gpu or (None, None)
     reporter = _Reporter(ctx)
-    threads = params.get("ffmpeg_threads")
     try:
         decoded = end_picture.decode_frames(
             node_path,
@@ -346,14 +349,12 @@ def intro_end_picture(ctx: TaskContext, node_path: str, params: dict) -> dict:
             cancel_check=ctx.cancel_check,
             download_format=_choice(params, "download_format", set(frames.DOWNLOAD_FORMATS.values()), optional=True),
             pause_check=ctx.pause_check,
-            ffmpeg_threads=None if threads is None else int(threads),
+            ffmpeg_threads=_optional_int(params, "ffmpeg_threads"),
             fallback_callback=reporter.fallback,
             progress_callback=reporter.worker_progress if params.get("progress") else None,
         )
     except end_picture.GpuAttemptFailedError as exc:
         raise _op_error(ctx, exc, gpu_failed=True) from exc
-    except frames.GpuDecodeError as exc:
-        raise _op_error(ctx, exc, stderr_tail=list(exc.stderr_tail)) from exc
     except (frames.FrameDecodeError, frames.DecodeCancelledError) as exc:
         raise _op_error(ctx, exc) from exc
     return {"frames": [{"t": float(t), "frame": protocol.encode_array(a, "float32")} for t, a in decoded]}
@@ -403,7 +404,6 @@ def intro_title_text(ctx: TaskContext, node_path: str, params: dict) -> dict:
     set_cpu_limit_source(_cpu_credits_cap)
     reporter = _Reporter(ctx)
     gpu_worker = bool(params.get("gpu_worker"))
-    threads = params.get("ffmpeg_threads")
     with _counted_credits_task(on_cpu_worker=not gpu_worker):
         try:
             words = title_text.read_opening(
@@ -416,7 +416,7 @@ def intro_title_text(ctx: TaskContext, node_path: str, params: dict) -> dict:
                 gpu_worker=gpu_worker,
                 cancel_check=ctx.cancel_check,
                 pause_check=ctx.pause_check,
-                ffmpeg_threads=None if threads is None else int(threads),
+                ffmpeg_threads=_optional_int(params, "ffmpeg_threads"),
                 fallback_callback=reporter.fallback,
                 progress_callback=reporter.worker_progress if params.get("progress") else None,
             )
@@ -453,7 +453,6 @@ def credits_find(ctx: TaskContext, node_path: str, params: dict) -> dict:
         "on_cpu": reporter.fallback,
         "cancel_check": ctx.cancel_check,
     }
-    threads = params.get("ffmpeg_threads")
     with _counted_credits_task(on_cpu_worker=not detect["gpu_worker"]):
         try:
             result = find_credits(
@@ -476,7 +475,7 @@ def credits_find(ctx: TaskContext, node_path: str, params: dict) -> dict:
                 ],
                 original_title=str(params.get("original_title") or "") or None,
                 pause_check=ctx.pause_check,
-                ffmpeg_threads=None if threads is None else int(threads),
+                ffmpeg_threads=_optional_int(params, "ffmpeg_threads"),
                 progress_callback=reporter.worker_progress if params.get("progress") else None,
             )
         except frames.GpuReadNothingError as exc:

@@ -435,8 +435,7 @@ def _frame_errors() -> dict[str, Rebuild]:
         TextDetCancelledError,
         TextDetUnavailableError,
     )
-    # These two carry more than a message, or a message of their own.
-    known["GpuReadNothingError"] = lambda message, _extra: frames.GpuReadNothingError(message)
+    # This one carries more than a message.
     known["GpuDecodeError"] = lambda message, extra: frames.GpuDecodeError(
         message,
         stderr_tail=_stderr_tail(extra.get("stderr_tail")),
