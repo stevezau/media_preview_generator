@@ -85,20 +85,35 @@ def _assert_only_allowed_keys_applied(captured_run) -> None:
 
 
 class TestCreateJobSavesOnlyAllowedKeys:
-    def test_saved_config_drops_disallowed_keys(self, app):
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            ("plex_token", "evil-token"),
+            ("plex_url", "http://evil.example"),
+            ("plex_config_folder", "/tmp/evil"),
+            ("ffmpeg_path", "/tmp/evil"),
+            ("path_mappings", [{"plex_prefix": "/evil", "local_prefix": "/exfil"}]),
+            ("webhook_paths", ["/etc/passwd"]),
+        ],
+    )
+    def test_saved_config_drops_disallowed_keys(self, app, key, value):
+        """A caller can't swap credentials, mappings or binaries, or name files that skipped path validation."""
         with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
             resp = app.test_client().post(
-                "/api/jobs", headers=_headers(), json={"library_name": "Movies", "config": MALICIOUS}
+                "/api/jobs",
+                headers=_headers(),
+                json={"library_name": "Movies", "config": {key: value, "sort_by": "oldest"}},
             )
 
         assert resp.status_code == 201
+        job_id, overrides = mock_start.call_args.args
+        assert job_id == resp.get_json()["id"]
+        assert key not in overrides
+        assert overrides["sort_by"] == "oldest"
         with app.app_context():
-            saved = get_job_manager().get_job(resp.get_json()["id"]).config
-        assert "ffmpeg_path" not in saved
-        assert "plex_token" not in saved
+            saved = get_job_manager().get_job(job_id).config
+        assert key not in saved
         assert saved["sort_by"] == "oldest"
-        overrides = mock_start.call_args.args[1]
-        assert "ffmpeg_path" not in overrides and "plex_token" not in overrides
 
     def test_saved_config_keeps_the_library_scope(self, app):
         """Revival, resume and Reprocess replay the saved config, so it must scope the run like the first start."""
@@ -112,20 +127,14 @@ class TestCreateJobSavesOnlyAllowedKeys:
         assert saved == mock_start.call_args.args[1]
         assert saved["selected_library_ids"] == ["7"]
 
-    def test_dropped_keys_are_logged(self, app):
-        from loguru import logger
+    def test_dropped_keys_are_logged(self, app, loguru_caplog):
+        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
+            app.test_client().post("/api/jobs", headers=_headers(), json={"config": MALICIOUS})
 
-        lines: list[str] = []
-        sink = logger.add(lambda m: lines.append(str(m)), level="WARNING", format="{message}")
-        try:
-            with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-                app.test_client().post("/api/jobs", headers=_headers(), json={"config": MALICIOUS})
-        finally:
-            logger.remove(sink)
-
-        text = "".join(lines)
-        assert "ffmpeg_path" in text and "plex_token" in text
-        assert "stolen" not in text, "values must never be logged"
+        warnings = "\n".join(r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING")
+        assert "ffmpeg_path" in warnings and "plex_token" in warnings
+        everything = "\n".join(r.getMessage() for r in loguru_caplog.records)
+        assert "stolen" not in everything, "values must never be logged"
 
 
 class TestEveryStartPathIgnoresDisallowedKeys:

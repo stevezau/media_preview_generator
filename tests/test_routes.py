@@ -853,38 +853,6 @@ class TestJobsAPI:
         overrides = mock_start.call_args[0][1]
         assert overrides.get("server_id") == "plex-B", overrides
 
-    @pytest.mark.parametrize(
-        ("key", "value"),
-        [
-            ("plex_token", "evil-token"),
-            ("plex_url", "http://evil.example"),
-            ("plex_config_folder", "/tmp/evil"),
-            ("ffmpeg_path", "/tmp/evil"),
-            ("path_mappings", [{"plex_prefix": "/evil", "local_prefix": "/exfil"}]),
-            ("webhook_paths", ["/etc/passwd"]),
-        ],
-    )
-    def test_create_job_drops_a_config_key_outside_the_allow_list(self, client, key, value):
-        """A caller can't swap credentials, mappings or binaries, or name files that skipped path validation.
-
-        The saved config is checked too: restart revival and Re-run replay it.
-        """
-        from media_preview_generator.web.jobs import get_job_manager
-
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
-            resp = client.post(
-                "/api/jobs",
-                headers=_api_headers(),
-                json={"library_name": "Movies", "config": {key: value, "sort_by": "oldest"}},
-            )
-
-        assert resp.status_code == 201
-        job_id, overrides = mock_start.call_args.args
-        assert job_id == resp.get_json()["id"]
-        assert key not in overrides
-        assert overrides["sort_by"] == "oldest"
-        assert key not in get_job_manager().get_job(job_id).config
-
     def test_get_specific_job(self, client, make_job):
         job_id = make_job(library_name="TV").id
         resp = client.get(f"/api/jobs/{job_id}", headers=_api_headers())
