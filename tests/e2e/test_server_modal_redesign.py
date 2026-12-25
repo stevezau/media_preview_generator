@@ -274,7 +274,7 @@ def _mock_api(page: Page, servers: list[dict], *, unreachable: tuple[str, ...] =
         lambda route: _fulfill_json(
             route,
             {
-                "webhook_url_per_server": "http://localhost/api/webhooks/server/x",
+                "webhook_url": "http://localhost/api/webhooks/server/x",
                 "auth_header_name": "X-Auth-Token",
                 "plugin": {
                     "plugin_name": "Webhook plugin",

@@ -1168,7 +1168,7 @@
         const hintEl = document.getElementById('editVendorWebhookPluginHint');
         const stepsEl = document.getElementById('editVendorWebhookSteps');
 
-        if (urlInput) urlInput.value = info.webhook_url_per_server || info.webhook_url || '';
+        if (urlInput) urlInput.value = info.webhook_url || '';
         _renderVendorWebhookStatus(t, info.contact);
         // The API names the auth header but never returns the webhook secret: the user copies that from
         // Automation → Triggers → Settings into their plugin.
