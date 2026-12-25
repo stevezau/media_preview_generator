@@ -26,6 +26,7 @@ import time
 import urllib.parse
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator
+from dataclasses import replace
 from types import ModuleType
 from typing import TYPE_CHECKING, NamedTuple, cast
 
@@ -71,7 +72,7 @@ if TYPE_CHECKING:
     from ..settings import ServerMarkersSettings
 
 MARKER_TAG_TYPE = 12
-# Plex serves credits starting 2 s later than stored and non-final credits ending 2 s earlier.
+# Plex serves credits starting 2 s later than stored and non-final credits ending 2 s earlier (``shown_by_plex``).
 CREDITS_SERVE_SHIFT_MS = 2_000
 FINAL_TOLERANCE_MS = 2_000
 INTRO_JSON_VERSION = 5
@@ -886,10 +887,32 @@ def decode_extra_data(extra: str | None) -> tuple[dict[str, str], bool]:
     # Unsorted or repeated keys, another escaping, a url field: not what Plex writes, so not what we'd write back.
     if fields is None or _url_form(fields) != extra:
         raise PublishError(
-            "Plex extra_data is in a form this app doesn't know; not writing markers.",
+            "Plex extra_data is in a form this app doesn't know",
             state=Capability.UNSUPPORTED_SCHEMA,
         )
     return fields, True
+
+
+def shown_by_plex(markers: Iterable[Marker]) -> list[Marker]:
+    """The markers as Plex can show them: no credits in the first ``CREDITS_SERVE_SHIFT_MS``.
+
+    Plex plays credits that much later than their stored start, and stores none before 0. Compared with the times
+    decided, credits typed at 1 s would read back at 2 s, and be rewritten on every job as somebody else's.
+
+    Args:
+        markers: Decided markers of any type.
+
+    Returns:
+        The markers in the same order: credits starting sooner start there, and credits over by then are left out.
+    """
+    shown = []
+    for marker in markers:
+        if marker.type is MarkerType.CREDITS and marker.start_ms < CREDITS_SERVE_SHIFT_MS:
+            if marker.end_ms <= CREDITS_SERVE_SHIFT_MS:
+                continue
+            marker = replace(marker, start_ms=CREDITS_SERVE_SHIFT_MS)
+        shown.append(marker)
+    return shown
 
 
 def _is_final(marker: Marker, duration_ms: int) -> bool:
@@ -2464,6 +2487,10 @@ class PlexMarkerPublisher(MarkerPublisher):
         (``capability().details["db_path"]``).
         """
         return self.db_path_for(self._config)
+
+    def project(self, markers: Iterable[Marker]) -> list[Marker]:
+        """Keep the types Plex shows, at the times it can show them (:func:`shown_by_plex`), ordered by start."""
+        return super().project(shown_by_plex(markers))
 
     def _live_settings(self) -> ServerMarkersSettings:
         return self._settings_provider() if self._settings_provider is not None else self._settings

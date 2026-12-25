@@ -927,6 +927,31 @@ class TestCreditsTimes:
         _write_one(_publisher(tmp_path, folder), [INTRO], duration_ms=0)
         assert _rows(db, "SELECT text, time_offset, end_time_offset FROM taggings") == [("intro", 11_000, 37_000)]
 
+    @pytest.mark.parametrize("start_ms", [0, 1_999, 2_000])
+    @pytest.mark.parametrize("end_ms", [50_000, DUR], ids=["ends-early", "to-the-end"])
+    def test_credits_in_the_first_2s_read_back_as_the_ones_written(self, tmp_path, start_ms, end_ms):
+        # Plex plays credits 2 s after the stored start, so the soonest it can show them is 2 s in.
+        folder = tmp_path / "Plex Media Server"
+        db = _make_db(folder)
+        pub = _publisher(tmp_path, folder, redetect="keep_plex")
+        typed = Marker(T.CREDITS, start_ms, end_ms, ("user",))
+
+        ours = _write_one(pub, [typed])
+
+        assert ours == [dataclasses.replace(typed, start_ms=2_000)]
+        assert _served(db) == [(T.CREDITS, 2_000, end_ms)]
+        assert pub.shows("7", [typed]) is Shown.OURS
+        assert _write_one(pub, [typed], previous=[typed]) == ours
+        assert (pub.last_write_changed, pub.last_kept_types) == (False, frozenset())
+
+    @pytest.mark.parametrize("end_ms", [1_500, 2_000])
+    def test_credits_over_before_plex_could_show_them_are_left_out(self, tmp_path, end_ms):
+        folder = tmp_path / "Plex Media Server"
+        db = _make_db(folder)
+        over = Marker(T.CREDITS, 0, end_ms, ("user",))
+        assert _write_one(_publisher(tmp_path, folder), [INTRO, over]) == [INTRO]
+        assert _served(db) == [(T.INTRO, 11_000, 37_000)]
+
 
 class TestWriteGuards:
     @pytest.mark.parametrize(
