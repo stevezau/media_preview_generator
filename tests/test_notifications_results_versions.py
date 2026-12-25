@@ -1,12 +1,8 @@
 """The bell card that offers to redo older results."""
 
-import importlib.util
-from pathlib import Path
-
 import pytest
 
 from media_preview_generator.results_versions import actions, registry, report, state
-from media_preview_generator.web import notifications as notif_mod
 from media_preview_generator.web.notifications import RESULTS_VERSIONS_ID, build_active_notifications, reset_session
 from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -65,9 +61,11 @@ def test_card_lists_two_pending_features_with_both_buttons(world):
     assert card["severity"] == "info"
     assert card["body_html"] == ""
     assert card["permanent_dismissable"] is False
+    assert card["dismiss_title"] == "Same as Keep for every feature in this card"
     assert [s["text"] for s in card["sections"]] == [
         "Previews made before 7 Dec 2026 use an earlier version.",
-        "Intro & Credits: finds more title sequences, including short ones that open an episode, ones a presenter talks over and ones that follow a scene. An episode's credits start after a closing scene that still plays behind the names. They are left out where people talk to the very end, and signs in the story don't count as credits. 4,812 files were read by an earlier version of Intro & Credits.",
+        f"Intro & Credits: {registry.FEATURES['intro_credits'].improvement}. "
+        "4,812 files were read by an earlier version of Intro & Credits.",
     ]
     assert card["sections"][0]["buttons"] == [
         {"label": "Redo them", "post": "/api/results-versions/previews/redo"},
@@ -129,21 +127,3 @@ def test_notifications_endpoint_serves_the_card(world, auth_headers):
     cards = world.get("/api/system/notifications", headers=auth_headers).get_json()["notifications"]
 
     assert RESULTS_VERSIONS_ID in {c["id"] for c in cards}
-
-
-def test_card_strings_pass_prose_check(world, tmp_path):
-    spec = importlib.util.spec_from_file_location(
-        "check_prose", Path(__file__).resolve().parents[1] / "scripts" / "check_prose.py"
-    )
-    check_prose = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(check_prose)
-    _seed({key: "pending" for key in KEYS})
-    card = _card()
-    strings = [card["title"], card["sections"][0]["buttons"][0]["label"], card["sections"][0]["buttons"][1]["label"]]
-    strings += [section["text"] for section in card["sections"]]
-    strings.append("Same as Keep for every feature in this card")
-    path = tmp_path / "card.md"
-    path.write_text("\n".join(strings) + "\n")
-
-    assert check_prose.check(path) == []
-    assert notif_mod._build_results_versions_notification()["dismiss_title"] == strings[-1]

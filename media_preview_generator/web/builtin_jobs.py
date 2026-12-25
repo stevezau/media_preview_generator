@@ -21,7 +21,8 @@ DEFAULT_BUILTIN_JOBS: dict[str, dict[str, Any]] = {
     CHECK_SERVERS_ID: {"enabled": True, "time": "04:30"},
 }
 
-_TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+# [0-9], not \d: \d also matches other scripts' digits, which the edit dialog's time field can't show.
+_TIME_RE = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
 
 
 def parse_time(value: str) -> tuple[int, int]:
@@ -36,7 +37,7 @@ def parse_time(value: str) -> tuple[int, int]:
     Raises:
         ValueError: ``value`` is not ``HH:MM``.
     """
-    match = _TIME_RE.match(value) if isinstance(value, str) else None
+    match = _TIME_RE.fullmatch(value) if isinstance(value, str) else None
     if match is None:
         raise ValueError("time must be HH:MM, for example 03:00")
     return int(match.group(1)), int(match.group(2))

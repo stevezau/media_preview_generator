@@ -12,6 +12,7 @@ import pytest
 from media_preview_generator.markers import triggers
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.web import webhooks as wh
+from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
 
 SONARR_PATH = "/data/TV Shows/Show (2023)/Season 02/Show - S02E04.mkv"
 SUBMIT_JOBS = "media_preview_generator.markers.triggers.submit_webhook_jobs"
@@ -41,26 +42,19 @@ SERVERS = [
 
 @pytest.fixture(autouse=True)
 def _isolate_settings(tmp_path, monkeypatch):
-    import media_preview_generator.web.settings_manager as sm_mod
-
-    sm_mod._settings_manager = None
+    reset_settings_manager()
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
-    sm_mod.get_settings_manager().set("media_servers", SERVERS)
+    get_settings_manager().set("media_servers", SERVERS)
     yield
-    sm_mod._settings_manager = None
+    reset_settings_manager()
 
 
 @pytest.fixture(autouse=True)
-def _isolate_jobs(tmp_path):
-    import media_preview_generator.web.jobs as jobs_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    wh._pending_batches.clear()
+def _no_webhook_leftovers():
+    """A webhook arms a real debounce timer; cancel it so it can't fire in a later test."""
+    wh.reset_webhook_debounce()
     yield
-    wh._pending_batches.clear()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
+    wh.reset_webhook_debounce()
 
 
 def _schedule(source, path, **kwargs):
@@ -164,11 +158,12 @@ class TestSubmitWebhookJobs:
             patch(
                 "media_preview_generator.markers.triggers._submit_loudness_follow_up", return_value=["ld-1"]
             ) as loudness,
+            patch("media_preview_generator.markers.triggers._submit_voice_follow_up", return_value=["va-1"]) as voice,
         ):
             queued = triggers.submit_webhook_jobs(
                 paths=["/a.mkv", "/b.mkv"], source="sonarr", pin="plex-1", item_id_hints=hints, delay_s=45
             )
-        assert queued == ["ic-1", "ld-1"]
+        assert queued == ["ic-1", "ld-1", "va-1"]
         follow_ups.assert_called_once_with(
             preview_job_id=None,
             items=[
@@ -180,13 +175,19 @@ class TestSubmitWebhookJobs:
             delay_s=45,
         )
         loudness.assert_called_once_with(None, ["/a.mkv", "/b.mkv"], "sonarr", "plex-1", delay_s=45)
+        voice.assert_called_once_with(None, ["/a.mkv", "/b.mkv"], "sonarr", "plex-1", delay_s=45)
 
-    def test_an_intro_credits_failure_still_queues_loudness(self):
+    def test_an_intro_credits_failure_still_queues_loudness_and_voice_activity(self):
         with (
             patch("media_preview_generator.markers.triggers.submit_follow_ups", side_effect=RuntimeError("boom")),
-            patch("media_preview_generator.markers.triggers._submit_loudness_follow_up", return_value=["ld-1"]),
+            patch(
+                "media_preview_generator.markers.triggers._submit_loudness_follow_up", return_value=["ld-1"]
+            ) as loudness,
+            patch("media_preview_generator.markers.triggers._submit_voice_follow_up", return_value=["va-1"]) as voice,
         ):
-            assert triggers.submit_webhook_jobs(paths=["/a.mkv"], source="sonarr", pin=None) == ["ld-1"]
+            assert triggers.submit_webhook_jobs(paths=["/a.mkv"], source="sonarr", pin=None) == ["ld-1", "va-1"]
+        loudness.assert_called_once_with(None, ["/a.mkv"], "sonarr", None, delay_s=0)
+        voice.assert_called_once_with(None, ["/a.mkv"], "sonarr", None, delay_s=0)
 
 
 def _library_server(sid, *, previews, remote="/data/tv"):
@@ -220,8 +221,6 @@ class TestPreviewsWanted:
         ids=["on", "off", "off-and-on", "pinned-off", "pinned-on", "unknown-library", "no-servers"],
     )
     def test_previews_wanted(self, servers, pin, wanted):
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
         get_settings_manager().set("media_servers", servers)
         assert wh._previews_wanted(self.PATH, pin) is wanted
 
@@ -230,14 +229,10 @@ class TestWhyNoJob:
     PATH = "/data/tv/Show/Season 01/Show - S01E01.mkv"
 
     def test_a_library_with_every_feature_off(self):
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
         get_settings_manager().set("media_servers", [_library_server("a", previews=False)])
         assert wh._why_no_job(self.PATH, None) == "Previews, Intro & Credits and loudness are all off for its library"
 
     def test_no_library_holds_the_file_and_the_path_mapping_hint_follows(self):
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
         get_settings_manager().set("media_servers", [_library_server("a", previews=True, remote="/media/tv")])
         reason = wh._why_no_job("/data/tv/Show/Season 01/Show - S01E01.mkv", None)
         assert reason.startswith("no library on your servers holds /data/tv/Show/Season 01/Show - S01E01.mkv. ")

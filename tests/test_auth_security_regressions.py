@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.web import notifications
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.notifications import reset_session
 from media_preview_generator.web.settings_manager import MAX_DISMISSED_NOTIFICATIONS, SettingsManager
@@ -60,13 +61,15 @@ class TestDismissRoutesAuth:
         client = make_client({"setup_complete": True})
         resp = client.post(f"/api/system/notifications/not-a-real-card/{suffix}", headers=AUTH)
         assert resp.status_code == 400
-        assert SettingsManager.dismissed_notifications.fget(_reload(client)) == []
+        assert _saved_settings().dismissed_notifications == []
+        # A session dismissal is never saved, so look where "dismiss" would have put it.
+        assert not notifications._session_is_dismissed("not-a-real-card")
 
     def test_known_id_is_stored_when_authenticated(self, make_client):
         client = make_client({"setup_complete": True})
         resp = client.post("/api/system/notifications/vulkan_software_fallback/dismiss-permanent", headers=AUTH)
         assert resp.status_code == 200
-        assert _reload(client).dismissed_notifications == ["vulkan_software_fallback"]
+        assert _saved_settings().dismissed_notifications == ["vulkan_software_fallback"]
 
     def test_dismissed_list_is_capped(self, tmp_path):
         manager = SettingsManager(config_dir=str(tmp_path))
@@ -77,10 +80,11 @@ class TestDismissRoutesAuth:
         assert stored[-1] == f"id-{MAX_DISMISSED_NOTIFICATIONS + 24}"
 
 
-def _reload(client):
+def _saved_settings():
+    """The settings as the app's folder holds them now, read afresh."""
     from media_preview_generator.web.settings_manager import get_settings_manager
 
-    return get_settings_manager()
+    return SettingsManager(config_dir=str(get_settings_manager().config_dir))
 
 
 class TestTokenComparison:
@@ -108,7 +112,7 @@ class TestFailClosedOnUnreadableSettings:
         client = make_client("{not valid json")
         resp = client.get("/api/settings")
         assert resp.status_code in (401, 302)
-        assert _reload(client).is_setup_complete() is True
+        assert _saved_settings().is_setup_complete() is True
 
     def test_non_object_settings_json_counts_as_unreadable(self, tmp_path):
         (tmp_path / "settings.json").write_text("[1, 2]")

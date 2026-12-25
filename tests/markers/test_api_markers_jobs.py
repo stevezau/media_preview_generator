@@ -436,53 +436,71 @@ class TestRerunIntroCreditsJobs:
         assert resp.status_code == 200
         assert resp.get_json() == {"job_id": None, "reason": "Intro & Credits is off on every server"}
 
-    @pytest.mark.parametrize("state", ["none-queued", "already-queued", "already-queued-paused", "off-everywhere"])
-    def test_a_check_servers_rerun_clears_pause_all_like_any_rerun(self, client, jm, state):
+    @staticmethod
+    def _rerun_under_pause_all(client, jm, finished):
+        """Re-run ``finished`` with Pause all on; the drain records the Check servers jobs it found waiting."""
         from unittest.mock import patch
 
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        finished = self._finished(jm, config=self._check_servers_config())
-        existing = None
-        if state.startswith("already-queued"):
-            existing = jm.create_job(library_name="waiting", config=self._check_servers_config(), kind="intro_credits")
-        if state == "already-queued-paused":
-            jm.start_job(existing.id)
-            assert jm.request_pause(existing.id)  # paused on its own, beside Pause all
         sm = get_settings_manager()
-        if state == "off-everywhere":
-            sm.set("media_servers", [])
         sm.processing_paused = True
+        live_at_drain = []
+
+        def drain_side_effect():
+            live_at_drain.extend(j.id for j in jm.get_pending_jobs() if (j.config or {}).get("reconcile"))
+
         try:
-            live_at_drain = []
-
-            def drain_side_effect():
-                live_at_drain.extend(j.id for j in jm.get_pending_jobs() if (j.config or {}).get("reconcile"))
-
             with patch(
                 "media_preview_generator.web.routes.job_runner.resume_running_and_drain_pending",
                 side_effect=drain_side_effect,
             ) as drain:
                 resp = client.post(f"/api/jobs/{finished.id}/reprocess", headers=_api_headers())
-            if state == "off-everywhere":
-                # Nothing was queued to run, so the pause stays.
-                assert resp.status_code == 200 and sm.processing_paused is True
-                drain.assert_not_called()
-            else:
-                body = resp.get_json()
-                assert resp.status_code == 202 and body["already_queued"] is state.startswith("already-queued")
-                # The answer says when the job already there is paused on its own, and the Re-run doesn't resume it.
-                assert body.get("paused", False) is (state == "already-queued-paused")
-                if existing is not None:
-                    assert body["job_id"] == existing.id
-                    assert jm.get_job(existing.id).paused is (state == "already-queued-paused")
-                assert sm.processing_paused is False
-                drain.assert_called_once_with()
-                if state == "none-queued":
-                    # Pause all is cleared before the job exists, so its own start isn't swallowed by the pause.
-                    assert live_at_drain == []
+            return SimpleNamespace(resp=resp, still_paused=sm.processing_paused, drain=drain, at_drain=live_at_drain)
         finally:
             sm.processing_paused = False
+
+    def test_a_check_servers_rerun_with_none_queued_clears_pause_all_before_the_job_exists(self, client, jm):
+        finished = self._finished(jm, config=self._check_servers_config())
+
+        run = self._rerun_under_pause_all(client, jm, finished)
+
+        body = run.resp.get_json()
+        assert run.resp.status_code == 202 and body["already_queued"] is False and "paused" not in body
+        assert run.still_paused is False
+        run.drain.assert_called_once_with()
+        # Cleared before the job exists, so the job's own start isn't swallowed by the pause.
+        assert run.at_drain == []
+
+    @pytest.mark.parametrize("paused_on_its_own", [False, True], ids=["waiting", "paused-on-its-own"])
+    def test_a_check_servers_rerun_reuses_the_queued_job_and_clears_pause_all(self, client, jm, paused_on_its_own):
+        finished = self._finished(jm, config=self._check_servers_config())
+        existing = jm.create_job(library_name="waiting", config=self._check_servers_config(), kind="intro_credits")
+        if paused_on_its_own:
+            jm.start_job(existing.id)
+            assert jm.request_pause(existing.id)
+
+        run = self._rerun_under_pause_all(client, jm, finished)
+
+        # The answer says when the job already there is paused on its own, and the Re-run doesn't resume it.
+        expected = {"job_id": existing.id, "already_queued": True, **({"paused": True} if paused_on_its_own else {})}
+        assert run.resp.status_code == 202 and run.resp.get_json() == expected
+        assert jm.get_job(existing.id).paused is paused_on_its_own
+        assert run.still_paused is False
+        run.drain.assert_called_once_with()
+
+    def test_a_check_servers_rerun_with_intro_and_credits_off_everywhere_keeps_pause_all(self, client, jm):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        finished = self._finished(jm, config=self._check_servers_config())
+        get_settings_manager().set("media_servers", [])
+
+        run = self._rerun_under_pause_all(client, jm, finished)
+
+        # Nothing was queued to run, so the pause stays.
+        assert run.resp.status_code == 200
+        assert run.still_paused is True
+        run.drain.assert_not_called()
 
     def test_a_rerun_doesnt_carry_a_stop_time_pause_record(self, client, jm):
         config = {"kind": "intro_credits", "source": "schedule", "libraries": [], "paused_by_schedule": True}

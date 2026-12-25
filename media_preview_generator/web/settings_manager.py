@@ -6,19 +6,23 @@ configuration.  Migration/upgrade logic lives in ``upgrade.py``.
 """
 
 import copy
-import json
 import os
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
+from .state_files import check_shape, newest_readable_backup, read_state_file
+
 # Present (True) only while processing is paused because a settings save left no workers.
 _AUTO_PAUSED_KEY = "processing_auto_paused"
+
+# Who can pause all processing (``processing_pause_reasons``), by the name the app shows for it.
+_PAUSE_NAMES = {"manual": "Pause all", "quiet_hours": "Pause schedule"}
 
 
 class WorkerGroupsConflict(ValueError):
@@ -32,7 +36,7 @@ class NodesConflict(ValueError):
 def _distribute_gpu_threads_into_dict(settings: dict[str, Any], value: int) -> None:
     """Distribute a total GPU worker count across enabled GPUs in ``gpu_config``.
 
-    Mutates ``settings`` in place (same rules as ``SettingsManager._distribute_gpu_threads``).
+    Mutates ``settings`` in place. Does nothing when ``gpu_config`` is missing, isn't a list, or has no enabled GPU.
 
     Args:
         settings: Settings dict containing ``gpu_config``.
@@ -88,20 +92,13 @@ class SettingsManager:
         self._refused_write_logged = False
         if self.settings_file.exists():
             try:
-                with open(self.settings_file) as f:
-                    loaded = json.load(f)
-                if not isinstance(loaded, dict):
-                    raise ValueError(f"expected a JSON object, found {type(loaded).__name__}")
-                self._settings = loaded
+                self._settings = read_state_file(self.settings_file.name, self.settings_file)
                 logger.debug("Loaded settings from {}", self.settings_file)
             except Exception as e:
-                # When a .bak exists from a prior atomic_json_save_with_backup,
-                # surface its path in the log so users have a one-line recovery
-                # hint without having to dig through docs.
-                bak = self.settings_file.with_suffix(self.settings_file.suffix + ".bak")
-                bak_hint = (
-                    f" A backup is at {bak} (mv it to {self.settings_file} and restart to recover)."
-                    if bak.exists()
+                backup = newest_readable_backup(self.settings_file)
+                backup_hint = (
+                    f" A backup is at {backup} (mv it to {self.settings_file} and restart to recover)."
+                    if backup
                     else ""
                 )
                 logger.error(
@@ -112,7 +109,7 @@ class SettingsManager:
                     self.settings_file,
                     type(e).__name__,
                     e,
-                    bak_hint,
+                    backup_hint,
                 )
                 self._settings = {}
                 self._load_failed = True
@@ -122,13 +119,12 @@ class SettingsManager:
         self._repair_hand_written_nodes()
 
     def _repair_hand_written_nodes(self) -> None:
-        """Repair node records written into settings.json by hand that would otherwise misbehave, and save them.
+        """Repair node records written into settings.json by hand that would otherwise misbehave.
 
         A record without an ``id``, or with one an earlier record has (a block copied by hand), gets an id of its own:
         without one the record is never checked or listed on the Nodes page, and every save of the node list is
-        refused. The id is saved at once so it stays the same across restarts (worker group members and Plex servers
-        point at it). A copy's recorded node id is dropped too: it was learnt at the record it was copied from, and
-        is recorded again when the node answers.
+        refused. A copy's recorded node id is dropped too: it was learnt at the record it was copied from, and is
+        recorded again when the node answers.
 
         An on/off switch that isn't ``true`` or ``false`` (``"false"`` typed in quotes) is turned off: read as it
         was, any text counted as on, so a node meant to be off was checked and sent work.
@@ -139,6 +135,11 @@ class SettingsManager:
 
         Folder mappings that aren't a list are cleared to none, to be entered again: read as they were, the Nodes page
         showed text as one mapping per character, and no save of the node was accepted.
+
+        The repairs are saved at once, so an id stays the same across restarts (worker group members and Plex servers
+        point at it), but only into a file of this app version's schema. An older file is saved by its upgrade, after
+        the pre-upgrade copy of the file as the old version wrote it; a newer one is refused and stays as it is
+        (``upgrade.run_migrations``).
         """
         raw = self._settings.get("nodes")
         if not isinstance(raw, list):
@@ -204,6 +205,10 @@ class SettingsManager:
                 "Nodes page.",
                 ", ".join(unmapped),
             )
+        from ..upgrade import _CURRENT_SCHEMA_VERSION
+
+        if self._settings.get("_schema_version") != _CURRENT_SCHEMA_VERSION:
+            return
         try:
             self._save()
         except Exception:
@@ -274,8 +279,7 @@ class SettingsManager:
                 pass
         except Exception:
             logger.exception(
-                "Couldn't save settings to {}. "
-                "Your changes were NOT persisted and will be lost on restart. Check the config "
+                "Couldn't save settings to {}. The file keeps its previous contents. Check the config "
                 "directory exists and is writable, and that the disk isn't full.",
                 self.settings_file,
             )
@@ -285,8 +289,7 @@ class SettingsManager:
         """Load setup wizard state from file."""
         if self.setup_state_file.exists():
             try:
-                with open(self.setup_state_file) as f:
-                    self._setup_state = json.load(f)
+                self._setup_state = read_state_file(self.setup_state_file.name, self.setup_state_file)
                 logger.debug("Loaded setup state from {}", self.setup_state_file)
             except Exception:
                 logger.exception(
@@ -334,11 +337,29 @@ class SettingsManager:
         with self._lock:
             return self._settings.get(key, default)
 
+    @contextmanager
+    def _undone_unless_saved(self, save: Callable[[], None]) -> Iterator[None]:
+        """Hold the lock while the block changes the settings or the setup state, then save them.
+
+        When the change or the save fails, memory goes back to what it held before. Otherwise the app would run on a
+        value the user was told wasn't saved, and the next save of anything else would write it.
+
+        Args:
+            save: What writes the changed state: ``self._save`` or ``self._save_setup_state``.
+        """
+        with self._lock:
+            settings, setup_state = copy.deepcopy(self._settings), copy.deepcopy(self._setup_state)
+            try:
+                yield
+                save()
+            except Exception:
+                self._settings, self._setup_state = settings, setup_state
+                raise
+
     def set(self, key: str, value: Any) -> None:
         """Set a setting value and save."""
-        with self._lock:
+        with self._undone_unless_saved(self._save):
             self._settings[key] = value
-            self._save()
 
     @contextmanager
     def locked(self) -> Iterator["SettingsManager"]:
@@ -364,24 +385,14 @@ class SettingsManager:
         enabled GPUs in ``gpu_config`` rather than stored as a raw int.
         The caller's dict is not modified.
         """
-        with self._lock:
-            previous = copy.deepcopy(self._settings)
-            to_apply = {k: v for k, v in settings.items() if k != "gpu_threads"}
-            self._settings.update(to_apply)
+        with self._undone_unless_saved(self._save):
+            self._settings.update({k: v for k, v in settings.items() if k != "gpu_threads"})
             if "gpu_threads" in settings:
-                self._distribute_gpu_threads(int(settings["gpu_threads"]))
-            try:
-                self._save()
-            except Exception:
-                self._settings = previous
-                raise
+                _distribute_gpu_threads_into_dict(self._settings, int(settings["gpu_threads"]))
 
     def delete(self, key: str) -> None:
         """Delete a setting."""
-        with self._lock:
-            if key in self._settings:
-                del self._settings[key]
-                self._save()
+        self.apply_changes(deletes=[key])
 
     def apply_changes(
         self,
@@ -398,18 +409,10 @@ class SettingsManager:
             deletes: Keys to remove.
 
         """
-        with self._lock:
-            previous = copy.deepcopy(self._settings)
-            if updates:
-                self._settings.update(updates)
-            if deletes:
-                for key in deletes:
-                    self._settings.pop(key, None)
-            try:
-                self._save()
-            except Exception:
-                self._settings = previous
-                raise
+        with self._undone_unless_saved(self._save):
+            self._settings.update(updates or {})
+            for key in deletes or []:
+                self._settings.pop(key, None)
 
     @property
     def worker_groups(self) -> list[dict[str, Any]]:
@@ -527,10 +530,6 @@ class SettingsManager:
         """Plex server URL."""
         return self._plex_view().get("plex_url") or self.get("plex_url")
 
-    @plex_url.setter
-    def plex_url(self, value: str) -> None:
-        self.set("plex_url", value)
-
     @property
     def plex_token(self) -> str | None:
         """Plex authentication token."""
@@ -545,10 +544,6 @@ class SettingsManager:
         """Plex configuration folder path."""
         return self._plex_view().get("plex_config_folder") or self.get("plex_config_folder") or "/plex"
 
-    @plex_config_folder.setter
-    def plex_config_folder(self, value: str) -> None:
-        self.set("plex_config_folder", value)
-
     @property
     def plex_verify_ssl(self) -> bool:
         """Whether to verify Plex server TLS certificates."""
@@ -560,18 +555,10 @@ class SettingsManager:
             return bool(val)
         return True
 
-    @plex_verify_ssl.setter
-    def plex_verify_ssl(self, value: bool) -> None:
-        self.set("plex_verify_ssl", bool(value))
-
     @property
     def media_path(self) -> str | None:
         """Local media root path."""
         return self.get("media_path")
-
-    @media_path.setter
-    def media_path(self, value: str) -> None:
-        self.set("media_path", value)
 
     @property
     def thumbnail_interval(self) -> int:
@@ -583,10 +570,6 @@ class SettingsManager:
         :func:`media_preview_generator.config.resolve_frame_interval`.
         """
         return int(self.get("thumbnail_interval") or 10)
-
-    @thumbnail_interval.setter
-    def thumbnail_interval(self, value: int) -> None:
-        self.set("thumbnail_interval", value)
 
     @property
     def gpu_config(self) -> list[dict[str, Any]]:
@@ -600,10 +583,6 @@ class SettingsManager:
             return []
         return [e for e in val if isinstance(e, dict)]
 
-    @gpu_config.setter
-    def gpu_config(self, value: list[dict[str, Any]]) -> None:
-        self.set("gpu_config", value)
-
     @property
     def gpu_threads(self) -> int:
         """Peak configured GPU slots, using legacy device counts before migration."""
@@ -615,20 +594,6 @@ class SettingsManager:
         if not config:
             return 0
         return sum(entry.get("workers", 0) for entry in config if entry.get("enabled", True))
-
-    @gpu_threads.setter
-    def gpu_threads(self, value: int) -> None:
-        with self._lock:
-            self._distribute_gpu_threads(int(value))
-            self._save()
-
-    def _distribute_gpu_threads(self, value: int) -> None:
-        """Distribute a total worker count across enabled GPUs in gpu_config.
-
-        Must be called while holding ``self._lock``.  Does nothing when
-        there are no enabled GPUs or gpu_config is missing/invalid.
-        """
-        _distribute_gpu_threads_into_dict(self._settings, value)
 
     @property
     def cpu_threads(self) -> int:
@@ -649,18 +614,10 @@ class SettingsManager:
         """Thumbnail quality (1-10, default 4)."""
         return int(self.get("thumbnail_quality") or 4)
 
-    @thumbnail_quality.setter
-    def thumbnail_quality(self, value: int) -> None:
-        self.set("thumbnail_quality", value)
-
     @property
     def tonemap_algorithm(self) -> str:
         """HDR-to-SDR tone mapping algorithm (default: hable)."""
         return str(self.get("tonemap_algorithm") or "hable").strip().lower()
-
-    @tonemap_algorithm.setter
-    def tonemap_algorithm(self, value: str) -> None:
-        self.set("tonemap_algorithm", str(value).strip().lower())
 
     @property
     def selected_libraries(self) -> list[str]:
@@ -670,25 +627,17 @@ class SettingsManager:
             return view["selected_libraries"]
         return self.get("selected_libraries", [])
 
-    @selected_libraries.setter
-    def selected_libraries(self, value: list[str]) -> None:
-        self.set("selected_libraries", value)
-
     @property
     def plex_name(self) -> str | None:
         """Name of the connected Plex server."""
         return self.get("plex_name")
-
-    @plex_name.setter
-    def plex_name(self, value: str) -> None:
-        self.set("plex_name", value)
 
     @property
     def processing_paused(self) -> bool:
         """Whether a manual or quiet-hours global hold pauses processing."""
         reasons = self.get("processing_pause_reasons")
         if isinstance(reasons, list):
-            return bool(set(reasons) & {"manual", "quiet_hours"})
+            return bool(set(reasons) & _PAUSE_NAMES.keys())
         return bool(self.get("processing_paused", False))
 
     @processing_paused.setter
@@ -700,7 +649,7 @@ class SettingsManager:
         """Pause owners; resource availability is deliberately not a global pause."""
         reasons = self.get("processing_pause_reasons")
         if isinstance(reasons, list):
-            return sorted(set(reasons) & {"manual", "quiet_hours"})
+            return sorted(set(reasons) & _PAUSE_NAMES.keys())
         if self.get("processing_paused", False) and not self.processing_auto_paused:
             return ["manual"]
         return []
@@ -711,7 +660,7 @@ class SettingsManager:
         Writes nothing (no save, no backup) when the stored pause state already matches, since the quiet-hours
         recheck calls this every minute.
         """
-        if reason not in {"manual", "quiet_hours"}:
+        if reason not in _PAUSE_NAMES:
             raise ValueError("Unknown processing pause reason")
         with self._lock:
             previous = self.processing_paused
@@ -732,11 +681,11 @@ class SettingsManager:
                 deletes=[_AUTO_PAUSED_KEY],
             )
             changed = previous != bool(reasons)
-            hold = f"{reason} hold {'added' if active else 'cleared'}"
-            if changed:
-                logger.info("Processing {} ({})", "paused" if reasons else "resumed", hold)
-            elif reasons:
-                logger.info("Processing stays paused ({}; still held by {})", hold, ", ".join(new_reasons))
+            if changed or reasons:
+                outcome = ("paused" if reasons else "resumed") if changed else "stays paused"
+                cause = _PAUSE_NAMES[reason] if active else f"{_PAUSE_NAMES[reason]} ended"
+                others = "".join(f"; {_PAUSE_NAMES[other]} is still on" for other in new_reasons if other != reason)
+                logger.info("Processing {} ({}{})", outcome, cause, others)
             return changed
 
     @property
@@ -764,11 +713,6 @@ class SettingsManager:
             return []
         return [str(entry) for entry in val if isinstance(entry, str)]
 
-    @dismissed_notifications.setter
-    def dismissed_notifications(self, value: list[str]) -> None:
-        cleaned = [str(entry) for entry in (value or []) if isinstance(entry, str)]
-        self.set("dismissed_notifications", cleaned)
-
     def dismiss_notification_permanent(self, notification_id: str) -> None:
         """Append a notification ID to the persistent dismissal list.
 
@@ -780,15 +724,13 @@ class SettingsManager:
             if notification_id not in current:
                 current = current[-(MAX_DISMISSED_NOTIFICATIONS - 1) :]
                 current.append(notification_id)
-                self._settings["dismissed_notifications"] = current
-                self._save()
+                self.set("dismissed_notifications", current)
 
     def reset_dismissed_notifications(self) -> None:
         """Clear all persistently-dismissed notifications."""
         with self._lock:
             if self._settings.get("dismissed_notifications"):
-                self._settings["dismissed_notifications"] = []
-                self._save()
+                self.set("dismissed_notifications", [])
 
     # =========================================================================
     # Configuration Status Methods
@@ -911,13 +853,15 @@ class SettingsManager:
             step: Current step number (1-4)
             data: Step-specific data to save
 
+        Raises:
+            ValueError: ``step`` isn't a whole number, or ``data`` isn't an object. Kept, it would break every page
+                until setup is finished.
+
         """
-        with self._lock:
-            self._setup_state = {
-                "step": step,
-                "data": data,
-            }
-            self._save_setup_state()
+        state = {"step": step, "data": data}
+        check_shape(self.setup_state_file.name, state)
+        with self._undone_unless_saved(self._save_setup_state):
+            self._setup_state = state
 
     def get_setup_step(self) -> int:
         """Get the current setup wizard step (1-4, or 0 if not started)."""
@@ -1003,10 +947,10 @@ def peek_settings_manager() -> "SettingsManager | None":
     Returns ``None`` if the singleton hasn't been constructed yet. Callers
     invoked from inside ``SettingsManager.__init__`` (most importantly
     :func:`media_preview_generator.utils._backup_retention`, reached via
-    ``_load`` → migrate → ``_save`` → ``atomic_json_save_with_backup``)
+    ``_load`` → ``_repair_hand_written_nodes`` → ``_save``)
     cannot use :func:`get_settings_manager`: the outer caller holds the
     non-reentrant ``_settings_lock`` and re-acquiring would deadlock the
-    worker on first boot for every 3.7.5 upgrader.
+    app at start.
 
     Lock-free by design. CPython's GIL makes the pointer load atomic, so
     the caller observes either ``None`` or a fully-constructed instance —

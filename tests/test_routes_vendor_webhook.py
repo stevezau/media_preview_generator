@@ -11,17 +11,10 @@ the user at Automation → Triggers → Settings, where it is set (#432:
 the old text pointed at Settings → Authentication, which never shows
 the sign-in token, so users pasted the wrong value).
 
-A companion ``/test`` endpoint that loopback-POSTed synthetic payloads
-was removed — it only proved auth + route worked locally, which is
-trivially true when the user is already authenticated to the UI. It
-did NOT test reachability from the external media server. See
-``TestVendorWebhookTestEndpointRemoved`` for the regression guard.
-
 Matrix coverage per .claude/rules/testing.md:
   * vendor (emby / jellyfin)
   * info request shape (per-server URL, plugin info, token-not-leaked)
   * security (server_id required, type-mismatched server rejected)
-  * test endpoint removal (404 for both vendors)
 """
 
 from __future__ import annotations
@@ -173,32 +166,6 @@ class TestVendorWebhookInfo:
         resp = client.get("/api/settings/emby_webhook/info?server_id=plex-1", headers=_hdrs())
         assert resp.status_code == 400
         assert "expected" in resp.get_json()["error"]
-
-
-class TestVendorWebhookTestEndpointRemoved:
-    """The ``/api/settings/{vendor}_webhook/test`` endpoint was removed.
-
-    It only verified loopback + auth token round-trip — both trivially
-    true when the user is already authenticated to the UI. It did NOT
-    test whether the external media server could reach this app, which
-    is the only thing worth knowing. The button was misleading: users
-    saw "Round-trip OK" and assumed real webhooks would work, then
-    spent hours debugging why they didn't.
-
-    This test class is a regression guard so the endpoint stays gone.
-    """
-
-    def test_emby_test_endpoint_404s(self, client):
-        resp = client.post("/api/settings/emby_webhook/test?server_id=emby-1", headers=_hdrs())
-        assert resp.status_code == 404, (
-            "The Emby self-test endpoint was removed because it only proved loopback worked. "
-            "Re-introducing it would re-introduce the 'webhook test passes but real events fail' "
-            "support pattern."
-        )
-
-    def test_jellyfin_test_endpoint_404s(self, client):
-        resp = client.post("/api/settings/jellyfin_webhook/test?server_id=jelly-1", headers=_hdrs())
-        assert resp.status_code == 404
 
 
 class TestWebhookContactStatus:

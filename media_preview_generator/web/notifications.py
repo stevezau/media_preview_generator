@@ -6,18 +6,8 @@ dismiss it permanently (persisted in ``settings.json`` via
 ``settings_manager.dismissed_notifications``) without being unsuppressed
 when the warning body evolves between releases.
 
-Current sources:
-
-- ``vulkan_software_fallback`` — Dolby Vision Profile 5 wrong-colour
-  thumbnail warning, sourced from ``api_vulkan._get_vulkan_info``.
-- ``timezone_misconfigured`` — container is running UTC without an
-  explicit TZ env var, sourced from ``api_system._get_timezone_info``.
-- ``gpu_keeps_failing_<device>`` — one per GPU whose last files all ran on
-  the CPU, sourced from ``jobs.gpu_fallback``.
-- ``credits_on_cpu_<device>`` — one per GPU whose credit text self-test failed, so its credits are read on the CPU,
-  sourced from ``markers.credits.textdet_helper``.
-- ``library_health_not_showing`` / ``library_health_check_failed`` — from the
-  last Library Health check (stored results; nothing is re-counted here).
+``_SOURCES`` lists where the cards come from. ``GET /api/system/notifications`` answers without signing in only until
+setup is complete (``auth.setup_or_auth_required``).
 
 Session-only dismissals live in ``_SESSION_DISMISSED`` (process memory,
 cleared on restart); permanent dismissals live in ``settings.json``.
@@ -28,6 +18,7 @@ from __future__ import annotations
 import os
 import re
 import threading
+from collections.abc import Callable
 from typing import Any
 
 from loguru import logger
@@ -50,19 +41,42 @@ NODE_ID_PREFIX = "node:"
 # The ``<state>`` of a Plex database node's card when it reports a new id its key must confirm.
 NODE_UNCONFIRMED = "unconfirmed"
 
-# Cards that can be hidden until the next restart but never for good: the problem they report comes and goes, and a
-# permanent dismissal would hide the next occurrence too. An id stored by an older version is ignored.
-SESSION_ONLY_DISMISSAL_IDS = frozenset({MEDIA_MOUNT_UNHEALTHY_ID, LIBRARY_HEALTH_CHECK_FAILED_ID, RESULTS_VERSIONS_ID})
+# The cards with one fixed id each. True: it can only be hidden until the next restart, because the problem it reports
+# comes and goes and a permanent dismissal would hide the next occurrence too (one an older version stored is ignored).
+_FIXED_CARD_IDS: dict[str, bool] = {
+    NVIDIA_DRIVER_MISSING_ID: False,
+    VULKAN_SOFTWARE_FALLBACK_ID: False,
+    TIMEZONE_MISCONFIGURED_ID: False,
+    SCHEMA_MIGRATION_ID: False,
+    DEPRECATED_IMAGE_ID: False,
+    LIBRARY_HEALTH_NOT_SHOWING_ID: False,
+    MEDIA_MOUNT_UNHEALTHY_ID: True,
+    LIBRARY_HEALTH_CHECK_FAILED_ID: True,
+    RESULTS_VERSIONS_ID: True,
+}
+
+# An id comes back in the dismiss URL and is kept, so one made per GPU or per node is held to what its builder writes.
+_GPU_CARD_ID_RE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+_NODE_CARD_ID_RE = re.compile(r"node:[0-9a-f]{1,64}:([a-z_]{1,32})")
+
+
+def _is_gpu_card(notification_id_value: str) -> bool:
+    return is_gpu_notification_id(notification_id_value) or notification_id_value.startswith(CREDITS_ON_CPU_ID_PREFIX)
+
+
+def is_known_notification_id(notification_id_value: str) -> bool:
+    """Whether ``build_active_notifications`` can return a card with this id."""
+    if notification_id_value in _FIXED_CARD_IDS:
+        return True
+    if node_card := _NODE_CARD_ID_RE.fullmatch(notification_id_value):
+        return node_card.group(1) in {*NODE_CARD_KINDS, NODE_UNCONFIRMED}
+    return _is_gpu_card(notification_id_value) and _GPU_CARD_ID_RE.fullmatch(notification_id_value) is not None
 
 
 def is_session_only_dismissal(notification_id_value: str) -> bool:
-    """Whether a card can only be hidden until the next restart (the GPU cards are per device, so not a fixed id)."""
-    return (
-        notification_id_value in SESSION_ONLY_DISMISSAL_IDS
-        or is_gpu_notification_id(notification_id_value)
-        or notification_id_value.startswith(CREDITS_ON_CPU_ID_PREFIX)
-        or notification_id_value.startswith(NODE_ID_PREFIX)
-    )
+    """Whether a card can only be hidden until the next restart, as every card made per GPU or per node is."""
+    per_device = _is_gpu_card(notification_id_value) or notification_id_value.startswith(NODE_ID_PREFIX)
+    return _FIXED_CARD_IDS.get(notification_id_value, per_device)
 
 
 # Image names recognised by the deprecation banner. The deprecated image was
@@ -273,6 +287,8 @@ def _build_schema_migration_notification() -> dict[str, Any] | None:
     config" card with a pointer at the .bak file. Dismissing the card
     clears the flag so it never reappears (see ``dismiss_schema_migration_notice``).
     """
+    from markupsafe import escape
+
     from .settings_manager import get_settings_manager
 
     notice = get_settings_manager().get("_pending_migration_notice")
@@ -293,11 +309,12 @@ def _build_schema_migration_notification() -> dict[str, Any] | None:
         notes_html = (
             "<details class='mt-2'><summary class='small text-muted'>"
             "What changed</summary><ul class='small mb-0'>"
-            + "".join(f"<li>{n}</li>" for n in notes)
+            + "".join(f"<li>{escape(n)}</li>" for n in notes)
             + "</ul></details>"
         )
     backup_html = (
-        f"<div class='small mt-2'>A backup of your previous settings is at <code>{backup}</code>. You only need it to roll back.</div>"
+        f"<div class='small mt-2'>A backup of your previous settings is at <code>{escape(backup)}</code>. "
+        "You only need it to roll back.</div>"
         if backup
         else ""
     )
@@ -378,11 +395,7 @@ def _build_unhealthy_media_mounts_notification() -> dict[str, Any] | None:
     from ..config import detect_unhealthy_media_mounts
     from .settings_manager import get_settings_manager
 
-    try:
-        servers = get_settings_manager().get("media_servers", []) or []
-    except Exception as exc:
-        logger.debug("media-mount notification skipped: {}", exc)
-        return None
+    servers = get_settings_manager().get("media_servers", []) or []
     if not isinstance(servers, list):
         return None
 
@@ -417,19 +430,8 @@ def _build_unhealthy_media_mounts_notification() -> dict[str, Any] | None:
         "title": "Media mount looks unmounted",
         "body_html": body,
         "dismissable": True,
-        "permanent_dismissable": False,
         "source": "media_mount_health",
     }
-
-
-def _credits_on_cpu_devices() -> list[dict[str, Any]]:
-    try:
-        from ..markers.credits.textdet_helper import credits_on_cpu_devices
-
-        return credits_on_cpu_devices()
-    except Exception as exc:  # noqa: BLE001 - a card source must never break the bell
-        logger.debug("Couldn't read the credits-on-CPU devices for notifications: {}", exc)
-        return []
 
 
 def _credits_on_cpu_notification_id(key: str) -> str:
@@ -440,7 +442,9 @@ def _build_credits_on_cpu_notifications() -> list[dict[str, Any]]:
     """One warning card per GPU whose credit text self-test failed, so its credits are read on the CPU until restart."""
     from markupsafe import escape
 
-    devices = _credits_on_cpu_devices()
+    from ..markers.credits.textdet_helper import credits_on_cpu_devices
+
+    devices = credits_on_cpu_devices()
     if not devices:
         return []
     names = {state.key: state.name for state in get_gpu_fallback_tracker().states()}
@@ -468,7 +472,6 @@ def _build_credits_on_cpu_notifications() -> list[dict[str, Any]]:
                 "title": f"Credits are being read on the CPU on {name}",
                 "body_html": body,
                 "dismissable": True,
-                "permanent_dismissable": False,
                 "source": "credits_text_selftest",
                 "device": key,
             }
@@ -502,7 +505,6 @@ def _build_gpu_keeps_failing_notifications() -> list[dict[str, Any]]:
             "title": "GPU keeps failing: files are running on the CPU",
             "body_html": body,
             "dismissable": True,
-            "permanent_dismissable": False,
             "source": "gpu_fallback_streak",
             "device": state.key,
         }
@@ -554,21 +556,17 @@ def _not_showing_by_plex_server() -> dict[str, int]:
 def _build_library_health_not_showing_notification() -> dict[str, Any] | None:
     """Previews made on disk that Plex hasn't flagged, so it doesn't show them; links to Review & fix.
 
-    Hidden while Library Health is already asking Plex to re-read them. The body names no libraries or files because
-    the notifications endpoint is readable before login.
+    Hidden while Library Health is already asking Plex to re-read them. The body names no libraries or files: until
+    setup is complete, the bell answers without signing in.
     """
     from urllib.parse import quote
 
     from ..library_health.runner import get_runner
 
-    try:
-        progress = get_runner().progress()
-        if progress is not None and progress.kind == "reread":
-            return None
-        counts = _not_showing_by_plex_server()
-    except Exception as exc:
-        logger.debug("library-health notification skipped: {}", exc)
+    progress = get_runner().progress()
+    if progress is not None and progress.kind == "reread":
         return None
+    counts = _not_showing_by_plex_server()
     if not counts:
         return None
 
@@ -597,13 +595,8 @@ def _build_library_health_check_failed_notification() -> dict[str, Any] | None:
     """
     from ..library_health.runner import get_runner
 
-    try:
-        runner = get_runner()
-        failed = bool(runner.last_error() or runner.failed_servers())
-    except Exception as exc:
-        logger.debug("library-health failure notification skipped: {}", exc)
-        return None
-    if not failed:
+    runner = get_runner()
+    if not (runner.last_error() or runner.failed_servers()):
         return None
     return {
         "id": LIBRARY_HEALTH_CHECK_FAILED_ID,
@@ -695,7 +688,7 @@ _NODE_CARD_TEXT = {
 }
 
 
-# Every ``<kind>`` a node card id can end in (``_is_known_notification_id`` accepts these).
+# Every ``<kind>`` a node card id can end in (``is_known_notification_id`` accepts these).
 NODE_CARD_KINDS = tuple(_NODE_CARD_TEXT)
 
 
@@ -745,13 +738,9 @@ def _build_node_notifications() -> list[dict[str, Any]]:
     from ..nodes.settings import node_users
     from .settings_manager import get_settings_manager
 
-    try:
-        views = get_registry().views()
-        settings = get_settings_manager()
-        groups, servers = settings.get("worker_groups"), settings.get("media_servers")
-    except Exception as exc:
-        logger.debug("node notifications skipped: {}", exc)
-        return []
+    views = get_registry().views()
+    settings = get_settings_manager()
+    groups, servers = settings.get("worker_groups"), settings.get("media_servers")
     cards = []
     for view in views:
         kind = _node_card_kind(view.state, view.cause)
@@ -778,7 +767,6 @@ def _build_node_notifications() -> list[dict[str, Any]]:
                 "title": title.format(name=name),
                 "body_html": f"<p class='mb-0'>{escape(body)}</p>",
                 "dismissable": True,
-                "permanent_dismissable": False,
                 "source": "nodes",
                 "action": {"href": href, "label": label},
             }
@@ -795,7 +783,6 @@ def _unconfirmed_node_card(node_id: str, name: str) -> dict[str, Any]:
         "body_html": "<p class='mb-0'>This app sends it no Plex database work until you confirm it is the same Plex. "
         "Type the node's key again on its Settings tab.</p>",
         "dismissable": True,
-        "permanent_dismissable": False,
         "source": "nodes",
         "action": {"href": f"/nodes#node-{node_id}/settings", "label": "Type the key again"},
     }
@@ -830,28 +817,51 @@ def _build_results_versions_notification() -> dict[str, Any] | None:
         "body_html": "",
         "sections": sections,
         "dismissable": True,
-        "permanent_dismissable": False,
         "dismiss_title": "Same as Keep for every feature in this card",
         "source": "results_versions",
     }
 
 
-def _notification_sources() -> list[dict[str, Any] | None]:
-    """All notification builders.  Add new sources here as they arrive."""
-    return [
-        _build_nvidia_driver_missing_notification(),
-        _build_vulkan_software_fallback_notification(),
-        _build_timezone_misconfigured_notification(),
-        _build_schema_migration_notification(),
-        _build_deprecated_image_notification(),
-        _build_unhealthy_media_mounts_notification(),
-        _build_library_health_not_showing_notification(),
-        _build_library_health_check_failed_notification(),
-        *_build_credits_on_cpu_notifications(),
-        *_build_gpu_keeps_failing_notifications(),
-        *_build_node_notifications(),
-        _build_results_versions_notification(),
-    ]
+# Where the bell's cards come from, in the order it shows them, each with what the log calls it when it fails. The
+# lambdas look the builder up when called, so a test can replace one.
+_SOURCES: tuple[tuple[str, Callable[[], list[Any]]], ...] = (
+    ("the NVIDIA driver", lambda: [_build_nvidia_driver_missing_notification()]),
+    ("Vulkan", lambda: [_build_vulkan_software_fallback_notification()]),
+    ("the timezone", lambda: [_build_timezone_misconfigured_notification()]),
+    ("the settings upgrade", lambda: [_build_schema_migration_notification()]),
+    ("the Docker image", lambda: [_build_deprecated_image_notification()]),
+    ("the media folders", lambda: [_build_unhealthy_media_mounts_notification()]),
+    ("previews that Plex isn't showing", lambda: [_build_library_health_not_showing_notification()]),
+    ("the last Library Health check", lambda: [_build_library_health_check_failed_notification()]),
+    ("credits read on the CPU", lambda: _build_credits_on_cpu_notifications()),
+    ("GPUs that keep failing", lambda: _build_gpu_keeps_failing_notifications()),
+    ("the nodes", lambda: _build_node_notifications()),
+    ("results from earlier versions", lambda: [_build_results_versions_notification()]),
+)
+
+# The sources that failed when last asked. Every open page asks once a minute, so only the first failure is a warning.
+_FAILING_SOURCES: set[str] = set()
+
+
+def _notification_sources() -> list[dict[str, Any]]:
+    """Every source's cards. A source that fails is logged and left out, so it can't hide the others' cards."""
+    cards: list[dict[str, Any]] = []
+    for name, build in _SOURCES:
+        try:
+            built = build()
+        except Exception as exc:
+            logger.log(
+                "DEBUG" if name in _FAILING_SOURCES else "WARNING",
+                "Couldn't load the notification about {}: {}: {}. The other notifications still show.",
+                name,
+                type(exc).__name__,
+                exc,
+            )
+            _FAILING_SOURCES.add(name)
+            continue
+        _FAILING_SOURCES.discard(name)
+        cards.extend(card for card in built if card is not None)
+    return cards
 
 
 def build_active_notifications(
@@ -861,26 +871,25 @@ def build_active_notifications(
 
     Filters out any notification whose ID is in ``dismissed_permanent``
     (from ``settings.json``) or in the in-process session dismissal set.
-    A session-only card (``is_session_only_dismissal``) is never hidden by ``dismissed_permanent``.
-    Notifications that are not currently firing (builder returned
-    ``None``) are simply not included.
+    A session-only card (``is_session_only_dismissal``) is never hidden by ``dismissed_permanent``, and says so in
+    ``permanent_dismissable``: the bell then offers no "Dismiss permanently", which the route would refuse.
 
     Args:
         dismissed_permanent: IDs the user has permanently dismissed.
 
     Returns:
         List of active notification dicts, each with at minimum
-        ``id``, ``severity``, ``title``, ``body_html``, ``dismissable``.
+        ``id``, ``severity``, ``title``, ``body_html``, ``dismissable``,
+        ``permanent_dismissable``.
     """
     persisted = set(dismissed_permanent or [])
     notifications: list[dict[str, Any]] = []
     for entry in _notification_sources():
-        if entry is None:
-            continue
         notif_id = entry.get("id")
         if not notif_id:
             continue
-        if notif_id in persisted and not is_session_only_dismissal(notif_id):
+        entry["permanent_dismissable"] = not is_session_only_dismissal(notif_id)
+        if notif_id in persisted and entry["permanent_dismissable"]:
             logger.debug("notifications: {} suppressed (permanently dismissed)", notif_id)
             continue
         if _session_is_dismissed(notif_id):

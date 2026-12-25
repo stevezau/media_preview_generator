@@ -333,7 +333,7 @@ class TestRunnersRecordWhenASlotWaitBegins:
             def now(cls, tz=None):
                 return clock["now"]
 
-        monkeypatch.setattr(jobs_mod, "_now", lambda: clock["now"], raising=False)
+        monkeypatch.setattr(jobs_mod, "_now", lambda: clock["now"])
         monkeypatch.setattr(jr_mod, "datetime", Clock)
         jm = jobs_mod.get_job_manager()
         job = jm.create_job(library_name="Sonarr: S01E01", config={"source": "sonarr", "webhook_paths": [EPISODE]})
