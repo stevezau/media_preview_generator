@@ -233,7 +233,9 @@ def capacity_wait_message(capacity: dict) -> str:
         if not opening:
             return "Waiting for worker availability"
         return f"Waiting for worker availability until {_opening_text(opening)}"
-    return "Waiting for worker configuration: add or enable a compatible worker group"
+    if reason == "configuration":
+        return "Waiting for worker configuration: add or enable a compatible worker group"
+    return "Waiting for worker availability"
 
 
 def wait_for_capacity(

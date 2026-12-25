@@ -7,6 +7,7 @@ import threading
 import time
 from contextlib import nullcontext
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -18,6 +19,7 @@ from media_preview_generator.jobs.checkpoints import (
     write_checkpoint,
 )
 from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
+from media_preview_generator.jobs.group_runtime import capacity_wait_message
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.processing.types import ProcessableItem
 
@@ -190,6 +192,31 @@ def test_restored_tracker_keeps_success_failure_counts_without_repeating_finishe
     tracker.record_completion(True)
     assert tracker.done_event.is_set() and tracker.completed == 10
     assert tracker.cpu_fallback_files == 3
+
+
+def test_a_lifted_park_is_picked_again():
+    pool = WorkerPool(0, 0, [])
+    pool.reconcile_groups([group("audio", kinds=["loudness"])], [])
+    dispatcher = JobDispatcher(pool)
+    tracker = JobTracker("job", [item("a")], MagicMock(), MagicMock(), kind="loudness")
+    dispatcher._trackers["job"] = tracker
+    dispatcher.request_park("job")
+
+    dispatcher.lift_park("job")
+
+    assert not tracker.park_requested and dispatcher.park_snapshot("job") is None
+    dispatcher.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("reason", "message"),
+    [
+        ("configuration", "Waiting for worker configuration: add or enable a compatible worker group"),
+        ("ready", "Waiting for worker availability"),
+    ],
+)
+def test_only_a_missing_group_is_worded_as_configuration(reason, message):
+    assert capacity_wait_message({"reason": reason}) == message
 
 
 def test_checkpoint_rejects_foreign_reference(tmp_path):

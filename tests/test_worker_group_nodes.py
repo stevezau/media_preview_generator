@@ -484,7 +484,9 @@ class TestCapacityAndParking:
         dispatcher = MagicMock()
         dispatcher.worker_pool = pool
         dispatcher.park_snapshot.return_value = None
-        parking.park_if_unavailable(dispatcher, MagicMock(park_requested=False), MagicMock(), "job-1", "previews", dict)
+        parking.park_if_unavailable(
+            dispatcher, MagicMock(park_requested=False, park_retry_at=0.0), MagicMock(), "job-1", "previews", dict
+        )
         dispatcher.request_park.assert_called_once_with("job-1")
 
     def test_job_keeps_running_when_the_node_is_ready(self, registry, monkeypatch):
@@ -494,7 +496,9 @@ class TestCapacityAndParking:
         monkeypatch.setattr(parking, "refresh_worker_groups", lambda pool: True)
         dispatcher = MagicMock()
         dispatcher.worker_pool = pool
-        parking.park_if_unavailable(dispatcher, MagicMock(park_requested=False), MagicMock(), "job-1", "previews", dict)
+        parking.park_if_unavailable(
+            dispatcher, MagicMock(park_requested=False, park_retry_at=0.0), MagicMock(), "job-1", "previews", dict
+        )
         dispatcher.request_park.assert_not_called()
 
 

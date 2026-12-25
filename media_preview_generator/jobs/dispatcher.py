@@ -178,6 +178,9 @@ class JobTracker:
         # each one is recorded exactly once (check-skip OR processing).
         self.continuation_context = dict(continuation_context or {})
         self.park_requested = False
+        # After a park that couldn't be saved: when to try again (``time.monotonic()``), and the error already logged.
+        self.park_retry_at = 0.0
+        self.park_failure = ""
         self.detached = False
         self.active_checks = 0
         self.active_processing = 0
@@ -1030,6 +1033,18 @@ class JobDispatcher:
         self._has_work.set()
         self._worker_done.set()
         return True
+
+    def lift_park(self, job_id: str) -> None:
+        """Pick a job's work again: it has capacity before any checkpoint of it was committed."""
+        with self._trackers_lock:
+            tracker = self._trackers.get(job_id)
+            if tracker is None or not tracker.park_requested:
+                return
+            tracker.park_requested = False
+            tracker.park_retry_at = 0.0
+            tracker.park_failure = ""
+        self._has_work.set()
+        self._worker_done.set()
 
     def park_snapshot(self, job_id: str) -> dict | None:
         """Snapshot unfinished work after every checker and worker callback drains.

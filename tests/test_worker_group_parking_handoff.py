@@ -2,13 +2,18 @@
 
 import sqlite3
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
+from loguru import logger
 
 from media_preview_generator.jobs import parking
 from media_preview_generator.jobs.checkpoints import read_checkpoint
 from media_preview_generator.web.jobs import JobManager, JobStatus
+
+
+def _tracker(*, requested=False):
+    return SimpleNamespace(park_requested=requested, park_retry_at=0.0, park_failure="")
 
 
 @pytest.fixture
@@ -55,12 +60,45 @@ def test_failed_handoff_keeps_registered_work_running(handoff, monkeypatch, fail
     else:
         monkeypatch.setattr(manager._storage, "upsert", MagicMock(side_effect=sqlite3.OperationalError("full")))
     parking.park_if_unavailable(
-        dispatcher, SimpleNamespace(park_requested=True), manager, job.id, "loudness", lambda: {"retry": ["x"]}
+        dispatcher, _tracker(requested=True), manager, job.id, "loudness", lambda: {"retry": ["x"]}
     )
     dispatcher.detach_parked.assert_not_called()
     assert job.status is JobStatus.RUNNING and "parked_checkpoint" not in job.config
     assert dispatcher.park_snapshot.return_value is snapshot
     assert manager.get_running_jobs() == [job]
+
+
+def test_failed_handoff_is_retried_after_a_pause_and_logged_once(handoff, monkeypatch):
+    manager, job, dispatcher, _ = handoff
+    clock = [1000.0]
+    monkeypatch.setattr(parking.time, "monotonic", lambda: clock[0])
+    write = MagicMock(side_effect=OSError("full"))
+    monkeypatch.setattr(parking, "write_checkpoint", write)
+    tracker = _tracker(requested=True)
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="WARNING")
+    try:
+        for seconds in (0.0, 0.5, parking.PARK_RETRY_S - 0.1, parking.PARK_RETRY_S):
+            clock[0] = 1000.0 + seconds
+            parking.park_if_unavailable(dispatcher, tracker, manager, job.id, "loudness", lambda: {})
+    finally:
+        logger.remove(sink)
+
+    assert write.call_count == 2
+    assert [line.split(" aside")[0] for line in lines] == [f"Could not set job {job.id}"]
+
+
+@pytest.mark.parametrize("requested", [True, False], ids=["draining", "never-asked"])
+def test_capacity_back_before_a_checkpoint_lets_the_job_go_on(handoff, requested):
+    manager, job, dispatcher, _ = handoff
+    dispatcher.worker_pool.capacity_for.return_value = {"open": 1, "reason": "ready", "next_opening": None}
+
+    parking.park_if_unavailable(dispatcher, _tracker(requested=requested), manager, job.id, "loudness", lambda: {})
+
+    assert dispatcher.lift_park.call_args_list == ([call(job.id)] if requested else [])
+    dispatcher.request_park.assert_not_called()
+    dispatcher.park_snapshot.assert_not_called()
+    assert "parked_checkpoint" not in job.config
 
 
 def test_old_checkpoint_cleanup_failure_does_not_fail_committed_park(handoff, monkeypatch):
@@ -70,7 +108,7 @@ def test_old_checkpoint_cleanup_failure_does_not_fail_committed_park(handoff, mo
     monkeypatch.setattr(parking, "delete_checkpoint", cleanup)
     with pytest.raises(parking.JobParked):
         parking.park_if_unavailable(
-            dispatcher, SimpleNamespace(park_requested=True), manager, job.id, "loudness", lambda: {"retry": ["x"]}
+            dispatcher, _tracker(requested=True), manager, job.id, "loudness", lambda: {"retry": ["x"]}
         )
     dispatcher.detach_parked.assert_called_once_with(job.id)
     assert job.status is JobStatus.PENDING and job.progress.processed_items == 3
@@ -84,9 +122,7 @@ def test_old_checkpoint_cleanup_failure_does_not_fail_committed_park(handoff, mo
 def test_removed_job_after_snapshot_cancels_work_without_a_continuation(handoff, monkeypatch):
     manager, job, dispatcher, _ = handoff
     monkeypatch.setattr(manager, "get_job", lambda job_id: None)
-    parking.park_if_unavailable(
-        dispatcher, SimpleNamespace(park_requested=True), manager, job.id, "loudness", lambda: {}
-    )
+    parking.park_if_unavailable(dispatcher, _tracker(requested=True), manager, job.id, "loudness", lambda: {})
     dispatcher.cancel_job.assert_called_once_with(job.id)
     dispatcher.detach_parked.assert_not_called()
     assert "parked_checkpoint" not in job.config
@@ -102,9 +138,7 @@ def test_cancel_after_commit_is_terminal_and_never_restarts_checkpoint(handoff, 
         return result
 
     monkeypatch.setattr(manager, "park_job", commit_then_cancel)
-    parking.park_if_unavailable(
-        dispatcher, SimpleNamespace(park_requested=True), manager, job.id, "loudness", lambda: {}
-    )
+    parking.park_if_unavailable(dispatcher, _tracker(requested=True), manager, job.id, "loudness", lambda: {})
     assert job.status is JobStatus.CANCELLED
     assert "parked_checkpoint" not in job.config
     dispatcher.detach_parked.assert_not_called()
@@ -139,9 +173,7 @@ def test_job_parks_only_when_no_group_has_an_open_member_for_its_kind(monkeypatc
     monkeypatch.setattr(parking, "refresh_worker_groups", lambda pool: True)
     manager = MagicMock()
 
-    parking.park_if_unavailable(
-        dispatcher, SimpleNamespace(park_requested=False), manager, "job-1", "loudness", lambda: {}
-    )
+    parking.park_if_unavailable(dispatcher, _tracker(), manager, "job-1", "loudness", lambda: {})
 
     if parks:
         dispatcher.request_park.assert_called_once_with("job-1")
