@@ -176,35 +176,8 @@ def _too_long(run: Run) -> bool:
     return run.a_end_s - run.a_start_s > MAX_INTRO_S
 
 
-def intro_for(hits: Sequence[Hit], others: int) -> IntroSegment | None:
-    """The best supported intro among one episode's hits.
-
-    Args:
-        hits: From :func:`file_hits`.
-        others: How many other episodes were compared.
-
-    Returns:
-        Median start/end of the winning cluster and its support, or None below the quorum.
-    """
-    tol = CLUSTER_TOLERANCE_S
-    best: IntroSegment | None = None
-    best_key: tuple | None = None
-    for s, e, *_ in hits:
-        cluster = [(s2, e2, p) for s2, e2, p, *_ in hits if abs(s2 - s) <= tol and abs(e2 - e) <= tol]
-        support = len({p for _, _, p in cluster})
-        key = ((e - s) >= PREFERRED_MIN_S, support, e - s)
-        if best_key is None or key > best_key:
-            best_key = key
-            best = IntroSegment(
-                float(np.median([c[0] for c in cluster])), float(np.median([c[1] for c in cluster])), support
-            )
-    if best is not None and best.support < max(1, QUORUM * others):
-        return None
-    return best
-
-
 def meets_quorum(support: int, others: int) -> bool:
-    """Whether a cluster is supported by half of the other episodes (at least one), as :func:`intro_for` requires."""
+    """Whether a cluster is supported by half of the other episodes (at least one)."""
     return support >= max(1, QUORUM * others)
 
 
@@ -280,11 +253,10 @@ def _has_opening_among(
 
 
 def intro_candidates(hits: Sequence[Hit]) -> list[IntroCandidate]:
-    """Every cluster of one episode's hits, in :func:`intro_for`'s ranking order.
+    """Every cluster of one episode's hits, best first.
 
-    One cluster per hit, as :func:`intro_for` builds them (the same cluster can appear once per hit it holds), ranked
-    by that hit's (≥ 15 s, supporting episodes, length), ties in hit order. The first one is :func:`intro_for`'s
-    answer before its quorum check.
+    One cluster per hit (the same cluster can appear once per hit it holds), ranked by that hit's (≥ 15 s, supporting
+    episodes, length), ties in hit order. The season step takes them in this order.
 
     Args:
         hits: From :func:`file_hits`.
@@ -302,8 +274,25 @@ def intro_candidates(hits: Sequence[Hit]) -> list[IntroCandidate]:
             float(np.median([h.start_s for h in cluster])), float(np.median([h.end_s for h in cluster])), support
         )
         ranked.append((((e - s) >= PREFERRED_MIN_S, support, e - s), IntroCandidate(segment, cluster)))
-    ranked.sort(key=lambda pair: pair[0], reverse=True)  # stable: equal keys keep hit order, as intro_for's first max
+    ranked.sort(key=lambda pair: pair[0], reverse=True)  # stable: equal keys keep hit order
     return [candidate for _, candidate in ranked]
+
+
+def intro_for(hits: Sequence[Hit], others: int) -> IntroSegment | None:
+    """The best cluster of one episode's hits when it meets the quorum (not used by the app, like
+    :func:`season_intros`: the season step walks every candidate).
+
+    Args:
+        hits: From :func:`file_hits`.
+        others: How many other episodes were compared.
+
+    Returns:
+        The cluster's median start/end and its support, or None below the quorum.
+    """
+    ranked = intro_candidates(hits)
+    if ranked and meets_quorum(ranked[0].segment.support, others):
+        return ranked[0].segment
+    return None
 
 
 def season_intros(points: Mapping[str, np.ndarray]) -> dict[str, IntroSegment | None]:

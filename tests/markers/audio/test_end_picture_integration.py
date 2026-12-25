@@ -146,13 +146,14 @@ def _end_picture_frames(monkeypatch, ffmpeg, path, gpu, device):
         runs.append(hw_active)
         return run_decode(command, hw_active=hw_active, **kwargs)
 
-    monkeypatch.setattr(ep, "_shrink", keep_planes)
-    monkeypatch.setattr(frames, "run_decode", note_run)
-    starts = stream_starts(path, ffprobe=ffprobe_path_for(ffmpeg))
-    got = ep.decode_frames(path, 8.2, 3.5, ffmpeg=ffmpeg, gpu=gpu, gpu_device_path=device,
-                           container_start_s=starts.container_s,
-                           download_format=frames.DOWNLOAD_FORMATS.get(starts.pix_fmt or ""))  # fmt: skip
-    monkeypatch.undo()
+    # Its own context: undoing the test's monkeypatch would also remove the suite's safety stubs.
+    with monkeypatch.context() as patch:
+        patch.setattr(ep, "_shrink", keep_planes)
+        patch.setattr(frames, "run_decode", note_run)
+        starts = stream_starts(path, ffprobe=ffprobe_path_for(ffmpeg))
+        got = ep.decode_frames(path, 8.2, 3.5, ffmpeg=ffmpeg, gpu=gpu, gpu_device_path=device,
+                               container_start_s=starts.container_s,
+                               download_format=frames.DOWNLOAD_FORMATS.get(starts.pix_fmt or ""))  # fmt: skip
     return [t for t, _ in got], planes, runs
 
 

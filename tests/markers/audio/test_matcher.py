@@ -159,32 +159,6 @@ def _hard_season(seed: int, episodes: int, length: int = 1800) -> dict[str, np.n
     return out
 
 
-@pytest.mark.parametrize("seed", range(16))
-def test_the_first_ranked_candidate_is_intro_for_s_answer(seed):
-    # The season step walks intro_candidates in order; its first entry must be what intro_for (the reference gate's
-    # answer) picks before the quorum, with the same median segment and support.
-    fps = _hard_season(seed, episodes=2 + seed % 5)
-    files = sorted(fps)
-    cache = {}
-
-    def runs_between(x, y):
-        if (x, y) not in cache:
-            cache[(x, y)] = m.pair_runs(fps[x], fps[y])
-        return cache[(x, y)]
-
-    for f in files:
-        hits = m.file_hits(f, files, runs_between)
-        ranked = m.intro_candidates(hits)
-        assert len(ranked) == len(hits)
-        answer = m.intro_for(hits, len(files) - 1)
-        if not ranked:
-            assert answer is None
-            continue
-        first = ranked[0].segment
-        expected = first if m.meets_quorum(first.support, len(files) - 1) else None
-        assert answer == expected
-
-
 def test_candidates_rank_by_preferred_length_then_support_then_length_ties_in_hit_order():
     hits = [
         m.Hit(10.0, 22.0, "b", 10.0),  # 12 s, one supporter

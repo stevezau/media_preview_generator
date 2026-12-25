@@ -20,6 +20,7 @@ from loguru import logger
 from ..credits import credit_words, frames
 from ..freeze import Freeze
 from ..progress import WorkerProgress
+from . import gpu_decode
 
 FPS = 2
 # 640x360: the smallest frame title cards read well at.
@@ -111,6 +112,8 @@ def read_opening(
         cancel_check=cancel_check,
     )
 
+    start_time_s = 0.0 if progress_callback is None else _row_start_s(path, ffmpeg)
+
     def decoded(device: str | None, device_path: str | None, threads: int | None) -> list[list[str]]:
         words: list[list[str]] = []
 
@@ -120,21 +123,32 @@ def read_opening(
 
         frames.decode_rows(
             path, ffmpeg=ffmpeg, start_s=start_s, length_s=end_s + PAST_END_S - start_s, keyframes_only=False, fps=FPS, gpu=device,
-            gpu_device_path=device_path, detect_boxes=read, cancel_check=cancel_check, start_time_s=0.0, scale=SCALE,
+            gpu_device_path=device_path, detect_boxes=read, cancel_check=cancel_check,
+            start_time_s=start_time_s, scale=SCALE,
             pause_check=pause_check, ffmpeg_threads=threads, progress_callback=progress_callback,
         )  # fmt: skip
         return words
 
+    return gpu_decode.decode_or_on_cpu(
+        decoded,
+        read="intro title read",
+        path=path,
+        gpu=gpu,
+        gpu_device_path=gpu_device_path,
+        ffmpeg_threads=ffmpeg_threads,
+        row_message=f"Couldn't read the opening of {os.path.basename(path)} on the GPU, so reading it on the CPU",
+        fallback_callback=fallback_callback,
+    )
+
+
+def _row_start_s(path: str, ffmpeg: str) -> float:
+    """The container's first timestamp, for the worker row's progress: it is all that reads the decode's row times,
+    so one that can't be read is 0.0 and doesn't stop the read."""
     try:
-        return decoded(gpu, gpu_device_path, ffmpeg_threads)
-    except frames.GpuDecodeError as exc:
-        if gpu is None:
-            raise
-        reason = f"Couldn't read the opening of {os.path.basename(path)} on the GPU, so reading it on the CPU: {exc}"
-        logger.info(reason)
-        if fallback_callback is not None:
-            fallback_callback(reason)
-    return decoded(None, None, None)
+        return frames.container_start_s(path, ffmpeg)
+    except frames.FrameDecodeError as exc:
+        logger.debug("No start time for {}, so the worker row's progress may be off: {}", os.path.basename(path), exc)
+        return 0.0
 
 
 def name_shown_at(

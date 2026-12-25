@@ -17,10 +17,14 @@ from media_preview_generator.markers.audio.matcher import (
     Hit,
     IntroCandidate,
     IntroSegment,
+    Run,
     file_hits,
     intro_candidates,
 )
-from tests.markers.audio.helpers import Plant, answers, near, noise, pts, runs
+from media_preview_generator.markers.models import Candidate, MarkerType, Source
+from media_preview_generator.servers.base import ServerType
+from tests.markers.audio.helpers import SEASON_RAW, Plant, answers, near, noise, pts, record, runs
+from tests.markers.pipeline_helpers import _ctx, _registry
 
 EPISODES = 5  # a quorum of 2 of the 4 others
 TITLE_AT = (70.0, 85.0, 100.0, 110.0, 120.0)  # the title card floats after a cold open of varying length
@@ -394,3 +398,44 @@ class TestDenseCore:
     def test_no_overlap_with_any_partner_is_no_core(self):
         points, candidate = _pair(noise(1, 100), noise(2, 100), 1.0, 9.0, 500.0)
         assert season.dense_core_s("a", candidate, points) == 0.0
+
+
+@pytest.mark.parametrize(("end_ms", "logo"), [(20_000, False), (19_999, True)], ids=["20-s", "a-ms-less"])
+class TestTheLogoLimit:
+    """A stretch at the file's start is a logo until it lasts 20 s exactly, on every path that asks."""
+
+    FILES = [f"/tv/Show/Season 01/Show - S01E{e:02d}.mkv" for e in (1, 2, 3)]
+
+    def _alike(self) -> dict[str, np.ndarray]:
+        return dict.fromkeys(self.FILES, noise(1, pts(60.0)))
+
+    def test_a_stretch_the_season_shares(self, end_ms, logo):
+        end_s = end_ms / 1000
+        block = IntroCandidate(IntroSegment(0.0, end_s, 1), (Hit(0.0, end_s, self.FILES[1], 0.0),))
+        passes = season._passes_stretch_guards(self.FILES[0], [block], self._alike(), season.MIN_FILE_START_LENGTH_S)
+        assert passes is not logo
+
+    def test_an_opening_the_season_turned_down(self, monkeypatch, end_ms, logo):
+        monkeypatch.setattr(season, "pair_runs", lambda *_args: [Run(0.0, end_ms / 1000, 0.0, end_ms / 1000)])
+        assert (season.turned_down_opening(self.FILES[0], self.FILES, self._alike()) is not None) is logo
+
+    def test_a_promo_most_have_as_the_smaller_part_of_their_intros(self, end_ms, logo):
+        heard = [(0.0, end_ms / 1000)] * 2
+        assert season._without_promo(heard, only_part_of=3) == ([] if logo else heard)
+
+    def test_listed_titles_others_play(self, monkeypatch, store, tmp_path, end_ms, logo):
+        folder = tmp_path / "media" / "tv" / "Show" / "Season 01"
+        folder.mkdir(parents=True)
+        path = str(folder / "Show - S01E01.mkv")
+        ctx = _ctx(store, _registry(path, ServerType.PLEX), settings_raw=SEASON_RAW)
+        monkeypatch.setattr(season, "_where_two_agree", lambda *_args: (0, end_ms))
+        listed = [Candidate(MarkerType.INTRO, 0, 21_000, Source.INTRODB)]
+        found = season.listed_titles(ctx, record(store, path), listed)
+        assert (found is None) is logo
+
+
+@pytest.mark.parametrize(("start_ms", "logo"), [(1_999, True), (2_000, False)])
+def test_a_short_stretch_is_a_logo_only_in_the_files_first_2_s(start_ms, logo):
+    end_ms = start_ms + 12_000
+    assert season._opens_like_a_logo(start_ms / 1000, end_ms / 1000) is logo
+    assert season._told_like_a_logo((start_ms, end_ms)) is logo
