@@ -45,12 +45,12 @@ def plex_server_under_test():
     """Construct a real :class:`PlexServer` for cassette recording / replay.
 
     During recording (``--record-mode=once``) the test hits the live
-    server identified by ``PLEX_URL`` / ``PLEX_TOKEN`` env vars.
+    server identified by ``VCR_PLEX_URL`` / ``VCR_PLEX_TOKEN`` env vars.
     During replay (default) those env vars are ignored — vcrpy
     intercepts the ``requests`` calls and serves the cassette body.
     """
-    url = os.environ.get("PLEX_URL", "https://fake-plex.local:32400")
-    token = os.environ.get("PLEX_TOKEN", "fake-token")
+    url = os.environ.get("VCR_PLEX_URL", "https://fake-plex.local:32400")
+    token = os.environ.get("VCR_PLEX_TOKEN", "fake-token")
     cfg = ServerConfig(
         id="plex-vcr",
         type=ServerType.PLEX,
