@@ -746,6 +746,21 @@ class TestEditModalBehaviour:
         expect(authed_page.locator("#editLibraryList")).not_to_contain_text("OnlyEmby")
         expect(authed_page.locator("#editTestConnectionResult")).to_have_text("")
 
+    def test_folder_browse_in_the_edit_dialog_counts_as_a_change(self, authed_page: Page, app_url: str) -> None:
+        authed_page.add_init_script(
+            "document.addEventListener('DOMContentLoaded', () => { window.openFolderPicker = (s, pick) => pick('/picked'); })"
+        )
+        server = _server("plex")
+        _mock_api(authed_page, [server])
+        _open_edit(authed_page, app_url, server["id"])
+        _tab(authed_page, "paths")
+        expect(authed_page.locator("#editServerSave")).to_be_disabled()
+
+        authed_page.locator(".pm-browse").first.click()
+
+        expect(authed_page.locator(".pm-local").first).to_have_value("/picked")
+        expect(authed_page.locator("#editServerSave")).to_be_enabled()
+
     def test_phone_sheet_is_full_screen_and_usable_when_viewport_is_390(self, authed_page: Page, app_url: str) -> None:
         authed_page.set_viewport_size(PHONE)
         server = _server("plex")
@@ -882,7 +897,7 @@ class TestAddFlow:
             "url": "http://plex.lan:32400",
             "verify_ssl": True,
             "auth": {"method": "token", "token": "plex-token"},
-            "output": {"adapter": "plex_bundle", "plex_config_folder": "/config/plex", "frame_interval": 10},
+            "output": {"adapter": "plex_bundle", "plex_config_folder": "/config/plex"},
         }
         assert captured["tests"] == [expected]
         with authed_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/servers")):
