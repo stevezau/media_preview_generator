@@ -713,6 +713,9 @@ def previous_season_files(
     """The first episodes (by episode number, then path; at most 4) of the season numbered one lower than this file's,
     in the same show's folders on every disk of the library (:func:`season_folders`).
 
+    The file's season is its folder's number, or in a show kept without season folders the one in its name. Only files
+    named with the season before it count.
+
     Args:
         canonical_path: Local path of one episode.
         configs: The servers' configs (none: the file's own show folder only).
@@ -720,19 +723,24 @@ def previous_season_files(
         listings: As for :func:`season_folders`.
 
     Returns:
-        Their paths; empty for specials, a first season, a folder that isn't named like a season, or a path not in
-        normal form.
+        Their paths; empty for specials, a first season, a file whose season can't be told, or a path not in normal
+        form.
     """
     folder = os.path.dirname(canonical_path)
-    number = season_folder_number(os.path.basename(folder))
+    folder_number = season_folder_number(os.path.basename(folder))
+    number = folder_number if folder_number is not None else _folder_video(canonical_path).season
     if number is None or number <= 1 or not os.path.isabs(folder) or os.path.normpath(folder) != folder:
         return ()
-    shows = _show_folders(os.path.dirname(folder), configs, unreadable, listings)
+    if folder_number is None:
+        previous_folders = _show_folders(folder, configs, unreadable, listings)
+    else:
+        shows = _show_folders(os.path.dirname(folder), configs, unreadable, listings)
+        previous_folders = _numbered_season_folders(shows, lambda n: n == number - 1, unreadable)
     videos = [
         video
-        for previous in _distinct(_numbered_season_folders(shows, lambda n: n == number - 1, unreadable))
+        for previous in _distinct(previous_folders)
         for video in folder_videos(previous, unreadable)
-        if video.season is not None
+        if video.season == number - 1
     ]
     videos.sort(key=lambda v: (v.episode is None, v.episode or 0, v.path))
     return tuple(v.path for v in videos[:MAX_PREVIOUS_SEASON_FILES])

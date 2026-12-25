@@ -151,6 +151,24 @@ class TestGroup:
         (cur / "Show - S02E01.mkv").write_bytes(b"x")
         assert season.previous_season_files(str(cur / "Show - S02E01.mkv")) == (str(prev / "Show - S01E01.mkv"),)
 
+    def test_a_show_kept_without_season_folders_takes_the_season_from_the_name(self, tmp_path):
+        folder = tmp_path / "media" / "anime" / "Show {tvdb-1}"
+        folder.mkdir(parents=True)
+        names = ("Show - S01E01.mkv", "Show - S02E01.mkv", "Show - S03E01.mkv", "Show - 101.mkv")
+        first, second, third, unnumbered = (str(folder / n) for n in names)
+        for path in (first, second, third, unnumbered):
+            Path(path).write_bytes(b"x")
+        assert season.previous_season_files(second) == (first,)
+        assert season.previous_season_files(third) == (second,)
+        assert season.previous_season_files(first) == season.previous_season_files(unnumbered) == ()
+
+    def test_a_file_of_another_season_in_the_previous_seasons_folder_is_left_out(self, show, tmp_path):
+        (s1e1,) = show(1, 1)
+        (s2e1,) = show(2, 1)
+        stray = Path(s1e1).parent / "Show - S03E01.mkv"
+        stray.write_bytes(b"x")
+        assert season.previous_season_files(s2e1) == (s1e1,)
+
     def test_specials_have_no_previous_season(self, tmp_path):
         folder = tmp_path / "media" / "tv" / "Show {tvdb-1}" / "Specials"
         folder.mkdir(parents=True)
