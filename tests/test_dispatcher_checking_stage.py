@@ -166,7 +166,7 @@ def test_checked_item_gone_from_disk_is_a_finished_skip_with_its_reason(make_dis
 
     message = "Skipped: replaced by a newer file (Slow Horses - S06E02.mkv)"
     # The row only reaches this job's callback because the check thread runs inside failure_scope(job_id);
-    # outside it the row lands in the anonymous bucket and is dropped.
+    # outside it the row is logged and dropped.
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
     dispatcher = make_dispatcher(pool)
     gen_calls: list[str] = []

@@ -52,7 +52,8 @@ def jellyfin_under_test(set_frame_interval):
 
 
 class TestJellyfinResolveOnePathContract:
-    """A path no library holds: the plugin's ``ResolvePath`` is asked first, then the shared lookup."""
+    """A path inside a saved library folder that no item has: the plugin's 404 is final, so only ``ResolvePath``
+    is asked."""
 
     def test_unknown_path_returns_none(self, jellyfin_under_test):
         assert jellyfin_under_test._uncached_resolve_remote_path_to_item_id(_MISS_PATH) is None

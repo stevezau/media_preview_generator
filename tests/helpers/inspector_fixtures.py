@@ -17,7 +17,6 @@ import pytest
 from media_preview_generator.inspector import lookups
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web.settings_manager import get_settings_manager
-from tests.helpers.sign_in import sign_in
 
 TOKEN = "test-token-12345678"
 EMBY_KEY = "emby-key-SECRET-4242"
@@ -50,12 +49,6 @@ def app_fixture(shared_flask_app, tmp_path):
 @pytest.fixture(name="client")
 def client_fixture(app):
     return app.test_client()
-
-
-@pytest.fixture(name="authed_client")
-def authed_client_fixture(client):
-    sign_in(client)
-    return client
 
 
 @pytest.fixture(name="media")

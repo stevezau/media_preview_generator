@@ -323,8 +323,6 @@ def _isolate_dotenv_from_tests():
     Fix: (a) replace ``load_dotenv`` with a no-op for the test session, and
     (b) pre-clean ``os.environ`` of every migration key (plus the deprecated
     ones, in case a developer shell still sets them).
-
-    Yields the values taken out of the environment, by name.
     """
     import media_preview_generator.upgrade as _upgrade_mod
     from media_preview_generator.upgrade import _ENV_MIGRATION_MAP, _IGNORED_ENV_VARS, _SEEDED_GPU_ENV_VARS
@@ -337,21 +335,18 @@ def _isolate_dotenv_from_tests():
     saved = {k: os.environ.pop(k) for k in keys_to_clean if k in os.environ}
 
     try:
-        yield saved
+        yield
     finally:
         _upgrade_mod.load_dotenv = original_load_dotenv
         os.environ.update(saved)
 
 
 @pytest.fixture(autouse=True)
-def _reach_the_server_being_recorded(request, monkeypatch, _isolate_dotenv_from_tests):
-    """With ``--record-mode``, give a ``vcr`` test the real resolver and the shell's Plex address and token back."""
+def _reach_the_server_being_recorded(request, monkeypatch):
+    """With ``--record-mode``, give a ``vcr`` test the real resolver back."""
     if request.node.get_closest_marker("vcr") is None or request.getfixturevalue("record_mode") == "none":
         return
     monkeypatch.setattr(socket, "getaddrinfo", _real_getaddrinfo)
-    for name in ("PLEX_URL", "PLEX_TOKEN"):
-        if name in _isolate_dotenv_from_tests:
-            monkeypatch.setenv(name, _isolate_dotenv_from_tests[name])
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -572,6 +567,15 @@ def authenticated_client(flask_app, client):
 
 
 @pytest.fixture
+def authed_client(client):
+    """``client`` with a signed-in session."""
+    from tests.helpers.sign_in import sign_in
+
+    sign_in(client)
+    return client
+
+
+@pytest.fixture
 def auth_headers():
     """Valid ``X-Auth-Token`` header for the app built on ``mock_auth_config``."""
     from media_preview_generator.web.auth import get_auth_token
@@ -640,13 +644,6 @@ def mock_config(tmp_path):
         routing_rules={"dolby_vision": False, "hdr": False},  # tests that route files switch rules on
         working_tmp_folder=str(tmp_path / "tmp"),
     )
-
-
-@pytest.fixture
-def mock_config_for_processing(mock_config, tmp_path):
-    """``mock_config`` with a working folder under ``tmp_path``."""
-    mock_config.working_tmp_folder = str(tmp_path / "tmp")
-    return mock_config
 
 
 @pytest.fixture

@@ -21,10 +21,7 @@ class TestFriendlyDeviceLabel:
 
     def test_long_intel_name_collapses_to_bracketed_marketing_string(self):
         info = {"name": "Intel Corporation Raptor Lake-S GT1 [UHD Graphics 770] (rev 04)"}
-        # The lspci verbose string used to appear in the Workers panel
-        # verbatim — wrapping the row and shoving the status badge
-        # around. We pull the user-recognisable bracketed identifier
-        # and prepend the vendor.
+        # The long lspci name is shortened to its bracketed name, with the vendor in front.
         assert friendly_device_label(info, "/dev/dri/renderD128", "INTEL") == "Intel UHD Graphics 770"
 
     def test_amd_radeon_label(self):
@@ -40,9 +37,7 @@ class TestFriendlyDeviceLabel:
 
 class TestWorkerLabels:
     def test_gpu_worker_label_format(self):
-        # Matches the legacy WorkerPool's display_name shape that
-        # pre-dates the multi-server refactor — keeps long-time users
-        # from seeing the labels visibly shift.
+        # The labels have the form 'GPU Worker N (name)'.
         assert gpu_worker_label(1, "NVIDIA TITAN RTX") == "GPU Worker 1 (NVIDIA TITAN RTX)"
         assert gpu_worker_label(3, "Intel UHD Graphics 770") == "GPU Worker 3 (Intel UHD Graphics 770)"
 

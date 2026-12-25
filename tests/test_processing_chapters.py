@@ -1344,7 +1344,7 @@ class TestRememberedChapterFailures:
         assert forced.target is not None
         run.side_effect = lambda _source, _start, path, *_a, **_kw: write_chapter_image(path)
         assert chapters.publish_chapters(forced, chapter_config, regenerate=True).status == "ready"
-        assert _prepare_for(chapter_plan, chapter_config, monkeypatch).outcome.status != "skipped"
+        assert _prepare_for(chapter_plan, chapter_config, monkeypatch).outcome.status == "queued"
 
     @pytest.mark.parametrize(
         "error",

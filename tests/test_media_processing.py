@@ -1059,14 +1059,14 @@ class TestDetectZscaleColorspaceError:
         assert _detect_zscale_colorspace_error(lines) is True
 
     def test_detects_bracketed_parsed_zscale_filter(self) -> None:
-        """H1: FFmpeg logs [Parsed_zscale_1 @ 0x...] without bare 'zscale:' prefix."""
+        """FFmpeg logs [Parsed_zscale_1 @ 0x...] without bare 'zscale:' prefix."""
         lines = [
             "[Parsed_zscale_1 @ 0x55eb] Generic error in an external library",
         ]
         assert _detect_zscale_colorspace_error(lines) is True
 
     def test_detects_bracketed_vf_zscale_filter(self) -> None:
-        """H1: FFmpeg logs [vf#0:0/zscale @ 0x...] variant."""
+        """FFmpeg logs [vf#0:0/zscale @ 0x...] variant."""
         lines = [
             "[vf#0:0/zscale @ 0x5f3a928] Generic error in an external library",
         ]

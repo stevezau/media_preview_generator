@@ -2,18 +2,9 @@
 
 import pytest
 
-from tests.helpers.sign_in import sign_in
-
 ENDPOINT = "/api/setup/preview-file-path"
 
 SHARED_FLASK_APP = "signed_in"
-
-
-@pytest.fixture
-def authed_client(client):
-    """Flask test client with an authenticated session."""
-    sign_in(client)
-    return client
 
 
 @pytest.fixture

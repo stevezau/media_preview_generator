@@ -10,19 +10,16 @@ import pytest
 from media_preview_generator.audio_jobs import supervise
 from media_preview_generator.loudness import analyze
 from tests.helpers.waiting import wait_for
+from tests.loudness.fake_ffmpeg import fake_ffmpeg
 
 
 def _cancel_once(monkeypatch, tmp_path, body: str) -> float:
     """Run a fake ffmpeg that writes ``child`` once it has started its child, cancel then, and time it."""
-    script = tmp_path / "ffmpeg"
-    script.write_text("#!/bin/sh\n" + body + "\n")
-    script.chmod(0o755)
+    ffmpeg = fake_ffmpeg(tmp_path, body)
     monkeypatch.setattr(analyze, "_POLL_S", 0.05)
     started = time.monotonic()
     with pytest.raises(analyze.LoudnessCancelled):
-        analyze.run(
-            str(script), "/m/a.mkv", 1, duration_ms=None, nice_level=0, cancel_check=(tmp_path / "child").exists
-        )
+        analyze.run(ffmpeg, "/m/a.mkv", 1, duration_ms=None, nice_level=0, cancel_check=(tmp_path / "child").exists)
     return time.monotonic() - started
 
 
@@ -36,15 +33,13 @@ def _running(pid: int) -> bool:
 
 def test_ffmpeg_doesnt_read_the_apps_terminal(tmp_path):
     """FFmpeg takes a ``q`` on stdin as a request to stop."""
-    script = tmp_path / "ffmpeg"
-    script.write_text(f"#!/bin/sh\nreadlink /proc/self/fd/0 > {tmp_path}/stdin\nexit 1\n")
-    script.chmod(0o755)
+    ffmpeg = fake_ffmpeg(tmp_path, f"readlink /proc/self/fd/0 > {tmp_path}/stdin\nexit 1")
     saved = os.dup(0)
     read_end, write_end = os.pipe()  # the test runner's own stdin may already be /dev/null
     try:
         os.dup2(read_end, 0)
         with pytest.raises(analyze.LoudnessError):
-            analyze.run(str(script), "/m/a.mkv", 1, duration_ms=None, nice_level=0)
+            analyze.run(ffmpeg, "/m/a.mkv", 1, duration_ms=None, nice_level=0)
     finally:
         os.dup2(saved, 0)
         for fd in (saved, read_end, write_end):

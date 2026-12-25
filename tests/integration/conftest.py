@@ -18,7 +18,7 @@ brought up by ``docker-compose.test.yml``. They are NOT mocked. They:
 To keep the default ``pytest`` run fast with no Docker dependency, every
 live-server test is marked ``integration`` (file-level ``pytestmark`` or
 per class), which the default ``-m`` expression in ``pyproject.toml``
-deselects. The two ``tooling`` files here need no server.
+deselects. ``test_stack_setup.py``, the one ``tooling`` file here, needs no server.
 
 Explicit invocations:
 

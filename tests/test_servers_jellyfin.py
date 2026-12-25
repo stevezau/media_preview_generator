@@ -190,7 +190,7 @@ class TestListItems:
         assert "OriginalTitle" in req.call_args.kwargs["params"]["Fields"]
 
     def test_yields_one_item_per_version_for_multi_version_item(self, jelly):
-        """Jellyfin side of the Emby/Jellyfin #268 multi-version fix: a merged
+        """A merged
         item must fan out to one MediaItem per MediaSource, each carrying the
         per-version GUID (Jellyfin keys off-media trickplay on it ≥10.11.5)."""
         list_resp = MagicMock()
@@ -2902,7 +2902,7 @@ class TestJellyfinMarkersReadiness:
         return sections[0]
 
     def test_feature_off_leaves_the_plugin_row_alone_and_adds_the_one_row(self):
-        """P-R6 + "no second plugin row": the off state changes nothing about the previews plugin row."""
+        """ "No second plugin row": the off state changes nothing about the previews plugin row."""
         payload = self._readiness(self.MARKERS_OFF, self._capability("ready"), plugin_installed=True)
 
         section = self._plugin_section(payload)

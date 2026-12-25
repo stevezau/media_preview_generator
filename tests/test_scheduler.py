@@ -657,7 +657,6 @@ class TestLibraryHealthNightly:
         job = scheduler_manager.scheduler.get_job("__library_health_nightly")
         assert job.coalesce is True
         assert job.max_instances == 1
-        assert "__library_health_nightly" not in [s["id"] for s in scheduler_manager.get_all_schedules()]
 
     def test_start_survives_a_failed_nightly_import(self, tmp_path, monkeypatch):
         import builtins

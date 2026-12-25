@@ -48,8 +48,8 @@ Docker test stack. Delete the cassettes to record again, then:
 The script records only the cassettes that are missing. The other classes need [servers of your
 own](#recording-against-servers-of-your-own).
 
-`--record-mode=once` is what records. While it is given, the `vcr` tests can reach any host and see the shell's
-`PLEX_URL` and `PLEX_TOKEN`; every other test, and every run without it, still can't.
+`--record-mode=once` is what records. While it is given, the `vcr` tests can reach any host, with Plex read from
+`VCR_PLEX_URL` and `VCR_PLEX_TOKEN`; every other test, and every run without it, still can't.
 
 Afterwards:
 

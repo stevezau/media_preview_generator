@@ -63,13 +63,6 @@ def client(app):
     return app.test_client()
 
 
-@pytest.fixture()
-def authed_client(client):
-    """Flask test client with an authenticated session."""
-    sign_in(client)
-    return client
-
-
 def _api_headers(token: str = "test-token-12345678") -> dict:
     """Return headers for Bearer-token-authenticated API calls."""
     return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
@@ -3907,10 +3900,7 @@ class TestPageRoutesAdditional:
 
     @pytest.mark.parametrize("url", ["/setup", "/setup?rerun=1"])
     def test_setup_wizard_page_redirects_when_configured(self, authed_client, url):
-        # Authed + setup_complete (set by the `app` fixture) -> /setup must
-        # redirect to / (302). Accepting 200 lets a regression that drops
-        # the redirect slip past — that's exactly the bounce-loop bug
-        # users hit after relogin.
+        # Signed in with setup complete (the `app` fixture): /setup redirects to / (302), it isn't served again.
         resp = authed_client.get(url, follow_redirects=False)
         assert resp.status_code == 302
         assert resp.headers.get("Location", "").endswith("/")
@@ -4294,10 +4284,7 @@ class TestLibrariesAPI:
         assert resp.status_code == 200
         data = resp.get_json()
         ids = [lib["id"] for lib in data["libraries"]]
-        # Bug-blind guard: assert the disabled libraries are absent by id,
-        # not just check the count — a future regression that swaps order
-        # or renames libraries silently would pass a length check but
-        # land disabled rows in the picker.
+        # By id, not by count: a disabled library must not reach the picker whatever the order or names.
         assert "1" in ids, f"enabled library 'Movies' (id=1) must be in response; got {ids!r}"
         assert "2" not in ids, f"disabled library 'TV' (id=2) must be filtered; got {ids!r}"
         assert "3" not in ids, f"disabled library 'Audiobooks' (id=3) must be filtered; got {ids!r}"
@@ -4312,8 +4299,7 @@ class TestLibrariesAPI:
 
         sm = get_settings_manager()
         sm.set("media_servers", [])
-        with patch("media_preview_generator.config.get_cached_config", return_value=None):
-            resp = client.get("/api/libraries", headers=_api_headers())
+        resp = client.get("/api/libraries", headers=_api_headers())
         assert resp.status_code == 200
         body = resp.get_json()
         assert "libraries" in body
@@ -5655,7 +5641,7 @@ class TestValidatePlexConfigFolder:
         # example so the user knows how to fix it.
         assert str(plex_root) in body["error"]
         assert "-v" in body["error"]
-        assert "outside the allowed" not in body["error"]  # old confusing wording
+        assert "outside the allowed" not in body["error"]
 
     def test_outside_root_nonexistent_folder_suggests_mount(self, client, tmp_path, monkeypatch):
         """Same constraint, different starting point: the typed path
@@ -5728,6 +5714,13 @@ class TestValidatePlexConfigFolder:
         ).get_json()
 
         assert {key: body[key] for key in expected} == expected
+
+    def test_an_empty_path_is_neither_found_nor_an_error(self, client):
+        body = client.post(
+            "/api/settings/validate-plex-config-folder", headers=_api_headers(), json={"path": ""}
+        ).get_json()
+
+        assert (body["exists"], body["valid_plex_structure"], body["error"]) == (False, False, None)
 
     def test_a_folder_the_app_cannot_write_to_is_flagged(self, client, tmp_path, monkeypatch):
         from media_preview_generator.web.routes import api_settings

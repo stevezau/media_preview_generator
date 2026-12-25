@@ -506,7 +506,6 @@ class TestCleanupOnAllFreshFastPath:
             _patch.object(JellyfinServer, "trigger_refresh") as refresh_mock,
             _patch.object(JellyfinServer, "find_item_id", return_value=None),
         ):
-            mock_config.working_tmp_folder = str(tmp_path / "tmp")
             process_canonical_path(
                 canonical_path=str(live_mkv),
                 registry=registry,

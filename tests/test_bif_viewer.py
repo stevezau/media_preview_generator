@@ -13,7 +13,6 @@ from media_preview_generator.bif_reader import (
 )
 from tests.conftest import write_bif
 from tests.helpers.plex_server import save_plex_server
-from tests.helpers.sign_in import sign_in
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -194,12 +193,6 @@ def app(shared_flask_app, tmp_path):
 @pytest.fixture()
 def client(app):
     return app.test_client()
-
-
-@pytest.fixture()
-def authed_client(client):
-    sign_in(client)
-    return client
 
 
 def _api_headers() -> dict:
