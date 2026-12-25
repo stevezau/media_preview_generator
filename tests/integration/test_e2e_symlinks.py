@@ -87,7 +87,7 @@ class TestSymlinkedSourcePath:
 
         ``os.stat`` follows symlinks by default which is what we want.
         """
-        from media_preview_generator.output.journal import _meta_path_for, outputs_fresh_for_source
+        from media_preview_generator.output.journal import meta_path_for, outputs_fresh_for_source
 
         _, link_path = symlinked_media
         canonical = str(link_path)
@@ -102,7 +102,7 @@ class TestSymlinkedSourcePath:
             gpu_device_path=None,
         )
         assert result.status is MultiServerStatus.PUBLISHED
-        assert _meta_path_for(sidecar).exists()
+        assert meta_path_for(sidecar).exists()
 
         # Journal claims fresh.
         assert outputs_fresh_for_source([sidecar], canonical) is True

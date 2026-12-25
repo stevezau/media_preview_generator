@@ -28,11 +28,6 @@ def _paths(media: Path, parts, *, trust: bool = True, item_id: str | None = "42"
     bundle = BifBundle(
         canonical_path=str(media),
         frame_dir=media.parent,
-        bif_path=None,
-        frame_interval=10,
-        width=320,
-        height=180,
-        frame_count=0,
         trust_server_hash=trust,
     )
     adapter = PlexBundleAdapter(plex_config_folder="/cfg", frame_interval=10)
@@ -56,6 +51,23 @@ class TestServerHashTrust:
         path, plex = _paths(media, [(PLEX_HASH, f"/plex/{media.name}", _size(media))])
         assert _bundle_hash(path) == PLEX_HASH
         plex.get_bundle_parts.assert_called_once_with("42", quiet=True)
+
+    @pytest.mark.parametrize(
+        "bad_hash",
+        [
+            "ab",
+            "a" * 39,
+            "g" * 40,
+            "A" * 40,
+            "a" * 40 + "/../..",
+            "a" * 40 + "/../../../../../../x",
+            "a" * 40 + "\n",
+        ],
+    )
+    def test_a_hash_that_is_not_40_hex_digits_reads_the_file(self, media, bad_hash):
+        path, _ = _paths(media, [(bad_hash, f"/plex/{media.name}", _size(media))])
+
+        assert _bundle_hash(path) == calculate_plex_hash(media)
 
     def test_size_mismatch_reads_file(self, media):
         path, _ = _paths(media, [(PLEX_HASH, f"/plex/{media.name}", _size(media) + 1)])
@@ -319,10 +331,7 @@ class TestBundlePartsFromPlexDatabase:
         server, tree = _plex_with_database(
             tmp_path, monkeypatch, [(42, PLEX_HASH, f"/plex/{media.name}", _size(media))]
         )
-        bundle = BifBundle(
-            canonical_path=str(media), frame_dir=media.parent, bif_path=None, frame_interval=10, width=320, height=180,
-            frame_count=0, trust_server_hash=True,
-        )  # fmt: skip
+        bundle = BifBundle(canonical_path=str(media), frame_dir=media.parent, trust_server_hash=True)
         path = PlexBundleAdapter(plex_config_folder="/cfg", frame_interval=10).compute_output_paths(
             bundle, server, "42"
         )[0]

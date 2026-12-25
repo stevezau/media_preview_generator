@@ -27,7 +27,7 @@ from PIL import Image
 
 from media_preview_generator.bif_reader import read_bif_metadata
 from media_preview_generator.logging_config import _app_sink_filter
-from media_preview_generator.output import EmbyBifAdapter, JellyfinTrickplayAdapter
+from media_preview_generator.output import EmbyBifAdapter, JellyfinTrickplayAdapter, adapter_for_server
 from media_preview_generator.processing.frame_cache import get_frame_cache, reset_frame_cache
 from media_preview_generator.processing.generator import (
     NO_DECODER_SUMMARY,
@@ -37,7 +37,6 @@ from media_preview_generator.processing.generator import (
 from media_preview_generator.processing.multi_server import (
     MultiServerStatus,
     PublisherStatus,
-    _adapter_for_server,
     process_canonical_path,
 )
 from media_preview_generator.servers import (
@@ -2203,7 +2202,7 @@ class TestPublisherFailureModes:
         from media_preview_generator.output.emby_sidecar import EmbyBifAdapter
 
         # Patching the instance method by class works because the
-        # adapter is constructed by _adapter_for_server every dispatch.
+        # adapter is constructed by adapter_for_server every dispatch.
         with (
             patch(
                 "media_preview_generator.processing.multi_server.generate_images",
@@ -2646,7 +2645,7 @@ class TestAdapterFactory:
     )
     def test_picks_default_per_server_type(self, server_type, output, adapter_name):
         cfg = ServerConfig(id="s", type=server_type, name="S", enabled=True, url="x", auth={}, output=output)
-        adapter = _adapter_for_server(cfg)
+        adapter = adapter_for_server(cfg)
         assert adapter is not None
         assert adapter.name == adapter_name
 
@@ -2660,7 +2659,7 @@ class TestAdapterFactory:
             auth={},
             output={"adapter": "completely_made_up"},
         )
-        assert _adapter_for_server(cfg) is None
+        assert adapter_for_server(cfg) is None
 
     def test_plex_without_config_folder_returns_none(self):
         cfg = ServerConfig(
@@ -2672,13 +2671,13 @@ class TestAdapterFactory:
             auth={},
             output={"adapter": "plex_bundle"},  # missing plex_config_folder
         )
-        assert _adapter_for_server(cfg) is None
+        assert adapter_for_server(cfg) is None
 
     def test_jellyfin_defaults_to_media_adjacent(self):
         """A Jellyfin server with no off-media settings stays media-adjacent —
         the default behaviour every existing deployment relies on."""
         cfg = ServerConfig(id="j", type=ServerType.JELLYFIN, name="J", enabled=True, url="x", auth={}, output={})
-        adapter = _adapter_for_server(cfg)
+        adapter = adapter_for_server(cfg)
         assert adapter is not None
         assert adapter.name == "jellyfin_trickplay"
         assert adapter.needs_server_metadata() is False
@@ -2700,7 +2699,7 @@ class TestAdapterFactory:
                 "width": 320,
             },
         )
-        adapter = _adapter_for_server(cfg)
+        adapter = adapter_for_server(cfg)
         assert adapter is not None
         assert adapter.needs_server_metadata() is True
         sheet0 = adapter.offmedia_sheet_dir(
@@ -3390,10 +3389,7 @@ class TestPlexBundleNeedsNoNote:
         from media_preview_generator.output import BifBundle
 
         _populate_frames(frame_dir, count=3, real_images=False)
-        return BifBundle(
-            canonical_path=str(media_file), frame_dir=frame_dir, bif_path=None, frame_interval=10, width=320,
-            height=180, frame_count=3, **kwargs,
-        )  # fmt: skip
+        return BifBundle(canonical_path=str(media_file), frame_dir=frame_dir, **kwargs)
 
     @pytest.mark.parametrize(
         ("adapter_name", "expected_after_replacement"), [("plex", True), ("emby", False)], ids=["plex", "emby"]
@@ -3419,7 +3415,7 @@ class TestPlexBundleNeedsNoNote:
 
     def test_publishing_a_bundle_writes_no_note_and_removes_one_an_older_version_left(self, tmp_path):
         from media_preview_generator.output import PlexBundleAdapter
-        from media_preview_generator.output.journal import _meta_path_for
+        from media_preview_generator.output.journal import meta_path_for
         from media_preview_generator.processing.multi_server import _publish_one
 
         media_file = _seed_canonical_file(tmp_path / "media")
@@ -3427,13 +3423,13 @@ class TestPlexBundleNeedsNoNote:
         bundle = self._bundle(media_file, tmp_path / "frames")
         (output,) = adapter.compute_output_paths(bundle, None, None)
         output.parent.mkdir(parents=True)
-        _meta_path_for(output).write_text("{}")
+        meta_path_for(output).write_text("{}")
 
         result = _publish_one(self._plex_server(), adapter, bundle, "42", skip_if_exists=False)
 
         assert result.status is PublisherStatus.PUBLISHED
         assert output.stat().st_size > 0
-        assert not _meta_path_for(output).exists()
+        assert not meta_path_for(output).exists()
 
     @pytest.mark.parametrize("existing", [False, True], ids=["new", "replaced"])
     def test_replacing_a_plex_preview_warns_that_plex_may_need_a_restart(self, tmp_path, loguru_caplog, existing):
@@ -3499,7 +3495,7 @@ class TestPlexBundleNeedsNoNote:
 
     def test_publishing_an_emby_bif_still_writes_its_note(self, tmp_path):
         from media_preview_generator.output import EmbyBifAdapter
-        from media_preview_generator.output.journal import _meta_path_for, outputs_fresh_for_source
+        from media_preview_generator.output.journal import meta_path_for, outputs_fresh_for_source
         from media_preview_generator.processing.multi_server import _publish_one
 
         media_file = _seed_canonical_file(tmp_path / "media")
@@ -3512,7 +3508,7 @@ class TestPlexBundleNeedsNoNote:
         result = _publish_one(server, adapter, bundle, "e1", skip_if_exists=False)
 
         assert result.status is PublisherStatus.PUBLISHED
-        assert _meta_path_for(output).exists()
+        assert meta_path_for(output).exists()
         assert outputs_fresh_for_source([output], str(media_file), require_source_fingerprint=True)
 
 
@@ -3531,10 +3527,7 @@ class TestBifReuseHashesTheFileItself:
         adapter = PlexBundleAdapter(str(tmp_path / "plexcfg"), 10)
 
         def probe() -> BifBundle:
-            return BifBundle(
-                canonical_path=str(media_file), frame_dir=Path(os.devnull), bif_path=None, frame_interval=10,
-                width=320, height=180, frame_count=0, trust_server_hash=True,
-            )  # fmt: skip
+            return BifBundle(canonical_path=str(media_file), frame_dir=Path(os.devnull), trust_server_hash=True)
 
         recovered = _try_reuse_existing_bif(
             [(server, adapter, "42")],

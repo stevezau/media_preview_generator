@@ -548,7 +548,14 @@ def _fsync_dir(path: str, *, required: bool = False) -> None:
             raise
 
 
-def atomic_write_bytes(path: str, data: bytes, *, require_folder_sync: bool = False) -> None:
+def atomic_write_bytes(
+    path: str,
+    data: bytes,
+    *,
+    require_folder_sync: bool = False,
+    temp_prefix: str | None = None,
+    temp_suffix: str = ".tmp",
+) -> None:
     """Replace ``path`` with ``data`` so a crash leaves the old file or the new one, never part of one.
 
     The folder must exist: a caller decides whether a missing one is created.
@@ -558,12 +565,14 @@ def atomic_write_bytes(path: str, data: bytes, *, require_folder_sync: bool = Fa
         data: The file's new contents.
         require_folder_sync: Fail when the folder can't be synced, for a caller that records the file as saved and
             would lose it in a power cut. The new file is in place by then.
+        temp_prefix: How the temp file's name starts, for a caller that removes what a killed run left.
+        temp_suffix: How it ends.
 
     Raises:
         OSError: If the write or replace fails.
     """
     parent = os.path.dirname(path) or "."
-    fd, tmp_path = tempfile.mkstemp(dir=parent, suffix=".tmp")
+    fd, tmp_path = tempfile.mkstemp(dir=parent, prefix=temp_prefix, suffix=temp_suffix)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)

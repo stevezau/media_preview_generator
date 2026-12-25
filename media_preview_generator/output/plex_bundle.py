@@ -22,9 +22,14 @@ from loguru import logger
 from ..servers.base import MediaServer
 from ..utils import sanitize_path
 from .base import BifBundle, OutputAdapter, failed_writing, log_write_denied
-from .plex_hash import SourceFileChangedError, calculate_plex_hash, get_source_fingerprint, same_source
+from .plex_hash import calculate_plex_hash, get_source_fingerprint
 
 _BUNDLE_HASH_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def is_bundle_hash(value: str) -> bool:
+    """Whether ``value`` is a Plex bundle hash: exactly 40 hex digits, so it is safe to name a folder after."""
+    return _BUNDLE_HASH_RE.fullmatch(value) is not None
 
 
 class PlexBundleAdapter(OutputAdapter):
@@ -88,9 +93,9 @@ class PlexBundleAdapter(OutputAdapter):
         }
         # The hash becomes a directory name under the Plex config folder, so anything but 40 hex digits is distrusted.
         server_hash = hashes.pop() if len(hashes) == 1 else None
-        return server_hash if server_hash and _BUNDLE_HASH_RE.fullmatch(server_hash) else None
+        return server_hash if server_hash and is_bundle_hash(server_hash) else None
 
-    def publish(self, bundle: BifBundle, output_paths: list[Path], item_id: str | None = None) -> None:
+    def publish(self, bundle: BifBundle, output_paths: list[Path]) -> None:
         """Pack ``bundle.frame_dir`` into a BIF file at the first output path.
 
         Plex stores exactly one ``index-sd.bif`` per bundle, so we expect
@@ -143,13 +148,6 @@ class PlexBundleAdapter(OutputAdapter):
         bundle_path = sanitize_path(os.path.join(plex_config_folder, "Media", "localhost", bundle_file))
         indexes_path = sanitize_path(os.path.join(bundle_path, "Contents", "Indexes"))
         return Path(sanitize_path(os.path.join(indexes_path, "index-sd.bif")))
-
-    @staticmethod
-    def _validate_source(bundle: BifBundle) -> None:
-        if bundle.source_fingerprint is not None and not same_source(
-            get_source_fingerprint(bundle.canonical_path), bundle.source_fingerprint
-        ):
-            raise SourceFileChangedError(f"Media source changed before publishing: {bundle.canonical_path}")
 
 
 class BifIntervalConfig:

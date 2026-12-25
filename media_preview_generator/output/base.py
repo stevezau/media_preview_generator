@@ -8,7 +8,7 @@ should receive the output.
 """
 
 import errno
-import time
+import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,17 +16,7 @@ from pathlib import Path
 from loguru import logger
 
 from ..servers.base import MediaServer
-from .plex_hash import SourceFingerprint
-
-# A write touches its temp files and folders as it goes and finishes in seconds, so one untouched this long was left by
-# a crash. Younger ones may belong to another worker writing in the same folder right now.
-STALE_WRITE_TEMP_SECONDS = 3600
-
-
-def is_stale_write(last_change: float) -> bool:
-    """Whether a temp file or folder last changed at ``last_change`` (epoch seconds) can't belong to a running write."""
-    return last_change < time.time() - STALE_WRITE_TEMP_SECONDS
-
+from .plex_hash import SourceFileChangedError, SourceFingerprint, get_source_fingerprint, same_source
 
 # The errors of a folder that exists and that this app isn't allowed to change.
 PERMISSION_ERRNOS = frozenset({errno.EACCES, errno.EPERM})
@@ -70,33 +60,38 @@ class BifBundle:
         frame_dir: Directory containing the extracted JPG frames (numbered
             ``00001.jpg``, ``00002.jpg``, ...). Adapters that pack BIFs read
             from here; tile-grid adapters compose sheets from these JPGs.
-        bif_path: Absolute path to the packed BIF file when one has already
-            been generated, or ``None`` if only frames are available.
-        frame_interval: Frame interval in seconds used during extraction.
-        width: Pixel width of the extracted frames.
-        height: Pixel height of the extracted frames.
-        frame_count: Total number of frames extracted.
         source_fingerprint: Source identity and change markers captured before
             extraction, checked before publishing to reject replaced media.
     """
 
     canonical_path: str
     frame_dir: Path
-    bif_path: Path | None
-    frame_interval: int
-    width: int
-    height: int
-    frame_count: int
     # Owning server's display name, threaded through purely for log
     # attribution in the BIF packing helper (``generate_bif`` prefixes its
     # "Wrote preview file" line with ``[server_display_name]`` so an op
     # reading the log can tell which server's BIF was just written without
-    # cross-referencing the next "Publisher result:" line).
+    # cross-referencing the publisher's own log lines).
     server_display_name: str | None = None
     source_fingerprint: SourceFingerprint | None = None
     # Only bulk scans may take the bundle hash from the server (after a name and size
     # match) instead of reading the file; webhooks and path-only jobs leave this False.
     trust_server_hash: bool = False
+
+    @classmethod
+    def for_lookup(
+        cls,
+        canonical_path: str,
+        *,
+        source_fingerprint: SourceFingerprint | None = None,
+        trust_server_hash: bool = False,
+    ) -> "BifBundle":
+        """A bundle with no frames, for :meth:`OutputAdapter.compute_output_paths` alone."""
+        return cls(
+            canonical_path=canonical_path,
+            frame_dir=Path(os.devnull),
+            source_fingerprint=source_fingerprint,
+            trust_server_hash=trust_server_hash,
+        )
 
 
 class OutputAdapter(ABC):
@@ -134,7 +129,7 @@ class OutputAdapter(ABC):
         """Return the absolute paths this adapter will write.
 
         Implementations may return more than one path when the format is
-        multi-file (e.g. Jellyfin tile sheets plus a manifest).
+        multi-file (Jellyfin's tile sheets; only the first is returned).
 
         ``server`` is ``None`` when the caller (e.g. the diagnostics
         ``output-status`` endpoint) only needs path computation and
@@ -145,15 +140,28 @@ class OutputAdapter(ABC):
         """
 
     @abstractmethod
-    def publish(self, bundle: BifBundle, output_paths: list[Path], item_id: str | None = None) -> None:
+    def publish(self, bundle: BifBundle, output_paths: list[Path]) -> None:
         """Write the bundle's data to ``output_paths``.
 
         ``output_paths`` is the result of a previous call to
         :meth:`compute_output_paths` and must contain absolute paths. All
         intermediate directories must be created by the implementation.
-        ``item_id`` is the same value that was passed to
-        :meth:`compute_output_paths`; no current adapter needs it to write.
+        Implementations call :meth:`_validate_source` just before the new
+        output replaces the old one.
         """
+
+    @staticmethod
+    def _validate_source(bundle: BifBundle) -> None:
+        """Refuse to put a preview in place for a file that was replaced since its thumbnails were made.
+
+        Raises:
+            SourceFileChangedError: The file's size or modification time differs from ``bundle.source_fingerprint``.
+            OSError: The file can't be read.
+        """
+        if bundle.source_fingerprint is not None and not same_source(
+            get_source_fingerprint(bundle.canonical_path), bundle.source_fingerprint
+        ):
+            raise SourceFileChangedError(f"Media source changed before publishing: {bundle.canonical_path}")
 
     def sweep_stale_write_temps(self, folder: Path) -> list[Path]:
         """Remove what interrupted writes of this adapter left in ``folder``; return the paths removed.

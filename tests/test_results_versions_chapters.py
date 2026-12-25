@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import pytest
 
+from media_preview_generator.output.plex_bundle import PlexBundleAdapter
 from media_preview_generator.processing import chapters, multi_server
 from media_preview_generator.processing.multi_server import process_canonical_path
 from media_preview_generator.results_versions.registry import CHAPTER_THUMBNAILS_VERSION
@@ -124,7 +125,7 @@ def _spy_publish(monkeypatch):
 
 
 def _bif_beside(plan, registry) -> None:
-    bif = multi_server.PlexBundleAdapter.bundle_bif_path(
+    bif = PlexBundleAdapter.bundle_bif_path(
         registry.get_config("plex").output["plex_config_folder"], plan.target.bundle_hash
     )
     bif.parent.mkdir(parents=True)

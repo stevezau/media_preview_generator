@@ -25,11 +25,6 @@ def _bundle(media: Path, frame_dir: Path, count: int) -> BifBundle:
     return BifBundle(
         canonical_path=str(media),
         frame_dir=frame_dir,
-        bif_path=None,
-        frame_interval=10,
-        width=320,
-        height=180,
-        frame_count=count,
     )
 
 
@@ -46,7 +41,7 @@ class TestJellyfinPublishKeepsOtherResolutions:
         adapter = JellyfinTrickplayAdapter(width=320)
         bundle = _bundle(media, tmp_path / "frames", 3)
         sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id="x")[0]
-        adapter.publish(bundle, [sheet0], item_id="x")
+        adapter.publish(bundle, [sheet0])
 
         assert (sibling / "0.jpg").read_bytes() == b"keep"
         assert sorted(p.name for p in stale.iterdir()) == ["0.jpg"]
@@ -64,6 +59,6 @@ class TestJellyfinPublishKeepsOtherResolutions:
             ),
             pytest.raises(OSError),
         ):
-            adapter.publish(bundle, [sheet0], item_id="x")
+            adapter.publish(bundle, [sheet0])
 
         assert not any(p.name.startswith(".") for p in tmp_path.iterdir())

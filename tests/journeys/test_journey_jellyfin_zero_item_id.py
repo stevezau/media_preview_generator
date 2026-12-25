@@ -54,15 +54,10 @@ def _seed_canonical(media_dir: Path, name: str = "Test (2024).mkv") -> Path:
     return f
 
 
-def _make_bundle(canonical: str, frame_dir: Path, count: int) -> BifBundle:
+def _make_bundle(canonical: str, frame_dir: Path) -> BifBundle:
     return BifBundle(
         canonical_path=canonical,
         frame_dir=frame_dir,
-        bif_path=None,
-        frame_interval=10,
-        width=320,
-        height=180,
-        frame_count=count,
     )
 
 
@@ -152,9 +147,9 @@ class TestAtomicPublishSemantics:
             side_effect=spying_rename,
         ):
             adapter = JellyfinTrickplayAdapter(width=320)
-            bundle = _make_bundle(str(media_file), frame_dir, 15)
+            bundle = _make_bundle(str(media_file), frame_dir)
             sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)[0]
-            adapter.publish(bundle, [sheet0], item_id=None)
+            adapter.publish(bundle, [sheet0])
 
         assert swaps, "publish never renamed a staging dir into place"
         for visible, staged_tiles in swaps:

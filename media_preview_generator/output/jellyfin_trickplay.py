@@ -56,7 +56,6 @@ import math
 import os
 import re
 import shutil
-import stat
 import uuid
 from pathlib import Path, PureWindowsPath
 
@@ -65,7 +64,8 @@ from PIL import Image
 
 from ..config import DEFAULT_PREVIEW_WIDTH
 from ..servers.base import MediaServer
-from .base import BifBundle, OutputAdapter, is_stale_write, log_write_denied
+from .base import BifBundle, OutputAdapter, log_write_denied
+from .temp_files import remove_stale_temps
 
 # Jellyfin's native format groups thumbnails into 10x10 sheets. The
 # server reads this geometry from the sheet sub-directory name; changing
@@ -178,10 +178,6 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         width: Pixel width of each thumbnail. Encoded in the sheet
             sub-directory name (Jellyfin's tile-picker reads it from
             there), so every tile is made exactly this wide.
-        frame_interval: Seconds between successive frames. Not encoded
-            into the layout at all (Jellyfin tracks interval per-item
-            in its DB and recomputes from the file count + duration if
-            unset). Kept on the adapter for symmetry with EmbyBifAdapter.
         jpeg_quality: Output JPEG quality for the assembled sheets
             (Jellyfin's own default is 90; we mirror it).
         save_with_media: ``True`` (default) writes the media-adjacent
@@ -203,14 +199,12 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         self,
         *,
         width: int = DEFAULT_PREVIEW_WIDTH,
-        frame_interval: int = 10,
         jpeg_quality: int = 90,
         save_with_media: bool = True,
         jellyfin_config_folder: str | None = None,
         trickplay_root: str = _DEFAULT_TRICKPLAY_ROOT,
     ) -> None:
         self._width = int(width)
-        self._frame_interval = int(frame_interval)
         self._jpeg_quality = int(jpeg_quality)
         self._save_with_media = bool(save_with_media)
         self._jellyfin_config_folder = jellyfin_config_folder or None
@@ -383,7 +377,7 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         Args:
             folder: A folder of media files this adapter writes trickplay folders into.
         """
-        return _remove_stale_write_folders(folder, _MEDIA_WRITE_FOLDER)
+        return remove_stale_temps(folder, folders=_MEDIA_WRITE_FOLDER.fullmatch)
 
     def _log_write_denied(self, folder: Path, exc: OSError) -> None:
         """Log how to fix a trickplay folder this app isn't allowed to write to.
@@ -418,7 +412,7 @@ class JellyfinTrickplayAdapter(OutputAdapter):
             ),
         )
 
-    def publish(self, bundle: BifBundle, output_paths: list[Path], item_id: str | None = None) -> None:
+    def publish(self, bundle: BifBundle, output_paths: list[Path]) -> None:
         """Pack ``bundle.frame_dir`` JPG frames into Jellyfin tile sheets.
 
         The write is atomic: tiles go into a sibling ``.<basename>.trickplay.staging/``
@@ -445,17 +439,15 @@ class JellyfinTrickplayAdapter(OutputAdapter):
 
         ``output_paths[0]`` is the sheet-0 path (computed by
         :meth:`compute_output_paths`). All sibling sheets are written
-        into the same parent directory. ``item_id`` is accepted for
-        interface symmetry with :class:`PlexBundleAdapter` but is not
-        used — tiles are written regardless.
+        into the same parent directory.
 
         Raises:
             OSError: The sheets couldn't be written. The previous set is kept, or reads as missing when the write
                 failed half-way through replacing it, and the staging folder is gone.
+            SourceFileChangedError: The video was replaced while the sheets were packed; the previous set is kept.
         """
         if not output_paths:
             raise ValueError("JellyfinTrickplayAdapter.publish requires the sheet-0 path")
-        del item_id  # not used for tile writes; kept in signature for interface symmetry
 
         sheets_dir = output_paths[0].parent  # <basename>.trickplay/<W> - 10x10
         final_dir = sheets_dir.parent  # <basename>.trickplay
@@ -471,13 +463,14 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         shutil.rmtree(staging_dir, ignore_errors=True)
         try:
             sheets_written = self._stage_sheets(Path(bundle.frame_dir), frames, staging_dir / sheets_dir.name)
+            self._validate_source(bundle)
             self._put_in_place(staging_dir, sheets_dir, old_dir)
         finally:
             shutil.rmtree(staging_dir, ignore_errors=True)
         shutil.rmtree(old_dir, ignore_errors=True)
         if not self._save_with_media:
             # The media folder clean-up never visits Jellyfin's data folder, so sweep the one just written into.
-            for leftover in _remove_stale_write_folders(final_dir.parent, _OFFMEDIA_WRITE_FOLDER):
+            for leftover in remove_stale_temps(final_dir.parent, folders=_OFFMEDIA_WRITE_FOLDER.fullmatch):
                 logger.info("Removed {}, left by an interrupted preview write", leftover)
 
         logger.debug("Jellyfin trickplay published: {} sheet(s) at {}", sheets_written, sheets_dir)
@@ -537,51 +530,6 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         except OSError as exc:
             self._log_write_denied(sheets_dir, exc)
             raise
-
-
-def _remove_stale_write_folders(folder: Path, names: re.Pattern[str]) -> list[Path]:
-    """Remove the folders directly in ``folder`` whose whole name matches ``names`` and that no write still uses."""
-    try:
-        with os.scandir(folder) as entries:
-            candidates = [Path(entry.path) for entry in entries if names.fullmatch(entry.name)]
-    except OSError:
-        return []
-    removed: list[Path] = []
-    for path in candidates:
-        if not _is_stale_write_folder(path):
-            continue
-        try:
-            shutil.rmtree(path)
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            logger.warning("Couldn't remove {}, left by an interrupted preview write ({}); leaving it", path, exc)
-            continue
-        removed.append(path)
-    return removed
-
-
-def _is_stale_write_folder(path: Path) -> bool:
-    """Whether ``path`` (not followed) is a folder in which nothing has changed for an hour.
-
-    The inode change time counts beside the modified time: renaming the live sheets to ``.old`` keeps their own,
-    possibly years old, modified times.
-    """
-
-    def unreadable(exc: OSError) -> None:
-        raise exc
-
-    try:
-        if not stat.S_ISDIR(os.lstat(path).st_mode):
-            return False
-        last_change = 0.0
-        for parent, folders, files in os.walk(path, onerror=unreadable):
-            for name in (os.curdir, *folders, *files):
-                info = os.lstat(os.path.join(parent, name))
-                last_change = max(last_change, info.st_mtime, info.st_ctime)
-    except OSError:
-        return False
-    return is_stale_write(last_change)
 
 
 def _tile_size(first_frame: Path, width: int) -> tuple[int, int]:

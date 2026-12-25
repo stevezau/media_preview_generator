@@ -10,8 +10,7 @@ import urllib3
 from flask import Response, jsonify, request
 from loguru import logger
 
-from ...config import resolve_frame_interval, resolve_preview_width
-from ...output.plex_bundle import PlexBundleAdapter
+from ...output.plex_bundle import PlexBundleAdapter, is_bundle_hash
 from ...servers import ServerConfig, ServerRegistry, ServerType
 from ...utils import VIDEO_EXTENSIONS
 from ..auth import api_token_required
@@ -169,7 +168,7 @@ def _resolve_bif_for_item(
 
         for media_part in tree_data.findall(".//MediaPart"):
             bundle_hash = media_part.attrib.get("hash", "")
-            if not bundle_hash or len(bundle_hash) < 2:
+            if not is_bundle_hash(bundle_hash):
                 continue
             bif_path = str(PlexBundleAdapter.bundle_bif_path(plex_config, bundle_hash))
             try:
@@ -242,7 +241,7 @@ def _resolve_bif_for_item_all_parts(
 
         for media_part in tree_data.findall(".//MediaPart"):
             bundle_hash = media_part.attrib.get("hash", "")
-            if not bundle_hash or len(bundle_hash) < 2:
+            if not is_bundle_hash(bundle_hash):
                 continue
             part_file = media_part.attrib.get("file", "")
             bif_path = str(PlexBundleAdapter.bundle_bif_path(plex_config, bundle_hash))
@@ -721,8 +720,7 @@ def _resolve_previews_for_item(item, server_cfg, server=None) -> list[dict]:
     single "first MediaPart" row, which made multi-version libraries
     appear broken even when both BIFs existed on disk.
     """
-    from ...output.emby_sidecar import EmbyBifAdapter
-    from ...output.jellyfin_trickplay import JellyfinTrickplayAdapter
+    from ...output.factory import adapter_name, preview_file
     from ...servers.ownership import apply_path_mappings
 
     # Translate the server-side remote_path into a local canonical path.
@@ -733,8 +731,6 @@ def _resolve_previews_for_item(item, server_cfg, server=None) -> list[dict]:
     canonical_local = local_candidates[0] if local_candidates else (item.remote_path or "")
 
     output_cfg = server_cfg.output or {}
-    width = resolve_preview_width(output_cfg)
-    interval = resolve_frame_interval(output_cfg)
 
     # Episode-vs-movie classification: the MediaItem dataclass has no
     # explicit ``kind`` field, so fall back to a title-shape check. Match on
@@ -818,37 +814,23 @@ def _resolve_previews_for_item(item, server_cfg, server=None) -> list[dict]:
                 row["created_at"] = part["created_at"]
             rows.append(row)
         return rows
-    elif server_cfg.type is ServerType.EMBY:
-        bif = EmbyBifAdapter.sidecar_path(canonical_local, width=width, frame_interval=interval)
+    elif adapter_name(server_cfg) == "emby_sidecar":
+        bif = preview_file(server_cfg, canonical_local)
         base.update(
             preview_kind="bif",
             preview_path=str(bif),
             preview_exists=bif.exists(),
         )
         return [base]
-    elif server_cfg.type is ServerType.JELLYFIN:
-        # Sheet directory is the on-disk root for Jellyfin's trickplay layout.
-        # The viewer sends this path back to /trickplay/info, which synthesises
-        # the manifest from the directory listing — Jellyfin doesn't write a
-        # manifest itself, so we don't either.
-        #
-        # Media-adjacent: derive from the media path. Off-media: GUID-keyed
-        # under the Jellyfin config dir (compute via the adapter so the viewer
-        # and publisher agree on the exact location).
-        if bool(output_cfg.get("save_with_media", True)):
-            sheet_dir = JellyfinTrickplayAdapter.sheet_dir(canonical_local, width=width)
-        else:
-            adapter = JellyfinTrickplayAdapter(
-                width=width,
-                save_with_media=False,
-                jellyfin_config_folder=(str(output_cfg.get("jellyfin_config_folder") or "") or None),
-            )
-            try:
-                sheet_dir = adapter.current_sheet_dir(canonical_local, server, item.id)
-            except ValueError:
-                # No GUID or no config folder configured — nothing to show yet.
-                base.update(preview_kind="trickplay", preview_path="", preview_exists=False)
-                return [base]
+    elif adapter_name(server_cfg) == "jellyfin_trickplay":
+        # The viewer sends the sheet folder back to /trickplay/info, which reads the sheets from its listing:
+        # Jellyfin writes no manifest.
+        try:
+            sheet_dir = preview_file(server_cfg, canonical_local, server=server, item_id=item.id).parent
+        except ValueError:
+            # No GUID or config folder, or a trickplay folder outside it: nothing to show.
+            base.update(preview_kind="trickplay", preview_path="", preview_exists=False)
+            return [base]
         base.update(
             preview_kind="trickplay",
             preview_path=str(sheet_dir),

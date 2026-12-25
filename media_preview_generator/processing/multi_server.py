@@ -54,7 +54,7 @@ from ..markers.fs import gone_from_disk
 from ..markers.job_log import clock
 from ..markers.missing import disk_roots, library_folders
 from ..nodes import executor, remote_ops
-from ..output import BifBundle, EmbyBifAdapter, JellyfinTrickplayAdapter, PlexBundleAdapter
+from ..output import BifBundle, EmbyBifAdapter, JellyfinTrickplayAdapter, adapter_for_server, adapter_name
 from ..output.base import OutputAdapter
 from ..output.journal import (
     clear_meta,
@@ -209,82 +209,15 @@ MOVIE_LIBRARY_KINDS: frozenset[str] = frozenset({"movie", "movies"})
 _MOVIE_LIBRARY_KINDS = MOVIE_LIBRARY_KINDS
 
 
-def _adapter_name(server_config: ServerConfig) -> str:
-    """The server's preview format: ``output.adapter``, else the default for its server type."""
-    adapter_name = str((server_config.output or {}).get("adapter") or "").strip().lower()
-    return adapter_name or {
-        ServerType.PLEX: "plex_bundle",
-        ServerType.EMBY: "emby_sidecar",
-        ServerType.JELLYFIN: "jellyfin_trickplay",
-    }.get(server_config.type, "")
-
-
 def _emby_sidecar_sizes(registry: ServerRegistry) -> frozenset[tuple[int, int]]:
     """``(width, interval)`` of every configured server writing Emby sidecars, enabled or not: no publish may delete
     a sidecar another of them writes."""
     sizes: set[tuple[int, int]] = set()
     for cfg in registry.configs():
-        if _adapter_name(cfg) != "emby_sidecar":
+        if adapter_name(cfg) != "emby_sidecar":
             continue
         sizes.add((resolve_preview_width(cfg.output), resolve_frame_interval(cfg.output)))
     return frozenset(sizes)
-
-
-def _adapter_for_server(
-    server_config: ServerConfig, emby_sizes: frozenset[tuple[int, int]] = frozenset()
-) -> OutputAdapter | None:
-    """Construct the right :class:`OutputAdapter` for a server's settings.
-
-    The adapter type is taken from ``server_config.output.adapter``
-    with sensible defaults per server type. Returns ``None`` when the
-    requested adapter name is unknown so the caller can skip that
-    publisher rather than crashing the whole batch.
-
-    Args:
-        server_config: The server's settings.
-        emby_sizes: From :func:`_emby_sidecar_sizes`, for an Emby adapter that publishes.
-    """
-    output = server_config.output or {}
-    adapter_name = _adapter_name(server_config)
-    width = resolve_preview_width(output)
-    frame_interval = resolve_frame_interval(output)
-
-    if adapter_name == "plex_bundle":
-        plex_config_folder = str(output.get("plex_config_folder") or "")
-        if not plex_config_folder:
-            logger.warning(
-                "Can't write Plex previews for server {!r}: its Plex config folder isn't set. "
-                "Set it on the server's Connection tab (the folder that holds 'Media/localhost'). "
-                "Other servers are not affected.",
-                server_config.name,
-            )
-            return None
-        return PlexBundleAdapter(
-            plex_config_folder=plex_config_folder,
-            frame_interval=frame_interval,
-        )
-    if adapter_name == "emby_sidecar":
-        return EmbyBifAdapter(width=width, frame_interval=frame_interval, keep_sizes=emby_sizes)
-    if adapter_name == "jellyfin_trickplay":
-        # ``save_with_media`` defaults true (today's media-adjacent layout).
-        # When false, ``jellyfin_config_folder`` is this container's RW mount
-        # of the Jellyfin config dir; the adapter then publishes into the
-        # off-media data folder and needs the item GUID first.
-        save_with_media = bool(output.get("save_with_media", True))
-        return JellyfinTrickplayAdapter(
-            width=width,
-            frame_interval=frame_interval,
-            save_with_media=save_with_media,
-            jellyfin_config_folder=(str(output.get("jellyfin_config_folder") or "") or None),
-        )
-
-    logger.warning(
-        "Server {!r} has an unsupported preview format ({!r}), so it is skipped. "
-        "Edit the server on the Servers page to fix it.",
-        server_config.name,
-        adapter_name,
-    )
-    return None
 
 
 def _tmp_path_for(canonical_path: str, working_tmp_folder: str) -> str:
@@ -321,7 +254,7 @@ def _adapters_for_cleanup(registry: ServerRegistry) -> list[OutputAdapter]:
     file cleaned up after. Plex's previews live in the Plex config folder, so a Plex-only setup never lists the media
     folder (a network round trip per file).
     """
-    formats = {_adapter_name(cfg) for cfg in registry.configs()}
+    formats = {adapter_name(cfg) for cfg in registry.configs()}
     return [adapter_class() for name, adapter_class in _SIDECAR_ADAPTERS.items() if name in formats]
 
 
@@ -636,7 +569,7 @@ def _resolve_publishers(
 
         if emby_sizes is None:
             emby_sizes = _emby_sidecar_sizes(registry)
-        adapter = _adapter_for_server(cfg, emby_sizes)
+        adapter = adapter_for_server(cfg, emby_sizes)
         if adapter is None:
             continue
 
@@ -1638,7 +1571,7 @@ def _publish_one(
         server.refresh_if_file_changed(item_id, bundle.canonical_path)
     replaced_plex_preview = adapter.content_addressed and outputs_have_content(output_paths)
     try:
-        adapter.publish(bundle, output_paths, item_id)
+        adapter.publish(bundle, output_paths)
         if not adapter.content_addressed:
             # Before the check below: the note says which file the output was made from, so a file replaced meanwhile
             # never matches it and the next run makes the preview again. A missing note would count as current.
@@ -1994,24 +1927,12 @@ def _process_canonical_path_previews(
     # ``compute_output_paths`` may need to read the source file; we tolerate
     # failures here and fall back to the full pipeline rather than
     # spuriously refusing to publish.
-    # ``compute_output_paths`` only needs the canonical_path and frame_interval
-    # from a BifBundle; the frame_dir/bif_path/dimensions are placeholders for
-    # the probe path. Build one helper so the three call-sites below stay in
-    # sync (a divergence here previously hid behind copy-pasted dataclass kwargs).
-    probe_frame_interval = int(getattr(config, "thumbnail_interval", 10) or 10)
+    # One helper for the three call sites below, so they ask every adapter about the same file in the same way.
     trust_server_hash = _is_bulk_scan(source, config)
 
     def _probe_bundle() -> BifBundle:
-        return BifBundle(
-            canonical_path=canonical_path,
-            frame_dir=Path(os.devnull),  # unused by compute_output_paths
-            bif_path=None,
-            frame_interval=probe_frame_interval,
-            width=320,
-            height=180,
-            frame_count=0,
-            source_fingerprint=source_fingerprint,
-            trust_server_hash=trust_server_hash,
+        return BifBundle.for_lookup(
+            canonical_path, source_fingerprint=source_fingerprint, trust_server_hash=trust_server_hash
         )
 
     # Per-dispatch memoiser for server reverse-lookups. Without this,
@@ -2373,19 +2294,11 @@ def _process_canonical_path_previews(
                     message=f"Frame generation failed: {exc}",
                 )
 
-            frame_count = 0
-            if isinstance(gen_result, tuple) and len(gen_result) >= 2:
-                frame_count = int(gen_result[1])
-            if frame_count <= 0:
-                # Re-derive from disk in case the helper returned a non-tuple.
-                try:
-                    frame_count = sum(1 for f in os.listdir(tmp_path) if f.lower().endswith(".jpg"))
-                except OSError:
-                    frame_count = 0
+            frame_count = int(gen_result[1])
         else:
             gen_result = None
 
-        if frame_count == 0 and isinstance(gen_result, tuple) and gen_result[-1] == NO_DECODER_SUMMARY:
+        if frame_count == 0 and gen_result is not None and gen_result[-1] == NO_DECODER_SUMMARY:
             # Already logged, once, by the FFmpeg run that found it.
             record_failure((Feature.PREVIEWS,), canonical_path, NO_DECODER_SUMMARY)
             return MultiServerResult(
@@ -2443,11 +2356,6 @@ def _process_canonical_path_previews(
             return BifBundle(
                 canonical_path=canonical_path,
                 frame_dir=Path(tmp_path),
-                bif_path=None,
-                frame_interval=int(getattr(config, "thumbnail_interval", 10) or 10),
-                width=320,
-                height=180,
-                frame_count=frame_count,
                 server_display_name=server.name,
                 source_fingerprint=source_fingerprint,
                 trust_server_hash=trust_server_hash,

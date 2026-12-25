@@ -4,7 +4,7 @@ import array
 import os
 import struct
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 
@@ -268,13 +268,13 @@ def _configure_plex_server(
     )
 
 
-def _configure_jellyfin_server(local_prefix: Path) -> str:
+def _configure_jellyfin_server(local_prefix: Path, *, output: dict | None = None) -> str:
     return _configure_server(
         "jf-1",
         "jellyfin",
         url="http://x:8096",
         path_mappings=[{"remote_prefix": "/jf", "local_prefix": str(local_prefix)}],
-        output={"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 5},
+        output={"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 5, **(output or {})},
     )
 
 
@@ -607,9 +607,18 @@ class TestMultiServerBifSearch:
         from media_preview_generator.servers.base import MediaItem
         from media_preview_generator.servers.plex import PlexServer
 
-        bundle_hash = "abcdef1234567890"
+        bundle_hash = "abcdef1234567890abcdef1234567890abcdef12"
         # Pre-create the BIF so preview_exists==True.
-        bif_dir = tmp_path / "plex" / "Media" / "localhost" / "a" / "bcdef1234567890.bundle" / "Contents" / "Indexes"
+        bif_dir = (
+            tmp_path
+            / "plex"
+            / "Media"
+            / "localhost"
+            / "a"
+            / "bcdef1234567890abcdef1234567890abcdef12.bundle"
+            / "Contents"
+            / "Indexes"
+        )
         bif_dir.mkdir(parents=True)
         bif_path = _write_test_bif(str(bif_dir / "index-sd.bif"))
 
@@ -642,13 +651,39 @@ class TestMultiServerBifSearch:
         assert results[0]["preview_path"] == bif_path
         assert results[0]["preview_exists"] is True
 
+    def test_plex_search_shows_no_preview_for_a_part_whose_hash_is_not_a_bundle_hash(self, client, app, tmp_path):
+        from media_preview_generator.servers.base import MediaItem
+        from media_preview_generator.servers.plex import PlexServer
+
+        _configure_plex_server(str(tmp_path / "plex"))
+        item = MediaItem(id="42", library_id="1", title="Show S01E01", remote_path="/data/TV/x.mkv")
+
+        with (
+            patch.object(PlexServer, "search_items", return_value=[item]),
+            patch("requests.get", side_effect=_tree_get('<MediaPart hash="ab/../../../x" file="/data/TV/x.mkv"/>')),
+        ):
+            resp = client.get("/api/bif/servers/plex-1/search?q=Show", headers=_api_headers())
+
+        [row] = resp.get_json()["results"]
+        assert row["preview_path"] == ""
+        assert row["preview_exists"] is False
+
     def test_plex_search_one_bad_tree_response_does_not_poison_other_results(self, client, app, tmp_path):
         """A malformed /tree answer leaves that row without a preview and the other rows intact."""
         from media_preview_generator.servers.base import MediaItem
         from media_preview_generator.servers.plex import PlexServer
 
-        bundle_hash = "abcdef1234567890"
-        bif_dir = tmp_path / "plex" / "Media" / "localhost" / "a" / "bcdef1234567890.bundle" / "Contents" / "Indexes"
+        bundle_hash = "abcdef1234567890abcdef1234567890abcdef12"
+        bif_dir = (
+            tmp_path
+            / "plex"
+            / "Media"
+            / "localhost"
+            / "a"
+            / "bcdef1234567890abcdef1234567890abcdef12.bundle"
+            / "Contents"
+            / "Indexes"
+        )
         bif_dir.mkdir(parents=True)
         good_bif = _write_test_bif(str(bif_dir / "index-sd.bif"))
 
@@ -777,11 +812,27 @@ class TestMultiServerBifSearch:
         from media_preview_generator.servers.base import MediaItem
         from media_preview_generator.servers.plex import PlexServer
 
-        hash_4k = "aaaaaaaaa1234567"
-        hash_1080 = "bbbbbbbbb1234567"
-        bif_4k_dir = tmp_path / "plex" / "Media" / "localhost" / "a" / "aaaaaaaa1234567.bundle" / "Contents" / "Indexes"
+        hash_4k = "aaaaaaaaa1234567aaaaaaaaaaaaaaaaaaaaaaaa"
+        hash_1080 = "bbbbbbbbb1234567bbbbbbbbbbbbbbbbbbbbbbbb"
+        bif_4k_dir = (
+            tmp_path
+            / "plex"
+            / "Media"
+            / "localhost"
+            / "a"
+            / "aaaaaaaa1234567aaaaaaaaaaaaaaaaaaaaaaaa.bundle"
+            / "Contents"
+            / "Indexes"
+        )
         bif_1080_dir = (
-            tmp_path / "plex" / "Media" / "localhost" / "b" / "bbbbbbbb1234567.bundle" / "Contents" / "Indexes"
+            tmp_path
+            / "plex"
+            / "Media"
+            / "localhost"
+            / "b"
+            / "bbbbbbbb1234567bbbbbbbbbbbbbbbbbbbbbbbb.bundle"
+            / "Contents"
+            / "Indexes"
         )
         bif_4k_dir.mkdir(parents=True)
         bif_1080_dir.mkdir(parents=True)
@@ -835,10 +886,28 @@ class TestMultiServerBifSearch:
         from media_preview_generator.servers.base import MediaItem
         from media_preview_generator.servers.plex import PlexServer
 
-        hash_a = "aaaaaaaaa1234567"
-        hash_b = "bbbbbbbbb1234567"
-        bif_a_dir = tmp_path / "plex" / "Media" / "localhost" / "a" / "aaaaaaaa1234567.bundle" / "Contents" / "Indexes"
-        bif_b_dir = tmp_path / "plex" / "Media" / "localhost" / "b" / "bbbbbbbb1234567.bundle" / "Contents" / "Indexes"
+        hash_a = "aaaaaaaaa1234567aaaaaaaaaaaaaaaaaaaaaaaa"
+        hash_b = "bbbbbbbbb1234567bbbbbbbbbbbbbbbbbbbbbbbb"
+        bif_a_dir = (
+            tmp_path
+            / "plex"
+            / "Media"
+            / "localhost"
+            / "a"
+            / "aaaaaaaa1234567aaaaaaaaaaaaaaaaaaaaaaaa.bundle"
+            / "Contents"
+            / "Indexes"
+        )
+        bif_b_dir = (
+            tmp_path
+            / "plex"
+            / "Media"
+            / "localhost"
+            / "b"
+            / "bbbbbbbb1234567bbbbbbbbbbbbbbbbbbbbbbbb.bundle"
+            / "Contents"
+            / "Indexes"
+        )
         bif_a_dir.mkdir(parents=True)
         bif_b_dir.mkdir(parents=True)
         _write_test_bif(str(bif_a_dir / "index-sd.bif"))
@@ -886,10 +955,28 @@ class TestMultiServerBifSearch:
         from media_preview_generator.servers.base import MediaItem
         from media_preview_generator.servers.plex import PlexServer
 
-        hash_a = "aaaaaaaaa1234567"
-        hash_b = "bbbbbbbbb1234567"
-        bif_a_dir = tmp_path / "plex" / "Media" / "localhost" / "a" / "aaaaaaaa1234567.bundle" / "Contents" / "Indexes"
-        bif_b_dir = tmp_path / "plex" / "Media" / "localhost" / "b" / "bbbbbbbb1234567.bundle" / "Contents" / "Indexes"
+        hash_a = "aaaaaaaaa1234567aaaaaaaaaaaaaaaaaaaaaaaa"
+        hash_b = "bbbbbbbbb1234567bbbbbbbbbbbbbbbbbbbbbbbb"
+        bif_a_dir = (
+            tmp_path
+            / "plex"
+            / "Media"
+            / "localhost"
+            / "a"
+            / "aaaaaaaa1234567aaaaaaaaaaaaaaaaaaaaaaaa.bundle"
+            / "Contents"
+            / "Indexes"
+        )
+        bif_b_dir = (
+            tmp_path
+            / "plex"
+            / "Media"
+            / "localhost"
+            / "b"
+            / "bbbbbbbb1234567bbbbbbbbbbbbbbbbbbbbbbbb.bundle"
+            / "Contents"
+            / "Indexes"
+        )
         bif_a_dir.mkdir(parents=True)
         bif_b_dir.mkdir(parents=True)
         bif_a = _write_test_bif(str(bif_a_dir / "index-sd.bif"))
@@ -1219,6 +1306,32 @@ class TestJellyfinOffMediaViewer:
         rows = _resolve_previews_for_item(item, cfg, MagicMock(offmedia_trickplay_root="moved/trickplay"))
 
         assert rows[0]["preview_path"] == str(tmp_path / "moved" / "trickplay" / "a1" / guid / "320 - 10x10")
+
+    def test_search_looks_in_the_trickplay_folder_jellyfin_reports(self, client, tmp_path):
+        from media_preview_generator.servers.base import MediaItem
+        from media_preview_generator.servers.jellyfin import JellyfinServer
+
+        cfg_dir = tmp_path / "jellyfin-config"
+        guid = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+        sheet_dir = cfg_dir / "cache" / "trickplay" / "a1" / guid / "320 - 10x10"
+        sheet_dir.mkdir(parents=True)
+        (sheet_dir / "0.jpg").write_bytes(b"\xff\xd8\xff")
+        server_id = _configure_jellyfin_server(
+            tmp_path / "media", output={"save_with_media": False, "jellyfin_config_folder": str(cfg_dir)}
+        )
+        item = MediaItem(id=guid, library_id="lib", title="Foo (2024)", remote_path="/media/Foo (2024).mkv")
+
+        with (
+            patch.object(JellyfinServer, "search_items", return_value=[item]),
+            patch.object(
+                JellyfinServer, "offmedia_trickplay_root", new_callable=PropertyMock, return_value="cache/trickplay"
+            ),
+        ):
+            resp = client.get(f"/api/bif/servers/{server_id}/search?q=Foo", headers=_api_headers())
+
+        [row] = resp.get_json()["results"]
+        assert row["preview_path"] == str(sheet_dir)
+        assert row["preview_exists"] is True
 
     def test_resolve_previews_media_adjacent_unchanged(self, tmp_path):
         from media_preview_generator.servers.base import MediaItem

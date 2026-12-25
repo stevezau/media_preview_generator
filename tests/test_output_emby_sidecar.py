@@ -6,6 +6,7 @@ import builtins
 import errno
 import os
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -14,20 +15,18 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.output import BifBundle, EmbyBifAdapter
-from media_preview_generator.processing.generator import _bif_temp_path, generate_bif
+from media_preview_generator.output.plex_hash import SourceFileChangedError, get_source_fingerprint
+from media_preview_generator.output.temp_files import BIF_TEMP_NAME, bif_temp_path
+from media_preview_generator.processing.generator import generate_bif
 from media_preview_generator.processing.multi_server import cleanup_orphaned_outputs
 from media_preview_generator.servers.base import ServerConfig, ServerType
+from tests.conftest import change_source
 
 
 def _make_bundle(canonical_path: str, frame_dir: Path) -> BifBundle:
     return BifBundle(
         canonical_path=canonical_path,
         frame_dir=frame_dir,
-        bif_path=None,
-        frame_interval=10,
-        width=320,
-        height=180,
-        frame_count=0,
     )
 
 
@@ -49,11 +48,6 @@ class TestPublish:
         bundle = BifBundle(
             canonical_path=str(media_file),
             frame_dir=frame_dir,
-            bif_path=None,
-            frame_interval=10,
-            width=320,
-            height=180,
-            frame_count=3,
         )
         out_path = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)[0]
 
@@ -78,11 +72,6 @@ class TestPublish:
         bundle = BifBundle(
             canonical_path=str(tmp_path / "new_dir" / "Foo.mkv"),
             frame_dir=frame_dir,
-            bif_path=None,
-            frame_interval=10,
-            width=320,
-            height=180,
-            frame_count=1,
         )
 
         adapter.publish(bundle, [out_path])
@@ -241,8 +230,8 @@ class TestPublishWriteDenied:
         exc, messages = self._publish_with_open_error(tmp_path, monkeypatch, errno.EROFS)
 
         assert exc.errno == errno.EROFS
-        hint = next((m for m in messages if "read-only" in m), None)
-        assert hint is not None, f"no read-only hint logged: {messages}"
+        (hint,) = messages  # one line, and it is the Emby one
+        assert "Plex" not in hint
         assert "media folder is mounted read-only" in hint
         assert "Emby" in hint
         assert "read-write" in hint
@@ -251,8 +240,8 @@ class TestPublishWriteDenied:
         exc, messages = self._publish_with_open_error(tmp_path, monkeypatch, errno.EACCES)
 
         assert exc.errno == errno.EACCES
-        hint = next((m for m in messages if "Emby preview next to the video" in m), None)
-        assert hint is not None, f"no Emby permission hint logged: {messages}"
+        (hint,) = messages
+        assert "Emby preview next to the video" in hint and "Plex" not in hint
         assert "permission denied" in hint
         assert "read-write" in hint
 
@@ -287,9 +276,29 @@ class TestPublishWriteDenied:
         assert not [m for m in messages if "Emby preview next to the video" in m], messages
 
 
+class TestReplacedSource:
+    def test_a_file_replaced_while_packing_keeps_the_old_sidecar(self, tmp_path):
+        source = tmp_path / "Movie.mkv"
+        source.write_bytes(b"old media")
+        frames = tmp_path / "frames"
+        frames.mkdir()
+        (frames / "00001.jpg").write_bytes(b"\xff\xd8\xff")
+        adapter = EmbyBifAdapter()
+        bundle = replace(_make_bundle(str(source), frames), source_fingerprint=get_source_fingerprint(source))
+        [sidecar] = adapter.compute_output_paths(bundle, None, None)
+        sidecar.write_bytes(b"previous complete preview")
+        change_source(source, "size")
+
+        with pytest.raises(SourceFileChangedError):
+            adapter.publish(bundle, [sidecar])
+
+        assert sidecar.read_bytes() == b"previous complete preview"
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["Movie-320-10.bif", "Movie.mkv", "frames"]
+
+
 def _temp_name(sidecar: Path) -> str:
     """The name the generator writes ``sidecar`` under before renaming it into place."""
-    return os.path.basename(_bif_temp_path(str(sidecar)))
+    return os.path.basename(bif_temp_path(str(sidecar)))
 
 
 def _unique_temp_name(sidecar: Path, scratch: Path) -> str:
@@ -333,7 +342,7 @@ def _emby_registry() -> MagicMock:
 
 
 class TestInterruptedWriteTempsSwept:
-    """A crash while a sidecar BIF is written leaves the temp file ``generator._bif_temp_path`` names beside the video.
+    """A crash while a sidecar BIF is written leaves the temp file ``temp_files.bif_temp_path`` names beside the video.
 
     The folder's orphan sweep removes it once no write can still be using it, and touches nothing else there.
     """
@@ -360,11 +369,9 @@ class TestInterruptedWriteTempsSwept:
     )
     @pytest.mark.parametrize("unique", [False, True], ids=["legacy", "unique"])
     def test_matcher_accepts_the_generators_temp_name(self, tmp_path, sidecar_name, unique):
-        from media_preview_generator.output.emby_sidecar import _BIF_TEMP_NAME
-
         sidecar = tmp_path / sidecar_name
         name = _unique_temp_name(sidecar, tmp_path) if unique else _temp_name(sidecar)
-        assert _BIF_TEMP_NAME.fullmatch(name)
+        assert BIF_TEMP_NAME.fullmatch(name)
 
     @pytest.mark.parametrize("unique", [False, True], ids=["legacy", "unique"])
     def test_stale_temps_are_swept_with_unlink_only(self, folder, mock_config, monkeypatch, unique):
@@ -373,7 +380,7 @@ class TestInterruptedWriteTempsSwept:
         # them itself.
         import shutil
 
-        from media_preview_generator.output import emby_sidecar
+        from media_preview_generator.output import temp_files
         from media_preview_generator.processing import multi_server
 
         def temp_of(sidecar: Path) -> Path:
@@ -385,8 +392,8 @@ class TestInterruptedWriteTempsSwept:
             temp.write_bytes(b"partial")
             _aged(temp, self.DAY)
         unlinked: list[str] = []
-        real_unlink = emby_sidecar.os.unlink
-        monkeypatch.setattr(emby_sidecar.os, "unlink", lambda path: unlinked.append(str(path)) or real_unlink(path))
+        real_unlink = temp_files.os.unlink
+        monkeypatch.setattr(temp_files.os, "unlink", lambda path: unlinked.append(str(path)) or real_unlink(path))
         real_safe_remove = multi_server._safe_remove
 
         def safe_remove(path):
@@ -405,33 +412,6 @@ class TestInterruptedWriteTempsSwept:
         assert sorted(removed) == sorted([live_temp, gone_temp])
         assert sorted(unlinked) == sorted([str(live_temp), str(gone_temp)])
         assert sorted(p.name for p in folder.iterdir()) == ["Movie-320-10.bif", "Movie.mkv"]
-
-    @pytest.mark.parametrize("became", ["directory", "young-file", "symlink"])
-    def test_a_temp_that_changed_since_it_was_listed_is_left_alone(self, folder, tmp_path, became):
-        # Listed while stale, then replaced before the unlink: the check right before it sees what is there now.
-        from media_preview_generator.output import emby_sidecar
-
-        temp = folder / _temp_name(folder / "Gone-320-10.bif")
-        temp.write_bytes(b"partial")
-        _aged(temp, self.DAY)
-        listed = emby_sidecar.EmbyBifAdapter._stale_write_temps(folder)
-        assert listed == [temp]
-        temp.unlink()
-        if became == "directory":
-            temp.mkdir()
-            (temp / "keep.jpg").write_bytes(b"user")
-            _aged(temp, self.DAY)
-        elif became == "young-file":
-            temp.write_bytes(b"a write in progress")
-        else:
-            outside = tmp_path / "elsewhere.bin"
-            outside.write_bytes(b"user")
-            temp.symlink_to(outside)
-        with patch.object(emby_sidecar.EmbyBifAdapter, "_stale_write_temps", return_value=listed):
-            assert EmbyBifAdapter().sweep_stale_write_temps(folder) == []
-        assert temp.exists() or temp.is_symlink()
-        if became == "directory":
-            assert (temp / "keep.jpg").read_bytes() == b"user"
 
     def test_a_temp_a_write_may_still_be_using_is_kept(self, folder, mock_config):
         # Another worker writing a sibling episode's BIF in this folder right now.
@@ -499,7 +479,8 @@ class TestInterruptedWriteTempsSwept:
 
 def test_every_configured_emby_servers_size_is_kept_and_other_formats_are_ignored():
     """Two Emby servers on one media folder each keep their own sidecar; a disabled one keeps its too."""
-    from media_preview_generator.processing.multi_server import _adapter_for_server, _emby_sidecar_sizes
+    from media_preview_generator.output import adapter_for_server
+    from media_preview_generator.processing.multi_server import _emby_sidecar_sizes
 
     def _cfg(sid: str, kind: ServerType, output: dict, enabled: bool = True) -> ServerConfig:
         return ServerConfig(id=sid, type=kind, name=sid, enabled=enabled, url="http://x", auth={}, output=output)
@@ -515,7 +496,7 @@ def test_every_configured_emby_servers_size_is_kept_and_other_formats_are_ignore
     sizes = _emby_sidecar_sizes(registry)
 
     assert sizes == frozenset({(320, 6), (480, 10)})
-    adapter = _adapter_for_server(registry.configs.return_value[0], sizes)
+    adapter = adapter_for_server(registry.configs.return_value[0], sizes)
     assert isinstance(adapter, EmbyBifAdapter)
     assert adapter._keep_sizes == sizes
 

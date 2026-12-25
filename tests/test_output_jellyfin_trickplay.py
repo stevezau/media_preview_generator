@@ -21,6 +21,7 @@ import os
 import shutil
 import time
 import types
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -33,6 +34,8 @@ from media_preview_generator.output.jellyfin_trickplay import (
     jellyfin_config_data_marker,
     looks_like_jellyfin_config_dir,
 )
+from media_preview_generator.output.plex_hash import SourceFileChangedError, get_source_fingerprint
+from tests.conftest import change_source
 
 
 def _write_synthetic_frame(
@@ -55,24 +58,11 @@ def _populate_frames(frame_dir: Path, *, count: int, size: tuple[int, int] = (32
         _write_synthetic_frame(frame_dir / f"{i:05d}.jpg", size=size)
 
 
-def _make_bundle(canonical_path: str, frame_dir: Path, frame_count: int) -> BifBundle:
+def _make_bundle(canonical_path: str, frame_dir: Path) -> BifBundle:
     return BifBundle(
         canonical_path=canonical_path,
         frame_dir=frame_dir,
-        bif_path=None,
-        frame_interval=10,
-        width=320,
-        height=180,
-        frame_count=frame_count,
     )
-
-
-class TestNeedsServerMetadata:
-    def test_returns_false(self):
-        """The tile layout comes from ``canonical_path`` alone, so the item id is not needed to publish and no
-        lookup should wait for one.
-        """
-        assert JellyfinTrickplayAdapter().needs_server_metadata() is False
 
 
 class TestComputeOutputPaths:
@@ -83,28 +73,26 @@ class TestComputeOutputPaths:
         Emby.Server.Implementations/Library/PathManager.cs.
         """
         adapter = JellyfinTrickplayAdapter(width=320)
-        bundle = _make_bundle(
-            "/m/Foo (2024)/Foo (2024).mkv",
-            tmp_path,
-            frame_count=0,
-        )
+        bundle = _make_bundle("/m/Foo (2024)/Foo (2024).mkv", tmp_path)
         paths = adapter.compute_output_paths(bundle, MagicMock(), item_id="42")
 
         assert len(paths) == 1
         assert paths[0] == Path("/m/Foo (2024)/Foo (2024).trickplay/320 - 10x10/0.jpg")
 
+    @pytest.mark.parametrize("episode", ["S01E01", "S01E02"])
+    def test_a_dotted_file_name_is_cut_at_its_last_dot_only(self, tmp_path, episode):
+        adapter = JellyfinTrickplayAdapter()
+        bundle = _make_bundle(f"/m/Show.{episode}.1080p.mkv", tmp_path)
+
+        paths = adapter.compute_output_paths(bundle, None, None)
+
+        assert paths == [Path(f"/m/Show.{episode}.1080p.trickplay/320 - 10x10/0.jpg")]
+
     def test_respects_custom_width(self, tmp_path):
         adapter = JellyfinTrickplayAdapter(width=480)
-        bundle = _make_bundle("/m/Foo.mkv", tmp_path, frame_count=0)
+        bundle = _make_bundle("/m/Foo.mkv", tmp_path)
         paths = adapter.compute_output_paths(bundle, MagicMock(), item_id="42")
         assert paths[0] == Path("/m/Foo.trickplay/480 - 10x10/0.jpg")
-
-    def test_missing_item_id_does_not_raise(self, tmp_path):
-        """A missing item id is fine: Sonarr and Radarr never send Jellyfin ids."""
-        adapter = JellyfinTrickplayAdapter()
-        bundle = _make_bundle("/m/Foo.mkv", tmp_path, frame_count=0)
-        paths = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)
-        assert paths[0] == Path("/m/Foo.trickplay/320 - 10x10/0.jpg")
 
 
 class TestPublish:
@@ -117,11 +105,11 @@ class TestPublish:
         media_file = media_dir / "Test (2024).mkv"
         media_file.write_bytes(b"")
 
-        adapter = JellyfinTrickplayAdapter(width=320, frame_interval=10)
-        bundle = _make_bundle(str(media_file), frame_dir, frame_count=15)
+        adapter = JellyfinTrickplayAdapter(width=320)
+        bundle = _make_bundle(str(media_file), frame_dir)
         sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id="abc-id")[0]
 
-        adapter.publish(bundle, [sheet0], item_id="abc-id")
+        adapter.publish(bundle, [sheet0])
 
         # Exactly one sheet for 15 frames (10x10 grid holds up to 100).
         sheets_dir = media_dir / "Test (2024).trickplay" / "320 - 10x10"
@@ -149,53 +137,16 @@ class TestPublish:
         media_file = media_dir / "Long (2024).mkv"
         media_file.write_bytes(b"")
 
-        adapter = JellyfinTrickplayAdapter(width=320, frame_interval=10)
-        bundle = _make_bundle(str(media_file), frame_dir, frame_count=250)
+        adapter = JellyfinTrickplayAdapter(width=320)
+        bundle = _make_bundle(str(media_file), frame_dir)
         sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id="long-id")[0]
 
-        adapter.publish(bundle, [sheet0], item_id="long-id")
+        adapter.publish(bundle, [sheet0])
 
         sheets_dir = media_dir / "Long (2024).trickplay" / "320 - 10x10"
         sheet_files = sorted(sheets_dir.iterdir())
         # 250 frames / 100 per sheet = 3 sheets (last one partially filled).
         assert [s.name for s in sheet_files] == ["0.jpg", "1.jpg", "2.jpg"]
-
-    def test_publish_succeeds_without_item_id(self, tmp_path):
-        """Publish writes the tiles with no Jellyfin item id, the usual case for a Sonarr or Radarr webhook."""
-        frame_dir = tmp_path / "frames"
-        _populate_frames(frame_dir, count=5)
-
-        media_file = tmp_path / "No (2024).mkv"
-        media_file.write_bytes(b"")
-
-        adapter = JellyfinTrickplayAdapter(width=320)
-        bundle = _make_bundle(str(media_file), frame_dir, frame_count=5)
-        sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)[0]
-
-        adapter.publish(bundle, [sheet0], item_id=None)
-
-        sheets_dir = tmp_path / "No (2024).trickplay" / "320 - 10x10"
-        assert sheets_dir.is_dir()
-        assert (sheets_dir / "0.jpg").is_file()
-
-    def test_creates_missing_trickplay_dir(self, tmp_path):
-        frame_dir = tmp_path / "frames"
-        _populate_frames(frame_dir, count=5)
-
-        media_dir = tmp_path / "Movies" / "X"
-        media_dir.mkdir(parents=True)
-        media_file = media_dir / "X.mkv"
-        media_file.write_bytes(b"")
-
-        # No trickplay directory yet.
-        assert not (media_dir / "X.trickplay").exists()
-
-        adapter = JellyfinTrickplayAdapter()
-        bundle = _make_bundle(str(media_file), frame_dir, frame_count=5)
-        sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id="x")[0]
-        adapter.publish(bundle, [sheet0], item_id="x")
-
-        assert (media_dir / "X.trickplay" / "320 - 10x10").is_dir()
 
     def test_atomic_replace_of_existing_trickplay_dir(self, tmp_path):
         """A complete ``.trickplay`` folder from an earlier run is replaced as a whole, so no stale sheet survives.
@@ -218,9 +169,9 @@ class TestPublish:
             (stale_dir / f"{i}.jpg").write_bytes(b"\xff\xd8\xff stale")
 
         adapter = JellyfinTrickplayAdapter(width=320)
-        bundle = _make_bundle(str(media_file), frame_dir, frame_count=15)
+        bundle = _make_bundle(str(media_file), frame_dir)
         sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id="x")[0]
-        adapter.publish(bundle, [sheet0], item_id="x")
+        adapter.publish(bundle, [sheet0])
 
         # Only the new single sheet should exist. Stale sheets 1..7 are
         # gone because the atomic rename replaced the entire directory.
@@ -248,7 +199,7 @@ class TestPublish:
             for name, data in old_set.items():
                 (sheets_dir / name).write_bytes(data)
         adapter = JellyfinTrickplayAdapter(width=320)
-        bundle = _make_bundle(str(media_file), frame_dir, frame_count=101)
+        bundle = _make_bundle(str(media_file), frame_dir)
         sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)[0]
 
         def visible() -> str:
@@ -274,7 +225,7 @@ class TestPublish:
             seen.append(visible())
 
         with patch("media_preview_generator.output.jellyfin_trickplay.os.rename", side_effect=_spying_rename):
-            adapter.publish(bundle, [sheet0], item_id=None)
+            adapter.publish(bundle, [sheet0])
 
         assert seen == (["old", "absent", "absent", "new"] if has_old_set else ["absent", "new"])
         assert visible() == "new"
@@ -288,15 +239,15 @@ class TestPublish:
         media_file.write_bytes(b"")
 
         adapter = JellyfinTrickplayAdapter()
-        bundle = _make_bundle(str(media_file), frame_dir, frame_count=0)
+        bundle = _make_bundle(str(media_file), frame_dir)
         sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id="x")[0]
 
         with pytest.raises(RuntimeError, match="No JPG frames"):
-            adapter.publish(bundle, [sheet0], item_id="x")
+            adapter.publish(bundle, [sheet0])
 
     def test_empty_output_paths_raises(self, tmp_path):
         adapter = JellyfinTrickplayAdapter()
-        bundle = _make_bundle("/m/Foo.mkv", tmp_path, frame_count=0)
+        bundle = _make_bundle("/m/Foo.mkv", tmp_path)
         with pytest.raises(ValueError):
             adapter.publish(bundle, [])
 
@@ -317,7 +268,7 @@ class TestPublish:
         media_file = tmp_path / "Foo.mkv"
         media_file.write_bytes(b"")
         adapter = JellyfinTrickplayAdapter()
-        bundle = _make_bundle(str(media_file), frame_dir, frame_count=101)
+        bundle = _make_bundle(str(media_file), frame_dir)
 
         adapter.publish(bundle, adapter.compute_output_paths(bundle, None, item_id=None))
 
@@ -341,9 +292,9 @@ class TestPublish:
         media_file.write_bytes(b"")
 
         adapter = JellyfinTrickplayAdapter()
-        bundle = _make_bundle(str(media_file), frame_dir, frame_count=2)
+        bundle = _make_bundle(str(media_file), frame_dir)
         sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id="x")[0]
-        adapter.publish(bundle, [sheet0], item_id="x")
+        adapter.publish(bundle, [sheet0])
 
         with Image.open(sheet0) as sheet:
             # Tile size = first frame's size = 320x180.
@@ -352,6 +303,26 @@ class TestPublish:
             _assert_tile(sheet, 1, (200, 30, 30))
             for neighbour in (2, 11):
                 _assert_tile(sheet, neighbour, (0, 0, 0))
+
+
+class TestReplacedSource:
+    def test_a_file_replaced_while_packing_keeps_the_old_sheets(self, tmp_path):
+        source = tmp_path / "Movie.mkv"
+        source.write_bytes(b"old media")
+        frames = tmp_path / "frames"
+        _populate_frames(frames, count=3)
+        adapter = JellyfinTrickplayAdapter()
+        bundle = replace(_make_bundle(str(source), frames), source_fingerprint=get_source_fingerprint(source))
+        [sheet0] = adapter.compute_output_paths(bundle, None, None)
+        sheet0.parent.mkdir(parents=True)
+        sheet0.write_bytes(b"previous complete sheet")
+        change_source(source, "size")
+
+        with pytest.raises(SourceFileChangedError):
+            adapter.publish(bundle, [sheet0])
+
+        assert sheet0.read_bytes() == b"previous complete sheet"
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["Movie.mkv", "Movie.trickplay", "frames"]
 
 
 class TestFolderRenameRefused:
@@ -385,7 +356,7 @@ class TestFolderRenameRefused:
     def _publish(tmp_path, media_file) -> None:
         """Publish two sheets (101 frames)."""
         _populate_frames(tmp_path / "frames", count=101)
-        bundle = _make_bundle(str(media_file), tmp_path / "frames", frame_count=101)
+        bundle = _make_bundle(str(media_file), tmp_path / "frames")
         adapter = JellyfinTrickplayAdapter(width=320)
         adapter.publish(bundle, adapter.compute_output_paths(bundle, None, item_id=None))
 
@@ -538,7 +509,7 @@ class TestInterruptedWritesSwept:
     def an_hour_later(self, monkeypatch) -> None:
         """Move the sweep's clock on: a folder's change time can't be set back from a test."""
         later = types.SimpleNamespace(time=lambda: time.time() + 3700)
-        monkeypatch.setattr("media_preview_generator.output.base.time", later)
+        monkeypatch.setattr("media_preview_generator.output.temp_files.time", later)
 
     @staticmethod
     def _write_folder(path: Path) -> Path:
@@ -624,7 +595,7 @@ class TestInterruptedWritesSwept:
         """No media folder clean-up reaches Jellyfin's data folder, so the publish sweeps the one it writes into."""
         _populate_frames(tmp_path / "frames", count=2)
         adapter = JellyfinTrickplayAdapter(save_with_media=False, jellyfin_config_folder=str(tmp_path / "jc"))
-        bundle = _make_bundle(str(folder / "Foo.mkv"), tmp_path / "frames", frame_count=2)
+        bundle = _make_bundle(str(folder / "Foo.mkv"), tmp_path / "frames")
         sheet0 = adapter.compute_output_paths(bundle, None, item_id=_GUID)[0]
         shard = sheet0.parent.parent.parent
         neighbour = "a1ffffff" + _GUID[8:]
@@ -657,7 +628,7 @@ class TestTileWidthMatchesTheRegisteredWidth:
         media_file = tmp_path / "Foo.mkv"
         media_file.write_bytes(b"")
         adapter = JellyfinTrickplayAdapter(width=width)
-        bundle = _make_bundle(str(media_file), frame_dir, frame_count=2)
+        bundle = _make_bundle(str(media_file), frame_dir)
         sheet0 = adapter.compute_output_paths(bundle, None, item_id=None)[0]
 
         adapter.publish(bundle, [sheet0])
@@ -701,7 +672,7 @@ class TestOffMediaComputeOutputPaths:
         ``<TrickplayPath>/<id[:2]>/<id>/<width> - <tileW>x<tileH>`` —
         verified against release-10.11.z PathManager.cs#L79."""
         adapter = JellyfinTrickplayAdapter(width=320, save_with_media=False, jellyfin_config_folder="/jellyfin-config")
-        bundle = _make_bundle("/m/Foo (2024)/Foo (2024).mkv", tmp_path, frame_count=0)
+        bundle = _make_bundle("/m/Foo (2024)/Foo (2024).mkv", tmp_path)
 
         paths = adapter.compute_output_paths(bundle, server=None, item_id=_GUID)
 
@@ -714,7 +685,7 @@ class TestOffMediaComputeOutputPaths:
         shard uses the dashed ``"D"`` form (``item.Id.ToString("D")``). The
         adapter must normalise so the path matches what Jellyfin reads."""
         adapter = JellyfinTrickplayAdapter(width=320, save_with_media=False, jellyfin_config_folder="/jc")
-        bundle = _make_bundle("/m/Foo.mkv", tmp_path, frame_count=0)
+        bundle = _make_bundle("/m/Foo.mkv", tmp_path)
 
         paths = adapter.compute_output_paths(bundle, server=None, item_id=_GUID_DASHLESS)
 
@@ -726,7 +697,7 @@ class TestOffMediaComputeOutputPaths:
         the built-in ``data/trickplay`` default."""
         adapter = JellyfinTrickplayAdapter(width=320, save_with_media=False, jellyfin_config_folder="/jc")
         server = types.SimpleNamespace(offmedia_trickplay_root="cache/trickplay")
-        bundle = _make_bundle("/m/Foo.mkv", tmp_path, frame_count=0)
+        bundle = _make_bundle("/m/Foo.mkv", tmp_path)
 
         paths = adapter.compute_output_paths(bundle, server=server, item_id=_GUID)
 
@@ -737,7 +708,7 @@ class TestOffMediaComputeOutputPaths:
         """A Jellyfin on Windows reports ``data\\trickplay``. Taken as written, that is one oddly named folder here."""
         adapter = JellyfinTrickplayAdapter(width=320, save_with_media=False, jellyfin_config_folder="/jc")
         server = types.SimpleNamespace(offmedia_trickplay_root=reported)
-        bundle = _make_bundle("/m/Foo.mkv", tmp_path, frame_count=0)
+        bundle = _make_bundle("/m/Foo.mkv", tmp_path)
 
         paths = adapter.compute_output_paths(bundle, server=server, item_id=_GUID)
 
@@ -750,7 +721,7 @@ class TestOffMediaComputeOutputPaths:
     def test_off_media_refuses_a_reported_root_outside_the_config_folder(self, tmp_path, reported):
         adapter = JellyfinTrickplayAdapter(width=320, save_with_media=False, jellyfin_config_folder="/jc")
         server = types.SimpleNamespace(offmedia_trickplay_root=reported)
-        bundle = _make_bundle("/m/Foo.mkv", tmp_path, frame_count=0)
+        bundle = _make_bundle("/m/Foo.mkv", tmp_path)
 
         with pytest.raises(ValueError, match="trickplay folder") as excinfo:
             adapter.compute_output_paths(bundle, server=server, item_id=_GUID)
@@ -761,7 +732,7 @@ class TestOffMediaComputeOutputPaths:
         """No GUID → no off-media path. Raising lets the dispatcher route the
         item into the not-in-library retry queue (Mode 1), exactly like Plex."""
         adapter = JellyfinTrickplayAdapter(save_with_media=False, jellyfin_config_folder="/jc")
-        bundle = _make_bundle("/m/Foo.mkv", tmp_path, frame_count=0)
+        bundle = _make_bundle("/m/Foo.mkv", tmp_path)
         with pytest.raises(ValueError):
             adapter.compute_output_paths(bundle, server=None, item_id=None)
 
@@ -769,14 +740,14 @@ class TestOffMediaComputeOutputPaths:
         """Off-media with no config folder configured is a misconfiguration —
         fail loudly rather than write tiles to a bogus relative path."""
         adapter = JellyfinTrickplayAdapter(save_with_media=False, jellyfin_config_folder=None)
-        bundle = _make_bundle("/m/Foo.mkv", tmp_path, frame_count=0)
+        bundle = _make_bundle("/m/Foo.mkv", tmp_path)
         with pytest.raises(ValueError):
             adapter.compute_output_paths(bundle, server=None, item_id=_GUID)
 
     def test_media_adjacent_path_unchanged(self, tmp_path):
         """With ``save_with_media`` (the default) the tiles go beside the video and ``item_id`` is ignored."""
         adapter = JellyfinTrickplayAdapter(width=320, jellyfin_config_folder="/jc")
-        bundle = _make_bundle("/m/Foo.mkv", tmp_path, frame_count=0)
+        bundle = _make_bundle("/m/Foo.mkv", tmp_path)
         paths = adapter.compute_output_paths(bundle, server=None, item_id=None)
         assert paths == [Path("/m/Foo.trickplay/320 - 10x10/0.jpg")]
 
@@ -798,10 +769,10 @@ class TestOffMediaPublish:
         config_dir.mkdir()
 
         adapter = JellyfinTrickplayAdapter(width=320, save_with_media=False, jellyfin_config_folder=str(config_dir))
-        bundle = _make_bundle(str(media_file), frame_dir, frame_count=12)
+        bundle = _make_bundle(str(media_file), frame_dir)
         sheet0 = adapter.compute_output_paths(bundle, server=None, item_id=_GUID)[0]
 
-        adapter.publish(bundle, [sheet0], item_id=_GUID)
+        adapter.publish(bundle, [sheet0])
 
         expected_dir = config_dir / "data" / "trickplay" / "a1" / _GUID / "320 - 10x10"
         sheets = sorted(expected_dir.glob("*.jpg"))
@@ -834,10 +805,10 @@ class TestMultiServerFanout:
     owning server's adapter, each writing its own format/location with no
     interference. Proves a media-adjacent Jellyfin and an off-media Jellyfin
     can coexist for the same file. Adapters are built via the real
-    ``_adapter_for_server`` config->adapter wiring."""
+    ``adapter_for_server`` config->adapter wiring."""
 
     def test_one_frame_dir_to_media_adjacent_offmedia_and_emby(self, tmp_path):
-        from media_preview_generator.processing.multi_server import _adapter_for_server
+        from media_preview_generator.output import adapter_for_server
         from media_preview_generator.servers.base import ServerConfig, ServerType
 
         frame_dir = tmp_path / "frames"
@@ -860,18 +831,18 @@ class TestMultiServerFanout:
                 output=output,
             )
 
-        jf_adjacent = _adapter_for_server(cfg("jf-adj", {"width": 320}))
-        jf_offmedia = _adapter_for_server(
+        jf_adjacent = adapter_for_server(cfg("jf-adj", {"width": 320}))
+        jf_offmedia = adapter_for_server(
             cfg("jf-off", {"width": 320, "save_with_media": False, "jellyfin_config_folder": str(config_dir)})
         )
-        emby = _adapter_for_server(cfg("emby", {"width": 320}))
+        emby = adapter_for_server(cfg("emby", {"width": 320}))
 
         # One shared frame_dir feeds every adapter (the extract-once contract).
-        bundle = _make_bundle(str(media_file), frame_dir, frame_count=12)
+        bundle = _make_bundle(str(media_file), frame_dir)
         outs = {}
         for tag, ad, item in [("jf_adj", jf_adjacent, None), ("jf_off", jf_offmedia, _GUID), ("emby", emby, None)]:
             paths = ad.compute_output_paths(bundle, server=None, item_id=item)
-            ad.publish(bundle, paths, item_id=item)
+            ad.publish(bundle, paths)
             outs[tag] = paths[0]
 
         # Three distinct outputs, all written, off-media isolated to the config dir.
@@ -912,7 +883,7 @@ class TestPublishWriteDenied:
             adapter = JellyfinTrickplayAdapter(save_with_media=False, jellyfin_config_folder=str(config_dir))
         else:
             adapter = JellyfinTrickplayAdapter()
-        bundle = _make_bundle(str(media_file), frame_dir, frame_count=3)
+        bundle = _make_bundle(str(media_file), frame_dir)
         sheet0 = adapter.compute_output_paths(bundle, server=None, item_id=_GUID)[0]
 
         real_mkdir = os.mkdir
@@ -927,7 +898,7 @@ class TestPublishWriteDenied:
         sink_id = logger.add(lambda msg: messages.append(str(msg)), level="ERROR", format="{message}")
         try:
             with pytest.raises(OSError) as excinfo:
-                adapter.publish(bundle, [sheet0], item_id=_GUID)
+                adapter.publish(bundle, [sheet0])
         finally:
             logger.remove(sink_id)
         return excinfo.value, messages

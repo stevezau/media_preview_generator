@@ -22,6 +22,7 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.output.temp_files import bif_temp_path
 from media_preview_generator.processing import generator
 from media_preview_generator.processing.generator import generate_bif
 from tests.helpers.skips import posix_not_root
@@ -74,7 +75,7 @@ class TestAtomicReplace:
         out_dir = tmp_path / "Indexes"
         out_dir.mkdir()
         bif = out_dir / "index-sd.bif"
-        leftover = generator._bif_temp_path(str(bif))
+        leftover = bif_temp_path(str(bif))
         with open(leftover, "wb") as fh:
             fh.write(b"half a bif from a crash")
 
@@ -89,7 +90,7 @@ class TestAtomicReplace:
         out_dir = tmp_path / "Indexes"
         out_dir.mkdir()
         bif = out_dir / "index-sd.bif"
-        leftover = generator._bif_temp_path(str(bif))
+        leftover = bif_temp_path(str(bif))
         with open(leftover, "wb") as fh:
             fh.write(b"stale")
         os.chmod(leftover, 0o444)
@@ -112,18 +113,18 @@ class TestAtomicReplace:
         assert _image_count(bif) == 2
 
     def test_temp_name_is_hidden_and_fixed_per_target(self, tmp_path):
-        a = generator._bif_temp_path(str(tmp_path / "Show" / "A-320-10.bif"))
-        b = generator._bif_temp_path(str(tmp_path / "Show" / "B-320-10.bif"))
+        a = bif_temp_path(str(tmp_path / "Show" / "A-320-10.bif"))
+        b = bif_temp_path(str(tmp_path / "Show" / "B-320-10.bif"))
 
         assert os.path.dirname(a) == str(tmp_path / "Show")
         assert os.path.basename(a).startswith(".")
-        assert a == generator._bif_temp_path(str(tmp_path / "Show" / "A-320-10.bif"))
+        assert a == bif_temp_path(str(tmp_path / "Show" / "A-320-10.bif"))
         assert a != b
 
 
 def _unique_temp(bif, *, mtime: float) -> str:
     """A temp as a write names it, last written at ``mtime``."""
-    path = generator._bif_temp_path(str(bif)).removesuffix(".bif-tmp") + f".{uuid.uuid4().hex}.bif-tmp"
+    path = bif_temp_path(str(bif)).removesuffix(".bif-tmp") + f".{uuid.uuid4().hex}.bif-tmp"
     with open(path, "wb") as fh:
         fh.write(b"half a bif")
     os.utime(path, (mtime, mtime))
@@ -424,25 +425,8 @@ class TestPublication:
 
 
 class TestRefusedByTheFileSystem:
-    """One line per cause, naming no media server: Emby sidecars are packed here too."""
-
-    @pytest.mark.parametrize("code", [errno.EACCES, errno.EPERM, errno.EROFS])
-    def test_an_output_folder_that_refuses_the_write_names_the_mount(self, tmp_path, config, loguru_caplog, code):
-        frames = _frames(tmp_path / "frames", 2)
-        real_open = builtins.open
-
-        def refusing_open(path, mode="r", *args, **kwargs):
-            if str(path).endswith(".bif-tmp"):
-                raise OSError(code, os.strerror(code), str(path))
-            return real_open(path, mode, *args, **kwargs)
-
-        with patch("builtins.open", refusing_open), pytest.raises(OSError):
-            generate_bif(str(tmp_path / "out.bif"), frames, config)
-
-        (line,) = [r.message for r in loguru_caplog.records if r.levelname == "ERROR"]
-        assert "mounted read-write" in line
-        assert os.strerror(code) in line
-        assert "Plex" not in line
+    """What the packer itself says about a refusal: an unreadable thumbnail, once. A refused output folder is left to the
+    publisher, which knows the mount to name (``tests/test_output_plex_bundle.py``, ``test_output_emby_sidecar.py``)."""
 
     @pytest.mark.parametrize("call", ["listdir", "stat", "open"])
     def test_a_thumbnail_that_cant_be_read_is_said_once(self, tmp_path, config, loguru_caplog, call):

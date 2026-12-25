@@ -283,7 +283,7 @@ class _BareAdapter(OutputAdapter):
     def compute_output_paths(self, bundle, server, item_id):
         return []
 
-    def publish(self, bundle: BifBundle, output_paths, item_id=None) -> None:
+    def publish(self, bundle: BifBundle, output_paths) -> None:
         return None
 
 

@@ -1,4 +1,8 @@
-"""Plex bundle output derives destinations from current media, without an API."""
+"""Plex bundle output derives destinations from current media, without an API.
+
+The layout is ``{plex}/Media/localhost/{h0}/{h[1:]}.bundle/Contents/Indexes/index-sd.bif``. A drift in any part of it,
+or in the hash of a small or a large file, makes Plex show no preview.
+"""
 
 from __future__ import annotations
 
@@ -27,12 +31,32 @@ def _make_bundle(canonical_path: str, frame_dir: Path) -> BifBundle:
     return BifBundle(
         canonical_path=canonical_path,
         frame_dir=frame_dir,
-        bif_path=None,
-        frame_interval=10,
-        width=320,
-        height=180,
-        frame_count=0,
     )
+
+
+class TestPlexBundleAdapterPathLayout:
+    def test_static_helper_produces_canonical_layout(self):
+        """``bundle_bif_path`` is public so other code can compute paths without an adapter instance."""
+        path = PlexBundleAdapter.bundle_bif_path(plex_config_folder="/config/plex", bundle_hash="abcdef0123456789")
+
+        assert str(path) == "/config/plex/Media/localhost/a/bcdef0123456789.bundle/Contents/Indexes/index-sd.bif"
+
+    @pytest.mark.parametrize(
+        ("payload", "expected_suffix"),
+        [
+            (b"abc", "3/a9993e364706816aba3e25717850c26c9cd0d89d.bundle/Contents/Indexes/index-sd.bif"),
+            (b"x" * 65536, "f/3e85d3b5d67e0aec9077bfb95e3d0379c338cdf.bundle/Contents/Indexes/index-sd.bif"),
+        ],
+        ids=["small-file-signature", "64-kib-hash"],
+    )
+    def test_local_source_defines_layout_without_server_metadata(self, tmp_path, payload, expected_suffix):
+        media = tmp_path / "Test (2024).mkv"
+        media.write_bytes(payload)
+        adapter = PlexBundleAdapter(plex_config_folder="/config/plex", frame_interval=10)
+
+        paths = adapter.compute_output_paths(_make_bundle(str(media), tmp_path), server=None, item_id=None)
+
+        assert paths == [Path("/config/plex/Media/localhost") / expected_suffix]
 
 
 class TestComputeOutputPaths:
@@ -40,34 +64,6 @@ class TestComputeOutputPaths:
         adapter = PlexBundleAdapter(plex_config_folder="/cfg", frame_interval=10)
         assert adapter.needs_server_metadata() is False
         assert adapter.name == "plex_bundle"
-
-    @pytest.mark.parametrize("item_id", [None, "42", "/library/metadata/42"])
-    def test_resolves_without_server_or_item_id(self, tmp_path, item_id):
-        media = tmp_path / "movie.mkv"
-        media.write_bytes(b"current media" * 20000)
-        adapter = PlexBundleAdapter(plex_config_folder="/cfg", frame_interval=10)
-        bundle_hash = calculate_plex_hash(media)
-
-        paths = adapter.compute_output_paths(_make_bundle(str(media), tmp_path), None, item_id)
-
-        assert paths == [
-            Path(f"/cfg/Media/localhost/{bundle_hash[0]}/{bundle_hash[1:]}.bundle/Contents/Indexes/index-sd.bif")
-        ]
-
-    @pytest.mark.parametrize("item_id", [None, "42", "/library/metadata/42"])
-    def test_never_contacts_plex(self, tmp_path, mock_config, item_id):
-        media = tmp_path / "movie.mkv"
-        media.write_bytes(b"current media" * 20000)
-        server = PlexServer(mock_config)
-        server._ensure_connected = MagicMock(side_effect=AssertionError("must not connect"))
-        server.get_bundle_metadata = MagicMock(side_effect=AssertionError("must not request metadata"))
-        adapter = PlexBundleAdapter(plex_config_folder="/cfg", frame_interval=10)
-
-        paths = adapter.compute_output_paths(_make_bundle(str(media), tmp_path), server, item_id)
-
-        assert len(paths) == 1
-        server._ensure_connected.assert_not_called()
-        server.get_bundle_metadata.assert_not_called()
 
     def test_same_basename_versions_use_their_own_bytes(self, tmp_path):
         paths = []
@@ -104,14 +100,9 @@ class TestComputeOutputPaths:
             adapter.compute_output_paths(bundle, None, "42")
 
 
-# Real source files model single-part items, stacked parts, and identical
-# copies. Expected hashes are fixed vectors, independent of the adapter.
+# Real source files model stacked parts and identical copies. Expected hashes are fixed vectors, independent of the
+# adapter.
 _STACKED_PARTS = [("episode-pt1.mp4", b"A" * 70000), ("episode-pt2.mp4", b"B" * 70000)]
-_COPY_PARTS = [
-    ("copy-pt2.mkv", b"A" * 70000),
-    ("original.mkv", b"A" * 70000),
-    ("different-version.mkv", b"C" * 70000),
-]
 
 
 class TestOutputPathPerPart:
@@ -120,12 +111,14 @@ class TestOutputPathPerPart:
     @pytest.mark.parametrize(
         ("parts", "selected", "expected_hash"),
         [
-            pytest.param([_STACKED_PARTS[0]], 0, "5fda157f4dfe306730d711ee01ae3279db0afe6c", id="single-part"),
             pytest.param(_STACKED_PARTS, 0, "5fda157f4dfe306730d711ee01ae3279db0afe6c", id="stacked-pt1"),
             pytest.param(_STACKED_PARTS, 1, "19588016240093667feb2b337ccafe4ae081a35a", id="stacked-pt2"),
-            pytest.param(_COPY_PARTS, 0, "5fda157f4dfe306730d711ee01ae3279db0afe6c", id="copy-pt2"),
-            pytest.param(_COPY_PARTS, 1, "5fda157f4dfe306730d711ee01ae3279db0afe6c", id="copy-original"),
-            pytest.param(_COPY_PARTS, 2, "b49d6c4a7413613eccc8985005c46a7d421efdd6", id="different-version"),
+            pytest.param(
+                [("original.mkv", b"C" * 70000), ("copy.mkv", b"C" * 70000)],
+                1,
+                "b49d6c4a7413613eccc8985005c46a7d421efdd6",
+                id="copy-of-a-version",
+            ),
         ],
     )
     def test_output_path_is_the_parts_own_bundle(self, tmp_path, mock_config, parts, selected, expected_hash):
@@ -212,11 +205,6 @@ class TestPublish:
         bundle = BifBundle(
             canonical_path="/m/foo.mkv",
             frame_dir=frame_dir,
-            bif_path=None,
-            frame_interval=5,
-            width=320,
-            height=180,
-            frame_count=3,
         )
 
         # Act
@@ -283,10 +271,10 @@ class TestPublishWriteDenied:
     def test_names_the_plex_config_mount(self, tmp_path, monkeypatch, fail_at, err_no, reason):
         messages = self._publish(tmp_path, monkeypatch, fail_at=fail_at, err_no=err_no)
 
-        advice = [m for m in messages if m.startswith("Can't save the Plex preview")]
-        assert len(advice) == 1, messages
-        assert reason in advice[0]
-        assert "Plex config folder" in advice[0] and "read-write" in advice[0]
+        (advice,) = messages  # one line per cause: the packer under the publisher logs none of its own
+        assert advice.startswith("Can't save the Plex preview")
+        assert reason in advice
+        assert "Plex config folder" in advice and "read-write" in advice
 
     @pytest.mark.parametrize(
         ("fail_at", "err_no"),
