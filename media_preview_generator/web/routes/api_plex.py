@@ -11,7 +11,7 @@ from . import api
 from ._helpers import _param_to_bool, read_json_object, resolve_plex_credentials
 
 PLEX_HEADERS = {
-    "X-Plex-Product": "Plex Preview Generator",
+    "X-Plex-Product": "Media Preview Generator",
     "X-Plex-Version": "1.0.0",
     "X-Plex-Platform": "Web",
     "Accept": "application/json",

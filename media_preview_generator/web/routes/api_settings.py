@@ -1213,12 +1213,8 @@ def validate_plex_config_folder():
 
     resolved = _safe_resolve_within(path, PLEX_DATA_ROOT)
     if resolved is None:
-        # Path is outside PLEX_DATA_ROOT (defaults to /plex). The previous
-        # message ("Path is outside the allowed Plex data root") was
-        # confusing — users on /setup don't know what the "allowed root"
-        # is or how to fix it. Disambiguate based on whether the typed
-        # path actually exists on disk so we can suggest the right Docker
-        # bind, and tell them they need to mount the folder at /plex.
+        # Only a narrowed PLEX_DATA_ROOT (it defaults to /) leaves a path outside it. Whether the typed folder exists
+        # decides which Docker bind to suggest: a user on /setup can't know what an "allowed root" is.
         canonical_root = os.path.realpath(PLEX_DATA_ROOT)
         try:
             probe_resolved = os.path.realpath(path)
@@ -1283,7 +1279,7 @@ def validate_jellyfin_config_folder():
 
     Unlike Plex (restricted to ``PLEX_DATA_ROOT``), the Jellyfin config dir is
     an arbitrary admin-chosen bind mount (e.g. ``/jellyfin-config``), so there
-    is no fixed allowed root — we stat the typed path directly. Admin-only.
+    is no fixed allowed root — we stat the typed path directly. Open during setup, signed-in only after it.
 
     Request JSON: ``{"path": "/jellyfin-config"}``
     Returns: ``{"exists": bool, "valid_jellyfin_structure": bool,
