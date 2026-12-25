@@ -52,7 +52,13 @@ def _urls(request: MagicMock) -> list[str]:
 @pytest.fixture
 def log_lines():
     lines: list[tuple[str, str]] = []
-    sink = logger.add(lambda m: lines.append((m.record["level"].name, m.record["message"])), level="DEBUG")
+    # Only the server clients' own records: whatever else this worker's threads log meanwhile isn't under test.
+    package = jellyfin_module.__name__.rsplit(".", 1)[0] + "."
+    sink = logger.add(
+        lambda m: lines.append((m.record["level"].name, m.record["message"])),
+        level="DEBUG",
+        filter=lambda record: record["name"].startswith(package),
+    )
     yield lines
     logger.remove(sink)
 
