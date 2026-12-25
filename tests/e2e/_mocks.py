@@ -456,6 +456,8 @@ SETTINGS_DEFAULTS: dict = {
     "path_mappings": [],
     "exclude_paths": [],
     "plex_verify_ssl": True,
+    "config_backup_keep": 10,
+    "config_backup_max_age_days": 0,
 }
 
 
