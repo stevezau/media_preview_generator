@@ -17,9 +17,10 @@ from loguru import logger
 from ...servers import ServerRegistry
 from ...servers.base import PHOTO_LIBRARY_KIND
 from ...servers.connection_messages import ssl_failed_message, timed_out_message, unreachable_message
+from ...utils import redact_secrets
 from ..auth import api_token_required
 from . import api
-from ._helpers import SERVER_CLIENT_FAILED, _param_to_bool, resolve_plex_credentials
+from ._helpers import SERVER_CLIENT_FAILED, _param_to_bool, resolve_plex_credentials, saved_server
 
 _SPORTS_AGENT_PATTERNS = ("sportarr", "sportscanner")
 
@@ -172,7 +173,7 @@ def plex_libraries_or_error(
         error, status, cause = NOT_PLEX_DATA, 502, f"{NOT_PLEX_DATA} ({e})"
     except Exception as e:
         logger.opt(exception=True).debug("Plex libraries: request to {} failed", plex_url)
-        error, status, cause = f"Couldn't load libraries: {e}", 500, f"{type(e).__name__}: {e}"
+        error, status, cause = f"Couldn't load libraries: {redact_secrets(str(e))}", 500, f"{type(e).__name__}: {e}"
     logger.error("Plex libraries: couldn't load them from {}: {}.", plex_url, cause)
     return None, error, status
 
@@ -225,7 +226,7 @@ def _enabled_libraries(registry: ServerRegistry, entry: dict) -> tuple[list[dict
             type(exc).__name__,
             exc,
         )
-        return None, f"failed to list libraries: {exc}", 502
+        return None, f"failed to list libraries: {redact_secrets(str(exc))}", 502
     return rows, None, 200
 
 
@@ -235,15 +236,14 @@ def _libraries_for_configured_server(server_id: str) -> tuple[list[dict] | None,
     Returns:
         ``(libraries, None, 200)``, or ``(None, error_message, http_status)``.
     """
-    servers = _configured_servers()
-    target = next((s for s in servers if s.get("id") == server_id), None)
+    target = saved_server(server_id)
     if target is None:
         return None, f"server {server_id!r} not configured", 404
     if not target.get("enabled", True):
         return [], None, 200
 
     try:
-        registry = ServerRegistry.from_settings(servers)
+        registry = ServerRegistry.from_settings(_configured_servers())
     except Exception as exc:
         logger.warning(
             "Could not build server registry to list libraries for {} ({}: {}). "
@@ -252,7 +252,7 @@ def _libraries_for_configured_server(server_id: str) -> tuple[list[dict] | None,
             type(exc).__name__,
             exc,
         )
-        return None, f"server registry unavailable: {exc}", 500
+        return None, f"server registry unavailable: {redact_secrets(str(exc))}", 500
     return _enabled_libraries(registry, target)
 
 

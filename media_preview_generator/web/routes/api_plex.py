@@ -5,6 +5,7 @@ from flask import jsonify, request
 from loguru import logger
 
 from ...servers.connection_messages import ssl_failed_message, timed_out_message, unreachable_message
+from ...utils import redact_secrets
 from ..auth import setup_or_auth_required
 from . import api
 from ._helpers import _param_to_bool, read_json_object, resolve_plex_credentials
@@ -95,12 +96,8 @@ def check_plex_pin(pin_id: int):
             settings.plex_token = auth_token
             logger.info("Plex authentication successful, token saved")
 
-        # Return auth_token alongside the boolean so the multi-server "Add
-        # Plex Server" wizard can populate the per-server entry's auth.token
-        # field. Without it, the wizard's addSelectedPlexServers fan-out
-        # creates servers with auth.token=null and they fail to authenticate.
-        # The endpoint requires setup_or_auth_required so the token never
-        # leaves an authenticated session.
+        # The token goes back to the page so "Add Plex server" can put it in the new server's auth.token;
+        # without it that server can't sign in.
         return jsonify(
             {
                 "authenticated": bool(auth_token),
@@ -359,7 +356,7 @@ def test_plex_connection():
             {
                 "success": False,
                 "server_name": None,
-                "error": f"Invalid URL '{plex_url}': {e}",
+                "error": redact_secrets(f"Invalid URL '{plex_url}': {e}"),
             }
         )
     except requests.RequestException as e:
@@ -375,9 +372,10 @@ def test_plex_connection():
             {
                 "success": False,
                 "server_name": None,
-                "error": f"Couldn't test the connection: {e}",
+                "error": f"Couldn't test the connection: {redact_secrets(str(e))}",
             }
         )
     except ValueError as e:
         # urllib3 refuses some mistyped hosts (nas..lan) with an error that isn't a requests one.
-        return jsonify({"success": False, "server_name": None, "error": f"Invalid URL '{plex_url}': {e}"})
+        error = redact_secrets(f"Invalid URL '{plex_url}': {e}")
+        return jsonify({"success": False, "server_name": None, "error": error})

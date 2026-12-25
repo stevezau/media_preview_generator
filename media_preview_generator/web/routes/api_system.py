@@ -394,6 +394,7 @@ def _probe_media_server_entry(entry: dict) -> dict:
     ``status`` + ``error`` so a single bad server can't break the dashboard.
     """
     from ...servers import server_config_from_dict
+    from ...utils import redact_secrets
     from .api_servers import _instantiate_for_probe
 
     summary = {
@@ -412,25 +413,21 @@ def _probe_media_server_entry(entry: dict) -> dict:
         cfg = server_config_from_dict(entry)
     except Exception as exc:
         summary["status"] = "misconfigured"
-        summary["error"] = str(exc)
+        summary["error"] = redact_secrets(str(exc))
         return summary
 
     try:
         live = _instantiate_for_probe(cfg)
     except Exception as exc:
         summary["status"] = "misconfigured"
-        summary["error"] = str(exc)
-        return summary
-    if live is None:
-        summary["status"] = "misconfigured"
-        summary["error"] = "no probe client available for this server type"
+        summary["error"] = redact_secrets(str(exc))
         return summary
 
     try:
         result = live.test_connection()
     except Exception as exc:
         summary["status"] = "unreachable"
-        summary["error"] = str(exc)
+        summary["error"] = redact_secrets(str(exc))
         return summary
 
     if result.ok:
@@ -445,7 +442,7 @@ def _probe_media_server_entry(entry: dict) -> dict:
     else:
         summary["status"] = "unreachable"
     if getattr(result, "message", ""):
-        summary["error"] = result.message
+        summary["error"] = redact_secrets(result.message)
     return summary
 
 

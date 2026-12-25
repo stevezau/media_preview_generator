@@ -31,6 +31,7 @@ from flask import jsonify, request
 from ..auth import setup_or_auth_required
 from ..webhooks import get_server_contact
 from . import api
+from ._helpers import saved_server
 
 _PLUGIN_INSTRUCTIONS = {
     "emby": {
@@ -87,10 +88,7 @@ def find_server_entry(server_id: str, expected_type: str) -> tuple[dict | None, 
     Returns:
         ``(entry, None, None)`` on success, else ``(None, error_message, http_status)``.
     """
-    from ..settings_manager import get_settings_manager
-
-    media_servers = get_settings_manager().get("media_servers") or []
-    match = next((s for s in media_servers if isinstance(s, dict) and s.get("id") == server_id), None)
+    match = saved_server(server_id)
     if not match:
         return None, f"Server {server_id!r} not configured", 404
     actual_type = (match.get("type") or "").lower()

@@ -129,6 +129,27 @@ def log_failure(level: str, what: str, exc: BaseException) -> None:
     )
 
 
+def redacted(value):
+    """``value`` with secrets masked in every text it holds: a client's result can quote a URL or header it failed on."""
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, dict):
+        return {key: redacted(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return type(value)(redacted(item) for item in value)
+    return value
+
+
+def saved_server(server_id: str) -> dict | None:
+    """The saved ``media_servers`` entry with this id, or None."""
+    from ..settings_manager import get_settings_manager
+
+    servers = get_settings_manager().get("media_servers")
+    if not isinstance(servers, list):
+        return None
+    return next((s for s in servers if isinstance(s, dict) and s.get("id") == server_id), None)
+
+
 def require_writable_config(view: Callable) -> Callable:
     """Answer 503 instead of running a route while :func:`config_unwritable_response` has one."""
 

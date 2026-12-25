@@ -47,6 +47,7 @@ from ._helpers import (
     read_priority,
     refuse,
     require_writable_config,
+    saved_server,
     user_path_within,
 )
 from .job_runner import _start_job_async
@@ -83,10 +84,7 @@ def _requested_server(server_id: str | None) -> tuple[str | None, str | None, st
     """
     if not server_id:
         return None, None, None
-    from ..settings_manager import get_settings_manager
-
-    servers = get_settings_manager().get("media_servers") or []
-    entry = next((e for e in servers if isinstance(e, dict) and e.get("id") == server_id), None)
+    entry = saved_server(server_id)
     if entry is None:
         refuse(SERVER_NOT_FOUND)
     return (
