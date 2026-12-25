@@ -10,7 +10,7 @@ from werkzeug.exceptions import HTTPException
 
 from ...library_health.runner import CATCH_UP_MAX_FILES, get_runner
 from ...quiet_hours import DAYS
-from ...scan_filters import normalize_scan_filter_config
+from ...scan_filters import FILTER_CONFIG_KEYS, normalize_scan_filter_config
 from ...time_of_day import pad_hhmm, parse_hhmm
 from ..auth import api_token_required
 from ..builtin_jobs import (
@@ -21,6 +21,7 @@ from ..builtin_jobs import (
     validate_builtin_update,
 )
 from ..config_health import probe_config_health
+from ..jobs import PRIORITY_NORMAL
 from ..scheduler import (
     ScheduleSaveError,
     get_schedule_manager,
@@ -31,8 +32,24 @@ from ..scheduler import (
 )
 from ..settings_manager import get_settings_manager
 from . import api
-from ._helpers import config_unwritable_response, param_to_bool, read_json_object
+from ._helpers import config_unwritable_response, param_to_bool, read_json_object, read_priority
 from .api_jobs import requested_server
+
+# What a schedule's config may hold, beside the scan filters.
+_CONFIG_KEYS = FILTER_CONFIG_KEYS | frozenset(
+    {
+        "job_type",
+        "job_kinds",
+        "libraries",
+        "lookback_hours",
+        "sort_by",
+        "server_id",
+        "force_generate",
+        "redo_older",
+        "selected_libraries",
+        "selected_library_ids",
+    }
+)
 
 
 def _normalised_config(raw_config):
@@ -44,6 +61,8 @@ def _normalised_config(raw_config):
     if not isinstance(raw_config, dict):
         raise ValueError("config must be an object")
     config = normalize_schedule_config(raw_config)
+    # A schedule's config is copied into the jobs it starts, so a key no schedule reads (``file_paths_ref``) is dropped.
+    config = {key: value for key, value in config.items() if key in _CONFIG_KEYS}
     return normalize_scan_filter_config(config, full_scan=config["job_type"] == "full_library")
 
 
@@ -160,6 +179,7 @@ def create_schedule():
         return jsonify({"error": "Either cron_expression or interval_minutes is required"}), 400
 
     requested_server(data.get("server_id"))
+    priority = None if data.get("priority") is None else read_priority(data, PRIORITY_NORMAL)
 
     # Both schedule types work for every vendor: full-library scans go
     # through _run_full_scan_multi_server and recently-added through
@@ -174,7 +194,7 @@ def create_schedule():
         library_name=data.get("library_name", ""),
         config=data.get("config", {}),
         enabled=data.get("enabled", True),
-        priority=data.get("priority"),
+        priority=priority,
         server_id=data.get("server_id") or None,
         stop_time=str(data.get("stop_time") or "").strip(),
     )
@@ -214,7 +234,7 @@ def update_schedule(schedule_id):
     # unconditionally would make "absent" and "null" indistinguishable,
     # so an unpinned schedule could never be saved.
     if "priority" in data:
-        update_kwargs["priority"] = data.get("priority")
+        update_kwargs["priority"] = None if data["priority"] is None else read_priority(data, PRIORITY_NORMAL)
     if "stop_time" in data:
         update_kwargs["stop_time"] = str(data.get("stop_time") or "").strip()
     schedule = get_schedule_manager().update_schedule(**update_kwargs)

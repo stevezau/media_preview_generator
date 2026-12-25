@@ -155,14 +155,14 @@ class TestWorker:
         assert data["worker_type"] == "GPU"
 
         # Contract shape — these keys MUST always be present so the
-        # dispatcher's _build_worker_statuses doesn't KeyError. A fresh
+        # dispatcher's build_worker_statuses doesn't KeyError. A fresh
         # worker should also produce the full shape.
         fresh = Worker(99, "CPU", "CPU", "", 0, "CPU")
         fresh_data = fresh.get_progress_data()
         for required_key in ("worker_id", "worker_type", "progress_percent", "speed"):
             assert required_key in fresh_data, (
                 f"fresh worker missing {required_key!r} — dispatcher will KeyError "
-                f"in _build_worker_statuses. data={fresh_data!r}"
+                f"in build_worker_statuses. data={fresh_data!r}"
             )
         assert fresh_data["worker_id"] == 99
         assert fresh_data["worker_type"] == "CPU"

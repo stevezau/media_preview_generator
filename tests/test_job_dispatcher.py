@@ -1311,7 +1311,7 @@ class TestWorkerStatusesWaitForTheProgressLock:
         pool = WorkerPool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
         dispatcher = JobDispatcher(pool)
         statuses: list = []
-        read = threading.Thread(target=lambda: statuses.extend(dispatcher._build_worker_statuses()))
+        read = threading.Thread(target=lambda: statuses.extend(dispatcher.build_worker_statuses()))
 
         with pool._progress_lock:
             read.start()

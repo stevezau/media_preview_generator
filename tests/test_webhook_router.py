@@ -536,6 +536,20 @@ class TestPerServerFallback:
             f"Expected body.reason to name the unconfigured server 'nope' and 'not configured'; got {reason!r}"
         )
 
+    @pytest.mark.parametrize("case", ["webhooks off", "unreadable body"])
+    def test_a_delivery_to_an_unconfigured_server_isnt_listed_as_sent_to_every_server(self, client, auth_headers, case):
+        _seed_servers([])
+        get_settings_manager().set("webhook_enabled", case != "webhooks off")
+        wh.webhook_history.clear()
+
+        client.post(
+            "/api/webhooks/server/nope",
+            headers={**auth_headers, "Content-Type": "application/json"},
+            data=json.dumps({"path": "/x.mkv"}) if case == "webhooks off" else "not json",
+        )
+
+        assert [row.get("server_id") for row in wh.webhook_history] == ["nope"]
+
     def test_per_server_url_pins_dispatch_to_one_server(self, client, auth_headers):
         """Posting to /api/webhooks/server/<id> must scope dispatch to
         only that server, even when sibling servers also own the path.

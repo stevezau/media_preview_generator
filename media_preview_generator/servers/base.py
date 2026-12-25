@@ -699,8 +699,7 @@ class MediaServer(ABC):
         """Normalise a vendor-specific webhook payload to a :class:`WebhookEvent`.
 
         Returns ``None`` when the payload is not relevant to this tool
-        (e.g. playback events). Concrete implementations are responsible for
-        format detection details (multipart vs JSON, header conventions).
+        (e.g. playback events). The caller passes the body already parsed.
         """
 
     def get_external_ids(self, item_id: str) -> dict[str, Any] | None:

@@ -164,7 +164,7 @@ _RETIMED_TO = {FILM_FPS: 1, PAL_FPS: 2}
 # ("Accused: Guilty or Innocent": 13 of 15 intros were the A&E logo, the logo plus the cold-open music, or the music).
 # A stretch starting in the first 2 s must be at least 20 s long to be taken first: studio and network idents, rating
 # cards and content warnings open every episode, most under 20 s even back to back (Toei, FX's rating card and logo,
-# A&E's warnings, BBC Earth), and 11 of the 12 shorter ones season audio took on the labelled sets were one. One
+# A&E's warnings, BBC Earth), and 11 of the 12 shorter ones season audio took on the labelled intro set were one. One
 # starting in the first 30 s must end on the same picture in the episodes it repeats in (end_picture); and every one
 # needs a dense core: in the median partner, 8 s where the two recordings match with gaps of at most 4 points (an ident
 # followed by a music bed, merged by the matcher's 3.5 s gap bridge, has none). The decision rules take an online

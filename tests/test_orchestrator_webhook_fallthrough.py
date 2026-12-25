@@ -114,3 +114,15 @@ class TestRunProcessingRefusesMalformedWebhook:
         # The full scan ran: the refusal branch did NOT fire.
         mock_multi.assert_called_once()
         assert result.get("error") != "webhook_paths_missing"
+
+
+def test_paths_that_were_all_refused_are_not_logged_as_retried(loguru_caplog):
+    from types import SimpleNamespace
+
+    from media_preview_generator.jobs.orchestrator import _log_webhook_owning_servers
+
+    server = SimpleNamespace(id="p1", name="Plex", enabled=True)
+
+    _log_webhook_owning_servers(SimpleNamespace(server_id_filter=None), [server], [])
+
+    assert "webhook path" not in loguru_caplog.text

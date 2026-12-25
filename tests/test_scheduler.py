@@ -2951,3 +2951,21 @@ class TestStopTimeSavedWithoutItsZero:
             assert json.loads((tmp_path / "schedules.json").read_text())["schedules"]["s1"]["stop_time"] == "06:00"
         finally:
             manager.stop()
+
+
+def test_a_pause_schedule_ending_logs_resumed_once(loguru_caplog):
+    from media_preview_generator.web import scheduler
+
+    settings = MagicMock()
+    settings.get.return_value = {}
+    settings.processing_paused = False
+    settings.set_processing_pause_reason.return_value = True
+    with (
+        patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=settings),
+        patch("media_preview_generator.web.jobs.get_job_manager"),
+        patch("media_preview_generator.web.routes.job_runner.start_pending_jobs") as start,
+    ):
+        scheduler._quiet_hours_recompute_and_apply()
+
+    start.assert_called_once()
+    assert "resumed" not in loguru_caplog.text

@@ -1,4 +1,4 @@
-"""Contract tests for ``JobDispatcher._build_worker_statuses``.
+"""Contract tests for ``JobDispatcher.build_worker_statuses``.
 
 Its dicts are every worker row the UI gets, over the live ``worker_callback`` and ``GET /api/jobs/workers``. The
 whole payload is compared, so a field dropped or zeroed fails here. Without ``ffmpeg_started`` the card stays on
@@ -75,7 +75,7 @@ class TestBuildWorkerStatusesContract:
             _leave_task_fields(worker)
             worker.is_busy = True
 
-            assert dispatcher._build_worker_statuses() == [
+            assert dispatcher.build_worker_statuses() == [
                 _cpu_row(
                     worker,
                     status="processing",
@@ -102,7 +102,7 @@ class TestBuildWorkerStatusesContract:
             _leave_task_fields(worker)
             worker.is_busy = False
 
-            assert dispatcher._build_worker_statuses() == [_cpu_row(worker)]
+            assert dispatcher.build_worker_statuses() == [_cpu_row(worker)]
         finally:
             dispatcher.shutdown()
 
@@ -124,7 +124,7 @@ class TestBuildWorkerStatusesContract:
             worker.fallback_reason = "GPU processing failed (exit code 255)"
             worker.task_ended_at = 0.0 if is_busy else time.monotonic()
 
-            payload = dispatcher._build_worker_statuses()[0]
+            payload = dispatcher.build_worker_statuses()[0]
 
             assert payload["fallback_active"] is True
             assert payload["fallback_reason"] == "GPU processing failed (exit code 255)"
@@ -144,7 +144,7 @@ class TestBuildWorkerStatusesContract:
             worker.fallback_reason = "the GPU can't decode this file's HEVC video (ffmpeg exited 69)"
             worker.task_ended_at = time.monotonic() - FALLBACK_SHOWN_AFTER_S - 1
 
-            payload = dispatcher._build_worker_statuses()[0]
+            payload = dispatcher.build_worker_statuses()[0]
 
             assert (payload["status"], payload["fallback_active"], payload["fallback_title"]) == ("idle", False, "")
         finally:
@@ -161,7 +161,7 @@ class TestBuildWorkerStatusesContract:
             worker.fallback_active = True
             worker.task_ended_at = time.monotonic() - 10
 
-            payload = dispatcher._build_worker_statuses()[0]
+            payload = dispatcher.build_worker_statuses()[0]
 
             if is_busy:
                 assert payload["fallback_until"] is None
@@ -210,7 +210,7 @@ class TestBuildWorkerStatusesContract:
             worker.is_busy = True
             worker.media_title = "Some movie"
 
-            payload = dispatcher._build_worker_statuses()[0]
+            payload = dispatcher.build_worker_statuses()[0]
 
             assert payload["fallback_active"] is False
             assert payload["fallback_title"] == ""
@@ -230,7 +230,7 @@ class TestBuildWorkerStatusesContract:
             worker.progress_percent = 99
             worker.ffmpeg_started = True
             worker.current_phase = "Publishing"
-            payload = dispatcher._build_worker_statuses()[0]
+            payload = dispatcher.build_worker_statuses()[0]
             assert payload["status"] == "processing"
             assert payload["job_id"] is None and payload["current_file"] == ""
             assert payload["current_title"] == ""
@@ -263,7 +263,7 @@ def _two_member_pool() -> WorkerPool:
 def _status_rows(pool: WorkerPool) -> list[dict]:
     dispatcher = JobDispatcher(pool)
     try:
-        return dispatcher._build_worker_statuses()
+        return dispatcher.build_worker_statuses()
     finally:
         dispatcher.shutdown()
 

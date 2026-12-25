@@ -529,13 +529,9 @@ class TestTheAppWritesPlexThroughTheAgent:
         assert removed == {T.INTRO}
         assert _served(plex_config) == [("credits", 1_297_000, DUR)]
 
-    def test_a_record_of_sending_nothing_removes_plexs_rows_and_no_record_refuses(self, agent, plex_config):
+    def test_a_record_of_sending_nothing_removes_plexs_rows(self, agent, plex_config):
         publisher = _publisher_through(FlaskSession(agent))
         _add_plex_own_intro(plex_config, index=1)
-
-        with pytest.raises(PublishError, match="no record"):
-            publisher.remove_server_markers("7", {T.INTRO})
-        assert _served(plex_config) == [("intro", 990, 29_306)]
 
         assert publisher.remove_server_markers("7", {T.INTRO}, previous=[]) == {T.INTRO}
         assert _served(plex_config) == []

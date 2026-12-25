@@ -5,7 +5,7 @@ and shrinks it with the same software scaler (``frames._scale_filter``). On a GP
 after a same-size GPU copy (``frames._VAAPI_COPY``, measured to download the same bytes). NVIDIA and Intel VAAPI decode
 H.264 and HEVC bit-exactly against the CPU (no pixel differed on 8 real files), but no other hardware was measured. So
 each GPU gets a check: two packaged reference clips go through the credits decode's own command
-(``frames.decode_rows``, VAAPI's copy included) on that device and on the CPU, at both sizes text is detected at, and
+(``frames.decode_rows``, VAAPI's copy included) on that device and on the CPU, at every size credits are read at, and
 every frame's Y plane is compared. It runs in the background when an Intro & Credits job builds the worker pool
 (:func:`start_checks`), never on a worker, and nothing waits for it. The result is only logged: a match as an info
 line, a GPU that decodes otherwise or not at all as one warning, a check that couldn't compare them (the CPU failed, or

@@ -26,7 +26,7 @@ from ...jobs.admission import start_job_thread
 from ...jobs.orchestrator import SUCCESS_OUTCOME_KEYS, count_successes
 from ...jobs.parking import JobParked
 from ...processing.retry_queue import scaled_backoff_delay
-from ...results_versions.registry import REDO_MARKER, redo_scope
+from ...results_versions.registry import HEAD_WARNING_KEY, REDO_MARKER, redo_scope
 from ...results_versions.state import read_state
 from ...scan_filters import FILTER_CONFIG_KEYS
 from ...shutdown import is_shutting_down
@@ -884,7 +884,7 @@ def fit_pool_to_settings(pool, settings, config=None) -> bool:
     except Exception:
         logger.opt(exception=True).warning(
             "Couldn't match the running workers to the saved worker settings, so they stay as they were. "
-            "See the traceback below."
+            "The app log has the traceback."
         )
         return False
     return True
@@ -1122,7 +1122,7 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                 updates = {**(config_overrides or {}), **_derived_file_name_fields(merged)}
                 # Only these keys: a read-then-replace could put back a key another thread changed meanwhile.
                 job_manager.merge_job_config(job_id, updates)
-                logger.info("Job {} not started: global processing paused; job remains pending", job_id)
+                logger.info("Job {} not started: processing is paused; job remains pending", job_id)
                 skipped_for_pause = True
                 return
 
@@ -1390,7 +1390,7 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                     # A job that can't run says so now, not once a worker is free (there may be none). The config
                     # it runs with is loaded again after the wait.
                     try:
-                        load_config()
+                        load_config(server_id=(config_overrides or {}).get("server_id") or None)
                     except ConfigValidationError as exc:
                         _fail_invalid_config(job_manager, job_id, exc)
                         return
@@ -2016,6 +2016,9 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                                 f"WARNING - Retry {retry_attempt}/{effective_max}: {reason}, next retry in {next_delay}s",
                             )
                         elif not is_retry and effective_max > 0:
+                            # Kept before the retry can end: the chain's own error replaces this run's.
+                            if result.get("warning"):
+                                job_manager.merge_job_config(job_id, {HEAD_WARNING_KEY: result["warning"]})
                             spawned_retry_id = _spawn_retry_job(retry_paths, 1, retry_reason=retry_reason)
                             first_delay = scaled_backoff_delay(1, retry_delay_sec)
                             reason = _retry_reason_text(**reason_inputs)

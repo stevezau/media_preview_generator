@@ -45,7 +45,10 @@ class StubRegistry:
 
 
 def _group_on(*node_ids):
-    members = [{"id": f"m-{n}", "resource": "cpu", "device": None, "count": 1, "node": n} for n in node_ids]
+    members = [
+        {"id": f"m-{n}", "resource": "cpu", "device": None, "count": 1, "node": n, "job_types": ["previews"]}
+        for n in node_ids
+    ]
     return [{"id": "g1", "name": "Nodes", "enabled": True, "members": members}]
 
 

@@ -218,7 +218,7 @@ select = [
     "RUF100",  # a noqa that silences nothing: it claims a checked exception where no check runs
 ]
 ignore = [
-    "E501",  # the formatter wraps code, but not long comments, docstrings or strings: keep those to 120 by hand
+    "E501",  # W505 checks comments and docstrings; the formatter leaves long strings: keep those to 120 by hand
     "B008",  # function calls in argument defaults (Flask/Depends idiom)
     # UP042 wants the `str, Enum` classes on StrEnum, which changes what str()/f-string give:
     # "ServerType.PLEX" today, "plex" after. Those strings reach logs, settings.json and the API, so the

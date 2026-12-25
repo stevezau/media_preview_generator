@@ -324,7 +324,7 @@ def _plex_webhooks_use_the_secret(settings: Any, attempted: set[str] | None = No
     from .routes.api_plex_webhook import own_webhook_urls, server_token, stored_webhook_url
     from .routes.api_settings import reregister_plex_webhooks_after_secret_rotation
 
-    secret = (settings.get("webhook_secret") or "").strip()
+    secret = str(settings.get("webhook_secret") or "").strip()
     attempted = set() if attempted is None else attempted
     outdated: set[str] = set()
     for entry in settings.get("media_servers") or []:

@@ -322,7 +322,7 @@ def test_idle_rows_are_named_and_numbered_like_the_live_pool(client):
     pool = WorkerPool(cpu_workers=3, gpu_workers=0, selected_gpus=[])
     dispatcher = JobDispatcher(pool)
     try:
-        live = [row["worker_name"] for row in dispatcher._build_worker_statuses()]
+        live = [row["worker_name"] for row in dispatcher.build_worker_statuses()]
     finally:
         dispatcher.shutdown()
         reset_dispatcher()

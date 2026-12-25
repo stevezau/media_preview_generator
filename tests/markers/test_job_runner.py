@@ -848,7 +848,7 @@ class TestRun:
                 snapshot = {"stage": stage, "processed": processed, "total": total, "ready": processed, "failed": 0}
                 preview.chapter_progress = snapshot
                 delivered.clear()
-                callback(dispatcher._build_worker_statuses())
+                callback(dispatcher.build_worker_statuses())
                 assert delivered.wait(2), "Worker update never reached the SocketIO emitter"
                 rows = emitted[-1]["workers"]
                 assert rows[0]["current_title"] == title
@@ -859,7 +859,7 @@ class TestRun:
                 assert manager.get_worker_statuses()[0].to_dict()["chapter_progress"] == snapshot
             preview.is_busy = False
             delivered.clear()
-            callback(dispatcher._build_worker_statuses())
+            callback(dispatcher.build_worker_statuses())
             assert delivered.wait(2)
             assert emitted[-1]["workers"][0]["chapter_progress"] is None
             assert emitted[-1]["workers"][0]["current_title"] == ""

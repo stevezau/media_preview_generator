@@ -315,7 +315,7 @@ class TestServerRepointedAfterTheDatabaseWasOpened:
     def test_chapters(self, repoint, monkeypatch, agent):
         monkeypatch.setattr(plex_chapters, "_server_identity", lambda server, plex, reuse_recent: ("machine", "1.43"))
         server = MagicMock()
-        server._server_config = SimpleNamespace(id="p1", markers=MARKERS, output={})
+        server.server_config = SimpleNamespace(id="p1", markers=MARKERS, output={})
         backend, *_ = plex_chapters._context(server)
         session = MagicMock()
         session.post.return_value = _ok_answer()

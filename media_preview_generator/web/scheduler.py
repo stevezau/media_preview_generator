@@ -115,7 +115,6 @@ def _quiet_hours_recompute_and_apply(*, drain: bool = True) -> None:
             from .routes.job_runner import start_pending_jobs
 
             start_pending_jobs()
-            logger.info("Pause schedule ended: processing resumed")
     except Exception:
         logger.exception("Quiet-hours recompute hit an unexpected error")
 

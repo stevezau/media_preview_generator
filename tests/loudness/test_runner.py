@@ -216,7 +216,7 @@ def test_loudness_callback_preserves_shared_preview_chapter_progress(run, tmp_pa
             snapshot = {"stage": "extracting", "processed": processed, "total": 6, "ready": processed, "failed": 0}
             worker.chapter_progress = snapshot
             delivered.clear()
-            callback(dispatcher._build_worker_statuses())
+            callback(dispatcher.build_worker_statuses())
             assert delivered.wait(2)
             assert emitted[-1]["workers"][0]["current_title"] == title
             assert emitted[-1]["workers"][0]["chapter_progress"] == snapshot
@@ -229,7 +229,7 @@ def test_loudness_callback_preserves_shared_preview_chapter_progress(run, tmp_pa
             assert not audio_row["paused"]
         worker.is_busy = False
         delivered.clear()
-        callback(dispatcher._build_worker_statuses())
+        callback(dispatcher.build_worker_statuses())
         assert delivered.wait(2)
         assert emitted[-1]["workers"][0]["chapter_progress"] is None
         assert emitted[-1]["workers"][0]["current_title"] == ""

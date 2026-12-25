@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import threading
 from collections.abc import Callable, Iterable
-from datetime import datetime, timedelta
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -19,6 +19,7 @@ from ..scan_filters import pick_filter_config
 from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import webhook_path_candidates
 from ..servers.registry import saved_server_configs
+from ..utils import parse_utc
 from ..web.jobs import (
     PRIORITY_HIGH,
     PRIORITY_NORMAL,
@@ -308,11 +309,14 @@ def _start_after_join(job: Job, cfg: dict[str, Any], delay_s: int) -> dict[str, 
     raw = cfg.get("retry_not_before")
     if not delay_s or not raw:
         return {}
+    created, start = parse_utc(job.created_at), parse_utc(raw)
+    if created is None or start is None:
+        return {}
     now = _utcnow()
-    waited_s = (now - datetime.fromisoformat(job.created_at)).total_seconds()
+    waited_s = (now - created).total_seconds()
     max_wait_s = max_join_wait_s(delay_s, float(cfg.get("retry_delay") or 0))
     due = now + timedelta(seconds=joined_start_in_s(delay_s, waited_s=waited_s, max_wait_s=max_wait_s))
-    return {"retry_not_before": due.isoformat()} if due > datetime.fromisoformat(raw) else {}
+    return {"retry_not_before": due.isoformat()} if due > start else {}
 
 
 def _join(jm, job: Job, paths: list[str], hints: dict[str, dict[str, str]] | None, delay_s: int = 0) -> bool:

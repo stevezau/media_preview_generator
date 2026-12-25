@@ -156,7 +156,8 @@ class TestCheckFailedNotification:
         assert notif["id"] == LIBRARY_HEALTH_CHECK_FAILED_ID
         assert notif["action"]["href"] == "/library-health"
         assert "locked" not in notif["body_html"] and "timed out" not in notif["body_html"]
-        assert notif["permanent_dismissable"] is False
+        (card,) = [c for c in build_active_notifications() if c["id"] == LIBRARY_HEALTH_CHECK_FAILED_ID]
+        assert card["permanent_dismissable"] is False
 
     def test_nothing_when_the_last_check_worked(self, runner) -> None:
         assert _build_library_health_check_failed_notification() is None

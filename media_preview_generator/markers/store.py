@@ -3834,7 +3834,7 @@ def markers_db_file(config_dir: str) -> str:
     return os.path.join(config_dir, "markers.db")
 
 
-def get_marker_store(config_dir: str | None = None) -> MarkerStore:
+def get_marker_store() -> MarkerStore:
     """Process-wide store at ``<CONFIG_DIR>/markers.db``.
 
     Raises:
@@ -3843,7 +3843,7 @@ def get_marker_store(config_dir: str | None = None) -> MarkerStore:
     global _store
     with _store_lock:
         if _store is None:
-            db_path = markers_db_file(config_dir or get_config_dir())
+            db_path = markers_db_file(get_config_dir())
             apply_pending_restore(db_path)
             try:
                 _store = MarkerStore(db_path)

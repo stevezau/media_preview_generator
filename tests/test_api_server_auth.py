@@ -283,7 +283,8 @@ def test_a_verify_ssl_that_is_not_a_boolean_is_refused(
     )
 
     assert response.status_code == 400
-    assert response.get_json() == {"ok": False, "message": "verify_ssl must be true or false"}
+    reason = "verify_ssl must be true or false"
+    assert response.get_json() == {"ok": False, "message": reason, "error": reason}
     assert called == []
 
 

@@ -130,6 +130,11 @@ def nodes(client, monkeypatch):
     return fake
 
 
+def _member(member_id: str, *, node: str | None = None) -> dict:
+    member = {"id": member_id, "resource": "cpu", "device": None, "count": 1, "job_types": ["previews"]}
+    return {**member, "node": node} if node else member
+
+
 def _sm():
     from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -511,9 +516,9 @@ class TestThisApp:
         _sm().set(
             "worker_groups",
             [
-                {"id": "g1", "name": "Local", "members": [{"id": "m1", "resource": "cpu"}]},
-                {"id": "g2", "name": "Remote", "members": [{"id": "m2", "node": "n1"}]},
-                {"id": "g3", "name": "Mixed", "members": [{"id": "m3", "node": "n1"}, {"id": "m4", "node": None}]},
+                {"id": "g1", "name": "Local", "members": [_member("m1")]},
+                {"id": "g2", "name": "Remote", "members": [_member("m2", node="n1")]},
+                {"id": "g3", "name": "Mixed", "members": [_member("m3", node="n1"), _member("m4")]},
             ],
         )
         used_by = client.get("/api/nodes").get_json()["this_app"]["used_by"]
@@ -901,7 +906,7 @@ class TestDelete:
         node_id = _add(client).get_json()["id"]
         _sm().set(
             "worker_groups",
-            [{"id": "g1", "name": "Night", "members": [{"id": "m1", "node": node_id}]}],
+            [{"id": "g1", "name": "Night", "members": [_member("m1", node=node_id)]}],
         )
         _sm().set(
             "media_servers",

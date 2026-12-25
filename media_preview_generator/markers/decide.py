@@ -261,8 +261,8 @@ _TIMED_ON_ANY_RELEASE_COPY = "introdb"
 # 10 episodes, where season audio finds the theme at 263.0-284.8 s on E01). Season audio takes such a stretch of its
 # own only when it finds nothing else (``audio.season``'s ``FILE_START_S`` and ``MIN_FILE_START_LENGTH_S``, which a
 # test keeps equal to these); none of 43 verified online intros was shorter than 10 s there, and the 3 IntroDB and
-# TheIntroDB intros of 10-20 s there on the labelled sets were all wrong. Below 20 s neither counts unless confirmed
-# (:func:`_decide_short_opening`).
+# TheIntroDB intros of 10-20 s there on the labelled intro set were all wrong. Below 20 s neither counts unless
+# confirmed (:func:`_decide_short_opening`).
 ONLINE_LOGO_BEFORE_MS = 2_000
 MIN_ONLINE_INTRO_AT_START_MS = 20_000
 # A stretch at the file's start of 10-20 s is the show's title sequence only when confirmed

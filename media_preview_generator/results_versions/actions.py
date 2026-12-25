@@ -30,7 +30,11 @@ def _retry_chain_fell_short(head_id: str) -> bool:
     head = get_job_manager().get_job(head_id)
     if head is None:
         return False
-    if head.status in (JobStatus.FAILED, JobStatus.CANCELLED) or head.error:
+    if (
+        head.status in (JobStatus.FAILED, JobStatus.CANCELLED)
+        or head.error
+        or (head.config or {}).get(registry.HEAD_WARNING_KEY)
+    ):
         return True
     return any(count and "failed" in name for name, count in (head.progress.outcome or {}).items())
 

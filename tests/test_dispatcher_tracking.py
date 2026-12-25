@@ -251,7 +251,7 @@ def test_the_worker_rows_are_built_once_for_all_jobs(dispatcher):
             "/m/a.mkv", job_id=job_id, callbacks={"worker_callback": received.append}
         )
 
-    with patch.object(dispatcher, "_build_worker_statuses", wraps=dispatcher._build_worker_statuses) as build:
+    with patch.object(dispatcher, "build_worker_statuses", wraps=dispatcher.build_worker_statuses) as build:
         dispatcher._emit_worker_updates()
 
     assert build.call_count == 1
@@ -293,7 +293,7 @@ def test_a_gpu_workers_row_names_its_vendor_not_the_word_gpu():
     )
     dispatcher = JobDispatcher(pool)
     try:
-        (row,) = dispatcher._build_worker_statuses()
+        (row,) = dispatcher.build_worker_statuses()
     finally:
         dispatcher.shutdown()
 

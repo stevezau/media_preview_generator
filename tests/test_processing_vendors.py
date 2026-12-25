@@ -290,7 +290,7 @@ class TestPlexProcessorRecentlyAdded:
         item.addedAt = datetime.fromtimestamp(_time.time())
         item.locations = ["/r/recent.mkv"]
 
-        with patch("media_preview_generator.processing.plex.PlexServer") as klass:
+        with patch("media_preview_generator.servers.plex.PlexServer") as klass:
             instance = MagicMock()
             klass.return_value = instance
             plex_obj = MagicMock()
@@ -324,7 +324,7 @@ class TestPlexProcessorRecentlyAdded:
         item.locations = ["/r/Multi - 2160p.mkv", "/r/Multi - 1080p.mkv"]
         section.search.return_value = [item]
 
-        with patch("media_preview_generator.processing.plex.PlexServer") as klass:
+        with patch("media_preview_generator.servers.plex.PlexServer") as klass:
             klass.return_value.connect.return_value.library.sections.return_value = [section]
             items = list(PlexProcessor().scan_recently_added(cfg, lookback_hours=1))
 
@@ -353,7 +353,7 @@ class TestPlexProcessorRecentlyAdded:
         section.METADATA_TYPE = "movie"
         section.search.return_value = [movie]
 
-        with patch("media_preview_generator.processing.plex.PlexServer") as klass:
+        with patch("media_preview_generator.servers.plex.PlexServer") as klass:
             plex_obj = MagicMock()
             plex_obj.library.sections.return_value = [section]
             klass.return_value.connect.return_value = plex_obj
@@ -390,7 +390,7 @@ class TestPlexRecentlyAddedPhotoLibraries:
         clip.addedAt = datetime.fromtimestamp(time.time())
         clip.locations = ["/r/phone/IMG_0001.mp4"]
 
-        with patch("media_preview_generator.processing.plex.PlexServer") as klass:
+        with patch("media_preview_generator.servers.plex.PlexServer") as klass:
             plex_obj = klass.return_value.connect.return_value
             plex_obj.library.sections.return_value = [photos]
             plex_obj.fetchItems.return_value = [clip]
@@ -416,7 +416,7 @@ class TestPlexRecentlyAddedPhotoLibraries:
         sink = logger.add(lambda m: warnings.append(str(m)), level="WARNING")
         monkeypatch.setattr("media_preview_generator.plex_client.time.sleep", lambda *_: None)
         try:
-            with patch("media_preview_generator.processing.plex.PlexServer") as klass:
+            with patch("media_preview_generator.servers.plex.PlexServer") as klass:
                 plex_obj = klass.return_value.connect.return_value
                 plex_obj.library.sections.return_value = [self._section("5", "photo"), movies]
                 plex_obj.fetchItems.side_effect = RuntimeError("boom")
@@ -431,7 +431,7 @@ class TestPlexRecentlyAddedPhotoLibraries:
     @pytest.mark.parametrize("failing", ["connect", "sections"])
     def test_a_plex_that_cannot_be_asked_is_raised_not_listed_as_empty(self, failing, monkeypatch):
         monkeypatch.setattr("media_preview_generator.plex_client.time.sleep", lambda *_: None)
-        with patch("media_preview_generator.processing.plex.PlexServer") as klass:
+        with patch("media_preview_generator.servers.plex.PlexServer") as klass:
             plex_obj = klass.return_value.connect.return_value
             if failing == "connect":
                 klass.return_value.connect.side_effect = ConnectionError("refused")
@@ -450,7 +450,7 @@ class TestPlexRecentlyAddedPhotoLibraries:
         movies = self._section("2", "movie")
         movies.search.return_value = []
         config = replace(_config("srv-plex", ServerType.PLEX), libraries=saved)
-        with patch("media_preview_generator.processing.plex.PlexServer") as klass:
+        with patch("media_preview_generator.servers.plex.PlexServer") as klass:
             plex_obj = klass.return_value.connect.return_value
             plex_obj.library.sections.return_value = [self._section("5", "photo"), movies]
             assert list(PlexProcessor().scan_recently_added(config, lookback_hours=1)) == []
@@ -487,7 +487,7 @@ class TestRecentlyAddedSkipsPreviewsOffLibraries:
             section.search.return_value = []
             sections.append(section)
 
-        with patch("media_preview_generator.processing.plex.PlexServer") as klass:
+        with patch("media_preview_generator.servers.plex.PlexServer") as klass:
             klass.return_value.connect.return_value.library.sections.return_value = sections
             list(PlexProcessor().scan_recently_added(cfg, lookback_hours=1, library_ids=library_ids))
 

@@ -517,6 +517,8 @@ def _log_webhook_owning_servers(
         owners_per_path: For each webhook path, the servers that own it.
     """
     total = len(owners_per_path)
+    if not total:
+        return  # every path was refused (outside the media folder): nothing is resolved or retried
     if not any(cfg.enabled for cfg in server_configs):
         logger.info("Resolving {} webhook path(s). No servers are set up yet, so ownership isn't checked.", total)
         return
@@ -1796,21 +1798,9 @@ def _run_webhook_paths_phase(
             continue
         owners_per_path.append(owners)
         if not owners:
-            # When no library covers the path BUT the
-            # webhook payload supplied a vendor item-id hint (Plex
-            # ``library.new``, Emby ``ItemAdded``, Jellyfin plugin
-            # webhook all do), the dispatcher's ``_resolve_publishers``
-            # would still honour the hint via the hinted server's
-            # adapter. The orchestrator gate previously fast-skipped
-            # this case → user adds a library, gets a webhook before
-            # our cache refreshes, the very webhook that should
-            # bootstrap the new library silently does nothing.
-            #
-            # Library-cache staleness during library-add → first
-            # webhook silently dropped. Honour the hint: dispatch the
-            # path with the hinted server pinned via item.server_id;
-            # downstream resolver looks up the hinted server's id and
-            # fans out only there.
+            # A server's own item-id hint is enough without a library that covers the path: the cached library
+            # list may be stale (a library was just added), so the path goes to the hinted server, pinned
+            # through ``item.server_id``.
             if not per_path:
                 no_owners.append(path)
                 continue

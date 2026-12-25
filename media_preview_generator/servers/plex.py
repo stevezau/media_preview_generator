@@ -2634,7 +2634,7 @@ class PlexServer(MediaServer):
             if not any(is_optimized_copy(media.get("proxyType"), part.get("file")) for part in media.findall("Part"))
         )
 
-    def parse_webhook(self, payload: dict[str, Any] | bytes, headers: dict[str, str]) -> WebhookEvent | None:
+    def parse_webhook(self, payload: dict[str, Any], headers: dict[str, str]) -> WebhookEvent | None:
         """Normalise a Plex webhook payload to a :class:`WebhookEvent`.
 
         Plex sends multipart form-data with a JSON ``payload`` field; the

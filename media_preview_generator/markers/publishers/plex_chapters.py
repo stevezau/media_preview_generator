@@ -735,7 +735,7 @@ def _context(server: Any, server_config: Any = None, *, reuse_recent: bool = Fal
             f"Couldn't check which Plex server this is for chapter registration ({reason})",
             state=Capability.UNREACHABLE,
         ) from exc
-    config = server_config if server_config is not None else server._server_config
+    config = server_config if server_config is not None else server.server_config
     settings = load_server(getattr(config, "markers", None), "plex")
     backend: AgentClient | LocalChapters
     if settings.agent_enabled:
@@ -760,10 +760,12 @@ def _context(server: Any, server_config: Any = None, *, reuse_recent: bool = Fal
 
 
 def _server_name(server: Any, server_config: Any = None) -> str:
-    config = server_config if server_config is not None else server._server_config
+    config = server_config if server_config is not None else server.server_config
     return str(getattr(config, "name", "") or "")
 
 
+# Not ``RemotePlexDb._feature_call``: the which-Plex check sits before the post, refusals are ``ChapterError``s, and the
+# chapters backend is an ``AgentClient``, not a ``RemotePlexDb``.
 def _remote(
     client: AgentClient, operation: str, machine: str, version: str, *, server_name: str = "", **body: Any
 ) -> dict:

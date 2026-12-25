@@ -248,7 +248,7 @@ class _Live:
     # When (``clock``) a check last found the node refusing the key.
     key_refused_at: float | None = None
     checking: bool = False
-    # Check now asked for the quick access check too: the next check to finish runs it.
+    # Check again asked for the quick access check too: the next check to finish runs it.
     access_wanted: bool = False
     not_visible: deque = field(default_factory=lambda: deque(maxlen=64))
     access_problem: str = ""

@@ -13,7 +13,7 @@ from ...config import split_library_selectors
 from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LABELS, JOB_KINDS
 from ...job_sources import source_label, source_words
 from ...markers.external_ids import EPISODE_CODE_RE
-from ...results_versions.registry import redo_scope
+from ...results_versions.registry import HEAD_WARNING_KEY, redo_scope
 from ...scan_filters import FILTER_CONFIG_KEYS, normalize_scan_filter_config
 from ..auth import (
     TokenNotSavedError,
@@ -1594,7 +1594,7 @@ def get_worker_statuses():
 def _get_dispatcher_worker_statuses():
     """Query the global dispatcher's pool for current worker statuses.
 
-    When a dispatcher exists, delegates to its ``_build_worker_statuses()``
+    When a dispatcher exists, delegates to its ``build_worker_statuses()``
     (which acquires the progress lock for thread safety).  When no pool
     exists yet (before the first job), builds synthetic idle entries from
     the saved config so the UI always shows the configured workers.
@@ -1608,7 +1608,7 @@ def _get_dispatcher_worker_statuses():
 
         dispatcher = get_dispatcher()
         if dispatcher is not None:
-            return dispatcher._build_worker_statuses()
+            return dispatcher.build_worker_statuses()
     except Exception:
         logger.opt(exception=True).debug("Could not get dispatcher worker statuses")
         return []
@@ -1636,7 +1636,7 @@ def _build_idle_workers_from_config():
 
     gpus = {info.get("device"): info for info in ensure_gpu_cache() if info.get("status") != "failed"}
 
-    # Mirror the dispatcher's _build_worker_statuses() idle-branch contract
+    # Mirror the dispatcher's build_worker_statuses() idle-branch contract
     # so the synthesised idle list (used before any pool exists) has the
     # SAME key set as live dispatcher rows. Without this, a regression that
     # drops a field from one path but not the other would silently flip
@@ -1740,6 +1740,8 @@ def _per_run_config_keys() -> tuple[str, ...]:
         "chain_attempt",
         # What the old Check servers run listed: a Re-run lists it again.
         LISTING_CONFIG_KEY,
+        # The first run's own warning.
+        HEAD_WARNING_KEY,
     )
 
 

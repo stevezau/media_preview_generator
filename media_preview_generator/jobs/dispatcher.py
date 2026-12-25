@@ -2230,7 +2230,7 @@ class JobDispatcher:
             throttle_ok = now - tracker._last_worker_update >= 1.0
             if tracker.worker_callback and (throttle_ok or state_changed):
                 if worker_statuses is None:
-                    worker_statuses = self._build_worker_statuses()
+                    worker_statuses = self.build_worker_statuses()
                 tracker.worker_callback(worker_statuses)
                 tracker._last_worker_update = now
         # Save the new state for the next loop iteration's diff.
@@ -2414,7 +2414,7 @@ class JobDispatcher:
                 fraction += pct / 100.0
         return fraction
 
-    def _build_worker_statuses(self) -> list[dict]:
+    def build_worker_statuses(self) -> list[dict]:
         """Build the worker status list for the worker_callback.
 
         A worker on a node is named ``"<node> · <label>"`` and numbered among that node's own workers, so this app's
