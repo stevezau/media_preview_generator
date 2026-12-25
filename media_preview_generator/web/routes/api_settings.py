@@ -27,6 +27,7 @@ from ..auth import api_token_required, login_required, setup_or_auth_required
 from ..config_backup import (
     FULL_BACKUP_JSON_FILES,
     MARKERS_DB,
+    NEWER_VERSION_MESSAGE,
     BackupRejected,
     extract_full_backup,
     write_full_backup,
@@ -1876,10 +1877,7 @@ def _restore_refusal(name: str, path: str, settings: Any) -> str:
         return _UNREADABLE_BACKUP
     version = data.get("_schema_version", 1) if name == "settings.json" else 1
     if isinstance(version, int) and version > _CURRENT_SCHEMA_VERSION:
-        return (
-            "This backup was saved by a newer version of the app, and this version can't read all of it. Nothing "
-            "was changed. Update the app, then restore it."
-        )
+        return NEWER_VERSION_MESSAGE
     if name == "setup_state.json" and settings.is_setup_complete():
         return "Setup is already finished, and this backup would start it again. Nothing was changed."
     return ""
