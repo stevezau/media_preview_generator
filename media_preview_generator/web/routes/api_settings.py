@@ -136,9 +136,8 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
     The Setup Wizard and the legacy Settings page both POST flat
     ``plex_url`` / ``plex_token`` / ``plex_name`` /
     ``selected_libraries`` / ``path_mappings`` / ``exclude_paths`` / ``plex_config_folder`` keys.
-    The multi-server refactor stops persisting those at the top level and
-    instead writes them into the first Plex entry of the ``media_servers``
-    list — the single source of truth every reader already prefers.
+    They are saved into the first Plex entry of the ``media_servers`` list, the one
+    place every reader looks for them, and never as top-level keys.
 
     Returns a tuple of:
 
@@ -160,8 +159,7 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
     - ``plex_name`` names the entry only when the save creates it or changes its URL.
     - When no Plex entry exists yet (fresh install, completing the
       Setup Wizard), a new entry is created with a UUID id matching
-      the shape of every other server in ``media_servers`` (the legacy
-      ``plex-default`` slug was retired by the v12 schema migration).
+      the shape of every other server in ``media_servers``.
     - Per-library toggles in the existing ``media_servers[0].libraries``
       list are preserved when ``selected_libraries`` is updated; only
       the ``enabled`` flag is recomputed from the new selection.
@@ -1223,12 +1221,8 @@ def validate_plex_config_folder():
 
     resolved = _safe_resolve_within(path, PLEX_DATA_ROOT)
     if resolved is None:
-        # Path is outside PLEX_DATA_ROOT (defaults to /plex). The previous
-        # message ("Path is outside the allowed Plex data root") was
-        # confusing — users on /setup don't know what the "allowed root"
-        # is or how to fix it. Disambiguate based on whether the typed
-        # path actually exists on disk so we can suggest the right Docker
-        # bind, and tell them they need to mount the folder at /plex.
+        # A folder that exists and a path that doesn't get different messages, so each names the Docker mount that
+        # would fix it: the folder has to be mounted at PLEX_DATA_ROOT (/plex).
         canonical_root = os.path.realpath(PLEX_DATA_ROOT)
         try:
             probe_resolved = os.path.realpath(path)
