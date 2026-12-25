@@ -3,7 +3,6 @@ import subprocess
 import sys
 import threading
 from datetime import UTC, datetime, timedelta
-from unittest.mock import patch
 
 import pytest
 
@@ -1669,18 +1668,7 @@ class TestDurationRemeasured:
         assert store.evidence_version(rec.id, Source.CHAPTERS) == 7
         assert len(store.get_evidence(rec.id)) == 0
 
-    def test_a_stamp_from_the_first_rule_is_not_current(self, store):
-        rec = store.upsert_file(_ident(), duration_ms=1, season_key=None, is_movie=False)
-        with patch("media_preview_generator.markers.store.DURATION_REMEASURE_VERSION", 1):
-            store.mark_duration_remeasured(rec.id)
-
-        assert duration_remeasured(store, rec.id) is False
-        assert store.duration_remeasure_stamp(rec.id) == 1
-        store.mark_duration_remeasured(rec.id)
-        assert duration_remeasured(store, rec.id) is True
-        assert store.duration_remeasure_stamp(rec.id) == 2
-
-    def test_the_season_step_stamps_a_new_file_and_leaves_a_stored_one_to_the_repair(self, store):
+    def test_the_season_step_stamps_a_new_file_and_not_a_stored_one(self, store):
         member = {"duration_ms": 5, "season_key": "/m", "chapters": [], "chapter_version": 1, "frame_rate": None}
         fresh = _ident()
         store.record_member(fresh, **member)
