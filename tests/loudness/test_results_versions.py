@@ -103,18 +103,42 @@ def test_what_the_app_writes_is_recorded_with_its_version_and_fingerprint(ctx, d
     }
 
 
-def test_replace_stored_refused_on_remote_database():
+def test_a_row_plex_measures_again_during_a_redo_is_left_alone(ctx, db, media, monkeypatch):  # noqa: F811
+    _plex_analysed_item(db)
+    part_hash = _part_hash(db)
+    measured.record("plex1", part_hash, 1, "aac", 1, fingerprint=_fingerprint_of_row(db, 11))
+    monkeypatch.setattr(registry, "LOUDNESS_VERSION", 2)
+    ctx.redo_older = True
+    db.verify_streams = MagicMock()
+    plexs = {**FIELDS, "ln:loudness": "-19.5"}
+
+    def plex_measures_it_meanwhile(*args, **kwargs):
+        plex_db.write_stream(db, 11, plexs, deadline=1e12, replace_own=_fingerprint_of_row(db, 11))
+        return MEASURED
+
+    outcome, _mark_item = _run_with(
+        db, ctx, media, run_many=AssertionError("one stream"), run=plex_measures_it_meanwhile
+    )
+
+    assert outcome.outcome_key != job.FAILED, outcome.message
+    assert decode_extra_data(_streams(db)[11])[0]["ln:loudness"] == "-19.5"
+
+
+def test_replace_own_refused_on_remote_database():
     node = MagicMock()
     with pytest.raises(PublishError, match="can't replace stored loudness"):
-        plex_db.write_stream(node, 11, FIELDS, deadline=1e12, replace_stored=True)
+        plex_db.write_stream(node, 11, FIELDS, deadline=1e12, replace_own="their-values")
     node.write_stream.assert_not_called()
 
 
-def test_write_stream_replace_stored_keeps_other_fields_and_undo_log(db, tmp_path):  # noqa: F811
+def test_write_stream_replace_own_keeps_other_fields_and_undo_log(db, tmp_path):  # noqa: F811
     plex_db.write_stream(db, 11, FIELDS, deadline=1e12)
     measured_again = {**FIELDS, "ln:loudness": "-21.75"}
     assert plex_db.write_stream(db, 11, measured_again, deadline=1e12) is False
-    assert plex_db.write_stream(db, 11, measured_again, deadline=1e12, replace_stored=True) is True
+    # A row holding other values than the ones being redone was measured again meanwhile: left alone.
+    assert plex_db.write_stream(db, 11, measured_again, deadline=1e12, replace_own="other-values") is False
+    own = _fingerprint_of_row(db, 11)
+    assert plex_db.write_stream(db, 11, measured_again, deadline=1e12, replace_own=own) is True
 
     now = decode_extra_data(_extra(db._path(), 11))[0]
     assert now["ln:loudness"] == "-21.75"
@@ -126,7 +150,9 @@ def test_write_stream_replace_stored_keeps_other_fields_and_undo_log(db, tmp_pat
 def test_item_stays_marked_after_redo(db):  # noqa: F811
     _plex_analysed_item(db)
     assert plex_db.mark_item(db, 1, deadline=1e12) is True
-    plex_db.write_stream(db, 11, {**FIELDS, "ln:loudness": "-20"}, deadline=1e12, replace_stored=True)
+    plex_db.write_stream(
+        db, 11, {**FIELDS, "ln:loudness": "-20"}, deadline=1e12, replace_own=_fingerprint_of_row(db, 11)
+    )
     assert plex_db.mark_item(db, 1, deadline=1e12) is False
     assert decode_extra_data(_item_extra(db))[0]["ln:loudnessAnalysisVersion"] == "0.02"
 
@@ -198,7 +224,9 @@ def test_a_stream_plex_measured_again_is_plexs_and_its_record_is_dropped(ctx, db
     _plex_analysed_item(db)
     part_hash = _part_hash(db)
     measured.record("plex1", part_hash, 1, "aac", 1, fingerprint=_fingerprint_of_row(db, 11))
-    plex_db.write_stream(db, 11, {**FIELDS, "ln:loudness": "-19.5"}, deadline=1e12, replace_stored=True)
+    plex_db.write_stream(
+        db, 11, {**FIELDS, "ln:loudness": "-19.5"}, deadline=1e12, replace_own=_fingerprint_of_row(db, 11)
+    )
     monkeypatch.setattr(registry, "LOUDNESS_VERSION", 2)
     ctx.redo_older = True
 

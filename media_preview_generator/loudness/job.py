@@ -695,7 +695,10 @@ class _ServerRun:
                         source=source,
                         cancel_check=self.cancel_check,
                         replace_silent=has_silent_loudness(stream.extra_data),
-                        replace_stored=stream.id in self.redo,
+                        # What the row held when the redo was decided, which was the app's own (``_redo_older_stream``).
+                        replace_own=measured.fingerprint(decode_extra_data(stream.extra_data)[0])
+                        if stream.id in self.redo
+                        else None,
                     ):
                         self.written += 1
                         written.append(stream)

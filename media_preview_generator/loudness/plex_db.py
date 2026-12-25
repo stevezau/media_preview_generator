@@ -427,10 +427,10 @@ def write_stream(
     source: SourceFingerprint | None = None,
     cancel_check: Callable[[], bool] | None = None,
     replace_silent: bool = False,
-    replace_stored: bool = False,
+    replace_own: str | None = None,
 ) -> bool:
     """Add ``fields`` to one stream's extra_data, keeping its other fields, unless it already has loudness (other than
-    ``-inf`` with ``replace_silent``, or any with ``replace_stored``).
+    ``-inf`` with ``replace_silent``, or the values ``replace_own`` names).
 
     Args:
         db: The server's Plex database (through its Plex database node, the same function runs there).
@@ -442,8 +442,9 @@ def write_stream(
         cancel_check: Checked again inside the transaction before changing the row.
         replace_silent: Also replace loudness the row holds when it is ``-inf`` (``has_silent_loudness``): a stream
             measured again over its whole length. Only a local database does this.
-        replace_stored: Replace any loudness the row holds: a stream an earlier version of this app measured, redone
-            on request. Only a local database does this.
+        replace_own: ``measured.fingerprint`` of the values this app wrote and is redoing on request. The row is
+            replaced only while it still holds them: one Plex measured again meanwhile is Plex's. Only a local
+            database does this.
 
     Returns:
         True when written; False when the stream already had loudness (Plex, or another job, got there first).
@@ -455,11 +456,13 @@ def write_stream(
     if set(fields) != MEASUREMENT_FIELDS | {VERSION_FIELD} or not has_analysis(encode_extra_data(fields)):
         raise PublishError("Refusing an incomplete loudness measurement")
     if not isinstance(db, LocalPlexDb):
-        if replace_silent or replace_stored:
+        if replace_silent or replace_own is not None:
             raise PublishError("A Plex database node can't replace stored loudness")
         return db.write_stream(
             stream_id, fields, deadline=deadline, expected=expected, source=source, cancel_check=cancel_check
         )
+    from .measured import fingerprint  # lazy: ``measured`` imports this module
+
     committed = False
     try:
         with db._database(read_only=False, deadline=deadline) as conn:
@@ -481,7 +484,10 @@ def write_stream(
                     raise PublishError(f"Plex's audio stream {stream_id} is gone")
                 before = row[0]
                 existing, url_form = decode_extra_data(before)
-                if has_analysis(before) and not (replace_stored or (replace_silent and has_silent_loudness(before))):
+                replaceable = (replace_own is not None and fingerprint(existing) == replace_own) or (
+                    replace_silent and has_silent_loudness(before)
+                )
+                if has_analysis(before) and not replaceable:
                     conn.execute("ROLLBACK")
                     return False
                 if cancel_check and cancel_check():
