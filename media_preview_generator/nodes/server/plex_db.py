@@ -976,9 +976,10 @@ def _add_voice_routes(bp: Blueprint, role: PlexDbRole) -> None:
             elif operation == "check":
                 result["report"] = plex_remote.report_to_json(voice.capability(deadline=deadline))
             elif operation == "parts":
-                parts, in_plex = voice_db.read_parts(voice, args["plex_paths"], deadline=deadline)
+                parts = voice_db.read_parts(voice, args["plex_paths"], deadline=deadline)
                 result["parts"] = [voice_db.part_to_json(part) for part in parts]
-                result["in_plex"] = in_plex
+                # Apps before this answer refuse it without the flag.
+                result["in_plex"] = bool(parts)
             elif operation == "blob_ids":
                 result["part_ids"] = sorted(voice_db.blob_part_ids(voice, deadline=deadline))
             else:

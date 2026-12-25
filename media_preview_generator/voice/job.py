@@ -237,8 +237,8 @@ def _lookup(ctx: VoiceContext, cfg: ServerConfig, path: str) -> tuple[dict | Non
             return server_row(cfg, status, why), []
         plex_paths = apply_inverse_path_mappings(path, cfg.path_mappings or [])
         deadline = time.monotonic() + BUSY_TIMEOUT_S
-        parts, in_plex = read_voice_parts(db, plex_paths, deadline=deadline)
-        if not in_plex:
+        parts = read_voice_parts(db, plex_paths, deadline=deadline)
+        if not parts:
             if is_extra(path):
                 return server_row(cfg, SKIPPED, EXTRAS_NOT_ANALYSED), []
             return server_row(cfg, NOT_IN_LIBRARY, "Plex hasn't added this file yet"), []

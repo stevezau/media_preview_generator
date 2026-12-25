@@ -84,7 +84,7 @@ class LocalVoiceDb(LocalPlexDb):
         if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
             raise PublishError(self.WAL_REFUSAL, state=Capability.NEEDS_LOCAL_DB)
 
-    def read_parts(self, plex_paths: list[str], *, deadline: float) -> tuple[list[VoicePart], bool]:
+    def read_parts(self, plex_paths: list[str], *, deadline: float) -> list[VoicePart]:
         """``plex_db.read_parts`` on this database."""
         return read_parts(self, plex_paths, deadline=deadline)
 
@@ -142,18 +142,13 @@ class LocalVoiceDb(LocalPlexDb):
             yield library, blobs
 
     @contextmanager
-    def _blobs_database(self, *, read_only: bool, deadline: float) -> Iterator[sqlite3.Connection]:
-        """A connection to ``blobs.db``, which a write opens only while both files pass ``file_checks``.
+    def _blobs_database(self, *, deadline: float) -> Iterator[sqlite3.Connection]:
+        """A read-only connection to ``blobs.db``; writes go through ``_write_connections``.
 
         Raises:
-            PublishError: A file isn't ready, or ``blobs.db`` isn't in WAL mode.
+            PublishError: ``blobs.db`` isn't in WAL mode.
         """
-        if not read_only:
-            report = self.file_checks(deadline=deadline)
-            if not report.ready:
-                failure = DatabaseBusyError if report.details.get("db_busy") else PublishError
-                raise failure(report.message, state=report.state)
-        with self.blobs._database(read_only=read_only, deadline=deadline) as conn:
+        with self.blobs._database(read_only=True, deadline=deadline) as conn:
             self._require_wal(conn)
             yield conn
 
@@ -376,18 +371,18 @@ def _check_schema_for_read(db: LocalVoiceDb, conn: sqlite3.Connection) -> None:
     getattr(db, "check_schema_for_read", check_schema)(conn)
 
 
-def read_parts(db: LocalVoiceDb, plex_paths: list[str], *, deadline: float) -> tuple[list[VoicePart], bool]:
+def read_parts(db: LocalVoiceDb, plex_paths: list[str], *, deadline: float) -> list[VoicePart]:
     """The live parts at these paths (as Plex names them), with their audio tracks and voice activity mark.
 
     Returns:
-        The parts, and whether Plex has a live part there at all. A part of another type than movie or episode comes
-        back with its ``metadata_type`` set; the job skips it.
+        The parts; empty when Plex has no live part there. A part of another type than movie or episode comes back
+        with its ``metadata_type`` set; the job skips it.
 
     Raises:
         PublishError: The database couldn't be read or isn't the tested schema.
     """
     if not plex_paths:
-        return [], False
+        return []
     marks = ",".join("?" * len(plex_paths))
     try:
         with db._database(read_only=True, deadline=deadline) as conn:
@@ -395,13 +390,13 @@ def read_parts(db: LocalVoiceDb, plex_paths: list[str], *, deadline: float) -> t
             parts = _parts(conn, f"mp.file IN ({marks})", plex_paths)
     except sqlite3.Error as exc:
         raise publish_error_from_sqlite(exc) from exc
-    return parts, bool(parts)
+    return parts
 
 
 def blob_part_ids(db: LocalVoiceDb, *, deadline: float) -> frozenset[int]:
     """The ids of the parts that have a voice activity blob, in one query."""
     try:
-        with db._blobs_database(read_only=True, deadline=deadline) as conn:
+        with db._blobs_database(deadline=deadline) as conn:
             check_blobs_schema(conn)
             rows = conn.execute(
                 "SELECT linked_id FROM blobs WHERE linked_type = ? AND blob_type = ?",
@@ -611,7 +606,7 @@ def _write_both(
 
 def _read_back(db: LocalVoiceDb, part_id: int, blob: bytes, deadline: float) -> str | None:
     """What Plex's database doesn't show of the write, or None when it shows all of it."""
-    with db._blobs_database(read_only=True, deadline=deadline) as conn:
+    with db._blobs_database(deadline=deadline) as conn:
         row = _blob_row(conn, part_id)
     if row is None or row[1] != blob:
         return "Plex's database doesn't hold the voice activity blob just written"
@@ -667,7 +662,7 @@ def write_part(
         with db._database(read_only=True, deadline=deadline) as conn:
             _check_schema_for_read(db, conn)
             current = _same_part(_read_part(conn, part_id), expected)
-        with db._blobs_database(read_only=True, deadline=deadline) as conn:
+        with db._blobs_database(deadline=deadline) as conn:
             check_blobs_schema(conn)
             existing = _blob_row(conn, part_id)
         if _already_done(current, existing, replace_own):

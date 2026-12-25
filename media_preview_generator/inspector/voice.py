@@ -79,9 +79,7 @@ def _server_voice(
     try:
         db = create_voice_db(cfg, server)
         deadline = time.monotonic() + _DB_WAIT_S
-        voice_parts, _ = read_voice_parts(
-            db, [part.get("file") or "" for _media, part in found.parts], deadline=deadline
-        )
+        voice_parts = read_voice_parts(db, [part.get("file") or "" for _media, part in found.parts], deadline=deadline)
         blobs = read_blob_part_ids(db, deadline=deadline)
         records = written.read_records()
         database = {str(part.part_id): _database_facts(cfg.id, part, blobs, records) for part in voice_parts}

@@ -24,7 +24,7 @@ from media_preview_generator.voice import plex_db as voice_db
 from media_preview_generator.voice.guard import RemoteVoiceDb, VoicePlexDb
 from tests.markers.test_plex_db_publisher import _mountinfo
 from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app
-from tests.voice.conftest import FILE, FIXTURES, _build, make_blob, query
+from tests.voice.conftest import FILE, build_plex_folder, make_blob, query
 
 MACHINE = "plex-a"
 VERSION = "1.43.6.11212-abc123"
@@ -44,28 +44,8 @@ def plex_holds_the_database(monkeypatch):
 
 
 def _plex_folder(root: Path) -> Path:
-    """A Plex config folder with one movie part (id 1): Japanese then English audio, in a library and blobs db."""
-    folder = root / "Plex Media Server"
-    lib, blobs = Path(plex_db.plex_db_path(str(folder))), Path(plex_db.plex_blobs_db_path(str(folder)))
-    _build(lib, FIXTURES / "markers/plex_schema_1_43.sql", FIXTURES / "voice/plex_voice_schema_1_43_6.sql")
-    _build(blobs, FIXTURES / "voice/plex_blobs_schema_1_43_6.sql")
-    conn = sqlite3.connect(lib)
-    conn.execute("INSERT INTO metadata_items (id, metadata_type, title) VALUES (1, 1, 'Film')")
-    conn.execute("INSERT INTO media_items (id, metadata_item_id, duration) VALUES (1, 1, 10500)")
-    conn.execute(
-        "INSERT INTO media_parts (id, media_item_id, file, hash, size, updated_at) VALUES (1, 1, ?, 'abc', 4096, 1000)",
-        (FILE,),
-    )
-    conn.executemany(
-        'INSERT INTO media_streams (id, stream_type_id, "index", codec, language, media_part_id, media_item_id) '
-        "VALUES (?, ?, ?, ?, ?, 1, 1)",
-        [(11, 2, 1, "aac", "ja"), (12, 2, 2, "ac3", "en"), (21, 3, 3, "srt", "en")],
-    )
-    conn.execute("INSERT INTO accounts (id, name, default_audio_language) VALUES (1, 'owner', 'en')")
-    conn.commit()
-    conn.close()
-    (folder / "Preferences.xml").write_text(f'<Preferences ProcessedMachineIdentifier="{MACHINE}"/>')
-    return folder
+    """A Plex config folder with one movie part (``tests.voice.conftest.build_plex_folder``)."""
+    return build_plex_folder(root / "Plex Media Server", machine_identifier=MACHINE)
 
 
 @pytest.fixture
@@ -106,11 +86,11 @@ def test_each_operation_round_trip(node, folder, tmp_path):
     assert db.file_checks(deadline=_deadline()).state is Capability.READY
     assert db.capability(deadline=_deadline()).state is Capability.READY
 
-    parts, in_plex = db.read_parts([FILE, "/other.mkv"], deadline=_deadline())
-    local_parts, _ = voice_db.read_parts(_local(folder, tmp_path), [FILE], deadline=_deadline())
-    assert in_plex is True and parts == local_parts
-    assert [track.language for track in parts[0].tracks] == ["ja", "en"]
-    assert db.read_parts(["/other.mkv"], deadline=_deadline()) == ([], False)
+    parts = db.read_parts([FILE, "/other.mkv"], deadline=_deadline())
+    local_parts = voice_db.read_parts(_local(folder, tmp_path), [FILE], deadline=_deadline())
+    assert parts == local_parts
+    assert [track.language for track in parts[0].tracks] == ["ja", "en-US"]
+    assert db.read_parts(["/other.mkv"], deadline=_deadline()) == []
 
     assert db.blob_part_ids(deadline=_deadline()) == frozenset()
     blob = make_blob()
@@ -118,7 +98,7 @@ def test_each_operation_round_trip(node, folder, tmp_path):
     assert db.blob_part_ids(deadline=_deadline()) == frozenset({1})
     assert query(Path(plex_db.plex_blobs_db_path(str(folder))), "SELECT blob FROM blobs") == [(blob,)]
     # A second write finds the part done and changes nothing.
-    done, _ = db.read_parts([FILE], deadline=_deadline())
+    done = db.read_parts([FILE], deadline=_deadline())
     assert db.write_part(1, make_blob(speech=(5,)), deadline=_deadline(), expected=done[0]) is False
     assert query(Path(plex_db.plex_blobs_db_path(str(folder))), "SELECT blob FROM blobs") == [(blob,)]
     assert {
@@ -137,7 +117,7 @@ def test_unknown_operation_400(node):
 
 def test_a_changed_source_is_refused_with_its_own_type(node, folder):
     db, _ = _remote(node)
-    parts, _ = db.read_parts([FILE], deadline=_deadline())
+    parts = db.read_parts([FILE], deadline=_deadline())
     conn = sqlite3.connect(plex_db.plex_db_path(str(folder)))
     conn.execute("UPDATE media_parts SET hash = 'replaced' WHERE id = 1")
     conn.commit()
@@ -166,7 +146,7 @@ def test_a_write_for_another_plex_is_refused(node, folder):
 
 def _write_body(node, **changes) -> dict:
     db, _ = _remote(node)
-    part = db.read_parts([FILE], deadline=_deadline())[0][0]
+    part = db.read_parts([FILE], deadline=_deadline())[0]
     body = {
         "part_id": 1,
         "blob_b64": base64.b64encode(make_blob()).decode(),
@@ -177,10 +157,10 @@ def _write_body(node, **changes) -> dict:
 
 
 def test_oversize_blob_refused(node, folder):
-    for size in (voice_db_max() + 1, 4 * voice_db_max()):
+    for size, status in ((voice_db_max() + 1, 400), (4 * voice_db_max(), 413)):
         body = _write_body(node, blob_b64=base64.b64encode(b"\0" * size).decode())
         answer = _post(node, "write", body)
-        assert answer.status_code in (400, 413), size
+        assert answer.status_code == status, size
     assert query(Path(plex_db.plex_blobs_db_path(str(folder))), "SELECT count(*) FROM blobs") == [(0,)]
 
 
@@ -234,10 +214,10 @@ def test_write_order_same_as_local(node, folder, tmp_path):
         conn.close()
     blob = make_blob()
     remote, _ = _remote(node)
-    parts, _ = remote.read_parts([FILE], deadline=_deadline())
+    parts = remote.read_parts([FILE], deadline=_deadline())
     assert remote.write_part(1, blob, deadline=_deadline(), expected=parts[0]) is True
     local = _local(other, tmp_path)
-    local_parts, _ = voice_db.read_parts(local, [FILE], deadline=_deadline())
+    local_parts = voice_db.read_parts(local, [FILE], deadline=_deadline())
     assert voice_db.write_part(local, 1, blob, deadline=_deadline(), expected=local_parts[0]) is True
 
     def state(path: Path) -> tuple:
@@ -265,7 +245,7 @@ def test_an_old_node_is_never_sent_a_voice_request(node):
 def test_a_read_back_problem_reaches_the_app_as_written_but_unconfirmed(node, folder, monkeypatch):
     monkeypatch.setattr(voice_db, "_read_back", lambda *a, **k: "Plex's database doesn't show the mark")
     remote, _ = _remote(node)
-    parts, _ = remote.read_parts([FILE], deadline=_deadline())
+    parts = remote.read_parts([FILE], deadline=_deadline())
     with pytest.raises(voice_db.WrittenUnconfirmed, match="doesn't show the mark"):
         remote.write_part(1, make_blob(), deadline=_deadline(), expected=parts[0])
     assert len(query(Path(plex_db.plex_blobs_db_path(str(folder))), "SELECT blob FROM blobs")) == 1
@@ -274,7 +254,7 @@ def test_a_read_back_problem_reaches_the_app_as_written_but_unconfirmed(node, fo
 def test_a_busy_slice_leaves_plex_databases_unchanged(node, folder, monkeypatch):
     monkeypatch.setattr(voice_db, "_swap_blob", lambda *a, **k: pytest.fail("blobs.db written while busy"))
     remote, _ = _remote(node)
-    parts, _ = remote.read_parts([FILE], deadline=_deadline())
+    parts = remote.read_parts([FILE], deadline=_deadline())
     holder = sqlite3.connect(plex_db.plex_db_path(str(folder)), isolation_level=None)
     holder.execute("BEGIN IMMEDIATE")
     try:

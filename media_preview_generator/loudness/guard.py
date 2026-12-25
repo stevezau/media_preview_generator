@@ -56,7 +56,7 @@ BUSY_SLICE_PAUSE_S = 0.4
 LOUDNESS_AGENT_VERSION = "1.2.0"
 
 
-def _recent(proven_at: float | None) -> bool:
+def recent(proven_at: float | None) -> bool:
     """Whether a proof made then still holds for a read.
 
     Checks run on several threads and any of them clears a stamp to prove it again, so a caller hands over the value it
@@ -119,7 +119,7 @@ class LoudnessPlexDb(LocalPlexDb):
         super().__init__(lambda: plex_db_path(folder), label=label, mountinfo_path=mountinfo_path)
 
     def _identity(self, *, trust_recent: bool = False) -> None:
-        if trust_recent and _recent(self._identity_proven_at):
+        if trust_recent and recent(self._identity_proven_at):
             return
         self._identity_proven_at = None
         machine, version = self._read_identity()
@@ -135,7 +135,7 @@ class LoudnessPlexDb(LocalPlexDb):
 
     def check_schema_for_read(self, conn: sqlite3.Connection) -> None:
         """``check_schema`` for a read, skipped when it passed in the last ``TRUST_S``."""
-        if _recent(self._schema_proven_at):
+        if recent(self._schema_proven_at):
             return
         self._schema_proven_at = None
         check_schema(conn)
@@ -326,7 +326,7 @@ class RemoteNodeDb:
         self._read: tuple[object, object] = (None, None)
 
     def _identity(self, *, trust_recent: bool = False) -> tuple[object, object]:
-        if trust_recent and _recent(self._identity_read_at):
+        if trust_recent and recent(self._identity_read_at):
             return self._read
         self._identity_read_at = None
         self._read = plex_identity(self.server)
