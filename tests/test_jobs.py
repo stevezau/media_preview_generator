@@ -211,6 +211,28 @@ class TestLogRetentionEnforcement:
         assert not os.path.isfile(orphan_path)
 
 
+class _ScanCountingDict(dict):
+    """The job table, counting every pass made over it, however the pass is written."""
+
+    scans = 0
+
+    def __iter__(self):
+        self.scans += 1
+        return super().__iter__()
+
+    def keys(self):
+        self.scans += 1
+        return super().keys()
+
+    def items(self):
+        self.scans += 1
+        return super().items()
+
+    def values(self):
+        self.scans += 1
+        return super().values()
+
+
 class TestLogFileCleanup:
     """Log files are removed when jobs are deleted or cleared."""
 
@@ -356,22 +378,13 @@ class TestClearCompletedJobsRetryChains:
                 jm.start_job(job.id)
                 jm.complete_job(job.id)
 
-        from media_preview_generator.web import jobs as jobs_mod
+        jm._jobs = _ScanCountingDict(jm._jobs)
 
-        real_parent_id_of = jobs_mod._retry_parent_id_of
-        lookups = 0
-
-        def counting_parent_id_of(job):
-            nonlocal lookups
-            lookups += 1
-            return real_parent_id_of(job)
-
-        with patch.object(jobs_mod, "_retry_parent_id_of", counting_parent_id_of):
-            cleared = jm.clear_completed_jobs()
+        cleared = jm.clear_completed_jobs()
 
         assert cleared == 600
-        # A per-job scan of every other job would be 600 * 600 lookups.
-        assert lookups <= 10 * 600
+        # One pass to group retry rows under their head, one to pick what to clear: not one per job.
+        assert jm._jobs.scans <= 2
 
 
 class TestRetentionTimer:
