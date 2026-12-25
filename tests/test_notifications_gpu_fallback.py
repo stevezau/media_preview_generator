@@ -113,7 +113,6 @@ class TestGpuKeepsFailingNotification:
             "CPU (slower). Last reason: hevc not supported. Check the GPU driver on Tower &lt;box&gt;, then Rescan "
             "GPUs on its Nodes page.</p>"
         )
-        assert "Settings → GPU" not in card["body_html"]
         assert card["action"] == {"href": "/nodes#node-n1", "label": "Open node"}
 
     def test_a_node_gpu_card_still_shows_when_the_node_is_gone(self, monkeypatch):
