@@ -11,6 +11,8 @@ import base64
 
 import pytest
 
+from tests.sign_in import sign_in
+
 pytestmark = pytest.mark.journey
 
 
@@ -50,8 +52,7 @@ def test_two_wrong_headers_are_rejected(client):
 
 def test_a_signed_in_session_is_not_refused_for_a_wrong_header(client):
     """A stale token saved in another tab must not sign the dashboard out."""
-    with client.session_transaction() as session:
-        session["authenticated"] = True
+    sign_in(client)
 
     response = client.get("/api/jobs", headers={"X-Auth-Token": WRONG_TOKEN})
 
