@@ -314,6 +314,13 @@ def test_file_without_audio_gives_an_empty_fingerprint():
         assert fpmod.compute_fingerprint("/m/a.mkv", 60_000, ffmpeg="ffmpeg").size == 0
 
 
+def test_an_ffmpeg_setpriv_could_not_start_is_the_machines_fault_not_the_files():
+    err = b"setpriv: failed to execute /usr/bin/ffmpeg: No such file or directory\n"
+    with patch.object(fpmod.subprocess, "Popen", return_value=_proc(stderr=err, returncode=127)):
+        with pytest.raises(fpmod.FingerprintStartError, match="No such file or directory"):
+            fpmod.compute_fingerprint("/m/a.mkv", 60_000, ffmpeg="ffmpeg")
+
+
 _NO_DECODER = (
     b"[aist#0:1/none @ 0x638d4dda6140] Decoding requested, but no decoder found for: none\n"
     b"Error opening output file -.\n"

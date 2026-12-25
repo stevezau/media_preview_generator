@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 from loguru import logger
 
-from ...utils import dies_with_caller
+from ...utils import dies_with_caller, setpriv_could_not_start
 from ..freeze import Freeze
 from ..fs import gone_from_disk
 from ..locks import KeyedLocks
@@ -471,6 +471,9 @@ def _run_fingerprint(
             reader.join(timeout=_POLL_S)
     if proc.returncode != 0:
         text = (err or b"").decode("utf-8", errors="replace")
+        unstarted = setpriv_could_not_start(proc.returncode, text.splitlines())
+        if unstarted is not None:
+            raise FingerprintStartError(f"Couldn't start ffmpeg to fingerprint {name}: {unstarted}")
         if any(hint in text for hint in _NO_AUDIO_HINTS):
             return np.zeros(0, dtype="<u4")
         if any(hint in text for hint in NO_DECODER_HINTS):
