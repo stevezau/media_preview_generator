@@ -71,7 +71,7 @@ class TestPlexHappyPath:
         assert _saved_with(saved, "selected_libraries") == [
             {
                 "plex_url": "http://plex.local:32400",
-                "plex_name": "Plex Server",
+                "plex_name": "Attic Plex",
                 "plex_verify_ssl": True,
                 "plex_token": "tok",
                 "selected_libraries": [

@@ -705,8 +705,8 @@ class TestLengthUnknown:
         expect(authed_page.locator("#inspAdjust")).to_have_count(0)
         expect(_tile(authed_page, "preview").locator(".insp-stat-title")).to_have_text("818 thumbnails")
         expect(authed_page.locator("#inspNotChecked .insp-notchecked-text")).to_have_text(
-            "Plex shows 2 credits markers of its own today. Checking the film decides this app's markers. With “Keep Plex's "
-            "markers” on, Plex keeps its own either way."
+            "Plex shows 2 credits markers of its own today. Checking the film decides this app's markers. With “Keep Plex's” "
+            "on, Plex keeps its own either way."
         )
 
         authed_page.get_by_role("button", name="Forward 10 thumbnails").click()

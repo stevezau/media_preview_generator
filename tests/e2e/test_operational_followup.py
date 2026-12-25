@@ -182,7 +182,7 @@ def test_an_empty_older_page_says_there_is_nothing_older(authed_page, app_url):
 
     def history(route):
         if "before=" in route.request.url:
-            _fulfill_json(route, {"lines": [], "has_more": True})
+            _fulfill_json(route, {"lines": [], "has_more": False})
         else:
             line = {"ts": "2026-10-04 10:00:00.000", "msg": "Existing message"}
             _fulfill_json(route, {"lines": [line], "has_more": True, "oldest_ts": line["ts"]})

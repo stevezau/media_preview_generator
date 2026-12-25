@@ -85,20 +85,21 @@ def test_saved_values_above_the_minimum_load_with_both_buttons_on(authed_page: P
         ("logRetentionCount", 1, 50),
     ],
 )
-def test_a_click_past_a_limit_changes_nothing(settings_page: Page, input_id: str, lowest: int, highest: int) -> None:
+def test_each_button_is_off_at_its_limit(settings_page: Page, input_id: str, lowest: int, highest: int) -> None:
     field = settings_page.locator(f"#{input_id}")
     minus, plus = _button(field, "minus"), _button(field, "plus")
 
     field.fill(str(lowest))
-    minus.click()
-    expect(field).to_have_value(str(lowest))
+    expect(minus).to_be_disabled()
+    expect(plus).to_be_enabled()
     plus.click()
-    expect(field).to_have_value(str(lowest + 1))
+    expect(minus).to_be_enabled()
 
     field.fill(str(highest))
-    plus.click()
-    expect(field).to_have_value(str(highest))
+    expect(plus).to_be_disabled()
+    expect(minus).to_be_enabled()
     minus.click()
+    expect(plus).to_be_enabled()
     expect(field).to_have_value(str(highest - 1))
 
 

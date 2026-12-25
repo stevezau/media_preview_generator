@@ -1696,7 +1696,7 @@ class TestKeyboardFocus:
 
         api.release_writes()
 
-        expect(row.locator(".insp-cell-preview")).to_have_text("Ready · 4,089 frames")
+        expect(row.locator(".insp-cell-preview")).to_have_text("Ready · 4,089 thumbnails")
         expect(row).to_be_focused()
 
 

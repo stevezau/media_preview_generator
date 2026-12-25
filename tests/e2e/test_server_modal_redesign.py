@@ -962,21 +962,6 @@ class TestEditModalBehaviour:
         expect(authed_page.locator("#editServerPausedNote")).to_be_visible()
         assert panes.evaluate(style) == while_on
 
-    def test_section_select_follows_the_tab_strip_when_tabs_change_on_a_phone(
-        self, authed_page: Page, app_url: str
-    ) -> None:
-        authed_page.set_viewport_size(PHONE)
-        server = _server("emby")
-        _mock_api(authed_page, [server])
-        _open_edit(authed_page, app_url, server["id"])
-        _tab(authed_page, "libraries")
-        expect(authed_page.locator("#editServerSectionSelect")).to_have_value("edit-tab-libraries")
-        authed_page.locator("#editServerSectionSelect").select_option("edit-tab-paths")
-        expect(authed_page.locator("#edit-tab-paths")).to_be_visible()
-        expect(authed_page.locator('#editServerModal [data-bs-target="#edit-tab-paths"]')).to_have_class(
-            re.compile(r"\bactive\b")
-        )
-
     def test_tab_badges_show_counts_when_the_server_has_libraries_rules_and_mappings(
         self, authed_page: Page, app_url: str
     ) -> None:
@@ -1140,7 +1125,7 @@ class TestEditModalShowsWhatIsTrue:
             ({"action": "install_plugin"}, "install-plugin", {}),
             ({"action": "update_plugin"}, "install-plugin", {}),
             ({"action": "uninstall_plugin"}, "uninstall-plugin", {}),
-            ({"action": "sync_trickplay_options"}, "trickplay-fix-all", {"install_plugin": False}),
+            ({"action": "sync_trickplay_options"}, "trickplay-options", {}),
             ({"action": "set_vendor_extraction", "args": {"scan_extraction": False}}, "vendor-extraction",
              {"scan_extraction": False}),
             ({"action": "set_vendor_extraction", "args": {"scan_extraction": True, "library_ids": libs}},

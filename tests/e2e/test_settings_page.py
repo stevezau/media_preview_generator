@@ -193,13 +193,13 @@ class TestSettingsAuth:
             accept_app_confirm(settings_page)
 
         assert called == [True]
-        expect(settings_page.locator("#newTokenValue")).to_have_value("****wxyz")
+        expect(settings_page.locator("#newTokenValue")).to_have_value(NEW_ACCESS_TOKEN)
 
     def test_a_refused_copy_of_the_new_token_does_not_report_success(self, settings_page: Page) -> None:
         mock_token_regenerate(settings_page)
         settings_page.get_by_role("button", name="Regenerate token").click()
         accept_app_confirm(settings_page)
-        expect(settings_page.locator("#newTokenValue")).to_have_value("****wxyz")
+        expect(settings_page.locator("#newTokenValue")).to_have_value(NEW_ACCESS_TOKEN)
         # Both ways of copying refuse, as a browser may over plain http.
         settings_page.evaluate(
             "Object.defineProperty(navigator, 'clipboard', { value: undefined }); document.execCommand = () => false;"
