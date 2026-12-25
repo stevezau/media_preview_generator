@@ -5,6 +5,7 @@ Usage (production — via wrapper.sh):
         --bind 0.0.0.0:8080 \\
         --worker-class gthread \\
         --workers 1 \\
+        --threads 8 \\
         "media_preview_generator.web.wsgi:app"
 
 Usage (development):

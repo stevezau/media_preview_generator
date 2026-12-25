@@ -1836,7 +1836,8 @@ also set `LOG_LEVEL=DEBUG` as an environment variable (it is read once, on first
   when it starts.
 
 The zip holds the tokens this app uses to reach your servers, your access token and your webhook secret. Store it where only
-you can read it. After a restore, scripts and webhooks need the access token from the backup, unless `WEB_AUTH_TOKEN` is set.
+you can read it. After a restore, you, your scripts and your webhooks need the access token from the backup, unless `WEB_AUTH_TOKEN`
+is set.
 
 To restore on a new install, finish the setup wizard first, then restore over it.
 

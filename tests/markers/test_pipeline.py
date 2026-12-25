@@ -1331,10 +1331,7 @@ class TestEvidenceAndDecisions:
         decision = store.get_decisions(rec.id)[T.INTRO]
         assert (decision.status, decision.reason) == (DecisionStatus.NO_EVIDENCE, ONLINE_ALONE_REASON.format("intro"))
 
-    # `respect_locks` was a setting that gated nothing; an old settings.json still carrying it, either way round,
-    # must give the same answer as one without it: the lock wins.
-    @pytest.mark.parametrize("old_setting", [{}, {"respect_locks": False}, {"respect_locks": True}])
-    def test_a_lock_wins_whatever_an_old_settings_file_says(self, store, media, old_setting):
+    def test_a_lock_wins_over_an_online_answer_without_asking_any_source(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         plex = ready_publisher()
         rec = store_file(store, media)
@@ -1342,7 +1339,7 @@ class TestEvidenceAndDecisions:
         lock_marker(store, rec.id, (locked,))
         clients = _clients(theintrodb=LookupResult("ok", (TIDB_INTRO,)))
         out, _ = _run(
-            _ctx(store, reg, clients=clients, settings_raw={**INTRO_ONLY, **old_setting}),
+            _ctx(store, reg, clients=clients, settings_raw=INTRO_ONLY),
             media,
             {"plex-1": plex},
         )

@@ -1583,28 +1583,6 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     # retry or follow-up job below run without one.
                     _give_back_slot()
 
-                    # run_processing returns None when it bailed on a
-                    # connection / interrupt error (logged with actionable
-                    # text by the orchestrator). Without surfacing it here
-                    # the job lands as a green "completed" with no output —
-                    # the dashboard badge would mask a Plex outage as
-                    # success. Mark FAILED so the user sees the red badge
-                    # and can re-run once the upstream is back.
-                    if result is None:
-                        job_manager.add_log(
-                            job_id,
-                            "ERROR - The job stopped before it processed any file. Check the app log for the cause.",
-                        )
-                        job_manager.complete_job(
-                            job_id,
-                            error=(
-                                "The job stopped before it processed any file. Plex may not be reachable. "
-                                "Check the app log for the cause, then run the job again."
-                            ),
-                        )
-                        return
-
-                    result = result or {}
                     if result.get("error"):
                         # The orchestrator has logged why it refused the job.
                         job_manager.complete_job(

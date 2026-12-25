@@ -12,7 +12,7 @@ migration. Times are ``HH:MM`` in the same timezone the scheduler's other daily 
 from copy import deepcopy
 from typing import Any
 
-from ..worker_groups import parse_hhmm
+from ..time_of_day import parse_hhmm
 
 LIBRARY_HEALTH_ID = "library_health"
 CHECK_SERVERS_ID = "check_servers"
@@ -23,29 +23,12 @@ DEFAULT_BUILTIN_JOBS: dict[str, dict[str, Any]] = {
 }
 
 
-def parse_time(value: str) -> tuple[int, int]:
-    """Split a strict ``HH:MM`` string into ``(hour, minute)``.
-
-    Args:
-        value: A 24-hour, zero-padded time such as ``"03:00"``.
-
-    Returns:
-        ``(hour, minute)``.
-
-    Raises:
-        ValueError: ``value`` is not ``HH:MM``.
-    """
-    try:
-        return parse_hhmm(value, padded=True)
-    except ValueError:
-        raise ValueError("time must be HH:MM, for example 03:00") from None
-
-
+# [0-9], not \d: \d also matches other scripts' digits, which the edit dialog's time field can't show.
 def _valid_field(default: Any, value: Any) -> bool:
     if isinstance(default, bool):
         return isinstance(value, bool)
     try:
-        parse_time(value)
+        parse_hhmm(value)
     except ValueError:
         return False
     return True
@@ -98,7 +81,7 @@ def validate_builtin_update(job_id: str, body: object) -> dict[str, Any]:
             if not isinstance(value, bool):
                 raise ValueError(f"{name} must be true or false")
         else:
-            parse_time(value)
+            parse_hhmm(value)
     return dict(body)
 
 

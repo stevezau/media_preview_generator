@@ -203,6 +203,9 @@ class TestSaveValues:
         """Older versions stored one per server; nothing reads it, so a save doesn't carry it on."""
         _seed(_entry("emby", output={"width": 320, "frame_interval": 5}))
 
+    def test_interval_defaults_to_ten_when_no_global_one_is_saved(self, client, auth_headers, probe):
+        get_settings_manager().apply_changes(deletes=["thumbnail_interval"])
+
         response = client.put("/api/servers/s1", headers=auth_headers, json={"name": "N"})
 
         assert response.status_code == 200, response.get_json()

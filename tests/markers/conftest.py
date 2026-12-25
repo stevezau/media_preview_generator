@@ -4,7 +4,7 @@ import os
 import threading
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -30,6 +30,7 @@ from tests.markers.fakes import (
     editor_server,
     report_rows,
 )
+from tests.plex_puts import record_pref_writes
 from tests.retry_slot_fakes import retry_slot_of
 from tests.sign_in import sign_in
 
@@ -332,6 +333,36 @@ def sql_log(monkeypatch):
 def plex_holds_the_database(monkeypatch):
     """Stand in for Plex having its DB open, which every write proves before it opens the file. Not autouse."""
     monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
+
+
+@pytest.fixture
+def seed_servers(app):
+    """Save these as the configured media servers."""
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    def _seed(*servers: dict) -> None:
+        get_settings_manager().set("media_servers", list(servers))
+
+    return _seed
+
+
+@pytest.fixture
+def plex_connection(monkeypatch):
+    """The Plex connection every ``PlexServer`` the route builds gets: a movie library 1 and a TV library 2."""
+    connection = MagicMock()
+    connection.put = record_pref_writes(monkeypatch)
+    connection.library.sections.return_value = [
+        MagicMock(key="1", type="movie", title="Movies"),
+        MagicMock(key="2", type="show", title="TV Shows"),
+    ]
+    with patch("media_preview_generator.servers.plex.PlexServer.connect", return_value=connection):
+        yield connection
+
+
+@pytest.fixture
+def configured_servers(seed_servers):
+    """The servers the "start a job" requests name; an id that isn't configured is refused."""
+    seed_servers({"id": "plex-1", "type": "plex"}, {"id": "jf-1", "type": "jellyfin"})
 
 
 class _CreatedJob:

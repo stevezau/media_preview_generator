@@ -2,20 +2,12 @@
 
 from __future__ import annotations
 
-import pytest
-
 from media_preview_generator.loudness.guard import LOUDNESS_AGENT_VERSION
 from media_preview_generator.markers.publishers.plex_db import MIN_PMS_LABEL, NODE_FOR_PMS
 from media_preview_generator.version_check import parse_version
 from media_preview_generator.voice.guard import VOICE_AGENT_VERSION
-from tests.signed_in import sign_in
 
 SHARED_FLASK_APP = "signed_in"
-
-
-@pytest.fixture
-def authenticated_client(client):
-    return sign_in(client)
 
 
 class TestServersPage:

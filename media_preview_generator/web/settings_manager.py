@@ -6,6 +6,7 @@ configuration.  Migration/upgrade logic lives in ``upgrade.py``.
 """
 
 import copy
+import json
 import threading
 import uuid
 from collections.abc import Callable, Iterator
@@ -15,6 +16,7 @@ from typing import Any, TypedDict
 
 from loguru import logger
 
+from ..config.worker_split import split_workers
 from ..utils import atomic_write_bytes, get_config_dir
 from .state_files import check_shape, newest_readable_backup, read_state_file
 
@@ -50,15 +52,15 @@ def _distribute_gpu_threads_into_dict(settings: dict[str, Any], value: int) -> N
     enabled = [e for e in config if e.get("enabled", True)]
     if not enabled:
         return
-    per_gpu = max(0, value // len(enabled))
-    remainder = max(0, value - per_gpu * len(enabled))
-    for entry in config:
-        if entry.get("enabled", True):
-            entry["workers"] = per_gpu
-            if remainder > 0:
-                entry["workers"] += 1
-                remainder -= 1
+    for entry, share in zip(enabled, split_workers(value, len(enabled)), strict=True):
+        entry["workers"] = share
     settings["gpu_config"] = config
+
+
+def _clear_config_cache() -> None:
+    from ..config import clear_config_cache
+
+    clear_config_cache()
 
 
 # Real notification ids number a handful (plus one per GPU); this only bounds growth.
@@ -117,6 +119,8 @@ class SettingsManager:
             self._settings = {}
         self._migrate_global_plex_webhook_to_per_server()
         self._repair_hand_written_nodes()
+        # After the node repair, which saves: a group left out here must not be written by that save.
+        self._repair_hand_written_worker_groups()
 
     def _repair_hand_written_nodes(self) -> None:
         """Repair node records written into settings.json by hand that would otherwise misbehave.
@@ -214,34 +218,73 @@ class SettingsManager:
         except Exception:
             logger.warning("These node fixes hold until the app restarts; the next settings save stores them.")
 
+    def _repair_hand_written_worker_groups(self) -> None:
+        """Leave out worker groups written into settings.json by hand that this app can't use.
+
+        Every read of the groups validates the whole list, so one bad field made Settings and every job fail, with no
+        page left to repair it on. Groups are added one at a time and each one the list still validates with is kept.
+        A value that isn't a list is replaced by the groups the old worker counts give, as when there is no key.
+
+        Only memory changes; the next save stores it. A newer version's file is therefore not rewritten before
+        ``upgrade.run_migrations`` refuses it.
+        """
+        if "worker_groups" not in self._settings:
+            return
+        from ..worker_groups import groups_from_legacy, validate_worker_groups
+
+        saved = self._settings["worker_groups"]
+        if not isinstance(saved, list):
+            logger.warning(
+                "The worker groups in settings.json aren't a list, so the old worker counts are used. Check them under "
+                "Settings → Workers."
+            )
+            self._settings["worker_groups"] = groups_from_legacy(copy.deepcopy(self._settings))
+            return
+        usable: list[Any] = []
+        for group in saved:
+            try:
+                validate_worker_groups([*usable, group])
+            except ValueError as exc:
+                name = (group.get("name") or group.get("id")) if isinstance(group, dict) else group
+                logger.warning(
+                    "Left out the worker group {!r} in settings.json: {}. Add it again under Settings → Workers.",
+                    name,
+                    exc,
+                )
+            else:
+                usable.append(group)
+        self._settings["worker_groups"] = usable
+
     def _migrate_global_plex_webhook_to_per_server(self) -> None:
         """One-shot migration: move legacy global Plex webhook keys onto the Plex server entry.
 
         Pre-multi-server installs stored ``plex_webhook_public_url`` /
         ``plex_webhook_enabled`` at the top level. With multi-server they need
         to live on each Plex server's ``output`` so the registration can use
-        the right per-server token. Multi-server is brand-new on this branch
-        so any settings.json hitting this code holds at most one Plex server;
-        the migration is a straight copy.
+        the right per-server token. A file that still has the old keys holds at
+        most one Plex server, so the move is a straight copy.
 
         A file from before the v7 upgrade has no server list yet: the keys stay for that step, which moves them onto
         the Plex server it makes. The move is made in memory only, so the upgrade's pre-upgrade copy of settings.json
         is the file as the old build wrote it; the next save stores it.
         """
-        legacy_url = (self._settings.get("plex_webhook_public_url") or "").strip()
+        saved_url = self._settings.get("plex_webhook_public_url")
+        legacy_url = saved_url.strip() if isinstance(saved_url, str) else ""
         legacy_enabled = self._settings.get("plex_webhook_enabled")
         if not legacy_url and legacy_enabled is None:
             return  # nothing to migrate
 
         media_servers = self._settings.get("media_servers")
-        if media_servers is None:
+        if not isinstance(media_servers, list):
             return
         plex_entry = next(
             (s for s in media_servers if isinstance(s, dict) and s.get("type") == "plex"),
             None,
         )
         if plex_entry is not None:
-            output = plex_entry.setdefault("output", {})
+            output = plex_entry.get("output")
+            if not isinstance(output, dict):
+                output = plex_entry["output"] = {}
             if legacy_url and not output.get("webhook_public_url"):
                 output["webhook_public_url"] = legacy_url
             if legacy_enabled is not None and "webhook_enabled" not in output:
@@ -255,6 +298,11 @@ class SettingsManager:
         self._settings.pop("plex_webhook_enabled", None)
 
     def _save(self) -> None:
+        """Write settings.json, then drop the config built from the values before."""
+        self._write_settings_file()
+        _clear_config_cache()
+
+    def _write_settings_file(self) -> None:
         """Save settings to file atomically, unless the file couldn't be read (see ``load_failed``)."""
         if self._load_failed:
             # The memory copy is empty defaults: writing it would replace the owner's real file and open setup.
@@ -266,17 +314,13 @@ class SettingsManager:
                     self.settings_file,
                 )
             return
+        if self._file_already_holds_these_settings():
+            return
         try:
             from ..utils import atomic_json_save_with_backup
 
             atomic_json_save_with_backup(str(self.settings_file), self._settings, permissions=0o600)
             logger.debug("Saved settings to {}", self.settings_file)
-            try:
-                from ..config import clear_config_cache
-
-                clear_config_cache()
-            except (ImportError, AttributeError):
-                pass
         except Exception:
             logger.exception(
                 "Couldn't save settings to {}. The file keeps its previous contents. Check the config "
@@ -284,6 +328,17 @@ class SettingsManager:
                 self.settings_file,
             )
             raise
+
+    def _file_already_holds_these_settings(self) -> bool:
+        """True when writing would only repeat the file, and push a real restore point out of the backups.
+
+        Compared with the file, not with memory: the file may have been replaced since it was loaded.
+        """
+        try:
+            on_disk = self.settings_file.read_bytes()
+        except OSError:
+            return False
+        return on_disk == json.dumps(self._settings, indent=2).encode("utf-8")
 
     def _load_setup_state(self) -> None:
         """Load setup wizard state from file."""
@@ -345,7 +400,7 @@ class SettingsManager:
         value the user was told wasn't saved, and the next save of anything else would write it.
 
         Args:
-            save: What writes the changed state: ``self._save`` or ``self._save_setup_state``.
+            save: What writes the changed state: ``self._write_settings_file`` or ``self._save_setup_state``.
         """
         with self._lock:
             settings, setup_state = copy.deepcopy(self._settings), copy.deepcopy(self._setup_state)
@@ -356,9 +411,20 @@ class SettingsManager:
                 self._settings, self._setup_state = settings, setup_state
                 raise
 
+    @contextmanager
+    def _changing_settings(self) -> Iterator[None]:
+        """``_undone_unless_saved`` for settings.json.
+
+        The config cache is cleared after it: a failure there comes after the write, so memory must not be put back.
+        """
+        with self._lock:
+            with self._undone_unless_saved(self._write_settings_file):
+                yield
+            _clear_config_cache()
+
     def set(self, key: str, value: Any) -> None:
         """Set a setting value and save."""
-        with self._undone_unless_saved(self._save):
+        with self._changing_settings():
             self._settings[key] = value
 
     @contextmanager
@@ -385,14 +451,10 @@ class SettingsManager:
         enabled GPUs in ``gpu_config`` rather than stored as a raw int.
         The caller's dict is not modified.
         """
-        with self._undone_unless_saved(self._save):
+        with self._changing_settings():
             self._settings.update({k: v for k, v in settings.items() if k != "gpu_threads"})
             if "gpu_threads" in settings:
                 _distribute_gpu_threads_into_dict(self._settings, int(settings["gpu_threads"]))
-
-    def delete(self, key: str) -> None:
-        """Delete a setting."""
-        self.apply_changes(deletes=[key])
 
     def apply_changes(
         self,
@@ -409,7 +471,7 @@ class SettingsManager:
             deletes: Keys to remove.
 
         """
-        with self._undone_unless_saved(self._save):
+        with self._changing_settings():
             self._settings.update(updates or {})
             for key in deletes or []:
                 self._settings.pop(key, None)
@@ -514,12 +576,7 @@ class SettingsManager:
     # =========================================================================
 
     def _plex_view(self) -> dict:
-        """Return the legacy-flat view derived from ``media_servers[0]``.
-
-        Cached locally per call rather than at construction time so any
-        update via ``set`` / ``update`` / ``apply_changes`` is picked up
-        immediately by the next read.
-        """
+        """The flat ``plex_*`` view of the first enabled Plex entry in ``media_servers``, built on each call."""
         # Local import to avoid a config↔settings_manager import cycle.
         from ..config import derive_legacy_plex_view
 
@@ -562,14 +619,11 @@ class SettingsManager:
 
     @property
     def thumbnail_interval(self) -> int:
-        """Seconds between thumbnail captures.
+        """Seconds between thumbnail captures, by the rule that labels and extracts previews."""
+        from ..config import DEFAULT_FRAME_INTERVAL, _global_frame_interval
 
-        Defaults to 10 -- the BIF/Plex community convention (every sidecar
-        BIF in the wild follows ``-{width}-10.bif`` naming) and the Roku
-        spec example. Matches the read-side fallback in
-        :func:`media_preview_generator.config.resolve_frame_interval`.
-        """
-        return int(self.get("thumbnail_interval") or 10)
+        interval = _global_frame_interval(self.get)
+        return interval if interval > 0 else DEFAULT_FRAME_INTERVAL
 
     @property
     def gpu_config(self) -> list[dict[str, Any]]:
@@ -593,7 +647,9 @@ class SettingsManager:
         config = self.gpu_config
         if not config:
             return 0
-        return sum(entry.get("workers", 0) for entry in config if entry.get("enabled", True))
+        from ..config.validation import gpu_worker_total
+
+        return gpu_worker_total(config)
 
     @property
     def cpu_threads(self) -> int:

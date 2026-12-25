@@ -11,6 +11,7 @@ from werkzeug.exceptions import HTTPException
 from ...library_health.runner import CATCH_UP_MAX_FILES, get_runner
 from ...quiet_hours import DAYS
 from ...scan_filters import normalize_scan_filter_config
+from ...time_of_day import pad_hhmm, parse_hhmm
 from ..auth import api_token_required
 from ..builtin_jobs import (
     CHECK_SERVERS_ID,
@@ -20,7 +21,6 @@ from ..builtin_jobs import (
     validate_builtin_update,
 )
 from ..scheduler import (
-    _parse_hhmm,
     _resume_orphaned_check_servers_jobs,
     get_schedule_manager,
     is_now_in_any_quiet_window,
@@ -30,6 +30,7 @@ from ..scheduler import (
 from ..settings_manager import get_settings_manager
 from . import api
 from ._request import json_object
+from .api_jobs import _requested_server
 
 
 def _normalised_config(raw_config):
@@ -160,6 +161,8 @@ def create_schedule():
     if not data.get("cron_expression") and not data.get("interval_minutes"):
         return jsonify({"error": "Either cron_expression or interval_minutes is required"}), 400
 
+    _requested_server(data.get("server_id"))
+
     # Both schedule types work for every vendor: full-library scans go
     # through _run_full_scan_multi_server and recently-added through
     # _run_recently_added_multi_server, both of which dispatch via the
@@ -191,6 +194,8 @@ def update_schedule(schedule_id):
             data["config"] = _normalised_config(data["config"])
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
+
+    _requested_server(data.get("server_id"))
 
     # stop_time: pass through only when the client included the
     # field (None = leave alone; "" = clear; "HH:MM" = set).
@@ -373,15 +378,16 @@ def _validate_window(raw: object, idx: int) -> dict:
     if not isinstance(raw, dict):
         raise ValueError(f"{label}: must be an object")
     times: dict[str, str] = {}
-    parsed: dict[str, tuple[int, int] | None] = {}
+    parsed: dict[str, tuple[int, int]] = {}
     for field in ("start", "end"):
         times[field] = str(raw.get(field) or "").strip()
         if not times[field]:
             raise ValueError(f"{label}: start and end are required")
-        try:
-            parsed[field] = _parse_hhmm(times[field])
-        except ValueError:
-            raise ValueError(f"{label}: {field} must be a time from 00:00 to 23:59, got {times[field]!r}") from None
+        padded = pad_hhmm(times[field])
+        if padded is None:
+            raise ValueError(f"{label}: {field} must be a time from 00:00 to 23:59, got {times[field]!r}")
+        times[field] = padded
+        parsed[field] = parse_hhmm(padded)
     # An empty window would be dropped on the next read, so it must not be accepted.
     if parsed["start"] == parsed["end"]:
         raise ValueError(f"{label}: start and end can't be the same time")

@@ -3,7 +3,6 @@
 //
 // Callers must supply:
 //   - <div id="gpuConfigList"></div>          (the panel mounts here)
-//   - global function markDirty()              (called when a field changes; optional)
 // Callers read the values back with collectGpuConfig(), the shape /api/settings expects in gpu_config[].
 
 // Vendor mark for the small caption under the GPU name. Uses the shared
@@ -34,9 +33,6 @@ function renderGpuConfigPanel(detectedGpus, savedConfig) {
     }).join('');
     container.innerHTML = rows + `<div class="hint-line"><i class="bi bi-info-circle" aria-hidden="true"></i><span>Caps CPU threads per GPU worker. 0 = no cap. Set worker counts in Worker groups.<button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About FFmpeg threads" data-explain-title="FFmpeg threads per worker" data-explain-html="Caps how many CPU threads each GPU worker uses, so several workers don&#39;t fight over your cores. The GPU decodes the video, but FFmpeg still uses CPU threads for filtering and scaling. 0 means no cap: FFmpeg picks its own. Default 2. Raise it only if the GPU sits idle while CPU cores are free. Worker counts are set per group in Worker groups. CPU workers use as many threads as FFmpeg chooses." aria-label="About FFmpeg threads"><i class="bi bi-info-circle"></i></button></span></div>`;
     window._initBootstrapTooltips(container);
-    container.querySelectorAll('input').forEach(input => input.addEventListener('change', () => {
-        if (typeof markDirty === 'function') markDirty();
-    }));
     window.MPGShared.attachSteppersTo(container);
 }
 

@@ -4,16 +4,7 @@ from __future__ import annotations
 
 import re
 
-import pytest
-
-from tests.signed_in import sign_in
-
 SHARED_FLASK_APP = "signed_in"
-
-
-@pytest.fixture
-def authenticated_client(client):
-    return sign_in(client)
 
 
 class TestNodesPage:

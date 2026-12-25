@@ -9,6 +9,15 @@ from media_preview_generator.web.routes.api_markers import PATH_OUTSIDE_MEDIA_RO
 from tests.markers.conftest import api_headers
 
 SHARED_FLASK_APP = "signed_in"
+pytestmark = pytest.mark.usefixtures("configured_servers")
+
+
+@pytest.fixture(autouse=True)
+def configured_servers(app):
+    """The servers the requests name; an id that isn't configured is refused."""
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    get_settings_manager().set("media_servers", [{"id": "plex-1", "type": "plex"}, {"id": "jf-1", "type": "jellyfin"}])
 
 
 @pytest.fixture
@@ -71,4 +80,14 @@ def test_rejects_bad_paths(client, created, path):
     resp = client.post("/api/voice/jobs", json={"file_paths": [path]}, headers=api_headers())
     assert resp.status_code == 400
     assert resp.get_json() == {"error": f"{PATH_OUTSIDE_MEDIA_ROOT} ({path})"}
+    assert created == []
+
+
+def test_a_library_of_a_server_that_isnt_configured_is_refused(client, created):
+    body = {"libraries": [{"server_id": "plex-1", "library_id": "1"}, {"server_id": "gone", "library_id": "1"}]}
+
+    resp = client.post("/api/voice/jobs", json=body, headers=api_headers())
+
+    assert resp.status_code == 400
+    assert resp.get_json()["error"].startswith("Server not found")
     assert created == []

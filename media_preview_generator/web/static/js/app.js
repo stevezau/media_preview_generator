@@ -4120,7 +4120,7 @@ function _showRestoreNotice() {
 }
 
 async function restoreFullBackup(file) {
-    if (!await appConfirm(`Replace your settings, schedules, webhook history and access token with the ones in ${file.name}? The current files are backed up first, so you can restore them from the list below.`, { title: 'Restore from backup', confirmText: 'Restore', variant: 'warning' })) return;
+    if (!await appConfirm(`Replace your settings, schedules, webhook history and access token with the ones in ${file.name}? The current files are backed up first, so you can restore them from the list below. If the backup has another access token, sign in with that one afterwards.`, { title: 'Restore from backup', confirmText: 'Restore', variant: 'warning' })) return;
     const btn = document.getElementById('restoreFullBackupBtn');
     const origHtml = btn.innerHTML;
     btn.disabled = true;

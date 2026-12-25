@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from playwright.sync_api import Page, expect
 
@@ -60,3 +62,19 @@ class TestWebhookSecretSave:
         wait_until(authed_page, lambda: saved)
 
         assert saved == [{"webhook_secret": "a-new-secret-1234"}]
+
+
+class TestWebhookSecret:
+    def test_generate_saves_the_new_secret(self, authed_page: Page, app_url: str) -> None:
+        mock_settings_get(authed_page, settings={"webhook_secret": ""})
+        posted = capture_settings_save(authed_page)
+        authed_page.goto(f"{app_url}/automation")
+        generate = authed_page.locator("#webhookSecretGenerate")
+        expect(generate).to_be_enabled()
+
+        with authed_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/settings")):
+            generate.click()
+
+        secret = authed_page.locator("#webhookSecret").input_value()
+        assert re.fullmatch(r"[0-9a-f]{32}", secret)
+        assert posted == [{"webhook_secret": secret}]

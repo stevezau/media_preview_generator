@@ -104,14 +104,14 @@ class TestTokenComparison:
     def test_login_with_non_string_token_gives_401(self, make_client):
         client = make_client({"setup_complete": True})
         resp = client.post("/api/auth/login", json={"token": 5})
-        assert resp.status_code in (400, 401)
+        assert resp.status_code == 401
 
 
 class TestFailClosedOnUnreadableSettings:
     def test_corrupt_settings_json_keeps_api_locked(self, make_client):
         client = make_client("{not valid json")
         resp = client.get("/api/settings")
-        assert resp.status_code in (401, 302)
+        assert resp.status_code == 401
         assert _saved_settings().is_setup_complete() is True
 
     def test_non_object_settings_json_counts_as_unreadable(self, tmp_path):

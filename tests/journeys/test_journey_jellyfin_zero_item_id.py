@@ -25,7 +25,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.output import BifBundle, JellyfinTrickplayAdapter
+from media_preview_generator.output import JellyfinTrickplayAdapter
 from media_preview_generator.processing.multi_server import (
     process_canonical_path,
 )
@@ -35,19 +35,12 @@ from media_preview_generator.servers.base import Library
 from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.registry import ServerRegistry
 from tests.helpers.generate_images import generate_images_result
-from tests.helpers.multi_server import populate_frames, seed_canonical_file, server_config
+from tests.helpers.multi_server import make_bif_bundle, populate_frames, seed_canonical_file, server_config
 
 pytestmark = pytest.mark.journey
 
 
 # ----- Test helpers -----
-
-
-def _make_bundle(canonical: str, frame_dir: Path) -> BifBundle:
-    return BifBundle(
-        canonical_path=canonical,
-        frame_dir=frame_dir,
-    )
 
 
 @pytest.fixture
@@ -98,7 +91,7 @@ class TestAtomicPublishSemantics:
             side_effect=spying_rename,
         ):
             adapter = JellyfinTrickplayAdapter(width=320)
-            bundle = _make_bundle(str(media_file), frame_dir)
+            bundle = make_bif_bundle(str(media_file), frame_dir)
             sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)[0]
             adapter.publish(bundle, [sheet0])
 

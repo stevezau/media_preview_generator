@@ -159,7 +159,7 @@ function renderNotifications(notifications) {
             dismiss.className = 'btn btn-sm btn-outline-secondary ov-nt-dismiss';
             dismiss.textContent = 'Dismiss';
             dismiss.title = notif.dismiss_title || 'Hide until this app restarts';
-            dismiss.onclick = function () { dismissNotificationSession(notif.id); };
+            dismiss.onclick = function () { dismissNotificationSession(notif.id, notif.dismissed_text); };
             actions.appendChild(dismiss);
 
             // A card for a problem that comes and goes (an unmounted media folder) is session-only.
@@ -193,7 +193,8 @@ function renderNotifications(notifications) {
     });
 }
 
-// One paragraph of a card plus its buttons. A button POSTs to a same-site /api/ path (a single slash, never //host).
+// One paragraph of a card plus its buttons. A button POSTs to a same-site /api/ path (a single slash, never //host)
+// and brings its own words: `done` (a toast's title and text) after it worked, `failed` (what it was doing) if not.
 function renderNotificationSection(section) {
     var block = document.createElement('div');
     block.className = 'notification-section mt-2';
@@ -211,25 +212,24 @@ function renderNotificationSection(section) {
         el.type = 'button';
         el.className = 'btn btn-sm btn-outline-primary text-nowrap';
         el.textContent = button.label || 'OK';
-        el.onclick = function () { postNotificationButton(post, el, section.label || 'results'); };
+        el.onclick = function () { postNotificationButton(button, el); };
         row.appendChild(el);
     });
     block.appendChild(row);
     return block;
 }
 
-function postNotificationButton(post, button, label) {
-    var isRedo = /\/redo$/.test(post);
-    button.disabled = true;
-    apiPost(post)
+function postNotificationButton(spec, element) {
+    element.disabled = true;
+    apiPost(spec.post)
         .then(function () {
-            if (isRedo) showToast('Job started', 'Redo older ' + label + ' is on the Dashboard.', 'info');
+            if (spec.done) showToast(spec.done.title, spec.done.text, 'info');
             reloadNotifications();
         })
         .catch(function (err) {
             console.error('postNotificationButton failed:', err);
-            button.disabled = false;
-            showFailure(isRedo ? 'start the redo' : 'keep the results', err);
+            element.disabled = false;
+            showFailure(spec.failed || 'do that', err);
         });
 }
 
@@ -250,12 +250,12 @@ function notificationUrl(notificationId, action) {
     return '/api/system/notifications/' + encodeURIComponent(notificationId) + '/' + action;
 }
 
-function dismissNotificationSession(notificationId) {
+function dismissNotificationSession(notificationId, dismissedText) {
     postNotificationAction(
         notificationUrl(notificationId, 'dismiss'),
         'dismiss the notification',
         'Dismissed',
-        notificationId === 'results_versions' ? 'Older results are kept.' : 'Hidden until this app restarts.'
+        dismissedText || 'Hidden until this app restarts.'
     );
 }
 

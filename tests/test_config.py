@@ -22,6 +22,7 @@ from media_preview_generator.config import (
     normalize_exclude_paths,
     normalize_path_mappings,
     path_to_canonical_local,
+    resolve_frame_interval,
     split_library_selectors,
     thread_totals_from_ui_settings,
     validate_processing_thread_totals,
@@ -33,6 +34,7 @@ from media_preview_generator.config.validation import (
     plex_folder_layout,
 )
 from media_preview_generator.upgrade import _DEPRECATED_ENV_VARS, _ENV_MIGRATION_MAP
+from media_preview_generator.web.settings_manager import get_settings_manager
 from media_preview_generator.worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
 
 # Every variable upgrade.py reads on the first start, and the removed ones it warns about.
@@ -857,7 +859,6 @@ def _load_errors(settings, **changes):
 @pytest.fixture
 def plex_install(tmp_path, monkeypatch):
     """A Plex-only install that loads: a real Plex folder, a faked FFmpeg and free space, saved settings."""
-    from media_preview_generator.web.settings_manager import get_settings_manager
 
     monkeypatch.setattr("media_preview_generator.config.resolve_ffmpeg_path", lambda: "/usr/bin/ffmpeg")
     version = MagicMock(return_value=MagicMock(returncode=0, stdout="ffmpeg version 7.0.0"))
@@ -1271,6 +1272,38 @@ class TestThumbnailIntervalAlias:
         assert isinstance(cfg.plex_bif_frame_interval, int)
 
 
+class TestResolveFrameInterval:
+    """``config.resolve_frame_interval``: the interval a preview is labelled with is the one FFmpeg extracts at."""
+
+    @pytest.fixture(autouse=True)
+    def _isolate(self, tmp_path, monkeypatch):
+        from media_preview_generator.web.settings_manager import reset_settings_manager
+
+        monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+        reset_settings_manager()
+        yield
+        reset_settings_manager()
+
+    @pytest.mark.parametrize(
+        "output",
+        [None, {}, {"adapter": "jellyfin_trickplay"}, {"frame_interval": 3}, {"frame_interval": 0}],
+        ids=["no-output", "empty", "no-interval", "another-interval-stored", "zero-stored"],
+    )
+    def test_returns_the_global_interval_whatever_the_server_stores(self, output):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        get_settings_manager().update({"thumbnail_interval": 5})
+
+        assert resolve_frame_interval(output) == 5
+
+    def test_final_fallback_to_ten_when_nothing_set(self):
+        """No global setting -- documented 10s default."""
+
+        # SettingsManager singleton was reset by the fixture; .get returns None.
+        assert resolve_frame_interval({}) == 10
+        assert resolve_frame_interval(None) == 10
+
+
 class TestWorkerGroupPeakWithinLoadConfigLimits:
     """Worker-group peaks become cpu/gpu_threads, so load_config must accept every peak the groups allow."""
 
@@ -1427,7 +1460,6 @@ class TestNfdPathMapping:
 
 def test_load_config_for_a_pinned_server_takes_every_plex_setting_from_that_entry(monkeypatch, tmp_path):
     """A second Plex must not be asked with the first one's certificate check or timeout."""
-    from media_preview_generator.web.settings_manager import get_settings_manager
 
     def entry(server_id, **extra):
         return {

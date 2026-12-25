@@ -175,6 +175,40 @@ def _served(marker):
     return marker.type, marker.start_ms, marker.end_ms
 
 
+def plex_server_entry(library_ids: list[str] | None = None, enabled: bool = True) -> dict:
+    """A saved Plex server entry, id ``plex-1``: a movie library 1 and a TV library 2."""
+    return {
+        "id": "plex-1",
+        "type": "plex",
+        "name": "Plex",
+        "enabled": True,
+        "url": "http://127.0.0.1:9",
+        "auth": {"method": "token", "token": "plex-token"},
+        "libraries": [
+            {"id": "1", "name": "Movies", "kind": "movie", "remote_paths": ["/data/movies"]},
+            {"id": "2", "name": "TV Shows", "kind": "episode", "remote_paths": ["/data/tv"]},
+        ],
+        "output": {"plex_config_folder": "/plex"},
+        "markers": {
+            "enabled": enabled,
+            "library_ids": library_ids,
+            "plex": {"db_write_confirmed_at": "2026-09-01T00:00:00+00:00", "on_plex_redetect": "restore"},
+        },
+    }
+
+
+JELLYFIN_ENTRY = {
+    "id": "plex-1",
+    "type": "jellyfin",
+    "name": "Jellyfin",
+    "enabled": True,
+    "url": "http://127.0.0.1:9",
+    "auth": {"method": "api_key", "api_key": "k"},
+    "libraries": [{"id": "2", "name": "TV Shows", "remote_paths": []}],
+    "markers": {"enabled": True, "library_ids": None},
+}
+
+
 def warnings_in(caplog) -> list[str]:
     """The WARNING messages ``caplog`` captured."""
     return [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]

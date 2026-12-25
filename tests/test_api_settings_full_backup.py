@@ -280,10 +280,15 @@ class TestRestore:
         schedule_snaps = list(config_dir.glob("schedules.json.*.bak"))
         assert json.loads(schedule_snaps[0].read_text())["marker"] == "live"
 
-    def test_restore_refuses_newer_settings_schema_changes_nothing(self, post, assert_unchanged):
+    @pytest.mark.parametrize("as_saved", [int, str], ids=["number", "text"])
+    def test_restore_refuses_newer_settings_schema_changes_nothing(self, post, assert_unchanged, as_saved):
         check = assert_unchanged()
         entries = _backup_entries(
-            **{"settings.json": _json_bytes({"setup_complete": True, "_schema_version": _CURRENT_SCHEMA_VERSION + 1})}
+            **{
+                "settings.json": _json_bytes(
+                    {"setup_complete": True, "_schema_version": as_saved(_CURRENT_SCHEMA_VERSION + 1)}
+                )
+            }
         )
 
         resp = _restore(post, entries)
@@ -317,7 +322,9 @@ class TestRestore:
     def test_restore_stages_markers_and_list_reports_pending(self, post, client, config_dir, tmp_path):
         source = tmp_path / "source.db"
         MarkerStore(str(source)).close()
-        entries = _backup_entries(**{"markers.db": source.read_bytes()})
+        entries = _backup_entries(
+            **{"markers.db": source.read_bytes(), "auth.json": _json_bytes({"token": TOKEN_LIVE})}
+        )
         assert client.get("/api/settings/backups").get_json()["markers_restore_pending"] is False
 
         resp = _restore(post, entries)
@@ -329,7 +336,7 @@ class TestRestore:
         assert client.get("/api/settings/backups").get_json()["markers_restore_pending"] is True
 
     def test_restore_leaves_no_staging_folder_behind(self, post, config_dir):
-        assert _restore(post, _backup_entries()).status_code == 200
+        assert _restore(post, _backup_entries(**{"auth.json": _json_bytes({"token": TOKEN_LIVE})})).status_code == 200
         assert _restore(post, {"schedules.json": b"{}"}).status_code == 400  # refused: no settings.json
 
         assert [p.name for p in config_dir.iterdir() if p.name.startswith(".restore-")] == []
@@ -384,14 +391,16 @@ class TestRestore:
         assert "settings.json, schedules.json" in error
         assert json.loads((config_dir / "auth.json").read_text()) == {"token": TOKEN_LIVE}
 
-    def test_restore_never_logs_tokens(self, post):
+    def test_restore_never_logs_tokens(self, post, client):
         from loguru import logger
 
         lines: list[str] = []
         sink = logger.add(lambda message: lines.append(str(message)), level="DEBUG")
         try:
             assert _restore(post, _backup_entries()).status_code == 200
-            assert post("/api/settings/full-backup/download").status_code == 200
+            sign_in(client)  # the restore changed the token, which signed the browser out
+            headers = {"X-CSRFToken": _page_token(client)}
+            assert post("/api/settings/full-backup/download", headers=headers).status_code == 200
         finally:
             logger.remove(sink)
 
@@ -401,6 +410,11 @@ class TestRestore:
 
 
 class TestToken:
+    def test_restoring_another_token_signs_the_browser_out(self, post, client):
+        _restore(post, _backup_entries())
+
+        assert client.get("/api/settings/backups").status_code == 401
+
     def test_token_follows_backup_without_env(self, post, app):
         _restore(post, _backup_entries())
 

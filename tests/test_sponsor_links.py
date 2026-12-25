@@ -13,19 +13,12 @@ from pathlib import Path
 
 import pytest
 
-from tests.signed_in import sign_in
-
 SPONSOR_URL = "https://ko-fi.com/stevezau"
 STAR_URL = "https://github.com/stevezau/media_preview_generator"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 SHARED_FLASK_APP = "signed_in"
-
-
-@pytest.fixture
-def authenticated_client(client):
-    return sign_in(client)
 
 
 @dataclass

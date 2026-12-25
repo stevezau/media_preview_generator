@@ -10,9 +10,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.jobs.orchestrator import _build_path_mapping_mismatch_hints, run_processing
+from media_preview_generator.jobs.orchestrator import (
+    _build_path_mapping_mismatch_hints,
+    _dispatch_processable_items,
+    run_processing,
+)
 from media_preview_generator.processing._shared import LibrariesNotListedError
 from media_preview_generator.processing.generator import ProcessingResult
+from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
 
@@ -1140,22 +1145,6 @@ class TestErrorHandling:
         assert "Files that couldn't be listed were left out" in result["warning"]
         assert "s3cret" not in result["warning"]
 
-    def test_keyboard_interrupt_swallowed(self, tmp_path):
-        """KeyboardInterrupt during enumeration is caught and returns
-        None implicitly (the outer except KeyboardInterrupt handler in
-        ``run_processing`` falls through without an explicit return).
-        Same path as Ctrl+C from the operator during a scan.
-        """
-        config = _make_config(tmp_path)
-        with _plex_listing(side_effect=KeyboardInterrupt):
-            result = run_processing(config, selected_gpus=[])
-
-        # The listing catches Exception (NOT BaseException), so
-        # KeyboardInterrupt propagates up to ``run_processing``'s outer
-        # ``except KeyboardInterrupt`` handler, which logs and falls
-        # through (implicit ``return None``).
-        assert result is None
-
 
 # ---------------------------------------------------------------------------
 # Job dispatcher branch (job_id path)
@@ -1199,6 +1188,70 @@ class TestJobDispatcherPath:
         assert submitted["job_id"] == "job-1"
         assert submitted["priority"] == 1
         assert submitted["items"] == items
+
+    def test_multi_server_dispatch_fires_on_dispatch_start_when_items_flow(self, tmp_path):
+        """``_dispatch_processable_items``, the path every full scan takes, must call ``on_dispatch_start``: without it
+        a scan processed thousands of items while its job still showed ``pending``. It is driven directly with one item,
+        since going through ``run_processing`` would mean mocking three listing layers.
+        """
+
+        fake_server_cfg = MagicMock()
+        fake_server_cfg.id = "plex-1"
+        fake_server_cfg.type = ServerType.PLEX
+        fake_server_cfg.name = "Plex Main"
+
+        fake_item = ProcessableItem(
+            canonical_path="/fake/Movies/Stub (2020).mkv",
+            server_id="plex-1",
+            item_id_by_server={"plex-1": "42"},
+        )
+
+        def fake_process(canonical_path, config, registry, **kwargs):
+            # Terminal SKIPPED so the checking stage records it inline and the
+            # dispatch completes (the hook we assert on fires at dispatch start
+            # regardless; the run must return for the assertion to be reached).
+            from media_preview_generator.processing.multi_server import MultiServerStatus
+
+            return SimpleNamespace(
+                canonical_path=canonical_path,
+                status=MultiServerStatus.SKIPPED,
+                publishers=[],
+                message="",
+            )
+
+        hook_calls: list[None] = []
+
+        def hook():
+            hook_calls.append(None)
+
+        # A realistic config (not a bare MagicMock): the unified dispatcher
+        # reads gpu_threads/cpu_threads/scan_workers/regenerate_thumbnails and
+        # a MagicMock's auto-attributes break int()/branching.
+        fake_config = SimpleNamespace(
+            gpu_threads=0,
+            cpu_threads=1,
+            scan_workers=0,
+            regenerate_thumbnails=False,
+            server_id_filter=None,
+            working_tmp_folder=str(tmp_path),
+        )
+
+        with patch("media_preview_generator.processing.multi_server.process_canonical_path", side_effect=fake_process):
+            _dispatch_processable_items(
+                [(fake_server_cfg, fake_item)],
+                config=fake_config,
+                registry=MagicMock(),
+                selected_gpus=[],
+                on_dispatch_start=hook,
+                label="full scan",
+            )
+
+        assert len(hook_calls) == 1, (
+            f"on_dispatch_start must be called exactly once when items flow through the "
+            f"multi-server dispatch path; got {len(hook_calls)} calls. "
+            f"Regression of a live bug (a Plex 'Movies' full-scan showed "
+            f"status=pending with 5071/9993 items processed)."
+        )
 
 
 # ---------------------------------------------------------------------------

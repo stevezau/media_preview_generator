@@ -19,9 +19,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .job_kinds import CPU_ONLY_KINDS, JOB_KIND_LOUDNESS, JOB_KIND_SENTENCE_NAMES, JOB_KIND_VOICE, JOB_KINDS
-
-# [0-9], not \d: \d also matches other scripts' digits, which a time field on a page can't show.
-_PADDED_HHMM = re.compile(r"[0-9]{2}:[0-9]{2}")
+from .time_of_day import parse_hhmm
 
 MAX_CPU_WORKERS = 64
 MAX_GPU_WORKERS = 64
@@ -391,31 +389,6 @@ def _clean_members(raw: dict, name: str, nodes: Mapping[str, str] | None, strict
     ]
 
 
-def parse_hhmm(value: object, *, field: str = "time", padded: bool = False) -> tuple[int, int]:
-    """Read a 24-hour time of day.
-
-    Args:
-        value: The time, such as ``"03:00"``.
-        field: What the error calls it.
-        padded: Accept only the two-digit form a page's time field can show.
-
-    Returns:
-        ``(hour, minute)``.
-
-    Raises:
-        ValueError: ``value`` is not a time from 00:00 to 23:59 in the accepted form.
-    """
-    if padded and not (isinstance(value, str) and _PADDED_HHMM.fullmatch(value)):
-        raise ValueError(f"{field} must be HH:MM, got {value!r}")
-    try:
-        hour, minute = (int(part) for part in str(value).split(":"))
-    except ValueError:
-        raise ValueError(f"{field} must be HH:MM, got {value!r}") from None
-    if not (0 <= hour < 24 and 0 <= minute < 60):
-        raise ValueError(f"{field} out of range, got {value!r}")
-    return hour, minute
-
-
 def _clean_availability(raw: dict, name: str) -> dict:
     availability = raw.get("availability", {"mode": "always", "windows": []})
     if not isinstance(availability, dict) or availability.get("mode") not in ("always", "scheduled"):
@@ -433,13 +406,14 @@ def _clean_availability(raw: dict, name: str) -> dict:
         if not isinstance(days, list) or not days or any(type(d) is not int or not 0 <= d <= 6 for d in days):
             raise ValueError(f"{name}: select valid start days for each window")
         start, end = window.get("start"), window.get("end")
-        times_error = f"{name}: use different start and end times in HH:MM format"
+        wrong_times = f"{name}: use different start and end times in HH:MM format"
         try:
-            parsed = [parse_hhmm(t, padded=True) for t in (start, end)]
+            parse_hhmm(start)
+            parse_hhmm(end)
         except ValueError:
-            raise ValueError(times_error) from None
-        if parsed[0] == parsed[1]:
-            raise ValueError(times_error)
+            raise ValueError(wrong_times) from None
+        if start == end:
+            raise ValueError(wrong_times)
         clean_windows.append({"days": sorted(set(days)), "start": start, "end": end})
     return {"mode": availability["mode"], "windows": clean_windows}
 

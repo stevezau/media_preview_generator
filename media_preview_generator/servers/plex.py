@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable, Collection, Iterator
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
-from urllib.parse import quote, urlencode
+from urllib.parse import quote
 
 import requests
 import urllib3
@@ -453,7 +453,7 @@ class PlexServer(MediaServer):
     def _has_credentials(self) -> bool:
         return bool(self._url.strip() and self._token)
 
-    def _plex_http(self, method: str, path: str, *, params: dict[str, str] | None = None) -> requests.Response:
+    def _plex_http(self, method: str, path: str, *, params: dict[str, Any] | None = None) -> requests.Response:
         """Send one authenticated request to Plex's HTTP API and raise on an error status.
 
         Args:
@@ -506,12 +506,9 @@ class PlexServer(MediaServer):
             plex_scheduled_jobs.invalidate(self.id)
         return None
 
-    def _put_through_plexapi(self, path: str, prefs: dict[str, Any]) -> None:
-        self.query(f"{path}?{urlencode(prefs)}", method="put")
-
     def _put_server_prefs(self, prefs: dict[str, Any], action: str) -> str | None:
         """Set server-wide preferences in one ``PUT /:/prefs``; None on success, else why not."""
-        return self._write_prefs(partial(self._put_through_plexapi, "/:/prefs", prefs), action)
+        return self._write_prefs(partial(self._plex_http, "put", "/:/prefs", params=prefs), action)
 
     def _put_library_prefs(self, library_id: str, prefs: dict[str, Any], action: str) -> str | None:
         """Set one library's own settings (``PUT /library/sections/{id}/prefs``); None on success, else why not.
@@ -520,7 +517,7 @@ class PlexServer(MediaServer):
         which Plex's library edit request refuses.
         """
         path = f"/library/sections/{quote(str(library_id), safe='')}/prefs"
-        return self._write_prefs(partial(self._put_through_plexapi, path, prefs), action)
+        return self._write_prefs(partial(self._plex_http, "put", path, params=prefs), action)
 
     def server_prefs(self) -> dict[str, Any]:
         """Plex's server-wide preferences by id, read fresh.

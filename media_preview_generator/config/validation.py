@@ -290,8 +290,15 @@ def usable_gpu_config(ui_settings: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def gpu_worker_total(gpu_config: list[dict[str, Any]]) -> int:
-    """Sum the workers of the enabled GPUs in ``gpu_config``."""
-    return sum(entry.get("workers", 0) for entry in gpu_config if entry.get("enabled", True))
+    """Sum the workers of the enabled GPUs in ``gpu_config``; a count that isn't a number adds none."""
+    total = 0
+    for entry in gpu_config:
+        if entry.get("enabled", True):
+            try:
+                total += int(entry.get("workers", 0))
+            except (TypeError, ValueError, OverflowError):
+                logger.debug("Ignoring the workers of GPU {}: not a number", entry.get("device"))
+    return total
 
 
 def thread_totals_from_ui_settings(ui_settings: dict[str, Any]) -> tuple[int, int]:

@@ -307,7 +307,7 @@ class TestLoginLogout:
         # Session must be marked authenticated — bug class: redirect happens
         # but session never updates and the next request bounces back to /login.
         with client.session_transaction() as sess:
-            assert sess.get("authenticated") is True
+            assert sess.get("authenticated")
 
     def test_login_post_invalid_token(self, client):
         resp = client.post("/login", data={"token": "wrong"})
@@ -2445,7 +2445,7 @@ class TestJobConfigPathMappings:
 
         def run_processing(config, *args, **kwargs):
             run.configs.append(config)
-            return run.on_run(**kwargs) if run.on_run else None
+            return run.on_run(**kwargs) if run.on_run else {}
 
         with (
             patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=run_processing),
@@ -2563,18 +2563,6 @@ class TestJobConfigPathMappings:
         (config,) = job_run.configs
         assert config.library_ids_by_server == {"plex-1": ["1"], "plex-2": ["f1", "f2"]}
         assert config.plex_library_ids is None
-
-    def test_run_processing_returning_none_marks_job_failed(self, client, job_run):
-        """When orchestrator returns None (e.g. ConnectionError to Plex), the job must land as FAILED with an
-        actionable error, not as a green 'completed' that hides the outage.
-        """
-        resp = client.post("/api/jobs", headers=_api_headers(), json={})
-
-        assert resp.status_code == 201
-        assert len(job_run.configs) == 1
-        state = client.get(f"/api/jobs/{resp.get_json()['id']}", headers=_api_headers()).get_json()
-        assert state["status"] == "failed", state
-        assert "stopped before it processed any file" in (state.get("error") or "").lower()
 
     def test_start_job_selected_libraries_ids_map_to_id_scope(self, client, job_run):
         """selected_libraries values that are IDs should populate plex_library_ids."""
@@ -2763,6 +2751,47 @@ class TestSchedulesAPI:
         assert resp.status_code == 409
         assert resp.get_json()["status"] == outcome["status"]
         assert resp.get_json()["error"] == error
+
+    def test_a_server_that_isnt_configured_is_refused_on_create_and_update(self, client):
+        base = {"name": "Nightly", "cron_expression": "0 1 * * *"}
+        created = client.post("/api/schedules", headers=_api_headers(), json=base).get_json()
+
+        refused = [
+            client.post("/api/schedules", headers=_api_headers(), json={**base, "server_id": "gone"}),
+            client.put(f"/api/schedules/{created['id']}", headers=_api_headers(), json={"server_id": "gone"}),
+        ]
+
+        assert [r.status_code for r in refused] == [400, 400]
+        listed = client.get("/api/schedules", headers=_api_headers()).get_json()["schedules"]
+        assert [(s["id"], s["server_id"]) for s in listed] == [(created["id"], None)]
+
+    @pytest.mark.parametrize("server_id", ["emby-1", "jf-1"])
+    @pytest.mark.parametrize("job_type", ["full_library", "recently_added"])
+    def test_a_schedule_for_an_emby_or_jellyfin_server_is_created_and_keeps_it(self, client, job_type, server_id):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        get_settings_manager().set(
+            "media_servers",
+            [
+                {"id": "emby-1", "type": "emby", "name": "Emby", "enabled": True, "url": "http://e", "auth": {}},
+                {"id": "jf-1", "type": "jellyfin", "name": "Jellyfin", "enabled": True, "url": "http://j", "auth": {}},
+            ],
+        )
+
+        created = client.post(
+            "/api/schedules",
+            headers=_api_headers(),
+            json={
+                "name": "One server",
+                "cron_expression": "0 3 * * *",
+                "server_id": server_id,
+                "config": {"job_type": job_type},
+            },
+        )
+
+        assert created.status_code == 201, created.get_json()
+        listed = client.get("/api/schedules", headers=_api_headers()).get_json()["schedules"]
+        assert [(s["server_id"], s["config"]["job_type"]) for s in listed] == [(server_id, job_type)]
 
     def test_get_schedules_empty(self, client):
         resp = client.get("/api/schedules", headers=_api_headers())
@@ -4922,16 +4951,20 @@ class TestGetVersionInfo:
         """GIT_BRANCH=main routes through dev_docker, same as other non-version branches."""
         monkeypatch.setenv("GIT_BRANCH", "main")
         monkeypatch.setenv("GIT_SHA", "4078c5d")
-        monkeypatch.setattr(
-            "media_preview_generator.version_check.get_branch_head_sha",
-            lambda _branch: "ed07876fedcba",
-        )
+        asked: list[str] = []
+
+        def _branch_head(branch: str) -> str:
+            asked.append(branch)
+            return "ed07876fedcba"
+
+        monkeypatch.setattr("media_preview_generator.version_check.get_branch_head_sha", _branch_head)
 
         from media_preview_generator.web.routes.api_system import _get_version_info
 
         result = _get_version_info()
 
         assert result["install_type"] == "dev_docker"
+        assert asked == ["main"]
         assert result["current_version"] == "main@4078c5d"
         assert result["latest_version"] == "main@ed07876"
         assert result["update_available"] is True

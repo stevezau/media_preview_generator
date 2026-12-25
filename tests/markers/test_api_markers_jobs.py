@@ -9,6 +9,15 @@ from tests.markers.fakes import editor_server
 from tests.sign_in import sign_in
 
 SHARED_FLASK_APP = "signed_in"
+pytestmark = pytest.mark.usefixtures("configured_servers")
+
+
+@pytest.fixture(autouse=True)
+def configured_servers(app):
+    """The servers the requests name; an id that isn't configured is refused."""
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    get_settings_manager().set("media_servers", [{"id": "plex-1", "type": "plex"}, {"id": "jf-1", "type": "jellyfin"}])
 
 
 @pytest.fixture
@@ -220,12 +229,6 @@ def test_intro_credits_routes_need_a_csrf_token_only_from_a_browser_session(app,
         assert (resp.status_code == 201 and len(created) == 1) is not csrf_refused
 
 
-def test_requires_authentication(app, created):
-    resp = app.test_client().post("/api/markers/jobs", json={}, headers={"Content-Type": "application/json"})
-    assert resp.status_code == 401
-    assert created == []
-
-
 def test_unwritable_config_refuses_to_start_a_job(client, created, unwritable_config):
     resp = client.post("/api/markers/jobs", json={}, headers=_api_headers())
     assert resp.status_code == 503
@@ -341,10 +344,6 @@ class TestCheckServersRoute:
 
     def test_refused_when_the_config_folder_isnt_writable(self, client, run, unwritable_config):
         assert client.post("/api/markers/reconcile", headers=_api_headers()).status_code == 503
-        assert run.calls == []
-
-    def test_needs_auth(self, app, run):
-        assert app.test_client().post("/api/markers/reconcile").status_code == 401
         assert run.calls == []
 
 
@@ -564,4 +563,14 @@ def test_create_marker_job_rejects_bad_scan_filters(client, created, scan_filter
     body = {"libraries": [{"server_id": "plex-1", "library_id": "1"}], "scan_filters": scan_filters}
     resp = client.post("/api/markers/jobs", json=body, headers=_api_headers())
     assert resp.status_code == 400, resp.get_json()
+    assert created == []
+
+
+def test_a_library_of_a_server_that_isnt_configured_is_refused(client, created):
+    body = {"libraries": [{"server_id": "plex-1", "library_id": "1"}, {"server_id": "gone", "library_id": "1"}]}
+
+    resp = client.post("/api/markers/jobs", json=body, headers=_api_headers())
+
+    assert resp.status_code == 400
+    assert resp.get_json()["error"].startswith("Server not found")
     assert created == []

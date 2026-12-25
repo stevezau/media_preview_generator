@@ -143,7 +143,7 @@ def test_group_revision_and_persistence_failure_preserve_saved_policy(tmp_path, 
     def fail_save():
         raise OSError("Disk full")
 
-    monkeypatch.setattr(settings, "_save", fail_save)
+    monkeypatch.setattr(settings, "_write_settings_file", fail_save)
     with pytest.raises(OSError, match="Disk full"):
         settings.update_worker_groups([], expected_revision=1)
     assert settings.worker_groups_revision == 1

@@ -26,6 +26,7 @@ from media_preview_generator.servers import (
 )
 from media_preview_generator.servers.base import ItemLookupError
 from tests.conftest import plex_server_config, tls_error
+from tests.plex_puts import record_pref_writes
 
 
 @pytest.fixture
@@ -35,7 +36,7 @@ def plex_wrapper(mock_config):
 
 
 @pytest.fixture
-def plex_server_under_test(mock_config):
+def plex_server_under_test(mock_config, monkeypatch):
     """A :class:`PlexServer` whose ``connect`` is a ``MagicMock``.
 
     ``retry_plex_call`` is patched to call straight through so tests can
@@ -45,6 +46,7 @@ def plex_server_under_test(mock_config):
     """
     server = PlexServer(plex_server_config(mock_config))
     server.connect = MagicMock()
+    server.connect.return_value.put = record_pref_writes(monkeypatch)
     with patch("media_preview_generator.plex_client.retry_plex_call", side_effect=lambda f, *a, **k: f(*a, **k)):
         yield server
 
@@ -1390,7 +1392,7 @@ class TestPlexVendorExtractionStatus:
         music.settings.assert_not_called()
         photos.settings.assert_not_called()
 
-    def test_set_vendor_extraction_skips_non_video_library_types(self, plex_wrapper):
+    def test_set_vendor_extraction_skips_non_video_library_types(self, plex_wrapper, monkeypatch):
         """Defense-in-depth: ``set_vendor_extraction`` must NOT write
         ``enableBIFGeneration`` on music/photo sections even when called
         with ``library_ids=None`` (server-wide apply). The UI never
@@ -1407,9 +1409,11 @@ class TestPlexVendorExtractionStatus:
         plex_wrapper._plex = plex
 
         # library_ids=None → "every library on this server"
+        put = record_pref_writes(monkeypatch)
+
         plex_wrapper.set_vendor_extraction(scan_extraction=False, library_ids=None)
 
-        plex.query.assert_called_once_with("/library/sections/1/prefs?enableBIFGeneration=0", method=plex._session.put)
+        put.assert_called_once_with("/library/sections/1/prefs?enableBIFGeneration=0")
 
 
 class TestPlexSetVendorExtraction:
@@ -1428,9 +1432,8 @@ class TestPlexSetVendorExtraction:
         results = plex_server_under_test.set_vendor_extraction(scan_extraction=scan_extraction)
 
         assert results == {"1": "ok", "2": "ok"}
-        assert conn.query.call_args_list == [
-            call(f"/library/sections/{key}/prefs?enableBIFGeneration={value}", method=conn._session.put)
-            for key in ("1", "2")
+        assert conn.put.call_args_list == [
+            call(f"/library/sections/{key}/prefs?enableBIFGeneration={value}") for key in ("1", "2")
         ]
 
     def test_library_ids_limit_which_libraries_are_written(self, plex_server_under_test):
@@ -1439,11 +1442,11 @@ class TestPlexSetVendorExtraction:
         results = plex_server_under_test.set_vendor_extraction(scan_extraction=False, library_ids=["2"])
 
         assert results == {"2": "ok"}
-        conn.query.assert_called_once_with("/library/sections/2/prefs?enableBIFGeneration=0", method=conn._session.put)
+        conn.put.assert_called_once_with("/library/sections/2/prefs?enableBIFGeneration=0")
 
     def test_one_refused_library_does_not_stop_the_next(self, plex_server_under_test):
         conn = self._two_video_libraries(plex_server_under_test)
-        conn.query.side_effect = [RuntimeError("(400) bad_request"), None]
+        conn.put.side_effect = [RuntimeError("(400) bad_request"), None]
 
         results = plex_server_under_test.set_vendor_extraction(scan_extraction=False)
 
@@ -1456,7 +1459,7 @@ class TestPlexSetVendorExtraction:
         results = plex_server_under_test.set_vendor_extraction(scan_extraction=False)
 
         assert results == {"_global": "failed to list sections: unauthorized"}
-        conn.query.assert_not_called()
+        conn.put.assert_not_called()
 
 
 class TestPlexPreviewsReadiness:
@@ -1929,7 +1932,7 @@ class TestGetExternalIds:
     def test_empty_item_id_returns_none_without_query(self, plex_server_under_test):
         assert plex_server_under_test.get_external_ids("") is None
         assert plex_server_under_test.get_external_ids(None) is None
-        plex_server_under_test.connect.return_value.query.assert_not_called()
+        plex_server_under_test.connect.return_value.put.assert_not_called()
 
     def test_missing_parent_and_index_become_none(self, plex_server_under_test):
         episode = self._xml('<MediaContainer><Video type="episode" grandparentRatingKey="99"></Video></MediaContainer>')
@@ -2332,7 +2335,7 @@ class TestPlexMarkerHelpers:
 
         assert plex_server_under_test.turn_on_library_marker_detection("2", prefs) is None
 
-        conn.query.assert_called_once_with(f"/library/sections/2/prefs?{expected_query}", method=conn._session.put)
+        conn.put.assert_called_once_with(f"/library/sections/2/prefs?{expected_query}")
 
     @pytest.mark.parametrize(
         ("library_id", "prefs", "error"),
@@ -2347,18 +2350,18 @@ class TestPlexMarkerHelpers:
         conn.library.sections.return_value = [self._section("1", "movie"), self._section("5", "photo")]
 
         assert plex_server_under_test.turn_on_library_marker_detection(library_id, prefs) == error
-        conn.query.assert_not_called()
+        conn.put.assert_not_called()
 
     @pytest.mark.parametrize("prefs", [[], ["GenerateIntroMarkerBehavior"], ["enableBIFGeneration"]])
     def test_turn_on_never_writes_another_pref(self, plex_server_under_test, prefs):
         with pytest.raises(ValueError):
             plex_server_under_test.turn_on_library_marker_detection("2", prefs)
-        plex_server_under_test.connect.return_value.query.assert_not_called()
+        plex_server_under_test.connect.return_value.put.assert_not_called()
 
     def test_turn_on_reports_plexs_refusal(self, plex_server_under_test):
         conn = plex_server_under_test.connect.return_value
         conn.library.sections.return_value = [self._section("2", "show")]
-        conn.query.side_effect = RuntimeError("(400) bad_request")
+        conn.put.side_effect = RuntimeError("(400) bad_request")
 
         assert (
             plex_server_under_test.turn_on_library_marker_detection("2", ["enableCreditsMarkerGeneration"])
@@ -2372,11 +2375,10 @@ class TestPlexMarkerHelpers:
         conn.library.sections.return_value = [self._section("1", "movie"), self._section("2", "show")]
         with patch.object(plex_scheduled_jobs, "invalidate") as invalidate:
             assert plex_server_under_test.set_library_loudness_analysis_off(["1", "2"]) is None
-        assert [c.args for c in conn.query.call_args_list] == [
+        assert [c.args for c in conn.put.call_args_list] == [
             ("/library/sections/1/prefs?enableLoudnessAnalysis=0",),
             ("/library/sections/2/prefs?enableLoudnessAnalysis=0",),
         ]
-        assert all(c.kwargs == {"method": conn._session.put} for c in conn.query.call_args_list)
         invalidate.assert_called_with(plex_server_under_test.id)
 
     def test_library_loudness_off_refuses_a_music_library_and_names_it(self, plex_server_under_test):
@@ -2385,12 +2387,12 @@ class TestPlexMarkerHelpers:
         assert (
             plex_server_under_test.set_library_loudness_analysis_off(["5"]) == "Library 5 is not a movie or TV library"
         )
-        conn.query.assert_not_called()
+        conn.put.assert_not_called()
 
     def test_library_loudness_off_names_the_library_plex_refused_and_masks_tokens(self, plex_server_under_test):
         conn = plex_server_under_test.connect.return_value
         conn.library.sections.return_value = [self._section("1", "movie")]
-        conn.query.side_effect = RuntimeError("(401) /prefs?X-Plex-Token=secret-token")
+        conn.put.side_effect = RuntimeError("(401) /prefs?X-Plex-Token=secret-token")
         error = plex_server_under_test.set_library_loudness_analysis_off(["1"])
         assert error == "Library 1: (401) /prefs?X-Plex-Token=****"
 
@@ -2409,26 +2411,26 @@ class TestPlexMarkerHelpers:
 
         assert plex_server_under_test.set_marker_detection_never(types) is None
 
-        conn.query.assert_called_once_with(f"/:/prefs?{expected_query}", method=conn._session.put)
+        conn.put.assert_called_once_with(f"/:/prefs?{expected_query}")
 
     @pytest.mark.parametrize("types", [[], ["recap"], ["intro", "enableIntroMarkerGeneration"]])
     def test_server_wide_never_writes_nothing_else(self, plex_server_under_test, types):
         with pytest.raises(ValueError):
             plex_server_under_test.set_marker_detection_never(types)
-        plex_server_under_test.connect.return_value.query.assert_not_called()
+        plex_server_under_test.connect.return_value.put.assert_not_called()
 
     def test_loudness_never_puts_only_the_loudness_pref(self, plex_server_under_test):
         conn = plex_server_under_test.connect.return_value
         assert plex_server_under_test.set_loudness_analysis_never() is None
-        conn.query.assert_called_once_with("/:/prefs?LoudnessAnalysisBehavior=never", method=conn._session.put)
-        conn.query.side_effect = RuntimeError("(401) unauthorized")
+        conn.put.assert_called_once_with("/:/prefs?LoudnessAnalysisBehavior=never")
+        conn.put.side_effect = RuntimeError("(401) unauthorized")
         assert plex_server_under_test.set_loudness_analysis_never() == "(401) unauthorized"
 
     def test_voice_never_puts_only_the_voice_pref(self, plex_server_under_test):
         conn = plex_server_under_test.connect.return_value
         assert plex_server_under_test.set_voice_activity_never() is None
-        conn.query.assert_called_once_with("/:/prefs?GenerateVADBehavior=never", method=conn._session.put)
-        conn.query.side_effect = RuntimeError("(401) unauthorized")
+        conn.put.assert_called_once_with("/:/prefs?GenerateVADBehavior=never")
+        conn.put.side_effect = RuntimeError("(401) unauthorized")
         assert plex_server_under_test.set_voice_activity_never() == "(401) unauthorized"
 
     def test_library_voice_off_writes_each_librarys_switch_and_forgets_cached_settings(self, plex_server_under_test):
@@ -2438,28 +2440,27 @@ class TestPlexMarkerHelpers:
         conn.library.sections.return_value = [self._section("1", "movie"), self._section("2", "show")]
         with patch.object(plex_scheduled_jobs, "invalidate") as invalidate:
             assert plex_server_under_test.set_library_voice_activity_off(["1", "2"]) is None
-        assert [c.args for c in conn.query.call_args_list] == [
+        assert [c.args for c in conn.put.call_args_list] == [
             ("/library/sections/1/prefs?enableVoiceActivityGeneration=0",),
             ("/library/sections/2/prefs?enableVoiceActivityGeneration=0",),
         ]
-        assert all(c.kwargs == {"method": conn._session.put} for c in conn.query.call_args_list)
         invalidate.assert_called_with(plex_server_under_test.id)
 
     def test_library_voice_off_refuses_a_music_library(self, plex_server_under_test):
         conn = plex_server_under_test.connect.return_value
         conn.library.sections.return_value = [self._section("5", "artist")]
         assert plex_server_under_test.set_library_voice_activity_off(["5"]) == "Library 5 is not a movie or TV library"
-        conn.query.assert_not_called()
+        conn.put.assert_not_called()
 
     def test_library_voice_off_names_the_library_plex_refused_and_masks_tokens(self, plex_server_under_test):
         conn = plex_server_under_test.connect.return_value
         conn.library.sections.return_value = [self._section("1", "movie")]
-        conn.query.side_effect = RuntimeError("(401) /prefs?X-Plex-Token=secret-token")
+        conn.put.side_effect = RuntimeError("(401) /prefs?X-Plex-Token=secret-token")
         error = plex_server_under_test.set_library_voice_activity_off(["1"])
         assert error == "Library 1: (401) /prefs?X-Plex-Token=****"
 
     def test_server_wide_never_reports_plexs_refusal(self, plex_server_under_test):
-        plex_server_under_test.connect.return_value.query.side_effect = RuntimeError("(401) unauthorized")
+        plex_server_under_test.connect.return_value.put.side_effect = RuntimeError("(401) unauthorized")
         assert plex_server_under_test.set_marker_detection_never(["intro"]) == "(401) unauthorized"
 
 
@@ -3017,13 +3018,29 @@ class TestPreferenceWrites:
     def test_a_refused_library_write_is_reported_with_the_password_masked(self, plex_server_under_test):
         conn = plex_server_under_test.connect.return_value
         conn.library.sections.return_value = [MagicMock(key="1", type="movie")]
-        conn.query.side_effect = RuntimeError("(400) bad_request; http://bob:hunter2@plex:32400/x")
+        conn.put.side_effect = RuntimeError("(400) bad_request; http://bob:hunter2@plex:32400/x")
 
         results = plex_server_under_test.set_vendor_extraction(scan_extraction=False)
 
         assert results["1"].startswith("error: (400) bad_request")
         assert "hunter2" not in results["1"]
-        conn.query.assert_called_once()
+        conn.put.assert_called_once()
+
+    def test_a_write_carries_the_token_timeout_and_verify_ssl(self, mock_config):
+        mock_config.plex_url, mock_config.plex_token = "http://plex:32400/", "tok-123"
+        mock_config.plex_timeout, mock_config.plex_verify_ssl = 17, False
+        server = PlexServer(mock_config, server_id="plex-test", name="Test Plex")
+
+        with patch("media_preview_generator.servers.plex.requests.put") as put:
+            assert server.set_loudness_analysis_never() is None
+
+        put.assert_called_once_with(
+            "http://plex:32400/:/prefs",
+            headers={"X-Plex-Token": "tok-123"},
+            timeout=17,
+            verify=False,
+            params={"LoudnessAnalysisBehavior": "never"},
+        )
 
     @pytest.mark.parametrize("fails", [False, True])
     @pytest.mark.parametrize(
@@ -3044,8 +3061,7 @@ class TestPreferenceWrites:
         conn = plex_server_under_test.connect.return_value
         conn.library.sections.return_value = [MagicMock(key="2", type="show", title="TV")]
         error = RuntimeError("refused") if fails else None
-        conn.query.side_effect = error
-        monkeypatch.setattr(plex_server_under_test, "_plex_http", MagicMock(side_effect=error))
+        conn.put.side_effect = error
         monkeypatch.setitem(plex_scheduled_jobs._cache, "plex-test", self.CACHED)
 
         write(plex_server_under_test)

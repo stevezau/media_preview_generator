@@ -28,29 +28,13 @@ from apscheduler.triggers.interval import IntervalTrigger
 from loguru import logger
 
 from ..sqlite_maintenance import set_aside_if_corrupt
+from ..time_of_day import pad_hhmm, parse_hhmm
 from ..utils import get_config_dir
-from ..worker_groups import parse_hhmm
-from .builtin_jobs import CHECK_SERVERS_ID, LIBRARY_HEALTH_ID, load_builtin_jobs, parse_time
+from .builtin_jobs import CHECK_SERVERS_ID, LIBRARY_HEALTH_ID, load_builtin_jobs
 
 
 class ScheduleSaveError(RuntimeError):
     """``schedules.json`` couldn't be written, or must not be because it wasn't read. The message says what to do."""
-
-
-def _parse_hhmm(value: str | None, *, field: str = "time") -> tuple[int, int] | None:
-    """Parse an "HH:MM" string into ``(hour, minute)``.
-
-    Returns ``None`` when ``value`` is empty / None (caller treats this
-    as "no stop time configured"). Raises ``ValueError`` on a non-empty
-    but malformed input so the API layer can surface a 400 rather than
-    silently dropping a misconfiguration.
-    """
-    if not value:
-        return None
-    raw = str(value).strip()
-    if not raw:
-        return None
-    return parse_hhmm(raw, field=field)
 
 
 # Quiet-hours job ids. The per-minute recheck is the only live job; the other
@@ -67,10 +51,18 @@ _PLEX_HELD_REREADS = "__plex_held_rereads"
 
 def _saved_stop_hm(schedule: dict) -> tuple[int, int] | None:
     """A saved schedule's daily stop time as ``(hour, minute)``; None when it has none or it doesn't parse."""
-    try:
-        return _parse_hhmm(str(schedule.get("stop_time") or ""), field="stop_time")
-    except ValueError:
-        return None  # Tolerate bad on-disk data.
+    saved = pad_hhmm(schedule.get("stop_time"))
+    return parse_hhmm(saved) if saved else None
+
+
+def _stop_time_to_save(stop_time: str) -> str:
+    """``stop_time`` as it is saved: ``HH:MM``, or empty for no stop time. Raises ``ValueError`` for anything else."""
+    if not stop_time:
+        return ""
+    padded = pad_hhmm(stop_time)
+    if padded is None:
+        raise ValueError(f"stop_time must be a time from 00:00 to 23:59, got {stop_time!r}")
+    return padded
 
 
 def normalise_quiet_hours(raw: dict | None) -> dict:
@@ -1838,7 +1830,7 @@ class ScheduleManager:
                 except JobLookupError:
                     logger.debug("No Check servers job to remove")
                 return
-            hour, minute = parse_time(settings["time"])
+            hour, minute = parse_hhmm(settings["time"])
             self.scheduler.add_job(
                 run_markers_check_servers_daily,
                 CronTrigger(hour=hour, minute=minute),
@@ -1889,7 +1881,7 @@ class ScheduleManager:
                 except JobLookupError:
                     logger.debug("No library health job to remove")
                 return
-            hour, minute = parse_time(settings["time"])
+            hour, minute = parse_hhmm(settings["time"])
             self.scheduler.add_job(
                 nightly_check,
                 CronTrigger(hour=hour, minute=minute),
@@ -1998,7 +1990,7 @@ class ScheduleManager:
         config = normalize_schedule_config(config)
         # Validate stop_time and the trigger up front so callers see the ValueError
         # before any partial side-effects (jobstore add, json save).
-        _parse_hhmm(stop_time, field="stop_time")
+        stop_time = _stop_time_to_save(stop_time)
 
         if cron_expression:
             trigger_type = "cron"
@@ -2035,7 +2027,7 @@ class ScheduleManager:
             "last_run": None,
             "next_run": None,
             "priority": priority,
-            "stop_time": stop_time or "",
+            "stop_time": stop_time,
         }
 
         with self._lock:
@@ -2142,8 +2134,7 @@ class ScheduleManager:
                 # Empty string means "clear the pin", null means "leave alone".
                 schedule["server_id"] = server_id or None
             if stop_time is not None:
-                _parse_hhmm(stop_time, field="stop_time")  # raises ValueError, surfaced as a 400
-                schedule["stop_time"] = stop_time or ""
+                schedule["stop_time"] = _stop_time_to_save(stop_time)  # a ValueError is surfaced as a 400
 
             if cron_expression is not None:
                 schedule["trigger_type"] = "cron"

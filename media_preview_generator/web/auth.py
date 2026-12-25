@@ -3,17 +3,18 @@
 The access token comes from WEB_AUTH_TOKEN, or from auth.json in the config folder, which the app makes on first start.
 """
 
+import hashlib
 import hmac
 import json
 import os
 import secrets
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import wraps
 from typing import Any, NamedTuple
 
-from flask import current_app, jsonify, redirect, request, session, url_for
+from flask import current_app, has_request_context, jsonify, redirect, request, session, url_for
 from loguru import logger
 
 from ..utils import atomic_json_save, backup_file, get_config_dir
@@ -29,7 +30,6 @@ AUTH_METHOD_PROXY = "proxy"
 _AUTH_METHODS = (AUTH_METHOD_INTERNAL, AUTH_METHOD_PROXY, AUTH_METHOD_EXTERNAL)
 
 # Where a signed-in session keeps the proof of the access token it signed in with.
-_TOKEN_PROOF_KEY = "token_proof"
 
 # The shortest access token the app saves. WEB_AUTH_TOKEN may be shorter; the start-up log then warns about it.
 MIN_TOKEN_LENGTH = 8
@@ -37,6 +37,9 @@ MIN_TOKEN_LENGTH = 8
 DEFAULT_PROXY_SECRET_HEADER = "X-MPG-Proxy-Secret"
 DEFAULT_PROXY_USER_HEADER = "Remote-User"
 MIN_PROXY_SECRET_LENGTH = 32
+
+# What a signed-in session holds under this key: a fingerprint of the access token it signed in with.
+_SESSION_KEY = "authenticated"
 
 
 class ProxyAuthConfigError(RuntimeError):
@@ -58,6 +61,22 @@ class _KnownToken(NamedTuple):
 _token_lock = threading.RLock()  # guards auth.json, and the two names below
 _known_token: _KnownToken | None = None
 _logged_unreadable = ""  # the auth.json already named in the log as unreadable, so one bad file is one line
+_token_change_listener: Callable[[], None] | None = None
+
+
+def set_token_change_listener(listener: Callable[[], None]) -> None:
+    """Call ``listener`` whenever the app finds the access token replaced, however it was replaced."""
+    global _token_change_listener
+    _token_change_listener = listener
+
+
+def _remember_token(token: str, *, saved: bool) -> None:
+    """Hold ``token`` as the one in use, and tell the listener when it replaces another."""
+    global _known_token
+    previous = _known_for_auth_file()
+    _known_token = _KnownToken(AUTH_FILE, token, saved)
+    if previous is not None and previous.token != token and _token_change_listener is not None:
+        _token_change_listener()
 
 
 def generate_token() -> str:
@@ -138,7 +157,7 @@ def get_auth_token() -> str | None:
         The token, never empty. None when auth.json can't be read and no token was read from it before: no token signs
         in until it can be read.
     """
-    global _logged_env_token, _known_token, _logged_unreadable
+    global _logged_env_token, _logged_unreadable
     env_token = _env_token()
     if env_token:
         if not _logged_env_token:
@@ -160,7 +179,7 @@ def get_auth_token() -> str | None:
         _logged_unreadable = ""
         if config:
             token = config["token"].strip()
-            _known_token = _KnownToken(AUTH_FILE, token, saved=True)
+            _remember_token(token, saved=True)
             return token
         if known and not known.saved:
             return known.token
@@ -179,12 +198,11 @@ def _make_token(damage: ValueError | None = None) -> str:
     Args:
         damage: What was wrong with the auth.json there is, or None when there is none.
     """
-    global _known_token
     token = generate_token()
     try:
         _save_token(token, generated=True)
     except TokenNotSavedError as e:
-        _known_token = _KnownToken(AUTH_FILE, token, saved=False)
+        _remember_token(token, saved=False)
         logger.error(
             "{} Until then the app uses a token nobody can read, and makes another one at each start. To choose the "
             "token yourself, set the WEB_AUTH_TOKEN environment variable.",
@@ -216,7 +234,6 @@ def _save_token(token: str, *, generated: bool = False) -> None:
     Raises:
         TokenNotSavedError: The file couldn't be copied or written. It is as it was.
     """
-    global _known_token
     with _token_lock:
         try:
             try:
@@ -230,7 +247,7 @@ def _save_token(token: str, *, generated: bool = False) -> None:
                 f"Couldn't save the access token to {AUTH_FILE}: {e.strerror or e}. "
                 "Check that the app can read and write that file and its folder."
             ) from e
-        _known_token = _KnownToken(AUTH_FILE, token, saved=True)
+        _remember_token(token, saved=True)
 
 
 def _log_unreadable_auth_file(error: OSError | ValueError, *, token_known: bool) -> None:
@@ -339,10 +356,14 @@ def set_auth_token(new_token: Any) -> dict:
             "error": "New token must be different from the current one.",
         }
 
+    # Asked before the change: a browser that sets the token (the setup wizard) stays signed in.
+    keeps_sign_in = has_request_context() and _session_is_signed_in()
     try:
         _save_token(new_token)
     except TokenNotSavedError as e:
         return {"success": False, "error": str(e)}
+    if keeps_sign_in:
+        session[_SESSION_KEY] = _token_fingerprint(new_token)
     logger.info("The access token was changed by the user")
 
     return {"success": True}
@@ -495,28 +516,25 @@ def is_authenticated() -> bool:
         return True
     if proxy_user():
         return True
-    return _session_signed_in()
+    return _session_is_signed_in()
 
 
-def _token_proof() -> str | None:
-    """Stand for the access token in a session cookie, or None when there is no token.
-
-    Keyed with the app's secret key: the cookie is signed but readable, and a short token could be guessed from a
-    plain hash.
-    """
-    token = get_auth_token()
-    if token is None:
-        return None
+def _token_fingerprint(token: str) -> str:
+    """A keyed digest of ``token``. Whoever holds the session cookie can read it, so it can't hold the token."""
     key = current_app.secret_key
-    assert key, "create_app sets the secret key"
-    return hmac.new(
-        key.encode() if isinstance(key, str) else key, token.encode(errors="surrogatepass"), "sha256"
-    ).hexdigest()
+    if key is None:
+        raise RuntimeError("The app has no secret key to sign sessions with")
+    key_bytes = key.encode() if isinstance(key, str) else key
+    return hmac.new(key_bytes, token.encode(errors="surrogatepass"), hashlib.sha256).hexdigest()
 
 
-def _session_signed_in() -> bool:
-    """True when this browser signed in with the access token that is in use now."""
-    return bool(session.get("authenticated")) and tokens_match(session.get(_TOKEN_PROOF_KEY), _token_proof())
+def _session_is_signed_in() -> bool:
+    """True when this browser's session signed in with the access token that is in use now."""
+    stamp = session.get(_SESSION_KEY)
+    if not stamp:
+        return False
+    token = get_auth_token()
+    return token is not None and tokens_match(stamp, _token_fingerprint(token))
 
 
 def start_signed_in_session() -> None:
@@ -527,8 +545,7 @@ def start_signed_in_session() -> None:
     would stay valid for the whole signed-in session.
     """
     session.clear()
-    session["authenticated"] = True
-    session[_TOKEN_PROOF_KEY] = _token_proof()
+    session[_SESSION_KEY] = _token_fingerprint(get_auth_token() or "")
     session.permanent = True
 
 
@@ -539,10 +556,10 @@ def keeping_session_signed_in() -> Iterator[None]:
     A browser that wasn't signed in before the change stays signed out. The rest of the session is left as it is, so
     the page's CSRF token still works for its next request.
     """
-    signed_in = _session_signed_in()
+    signed_in = _session_is_signed_in()
     yield
     if signed_in:
-        session[_TOKEN_PROOF_KEY] = _token_proof()
+        session[_SESSION_KEY] = _token_fingerprint(get_auth_token() or "")
 
 
 def login_required(f):

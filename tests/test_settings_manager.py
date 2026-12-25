@@ -86,41 +86,35 @@ class TestUnreadableSettingsMessage:
     """The log names the backup to put back when settings.json can't be read."""
 
     @staticmethod
-    def _load_error(config_dir) -> str:
-        from loguru import logger
-
+    def _load_error(config_dir, caplog) -> str:
         from media_preview_generator.web.settings_manager import SettingsManager
 
         (config_dir / "settings.json").write_text("{not json")
-        lines: list[str] = []
-        sink = logger.add(lambda m: lines.append(m.record["message"]), level="ERROR")
-        try:
-            SettingsManager(config_dir=str(config_dir))
-        finally:
-            logger.remove(sink)
-        (line,) = lines
+        caplog.clear()
+        SettingsManager(config_dir=str(config_dir))
+        (line,) = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
         return line
 
-    def test_names_the_newest_backup_that_can_be_read(self, tmp_path):
+    def test_names_the_newest_backup_that_can_be_read(self, tmp_path, loguru_caplog):
         (tmp_path / "settings.json.20261201-000000.bak").write_text("{}")
         newest_readable = tmp_path / "settings.json.20261202-000000.bak"
         newest_readable.write_text("{}")
         (tmp_path / "settings.json.20261203-000000.bak").write_text('{"cut short')
         (tmp_path / "settings.json.bak").write_text("{}")  # written by an old app version
 
-        line = self._load_error(tmp_path)
+        line = self._load_error(tmp_path, loguru_caplog)
 
         assert f"A backup is at {newest_readable} (mv it to {tmp_path / 'settings.json'}" in line
 
-    def test_names_the_old_versions_backup_when_there_is_no_other(self, tmp_path):
+    def test_names_the_old_versions_backup_when_there_is_no_other(self, tmp_path, loguru_caplog):
         (tmp_path / "settings.json.bak").write_text("{}")
 
-        assert f"A backup is at {tmp_path / 'settings.json.bak'} " in self._load_error(tmp_path)
+        assert f"A backup is at {tmp_path / 'settings.json.bak'} " in self._load_error(tmp_path, loguru_caplog)
 
-    def test_names_none_when_no_backup_can_be_read(self, tmp_path):
+    def test_names_none_when_no_backup_can_be_read(self, tmp_path, loguru_caplog):
         (tmp_path / "settings.json.20261203-000000.bak").write_text("[]")
 
-        assert "A backup is at" not in self._load_error(tmp_path)
+        assert "A backup is at" not in self._load_error(tmp_path, loguru_caplog)
 
 
 class TestAFailedSaveChangesNothing:
@@ -223,6 +217,33 @@ class TestSettingsManagerProperties:
         """Test thumbnail_interval property."""
         settings_manager.set("thumbnail_interval", 5)
         assert settings_manager.thumbnail_interval == 5
+
+    @pytest.mark.parametrize(
+        ("saved", "seconds"),
+        [
+            ({"thumbnail_interval": 5}, 5),
+            ({"plex_bif_frame_interval": 7}, 7),
+            ({"thumbnail_interval": "10s"}, 10),
+            ({"thumbnail_interval": 0}, 10),
+            ({}, 10),
+        ],
+        ids=["saved", "old-key", "not-a-number", "zero", "unset"],
+    )
+    def test_thumbnail_interval_follows_the_rule_extraction_uses(self, settings_manager, monkeypatch, saved, seconds):
+        monkeypatch.delenv("PLEX_BIF_FRAME_INTERVAL", raising=False)
+        settings_manager.apply_changes(updates=saved)
+
+        assert settings_manager.thumbnail_interval == seconds
+
+    @pytest.mark.parametrize("workers", ["two", None, [2]], ids=["text", "null", "list"])
+    def test_a_hand_written_worker_count_that_isnt_a_number_counts_as_none(self, settings_manager, workers):
+        from media_preview_generator.config.validation import thread_totals_from_ui_settings
+
+        gpus = [{"device": "/a", "workers": workers}, {"device": "/b", "workers": "3"}]
+        settings_manager.apply_changes(updates={"gpu_config": gpus})
+
+        assert settings_manager.gpu_threads == 3
+        assert thread_totals_from_ui_settings({"gpu_config": gpus, "cpu_threads": 0}) == (3, 0)
 
 
 class TestGpuConfig:
@@ -799,40 +820,6 @@ class TestSingletonInitDeadlockRegression:
             reset_settings_manager()
 
 
-class TestResolveFrameInterval:
-    """``config.resolve_frame_interval``: the interval a preview is labelled with is the one FFmpeg extracts at."""
-
-    @pytest.fixture(autouse=True)
-    def _isolate(self, tmp_path, monkeypatch):
-        from media_preview_generator.web.settings_manager import reset_settings_manager
-
-        monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
-        reset_settings_manager()
-        yield
-        reset_settings_manager()
-
-    @pytest.mark.parametrize(
-        "output",
-        [None, {}, {"adapter": "jellyfin_trickplay"}, {"frame_interval": 3}, {"frame_interval": 0}],
-        ids=["no-output", "empty", "no-interval", "another-interval-stored", "zero-stored"],
-    )
-    def test_returns_the_global_interval_whatever_the_server_stores(self, output):
-        from media_preview_generator.config import resolve_frame_interval
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        get_settings_manager().update({"thumbnail_interval": 5})
-
-        assert resolve_frame_interval(output) == 5
-
-    def test_final_fallback_to_ten_when_nothing_set(self):
-        """No global setting -- documented 10s default."""
-        from media_preview_generator.config import resolve_frame_interval
-
-        # SettingsManager singleton was reset by the fixture; .get returns None.
-        assert resolve_frame_interval({}) == 10
-        assert resolve_frame_interval(None) == 10
-
-
 def test_unchanged_pause_reason_writes_no_file_or_backup(tmp_path):
     from media_preview_generator.utils import timestamped_backups
     from media_preview_generator.web.settings_manager import SettingsManager
@@ -851,27 +838,23 @@ def test_unchanged_pause_reason_writes_no_file_or_backup(tmp_path):
     assert timestamped_backups(str(path)) == backups
 
 
-def test_a_pause_change_logs_one_line_in_the_apps_own_words_and_a_repeat_none(tmp_path):
-    from loguru import logger
-
+def test_a_pause_change_logs_one_line_in_the_apps_own_words_and_a_repeat_none(tmp_path, loguru_caplog):
     from media_preview_generator.web.settings_manager import SettingsManager
 
     sm = SettingsManager(str(tmp_path))
-    lines: list[str] = []
-    sink = logger.add(lambda m: lines.append(m.record["message"]), level="INFO")
-    try:
-        sm.set_processing_pause_reason("manual", True)
-        sm.set_processing_pause_reason("manual", True)
-        sm.set_processing_pause_reason("manual", False)
-        sm.set_processing_pause_reason("quiet_hours", True)
-        sm.set_processing_pause_reason("manual", True)
-        sm.set_processing_pause_reason("quiet_hours", False)
-        sm.set_processing_pause_reason("quiet_hours", True)
-        sm.set_processing_pause_reason("manual", False)
-        sm.set_processing_pause_reason("quiet_hours", False)
-    finally:
-        logger.remove(sink)
+    loguru_caplog.clear()
 
+    sm.set_processing_pause_reason("manual", True)
+    sm.set_processing_pause_reason("manual", True)
+    sm.set_processing_pause_reason("manual", False)
+    sm.set_processing_pause_reason("quiet_hours", True)
+    sm.set_processing_pause_reason("manual", True)
+    sm.set_processing_pause_reason("quiet_hours", False)
+    sm.set_processing_pause_reason("quiet_hours", True)
+    sm.set_processing_pause_reason("manual", False)
+    sm.set_processing_pause_reason("quiet_hours", False)
+
+    lines = [r.getMessage() for r in loguru_caplog.records if r.levelname == "INFO"]
     assert [line for line in lines if "rocessing" in line] == [
         "Processing paused (Pause all)",
         "Processing resumed (Pause all ended)",
@@ -939,3 +922,132 @@ class TestSettingsManagerWebhookMigration:
         sm = SettingsManager(config_dir=str(cfg))
         assert sm.get("plex_webhook_public_url") is None
         assert sm.get("media_servers") == []
+
+    @pytest.mark.parametrize(
+        "saved",
+        [
+            {"plex_webhook_public_url": 7, "media_servers": [{"type": "plex"}]},
+            {"plex_webhook_public_url": "http://old", "media_servers": 7},
+            {"plex_webhook_enabled": True, "media_servers": "plex"},
+            {"plex_webhook_public_url": "http://old", "media_servers": [{"type": "plex", "output": "text"}]},
+        ],
+        ids=["url-not-text", "servers-a-number", "servers-text", "output-text"],
+    )
+    def test_a_wrong_typed_value_never_stops_the_settings_loading(self, tmp_path, saved):
+        from media_preview_generator.web.settings_manager import SettingsManager
+
+        (tmp_path / "settings.json").write_text(json.dumps(saved))
+
+        sm = SettingsManager(config_dir=str(tmp_path))
+
+        assert not sm.load_failed
+        assert sm.get("media_servers") is not None
+
+
+def _group(group_id: str, **member) -> dict:
+    return {
+        "id": group_id,
+        "name": group_id.title(),
+        "members": [{"id": "m1", "resource": "cpu", "count": 2, "job_types": ["preview"], **member}],
+    }
+
+
+class TestHandWrittenWorkerGroups:
+    """A group typed into settings.json wrongly is left out, so Settings still loads and it can be added again."""
+
+    @staticmethod
+    def _load(tmp_path, caplog, groups, **other):
+        from media_preview_generator.web.settings_manager import SettingsManager
+
+        (tmp_path / "settings.json").write_text(json.dumps({"worker_groups": groups, **other}))
+        caplog.clear()
+        sm = SettingsManager(config_dir=str(tmp_path))
+        warnings = [r.getMessage() for r in caplog.records if r.levelname in ("WARNING", "ERROR", "CRITICAL")]
+        return sm, warnings
+
+    @pytest.mark.parametrize(
+        "bad",
+        [_group("bad", count="2"), _group("good"), {"id": "bad", "name": "Bad"}, "text"],
+        ids=["count-in-quotes", "duplicate-id", "no-members", "not-an-object"],
+    )
+    def test_only_the_bad_group_is_left_out_and_named(self, tmp_path, bad, loguru_caplog):
+        sm, warnings = self._load(tmp_path, loguru_caplog, [_group("good"), bad, _group("other")])
+
+        assert [g["id"] for g in sm.worker_groups] == ["good", "other"]
+        assert sm.cpu_threads == 4
+        (warning,) = warnings
+        assert "Settings → Workers" in warning
+
+    def test_a_group_that_takes_the_total_past_the_limit_is_left_out(self, tmp_path, loguru_caplog):
+        groups = [_group(f"g{n}", count=32) for n in range(3)]
+
+        sm, _ = self._load(tmp_path, loguru_caplog, groups)
+
+        assert [g["id"] for g in sm.worker_groups] == ["g0", "g1"]
+
+    def test_a_value_that_isnt_a_list_uses_the_old_worker_counts(self, tmp_path, loguru_caplog):
+        sm, warnings = self._load(tmp_path, loguru_caplog, {"id": "g"}, cpu_threads=3)
+
+        assert [(g["id"], sm.cpu_threads) for g in sm.worker_groups] == [("legacy-cpu", 3)]
+        assert len(warnings) == 1
+
+    def test_the_file_keeps_what_was_written_until_the_next_save(self, tmp_path, loguru_caplog):
+        groups = [_group("bad", count="2")]
+
+        sm, _ = self._load(tmp_path, loguru_caplog, groups)
+        on_disk = json.loads((tmp_path / "settings.json").read_text())
+        sm.set("unrelated", True)
+
+        assert on_disk["worker_groups"] == groups
+        assert json.loads((tmp_path / "settings.json").read_text())["worker_groups"] == []
+
+    def test_a_valid_list_is_left_as_it_is_and_says_nothing(self, tmp_path, loguru_caplog):
+        sm, warnings = self._load(tmp_path, loguru_caplog, [_group("good")])
+
+        assert sm.get("worker_groups") == [_group("good")]
+        assert warnings == []
+
+
+def test_a_cache_that_fails_to_clear_is_not_reported_as_an_unsaved_setting(tmp_path, monkeypatch):
+    from media_preview_generator.web.settings_manager import SettingsManager
+
+    sm = SettingsManager(config_dir=str(tmp_path))
+
+    def broken() -> None:
+        raise AttributeError("no cache")
+
+    monkeypatch.setattr("media_preview_generator.config.clear_config_cache", broken)
+
+    with pytest.raises(AttributeError):
+        sm.set("kept", 2)
+
+    assert json.loads((tmp_path / "settings.json").read_text()) == {"kept": 2}
+    assert sm.get("kept") == 2
+
+
+def test_a_save_that_changes_nothing_writes_no_file_or_backup(tmp_path):
+    from media_preview_generator.utils import timestamped_backups
+    from media_preview_generator.web.settings_manager import SettingsManager
+
+    sm = SettingsManager(str(tmp_path))
+    sm.set("cpu_threads", 2)
+    path = Path(sm.settings_file)
+    mtime_ns, backups = path.stat().st_mtime_ns, timestamped_backups(str(path))
+
+    sm.update({"cpu_threads": 2})
+
+    assert path.stat().st_mtime_ns == mtime_ns
+    assert timestamped_backups(str(path)) == backups
+
+
+def test_a_value_memory_already_holds_is_written_when_the_file_differs(tmp_path):
+    from media_preview_generator.web.settings_manager import SettingsManager
+
+    sm = SettingsManager(str(tmp_path))
+    sm.set("cpu_threads", 2)
+    path = Path(sm.settings_file)
+    path.write_text(json.dumps({"cpu_threads": 7}))
+
+    sm.set("cpu_threads", 2)
+
+    assert json.loads(path.read_text())["cpu_threads"] == 2

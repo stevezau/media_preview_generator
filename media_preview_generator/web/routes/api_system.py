@@ -94,49 +94,6 @@ def list_notifications():
     return jsonify({"notifications": notifications})
 
 
-_GPU_NOTIFICATION_ID_RE = _re.compile(r"[A-Za-z0-9_.-]{1,128}")
-_NODE_NOTIFICATION_ID_RE = _re.compile(r"node:[0-9a-f]{1,64}:[a-z_]{1,32}")
-
-
-def _is_known_notification_id(notification_id: str) -> bool:
-    """Whether ``build_active_notifications`` can emit this id (fixed ids, a per-GPU or a per-node card id).
-
-    A permanently dismissed id is stored in ``settings.json``, so the open-ended ids are held to a length and a
-    character set.
-    """
-    from ...jobs.gpu_fallback import is_gpu_notification_id
-    from ..notifications import (
-        CREDITS_ON_CPU_ID_PREFIX,
-        LIBRARY_HEALTH_CHECK_FAILED_ID,
-        LIBRARY_HEALTH_NOT_SHOWING_ID,
-        MEDIA_MOUNT_UNHEALTHY_ID,
-        NODE_CARD_KINDS,
-        NODE_UNCONFIRMED,
-        NVIDIA_DRIVER_MISSING_ID,
-        RESULTS_VERSIONS_ID,
-        SCHEMA_MIGRATION_ID,
-        TIMEZONE_MISCONFIGURED_ID,
-        VULKAN_SOFTWARE_FALLBACK_ID,
-    )
-
-    fixed = {
-        LIBRARY_HEALTH_CHECK_FAILED_ID,
-        LIBRARY_HEALTH_NOT_SHOWING_ID,
-        MEDIA_MOUNT_UNHEALTHY_ID,
-        NVIDIA_DRIVER_MISSING_ID,
-        RESULTS_VERSIONS_ID,
-        SCHEMA_MIGRATION_ID,
-        TIMEZONE_MISCONFIGURED_ID,
-        VULKAN_SOFTWARE_FALLBACK_ID,
-    }
-    if notification_id in fixed:
-        return True
-    if _NODE_NOTIFICATION_ID_RE.fullmatch(notification_id):
-        return notification_id.rsplit(":", 1)[1] in {*NODE_CARD_KINDS, NODE_UNCONFIRMED}
-    per_gpu = is_gpu_notification_id(notification_id) or notification_id.startswith(CREDITS_ON_CPU_ID_PREFIX)
-    return per_gpu and _GPU_NOTIFICATION_ID_RE.fullmatch(notification_id) is not None
-
-
 @api.route("/system/notifications/<notification_id>/dismiss", methods=["POST"])
 @setup_or_auth_required
 def dismiss_notification_session(notification_id: str):
@@ -153,9 +110,10 @@ def dismiss_notification_session(notification_id: str):
         SCHEMA_MIGRATION_ID,
         dismiss_schema_migration_notice,
         dismiss_session,
+        is_known_notification_id,
     )
 
-    if not _is_known_notification_id(notification_id):
+    if not is_known_notification_id(notification_id):
         return jsonify({"ok": False, "error": "Unknown notification"}), 400
 
     if notification_id == RESULTS_VERSIONS_ID:
@@ -189,11 +147,12 @@ def dismiss_notification_permanent(notification_id: str):
     from ..notifications import (
         SCHEMA_MIGRATION_ID,
         dismiss_schema_migration_notice,
+        is_known_notification_id,
         is_session_only_dismissal,
     )
     from ..settings_manager import get_settings_manager
 
-    if not _is_known_notification_id(notification_id):
+    if not is_known_notification_id(notification_id):
         return jsonify({"ok": False, "error": "Unknown notification"}), 400
 
     if is_session_only_dismissal(notification_id):

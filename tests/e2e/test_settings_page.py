@@ -342,3 +342,32 @@ class TestSettingsFullBackup:
 
         expect(authed_page.locator("#fullBackupPending")).to_be_visible()
         expect(authed_page.locator("#fullBackupPending")).to_contain_text("Restart the container")
+
+
+@pytest.mark.e2e
+class TestSettingsAutoSavePostsOnlyChanges:
+    """Each POST writes settings.json and a backup, so only a real change may send one, once."""
+
+    def test_leaving_an_untouched_field_posts_nothing_and_an_edit_posts_once(self, settings_page: Page) -> None:
+        posted = capture_settings_save(settings_page)
+        days = settings_page.locator("#jobHistoryDays")
+        days.focus()
+        days.blur()
+
+        with settings_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/settings")):
+            days.fill("45")
+            days.press("Tab")
+        settings_page.wait_for_timeout(500)  # a second POST would be sent straight after the first
+
+        assert [body["job_history_days"] for body in posted] == [45]
+
+    def test_a_gpu_thread_edit_posts_once(self, settings_page: Page) -> None:
+        posted = capture_settings_save(settings_page)
+        threads = settings_page.locator("#gpuConfigList .gpu-tuning-threads").first
+
+        with settings_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/settings")):
+            threads.fill("4")
+            threads.press("Tab")
+        settings_page.wait_for_timeout(500)
+
+        assert [body["gpu_config"][0]["ffmpeg_threads"] for body in posted] == [4]

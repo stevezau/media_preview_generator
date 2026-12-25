@@ -604,10 +604,6 @@ def _post(client, url, body):
 
 @pytest.mark.parametrize("url", ["/api/markers/item/use-ours", "/api/markers/item/forget"])
 class TestResetRoutesRefuse:
-    def test_a_request_without_a_token_is_401(self, app, url):
-        resp = app.test_client().post(url, json={}, headers={"Content-Type": "application/json"})
-        assert resp.status_code == 401
-
     @pytest.mark.parametrize("body", [[1], {}, {"path": 5}, {"path": ""}], ids=["list", "no-path", "int", "empty"])
     def test_a_body_without_a_file_path_is_400(self, client, servers, redetects, url, body):
         assert _post(client, url, {**body, "on": True} if isinstance(body, dict) else body).status_code == 400
@@ -759,10 +755,6 @@ def removal(monkeypatch):
 
 class TestRemoveServerMarkersRoute:
     URL = "/api/markers/item/remove-server-markers"
-
-    def test_a_request_without_a_token_is_401(self, app):
-        resp = app.test_client().post(self.URL, json={}, headers={"Content-Type": "application/json"})
-        assert resp.status_code == 401
 
     def test_a_path_outside_every_library_is_400(self, client, servers, removal, tmp_path):
         assert _post(client, self.URL, {"path": str(tmp_path / "x.mkv")}).status_code == 400

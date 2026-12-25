@@ -177,6 +177,6 @@ class TestCheckFailedNotification:
 class TestDismissRoutes:
     @pytest.mark.parametrize("notification_id", [LIBRARY_HEALTH_NOT_SHOWING_ID, LIBRARY_HEALTH_CHECK_FAILED_ID])
     def test_ids_are_known_to_the_dismiss_routes(self, notification_id) -> None:
-        from media_preview_generator.web.routes.api_system import _is_known_notification_id
+        from media_preview_generator.web.notifications import is_known_notification_id
 
-        assert _is_known_notification_id(notification_id)
+        assert is_known_notification_id(notification_id)
