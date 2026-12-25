@@ -25,7 +25,6 @@ function reloadNotifications() {
 
 function loadNotifications() {
     var list = document.getElementById('notificationList');
-    var empty = document.getElementById('notificationEmpty');
     var badge = document.getElementById('notificationBellBadge');
     if (!list || !badge) return;
 
@@ -86,15 +85,13 @@ function renderNotifications(notifications) {
     if (badge) {
         // The pill is 16px wide: past 9 it reads "9+" and the full count stays in the tooltip.
         badge.textContent = notifications.length > 9 ? '9+' : String(notifications.length);
-        badge.title = notifications.length + ' unread notifications';
+        badge.title = countNoun(notifications.length, 'unread notification');
         badge.classList.remove('d-none');
     }
     // Mobile-collapsed label includes the count so users see "Notifications (3)"
     // at a glance without expanding the dropdown.
     if (mobileLabel) {
-        mobileLabel.textContent = notifications.length === 1
-            ? '1 notification'
-            : notifications.length + ' notifications';
+        mobileLabel.textContent = countNoun(notifications.length, 'notification');
     }
 
     notifications.forEach(function (notif) {

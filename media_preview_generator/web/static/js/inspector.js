@@ -457,7 +457,7 @@
         const parts = [];
         if (r.kind === 'show') {
             parts.push('TV show');
-            if (r.child_count) parts.push(`${r.child_count.toLocaleString()} episodes`);
+            if (r.child_count) parts.push(countNoun(r.child_count, 'episode'));
         } else {
             parts.push(kindWord(r.kind));
             // Phones reuse names like IMG_0001, so the folder says which clip this is.
