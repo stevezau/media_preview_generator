@@ -178,21 +178,42 @@ class TestTargetedCleanup:
         assert removed == []
         assert bif.exists() and meta.exists()
 
-    def test_targeted_pass_skips_unrelated_orphans(self, tmp_path, mock_config):
+    @pytest.mark.parametrize("server", ["emby", "jellyfin"])
+    def test_targeted_pass_skips_unrelated_orphans(self, tmp_path, mock_config, server):
         """Only the named file's previews go: a folder with no videos is otherwise left as it is."""
-        named_orphan = _mkdir(tmp_path / "old" / "Movie-A.trickplay")
-        unrelated_orphan = _mkdir(tmp_path / "old" / "Movie-B.trickplay")
+
+        def previews(name):
+            if server == "jellyfin":
+                return [_mkdir(tmp_path / "old" / f"{name}.trickplay")]
+            return [_touch(tmp_path / "old" / f"{name}-320-10.bif{suffix}") for suffix in ("", ".meta")]
+
+        named, unrelated = previews("Movie-A"), previews("Movie-B")
         new_file = _touch(tmp_path / "new" / "Movie-C.mkv")
 
         removed = cleanup_orphaned_outputs(
             str(new_file),
             deleted_paths=[str(tmp_path / "old" / "Movie-A.mkv")],
-            registry=_make_registry_with_servers(["jellyfin"], library=tmp_path),
+            registry=_make_registry_with_servers([server], library=tmp_path),
             config=mock_config,
         )
 
-        assert removed == [named_orphan]
-        assert unrelated_orphan.exists()
+        assert sorted(removed) == sorted(named)
+        assert all(path.exists() for path in unrelated)
+
+    def test_a_sidecar_name_this_app_does_not_write_is_never_taken_for_a_videos_preview(self, tmp_path, mock_config):
+        """Superscript digits pass ``str.isdigit`` but this app never writes them."""
+        foreign = _touch(tmp_path / "Old-\u00b2-\u00b3.bif")
+        _touch(tmp_path / "New.mkv")
+
+        removed = cleanup_orphaned_outputs(
+            str(tmp_path / "New.mkv"),
+            deleted_paths=[str(tmp_path / "Old.mkv")],
+            registry=_make_registry_with_servers(["emby"], library=tmp_path),
+            config=mock_config,
+        )
+
+        assert removed == []
+        assert foreign.exists()
 
 
 # ---------------------------------------------------------------------------

@@ -417,7 +417,7 @@ def cleanup_orphaned_outputs(
                     # Already taken out by the targeted pass.
                     continue
                 # A Mac or ZFS disk can list the video's name decomposed and its preview's composed.
-                if unicodedata.normalize("NFC", _orphan_source_basename(orphan)) in live_composed:
+                if unicodedata.normalize("NFC", adapter.source_stem(orphan)) in live_composed:
                     continue
                 if _safe_remove(orphan):
                     removed.append(orphan)
@@ -488,7 +488,7 @@ def _remove_previews_of_deleted(
             try:
                 for orphan in adapter.list_orphans_in_folder(folder, stems):
                     # Other orphans of the folder are the sweep's business, where the sweep runs.
-                    if _name_key(_orphan_source_basename(orphan)) == name and _safe_remove(orphan):
+                    if _name_key(adapter.source_stem(orphan)) == name and _safe_remove(orphan):
                         removed.append(orphan)
                         logger.info(
                             "Cleanup: removed the old preview {} (Radarr or Sonarr replaced {!r})", orphan, deleted_path
@@ -523,33 +523,6 @@ def _is_folder(entry: os.DirEntry[str]) -> bool:
         return entry.is_dir(follow_symlinks=False)
     except OSError:
         return False
-
-
-def _orphan_source_basename(artifact: Path) -> str:
-    """Recover the source media basename that ``artifact`` was named after.
-
-    Mirrors each adapter's naming convention so the targeted-cleanup
-    pass can verify ``artifact`` actually corresponds to the deleted
-    path before removing it. Returns ``""`` when the pattern doesn't
-    match — safer than guessing.
-    """
-    # Jellyfin: ``<basename>.trickplay`` directory. ``Path.stem`` strips
-    # the ``.trickplay`` suffix exactly.
-    if artifact.suffix == ".trickplay":
-        return artifact.stem
-    # Emby: ``<basename>-<W>-<I>.bif`` (and ``.bif.meta``). Strip ``.meta``
-    # if present, then trim the ``-<W>-<I>`` numeric suffix.
-    name = artifact.name
-    if name.endswith(".bif.meta"):
-        name = name[: -len(".bif.meta")]
-    elif name.endswith(".bif"):
-        name = name[: -len(".bif")]
-    else:
-        return ""
-    parts = name.rsplit("-", 2)
-    if len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
-        return ""
-    return parts[0]
 
 
 def _safe_remove(path: Path) -> bool:
