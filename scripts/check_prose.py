@@ -4,7 +4,7 @@ Usage: python scripts/check_prose.py [paths...]   (no paths: the default set bel
 
 Covers the README and other repo pages, the docs site, the Docker Hub and Unraid text, the app's templates and
 JS, and Python string literals (docstrings and comments excluded). Catches only what a regex can: dashes used as
-punctuation and a short list of padding words. The rest of `.claude/rules/writing.md` needs a reader.
+punctuation, a short list of padding words and the British spelling of "analyze". The rest of `.claude/rules/writing.md` needs a reader.
 
 A line containing `prose-ok` is skipped: use it only for strings code must keep matching, such as a reason
 stored by an older version.
@@ -60,6 +60,8 @@ PADDING = re.compile(
     r"|under the hood|out of the box)\b",
     re.IGNORECASE,
 )
+# The app and docs use American spelling, as Plex does. "analyses" passes: it is also the plural of "analysis".
+BRITISH = re.compile(r"\banalys(?:e|ed|er|ers|ing)\b", re.IGNORECASE)
 FENCE = re.compile(r"^\s*(```|~~~)")
 SKIP_MARK = "prose-ok"
 
@@ -144,10 +146,14 @@ def check(path: Path) -> list[str]:
         if path.suffix == ".py":
             # A Python string that is nothing but a dash is a placeholder too.
             bare = re.sub(r"""(['"])—+\1""", "", bare)
+        # A Python string that is only the word is a stored key, not a sentence.
+        spelled = re.sub(r"""(['"])analysed\1""", "", line) if path.suffix == ".py" else line
         if DASH.search(bare):
             problems.append(f"{number}: dash used as punctuation")
         for match in PADDING.finditer(line):
             problems.append(f"{number}: padding word '{match.group()}'")
+        for match in BRITISH.finditer(spelled):
+            problems.append(f"{number}: British spelling '{match.group()}', write 'analyz...'")
     return problems
 
 

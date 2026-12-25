@@ -483,7 +483,7 @@ server, the loudness measurements Plex reports for its audio tracks, and whether
 - **Remove Plex's markers** (one entry per Plex server showing markers it made itself, named after the server)
   deletes those markers from Plex's database and reads the file again. Markers this app sent stay. It needs Plex database writes confirmed on **Servers** and
   a Plex database node on version 1.2.3 or newer when Plex runs on another machine. Plex may detect its own again the next
-  time it analyses the file.
+  time it analyzes the file.
 - **Clear what this app found** forgets everything this app found for the file, locked and adjusted markers included, and reads
   it again as a job. Servers keep their current markers until that job finishes.
 - **Delete preview** removes this app's preview from every server that has one. A preview a server made itself stays, and

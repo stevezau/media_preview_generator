@@ -121,7 +121,7 @@ def test_a_trailer_or_other_extra_is_skipped_not_a_failed_music_file(ctx, db, me
     with patch.object(job, "write_line") as write_line:
         outcome = job.check_item(_item(str(local)), ctx=ctx)
 
-    assert (outcome.outcome_key, outcome.message) == (job.SKIPPED, "Extras aren't analysed for loudness")
+    assert (outcome.outcome_key, outcome.message) == (job.SKIPPED, "Extras aren't analyzed for loudness")
     assert [(row["server_id"], row["status"]) for row in outcome.publisher_rows] == [("plex1", job.SKIPPED)]
     # The job log names each file as it happens: a skipped extra wrote no line at all.
     write_line.assert_called_once_with(f"{job.display_name(str(local))}: extras aren't analyzed for loudness")
