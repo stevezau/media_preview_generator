@@ -31,6 +31,9 @@ from ..sqlite_maintenance import ensure_incremental_autovacuum, reclaim_space
 from ..utils import redact_secrets
 from .job_gate import format_wait_message
 
+# This module's clock, so a test can freeze it without freezing every other thread's.
+_monotonic = time.monotonic
+
 # Message shown in UI when a job's log file was removed by retention policy.
 LOG_RETENTION_CLEARED_MESSAGE = "Log file was cleared due to log retention policy."
 
@@ -2342,7 +2345,7 @@ class JobManager:
             if job is None:
                 return
             job.publishers = list(publisher_rows or [])
-            now = time.monotonic()
+            now = _monotonic()
             saved_at = self._publishers_saved_at.get(job_id)
             # A job that already ended (a check finishing after a cancel) isn't saved again by anything else.
             ended = job.status in TERMINAL_STATUSES

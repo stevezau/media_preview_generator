@@ -804,9 +804,8 @@ class TestPublishersAttribution:
         assert revived.publishers[0]["counts"] == {"published": 50, "failed": 2}
 
     def test_set_publishers_noop_when_unknown_job(self, config_dir):
-        """Same contract as append_publishers: silently no-op for an unknown
-        id, MUST NOT create a phantom job. A regression that auto-creates
-        jobs on first publish would corrupt the dashboard count."""
+        """An unknown id is silently ignored and MUST NOT create a phantom job, which would corrupt the
+        dashboard count."""
         os.makedirs(config_dir, exist_ok=True)
         jm = JobManager(config_dir=config_dir)
         before = len(jm.get_all_jobs())
@@ -856,7 +855,7 @@ class TestPublishersAttribution:
         jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="X")
         now = [1000.0]
-        monkeypatch.setattr(jobs_mod.time, "monotonic", lambda: now[0])
+        monkeypatch.setattr(jobs_mod, "_monotonic", lambda: now[0])
         saved: list[int] = []
         monkeypatch.setattr(jm, "_persist_job", lambda j: saved.append(j.publishers[0]["counts"]["published"]))
         events: list[tuple[str, int]] = []
@@ -882,7 +881,7 @@ class TestPublishersAttribution:
         os.makedirs(config_dir, exist_ok=True)
         jm = JobManager(config_dir=config_dir)
         first, second = jm.create_job(library_name="A"), jm.create_job(library_name="B")
-        monkeypatch.setattr(jobs_mod.time, "monotonic", lambda: 1000.0)
+        monkeypatch.setattr(jobs_mod, "_monotonic", lambda: 1000.0)
         saved: list[str] = []
         monkeypatch.setattr(jm, "_persist_job", lambda j: saved.append(j.id))
 
@@ -898,7 +897,7 @@ class TestPublishersAttribution:
         jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="X")
         jm.start_job(job.id)
-        monkeypatch.setattr(jobs_mod.time, "monotonic", lambda: 1000.0)
+        monkeypatch.setattr(jobs_mod, "_monotonic", lambda: 1000.0)
         jm.set_publishers(job.id, self._rows(1))
         jm.set_publishers(job.id, self._rows(2))
         assert JobManager(config_dir=config_dir).get_job(job.id).publishers == self._rows(1)
@@ -925,7 +924,7 @@ class TestPublishersAttribution:
         jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="X")
         jm.start_job(job.id)
-        monkeypatch.setattr(jobs_mod.time, "monotonic", lambda: 1000.0)
+        monkeypatch.setattr(jobs_mod, "_monotonic", lambda: 1000.0)
         jm.set_publishers(job.id, self._rows(1))
         jm.cancel_job(job.id)
 
