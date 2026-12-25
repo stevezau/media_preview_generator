@@ -367,7 +367,7 @@ class TestInterruptedWriteTempsSwept:
         assert _BIF_TEMP_NAME.fullmatch(name)
 
     @pytest.mark.parametrize("unique", [False, True], ids=["legacy", "unique"])
-    def test_stale_temps_are_swept_with_unlink_only(self, folder, mock_config, monkeypatch, unique):
+    def test_stale_temps_are_swept_with_unlink_only(self, folder, monkeypatch, unique):
         # A regeneration of a live video that crashed, and a first write whose video has since gone. Never listed as
         # orphans (the generic removal would rmtree a directory that took the name meanwhile): the adapter unlinks
         # them itself.
@@ -398,9 +398,7 @@ class TestInterruptedWriteTempsSwept:
         monkeypatch.setattr(shutil, "rmtree", lambda *a, **k: pytest.fail("rmtree under a media folder"))
 
         assert EmbyBifAdapter().list_orphans_in_folder(folder, {"Movie"}) == []
-        removed = cleanup_orphaned_outputs(
-            str(folder / "Movie.mkv"), deleted_paths=None, registry=_emby_registry(), config=mock_config
-        )
+        removed = cleanup_orphaned_outputs(str(folder / "Movie.mkv"), deleted_paths=None, registry=_emby_registry())
 
         assert sorted(removed) == sorted([live_temp, gone_temp])
         assert sorted(unlinked) == sorted([str(live_temp), str(gone_temp)])
@@ -433,19 +431,17 @@ class TestInterruptedWriteTempsSwept:
         if became == "directory":
             assert (temp / "keep.jpg").read_bytes() == b"user"
 
-    def test_a_temp_a_write_may_still_be_using_is_kept(self, folder, mock_config):
+    def test_a_temp_a_write_may_still_be_using_is_kept(self, folder):
         # Another worker writing a sibling episode's BIF in this folder right now.
         in_flight = folder / _temp_name(folder / "Other-320-10.bif")
         in_flight.write_bytes(b"partial")
         _aged(in_flight, self.MINUTE)
 
         assert EmbyBifAdapter().sweep_stale_write_temps(folder) == []
-        cleanup_orphaned_outputs(
-            str(folder / "Movie.mkv"), deleted_paths=None, registry=_emby_registry(), config=mock_config
-        )
+        cleanup_orphaned_outputs(str(folder / "Movie.mkv"), deleted_paths=None, registry=_emby_registry())
         assert in_flight.read_bytes() == b"partial"
 
-    def test_look_alikes_links_and_folders_are_never_touched(self, folder, tmp_path, mock_config):
+    def test_look_alikes_links_and_folders_are_never_touched(self, folder, tmp_path):
         real = _temp_name(folder / "Gone-320-10.bif")
         digest = real[1:17]
         look_alikes = [
@@ -485,9 +481,7 @@ class TestInterruptedWriteTempsSwept:
 
         assert EmbyBifAdapter().list_orphans_in_folder(folder, {"Movie"}) == []
         assert EmbyBifAdapter().sweep_stale_write_temps(folder) == []
-        removed = cleanup_orphaned_outputs(
-            str(folder / "Movie.mkv"), deleted_paths=None, registry=_emby_registry(), config=mock_config
-        )
+        removed = cleanup_orphaned_outputs(str(folder / "Movie.mkv"), deleted_paths=None, registry=_emby_registry())
 
         assert removed == []
         assert sorted(p.name for p in folder.iterdir()) == before

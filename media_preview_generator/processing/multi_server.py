@@ -337,7 +337,6 @@ def cleanup_orphaned_outputs(
     *,
     deleted_paths: list[str] | None,
     registry: ServerRegistry,
-    config: Config,
 ) -> list[Path]:
     """Remove orphaned per-media sidecars next to ``canonical_path``.
 
@@ -372,8 +371,6 @@ def cleanup_orphaned_outputs(
     effort: per-path errors are logged at warning level but never
     propagate — cleanup must not fail the surrounding job.
     """
-    del config  # reserved for future settings (e.g. opt-out flag)
-
     removed: list[Path] = []
     adapters = _adapters_for_cleanup(registry)
     if not adapters:
@@ -2051,7 +2048,6 @@ def _process_canonical_path_previews(
                         canonical_path,
                         deleted_paths=deleted_paths,
                         registry=registry,
-                        config=config,
                     )
                 except Exception as exc:
                     logger.warning(
@@ -2463,7 +2459,6 @@ def _process_canonical_path_previews(
                 canonical_path,
                 deleted_paths=deleted_paths,
                 registry=registry,
-                config=config,
             )
         except Exception as exc:
             logger.warning(
