@@ -248,7 +248,7 @@
                     <div class="sr-label">
                         <label for="thumbnailQuality" class="sr-title">Thumbnail quality
                             <small class="fw-normal">(lower = sharper)</small>
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="JPEG quality of each thumbnail. Lower is sharper: 2 is sharpest, 10 is smallest. Default 4." data-explain-title="Thumbnail quality" data-explain-template="infoThumbnailQualityTpl"><i class="bi bi-info-circle"></i></button>
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About thumbnail quality" data-explain-title="Thumbnail quality" data-explain-template="infoThumbnailQualityTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
                     </div>
                     <div class="sr-control">
@@ -525,7 +525,7 @@
                         <span class="markers-source-num" aria-hidden="true"></span>
                         <div class="markers-source-body">
                             <span class="markers-source-name">Matching audio across a season</span>
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Finds the theme tune a season&#39;s episodes share, so shows no database has still get intros. Used on its own unless another source disagrees." data-explain-title="Matching audio across a season" data-explain-template="infoSeasonAudioTpl"><i class="bi bi-info-circle"></i></button>
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About matching audio across a season" data-explain-title="Matching audio across a season" data-explain-template="infoSeasonAudioTpl"><i class="bi bi-info-circle"></i></button>
                             <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle ms-1 markers-source-unavailable" hidden>Not available</span>
                             <div class="markers-source-note">Matches a season's shared theme · CPU</div>
                             <div class="small text-warning-emphasis markers-source-reason" hidden></div>
@@ -934,7 +934,7 @@
 
 <!-- ⓘ details: each opens in #globalInfoModal from the ⓘ whose data-explain-template names it. -->
 <template id="infoSeasonAudioTpl">
-    <p>Finds intros by matching the theme tune across a season's episodes, even for shows no database has. Uses the CPU.</p>
+    <p>Finds intros for shows no database has. Used on its own unless another source disagrees.</p>
 </template>
 <template id="infoCreditTextTpl">
     <p>Uses the GPU when that is faster, otherwise the CPU. Slower on 4K without a GPU.</p>

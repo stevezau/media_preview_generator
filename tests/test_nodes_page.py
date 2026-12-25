@@ -24,7 +24,7 @@ class TestNodesPage:
         response = authenticated_client.get("/nodes")
         assert response.status_code == 200
         body = response.get_data(as_text=True)
-        assert "<title>Nodes · Media Preview Generator</title>" in body
+        assert "<title>Nodes - Media Preview Generator</title>" in body
         for landmark in (
             'id="nodeList"',
             'id="nodesCheckNow"',

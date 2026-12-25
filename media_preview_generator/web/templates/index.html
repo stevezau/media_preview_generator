@@ -146,9 +146,6 @@
     </section>
 </div>
 
-
-
-
 <template id="infoWorkerGroupsTpl">
     <p>A worker group is a set of devices, each with its own worker count. Change it with + and − on a device row. A worker count is how many files run at once.</p>
     <p>Lowering a worker count, or a worker group's hours ending, lets files in progress finish. A pause schedule and Pause all stop files in progress until the pause ends.</p>
@@ -270,9 +267,8 @@
                     <select id="jobKindFilter" class="form-select" onchange="changeJobKind(this.value)"><option value="">All job types</option><option value="previews">Previews</option><option value="intro_credits">Intro &amp; Credits</option><option value="loudness">Plex loudness</option><option value="voice">Plex voice activity</option></select>
                 </div>
                 </div>
-                <!-- The status tabs above drive this select; it stays for keyboard and assistive tech and is the
-                     only way to reach the "Job paused" filter. -->
-                <div class="visually-hidden"><label for="jobStatusFilter">Status</label><select id="jobStatusFilter" onchange="changeJobStatus(this.value)"><option value="active" selected>Unfinished</option><option value="chapter_warnings">Chapter warnings</option><option value="">All jobs and history</option><option value="running">Running</option><option value="pending">Pending</option><option value="paused">Job paused</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option></select></div>
+                <!-- The status tabs above are the filter; this select only mirrors the chosen one. -->
+                <div class="visually-hidden" aria-hidden="true"><label for="jobStatusFilter">Status</label><select id="jobStatusFilter" tabindex="-1" onchange="changeJobStatus(this.value)"><option value="active" selected>Unfinished</option><option value="chapter_warnings">Chapter warnings</option><option value="">All jobs and history</option><option value="running">Running</option><option value="pending">Pending</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option></select></div>
                 <button type="button" class="btn dash-btn-sm queue-clear-filters" id="clearJobFilters" aria-label="Clear filters" onclick="clearJobFilters()" hidden><i class="bi bi-x-lg" aria-hidden="true"></i>Clear</button>
                 <span class="queue-filter-count" id="jobFilterCount" role="status" aria-live="polite" hidden></span>
                 </div>

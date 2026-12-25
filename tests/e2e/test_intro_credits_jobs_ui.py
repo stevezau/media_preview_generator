@@ -178,9 +178,7 @@ class TestStartJobModalIntroCredits:
         expect(page.locator("#jobMarkersForce")).not_to_be_checked()
         expect(page.locator("#jobPriority")).to_have_value("3")
         tip = page.locator("#jobKindMarkersInfo.info-icon")
-        assert _tooltip(tip) == (
-            "Finds Intro & Credits markers for the chosen libraries and sends them to your servers. Click for more."
-        )
+        assert _tooltip(tip) == ("About Intro & Credits jobs. Click for more.")
         detail = page.locator("#infoJobKindMarkersTpl").evaluate("tpl => tpl.content.textContent")
         assert (
             "Runs at Low priority by default (change it under Priority) on worker groups that allow Intro & Credits."

@@ -15,25 +15,25 @@
                             <div class="ov-tcard" data-kind="previews">
                                 <input class="ov-tcard-input" type="radio" name="manualJobKind" id="manualKindPreviews" value="previews" checked>
                                 <span class="ov-tt"><span class="ov-ti" aria-hidden="true"><i class="bi bi-film"></i></span><label for="manualKindPreviews">Previews</label>
-                                <button type="button" class="info-icon" data-bs-toggle="tooltip" title="Creates previews on every Plex, Emby and Jellyfin server that has the selected files." data-explain-title="Previews" data-explain-template="infoManualPreviewsTpl" aria-label="About Previews"><i class="bi bi-info-circle" aria-hidden="true"></i></button></span>
+                                <button type="button" class="info-icon" data-bs-toggle="tooltip" title="About Previews" data-explain-title="Previews" data-explain-template="infoManualPreviewsTpl" aria-label="About Previews"><i class="bi bi-info-circle" aria-hidden="true"></i></button></span>
                                 <i class="bi bi-check-circle-fill ov-ok" aria-hidden="true"></i>
                             </div>
                             <div class="ov-tcard" data-kind="intro_credits">
                                 <input class="ov-tcard-input" type="radio" name="manualJobKind" id="manualKindMarkers" value="intro_credits">
                                 <span class="ov-tt"><span class="ov-ti" aria-hidden="true"><i class="bi bi-skip-forward"></i></span><label for="manualKindMarkers">Intro &amp; Credits</label>
-                                <button type="button" class="info-icon" data-bs-toggle="tooltip" title="Finds Intro &amp; Credits markers for the selected files on servers that have it turned on." data-explain-title="Intro &amp; Credits" data-explain-template="infoManualMarkersTpl" aria-label="About Intro and Credits"><i class="bi bi-info-circle" aria-hidden="true"></i></button></span>
+                                <button type="button" class="info-icon" data-bs-toggle="tooltip" title="About Intro &amp; Credits" data-explain-title="Intro &amp; Credits" data-explain-template="infoManualMarkersTpl" aria-label="About Intro and Credits"><i class="bi bi-info-circle" aria-hidden="true"></i></button></span>
                                 <i class="bi bi-check-circle-fill ov-ok" aria-hidden="true"></i>
                             </div>
                             <div class="ov-tcard" data-kind="loudness">
                                 <input class="ov-tcard-input" type="radio" name="manualJobKind" id="manualKindLoudness" value="loudness">
                                 <span class="ov-tt"><span class="ov-ti" aria-hidden="true"><i class="bi bi-soundwave"></i></span><label for="manualKindLoudness">Plex loudness</label>
-                                <button type="button" class="info-icon" data-bs-toggle="tooltip" title="Analyzes audio with CPU workers on Plex libraries that have Loudness turned on." data-explain-title="Plex loudness" data-explain-template="infoManualLoudnessTpl" aria-label="About Plex loudness"><i class="bi bi-info-circle" aria-hidden="true"></i></button></span>
+                                <button type="button" class="info-icon" data-bs-toggle="tooltip" title="About Plex loudness" data-explain-title="Plex loudness" data-explain-template="infoManualLoudnessTpl" aria-label="About Plex loudness"><i class="bi bi-info-circle" aria-hidden="true"></i></button></span>
                                 <i class="bi bi-check-circle-fill ov-ok" aria-hidden="true"></i>
                             </div>
                             <div class="ov-tcard" data-kind="voice">
                                 <input class="ov-tcard-input" type="radio" name="manualJobKind" id="manualKindVoice" value="voice">
                                 <span class="ov-tt"><span class="ov-ti" aria-hidden="true"><i class="bi bi-chat-quote"></i></span><label for="manualKindVoice">Plex voice activity</label>
-                                <button type="button" class="info-icon" data-bs-toggle="tooltip" title="Finds where people speak, using CPU workers, on Plex libraries with Voice activity turned on. Plex Pass users can then turn on Auto-Sync Subtitles." data-explain-title="Plex voice activity" data-explain-template="infoManualVoiceTpl" aria-label="About Plex voice activity"><i class="bi bi-info-circle" aria-hidden="true"></i></button></span>
+                                <button type="button" class="info-icon" data-bs-toggle="tooltip" title="About Plex voice activity" data-explain-title="Plex voice activity" data-explain-template="infoManualVoiceTpl" aria-label="About Plex voice activity"><i class="bi bi-info-circle" aria-hidden="true"></i></button></span>
                                 <i class="bi bi-check-circle-fill ov-ok" aria-hidden="true"></i>
                             </div>
                         </div>
@@ -44,7 +44,7 @@
                         <div class="ov-fld" id="manualSearchServerGroup" hidden>
                             <label class="ov-lbl" for="manualSearchServer">Search on</label>
                             <select class="form-select" id="manualSearchServer"><option value="">All enabled servers</option></select>
-                            <div class="ov-hint">Filters search results only.<button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The job runs on every enabled server that has the selected files." data-explain-title="Search on" data-explain-template="infoManualSearchOnTpl" aria-label="The job runs on every enabled server that has the selected files."><i class="bi bi-info-circle" aria-hidden="true"></i></button></div>
+                            <div class="ov-hint">Filters search results only.<button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About Search on" data-explain-title="Search on" data-explain-template="infoManualSearchOnTpl" aria-label="About Search on"><i class="bi bi-info-circle" aria-hidden="true"></i></button></div>
                         </div>
                         <div class="ov-fld" id="manualPublishServerGroup">
                             <label for="manualServerScope" class="ov-lbl">Publish to</label>
@@ -71,10 +71,10 @@
                         </div>
                         <div class="ov-fld">
                             <div class="d-flex justify-content-between align-items-center">
-                                <label class="ov-lbl">Selected</label>
-                                <a href="#" id="manualClearAll" class="ov-link d-none">Clear all</a>
+                                <div class="ov-lbl" id="manualSelectedLabel">Selected</div>
+                                <button type="button" id="manualClearAll" class="ov-link d-none">Clear all</button>
                             </div>
-                            <div id="manualChips" class="ov-chips"></div>
+                            <div id="manualChips" class="ov-chips" role="group" aria-labelledby="manualSelectedLabel"></div>
                             <div id="manualChipsEmpty" class="ov-empty">Nothing selected yet. Search or browse above.</div>
                             <p class="ov-err" id="manualPathValidation" role="status"></p>
                         </div>
@@ -82,22 +82,19 @@
                             <summary><i class="bi bi-chevron-right" aria-hidden="true"></i>Or paste paths manually</summary>
                             <div class="ov-fld">
                                 <label class="ov-lbl" for="manualFilePaths">Container paths
-                                    <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Folders expand to the media inside." data-explain-title="Paste paths manually" data-explain-template="infoManualPathsTpl" aria-label="Folders expand to the media inside."><i class="bi bi-info-circle" aria-hidden="true"></i></button>
+                                    <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About pasted paths" data-explain-title="Paste paths manually" data-explain-template="infoManualPathsTpl" aria-label="About pasted paths"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
                                 </label>
                                 <textarea class="form-control font-monospace" id="manualFilePaths" rows="3"
                                     placeholder="/data/media/tv/Show Name (2024)&#10;/data/media/movies/Movie (2024)/Movie (2024).mkv"></textarea>
                                 <div class="ov-hint">One absolute container path per line.</div>
                             </div>
-<template id="infoManualPathsTpl">
-    <p>One absolute container path per line. Folders expand to the media inside. Add at least one path. An empty list never means all libraries.</p>
-</template>
                         </details>
                     </section>
                     <section class="ov-sec">
                         <div class="ov-sec-h"><span class="ov-n" aria-hidden="true"></span>Options</div>
                         <div class="ov-fld" id="manualProcessingModeGroup">
                             <div class="ov-lbl" id="manualProcessingModeLabel">Processing mode
-                                <button type="button" class="info-icon" data-bs-toggle="tooltip" title="Missing only skips files that already have a preview. Regenerate all redoes every file." data-explain-title="Processing mode" data-explain-template="infoJobProcessingModeTpl" aria-label="About processing mode"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
+                                <button type="button" class="info-icon" data-bs-toggle="tooltip" title="About processing mode" data-explain-title="Processing mode" data-explain-template="infoJobProcessingModeTpl" aria-label="About processing mode"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
                             </div>
                             <div class="ov-seg" role="radiogroup" aria-labelledby="manualProcessingModeLabel">
                                 <span class="ov-seg-opt"><input type="radio" name="manualProcessingMode" id="manualMissingOnly" value="missing" checked><label for="manualMissingOnly"><i class="bi bi-funnel" aria-hidden="true"></i>Missing only</label></span>
@@ -134,3 +131,7 @@
         </div>
     </div>
 </div>
+
+<template id="infoManualPathsTpl">
+    <p>Folders expand to the media inside. Add at least one path. An empty list never means all libraries.</p>
+</template>

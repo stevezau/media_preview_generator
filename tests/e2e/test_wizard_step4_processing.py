@@ -108,22 +108,17 @@ class TestWorkerGroupSave:
 
 @pytest.mark.e2e
 class TestThumbnailQualityDirection:
-    """Issue #286 — the wizard's copy of the tooltip drifted the same way.
+    """Issue #286 — the wizard's copy of the quality control drifted the same way.
 
     settings.html and setup.html are independent copies; both shipped the
     inverted scale, so both cells need a row.
     """
 
-    def test_wizard_tooltip_states_lower_is_better(self, wizard_page: Page, app_url_wizard: str) -> None:
+    def test_wizard_says_lower_is_sharper(self, wizard_page: Page, app_url_wizard: str) -> None:
         _open_step4(wizard_page, app_url_wizard)
 
-        icon = wizard_page.locator('label[for="thumbnailQuality"] .info-icon')
-        # Bootstrap's Tooltip constructor moves `title` to
-        # `data-bs-original-title`, so read whichever survived init.
-        title = icon.get_attribute("data-bs-original-title") or icon.get_attribute("title")
-        assert title, "thumbnail quality tooltip has no text"
-        title_lc = title.lower()
-        assert "lower is sharper" in title_lc
+        text = wizard_page.evaluate("document.getElementById('infoThumbnailQualityTpl').content.textContent")
+        assert "2 is sharpest" in text
 
         # setup.html puts the visible hint in the .form-text under the
         # slider, not in the label like settings.html does.

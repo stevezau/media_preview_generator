@@ -240,21 +240,16 @@ class TestSettingsBackupsPanel:
 
 @pytest.mark.e2e
 class TestThumbnailQualityDirection:
-    """Issue #286 — the rendered tooltip must not invert the qscale.
+    """Issue #286 — the page must not invert the qscale.
 
     ``thumbnail_quality`` is passed verbatim to FFmpeg's ``-q:v``, so lower
     is better.  The tooltip claimed the opposite and users cranked the
     slider up expecting sharper thumbs.
     """
 
-    def test_tooltip_states_lower_is_better(self, settings_page: Page) -> None:
-        icon = settings_page.locator('label[for="thumbnailQuality"] .info-icon')
-        # Bootstrap's Tooltip constructor moves `title` to
-        # `data-bs-original-title`, so read whichever survived init.
-        title = icon.get_attribute("data-bs-original-title") or icon.get_attribute("title")
-        assert title, "thumbnail quality tooltip has no text"
-        title_lc = title.lower()
-        assert "lower is sharper" in title_lc
+    def test_the_info_dialog_states_lower_is_better(self, settings_page: Page) -> None:
+        text = settings_page.evaluate("document.getElementById('infoThumbnailQualityTpl').content.textContent")
+        assert "2 is sharpest" in text
 
     def test_visible_label_hints_direction_without_hovering(self, settings_page: Page) -> None:
         label = settings_page.locator('label[for="thumbnailQuality"]')

@@ -217,7 +217,7 @@ class TestIntroCreditsSettings:
         expect(note).to_have_text("Matches a season's shared theme · CPU")
         assert _is_one_line(note)
         assert _template_text(authed_page, "infoSeasonAudioTpl") == (
-            "Finds intros by matching the theme tune across a season's episodes, even for shows no database has. Uses the CPU."
+            "Finds intros for shows no database has. Used on its own unless another source disagrees."
         )
         expect(row.locator(".info-icon")).to_have_attribute("data-explain-template", "infoSeasonAudioTpl")
 
@@ -310,10 +310,8 @@ class TestIntroCreditsSettings:
         expect(row.locator(".markers-source-unavailable")).to_be_hidden()
         expect(row.locator(".markers-source-reason")).to_be_hidden()
         tooltip = _tooltip(row.locator(".info-icon"))
-        assert tooltip == (
-            "Finds the theme tune a season's episodes share, so shows no database has still get intros. Used on its own "
-            "unless another source disagrees. Click for more."
-        )
+        assert tooltip == "About matching audio across a season. Click for more."
+        expect(row.locator(".markers-source-note")).to_have_text("Matches a season's shared theme · CPU")
 
         switch.click()
         sent = _wait_for_post(
@@ -386,10 +384,7 @@ class TestIntroCreditsSettings:
                 "A community database of skip times, matched to your file's length. Used when another source agrees "
                 "with it."
             ),
-            "season_audio": (
-                "Finds the theme tune a season's episodes share, so shows no database has still get intros. Used on "
-                "its own unless another source disagrees. Click for more."
-            ),
+            "season_audio": "About matching audio across a season. Click for more.",
             "credits_text": (
                 "Reads the credit roll on screen near the end of the file. Used on its own for credits, and to "
                 "correct a credits chapter's start. Click for more."
@@ -399,8 +394,12 @@ class TestIntroCreditsSettings:
                 "their own."
             ),
         }
+        season_audio = authed_page.locator("#infoSeasonAudioTpl").evaluate("t => t.content.textContent.trim()")
+        assert (
+            season_audio == "Finds intros for shows no database has. Used on its own unless another source disagrees."
+        )
         benchmark = re.compile(r"\d+ (of|right|wrong|missed)|verified set|tested alone|sampled", re.IGNORECASE)
-        assert not [tip for tip in tips.values() if benchmark.search(tip)]
+        assert not [tip for tip in [*tips.values(), season_audio] if benchmark.search(tip)]
 
     def test_theintrodb_detail_keeps_the_key_note(self, authed_page: Page, app_url: str) -> None:
         _open_settings(authed_page, app_url, _default_markers())

@@ -23,10 +23,10 @@
 
         <div id="plexDiscoveredList" class="d-none">
             <div class="sm-line">
-                <label class="sm-lab">Discovered Plex servers</label>
+                <div class="sm-lab" id="plexDiscoveredLabel">Discovered Plex servers</div>
                 <span class="sm-hint">Pick one to add</span>
             </div>
-            <div id="plexDiscoveredServers" class="list-group sm-pick"></div>
+            <div id="plexDiscoveredServers" class="list-group sm-pick" role="radiogroup" aria-labelledby="plexDiscoveredLabel"></div>
             <div class="sm-hint mt-2">
                 Picking a server fills the fields below. Set its Plex config folder, then Test connection. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="To add another Plex server, sign in again after saving this one."><i class="bi bi-info-circle"></i></button>
             </div>
@@ -138,9 +138,6 @@
                         <i class="bi bi-magic me-1"></i>Start Quick Connect
                     </button>
                     <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Where to enter the code and what must be enabled." data-explain-title="Quick Connect" data-explain-template="infoQuickConnectTpl" aria-label="About Quick Connect"><i class="bi bi-info-circle"></i></button>
-<template id="infoQuickConnectTpl">
-    <p>Click <strong>Start Quick Connect</strong> to get a code, then enter it in your Jellyfin profile menu. A Jellyfin admin must turn on Quick Connect first, under Server → Quick Connect.</p>
-</template>
                 </span>
             </div>
             <div id="quickConnectCode" class="sm-qc d-none" role="status"></div>
@@ -153,10 +150,6 @@
         <span>Jellyfin shows previews only for libraries with trickplay image extraction on. After saving, open this server's Edit screen and use the <strong>Setup Health</strong> tab to turn it on.</span>
     </div>
 
-    <template id="infoPlexConfigFolderTpl">
-    <p>Plex's config folder inside this container. It is the folder that contains Media, for example /config/plex/Library/Application Support/Plex Media Server inside the Plex container.</p>
-    <p>Docker example: <code>-v /path/to/plex/config:/config/plex</code></p>
-</template>
 <div id="auth-fields-plex-config" class="sm-sec d-none">
         <div class="sm-fld">
             <label class="sm-lab" for="plexConfigFolder">Plex config folder
@@ -203,3 +196,11 @@
         </button>
     </div>
 </div>
+
+<template id="infoQuickConnectTpl">
+    <p>Click <strong>Start Quick Connect</strong> to get a code, then enter it in your Jellyfin profile menu. A Jellyfin admin must turn on Quick Connect first, under Server → Quick Connect.</p>
+</template>
+<template id="infoPlexConfigFolderTpl">
+    <p>Plex's config folder inside this container. It is the folder that contains Media, for example /config/plex/Library/Application Support/Plex Media Server inside the Plex container.</p>
+    <p>Docker example: <code>-v /path/to/plex/config:/config/plex</code></p>
+</template>

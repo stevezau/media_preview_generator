@@ -114,11 +114,10 @@ def test_manual_modal_starts_voice_job(creation_page) -> None:
     # Bootstrap's tooltip moves the title into data-bs-original-title and adds "Click for more."
     expect(card.locator(".info-icon")).to_have_attribute(
         "data-bs-original-title",
-        re.compile(
-            r"^Finds where people speak, using CPU workers, on Plex libraries with Voice activity turned on\. "
-            r"Plex Pass users can then turn on Auto-Sync Subtitles\."
-        ),
+        re.compile(r"^About Plex voice activity"),
     )
+    detail = page.locator("#infoManualVoiceTpl").evaluate("tpl => tpl.content.textContent")
+    assert "Plex Pass users can then turn on Auto-Sync Subtitles." in detail
     expect(page.locator("#manualKindHelp")).to_have_text("Speech map for subtitle auto-sync, stored in Plex.")
     expect(page.locator("#manualStartLabel")).to_have_text("Start voice activity job")
     expect(page.locator("#manualPriority")).to_have_value("3")
