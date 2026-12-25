@@ -199,7 +199,9 @@ function _resetScheduleForm() {
 
     _setScheduleKinds(['previews']);
     document.getElementById('scheduleFilesAll').checked = true;
-    document.getElementById('scheduleLookback').value = '1';
+    const lookbackEl = document.getElementById('scheduleLookback');
+    lookbackEl.querySelector('option[data-stored]')?.remove();
+    lookbackEl.value = '1';
     const sortByEl = document.getElementById('scheduleSortBy');
     if (sortByEl) {
         sortByEl.querySelector('option[value="inherit"]')?.remove();
@@ -311,9 +313,14 @@ function showEditScheduleModal(scheduleId) {
         document.getElementById('scheduleFilesRecent').checked = true;
         const lookbackSelect = document.getElementById('scheduleLookback');
         const lookbackVal = String(cfg.lookback_hours || 1);
-        if (Array.from(lookbackSelect.options).some(o => o.value === lookbackVal)) {
-            lookbackSelect.value = lookbackVal;
+        // The API takes any look back from 15 minutes to 30 days, so list a stored one the picker doesn't offer.
+        if (!Array.from(lookbackSelect.options).some(o => o.value === lookbackVal)) {
+            const label = _lookbackLabel(Number(lookbackVal));
+            const option = new Option(label.charAt(0).toUpperCase() + label.slice(1), lookbackVal);
+            option.dataset.stored = '1';
+            lookbackSelect.add(option);
         }
+        lookbackSelect.value = lookbackVal;
     } else {
         document.getElementById('scheduleFilesAll').checked = true;
     }
