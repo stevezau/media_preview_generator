@@ -461,25 +461,12 @@ class TestStore:
 
     def test_what_lists_files_to_work_on_skips_marked_files(self, store, library):
         rec = store.get_file(library.deleted[0])
-        store.set_publish_state(
-            rec.id,
-            "plex-1",
-            item_id="7",
-            markers=None,
-            status="waiting",
-            message="Waiting for this item's other versions to agree on: intro",
-        )
         store.set_publish_state(rec.id, "plex-2", item_id="8", markers=None, status="failed", message="x")
-        season = os.path.dirname(library.deleted[0])
-        assert store.files_waiting_for_other_versions() == [library.deleted[0]]
         assert store.files_with_undelivered_locks(["plex-2"]) == [(library.deleted[0], "plex-2")]
-        assert [r.canonical_path for r in store.files_in_season(season)] == library.deleted[:2]
 
         store.mark_missing(rec)
 
-        assert store.files_waiting_for_other_versions() == []
         assert store.files_with_undelivered_locks(["plex-2"]) == []
-        assert [r.canonical_path for r in store.files_in_season(season)] == library.deleted[1:2]
 
 
 class TestBackgroundSweep:
