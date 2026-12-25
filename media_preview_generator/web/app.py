@@ -968,6 +968,18 @@ def create_app(config_dir: str | None = None) -> Flask:
 
         return {"navbar_version": navbar_version_info()}
 
+    @app.context_processor
+    def _inject_plex_requirements() -> dict[str, str]:
+        from ..markers.publishers.plex_db import MIN_PMS_LABEL
+        from ..servers.loudness_readiness import LOUDNESS_NODE_VERSION
+        from ..voice.guard import VOICE_AGENT_VERSION
+
+        return {
+            "plex_min_version": MIN_PMS_LABEL,
+            "loudness_node_version": LOUDNESS_NODE_VERSION,
+            "voice_node_version": VOICE_AGENT_VERSION,
+        }
+
     _load_history_from_disk()
 
     _install_csrf_protection(app)

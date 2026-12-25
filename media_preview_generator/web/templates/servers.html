@@ -666,7 +666,7 @@
                                 <div class="sm-line">
                                     <div>
                                         <label class="sm-lab" for="editPlexChapterThumbnails">Generate chapter thumbnails
-                                            <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Off by default. Needs Plex 1.43.4 or newer." data-explain-title="Chapter thumbnails" data-explain-template="infoEditChaptersNoteTpl"><i class="bi bi-info-circle"></i></button>
+                                            <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Off by default. Needs Plex {{ plex_min_version }} or newer." data-explain-title="Chapter thumbnails" data-explain-template="infoEditChaptersNoteTpl"><i class="bi bi-info-circle"></i></button>
                                         </label>
                                         <div class="sm-hint" id="editPlexChapterThumbnailsHelp">Pictures in Plex's chapter menu.</div>
                                     </div>
@@ -745,7 +745,7 @@
                                     </div>
                                 </div>
                                 <div class="sm-hint d-none" id="loudnessHelperHint">
-                                    <i class="bi bi-info-circle"></i> <span>Loudness needs Plex database node 1.2.0 or newer. A newer Plex can need a newer node; Setup Health names the version.</span>
+                                    <i class="bi bi-info-circle"></i> <span>Loudness needs Plex database node {{ loudness_node_version }} or newer.</span>
                                 </div>
                                 <div class="sm-hint" id="loudnessLibrariesPointer">
                                     Once this is on, choose movie or TV libraries on the <a href="#" class="loudness-libraries-link">Libraries</a> tab (not music). <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="What viewers need." data-explain-title="Normalize Loudness playback" data-explain-template="infoEditLoudnessPlaybackTpl"><i class="bi bi-info-circle"></i></button>
@@ -769,7 +769,7 @@
                                     </div>
                                 </div>
                                 <div class="sm-hint d-none" id="voiceHelperHint">
-                                    <i class="bi bi-info-circle"></i> <span>Voice activity needs Plex database node 1.3.0 or newer.</span>
+                                    <i class="bi bi-info-circle"></i> <span>Voice activity needs Plex database node {{ voice_node_version }} or newer.</span>
                                 </div>
                                 <div class="sm-hint" id="voiceLibrariesPointer">
                                     Once this is on, choose movie or TV libraries on the <a href="#" class="voice-libraries-link">Libraries</a> tab (not music). <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="What viewers need." data-explain-title="Auto-Sync Subtitles" data-explain-template="infoEditVoiceSyncTpl"><i class="bi bi-info-circle"></i></button>
@@ -914,16 +914,16 @@
 </template>
 <template id="infoEditChaptersNoteTpl">
     <p>Off by default. Runs as part of preview jobs for the libraries chosen for previews. Writes chapter images into Plex's database. Plex may keep showing older cached images.</p>
-    <p>Needs Plex 1.43.4 or newer and supported chapter data. For Plex on another machine, choose its Plex database node in the Connection tab.</p>
+    <p>Needs Plex {{ plex_min_version }} or newer and supported chapter data. For Plex on another machine, choose its Plex database node in the Connection tab.</p>
 </template>
 <template id="infoEditLoudnessReqTpl">
-    <p>Needs Plex 1.43.4 or newer, with Plex's config folder mounted locally or a Plex database node (version 1.2.0 or newer; a newer Plex can need a newer one, and Setup Health names it) on the Plex machine. Network-mounted databases are not supported. Analysis runs on a CPU worker group that allows Plex loudness, set up in <a href="/settings#section-workers">Settings → Workers</a>. It does not use GPUs or change your media files. Turning it on writes loudness measurements to Plex's database. Intro &amp; Credits can stay off.</p>
+    <p>Needs Plex {{ plex_min_version }} or newer, with Plex's config folder mounted locally or a Plex database node (version {{ loudness_node_version }} or newer) on the Plex machine. Network-mounted databases are not supported. Analysis runs on a CPU worker group that allows Plex loudness, set up in <a href="/settings#section-workers">Settings → Workers</a>. It does not use GPUs or change your media files. Turning it on writes loudness measurements to Plex's database. Intro &amp; Credits can stay off.</p>
 </template>
 <template id="infoEditLoudnessPlaybackTpl">
     <p>Playing with Normalize Loudness needs Plex Pass or Plex Home and Plex audio transcoding.</p>
 </template>
 <template id="infoEditVoiceReqTpl">
-    <p>Needs Plex's config folder mounted locally or a Plex database node (version 1.3.0 or newer) on the Plex machine. Network-mounted databases are not supported. Analysis runs on a CPU worker group that allows Plex voice activity, set up in <a href="/settings#section-workers">Settings → Workers</a>. It does not use GPUs or change your media files. Turning it on writes voice activity to Plex's database. Intro &amp; Credits can stay off.</p>
+    <p>Needs Plex's config folder mounted locally or a Plex database node (version {{ voice_node_version }} or newer) on the Plex machine. Network-mounted databases are not supported. Analysis runs on a CPU worker group that allows Plex voice activity, set up in <a href="/settings#section-workers">Settings → Workers</a>. It does not use GPUs or change your media files. Turning it on writes voice activity to Plex's database. Intro &amp; Credits can stay off.</p>
 </template>
 <template id="infoEditVoiceSyncTpl">
     <p>Auto-Sync Subtitles is a Plex Pass feature. <a href="https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/" target="_blank" rel="noopener noreferrer">Plex voice activity</a></p>

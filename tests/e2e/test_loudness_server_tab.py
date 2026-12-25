@@ -100,7 +100,7 @@ class TestLoudnessTab:
         hint = authed_page.locator("#loudnessHelperHint")
         if through_a_node:
             expect(hint).to_be_visible()
-            expect(hint).to_contain_text("1.2.0 or newer")
+            expect(hint).to_contain_text("1.2.2 or newer")
         else:
             expect(hint).to_be_hidden()
 
