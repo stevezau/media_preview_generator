@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.output import journal
+from media_preview_generator.output import EmbyBifAdapter, journal
 from media_preview_generator.output.journal import PLEX_MTIME_SKEW_S, outputs_older, write_meta
 from media_preview_generator.processing.multi_server import (
     MultiServerStatus,
@@ -293,6 +293,31 @@ def _stamp_only_emby_older(media: Path) -> tuple[Path, Path]:
     jf_data["results_version"] = 2
     jellyfin.write_text(json.dumps(jf_data))
     return emby, jellyfin
+
+
+def test_redo_still_finds_older_previews_after_a_server_whose_output_path_cannot_be_worked_out(
+    emby_and_jellyfin, mock_config_for_processing, newer_build, monkeypatch
+):
+    media, registry = emby_and_jellyfin
+    mock_config_for_processing.redo_older = frozenset({"previews"})
+    mock_config_for_processing.redo_previews_since = None
+    _run(media, registry, mock_config_for_processing, _fake_generate([]))
+    for note in _metas(media).values():
+        data = json.loads(note.read_text())
+        data.pop("results_version", None)
+        note.write_text(json.dumps(data))
+
+    def no_path(*args, **kwargs):
+        raise ValueError("no item id yet")
+
+    monkeypatch.setattr(EmbyBifAdapter, "compute_output_paths", no_path)
+    calls: list = []
+
+    result = _run(media, registry, mock_config_for_processing, _fake_generate(calls))
+
+    assert calls == [str(media)]
+    statuses = {p.server_id: p.status for p in result.publishers}
+    assert statuses == {"emby-1": PublisherStatus.FAILED, "jf-1": PublisherStatus.PUBLISHED}
 
 
 def test_redo_keeps_the_note_of_a_server_whose_preview_is_current(

@@ -24,7 +24,10 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from media_preview_generator.output.base import BifBundle
+from media_preview_generator.processing import multi_server as ms
 from media_preview_generator.processing.multi_server import (
     PublisherStatus,
     _publish_one,
@@ -114,8 +117,6 @@ class TestServerNeedsItemRegistration:
     """
 
     def test_jellyfin_with_plugin_needs_item_registration(self):
-        from media_preview_generator.processing import multi_server as ms
-
         with patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=True):
             assert _server_needs_item_registration(_jelly()) is True
 
@@ -124,8 +125,6 @@ class TestServerNeedsItemRegistration:
         ``None`` to avoid the 30s Pass-2 enumeration cost — so the chain
         could never resolve an id and would exhaust at attempt 5.
         """
-        from media_preview_generator.processing import multi_server as ms
-
         with patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=False):
             assert _server_needs_item_registration(_jelly()) is False
 
@@ -158,8 +157,6 @@ class TestPublishSuccessReturnsPending:
         resolver will actually try to look up an id on the next retry
         — so PENDING is satisfiable.
         """
-        from media_preview_generator.processing import multi_server as ms
-
         jelly = _jelly()
         adapter = _adapter()
 
@@ -280,8 +277,6 @@ class TestSkipIfExistsBranchPromotesPending:
     def test_skip_if_exists_with_item_id_None_returns_PENDING_for_jellyfin_with_plugin(self, tmp_path):
         """Outputs already on disk + item_id None + plugin INSTALLED →
         PENDING (retry's id-resolution can satisfy it)."""
-        from media_preview_generator.processing import multi_server as ms
-
         jelly = _jelly()
         # Real output path so outputs_fresh_for_source can decide skip.
         out = tmp_path / "Movie.trickplay" / "320 - 10x10" / "0.jpg"
@@ -345,10 +340,36 @@ class TestSkipIfExistsBranchPromotesPending:
 
         assert outcome.status is PublisherStatus.SKIPPED_OUTPUT_EXISTS
         adapter.publish.assert_not_called()
-        # trigger_refresh STILL fires — the path-based nudge is the
-        # registration mechanism for Emby and must run on every dispatch
-        # so a manually re-encoded source is re-noticed by Emby's scan.
-        refresh.assert_called_once()
+        # Nothing was written, so Emby has nothing new to read: a full scan sends it no request per current file.
+        refresh.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("server", "plugin", "deleted", "asked"),
+        [
+            (_emby, False, None, 0),
+            (_emby, False, ["/old/Movie.mkv"], 1),
+            (_jelly, False, None, 0),
+            (_jelly, False, ["/old/Movie.mkv"], 1),
+            (_jelly, True, None, 1),
+        ],
+        ids=["emby", "emby-replaced", "jellyfin", "jellyfin-replaced", "jellyfin-plugin"],
+    )
+    def test_which_servers_hear_about_a_current_preview(self, tmp_path, server, plugin, deleted, asked):
+        """Both routes to "already current" (all servers fresh, or only this one) build the row and decide on the
+        request here."""
+        client = server()
+        out = tmp_path / "Movie-320-10.bif"
+        out.write_bytes(b"BIF")
+
+        with (
+            patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=plugin),
+            patch.object(type(client), "trigger_refresh") as refresh,
+        ):
+            row = ms._already_current_result(client, _adapter(), "42", [out], str(tmp_path / "Movie.mkv"), deleted)
+
+        assert refresh.call_count == asked
+        assert row.status is PublisherStatus.SKIPPED_OUTPUT_EXISTS
+        assert row.frame_source == "output_existed"
 
     def test_skip_if_exists_with_resolved_item_id_returns_SKIPPED_OUTPUT_EXISTS(self, tmp_path):
         """On a retry where the item id now resolves: skip-if-exists fires
@@ -366,6 +387,7 @@ class TestSkipIfExistsBranchPromotesPending:
                 "media_preview_generator.processing.multi_server.outputs_fresh_for_source",
                 return_value=True,
             ),
+            patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=True),
             patch.object(JellyfinServer, "trigger_refresh") as refresh,
         ):
             outcome = _publish_one(
@@ -495,8 +517,6 @@ class TestAllFreshFastPathRegistrationRetry:
         )
 
         from unittest.mock import patch as _patch
-
-        from media_preview_generator.processing import multi_server as ms
 
         with (
             _patch.object(JellyfinServer, "trigger_refresh") as refresh_mock,
@@ -724,8 +744,6 @@ class TestRefreshIfFileChangedBeforePublish:
         assert order.catch_up.call_args.args == ("42", str(tmp_path / "Movie.mkv"))
 
     def test_jellyfin_without_item_id_is_not_asked(self, tmp_path):
-        from media_preview_generator.processing import multi_server as ms
-
         with (
             patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=True),
             patch.object(JellyfinServer, "refresh_if_file_changed") as catch_up,

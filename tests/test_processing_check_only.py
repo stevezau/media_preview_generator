@@ -2,7 +2,7 @@
 
 ``check_only`` runs every pre-FFmpeg step a normal call would (publisher
 resolution, source-missing probe, the all-fresh short-circuit and its side
-effects, the regenerate meta-clear) and then stops at the FFmpeg boundary,
+effects) and then stops at the FFmpeg boundary,
 returning :attr:`MultiServerStatus.NEEDS_GENERATION` instead of extracting
 frames. Terminal outcomes (SKIPPED, PUBLISHED pending-registration, NO_OWNERS,
 SKIPPED_FILE_NOT_FOUND) return exactly as they do without the flag.
@@ -24,9 +24,11 @@ from media_preview_generator.processing.multi_server import (
     process_canonical_path,
 )
 from media_preview_generator.servers import (
+    Library,
     ServerRegistry,
     ServerType,
 )
+from tests.helpers.multi_server import populate_frames, server_config
 
 
 @pytest.fixture(autouse=True)
@@ -194,6 +196,60 @@ class TestCheckOnlyNeedsGeneration:
         mock_gen.assert_not_called()
 
 
+class TestRegenerateKeepsTheOldNote:
+    """A preview without a note counts as current, so a regenerate that hasn't replaced a preview must leave its note:
+    otherwise a failed or cancelled run passes off the preview of an earlier file as current (F0998)."""
+
+    @staticmethod
+    def _registry(tmp_path, server_type: ServerType) -> ServerRegistry:
+        movies = str(tmp_path / "movies")
+        return ServerRegistry.from_settings(
+            [
+                server_config(
+                    server_id="one",
+                    server_type=server_type,
+                    libraries=[Library(id="1", name="Movies", remote_paths=(movies,), enabled=True)],
+                )
+            ]
+        )
+
+    @staticmethod
+    def _run(media_file, registry, config, *, succeeds: bool = True, **kwargs):
+        def generate(video_file, output_folder, *args, **generate_kwargs):
+            if not succeeds:
+                raise RuntimeError("FFmpeg failed")
+            populate_frames(output_folder, count=3)
+            return (True, 3, "h264", 1.0, 30.0, None)
+
+        with patch("media_preview_generator.processing.multi_server.generate_images", side_effect=generate):
+            return process_canonical_path(str(media_file), registry, config, **kwargs)
+
+    @pytest.mark.parametrize("server_type", [ServerType.EMBY, ServerType.JELLYFIN])
+    @pytest.mark.parametrize("check_only", [True, False])
+    def test_a_regenerate_that_publishes_nothing_keeps_the_note_of_a_replaced_file(
+        self, mock_config_for_processing, tmp_path, server_type, check_only
+    ):
+        registry = self._registry(tmp_path, server_type)
+        media_file = _seed_media(tmp_path)
+        self._run(media_file, registry, mock_config_for_processing)
+        (note,) = media_file.parent.rglob("*.meta")
+        before = note.read_bytes()
+        media_file.write_bytes(b"a different, longer video")
+
+        self._run(
+            media_file,
+            registry,
+            mock_config_for_processing,
+            succeeds=False,
+            regenerate=True,
+            check_only=check_only,
+        )
+
+        assert note.read_bytes() == before
+        next_check = self._run(media_file, registry, mock_config_for_processing, check_only=True)
+        assert next_check.status is MultiServerStatus.NEEDS_GENERATION
+
+
 class TestCheckOnlyDoesNotChangeNormalPath:
     """Sanity: default check_only=False still extracts frames for stale items.
 
@@ -330,7 +386,7 @@ class TestAlreadyDoneFilesLogAtDebug:
     file came from here, which dominated the INFO log. The checking stage's breadcrumbs and
     the "already fresh" line are DEBUG; a worker's dispatch (a file being generated) keeps its INFO breadcrumbs."""
 
-    _LINES = ("Dispatching", "Owners resolved:", "All previews for")
+    _LINES = ("Processing previews for", "1 server(s) hold", "All previews for")
 
     def _levels(self, mock_config_for_processing, tmp_path, *, check_only):
         from loguru import logger
@@ -363,8 +419,8 @@ class TestAlreadyDoneFilesLogAtDebug:
     def test_worker_dispatch_keeps_its_info_breadcrumbs(self, mock_config_for_processing, tmp_path):
         levels = self._levels(mock_config_for_processing, tmp_path, check_only=False)
         assert levels == {
-            "Dispatching": ["INFO"],
-            "Owners resolved:": ["INFO"],
+            "Processing previews for": ["INFO"],
+            "1 server(s) hold": ["INFO"],
             "All previews for": ["DEBUG"],
         }
 

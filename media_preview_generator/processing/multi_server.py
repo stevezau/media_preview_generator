@@ -32,7 +32,7 @@ import re
 import shutil
 import time
 import unicodedata
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
@@ -190,6 +190,9 @@ _PUBLISHED_LIKE_STATUSES: frozenset[PublisherStatus] = frozenset(
         PublisherStatus.PUBLISHED_CHAPTERS_FAILED,
     }
 )
+
+
+_SOURCE_CHANGED_MESSAGE = "Source file changed during processing; publishing stopped. Retry after the file is stable."
 
 
 # Extensions that are never a source video. The orphan sweep treats every other file in a folder as live
@@ -407,9 +410,7 @@ def cleanup_orphaned_outputs(
                 removed.append(temp)
                 logger.info("Cleanup: removed {}, left by an interrupted preview write", temp)
         except OSError as exc:
-            logger.warning(
-                "Cleanup: sweeping {} for interrupted writes failed (adapter {}): {}", media_dir, adapter.name, exc
-            )
+            logger.warning("Cleanup: couldn't remove unfinished preview files in {}: {}", media_dir, exc)
         try:
             for orphan in adapter.list_orphans_in_folder(media_dir, live_basenames):
                 if orphan in removed:
@@ -421,16 +422,11 @@ def cleanup_orphaned_outputs(
                 if _safe_remove(orphan):
                     removed.append(orphan)
                     logger.info(
-                        "Cleanup: removed orphan {} (no live source video for that basename)",
+                        "Cleanup: removed the preview {} (its video is gone)",
                         orphan,
                     )
         except OSError as exc:
-            logger.warning(
-                "Cleanup: sweep pass failed for {} (adapter {}): {}",
-                media_dir,
-                adapter.name,
-                exc,
-            )
+            logger.warning("Cleanup: couldn't look for leftover previews in {}: {}", media_dir, exc)
 
     return removed
 
@@ -495,12 +491,10 @@ def _remove_previews_of_deleted(
                     if _name_key(_orphan_source_basename(orphan)) == name and _safe_remove(orphan):
                         removed.append(orphan)
                         logger.info(
-                            "Cleanup: removed orphan {} (Radarr/Sonarr replaced source {!r})", orphan, deleted_path
+                            "Cleanup: removed the old preview {} (Radarr or Sonarr replaced {!r})", orphan, deleted_path
                         )
             except OSError as exc:
-                logger.warning(
-                    "Cleanup: targeted pass failed for {!r} (adapter {}): {}", deleted_path, adapter.name, exc
-                )
+                logger.warning("Cleanup: couldn't remove the old previews of {!r}: {}", deleted_path, exc)
     return removed
 
 
@@ -693,7 +687,7 @@ def _resolve_item_id_for(server: MediaServer, canonical_path: str, hint: str | N
     if hint:
         return hint
     basename = os.path.basename(canonical_path)
-    logger.info("Resolving item id for '{}' on {}…", basename, server.name)
+    logger.info("Looking up '{}' on {}…", basename, server.name)
     t0 = time.monotonic()
     try:
         result = server.resolve_remote_path_to_item_id(canonical_path)
@@ -707,7 +701,7 @@ def _resolve_item_id_for(server: MediaServer, canonical_path: str, hint: str | N
         return None
     elapsed = time.monotonic() - t0
     if result:
-        logger.info("Resolved '{}' on {} → item {} ({:.1f}s)", basename, server.name, result, elapsed)
+        logger.info("Found '{}' on {}: item {} ({:.1f}s)", basename, server.name, result, elapsed)
     else:
         # INFO: expected right after an import, on every lookup of every attempt, until the server's scan indexes the
         # file. The retry chain re-attempts; the line that ends a chain is the one that warns.
@@ -727,10 +721,9 @@ def _jellyfin_plugin_cached_installed(server: MediaServer) -> bool:
     ``_media_preview_bridge_installed``. If the cache is cold (``None``),
     probe once with the plugin's Ping endpoint — that's a ~200 ms HTTP
     round-trip, orders of magnitude cheaper than the 30 s Pass-2
-    lookup we're deciding whether to skip. Without this probe, the
-    first dispatch after every container restart would miss Mode A
-    even when the plugin IS installed, because the registry builds a
-    fresh ``JellyfinServer`` per dispatch and the cache never warms.
+    lookup we're deciding whether to skip. A job builds its own clients,
+    so its first file finds the cache cold; without this probe that file
+    would skip the lookup even when the plugin IS installed.
 
     Probe failures (server unreachable, plugin not installed) populate
     the cache with ``False`` so subsequent dispatches for the same
@@ -819,7 +812,7 @@ def _make_item_id_resolver(canonical_path: str, phase_callback=None):
         # worker card sits on a generic "Working…" the whole time,
         # indistinguishable from a hung thread.
         if phase_callback:
-            phase_callback(f"Resolving item id on {server.name}…")
+            phase_callback(f"Looking up the file on {server.name}…")
         result = _resolve_item_id_for(server, canonical_path, hint)
         cache[server.id] = result
         return result
@@ -926,7 +919,7 @@ def _try_reuse_existing_bif(
                 bif_metadata = read_bif_metadata(candidate_str)
             except Exception as exc:
                 logger.warning(
-                    "BIF reuse: could not read the header of {} ({}: {}); falling back to FFmpeg.",
+                    "Couldn't read the preview file {} ({}: {}), so its thumbnails aren't reused.",
                     candidate_str,
                     type(exc).__name__,
                     exc,
@@ -944,7 +937,7 @@ def _try_reuse_existing_bif(
                         f"it has a frame every {bif_metadata.header_interval_ms} ms, but the current setting is "
                         f"every {frame_interval_ms} ms"
                     )
-                logger.info("BIF reuse: skipping {} (server={}): {}.", candidate_str, server.name, why)
+                logger.info("Not reusing {}'s preview file {}: {}.", server.name, candidate_str, why)
                 continue
             try:
                 os.makedirs(out_dir, exist_ok=True)
@@ -953,7 +946,7 @@ def _try_reuse_existing_bif(
                 count = unpack_bif_to_jpegs(candidate_str, out_dir)
             except Exception as exc:
                 logger.warning(
-                    "BIF reuse: failed to unpack {} ({}: {}); falling back to FFmpeg.",
+                    "Couldn't unpack the preview file {} ({}: {}), so its thumbnails aren't reused.",
                     candidate_str,
                     type(exc).__name__,
                     exc,
@@ -961,7 +954,7 @@ def _try_reuse_existing_bif(
                 continue
             if count > 0:
                 logger.info(
-                    "BIF reuse: unpacked {} frame(s) from {} (server={}) for {}",
+                    "Unpacked {} thumbnail(s) from {} ({}) for {}",
                     count,
                     candidate_str,
                     server.name,
@@ -1373,6 +1366,17 @@ def _summarise_results(results: list[PublisherResult], status: MultiServerStatus
         if published == n:
             return f"Published to {n} {word}"
         return f"Published to {published} of {n} {word}"
+    current = sum(1 for r in results if r.status is PublisherStatus.SKIPPED_OUTPUT_EXISTS)
+    failed = sum(1 for r in results if r.status is PublisherStatus.FAILED)
+    waiting = sum(1 for r in results if r.status is PublisherStatus.SKIPPED_NOT_IN_LIBRARY)
+    counts = [
+        (count, label) for count, label in ((current, "up to date"), (failed, "failed"), (waiting, "waiting")) if count
+    ]
+    if len(counts) > 1:
+        (first, label), *rest = counts
+        parts = [f"{label} on {first} {'server' if first == 1 else 'servers'}"]
+        parts += [f"{label} {'for' if label == 'waiting' else 'on'} {count}" for count, label in rest]
+        return ", ".join(parts).capitalize()
     if status is MultiServerStatus.SKIPPED:
         return f"Already up to date on {n} {word}"
     if status is MultiServerStatus.SKIPPED_NOT_INDEXED:
@@ -1500,6 +1504,54 @@ def _refresh_after_publish(
     return False
 
 
+def _already_current_result(
+    server: MediaServer,
+    adapter: OutputAdapter,
+    item_id: str | None,
+    output_paths: list[Path],
+    canonical_path: str,
+    deleted_paths: list[str] | None,
+) -> PublisherResult:
+    """The row of a server whose preview is on disk and current, telling the server only what it still needs.
+
+    Nothing was written, so Emby and Jellyfin without the plugin have nothing new to read unless a replaced file was
+    deleted. Plex is asked when it doesn't show the preview yet, and Jellyfin with the plugin so that a preview saved
+    before it indexed the file gets registered.
+
+    Args:
+        server: The server that owns the output.
+        adapter: The server's preview format.
+        item_id: The server's id for the file, when known.
+        output_paths: The current outputs.
+        canonical_path: The source file.
+        deleted_paths: Files an upgrade webhook reports as deleted.
+
+    Returns:
+        ``PUBLISHED_PENDING_REGISTRATION`` when the server still has to index the file (so it is retried), else
+        ``SKIPPED_OUTPUT_EXISTS``.
+    """
+    needs_registration = _server_needs_item_registration(server)
+    refresh_requested = False
+    if server.type is ServerType.PLEX or needs_registration or deleted_paths:
+        refresh_requested = _refresh_after_publish(server, item_id, canonical_path, deleted_paths)
+    if item_id is None and needs_registration:
+        status = PublisherStatus.PUBLISHED_PENDING_REGISTRATION
+        message = f"{server.name} already has this preview but hasn't indexed the file yet. It will be retried."
+    else:
+        status = PublisherStatus.SKIPPED_OUTPUT_EXISTS
+        message = "The preview is already up to date"
+    return PublisherResult(
+        server_id=server.id,
+        server_name=server.name,
+        adapter_name=adapter.name,
+        status=status,
+        output_paths=output_paths,
+        message=message,
+        frame_source="output_existed",
+        plex_refresh_requested=refresh_requested,
+    )
+
+
 def _publish_one(
     server: MediaServer,
     adapter: OutputAdapter,
@@ -1576,7 +1628,7 @@ def _publish_one(
             server_name=server.name,
             adapter_name=adapter.name,
             status=PublisherStatus.FAILED,
-            message=f"Could not compute output paths: {exc}",
+            message=f"Couldn't work out where to save the preview: {exc}",
             frame_source=frame_source,
         )
 
@@ -1587,58 +1639,7 @@ def _publish_one(
     # regeneration. A missing note counts as fresh (outputs from before
     # the journal existed); a note that doesn't match falls through to publish.
     if skip_if_exists and output_paths and _outputs_fresh(adapter, output_paths, bundle.canonical_path):
-        # Plex is asked to analyze only when it doesn't show previews for the file; ordinary fresh
-        # outputs stay silent. Other servers retain their refresh behavior:
-        #   (a) duplicate webhook for an already-published file with
-        #       item_id known — fire trigger_refresh so the path-based
-        #       scan nudge re-runs (an in-place re-encode that left the
-        #       outputs on disk but updated the source mtime would
-        #       otherwise fall through with no server-side signal).
-        #   (b) Emby (or Jellyfin without the plugin) — item_id will
-        #       NEVER resolve via the resolver's policy, so we MUST
-        #       still fire trigger_refresh for the path-based nudge,
-        #       but we MUST NOT classify the result as PENDING
-        #       (the retry chain would never be satisfied).
-        #   (c) PENDING_REGISTRATION retry on a server where item_id
-        #       CAN resolve (Jellyfin-with-plugin) — outputs
-        #       are on disk but previous attempt's item_id was None
-        #       so the plugin bridge / /Items/{id}/Refresh never
-        #       fired. On retry, item_id may now resolve. Fire
-        #       trigger_refresh so the registration completes and
-        #       the next dispatch rolls over to plain
-        #       SKIPPED_OUTPUT_EXISTS.
-        refresh_requested = _refresh_after_publish(
-            server,
-            item_id,
-            bundle.canonical_path,
-            deleted_paths,
-        )
-        if item_id is None and _server_needs_item_registration(server):
-            # Registration still didn't fire — re-arm the retry so
-            # we try once the server indexes the file. Only reachable
-            # for Jellyfin-with-plugin; other publishers need no registration.
-            return PublisherResult(
-                server_id=server.id,
-                server_name=server.name,
-                adapter_name=adapter.name,
-                status=PublisherStatus.PUBLISHED_PENDING_REGISTRATION,
-                output_paths=output_paths,
-                message=(
-                    f"Output already on disk for {server.name}, but the server hasn't indexed "
-                    f"this file yet. Will retry to register the trickplay row."
-                ),
-                frame_source="output_existed",
-            )
-        return PublisherResult(
-            server_id=server.id,
-            server_name=server.name,
-            adapter_name=adapter.name,
-            status=PublisherStatus.SKIPPED_OUTPUT_EXISTS,
-            output_paths=output_paths,
-            message="Output already exists (source unchanged)",
-            frame_source="output_existed",
-            plex_refresh_requested=refresh_requested,
-        )
+        return _already_current_result(server, adapter, item_id, output_paths, bundle.canonical_path, deleted_paths)
 
     if item_id is not None:
         server.refresh_if_file_changed(item_id, bundle.canonical_path)
@@ -1705,10 +1706,7 @@ def _publish_one(
             adapter_name=adapter.name,
             status=PublisherStatus.PUBLISHED_PENDING_REGISTRATION,
             output_paths=output_paths,
-            message=(
-                f"Tiles published, waiting for {server.name} to index the file so the "
-                f"trickplay row can be registered (will retry)."
-            ),
+            message=f"Preview saved, waiting for {server.name} to index the file so it can be added (will retry)",
             frame_source=frame_source,
         )
 
@@ -1810,7 +1808,7 @@ def _process_canonical_path_previews(
     breadcrumb_level = "DEBUG" if check_only else "INFO"
     logger.log(
         breadcrumb_level,
-        "Dispatching {}{}",
+        "Processing previews for {}{}",
         canonical_path,
         " (regenerating)" if regenerate else "",
     )
@@ -1828,7 +1826,7 @@ def _process_canonical_path_previews(
         return MultiServerResult(
             canonical_path=canonical_path,
             status=MultiServerStatus.NO_OWNERS,
-            message=f"Pinned server(s) {_pin_label(server_id_filter)} don't own this path",
+            message=f"No Previews library of this job's servers ({_pin_label(server_id_filter)}) holds this file",
         )
     if not publishers:
         logger.info(
@@ -1838,15 +1836,15 @@ def _process_canonical_path_previews(
         return MultiServerResult(
             canonical_path=canonical_path,
             status=MultiServerStatus.NO_OWNERS,
-            message="No enabled library covers this path on any configured server",
+            message="No server has an enabled library holding this file",
         )
 
     logger.log(
         breadcrumb_level,
-        "Owners resolved: {} server(s) for {} → [{}]",
+        "{} server(s) hold {}: {}",
         len(publishers),
         canonical_path,
-        ", ".join(f"{srv.name}/{adp.name}" for srv, adp, _ in publishers),
+        ", ".join(f"{srv.name}" for srv, _adapter, _hint in publishers),
     )
 
     if source_fingerprint is None and not os.path.isfile(canonical_path):
@@ -1912,14 +1910,18 @@ def _process_canonical_path_previews(
             )
             if server_id_filter and reuse_sources and not publishers:
                 logger.info(
-                    "After finding the file on another mount, the pinned server(s) {} no longer own {}. Skipping it.",
+                    "After finding the file on another mount, the servers this job is limited to ({}) have no Previews "
+                    "library holding {}. Skipping it.",
                     _pin_label(server_id_filter),
                     canonical_path,
                 )
                 return MultiServerResult(
                     canonical_path=canonical_path,
                     status=MultiServerStatus.NO_OWNERS,
-                    message=f"Pinned server(s) {_pin_label(server_id_filter)} don't own the rebound path",
+                    message=(
+                        f"No Previews library of this job's servers ({_pin_label(server_id_filter)}) holds the file "
+                        "where it is now"
+                    ),
                 )
             if not publishers:
                 logger.info(
@@ -1929,13 +1931,13 @@ def _process_canonical_path_previews(
                 return MultiServerResult(
                     canonical_path=canonical_path,
                     status=MultiServerStatus.NO_OWNERS,
-                    message="No enabled library covers the rebound path on any configured server",
+                    message="No server has an enabled library holding the file where it is now",
                 )
             logger.info(
-                "Owners re-resolved post-rebind: {} server(s) for {} → [{}]",
+                "{} server(s) hold {}: {}",
                 len(publishers),
                 canonical_path,
-                ", ".join(f"{srv.name}/{adp.name}" for srv, adp, _ in publishers),
+                ", ".join(f"{srv.name}" for srv, _adapter, _hint in publishers),
             )
         else:
             return _source_missing_result(canonical_path, registry, sibling_candidates)
@@ -1947,8 +1949,15 @@ def _process_canonical_path_previews(
             return MultiServerResult(
                 canonical_path=canonical_path,
                 status=MultiServerStatus.FAILED,
-                message=f"Could not inspect source file: {exc}",
+                message=f"Couldn't read the video file: {exc}",
             )
+
+    def _result_if_source_gone() -> MultiServerResult | None:
+        """The missing-source result when the file went away after the up-front check, else None."""
+        if os.path.isfile(canonical_path):
+            return None
+        moved_to, sibling_candidates = _probe_sibling_mounts(canonical_path, registry)
+        return _source_missing_result(canonical_path, registry, [] if moved_to else sibling_candidates)
 
     def _source_changed() -> bool:
         try:
@@ -1956,11 +1965,27 @@ def _process_canonical_path_previews(
         except OSError:
             return True
 
-    def _source_changed_result() -> MultiServerResult:
+    def _source_changed_result(
+        done: Sequence[PublisherResult] = (),
+        unreached: Sequence[tuple[MediaServer, OutputAdapter, str | None]] = (),
+    ) -> MultiServerResult:
+        """FAILED, so the file is retried, with the rows of the servers already written and of those never reached."""
+        rows = list(done)
+        rows += [
+            PublisherResult(
+                server_id=server.id,
+                server_name=server.name,
+                adapter_name=adapter.name,
+                status=PublisherStatus.FAILED,
+                message=_SOURCE_CHANGED_MESSAGE,
+            )
+            for server, adapter, _hint in unreached
+        ]
         return MultiServerResult(
             canonical_path=canonical_path,
             status=MultiServerStatus.FAILED,
-            message="Source file changed during processing; publishing stopped. Retry after the file is stable.",
+            publishers=rows,
+            message=_SOURCE_CHANGED_MESSAGE,
         )
 
     # Pre-FFmpeg short-circuit: when every owning publisher's outputs
@@ -2025,8 +2050,21 @@ def _process_canonical_path_previews(
             try:
                 item_id = resolve_item_id(server, item_id_hint)
                 paths = adapter.compute_output_paths(_probe_bundle(), server, item_id)
-            except Exception:
+            except Exception as exc:
+                # Expected for a server that can't name the file yet (off-media Jellyfin without an item id) or can't
+                # be read; anything else is a bug and keeps its traceback. The publish below reports the failure.
+                expected = isinstance(exc, OSError | ValueError | RuntimeError)
+                logger.opt(exception=not expected).log(
+                    breadcrumb_level if expected else "WARNING",
+                    "Needs a new preview: {}. Couldn't work out where {} keeps it ({}: {}).",
+                    canonical_path,
+                    server.name,
+                    type(exc).__name__,
+                    exc,
+                )
                 all_fresh = False
+                if redo_previews:
+                    continue
                 break
             if not paths or not _outputs_fresh(adapter, paths, canonical_path):
                 # Says which server is behind and why, so a job re-making many previews can be explained (#444).
@@ -2069,55 +2107,7 @@ def _process_canonical_path_previews(
             )
             results: list[PublisherResult] = []
             for server, adapter, item_id, paths in fresh_checks:
-                # Mirror ``_publish_one``'s skip-if-exists branch
-                # exactly: if the server activates trickplay via per-item
-                # API and item_id still hasn't resolved, return
-                # PUBLISHED_PENDING_REGISTRATION so the retry queue
-                # re-arms. Without this, the fast path on attempt #1 of
-                # a PENDING retry would silently return SKIPPED_OUTPUT_EXISTS
-                # for every publisher (registration never fires), and
-                # the retry chain would mark itself "complete" while
-                # Jellyfin still has no trickplay row for the file.
-                needs_registration = item_id is None and _server_needs_item_registration(server)
-                # Always fire trigger_refresh for servers in the
-                # registration tier — when item_id IS now resolved
-                # (later retry attempt), this is what completes the
-                # plugin-bridge / /Items/{id}/Refresh registration.
-                # Cheap and idempotent: per-path nudge is a single POST
-                # with no rate limit, /Items/{id}/Refresh is a no-op
-                # when the item's metadata is current.
-                refresh_requested = False
-                if server.type is ServerType.PLEX or _server_needs_item_registration(server) or deleted_paths:
-                    refresh_requested = _refresh_after_publish(server, item_id, canonical_path, deleted_paths)
-                if needs_registration:
-                    results.append(
-                        PublisherResult(
-                            server_id=server.id,
-                            server_name=server.name,
-                            adapter_name=adapter.name,
-                            status=PublisherStatus.PUBLISHED_PENDING_REGISTRATION,
-                            output_paths=paths,
-                            message=(
-                                f"Output already on disk for {server.name}, but the server hasn't indexed "
-                                f"this file yet. Will retry to register the trickplay row."
-                            ),
-                            frame_source="output_existed",
-                            plex_refresh_requested=refresh_requested,
-                        )
-                    )
-                else:
-                    results.append(
-                        PublisherResult(
-                            server_id=server.id,
-                            server_name=server.name,
-                            adapter_name=adapter.name,
-                            status=PublisherStatus.SKIPPED_OUTPUT_EXISTS,
-                            output_paths=paths,
-                            message="Output already exists (source unchanged)",
-                            frame_source="output_existed",
-                            plex_refresh_requested=refresh_requested,
-                        )
-                    )
+                results.append(_already_current_result(server, adapter, item_id, paths, canonical_path, deleted_paths))
             # An upgrade webhook with deletedFiles[] can arrive for a file whose new outputs are
             # already on disk (duplicate fire, or a scan finished first); it must still remove the
             # old release's sidecars. Without a deletion signal, skip: the cleanup lists the media
@@ -2132,8 +2122,7 @@ def _process_canonical_path_previews(
                     )
                 except Exception as exc:
                     logger.warning(
-                        "Orphan cleanup raised an unexpected error on the all-fresh fast path "
-                        "for {}: {}. Sidecars from a previous release group may remain on disk.",
+                        "Couldn't clean up old previews for {}: {}. Previews of a replaced video may remain on disk.",
                         canonical_path,
                         exc,
                     )
@@ -2144,14 +2133,11 @@ def _process_canonical_path_previews(
             any_pending = any(r.status is PublisherStatus.PUBLISHED_PENDING_REGISTRATION for r in results)
             fast_status = MultiServerStatus.PUBLISHED if any_pending else MultiServerStatus.SKIPPED
             fast_message = (
-                "Tiles already on disk; auto-retry scheduled until the server indexes the file"
+                "Previews already on disk; will retry until the server indexes the file"
                 if any_pending
-                else "All outputs fresh; FFmpeg skipped"
+                else "All previews are already up to date"
             )
-            # Retry scheduling moved to the job orchestrator
-            # (web/routes/job_runner.py) — pending outcomes here are surfaced
-            # via the per-file JSONL and the orchestrator spawns ONE retry
-            # Job for the whole batch instead of N per-file Timers.
+            # The job runner queues one retry job for the job's pending files.
             return MultiServerResult(
                 canonical_path=canonical_path,
                 status=fast_status,
@@ -2171,7 +2157,7 @@ def _process_canonical_path_previews(
         return MultiServerResult(
             canonical_path=canonical_path,
             status=MultiServerStatus.NEEDS_GENERATION,
-            message="Outputs missing or stale; FFmpeg required",
+            message="Previews are missing or out of date",
         )
 
     # Frame cache: when enabled, the second+ webhook for the same file
@@ -2283,7 +2269,7 @@ def _process_canonical_path_previews(
                 slot_emptied = False
                 _phase("Reusing another server's preview")
                 logger.info(
-                    "Reusing frames from an existing preview file for {} ({} frames, no FFmpeg)",
+                    "Reusing thumbnails from an existing preview file for {} ({} thumbnails, no FFmpeg)",
                     canonical_path,
                     frame_count,
                 )
@@ -2304,8 +2290,8 @@ def _process_canonical_path_previews(
         if not cache_hit:
             # Include server context. The dispatcher routes one canonical
             # path through one shared FFmpeg invocation that may serve multiple
-            # publishers; the per-publisher follow-up logs already include
-            # server.name (line ~685). Here we identify the source config view.
+            # publishers, whose own result lines name each server. Here we
+            # identify the source config view.
             _server_tag = getattr(config, "server_display_name", None) or "shared"
             logger.info(
                 "{}: starting FFmpeg on {} ({}) using {} (frames in {})",
@@ -2344,11 +2330,10 @@ def _process_canonical_path_previews(
                     **local_only,
                 )
             except CodecNotSupportedError as exc:
-                if not os.path.isfile(canonical_path):
-                    # The file went away mid-run: no other GPU or CPU can read it, so it isn't a GPU failure.
+                # The file went away mid-run: no other GPU or CPU can read it, so it isn't a GPU failure.
+                if (gone := _result_if_source_gone()) is not None:
                     logger.debug("GPU run stopped for {}: the file is no longer on disk ({})", canonical_path, exc)
-                    moved_to, sibling_candidates = _probe_sibling_mounts(canonical_path, registry)
-                    return _source_missing_result(canonical_path, registry, [] if moved_to else sibling_candidates)
+                    return gone
                 # Re-raised so the worker sends the file to another GPU or the CPU; not a publisher failure. Worded by the
                 # real cause: a stall or an I/O error is the disk's, not a codec the GPU doesn't support.
                 logger.info("{}", gpu_fallback_announcement(getattr(exc, "kind", FALLBACK_CODEC), canonical_path))
@@ -2370,16 +2355,15 @@ def _process_canonical_path_previews(
                     canonical_path=canonical_path, status=MultiServerStatus.FAILED, message=message
                 )
             except Exception as exc:
-                if not os.path.isfile(canonical_path):
-                    # It passed the up-front check and went away since (an upgrade replacing it mid-run).
+                # It passed the up-front check and went away since (an upgrade replacing it mid-run).
+                if (gone := _result_if_source_gone()) is not None:
                     logger.debug(
                         "Frame extraction stopped for {}: the file is no longer on disk ({}: {})",
                         canonical_path,
                         type(exc).__name__,
                         exc,
                     )
-                    moved_to, sibling_candidates = _probe_sibling_mounts(canonical_path, registry)
-                    return _source_missing_result(canonical_path, registry, [] if moved_to else sibling_candidates)
+                    return gone
                 logger.exception(
                     "Could not extract preview frames from {} ({}: {}). "
                     "The file is marked failed. It may be damaged, use an unsupported codec, or hit a crash in "
@@ -2416,10 +2400,9 @@ def _process_canonical_path_previews(
                 canonical_path=canonical_path, status=MultiServerStatus.NO_FRAMES, message=NO_DECODER_SUMMARY
             )
 
-        if frame_count == 0 and not cache_hit and not os.path.isfile(canonical_path):
-            # FFmpeg found the file gone (an upgrade replacing it mid-run): the same outcome as the checks around it.
-            moved_to, sibling_candidates = _probe_sibling_mounts(canonical_path, registry)
-            return _source_missing_result(canonical_path, registry, [] if moved_to else sibling_candidates)
+        # FFmpeg found the file gone (an upgrade replacing it mid-run): the same outcome as the checks around it.
+        if frame_count == 0 and not cache_hit and (gone := _result_if_source_gone()) is not None:
+            return gone
 
         if frame_count == 0:
             # Bake the diagnostic guidance into the message itself, not just
@@ -2462,15 +2445,6 @@ def _process_canonical_path_previews(
             )
             slot_emptied = False
 
-        # ``width``/``height`` are documentation-only on BifBundle —
-        # adapters that need real frame dimensions (Jellyfin tile-grid)
-        # measure them off the first JPG on disk. We surface what we
-        # know from generate_images: it returns a tuple whose 4th
-        # element is the requested width when the cache miss path ran;
-        # cache-hit and non-tuple branches fall back to the default
-        # 320x180 the FFmpeg pass uses.
-        gen_width = int(gen_result[3]) if isinstance(gen_result, tuple) and len(gen_result) > 3 else 320
-
         # Keep server attribution on each bundle while sharing frames and
         # the source snapshot across all destinations.
         def _bundle_for_server(server: MediaServer) -> BifBundle:
@@ -2479,7 +2453,7 @@ def _process_canonical_path_previews(
                 frame_dir=Path(tmp_path),
                 bif_path=None,
                 frame_interval=int(getattr(config, "thumbnail_interval", 10) or 10),
-                width=gen_width,
+                width=320,
                 height=180,
                 frame_count=frame_count,
                 server_display_name=server.name,
@@ -2495,9 +2469,9 @@ def _process_canonical_path_previews(
         upstream_frame_source = "cache_hit" if cache_hit else "extracted"
 
         results = []
-        for server, adapter, item_id_hint in publishers:
+        for index, (server, adapter, item_id_hint) in enumerate(publishers):
             if _source_changed():
-                return _source_changed_result()
+                return _source_changed_result(results, publishers[index:])
             _phase(f"Publishing to {server.name}…")
             item_id = resolve_item_id(server, item_id_hint)
             outcome = _publish_one(
@@ -2509,34 +2483,26 @@ def _process_canonical_path_previews(
                 frame_source=upstream_frame_source,
                 deleted_paths=deleted_paths,
             )
-            # One INFO line per publisher so an op debugging "which
-            # server got the BIF and which didn't?" can scan the log
-            # by canonical_path. ``output`` makes the destination
-            # explicit on the same line — no need to cross-reference
-            # the preceding "Wrote preview file" line.
-            log_fn = logger.info if outcome.status in _PUBLISHED_LIKE_STATUSES else logger.warning
-            if outcome.status in (
+            # One line per server, naming the file, so "which server got it?" can be read off the log.
+            log_fn = logger.info
+            if outcome.status not in _PUBLISHED_LIKE_STATUSES and outcome.status not in (
                 PublisherStatus.SKIPPED_OUTPUT_EXISTS,
                 PublisherStatus.SKIPPED_NOT_IN_LIBRARY,
             ):
-                log_fn = logger.info  # skipped is normal, not an error
+                log_fn = logger.warning
             log_fn(
-                "Publisher result: server={} adapter={} status={} item_id={} output={} message={!r}",
+                "{}: {} (file: {}, preview: {})",
                 server.name,
-                adapter.name,
-                outcome.status.value,
-                item_id or "-",
-                str(outcome.output_paths[0]) if outcome.output_paths else "-",
                 outcome.message,
+                canonical_path,
+                outcome.output_paths[0] if outcome.output_paths else "-",
             )
             results.append(outcome)
 
-        any_published = any(r.status in _PUBLISHED_LIKE_STATUSES for r in results)
-        all_failed = all(r.status is PublisherStatus.FAILED for r in results)
-
-        if any_published:
+        if any(r.status in _PUBLISHED_LIKE_STATUSES for r in results):
             status = MultiServerStatus.PUBLISHED
-        elif all_failed:
+        elif any(r.status is PublisherStatus.FAILED for r in results):
+            # Nothing was written and a server still has no preview, whatever the others already had.
             status = MultiServerStatus.FAILED
         elif results and all(r.status is PublisherStatus.SKIPPED_NOT_IN_LIBRARY for r in results):
             # Distinct from SKIPPED so the file outcome and the
@@ -2546,58 +2512,13 @@ def _process_canonical_path_previews(
             # fact the server just hasn't scanned the file yet.
             status = MultiServerStatus.SKIPPED_NOT_INDEXED
         else:
-            # No publisher actually wrote, but at least one wasn't a
-            # hard failure — every publisher was skipped (output exists /
-            # mixed not-indexed + output-exists). Reserve PUBLISHED for
+            # Every publisher was skipped (output exists / mixed
+            # not-indexed + output-exists). Reserve PUBLISHED for
             # "≥1 wrote" so callers don't conflate the two.
             status = MultiServerStatus.SKIPPED
 
-        published_count = sum(1 for r in results if r.status in _PUBLISHED_LIKE_STATUSES)
-        pending_registration_count = sum(
-            1 for r in results if r.status is PublisherStatus.PUBLISHED_PENDING_REGISTRATION
-        )
-        skipped_count = sum(
-            1
-            for r in results
-            if r.status
-            in (
-                PublisherStatus.SKIPPED_OUTPUT_EXISTS,
-                PublisherStatus.SKIPPED_NOT_IN_LIBRARY,
-            )
-        )
-        failed_count = sum(1 for r in results if r.status is PublisherStatus.FAILED)
-        # ``published`` here counts both fully-PUBLISHED and
-        # PUBLISHED_PENDING_REGISTRATION (output is on disk for both).
-        # The ``pending_registration`` field surfaces the subset still
-        # waiting for the server to index the file so a retry can fire
-        # the plugin-bridge / metadata-refresh endpoints. Omitted when
-        # zero so the common case stays terse.
-        if pending_registration_count:
-            logger.info(
-                "Dispatch complete: {}: {} (published {}, waiting for server to index {}, skipped {}, failed {}, {} frames)",
-                canonical_path,
-                status.value,
-                published_count,
-                pending_registration_count,
-                skipped_count,
-                failed_count,
-                frame_count,
-            )
-        else:
-            logger.info(
-                "Dispatch complete: {}: {} (published {}, skipped {}, failed {}, {} frames)",
-                canonical_path,
-                status.value,
-                published_count,
-                skipped_count,
-                failed_count,
-                frame_count,
-            )
-
-        # Retry scheduling moved to the job orchestrator
-        # (web/routes/job_runner.py) — pending outcomes here are surfaced
-        # via the per-file JSONL and the orchestrator spawns ONE retry
-        # Job for the whole batch instead of N per-file Timers.
+        summary = _summarise_results(results, status)
+        logger.info("Finished {}: {} ({} thumbnails)", canonical_path, summary, frame_count)
 
         # Orphan cleanup runs once at the end of the dispatch so it sees
         # the final on-disk state (any sidecars we just wrote count as
@@ -2613,9 +2534,8 @@ def _process_canonical_path_previews(
             )
         except Exception as exc:
             logger.warning(
-                "Orphan cleanup raised an unexpected error for {}: {}. "
-                "Sidecars from a previous release group may remain on disk; "
-                "the next successful dispatch on the same folder will retry.",
+                "Couldn't clean up old previews for {}: {}. Previews of a replaced video may remain on disk; "
+                "the next job for a file in the same folder tries again.",
                 canonical_path,
                 exc,
             )
@@ -2625,7 +2545,7 @@ def _process_canonical_path_previews(
             status=status,
             publishers=results,
             frame_count=frame_count,
-            message=with_cut_short_note(_summarise_results(results, status), status, cut_short_s),
+            message=with_cut_short_note(summary, status, cut_short_s),
             slow_path_interval=int(config.plex_bif_frame_interval) if took_slow_path else None,
             cut_short_s=cut_short_s,
         )
@@ -2787,11 +2707,18 @@ def process_canonical_path(
     result = _process_canonical_path_previews(
         canonical_path, registry, config, source_fingerprint=preview_fingerprint, **options
     )
+    # A preview that failed on another server leaves Plex's chapter thumbnails still to make. A source that changed
+    # part-way does not: the whole file is retried.
+    plex_has_preview = result.message != _SOURCE_CHANGED_MESSAGE and any(
+        publisher.server_id in enabled
+        and publisher.status in _PUBLISHED_LIKE_STATUSES | {PublisherStatus.SKIPPED_OUTPUT_EXISTS}
+        for publisher in result.publishers
+    )
     if result.status not in {
         MultiServerStatus.PUBLISHED,
         MultiServerStatus.SKIPPED,
         MultiServerStatus.NEEDS_GENERATION,
-    }:
+    } and not (result.status is MultiServerStatus.FAILED and plex_has_preview):
         return result
     if result.canonical_path != canonical_path:
         plans.clear()
@@ -2929,7 +2856,9 @@ def process_canonical_path(
             else:
                 if not refreshed:
                     outcome = ChapterOutcome(
-                        "waiting", message="Waiting for Plex Analyze before chapter registration", retryable=True
+                        "waiting",
+                        message="Waiting for Plex to analyze the file before adding chapter thumbnails",
+                        retryable=True,
                     )
                 else:
                     published = publish_server(publisher.server_id, item_plans)
@@ -2951,16 +2880,19 @@ def process_canonical_path(
         elif publisher_changed and publisher.status is PublisherStatus.SKIPPED_OUTPUT_EXISTS:
             publisher.status = PublisherStatus.PUBLISHED
             publisher.message = "Preview ready; chapter thumbnails ready"
+    if result.status is MultiServerStatus.FAILED:
+        # The chapter outcome is on Plex's own row; the file stays failed for the server that has no preview.
+        return result
     if changed:
         result.status = MultiServerStatus.PUBLISHED
     rewritten = None
     if incomplete:
-        rewritten = "Previews ready; chapter work incomplete"
+        rewritten = "Previews ready; chapter thumbnails incomplete"
     elif changed and scrubbers_existed:
         # Counted as generated, so say the scrubber previews were reused rather than regenerated (#436).
         rewritten = "Chapter thumbnails updated; previews already existed"
     elif changed:
-        rewritten = "Enabled preview outputs ready"
+        rewritten = "Previews and chapter thumbnails ready"
     if rewritten is not None:
         result.message = with_cut_short_note(rewritten, result.status, result.cut_short_s)
     return result

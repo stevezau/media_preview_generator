@@ -30,7 +30,11 @@ from media_preview_generator.logging_config import _app_sink_filter
 from media_preview_generator.output import EmbyBifAdapter, JellyfinTrickplayAdapter
 from media_preview_generator.plex_client import VIDEO_EXTENSIONS
 from media_preview_generator.processing.frame_cache import get_frame_cache, reset_frame_cache
-from media_preview_generator.processing.generator import NO_DECODER_SUMMARY, CodecNotSupportedError
+from media_preview_generator.processing.generator import (
+    NO_DECODER_SUMMARY,
+    CancellationError,
+    CodecNotSupportedError,
+)
 from media_preview_generator.processing.multi_server import (
     _PUBLISHED_LIKE_STATUSES,
     MultiServerStatus,
@@ -1372,7 +1376,87 @@ class TestOwnersAfterASiblingMountRebind:
 
         assert generate.call_count == 0
         assert result.status is MultiServerStatus.NO_OWNERS
-        assert result.message == "Pinned server(s) jelly-1 don't own the rebound path"
+        assert result.message == "No Previews library of this job's servers (jelly-1) holds the file where it is now"
+
+    def test_job_limited_to_one_of_two_owners_publishes_to_it_alone(self, mock_config_for_processing, tmp_path):
+        """Jellyfin holds both mounts and is the job's pin; Emby holds only the new one, lends its preview and is left
+        alone."""
+        from media_preview_generator.output.journal import write_meta
+
+        media_file = _seed_canonical_file(tmp_path / "live", name="Movie.mkv")
+        emby_bif = media_file.parent / "Movie-320-10.bif"
+        frame = io.BytesIO()
+        Image.new("RGB", (320, 180), (10, 20, 30)).save(frame, "JPEG")
+        TestCrossServerBifReuse._write_real_bif(emby_bif, [frame.getvalue()] * 3, interval_ms=10_000)
+        write_meta([emby_bif], str(media_file), publisher="emby_sidecar")
+        mock_config_for_processing.plex_bif_frame_interval = 10
+
+        with patch("media_preview_generator.processing.multi_server.generate_images") as generate:
+            result = process_canonical_path(
+                canonical_path=str(tmp_path / "stale" / "Movie.mkv"),
+                registry=self._registry(tmp_path),
+                config=mock_config_for_processing,
+                item_id_by_server={"jelly-1": "jf-item"},
+                server_id_filter="jelly-1",
+            )
+
+        assert generate.call_count == 0
+        assert {p.server_id: p.frame_source for p in result.publishers} == {"jelly-1": "cache_hit"}
+
+    def test_a_new_mount_that_is_in_no_library_has_no_owner(self, mock_config_for_processing, tmp_path):
+        _seed_canonical_file(tmp_path / "live", name="Movie.mkv")
+        cfg = _server_config(
+            server_id="emby-1",
+            server_type=ServerType.EMBY,
+            libraries=[Library(id="1", name="Movies", remote_paths=(str(tmp_path / "stale"),), enabled=True)],
+        )
+        cfg["path_mappings"] = [
+            {"plex_prefix": str(tmp_path / disk), "local_prefix": str(tmp_path / disk)} for disk in ("stale", "live")
+        ]
+
+        with patch("media_preview_generator.processing.multi_server.generate_images") as generate:
+            result = process_canonical_path(
+                canonical_path=str(tmp_path / "stale" / "Movie.mkv"),
+                registry=ServerRegistry.from_settings([cfg]),
+                config=mock_config_for_processing,
+            )
+
+        assert generate.call_count == 0
+        assert result.status is MultiServerStatus.NO_OWNERS
+        assert result.message == "No server has an enabled library holding the file where it is now"
+
+
+class TestCancelledWhileAnotherJobHasTheFile:
+    def test_cancel_while_waiting_for_the_lock_leaves_the_other_job_holding_it(
+        self, mock_config_for_processing, tmp_path
+    ):
+        media_file = _seed_canonical_file(tmp_path / "movies", name="Movie.mkv")
+        registry = ServerRegistry.from_settings(
+            [
+                _server_config(
+                    server_id="emby-1",
+                    server_type=ServerType.EMBY,
+                    libraries=[Library(id="1", name="Movies", remote_paths=(str(media_file.parent),), enabled=True)],
+                )
+            ]
+        )
+        mock_config_for_processing.tmp_folder = str(tmp_path / "tmp")
+        lock = get_frame_cache(base_dir=os.path.join(mock_config_for_processing.tmp_folder, "frame_cache"))
+        other_job = lock.generation_lock(str(media_file))
+        other_job.acquire()
+        try:
+            with patch("media_preview_generator.processing.multi_server.generate_images") as generate:
+                with pytest.raises(CancellationError):
+                    process_canonical_path(
+                        canonical_path=str(media_file),
+                        registry=registry,
+                        config=mock_config_for_processing,
+                        cancel_check=lambda: True,
+                    )
+            assert generate.call_count == 0
+            assert other_job.locked()
+        finally:
+            other_job.release()
 
 
 class TestCrossServerBifReuse:
@@ -1738,7 +1822,7 @@ class TestCrossServerBifReuse:
         meta = read_bif_metadata(str(emby_bif))
         assert (meta.frame_count, meta.frame_interval_ms) == (20, 5000)
         plex_bif = str(tmp_path / "plexcfg" / "index-sd.bif")
-        assert any(f"could not read the header of {plex_bif}" in w for w in warnings), warnings
+        assert any(f"Couldn't read the preview file {plex_bif}" in w for w in warnings), warnings
 
     def test_skip_line_names_the_frame_spacing_when_another_program_made_the_bif(
         self, mock_config_for_processing, tmp_path
@@ -1753,7 +1837,7 @@ class TestCrossServerBifReuse:
         finally:
             logger.remove(handler_id)
 
-        skip = [line for line in lines if line.startswith("BIF reuse: skipping")]
+        skip = [line for line in lines if line.startswith("Not reusing ")]
         assert len(skip) == 1, lines
         assert "another program made it" in skip[0] and "a frame every 2000 ms" in skip[0], skip
         assert "every 0 ms" not in skip[0]
@@ -1766,7 +1850,7 @@ class TestCrossServerBifReuse:
         finally:
             logger.remove(handler_id)
 
-        skip = [line for line in lines if line.startswith("BIF reuse: skipping")]
+        skip = [line for line in lines if line.startswith("Not reusing ")]
         assert len(skip) == 1, lines
         assert "it has a frame every 10000 ms, but the current setting is every 5000 ms" in skip[0], skip
 
