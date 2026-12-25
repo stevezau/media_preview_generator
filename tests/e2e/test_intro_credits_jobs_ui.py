@@ -193,6 +193,11 @@ class TestStartJobModalIntroCredits:
         expect(page.locator("#jobSortByGroup")).to_be_hidden()
         expect(page.locator("#jobMarkersForce")).to_be_visible()
         expect(page.locator("#jobMarkersForce")).not_to_be_checked()
+        # What the switch does is said once, under it.
+        expect(page.locator("#jobMarkersForceGroup .ov-hint")).to_have_text(
+            "On detects files again, including ones already checked. Off skips them."
+        )
+        expect(page.locator("#jobMarkersForceGroup .info-icon")).to_have_count(0)
         expect(page.locator("#jobPriority")).to_have_value("3")
         tip = page.locator("#jobKindMarkersInfo.info-icon")
         assert _tooltip(tip) == ("About Intro & Credits jobs. Click for more.")

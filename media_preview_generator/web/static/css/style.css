@@ -1414,7 +1414,20 @@ html[data-bs-theme="light"] .table { --bs-table-border-color: var(--line); }
 .stat, .queue-progress, .queue-created, .wh-time, .occ-chip, input[type="number"] { font-variant-numeric: tabular-nums; }
 nav.navbar { min-height: var(--navbar-h); }
 
-/* The status pill and the 32px icon button. Page sheets keep only what differs. */
+/* The status dot, the status pill, the icon button and the segmented control, each defined here only. Page sheets
+ * keep what differs: width, wrapping, colour tokens of their own. */
+.dot, .settings-page #saveStatusIndicator::before, .settings-page #quietHoursStateBadge::before { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.dot { background: var(--faint); display: inline-block; }
+.settings-page #saveStatusIndicator::before, .settings-page #quietHoursStateBadge::before { content: ""; }
+.dot.ok, .pill.ok > .dot { background: var(--ok); }
+.dot.run, .pill.run > .dot { background: var(--run); }
+.dot.bad, .pill.bad > .dot { background: var(--bad); }
+.dot.warn, .pill.warn > .dot { background: var(--warn); }
+.dot.live { animation: status-pulse 1.8s ease-out infinite; }
+@keyframes status-pulse {
+    0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--run) 55%, transparent); }
+    100% { box-shadow: 0 0 0 7px transparent; }
+}
 .pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--inset); color: var(--muted); white-space: nowrap; }
 .pill.ok { background: var(--ok-soft); color: var(--ok); }
 .pill.bad { background: var(--bad-soft); color: var(--bad); }
@@ -1426,6 +1439,27 @@ nav.navbar { min-height: var(--navbar-h); }
 .ibtn:disabled { opacity: .5; }
 .ibtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .ibtn i { font-size: 15px; }
+.pill.wrap { height: auto; min-height: 24px; padding-block: 3px; border-radius: 12px; white-space: normal; overflow-wrap: anywhere; }
+/* The 24px size, for a button inside a line of text or a chip. */
+.ibtn.ibtn-sm { width: 24px; height: 24px; }
+.ibtn.ibtn-sm i { font-size: 12px; }
+@media (min-width: 576px) and (not (pointer: coarse)) { .ibtn.ibtn-sm { min-width: 0; min-height: 0; } }
+
+/* Segmented control: buttons, tabs, links or radio labels in one track. */
+.seg { display: inline-flex; max-width: 100%; padding: 3px; gap: 2px; border-radius: 10px; background: var(--inset); border: 1px solid var(--line); overflow-x: auto; }
+.seg button, .seg .nav-link, .seg label, .seg a { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; margin: 0; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap; text-decoration: none; transition: background-color .16s ease-out, color .16s ease-out; }
+.seg button:hover:not(:disabled), .seg .nav-link:hover, .seg label:hover, .seg a:hover { background: transparent; color: var(--bs-body-color); }
+.seg button.on, .seg button.active, .seg .nav-link.active, .seg input:checked + label, .seg .btn-check:checked + label { background: var(--panel-2); color: var(--bs-body-color); box-shadow: 0 1px 2px rgba(0, 0, 0, .25); }
+.seg button:disabled { opacity: .4; }
+.seg button:focus-visible, .seg a:focus-visible, .seg .nav-link:focus-visible, .seg input:focus-visible + label { outline: 2px solid var(--accent); outline-offset: 1px; }
+.seg .c { padding: 1px 6px; border-radius: 99px; background: var(--inset); color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.seg .c:empty { display: none; }
+.seg .on > .c { background: var(--accent-soft); color: var(--accent-text); }
+/* Where the choices are Bootstrap radio buttons in a button group. */
+.seg.btn-group > .btn { flex: 1 1 auto; border: 0 !important; border-radius: 7px !important; }
+@media (pointer: coarse), (max-width: 575.98px) {
+    .seg button, .seg .nav-link, .seg label, .seg a { min-height: 44px; }
+}
 
 /* Capability lines under a GPU (Settings GPU tuning, Nodes GPU list): "✓ Vulkan device" / "✕ Vulkan cause  Why?" */
 .vk-line { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 0.375rem; margin-top: 0.25rem; font-size: 0.8125rem; color: var(--muted); }
@@ -1433,3 +1467,6 @@ nav.navbar { min-height: var(--navbar-h); }
 .vk-line .vk-bad { color: var(--bad); font-weight: 700; }
 .vk-line .vk-detail { color: var(--faint); }
 .vk-why { margin-top: 0.25rem; padding: 0.5rem 0.75rem; border-radius: var(--radius-ctl); background: var(--inset); color: var(--muted); font-size: 0.8125rem; }
+
+/* Jumps between the sections of Settings and Nodes glide. */
+html:has(.settings-page, .settings-sidebar) { scroll-behavior: smooth; }

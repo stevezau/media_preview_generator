@@ -124,7 +124,7 @@ function _renderModalHeader(job) {
     const jid = escapeHtml(job.id || '');
     const jidBlock = '<div class="ov-jobid" id="logsJobId">'
         + '<span title="Job ID">' + jid + '</span>'
-        + '<button type="button" class="ov-ibtn" title="Copy Job ID" aria-label="Copy Job ID"'
+        + '<button type="button" class="ibtn ibtn-sm ov-ibtn" title="Copy Job ID" aria-label="Copy Job ID"'
         + ' onclick="onCopyJobId(\'' + escapeHtml(job.id || '') + '\', this)">'
         + '<i class="bi bi-clipboard" aria-hidden="true"></i>'
         + '</button>'
@@ -566,10 +566,10 @@ function scrollLogsTo(position) {
     if (!el) return;
     _suppressScrollDetect = Date.now() + 600;
     if (position === 'top') {
-        el.scrollTo({ top: 0, behavior: 'smooth' });
+        el.scrollTo({ top: 0, behavior: scrollBehavior() });
         document.getElementById('logsAutoScroll').checked = false;
     } else {
-        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+        el.scrollTo({ top: el.scrollHeight, behavior: scrollBehavior() });
     }
 }
 
@@ -621,7 +621,7 @@ function _scrollLogsIfFollowing() {
     if (!document.getElementById('logsAutoScroll').checked) return;
     const logsContent = document.getElementById('logsContent');
     _suppressScrollDetect = Date.now() + 600;
-    logsContent.scrollTo({ top: logsContent.scrollHeight, behavior: 'smooth' });
+    logsContent.scrollTo({ top: logsContent.scrollHeight, behavior: scrollBehavior() });
 }
 
 // Takes ``lines`` (starting at ``offset``) as the loaded log, in place of what was shown.

@@ -6,7 +6,7 @@
 //   window.MPGShared.attachSteppersTo(container)    wraps every .has-stepper inside container
 //
 // A click sets input.value and dispatches `input` and `change`, so autosave and form collectors work unchanged.
-// Setting input.value from code fires no event: call attachSteppersTo again afterwards to update the buttons.
+// Assigning input.value refreshes the buttons; after changing input.disabled, call attachSteppersTo again.
 (function () {
     'use strict';
 

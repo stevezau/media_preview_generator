@@ -167,7 +167,7 @@
     }
 
     function dot(kind) {
-        const d = el('span', 'insp-dot is-' + kind);
+        const d = el('span', 'dot insp-dot is-' + kind);
         d.setAttribute('aria-hidden', 'true');
         return d;
     }
@@ -1035,7 +1035,7 @@
             const p = el('div', 'insp-path', path);
             p.id = 'inspPath';
             p.title = path;
-            const copy = button('', 'insp-icon-btn', function () { copyPath(path); });
+            const copy = button('', 'ibtn insp-icon-btn', function () { copyPath(path); });
             copy.setAttribute('aria-label', 'Copy file path');
             copy.title = 'Copy file path';
             copy.appendChild(icon('copy'));
@@ -1379,7 +1379,7 @@
         const bar = el('div', 'insp-versions');
         bar.id = 'inspVersions';
         bar.appendChild(el('span', 'insp-versions-text', `This ${fileWord()} has ${state.file.versions.length} files`));
-        const seg = el('div', 'insp-seg');
+        const seg = el('div', 'seg insp-seg');
         seg.setAttribute('role', 'group');
         seg.setAttribute('aria-label', 'Files of this item');
         state.file.versions.forEach(function (v) {
@@ -1512,7 +1512,7 @@
                 const target = document.getElementById('inspServers');
                 if (!target) return;
                 target.tabIndex = -1;
-                target.scrollIntoView({ behavior: 'smooth' });
+                target.scrollIntoView({ behavior: scrollBehavior() });
                 target.focus({ preventScroll: true });
             };
             tile.addEventListener('click', goToServers);
@@ -1899,7 +1899,7 @@
             chips.forEach(function (c) {
                 const b = el('button', 'insp-jump' + (c.disabled ? ' is-off' : ''));
                 b.type = 'button';
-                b.appendChild(el('span', 'insp-jump-dot is-' + c.dot));
+                b.appendChild(el('span', 'dot insp-jump-dot is-' + c.dot));
                 b.append(c.label);
                 if (c.title) b.title = c.title;
                 if (c.disabled) {
@@ -2263,7 +2263,7 @@
             const left = Math.max(0, tl.pad + xOf(t) - tl.vw / 2);
             const glide = smooth && Math.abs(left - scroller.scrollLeft) <= tl.vw * GLIDE_SCREENS;
             tl.target = glide ? clamp(Math.round(t / step), 0, count - 1) : null;
-            if (glide) scroller.scrollTo({ left: left, behavior: 'smooth' });
+            if (glide) scroller.scrollTo({ left: left, behavior: scrollBehavior() });
             else scroller.scrollLeft = left;
             if (k !== null && k !== undefined) setActive(k);
             schedule();
@@ -2468,7 +2468,7 @@
     };
     function scopeToggle() {
         const row = el('div', 'insp-scope');
-        const seg = el('div', 'insp-seg');
+        const seg = el('div', 'seg insp-seg');
         seg.setAttribute('role', 'group');
         seg.setAttribute('aria-label', 'Show this episode or the whole season');
         [['episode', 'This episode', 'inspScopeEpisode'], ['season', 'Whole season', 'inspScopeSeason']].forEach(function (opt) {
@@ -2576,7 +2576,7 @@
         list.forEach(function (server) {
             const st = (ep.servers || {})[server.server_id] || { state: 'none', message: '' };
             const item = el('span', 'insp-dot-item');
-            const d = el('span', 'insp-dot insp-dot-' + st.state);
+            const d = el('span', 'dot insp-dot insp-dot-' + st.state);
             d.title = `${server.server_name}: ${st.message || DOT_WORDS[st.state] || st.state}`;
             d.setAttribute('role', 'img');
             d.setAttribute('aria-label', d.title);
@@ -2893,7 +2893,7 @@
         const first = adjustTypes()[0];
         if (first && timeline) timeline.goTo(spanOf(first).start, first, true);
         const panel = $('inspAdjustPanel');
-        if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        if (panel) panel.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' });
     }
 
     function cancelAdjust() {
@@ -3684,9 +3684,9 @@
         if (state.item && servers().length) {
             const need = attention();
             let pill;
-            if (!isChecked()) pill = el('span', 'insp-pill is-muted', 'Not checked yet');
-            else if (need.length) pill = el('span', 'insp-pill is-warn', `${need.length} need${need.length === 1 ? 's' : ''} attention`);
-            else pill = el('span', 'insp-pill is-ok', 'All up to date');
+            if (!isChecked()) pill = el('span', 'pill insp-pill is-muted', 'Not checked yet');
+            else if (need.length) pill = el('span', 'pill insp-pill is-warn', `${need.length} need${need.length === 1 ? 's' : ''} attention`);
+            else pill = el('span', 'pill insp-pill is-ok', 'All up to date');
             pill.id = 'inspServersPill';
             head.appendChild(pill);
         }

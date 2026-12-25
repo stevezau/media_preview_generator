@@ -58,7 +58,7 @@ class TestServersCards:
 
         dot = authed_page.locator("#server-status-a")
         expect(dot).to_have_attribute("aria-label", "Connection failed", timeout=3000)
-        expect(dot).to_have_class("srv-dot bad")
+        expect(dot).to_have_class("dot srv-dot bad")
         expect(authed_page.locator("#server-error-a")).to_contain_text("Connection failed")
 
     def test_library_count_warns_when_some_libraries_disabled(self, authed_page: Page, app_url: str) -> None:

@@ -4,8 +4,7 @@
 .nodes-page .page-header .btn-primary { font-weight: 600; }
 
 .nodes-page .pill,
-.nd-modal .pill { max-width: 100%; line-height: 1; border: 1px solid var(--line); }
-.nodes-page .pill:is(.ok, .bad, .warn, .role), .nd-modal .pill:is(.ok, .bad, .warn, .role) { border-color: transparent; }
+.nd-modal .pill { max-width: 100%; line-height: 1; }
 .nodes-page .pill.role, .nd-modal .pill.role { background: var(--run-soft); color: var(--run); }
 .nodes-page .pill.mono, .nd-modal .pill.mono { font: 600 12px var(--mono); }
 .nd-faint { color: var(--faint); font-size: 12px; min-width: 0; }

@@ -1096,7 +1096,7 @@ function maybeAutoOpenScheduleEdit() {
         const navbar = document.querySelector('.navbar.sticky-top');
         const navHeight = navbar ? navbar.offsetHeight : 56;
         const target = (row || scheduleTable).getBoundingClientRect().top + window.scrollY - navHeight - 16;
-        window.scrollTo({ top: target < 0 ? 0 : target, behavior: 'smooth' });
+        window.scrollTo({ top: target < 0 ? 0 : target, behavior: scrollBehavior() });
 
         if (schedules.some(s => s.id === editId)) {
             // Tiny delay so the scroll animation starts before the modal
@@ -1222,7 +1222,7 @@ document.addEventListener('click', function (e) {
         || document.querySelector('#jobQueue')
         || document.querySelector('.jobs-table');
     if (target) {
-        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        target.scrollIntoView({ behavior: scrollBehavior(), block: 'center' });
         // Briefly highlight the row so the user's eye lands on it after
         // the scroll. The flash class is removed on transitionend so
         // re-clicks animate cleanly. CSS lives alongside other
@@ -3764,11 +3764,12 @@ function formatDate(dateStr) {
     return date.toLocaleString();
 }
 
-// Relative time with absolute date as a tooltip. The dashboard's
-// "Created" column used to show an awkward "5/2/2026, 6:01:38 PM"
-// that was hard to scan at a glance — relative reads in 1 word
-// ("2 min ago") and the absolute is one hover away. Falls back to
-// a short locale string for anything older than a week.
+// The `behavior` for a scripted scroll: asking for 'smooth' overrides the stylesheet's reduced-motion rule.
+function scrollBehavior() {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+}
+
+// Relative time reads at a glance; callers put the absolute date in a tooltip. Older than a week: a short date.
 function formatRelativeTime(dateStr) {
     if (!dateStr) return '<span class="text-muted">—</span>';
     const date = new Date(dateStr);
@@ -4388,11 +4389,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (btn) btn.addEventListener('click', refreshBackupsPanel);
         _initBackupRetentionControls();
     }
-    // Centralised Bootstrap tooltip init: every page that lands on the
-    // base template gets `[data-bs-toggle="tooltip"]` initialised once
-    // on load, so individual pages no longer need their own init blocks.
-    // For elements added dynamically after page load, call
-    // window._initBootstrapTooltips(scope) — see below.
+    // Tooltips are initialised here for every page. For elements added after page load, call
+    // window._initBootstrapTooltips(scope), see below.
     _initBootstrapTooltips(document);
 
     // Config-health banner (issue #278) — runs on every page so a

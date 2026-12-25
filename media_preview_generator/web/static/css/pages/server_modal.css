@@ -1,7 +1,6 @@
-/* Servers → Add and Edit modals. Tokens (--ok, --bad, --warn, --run, --inset, --line, --accent, --panel-2 ...) live in
- * style.css. The .pill and icon-button primitives are scoped to the dashboard layout there, so the pill is
- * redefined here, scoped to these modals. The Add form partial is also inlined in the Setup wizard, so everything
- * the form uses is keyed on .sm-* classes rather than on the modal id. */
+/* Servers → Add and Edit modals. Tokens (--ok, --bad, --warn, --run, --inset, --line, --accent, --panel-2 ...),
+ * .pill and .ibtn live in style.css; only what differs here is set below. The Add form partial is also inlined in the
+ * Setup wizard, so everything the form uses is keyed on .sm-* classes rather than on the modal id. */
 
 .sm-modal,
 .sm-step {
@@ -11,10 +10,6 @@
 
 /* ---------- shared bits ------------------------------------------------------------------------------------ */
 .sm-modal .pill, .sm-step .pill { max-width: 100%; line-height: 1; }
-.sm-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; display: inline-block; }
-.pill.ok > .sm-dot { background: var(--ok); }
-.pill.bad > .sm-dot { background: var(--bad); }
-.pill.warn > .sm-dot { background: var(--warn); }
 .sm-spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: sm-spin .7s linear infinite; display: inline-block; flex: none; }
 @keyframes sm-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .sm-spin { animation-duration: 2s; } }
@@ -82,11 +77,7 @@
 .sm-modal .form-switch, .sm-step .form-switch { padding-left: 0; display: flex; align-items: center; min-height: 0; margin: 0; }
 
 /* Segmented method / choice control. */
-.sm-mseg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: 10px; background: var(--inset); border: 1px solid var(--line); }
-.sm-mseg > .btn { flex: 1 1 auto; height: 32px; padding: 0 14px; border: 0 !important; border-radius: 7px !important; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; }
-.sm-mseg > .btn:hover { color: var(--sm-text); }
-.sm-mseg > .btn-check:checked + .btn { background: var(--panel-2); color: var(--sm-text); box-shadow: 0 1px 2px rgba(0, 0, 0, .25); }
-.sm-mseg > .btn-check:focus-visible + .btn { outline: 2px solid var(--accent); outline-offset: 1px; }
+.sm-mseg { flex-wrap: wrap; }
 .sm-authseg { display: flex; }
 .sm-authseg > .btn { height: 38px; }
 .sm-authseg > .btn-check:checked + .btn { box-shadow: inset 0 0 0 1.5px var(--accent); color: var(--accent-text); }

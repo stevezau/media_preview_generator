@@ -25,7 +25,7 @@
 .dashboard-layout .queue-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 18px; background: var(--warn-soft); color: var(--bs-body-color); border-bottom: 1px solid var(--line); font-size: 13px; }
 .dashboard-layout .queue-notice.d-none { display: none; }
 .dashboard-layout .queue-notice > .bi { color: var(--warn); }
-.dashboard-layout .seg { display: inline-flex; min-width: 0; max-width: 100%; padding: 3px; gap: 2px; border-radius: 10px; border: 1px solid var(--line); overflow-x: auto; scrollbar-width: none;
+.dashboard-layout .seg { min-width: 0; scrollbar-width: none;
     /* Fade edges appear only on the side that still has hidden tabs (local layers cover the scroll layers at the ends). */
     background:
         linear-gradient(to right, var(--inset) 30%, transparent) left center / 28px 100% no-repeat local,
@@ -34,12 +34,8 @@
         linear-gradient(to left, var(--panel-2), transparent) right center / 20px 100% no-repeat scroll,
         var(--inset); }
 .dashboard-layout .seg::-webkit-scrollbar { display: none; }
-.dashboard-layout .seg button { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 9px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap; transition: background-color .16s ease-out, color .16s ease-out; }
-.dashboard-layout .seg button:hover { color: var(--bs-body-color); }
-.dashboard-layout .seg button.on { background: var(--panel-2); color: var(--bs-body-color); box-shadow: var(--shadow-1); }
-.dashboard-layout .seg button .c { padding: 1px 6px; border-radius: 99px; background: var(--inset); color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.dashboard-layout .seg button .c:empty { display: none; }
-.dashboard-layout .seg button.on .c { background: var(--accent-soft); color: var(--accent-text); }
+/* Six tabs with counts have to fit. */
+.dashboard-layout .seg button { flex: none; padding: 0 9px; }
 .dashboard-layout .queue-search { position: relative; flex: 1 1 200px; min-width: 150px; }
 .dashboard-layout .queue-search > i { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--faint); pointer-events: none; }
 .dashboard-layout .queue-search input { height: 36px; padding: 0 12px 0 34px; border-radius: 9px; border: 1px solid var(--line-strong); background: transparent; color: var(--bs-body-color); font-size: 14px; }
@@ -148,7 +144,6 @@
 
 /* Row actions: icon-only, always visible, quiet */
 .dashboard-layout .rowact { display: flex; justify-content: flex-end; gap: 2px; }
-.dashboard-layout .rowact .ibtn { width: 32px; height: 32px; }
 .dashboard-layout .rowact .ibtn.warn { color: var(--warn); }
 .dashboard-layout .rowact .ibtn.ok { color: var(--ok); }
 
@@ -268,7 +263,7 @@
 
 /* 44px touch targets; the visual size is unchanged on pointer devices. */
 @media (pointer: coarse), (max-width: 575.98px) {
-    .dashboard-layout .ibtn, .dashboard-layout .seg button, .dashboard-layout .priority-btn,
+    .dashboard-layout .ibtn, .dashboard-layout .priority-btn,
     .dashboard-layout .stepper button, .dashboard-layout .pagination .page-link { min-width: 44px; min-height: 44px; }
     .dashboard-layout .exp { width: 44px; margin-inline: -8px; }
     .dashboard-layout .queue-search input, .dashboard-layout .queue-filter select { height: 44px; }

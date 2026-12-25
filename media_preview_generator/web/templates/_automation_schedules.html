@@ -165,7 +165,7 @@
                         <div class="ov-sec-h"><span class="ov-n" aria-hidden="true"></span>Options</div>
                         <div class="ov-fld" id="scheduleFilesGroup">
                             <div class="ov-lbl" id="scheduleFilesLabel">Files</div>
-                            <div class="ov-seg" role="radiogroup" aria-labelledby="scheduleFilesLabel">
+                            <div class="seg ov-seg" role="radiogroup" aria-labelledby="scheduleFilesLabel">
                                 <span class="ov-seg-opt"><input type="radio" name="scheduleFiles" id="scheduleFilesAll" value="full_library" checked onchange="onScheduleFilesChange()"><label for="scheduleFilesAll"><i class="bi bi-collection" aria-hidden="true"></i>Whole library</label></span>
                                 <span class="ov-seg-opt"><input type="radio" name="scheduleFiles" id="scheduleFilesRecent" value="recently_added" onchange="onScheduleFilesChange()"><label for="scheduleFilesRecent"><i class="bi bi-lightning-charge" aria-hidden="true"></i>Recently added</label></span>
                             </div>
@@ -190,7 +190,7 @@
                     </section>
                     <section class="ov-sec">
                         <div class="ov-sec-h"><span class="ov-n" aria-hidden="true"></span>When</div>
-                        <div class="ov-seg ov-seg-full" role="radiogroup" aria-label="Schedule type">
+                        <div class="seg ov-seg ov-seg-full" role="radiogroup" aria-label="Schedule type">
                             <span class="ov-seg-opt"><input type="radio" name="scheduleType" id="scheduleTypeTime" value="specific-time" checked onchange="onScheduleTypeChange()"><label for="scheduleTypeTime"><i class="bi bi-clock" aria-hidden="true"></i>Specific time</label></span>
                             <span class="ov-seg-opt"><input type="radio" name="scheduleType" id="scheduleTypeInterval" value="interval" onchange="onScheduleTypeChange()"><label for="scheduleTypeInterval"><i class="bi bi-arrow-repeat" aria-hidden="true"></i>Interval</label></span>
                             <span class="ov-seg-opt"><input type="radio" name="scheduleType" id="scheduleTypeCron" value="cron" onchange="onScheduleTypeChange()"><label for="scheduleTypeCron"><i class="bi bi-terminal" aria-hidden="true"></i>Cron expression</label></span>

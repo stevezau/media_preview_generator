@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
-from ._helpers import _job
+from ._helpers import _job, _logs
 
 
 def _running(job_id: str, name: str) -> dict:
@@ -66,7 +66,7 @@ def test_reduced_motion_stops_pulses_and_smooth_scroll(authed_page: Page, app_ur
 
     assert authed_page.evaluate("getComputedStyle(document.documentElement).scrollBehavior") == "auto"
     # A progress spinner keeps turning: a frozen one looks like a hang.
-    names = authed_page.evaluate("""() => ['ov-dot', 'spinner-border'].map((c) => {
+    names = authed_page.evaluate("""() => ['dot live', 'spinner-border'].map((c) => {
         const el = document.createElement('span');
         el.className = c;
         document.body.append(el);
@@ -75,3 +75,22 @@ def test_reduced_motion_stops_pulses_and_smooth_scroll(authed_page: Page, app_ur
         return name;
     })""")
     assert names == ["none", "spinner-border"]
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize(("motion", "behavior"), [("reduce", "auto"), ("no-preference", "smooth")])
+def test_reduced_motion_stops_scripted_smooth_scrolling(
+    authed_page: Page, app_url: str, motion: str, behavior: str
+) -> None:
+    """A scroll a script asks to be smooth overrides the stylesheet, so the script has to ask for none."""
+    _logs(authed_page)
+    authed_page.emulate_media(reduced_motion=motion)
+    authed_page.goto(f"{app_url}/logs")
+    authed_page.evaluate("""() => {
+        window.asked = [];
+        Element.prototype.scrollTo = function (options) { window.asked.push(options.behavior); };
+    }""")
+
+    authed_page.locator("#logScrollTop").click()
+
+    assert authed_page.evaluate("window.asked") == [behavior]

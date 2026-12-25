@@ -593,7 +593,7 @@ class TestPlexTab:
         for text in expected:
             expect(block).to_contain_text(text)
 
-    def test_status_error_offers_retry(self, authed_page: Page, app_url: str) -> None:
+    def test_status_error_offers_a_recheck(self, authed_page: Page, app_url: str) -> None:
         server = _plex_server()
         captured = _mock_server_page(
             authed_page,
@@ -607,7 +607,7 @@ class TestPlexTab:
         calls_before = captured["status_calls"]
 
         captured["state"]["status_code"] = 200
-        block.locator("a", has_text="Retry").click()
+        block.locator("a", has_text="Check again").click()
         expect(block).to_contain_text("Active", timeout=5000)
         assert captured["status_calls"] == calls_before + 1
 

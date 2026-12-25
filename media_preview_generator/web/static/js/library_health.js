@@ -207,7 +207,7 @@
         if (!cell) return '<span class="lh-na">Not checked yet</span>';
         const reason = escapeHtml(cell.reason || '');
         if (cell.state === 'off') {
-            return `<span class="lh-chip lh-chip-muted">${reason || 'Off for this library'}</span> <a class="lh-link" href="/servers">Change in Servers</a>`;
+            return `<span class="pill wrap lh-chip-muted">${reason || 'Off for this library'}</span> <a class="lh-link" href="/servers">Change in Servers</a>`;
         }
         if (cell.state === 'not_applicable') return `<span class="lh-na">${reason || 'Not used here'}</span>`;
         if (cell.state === 'unavailable') return `<span class="lh-na">${reason || 'Not available'}</span>`;
@@ -285,8 +285,8 @@
         const libs = server.libraries || [];
         const files = libs.reduce(function (sum, lib) { return sum + (lib.total || 0); }, 0);
         const letter = escapeHtml((server.type || '?').charAt(0).toUpperCase());
-        const chips = (server.access ? `<span class="lh-chip lh-chip-ok">${escapeHtml(server.access)}</span>` : '')
-            + (server.error ? `<span class="lh-chip lh-chip-bad" role="status"><i class="bi bi-exclamation-circle me-1" aria-hidden="true"></i>${escapeHtml(server.error)}</span>` : '');
+        const chips = (server.access ? `<span class="pill ok lh-chip-ok">${escapeHtml(server.access)}</span>` : '')
+            + (server.error ? `<span class="pill bad wrap lh-chip-bad" role="status"><i class="bi bi-exclamation-circle me-1" aria-hidden="true"></i>${escapeHtml(server.error)}</span>` : '');
         const features = serverFeatures(server);
         const head = features.map(function (f) {
             return `<th scope="col"><span class="lh-sw" data-kind="${f}"></span>${FEATURE_LABEL[f]}${tip(HEADER_TIP[f], FEATURE_LABEL[f])}</th>`;

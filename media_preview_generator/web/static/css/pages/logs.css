@@ -19,11 +19,6 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
 
 /* Toolbar follows the theme; only the log body below is forced dark. */
 .log-toolbar { flex-shrink: 0; flex-direction: row; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 12px; border-radius: var(--radius-card); }
-.log-seg { display: inline-flex; max-width: 100%; padding: 3px; gap: 2px; border-radius: 10px; background: var(--inset); border: 1px solid var(--line); }
-.log-seg button { height: 28px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap; transition: background-color .16s ease-out, color .16s ease-out; }
-.log-seg button:hover:not(:disabled) { color: var(--bs-body-color); }
-.log-seg button.active { background: var(--panel-2); color: var(--bs-body-color); box-shadow: 0 1px 2px rgba(0, 0, 0, .25); }
-.log-seg button:disabled { opacity: .4; }
 
 .log-search { position: relative; flex: 1; min-width: 180px; max-width: 340px; }
 .log-search-icon { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--faint); pointer-events: none; }
@@ -38,7 +33,7 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
 .log-fbtn { height: 32px; display: inline-flex; align-items: center; gap: 8px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius-ctl); background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap; }
 .log-fbtn:hover:not(:disabled), .log-fbtn[aria-expanded="true"] { background: var(--inset); color: var(--bs-body-color); }
 .log-caret { font-size: 10px; opacity: .7; }
-.log-seg button:focus-visible, .log-fbtn:focus-visible, .log-nav-btn:focus-visible, .log-follow:focus-visible,
+.log-fbtn:focus-visible, .log-nav-btn:focus-visible, .log-follow:focus-visible,
 .log-search-inline button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .log-menu { min-width: 240px; padding: 10px; }
@@ -115,7 +110,7 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
 #logContainer .log-state .log-fbtn { color: #d9d9e6; border-color: rgba(255, 255, 255, .14); }
 .log-tile { width: 36px; height: 36px; display: grid; place-items: center; margin-bottom: 6px; border-radius: 10px; background: rgba(255, 255, 255, .05); font-size: 18px; }
 
-#liveIndicator .live-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: livePulse 1.5s ease-in-out infinite; }
+#liveIndicator .live-dot { background: currentColor; animation: livePulse 1.5s ease-in-out infinite; }
 @keyframes livePulse {
     0%, 100% { opacity: 1; }
     50% { opacity: 0.3; }
@@ -144,6 +139,6 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
 @media (pointer: coarse) {
     .log-search input { height: 44px; padding-right: 100px; }
     .log-page .ibtn, .log-nav-btn { width: 44px; height: 44px; }
-    .log-fbtn, .log-seg button { min-height: 44px; }
+    .log-fbtn { min-height: 44px; }
     .log-search-inline button { height: 40px; min-width: 40px; }
 }

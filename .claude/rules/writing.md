@@ -83,7 +83,7 @@ The test for every sentence: does the reader need it to decide or do something? 
 - **Plex config folder**. Not Plex data folder.
 - **frame cache**: reusing extracted frames across servers.
 - **Pending**: a job waiting to start. Not queued, waiting.
-- **Check again**: every re-check button.
+- **Check again**: every re-check button. **Check now** is used before anything has been checked.
 - **Re-detect**: read a file's markers again.
 - **Retry**: run a failed job again.
 - Docs links in the app point to mediapreviewgenerator.dev.
