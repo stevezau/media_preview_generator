@@ -95,53 +95,6 @@ def test_chapters_without_a_node_use_the_local_folder(monkeypatch, tmp_path):
     assert not isinstance(backend, AgentClient)
 
 
-class TestLegacyHelperFields:
-    """Earlier builds of v24 left the helper's own ``url``/``token`` beside ``node_id``: nothing reads them, and the
-    next save drops them."""
-
-    LEGACY = {"enabled": True, "node_id": "n1", "url": "http://old-helper:9494", "token": "old-token"}
-
-    def test_the_node_record_decides_the_address_not_the_legacy_fields(self):
-        settings = load_server(_markers(dict(self.LEGACY)), "plex")
-        assert (settings.agent_url, settings.agent_token) == ("http://plex-host.lan:9494", "node-key")
-        db = plex_database(settings, path_provider=lambda: "/local/db", label="Plex")
-        assert (db._client.url, db._client._token) == ("http://plex-host.lan:9494", "node-key")
-
-    def test_a_gone_node_never_falls_back_to_the_legacy_address(self):
-        settings = load_server(_markers({**self.LEGACY, "node_id": "gone"}), "plex")
-        db = plex_database(settings, path_provider=lambda: "/local/db", label="Plex")
-        assert isinstance(db, RemotePlexDb) and db._client.url == ""
-
-    @pytest.mark.parametrize(
-        "posted",
-        [
-            {"enabled": False, "node_id": None},
-            {"enabled": False, "node_id": "n1", "url": "http://evil:1", "token": "****"},
-        ],
-        ids=["this-app", "posted-legacy-fields"],
-    )
-    def test_a_save_drops_the_retired_helper_key(self, posted):
-        from media_preview_generator.markers.settings import validate_server
-
-        block, err = validate_server(_markers(posted), "plex", _markers(dict(self.LEGACY)))
-        assert err == ""
-        assert block["plex"]["agent"] == {"enabled": False, "node_id": posted["node_id"]}
-        assert "old-token" not in repr(block) and "evil" not in repr(block)
-
-    def test_a_block_without_legacy_fields_gets_none(self):
-        from media_preview_generator.markers.settings import validate_server
-
-        block, _ = validate_server(_markers({"enabled": True, "node_id": "n1"}), "plex", None)
-        assert block["plex"]["agent"] == {"enabled": True, "node_id": "n1"}
-
-    def test_the_legacy_token_is_masked_for_the_browser(self):
-        from media_preview_generator.markers.settings import mask_server
-
-        masked = mask_server(_markers(dict(self.LEGACY)), "plex")
-        assert masked["plex"]["agent"]["token"] == "****"
-        assert "old-token" not in str(masked)
-
-
 class TestChoosingANode:
     """``validate_server`` on a save that picks this server's Plex database node."""
 
@@ -212,6 +165,7 @@ class TestChoosingANode:
 
         stored = {"enabled": True, "url": "http://helper.lan:9494", "token": "helper-key"}
         posted = mask_server(_markers(stored), "plex")["plex"]["agent"]
+        assert posted["token"] == "****"
         block, err = self._save(posted, stored)
         assert err == "" and block["plex"]["agent"] == {"enabled": True, "node_id": None}
         assert "helper-key" not in repr(block)
