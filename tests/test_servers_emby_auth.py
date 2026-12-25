@@ -29,15 +29,11 @@ class TestAuthorizationHeader:
 
     def test_no_token_component_on_handshake_form(self):
         # The unauthenticated handshake form must NOT carry a token.
-        from media_preview_generator.servers._mediabrowser_auth import mediabrowser_authorization_header
-
         header = mediabrowser_authorization_header(device_id="abc123")
         assert "Token=" not in header
 
     def test_token_component_prepended_when_supplied(self):
         # Authenticated form Jellyfin 10.11+/12.0 requires (#282).
-        from media_preview_generator.servers._mediabrowser_auth import mediabrowser_authorization_header
-
         header = mediabrowser_authorization_header(device_id="abc123", token="tok-xyz")
         assert header.startswith('MediaBrowser Token="tok-xyz"')
         assert 'DeviceId="abc123"' in header
@@ -66,6 +62,7 @@ class TestAuthenticateEmbyWithPassword:
         assert result.access_token == "tok-abc"
         assert result.user_id == "user-1"
         assert result.server_id == "srv-xyz"
+        assert result.server_name == "Office Emby"
 
     def test_calls_correct_endpoint_with_correct_body(self):
         with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
@@ -192,12 +189,6 @@ class TestAuthenticateEmbyWithPassword:
         assert "AccessToken" in result.message
 
     def test_invalid_json_treated_as_failure(self):
-        """Non-JSON 200 response → ok=False AND a useful error message.
-
-        Audit fix — original asserted only ok=False. A regression returning
-        ok=False with empty/None message would leave the user staring at a
-        blank UI error. Assert the message is non-empty + mentions parsing.
-        """
         with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
             response = MagicMock(status_code=200)
             response.json.side_effect = ValueError("not json")
@@ -210,7 +201,16 @@ class TestAuthenticateEmbyWithPassword:
             )
 
         assert result.ok is False
-        assert result.message, "ok=False must surface a non-empty user-visible message"
+        assert result.message == "Emby auth response was not valid JSON"
+
+    def test_an_unreachable_server_says_it_couldnt_connect(self):
+        with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
+            post.side_effect = requests.exceptions.ConnectionError("Connection refused")
+
+            result = authenticate_emby_with_password(base_url="http://emby:8096", username="admin", password="pw")
+
+        assert result.ok is False
+        assert result.message.startswith("Couldn't connect to Emby at http://emby:8096: Connection refused. ")
 
     @pytest.mark.parametrize("body", [["a", "list"], "text", None], ids=["list", "string", "null"])
     def test_json_that_is_not_an_object_is_reported(self, body):
