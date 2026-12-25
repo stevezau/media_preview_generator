@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.web.scheduler import ScheduleSaveError
 from media_preview_generator.web.settings_manager import get_settings_manager
 
 SHARED_FLASK_APP = "signed_in"
@@ -83,6 +84,16 @@ def test_every_write_route_answers_a_failed_write_the_same_way(
         assert response.get_json()["hint"]
     else:
         assert response.get_json() == {"error": message}
+
+
+@pytest.mark.parametrize(("method", "url", "body", "call"), WRITES)
+def test_a_schedules_file_that_refuses_the_save_answers_503_with_what_to_do(send, manager, method, url, body, call):
+    message = "Couldn't save schedules to /config/schedules.json. Check that the config directory is writable."
+    getattr(manager, call).side_effect = ScheduleSaveError(message)
+
+    response = send(method, url, body)
+
+    assert (response.status_code, response.get_json()) == (503, {"error": message})
 
 
 @pytest.mark.parametrize(

@@ -20,6 +20,7 @@ from ..builtin_jobs import (
     validate_builtin_update,
 )
 from ..scheduler import (
+    ScheduleSaveError,
     _parse_hhmm,
     _resume_orphaned_check_servers_jobs,
     get_schedule_manager,
@@ -60,8 +61,8 @@ def _writes_schedules(view: Callable) -> Callable:
     """Answer every route that changes or starts a schedule the same way when it can't.
 
     503 before anything runs while the config folder can't be written (the scheduler only logs some failed writes, so
-    a delete would otherwise report success), 503 when the schedule database refuses a write, 400 for a value the
-    scheduler rejects and 500 with the reason for anything else.
+    a delete would otherwise report success), 503 when the schedule database or ``schedules.json`` refuses a write,
+    400 for a value the scheduler rejects and 500 with the reason for anything else.
     """
 
     @wraps(view)
@@ -76,6 +77,10 @@ def _writes_schedules(view: Callable) -> Callable:
             return view(*args, **kwargs)
         except HTTPException:
             raise
+        except ScheduleSaveError as exc:
+            # Its message already says which file and what to do.
+            logger.error("{}", exc)
+            return jsonify({"error": str(exc)}), 503
         except ValueError as exc:
             logger.warning("Schedule change rejected: invalid value ({}: {}).", type(exc).__name__, exc)
             return jsonify({"error": f"Invalid schedule parameters: {exc}"}), 400
@@ -117,7 +122,7 @@ def recover_schedules_from_backup():
 
     Used by the Schedules page's recovery banner when the original
     file failed to load (PermissionError / corrupt JSON). Returns the
-    outcome ({status: "ok"|"no_backup"|"backup_unreadable"|"backup_invalid"|"write_failed"})
+    outcome ({status: "ok"|"no_backup"|"write_failed"})
     plus details so the UI can show a clear next-step message.
     """
     schedule_manager = get_schedule_manager()
