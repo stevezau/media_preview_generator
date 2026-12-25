@@ -230,7 +230,7 @@ class _MediaServerProcessor:
     ) -> Iterator[ProcessableItem]:
         """Vendor-specific recently-added query — subclasses must override.
 
-        Plex uses ``plex.library.recentlyAdded()``; Emby/Jellyfin both use
+        Plex searches each section by ``addedAt``, newest first; Emby/Jellyfin both use
         ``/Items?SortBy=DateCreated``. Implementations must filter to the
         ``lookback_hours`` window themselves and yield ProcessableItems
         with canonical_path already path-mapped.

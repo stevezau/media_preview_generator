@@ -9,7 +9,7 @@ Public API consumed elsewhere:
 
 - :class:`ProcessingResult` — outcome enum used by counters/UI badges
 - :class:`CodecNotSupportedError`, :class:`CancellationError` — sentinel
-  exceptions the worker catches to drive its in-place GPU→CPU fallback
+  exceptions the worker catches (the first hands a GPU's file to another GPU or the CPU)
 - :class:`WorkingFolderError` — FFmpeg couldn't write the thumbnails (a full
   or read-only working folder, or one this user may not write to); nothing of
   that run is published
@@ -2242,8 +2242,8 @@ def generate_images(
     Selects hardware acceleration based on ``gpu`` / ``gpu_device_path``
     and runs the 4-tier retry cascade on failure (skip-frame →
     libplacebo → DV-safe filter → CPU fallback). On codec-level GPU
-    failure, raises :class:`CodecNotSupportedError` so the worker can
-    retry the whole item on CPU in-place.
+    failure, raises :class:`CodecNotSupportedError`; the worker gives the
+    file to another GPU or reruns it on the CPU.
 
     Args:
         video_file: Path to input video file.

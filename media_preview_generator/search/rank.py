@@ -42,8 +42,8 @@ def rank_score(query: SearchQuery, candidate_name: str, candidate_type: str = ""
         query: Parsed :class:`SearchQuery`.
         candidate_name: The candidate item's display title.
         candidate_type: Lowercase vendor type string ("series", "movie",
-            "episode", or empty if unknown). Used for the
-            episode-context bonus.
+            "episode", or empty if unknown). With ``S##E##`` in
+            the query, a movie is penalised.
     """
     if query.is_empty or not candidate_name:
         return 0.0

@@ -4,7 +4,7 @@ Library enumeration + path resolution come from the shared
 :class:`._shared._MediaServerProcessor` (via the existing
 ``PlexServer.list_libraries()`` / ``list_items()`` adapter methods).
 
-Plex's recently-added scan uses ``plex.library.recentlyAdded()``
+Plex's recently-added scan searches each section by ``addedAt``, newest first,
 through the existing plexapi-flavoured client, which differs from
 Emby/Jellyfin's REST endpoint enough that it lives directly in this
 module rather than the shared helper.

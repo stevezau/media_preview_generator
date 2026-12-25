@@ -18,8 +18,8 @@ The tiers (from first to last):
                        hardware Vulkan device exists.
 3. ``DV_SAFE_FILTER`` — swap the zscale/tonemap/libplacebo chain for a
                         plain fps+scale chain on HDR/DV-specific errors.
-4. ``CPU_FALLBACK``   — raise :class:`CodecNotSupportedError` so the GPU
-                        worker can retry the whole item on CPU in-place.
+4. ``CPU_FALLBACK``   — raise :class:`CodecNotSupportedError`; the worker
+                        gives the file to another GPU or reruns it on the CPU.
 """
 
 from __future__ import annotations
