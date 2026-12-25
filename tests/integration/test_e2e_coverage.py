@@ -50,8 +50,8 @@ class TestSourceLayoutsAndCodecs:
         assert result.status is MultiServerStatus.PUBLISHED, result.message
         decoded = decode_bif(sidecar)
         assert decoded["interval_ms"] == 5000
-        # A 30 s clip at one frame every 5 s.
-        assert decoded["image_count"] == 6
+        # A 30 s clip at one frame every 5 s: 0, 5, ... 30.
+        assert decoded["image_count"] == 7
 
 
 @pytest.mark.integration

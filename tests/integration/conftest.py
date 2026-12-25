@@ -59,6 +59,9 @@ SERVERS_ENV = HERE / "servers.env"
 BIF_MAGIC = bytes([0x89, 0x42, 0x49, 0x46, 0x0D, 0x0A, 0x1A, 0x0A])
 JPEG_SOI = bytes([0xFF, 0xD8, 0xFF])
 
+# The seconds between frames the tests here publish with and name their previews by.
+FRAME_INTERVAL_S = 5
+
 
 # Where docker-compose.test.yml mounts ./media in each container.
 _MOUNTS = {"emby": "/em-media", "jellyfin": "/jf-media", "plex": "/media"}
@@ -127,7 +130,7 @@ def emby_server(
             "user_id": credentials["EMBY_USER_ID"],
         },
         identity=credentials["EMBY_SERVER_ID"],
-        output={"adapter": "emby_sidecar", "width": 320, "frame_interval": 5},
+        output={"adapter": "emby_sidecar", "width": 320},
     )
 
 
@@ -145,7 +148,7 @@ def jellyfin_server(
         url=credentials["JELLYFIN_URL"],
         auth={"method": "api_key", "api_key": credentials["JELLYFIN_ACCESS_TOKEN"]},
         identity=credentials["JELLYFIN_SERVER_ID"],
-        output={"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 5},
+        output={"adapter": "jellyfin_trickplay", "width": 320},
     )
 
 
@@ -168,7 +171,7 @@ def plex_server(
         url=credentials["PLEX_URL"],
         auth={"method": "token", "token": credentials["PLEX_ACCESS_TOKEN"]},
         identity=credentials["PLEX_SERVER_ID"],
-        output={"adapter": "plex_bundle", "plex_config_folder": str(plex_config_folder), "frame_interval": 5},
+        output={"adapter": "plex_bundle", "plex_config_folder": str(plex_config_folder)},
     )
 
 
@@ -325,6 +328,12 @@ def cleanup_outputs(media_root: Path, plex_config_folder: str | None = None) -> 
 
 
 @pytest.fixture(autouse=True)
+def _frame_interval(set_frame_interval):
+    """The interval is a setting of the whole app, not of a server entry: give it what ``live_config`` extracts at."""
+    set_frame_interval(FRAME_INTERVAL_S)
+
+
+@pytest.fixture(autouse=True)
 def _clean_outputs():
     """Clean the fixture media's outputs before and after every test in this directory."""
     media_dir = HERE / "media"
@@ -367,7 +376,7 @@ def live_config(tmp_path: Path) -> MagicMock:
     config.plex_local_videos_path_mapping = ""
     config.plex_videos_path_mapping = ""
     config.path_mappings = []
-    config.plex_bif_frame_interval = 5
+    config.plex_bif_frame_interval = FRAME_INTERVAL_S
     config.thumbnail_quality = 4
     config.regenerate_thumbnails = False
     config.gpu_threads = 0

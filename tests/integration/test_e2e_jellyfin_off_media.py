@@ -86,7 +86,6 @@ def _offmedia_registry(
         output={
             "adapter": "jellyfin_trickplay",
             "width": 320,
-            "frame_interval": 10,
             "save_with_media": False,
             "jellyfin_config_folder": config_dir,
         },
