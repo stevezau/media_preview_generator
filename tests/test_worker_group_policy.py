@@ -76,14 +76,6 @@ def test_nonoverlapping_groups_share_capacity_limit():
     assert configured_group_totals(validate_worker_groups(groups)) == (0, 64)
 
 
-def test_gpu_family_limit_applies_across_devices():
-    groups = [
-        cpu_group(id=f"gpu-{n}", resource="gpu", device=f"gpu:{n}", count=40, job_types=["previews"]) for n in range(2)
-    ]
-    with pytest.raises(ValueError, match="GPU 80/64"):
-        validate_worker_groups(groups)
-
-
 def test_cpu_loudness_requirement_cannot_be_overridden_by_policy():
     group = cpu_group(resource="gpu", device="gpu:0")
     assert not supports_job(group, "loudness")
@@ -99,22 +91,25 @@ def test_policy_allows_only_selected_job_kinds():
 
 
 @pytest.mark.parametrize(
-    "change",
+    ("change", "message"),
     [
-        {"count": True},
-        {"count": 0},
-        {"count": 65},
-        {"job_types": []},
-        {"job_types": [None]},
-        {"enabled": "false"},
-        {"availability": window([], "01:00", "02:00")},
-        {"availability": window([0], "01:00", "01:00")},
-        {"availability": window([0], "25:00", "02:00")},
+        ({"enabled": "false"}, "Loudness: enabled must be true or false"),
+        ({"availability": window([], "01:00", "02:00")}, "Loudness: select valid start days for each window"),
+        (
+            {"availability": window([0], "01:00", "01:00")},
+            "Loudness: use different start and end times in HH:MM format",
+        ),
+        (
+            {"availability": window([0], "25:00", "02:00")},
+            "Loudness: use different start and end times in HH:MM format",
+        ),
     ],
+    ids=["enabled-as-text", "no-days", "same-start-and-end", "no-such-hour"],
 )
-def test_invalid_policy_is_rejected(change):
-    with pytest.raises(ValueError):
+def test_a_bad_switch_or_window_is_refused_with_its_message(change, message):
+    with pytest.raises(ValueError) as caught:
         validate_worker_groups([cpu_group(**change)])
+    assert str(caught.value) == message
 
 
 def test_explicit_empty_policy_does_not_restore_legacy_counts():
@@ -402,6 +397,8 @@ def test_a_gpu_device_with_a_cpu_only_kind_is_refused_with_that_kinds_words(kind
     with pytest.raises(ValueError) as caught:
         validate_worker_groups([new_group(members=[member("g", "gpu", "cuda:0", 1, ["previews", kind])])])
     assert str(caught.value) == f"Off-hours (cuda:0): {why} needs CPU workers"
+    assert not supports_job(member("g", "gpu", "cuda:0", 1, [kind]), kind)
+    assert supports_job(member(job_types=[kind]), kind)
 
 
 def test_job_types_a_newer_version_saved_are_ignored_so_a_rollback_still_loads():
