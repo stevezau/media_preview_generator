@@ -59,7 +59,7 @@ CREDITS_TEXT_VERSION = 17
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic and CREDITS_TEXT_VERSION + window seconds * this
 # for a window the user chose. The smallest window (300 s) gives 300,000 plus the version, so a chosen window's version
 # never equals Automatic's, and another window's answer is asked again.
-_WINDOW_VERSION_STEP = 1000
+WINDOW_VERSION_STEP = 1000
 # Stored with every answer as what it was based on (``detector_runs``). An answer without it was read when the look-back
 # stopped after one step (:func:`credits_text_due`).
 LOOK_BACK_BASIS = "steps back to the earliest kept start"
@@ -2701,7 +2701,7 @@ def credits_answer_version(rec: FileRecord, ctx: PipelineContext) -> int:
         :data:`CREDITS_TEXT_VERSION` when the user has no window for the file's kind, else that with the window added.
     """
     chosen = ctx.settings.credits_tv_s if rec.season_key is not None else ctx.settings.credits_movie_s
-    return CREDITS_TEXT_VERSION if chosen is None else CREDITS_TEXT_VERSION + chosen * _WINDOW_VERSION_STEP
+    return CREDITS_TEXT_VERSION if chosen is None else CREDITS_TEXT_VERSION + chosen * WINDOW_VERSION_STEP
 
 
 def credits_text_due(rec: FileRecord, ctx: PipelineContext) -> bool:
@@ -2771,7 +2771,7 @@ def credits_text_spec() -> LocalDetectorSpec:
         detect=detect_credits_text,
         version=CREDITS_TEXT_VERSION,
         version_of=credits_answer_version,
-        version_step=_WINDOW_VERSION_STEP,
+        version_step=WINDOW_VERSION_STEP,
         due=credits_text_due,
         needs_worker=credits_text_needs_worker,
         failed_here=credits_text_failed_here,

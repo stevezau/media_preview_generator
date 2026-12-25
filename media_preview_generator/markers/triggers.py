@@ -518,8 +518,8 @@ def submit_webhook_jobs(
         logger.exception("Couldn't create the Intro & Credits job for a {} webhook", source)
     return (
         queued
-        + _submit_loudness_follow_up(None, paths, source, pin, delay_s=delay_s)
-        + _submit_voice_follow_up(None, paths, source, pin, delay_s=delay_s)
+        + submit_loudness_follow_up(None, paths, source, pin, delay_s=delay_s)
+        + submit_voice_follow_up(None, paths, source, pin, delay_s=delay_s)
     )
 
 
@@ -552,7 +552,7 @@ def _audio_kind(kind: str) -> SimpleNamespace:
     )
 
 
-def _submit_loudness_follow_up(
+def submit_loudness_follow_up(
     preview_job_id: str | None,
     paths: list[str],
     source: str,
@@ -567,7 +567,7 @@ def _submit_loudness_follow_up(
     return _submit_audio_follow_up(JOB_KIND_LOUDNESS, preview_job_id, paths, source, pin, delay_s=delay_s)
 
 
-def _submit_voice_follow_up(
+def submit_voice_follow_up(
     preview_job_id: str | None,
     paths: list[str],
     source: str,

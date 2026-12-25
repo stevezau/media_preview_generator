@@ -1291,9 +1291,9 @@ def _queue_loudness_follow_up(
 
     See :func:`_queue_audio_follow_up`.
     """
-    from ..markers.triggers import _submit_loudness_follow_up
+    from ..markers.triggers import submit_loudness_follow_up
 
-    return _queue_audio_follow_up(_submit_loudness_follow_up, JOB_KIND_LOUDNESS, job_id, items, pin, source)
+    return _queue_audio_follow_up(submit_loudness_follow_up, JOB_KIND_LOUDNESS, job_id, items, pin, source)
 
 
 def _queue_voice_follow_up(
@@ -1307,9 +1307,9 @@ def _queue_voice_follow_up(
 
     See :func:`_queue_audio_follow_up`.
     """
-    from ..markers.triggers import _submit_voice_follow_up
+    from ..markers.triggers import submit_voice_follow_up
 
-    return _queue_audio_follow_up(_submit_voice_follow_up, JOB_KIND_VOICE, job_id, items, pin, source)
+    return _queue_audio_follow_up(submit_voice_follow_up, JOB_KIND_VOICE, job_id, items, pin, source)
 
 
 def _queue_audio_follow_up(

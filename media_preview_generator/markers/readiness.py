@@ -466,7 +466,7 @@ def marker_facts(server: Any, config: ServerConfig | None) -> MarkerFacts:
     return replace(facts, library_detection=library_detection if isinstance(library_detection, dict) else None)
 
 
-def _row(
+def readiness_row(
     check_id: str,
     label: str,
     *,
@@ -545,7 +545,7 @@ def off_section() -> dict[str, Any]:
     ``servers.js _partitionChecks`` and would never render. No ``current``/``recommended`` pair — the label
     already says the state.
     """
-    row = _row(
+    row = readiness_row(
         "markers_off",
         OFF_LABEL,
         severity=RECOMMENDED,
@@ -591,7 +591,7 @@ def agent_check(facts: MarkerFacts) -> dict[str, Any] | None:
         label, current, reason = AGENT_WRONG_PLEX
     else:
         label, current, reason = AGENT_STATES.get(state, AGENT_STATES[AGENT_FALLBACK_STATE])
-    return _row(
+    return readiness_row(
         "markers_plex_agent",
         label,
         severity=CRITICAL,
@@ -626,7 +626,7 @@ def plex_section(facts: MarkerFacts) -> dict[str, Any] | None:
     has_pass = facts.plex_pass
     if has_pass is not None:
         checks.append(
-            _row(
+            readiness_row(
                 "markers_plex_pass",
                 PASS_LABEL_OK if has_pass else PASS_LABEL,
                 severity=CRITICAL,
@@ -646,7 +646,7 @@ def plex_section(facts: MarkerFacts) -> dict[str, Any] | None:
     tag_row = facts.marker_list_present
     if tag_row is not None:
         checks.append(
-            _row(
+            readiness_row(
                 "markers_plex_tag_row",
                 TAG_ROW_LABEL_OK if tag_row else TAG_ROW_LABEL,
                 severity=CRITICAL,
@@ -675,7 +675,7 @@ def plex_section(facts: MarkerFacts) -> dict[str, Any] | None:
             here, reason, what_to_do = "this machine", LOCAL_DB_REASON, LOCAL_DB_TODO
             tooltip = LOCAL_DB_TOOLTIP
         checks.append(
-            _row(
+            readiness_row(
                 "markers_plex_db_local",
                 label,
                 severity=CRITICAL,
@@ -698,7 +698,7 @@ def plex_section(facts: MarkerFacts) -> dict[str, Any] | None:
     refused = facts.state not in (Capability.READY.value, _UNKNOWN_STATE) and not facts.details.get("db_busy")
     if refused and not any(c["ok"] is False and c["severity"] == CRITICAL for c in checks):
         checks.append(
-            _row(
+            readiness_row(
                 "markers_plex_db",
                 DB_REFUSED_LABEL,
                 severity=CRITICAL,
@@ -811,7 +811,7 @@ def library_marker_checks(facts: MarkerFacts) -> list[dict[str, Any]]:
         if not seen or not all_known:
             return []
         return [
-            _row(
+            readiness_row(
                 "markers_plex_library_markers",
                 HIDDEN_LABEL_OK,
                 severity=CRITICAL,
@@ -823,7 +823,7 @@ def library_marker_checks(facts: MarkerFacts) -> list[dict[str, Any]]:
             )
         ]
     rows = [
-        _row(
+        readiness_row(
             f"markers_plex_library_markers_{library_id}",
             HIDDEN_LABEL.format(library=name),
             severity=CRITICAL,
@@ -864,7 +864,7 @@ def detection_check(facts: MarkerFacts) -> dict[str, Any] | None:
         return None
 
     def row(label: str, *, ok: bool, current: Any = None, recommended: Any = None, **fix: Any) -> dict[str, Any]:
-        return _row(
+        return readiness_row(
             "markers_plex_detection",
             label,
             severity=RECOMMENDED,
@@ -940,7 +940,7 @@ def outdated_plugin_check(facts: MarkerFacts, *, vendor: str, offer_update: bool
     if not facts.on or facts.plugin_takes_markers is not False:
         return None
     actions = {"enable": _install_action(vendor, update=True)} if offer_update else {}
-    return _row(
+    return readiness_row(
         "markers_plugin_outdated",
         OUTDATED_LABEL,
         severity=RECOMMENDED,
@@ -994,7 +994,7 @@ def emby_plugin_section(facts: MarkerFacts, *, catalog_listed: bool | None = Non
     # otherwise the row says to install it by hand (``markers_server_tab.js``).
     can_install = listed is True
     checks = [
-        _row(
+        readiness_row(
             "markers_plugin_installed",
             EMBY_PLUGIN_LABEL,
             severity=CRITICAL,

@@ -49,7 +49,7 @@ def test_loudness_does_not_wait_for_its_preview_or_marker_jobs(automatic):
     manager, preview, _ = automatic
     for name in ["a", "b"]:
         manager.create_job(kind="intro_credits", config={"file_paths": [f"/media/movies/{name}.mkv"]})
-    triggers._submit_loudness_follow_up(preview.id, ["/media/movies/a.mkv", "/media/movies/b.mkv"], "sonarr", None)
+    triggers.submit_loudness_follow_up(preview.id, ["/media/movies/a.mkv", "/media/movies/b.mkv"], "sonarr", None)
     loudness = next(entry for entry in manager.get_all_jobs() if entry.kind == "loudness")
     assert loudness.config["follows_job_id"] == preview.id
     assert "follows_job_ids" not in loudness.config

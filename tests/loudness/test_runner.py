@@ -616,7 +616,7 @@ def follow_up(monkeypatch):
 def test_follow_up_is_skipped_when_loudness_is_off_everywhere(follow_up, monkeypatch):
     triggers, created = follow_up
     monkeypatch.setattr("media_preview_generator.loudness.settings.loudness_enabled_anywhere", lambda configs: False)
-    triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", None)
+    triggers.submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", None)
     assert created == []
 
 
@@ -631,8 +631,8 @@ def test_follow_up_drops_a_known_non_plex_originator_pin_and_keeps_a_plex_pin(fo
         "media_preview_generator.loudness.settings.loudness_enabled_anywhere",
         lambda configs: any(c.id == "plex-1" for c in configs),
     )
-    assert triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", "jellyfin-1") == ["ld-1"]
-    assert triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", "plex-1") == ["ld-1"]
+    assert triggers.submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", "jellyfin-1") == ["ld-1"]
+    assert triggers.submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", "plex-1") == ["ld-1"]
     assert [c["server_id"] for c in created] == [None, "plex-1"]
     assert created[0]["follows_job_id"] == "p1" and created[0]["file_paths"] == ["/m/a.mkv"]
 
@@ -673,7 +673,7 @@ def test_follow_up_never_broadens_an_explicit_plex_or_unknown_pin(
         ]
     ]
     monkeypatch.setattr(triggers, "_server_configs", lambda: configs)
-    job_ids = triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", pin)
+    job_ids = triggers.submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", pin)
     assert job_ids == (["ld-1"] if should_create else [])
     if not should_create:
         assert created == []  # The enabled second Plex server cannot receive this pinned request.
@@ -705,7 +705,7 @@ def test_a_failing_loudness_job_never_costs_the_webhooks_intro_job(monkeypatch):
 def test_follow_up_runs_at_normal_and_skips_paths_already_queued_for_the_preview(follow_up, monkeypatch):
     triggers, created = follow_up
     monkeypatch.setattr("media_preview_generator.loudness.settings.loudness_enabled_anywhere", lambda configs: True)
-    assert triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", None) == ["ld-1"]
+    assert triggers.submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", None) == ["ld-1"]
     assert created[0]["priority"] == triggers.PRIORITY_NORMAL  # never ahead of its High preview, nor below Normal
     assert created[0]["library_name"] == "Plex loudness · Show S01E01"
     earlier = SimpleNamespace(
@@ -714,9 +714,9 @@ def test_follow_up_runs_at_normal_and_skips_paths_already_queued_for_the_preview
         config={"follows_job_id": "p1", "file_paths": ["/m/a.mkv"], "source": "sonarr"},
     )
     triggers.get_job_manager().get_all_jobs.return_value = [earlier]
-    assert triggers._submit_loudness_follow_up("p1", ["/m/a.mkv", "/m/b.mkv"], "sonarr", None) == ["ld-1"]
+    assert triggers.submit_loudness_follow_up("p1", ["/m/a.mkv", "/m/b.mkv"], "sonarr", None) == ["ld-1"]
     assert created[1]["file_paths"] == ["/m/b.mkv"]
-    triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", None)
+    triggers.submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", None)
     assert len(created) == 2
 
 
@@ -749,7 +749,7 @@ def test_different_preview_always_gets_its_own_follow_up(follow_up, monkeypatch,
     jm = triggers.get_job_manager()
     getattr(jm, "get_running_jobs" if state == "running" else "get_pending_jobs").return_value = [earlier]
     jm.get_all_jobs.return_value = [earlier]
-    assert triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", incoming_pin) == ["ld-1"]
+    assert triggers.submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", incoming_pin) == ["ld-1"]
     assert created == [
         {
             "library_name": "Plex loudness · Show S01E01",
@@ -776,7 +776,7 @@ def test_different_preview_preserves_mapped_sender_retries(follow_up, monkeypatc
             config={"follows_job_id": "previous", "file_paths": ["/remote/a.mkv"], "source": existing_source},
         )
     ]
-    assert triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", "plex-1") == ["ld-1"]
+    assert triggers.submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", "plex-1") == ["ld-1"]
     assert len(created) == 1
     assert created[0]["file_paths"] == ["/m/a.mkv"]
     assert created[0]["server_id"] == "plex-1"
@@ -794,7 +794,7 @@ def test_marker_follow_up_cannot_cover_loudness(follow_up, monkeypatch):
             config={"follows_job_id": "p1", "file_paths": ["/m/a.mkv"], "source": "sonarr"},
         )
     ]
-    assert triggers._submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", None) == ["ld-1"]
+    assert triggers.submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", None) == ["ld-1"]
     assert created[0]["file_paths"] == ["/m/a.mkv"]
     assert created[0]["follows_job_id"] == "p1"
 
