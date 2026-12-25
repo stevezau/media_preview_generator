@@ -234,52 +234,49 @@
         }
     }
 
+    // The server's Setup Health answer as {data}, or {error} with the reason the check didn't run.
+    async function loadReadiness(serverId) {
+        const r = await api('GET', `/api/servers/${encodeURIComponent(serverId)}/previews-readiness`);
+        if (r.ok && r.data && r.data.ok !== false && Array.isArray(r.data.sections)) return { data: r.data };
+        return { error: reasonOf(r) || (r.ok ? 'the check gave no result' : `HTTP ${r.status}`) };
+    }
+
+    // The worst that is failing ('critical', 'recommended' or 'ok') with the failing checks, for the card and the dialog.
+    function summarizeReadiness(sections) {
+        const { mustFix, recommended } = health.splitChecks(sections);
+        // A section's own ok/severity counts only when it has no checks.
+        const bare = (severity) => sections.some(
+            (s) => !(s.checks && s.checks.length) && s.ok === false && s.severity === severity,
+        );
+        let tier = 'ok';
+        if (mustFix.length || bare('critical')) tier = 'critical';
+        else if (recommended.length || bare('recommended')) tier = 'recommended';
+        return { tier, mustFix, recommended };
+    }
+
     // The pill beside each server name reads the same endpoint as the Edit dialog's Setup Health tab.
     async function probeServerReadiness(serverId) {
-        const r = await api('GET', `/api/servers/${encodeURIComponent(serverId)}/previews-readiness`);
-        if (!r.ok || !r.data) {
+        const { data, error } = await loadReadiness(serverId);
+        if (error) {
             updateServerReadinessGlyph(serverId, { unknown: true });
             return;
         }
-        // The worst severity present, by the rules of _deriveBadgeState: a section counts by itself only when it has
-        // no checks, and a dismissed check silences the recommended tier but never a critical one.
-        const sections = r.data.sections || [];
-        let anyCritical = false;
-        let anyRecommended = false;
-        let criticalCount = 0;
-        let recommendedCount = 0;
-        for (const section of sections) {
-            if (!(section.checks && section.checks.length)) {
-                if (section.ok === false) {
-                    if (section.severity === 'critical') anyCritical = true;
-                    else if (section.severity === 'recommended') anyRecommended = true;
-                }
-            }
-            for (const check of (section.checks || [])) {
-                if (check.ok === false && check.severity === 'critical') {
-                    // A dismissed flag does not silence a critical check.
-                    anyCritical = true;
-                    criticalCount += 1;
-                } else if (check.ok === false && check.severity === 'recommended') {
-                    if (check.dismissed === true) continue;
-                    anyRecommended = true;
-                    recommendedCount += 1;
-                }
-            }
-        }
-        if (anyCritical) {
-            const tooltip = criticalCount > 0
-                ? `${criticalCount} setup issue${criticalCount === 1 ? '' : 's'} to fix. Click to fix.`
+        const { tier, mustFix, recommended } = summarizeReadiness(data.sections);
+        if (tier === 'critical') {
+            const count = mustFix.length;
+            const tooltip = count > 0
+                ? `${count} setup issue${count === 1 ? '' : 's'} to fix. Click to fix.`
                 : 'Setup issue to fix. Click to fix.';
-            updateServerReadinessGlyph(serverId, { state: 'critical', tooltip, count: criticalCount });
-        } else if (anyRecommended) {
-            const tooltip = recommendedCount > 0
-                ? `${recommendedCount} recommended improvement${recommendedCount === 1 ? '' : 's'}. Click to review.`
+            updateServerReadinessGlyph(serverId, { state: tier, tooltip, count });
+        } else if (tier === 'recommended') {
+            const count = recommended.length;
+            const tooltip = count > 0
+                ? `${count} recommended improvement${count === 1 ? '' : 's'}. Click to review.`
                 : 'Recommended improvement available. Click to review.';
-            updateServerReadinessGlyph(serverId, { state: 'recommended', tooltip, count: recommendedCount });
+            updateServerReadinessGlyph(serverId, { state: tier, tooltip, count });
         } else {
             updateServerReadinessGlyph(serverId, {
-                state: 'ok',
+                state: tier,
                 tooltip: 'Setup is healthy. Click for details.',
                 count: 0,
             });
@@ -779,8 +776,6 @@
         $('#step-result-save').addEventListener('click', saveServer);
         $('#quickConnectStart').addEventListener('click', startQuickConnect);
         $('#plexOAuthStart').addEventListener('click', startPlexOAuth);
-        // One sign-in adds one server.
-
         // Browse button of the connection form's Plex config folder. /setup has its own field and browse button.
         const plexCfgBrowseBtn = $('#plexConfigFolderBrowseBtn');
         if (plexCfgBrowseBtn) plexCfgBrowseBtn.addEventListener('click', () => browseInto($('#plexConfigFolder')));
@@ -1152,18 +1147,19 @@
         if (stepsEl) stepsEl.innerHTML = '';
         _renderVendorWebhookStatus(t, null, { checking: true });
 
-        // Fetches and paints URL, status and steps. An answer for a server the dialog no longer shows is dropped.
+        // Fetches and paints URL, status and steps.
+        const stillShown = dialogFor(server.id);
         const load = async () => {
             let info;
             try {
                 info = await apiGet('/api/settings/' + t + '_webhook/info?server_id=' + encodeURIComponent(server.id));
             } catch (err) {
-                if (!_editState || _editState.server.id !== server.id) return;
+                if (!stillShown()) return;
                 if (urlInput && urlInput.value === 'Loading…') urlInput.value = '';
                 _renderVendorWebhookStatus(t, null, { failure: (err && err.message) || String(err) });
                 return;
             }
-            if (!_editState || _editState.server.id !== server.id) return;
+            if (!stillShown()) return;
             _paintVendorWebhook(t, info);
         };
 
@@ -1366,9 +1362,11 @@
             status.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Verifying…';
         }
         const button = document.getElementById(idPrefix + 'PwSubmit');
+        const stillShown = dialogFor(($('#editServerId').value || '').trim());
         const signedIn = await whileBusy(button, () => signInWithPassword(vendor, {
             url, username: u, password: p, verifySsl: $('#editServerVerifySsl').checked,
         }));
+        if (!stillShown()) return;
         if (signedIn.error) {
             if (status) {
                 status.className = 'sm-status bad mt-2';
@@ -1407,6 +1405,13 @@
     function cancelEditQuickConnect() {
         if (_editQuickConnect) _editQuickConnect.cancel();
         _editQuickConnect = null;
+    }
+
+    // Says whether the Edit dialog still shows the opening, for this server, that a request is about to be made from.
+    // An answer that arrives afterwards must not be written into whatever the dialog shows now.
+    function dialogFor(serverId) {
+        const state = _editState;
+        return () => !!state && _editState === state && state.server.id === serverId;
     }
 
     // ---------- Sign-in (the Add flow and Edit → Re-authenticate share it) --------------------------------------
@@ -1869,7 +1874,7 @@
 
     // Each row's Intro & Credits cell is left empty and hidden: markers_server_tab.js fills it
     // (window.renderMarkersLibraryColumn) and shows the column while that tab's switch is on.
-    function renderEditLibraries(libraries) {
+    function renderEditLibraries(libraries, previewChoices = new Map()) {
         const list = $('#editLibraryList');
         if (!libraries.length) {
             list.innerHTML = '<tr><td colspan="4" class="text-muted">No libraries yet. Click Refresh libraries on the server card.</td></tr>';
@@ -1893,7 +1898,7 @@
                                data-id="${escapeHtml(lib.id || '')}"
                                data-name="${escapeHtml(lib.name || lib.id || '')}"
                                aria-label="Previews for ${escapeHtml(label)}"
-                               ${lib.enabled ? 'checked' : ''}>
+                               ${(previewChoices.has(String(lib.id)) ? previewChoices.get(String(lib.id)) : lib.enabled) ? 'checked' : ''}>
                     </div>
                 </td>
                 <td class="text-center markers-lib-col markers-lib-cell d-none" data-l="Intro &amp; Credits"></td>
@@ -2192,11 +2197,7 @@
         }
     }
 
-    /**
-     * Copy the modal's current path_mappings / exclude_paths into every
-     * OTHER configured server via PUT. Lets users with shared mounts /
-     * shared exclusion rules avoid typing the same list N times.
-     */
+    // Replaces the path mappings or exclude rules of every other server with the list on screen, after asking.
     async function applyListToAllServers(field, valueProducer, btn) {
         if (!_editState) return;
         const { server, allServers } = _editState;
@@ -2207,6 +2208,13 @@
         }
         const value = valueProducer();
         const fieldLabel = field === 'path_mappings' ? 'path mappings' : 'exclude rules';
+        const count = `${others.length} other server${others.length === 1 ? '' : 's'}`;
+        const stillShown = dialogFor(server.id);
+        const confirmed = await appConfirm(value.length
+            ? `Replace the ${fieldLabel} on ${count} with the list shown here? Their current ${fieldLabel} will be lost.`
+            : `This list is empty, so the ${fieldLabel} on ${count} will be removed.`,
+        { title: 'Apply to all servers', confirmText: value.length ? 'Replace' : 'Remove' });
+        if (!confirmed) return;
         const okList = [];
         const failedList = [];
         const orig = btn.innerHTML;
@@ -2219,6 +2227,7 @@
         }
         btn.disabled = false;
         btn.innerHTML = orig;
+        if (!stillShown()) return;
         if (failedList.length === 0) {
             showEditResult('ok', `<i class="bi bi-check2-circle me-1"></i>Copied ${fieldLabel} to ${okList.length} other server${okList.length === 1 ? '' : 's'}.`);
         } else {
@@ -2231,13 +2240,19 @@
         if (!id) return;
         const btn = document.getElementById('editTestConnectionBtn');
         const result = document.getElementById('editTestConnectionResult');
+        // What is on screen is tested, saved or not.
+        const body = { url: $('#editServerUrl').value.trim(), verify_ssl: $('#editServerVerifySsl').checked };
+        const auth = _editState && _readEditReauthPayload(_editState.server);
+        if (auth) body.auth = auth;
+        const stillShown = dialogFor(id);
         const original = btn.innerHTML;
         btn.disabled = true;
         btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Testing…';
         result.className = 'sm-tres';
         result.textContent = '';
         try {
-            const r = await api('POST', `/api/servers/${encodeURIComponent(id)}/test-connection`);
+            const r = await api('POST', `/api/servers/${encodeURIComponent(id)}/test-connection`, body);
+            if (!stillShown()) return;
             const data = r.data || {};
             if (data.ok) {
                 result.className = 'sm-tres ok';
@@ -2264,6 +2279,12 @@
     // opening can't use another's answer; dropped when a check fails.
     const _readinessDataByServer = new Map();
 
+    // Tooltips on the rows being replaced would otherwise stay on screen.
+    function replaceReadinessBody(body, html) {
+        _disposeBootstrapTooltips(body);
+        body.innerHTML = html;
+    }
+
     // Render the readiness card's "Server is disabled" state WITHOUT
     // probing the network. Mirrors the backend's _disabled_response
     // contract on /api/servers/<id>/previews-readiness — the two layers
@@ -2282,7 +2303,7 @@
         badge.className = 'pill';
         badge.textContent = 'Disabled';
         setNavBadge('editHealthTabMarker', '');
-        body.innerHTML = '<div class="sm-hint"><i class="bi bi-pause-circle me-1"></i>This server is off, so checks are paused. Turn it on with the switch above to run them.</div>';
+        replaceReadinessBody(body, '<div class="sm-hint"><i class="bi bi-pause-circle me-1"></i>This server is off, so checks are paused. Turn it on with the switch above to run them.</div>');
         _readinessDataByServer.delete(serverId);
     }
 
@@ -2293,70 +2314,48 @@
         const fixCtl = document.getElementById('editReadinessFixControls');
         const fixResult = document.getElementById('editReadinessFixResult');
         if (!group || !badge || !body || !fixCtl) return;
+        // A re-check asked for by an action on a server the dialog has since left is dropped.
+        const stillShown = dialogFor(serverId);
+        if (!stillShown()) return;
 
         // Reset state from any prior modal open.
         group.classList.remove('d-none');
-        body.innerHTML = '';
+        replaceReadinessBody(body, '');
         fixCtl.classList.add('d-none');
         if (fixResult) { fixResult.className = 'sm-hint'; fixResult.textContent = ''; }
         badge.className = 'pill';
         badge.textContent = 'Checking…';
 
-        const r = await api('GET', `/api/servers/${encodeURIComponent(serverId)}/previews-readiness`);
-        if (!r.ok || !r.data) {
+        const { data, error } = await loadReadiness(serverId);
+        if (!stillShown()) return;
+        if (error) {
             badge.className = 'pill warn';
             badge.textContent = 'Unavailable';
-            body.innerHTML = "<div class=\"sm-hint\">Couldn't reach the server. Check the connection and try again.</div>";
+            replaceReadinessBody(body, `<div class="sm-hint">${escapeHtml(`Couldn't check setup health: ${error}`)}</div>`);
             setNavBadge('editHealthTabMarker', '');
             _readinessDataByServer.delete(serverId);
             return;
         }
-
-        // Stash the latest probe payload so the Fix-all / Fix-critical
-        // buttons can build a preview plan from it without re-probing
-        // (the preview modal needs the data BEFORE making any change).
-        _readinessDataByServer.set(serverId, r.data);
-        renderReadiness(serverId, serverType, r.data);
+        renderReadiness(serverId, serverType, data);
     }
 
     // The card's badge: Must fix while anything critical fails, Recommended for other issues not dismissed,
     // otherwise Ready. Jellyfin's plugin decides between "Ready (instant)" and "Ready (next scan)".
     function _deriveBadgeState(data) {
         const sections = data.sections || [];
-        let anyCritical = false;
-        let anyRecommended = false;
+        const { tier } = summarizeReadiness(sections);
         let pluginInstalled = null;
         for (const section of sections) {
-            // A section's own ok/severity counts only when it has no checks; dismissal lives on checks.
-            if (!(section.checks && section.checks.length)) {
-                if (section.ok === false && section.severity === 'critical') {
-                    anyCritical = true;
-                }
-                if (section.ok === false && section.severity === 'recommended') {
-                    anyRecommended = true;
-                }
-            }
             if (section.id === 'plugin' && section.checks && section.checks.length
                 && section.checks[0].id === 'plugin_installed') {
                 // Keyed on the row id, not only the section id: Emby's Intro & Credits plugin shares the section id but
                 // has no say in how previews activate.
                 pluginInstalled = section.checks[0].current !== 'not installed';
             }
-            for (const check of section.checks || []) {
-                if (check.ok === false && check.severity === 'critical') {
-                    // A critical failure counts even when dismissed.
-                    anyCritical = true;
-                }
-                if (check.ok === false && check.severity === 'recommended') {
-                    // A dismissed recommendation is silenced.
-                    if (check.dismissed === true) continue;
-                    anyRecommended = true;
-                }
-            }
         }
         // Callers key off `tier`, not the CSS class.
-        if (anyCritical) return { tier: 'critical', cls: 'bad', text: 'Must fix' };
-        if (anyRecommended) return { tier: 'recommended', cls: 'warn', text: 'Recommended' };
+        if (tier === 'critical') return { tier, cls: 'bad', text: 'Must fix' };
+        if (tier === 'recommended') return { tier, cls: 'warn', text: 'Recommended' };
         if (pluginInstalled === true) return { tier: 'ok', cls: 'ok', text: 'Ready (instant)' };
         if (pluginInstalled === false) return { tier: 'ok', cls: 'ok', text: 'Ready (next scan)' };
         return { tier: 'ok', cls: 'ok', text: 'Ready' };
@@ -2372,11 +2371,15 @@
         if (!badge || !body || !fixCtl) return;
 
         const sections = data.sections || [];
+        // The Fix buttons plan their changes from this answer.
+        _readinessDataByServer.set(serverId, data);
 
         const badgeState = _deriveBadgeState(data);
         badge.className = `pill ${badgeState.cls}`;
         badge.textContent = badgeState.text;
-        setEditStatusPill('ok', 'Connected');
+        const connection = sections.find((s) => s.id === 'connection');
+        if (connection && connection.ok === false) setEditStatusPill('bad', 'Unreachable');
+        else if (connection) setEditStatusPill('ok', 'Connected');
 
         const partition = health.splitChecks(sections);
 
@@ -2387,7 +2390,7 @@
         const tabMarker = document.getElementById('editHealthTabMarker');
         if (tabMarker) tabMarker.title = partition.mustFix.length ? 'Must fix' : partition.recommended.length ? 'Recommended' : '';
 
-        body.innerHTML = '';
+        replaceReadinessBody(body, '');
         health.appendBuckets(body, partition, (check) => _renderCheckRow(serverId, serverType, check));
 
         // One amber "Apply recommended" per bucket (the first); the rest read as secondary.
@@ -2914,16 +2917,15 @@
     // hit ``deadlineMs``. Used after install/fix actions to reflect the
     // post-action state without racing Jellyfin's ~15-30s restart.
     async function reprobeUntilConverged(serverId, serverType, predicate, { deadlineMs = 60_000, intervalMs = 3_000 } = {}) {
+        const stillShown = dialogFor(serverId);
         const start = Date.now();
-        while (Date.now() - start < deadlineMs) {
-            try {
-                const r = await api('GET', `/api/servers/${encodeURIComponent(serverId)}/previews-readiness`);
-                if (r.ok && r.data && predicate(r.data)) {
-                    renderReadiness(serverId, serverType, r.data);
-                    return r.data;
-                }
-            } catch (_) {
-                // Jellyfin restarting — keep polling.
+        while (stillShown() && Date.now() - start < deadlineMs) {
+            // A restarting server answers with an error: keep polling.
+            const { data } = await loadReadiness(serverId);
+            if (!stillShown()) return null;
+            if (data && predicate(data)) {
+                renderReadiness(serverId, serverType, data);
+                return data;
             }
             await new Promise((res) => setTimeout(res, intervalMs));
         }
@@ -3110,6 +3112,7 @@
     async function refreshLibrariesFromModal(btn) {
         const id = ($('#editServerId').value || '').trim();
         if (!id) return;
+        const stillShown = dialogFor(id);
         const original = btn.innerHTML;
         btn.disabled = true;
         btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Refreshing…';
@@ -3121,15 +3124,16 @@
             }
             // Repaint the Libraries tab while the dialog stays open.
             const fresh = await api('GET', `/api/servers/${encodeURIComponent(id)}`);
-            if (fresh.ok && fresh.data) {
-                renderEditLibraries(fresh.data.libraries || []);
+            if (fresh.ok && fresh.data && stillShown()) {
+                // Previews switches flipped but not saved yet stay as they are on screen.
+                const saved = new Map((_editState.server.libraries || []).map((lib) => [String(lib.id), !!lib.enabled]));
+                const unsaved = readEnabledLibraryIds().filter((t) => saved.has(t.id) && saved.get(t.id) !== t.enabled);
+                renderEditLibraries(fresh.data.libraries || [], new Map(unsaved.map((t) => [t.id, t.enabled])));
                 if (window.renderMarkersLibraryColumn) window.renderMarkersLibraryColumn();
                 if (window.renderLoudnessLibraryColumn) window.renderLoudnessLibraryColumn();
                 if (window.renderVoiceLibraryColumn) window.renderVoiceLibraryColumn();
                 // saveEditedServer takes each library's other fields from the cached server.
-                if (_editState && _editState.server) {
-                    _editState.server.libraries = fresh.data.libraries || [];
-                }
+                _editState.server.libraries = fresh.data.libraries || [];
             }
             // Also refresh the cards on the page (counts changed).
             loadServers();
