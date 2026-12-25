@@ -13,7 +13,8 @@ from media_preview_generator.voice import written
 
 
 @pytest.fixture
-def store(tmp_path):
+def store(tmp_path, monkeypatch):
+    monkeypatch.setattr(registry, "VOICE_VERSION", 1)  # the tests bump it to make a record older
     return str(tmp_path / "voice.db")
 
 

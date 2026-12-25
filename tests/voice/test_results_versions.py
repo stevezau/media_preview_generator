@@ -20,6 +20,7 @@ def _seed():
 
 @pytest.fixture
 def world(client, monkeypatch):
+    monkeypatch.setattr(registry, "VOICE_VERSION", 1)  # the tests bump it to make a record older
     get_settings_manager().set("_pending_migration_notice", None)
     monkeypatch.setattr(report, "_is_enabled", lambda key: True)
     monkeypatch.setattr(voice_job, "start_voice_job_async", lambda *a: None)
