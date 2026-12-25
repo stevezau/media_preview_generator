@@ -3489,6 +3489,25 @@ class TestPlexBundleNeedsNoNote:
         assert outputs_fresh_for_source([output], str(media_file), require_source_fingerprint=True)
 
 
+@pytest.mark.parametrize("requested", [True, False], ids=["asked", "not-asked"])
+def test_the_not_in_library_message_says_whether_a_scan_was_requested(tmp_path, requested):
+    from media_preview_generator.output import BifBundle
+    from media_preview_generator.processing.multi_server import _publish_one
+
+    server = MagicMock()
+    server.name = "Jelly"
+    server.trigger_refresh.return_value = requested
+    adapter = MagicMock()
+    adapter.needs_server_metadata.return_value = True
+    bundle = BifBundle.for_lookup(str(tmp_path / "Film.mkv"))
+
+    result = _publish_one(server, adapter, bundle, None, skip_if_exists=True)
+
+    assert result.status is PublisherStatus.SKIPPED_NOT_IN_LIBRARY
+    assert ("A scan was requested" in result.message) is requested
+    assert "will be retried" in result.message
+
+
 class TestBifReuseHashesTheFileItself:
     """Plex's stored hash is stale after a same-size replacement until Plex rescans, so a BIF is reused for another
     server only from the path the file's own content gives."""

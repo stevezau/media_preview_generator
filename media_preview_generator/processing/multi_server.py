@@ -209,7 +209,7 @@ def _emby_sidecar_sizes(registry: ServerRegistry) -> frozenset[tuple[int, int]]:
     for cfg in registry.configs():
         if adapter_name(cfg) != "emby_sidecar":
             continue
-        sizes.add((resolve_preview_width(cfg.output), resolve_frame_interval(cfg.output)))
+        sizes.add((resolve_preview_width(cfg.output), resolve_frame_interval()))
     return frozenset(sizes)
 
 
@@ -1411,8 +1411,9 @@ def _publish_one(
     # SKIPPED_NOT_IN_LIBRARY so the next attempt picks up the
     # freshly-indexed item.
     if adapter.needs_server_metadata() and item_id is None:
+        scan_requested = False
         try:
-            server.trigger_refresh(item_id=None, remote_path=bundle.canonical_path)
+            scan_requested = server.trigger_refresh(item_id=None, remote_path=bundle.canonical_path)
         except Exception as exc:
             logger.debug("Scan-nudge for not-in-library item failed on {}: {}", server.name, exc)
         return PublisherResult(
@@ -1423,9 +1424,9 @@ def _publish_one(
             message=(
                 f"Couldn't ask {server.name} for this file ({lookup_error}). It will be retried."
                 if lookup_error
-                else f"This file isn't in {server.name}'s library yet. A scan was requested and it will "
-                f"be retried. If it never appears, the file is probably outside every library "
-                f"folder of {server.name}."
+                else f"This file isn't in {server.name}'s library yet. "
+                f"{'A scan was requested and it' if scan_requested else 'It'} will be retried. If it never "
+                f"appears, the file is probably outside every library folder of {server.name}."
             ),
             frame_source=frame_source,
         )
