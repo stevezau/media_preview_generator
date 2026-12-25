@@ -325,8 +325,8 @@ class TestWorkerHandOff:
         assert again is None  # handed to a worker to read again, as before
 
     def test_credits_a_chapter_decided_are_read_on_a_worker_against_the_chapter(self, store, media, find):
-        # Credit text reads a file whose credits a chapter decided alone (``checks_chapters``): a
-        # release's "Credits" chapter is often off the first card, and the frames move its start when they show it.
+        # Credit text reads a file whose credits a chapter decided alone (``reads_every_answer``): a release's
+        # "Credits" chapter is often off the first card, and the frames move its start when they show it.
         chapters = _probe((Chapter(0, 1_290_000, "Episode"), Chapter(1_290_000, None, "Credits")))
         ctx, publishers = ctx_for(store, media), pubs()  # one job: the worker stage carries on from the check stage
         out, _ = _run(ctx, media, publishers, probe=chapters, stage="check")

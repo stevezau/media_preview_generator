@@ -291,7 +291,10 @@ class TestApprovedLayouts:
             return [Candidate(T.CREDITS, 7_172_000, None, Source.CREDITS_TEXT, origin=hint)]
 
         credit_text = LocalDetectorSpec(
-            Source.CREDITS_TEXT, frozenset({T.CREDITS}), MagicMock(side_effect=read_credit_text), checks_chapters=True
+            Source.CREDITS_TEXT,
+            frozenset({T.CREDITS}),
+            MagicMock(side_effect=read_credit_text),
+            reads_every_answer=True,
         )
         ctx = _ctx(
             store,
@@ -324,15 +327,20 @@ class TestApprovedLayouts:
             "32 Frames: A 9/11 Mystery (2026): checking credits (films get credits only)",
             '32 Frames: A 9/11 Mystery (2026) · Checking chapters… "Credits" chapter at 2:00:11–2:03:39 (asked now)',
             "32 Frames: A 9/11 Mystery (2026) · Checking SkipDB… no entry (asked now)",
+            "32 Frames: A 9/11 Mystery (2026) · Checking Plex's own markers… none (asked now)",
+            '32 Frames: A 9/11 Mystery (2026) · Decided: credits 2:00:11–2:03:39, from the "Credits" chapter',
+            "32 Frames: A 9/11 Mystery (2026) · [Plex] Added credits 2:00:11–2:03:39",
+            "32 Frames: A 9/11 Mystery (2026) · Credit text: reading the credits next; the markers above stay unless "
+            "they change",
             "GPU Worker 1 (NVIDIA GeForce RTX 3060) picked up: 32 Frames: A 9/11 Mystery (2026), checking credits "
             "(films get credits only)",
             "32 Frames: A 9/11 Mystery (2026) · Reading credit text on the GPU (NVIDIA GeForce RTX 3060)…",
             '32 Frames: A 9/11 Mystery (2026) · Credit text: credits start at 1:59:32 (moves the "Credits" chapter '
             "at 2:00:11 to the first credit card; 9 s)",
-            "32 Frames: A 9/11 Mystery (2026) · Checking Plex's own markers… none (asked now)",
             '32 Frames: A 9/11 Mystery (2026) · Decided: credits 1:59:32–2:03:39 (the "Credits" chapter, moved to '
             "the first credit card by credit text)",
-            "32 Frames: A 9/11 Mystery (2026) · [Plex] Added credits 1:59:32–2:03:39",
+            "32 Frames: A 9/11 Mystery (2026) · [Plex] Replaced credits 2:00:11–2:03:39 → 1:59:32–2:03:39",
+            "32 Frames: A 9/11 Mystery (2026) · Credit text: markers updated",
             "GPU Worker 1 (NVIDIA GeForce RTX 3060) completed: 32 Frames: A 9/11 Mystery (2026) (success, 9.5 s)",
             "Done: 1 file · 1 sent to Plex · 0 nothing found",
         ]

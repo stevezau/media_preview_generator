@@ -397,12 +397,10 @@ class LocalDetectorSpec:
         failed_here: ``failed_here(file, ctx)``: whether it failed to read the file as it is now (credit text: a decode
             error or a timeout recorded for this identity), so a rule waiting for its answer stops waiting (None:
             never).
-        checks_chapters: It reads the file even for a type chapters decided alone, so the decision rules can check the
-            chapter against the file itself (credit text: a release's "Credits" chapter is often seconds to minutes
-            off the first card).
         reads_every_answer: It reads every answer of its types once per version, whoever decided it (credit text: the
-            sections and the first card only come from the file's own frames), except a type the user locked: a lock is
-            the user's whole answer, never re-decided and never read again.
+            sections and the first card only come from the file's own frames, and a release's "Credits" chapter is often
+            seconds to minutes off that card), except a type the user locked: a lock is the user's whole answer, never
+            re-decided and never read again.
         check_gave_up: ``check_gave_up(file, ctx)``: the failure to record when a read that only checks a file others
             decided (``reads_every_answer``, nothing waiting on the answer) timed out or stalled. ``failed_here`` then
             holds until the version changes, so the file isn't read again every run, or every day. None: such a read is
@@ -426,7 +424,6 @@ class LocalDetectorSpec:
     due: Callable[[FileRecord, PipelineContext], bool] | None = None
     needs_worker: Callable[[FileRecord, PipelineContext], bool] | None = None
     failed_here: Callable[[FileRecord, PipelineContext], bool] | None = None
-    checks_chapters: bool = False
     reads_every_answer: bool = False
     check_gave_up: Callable[[FileRecord, PipelineContext], str] | None = None
     compared: Callable[[FileRecord, PipelineContext], bool] | None = None
@@ -2173,9 +2170,9 @@ def _detector_pending(
     A forced run runs it once per file, and again (on the worker after the checking thread ran it) only when its answer
     is due. A normal run runs it when its stored answer is from another version, even for decided types (like an older
     parser's answer), or when its answer is due and a type it can decide is still undecided, holds only what its
-    disagreeing sources have in common, or was decided with that answer, or (``checks_chapters``) by chapters alone, or
-    (``reads_every_answer``) whoever decided it, unless the user locked it. A read that only checks a decided file isn't
-    asked again once it failed on the file as it is now (``failed_here``).
+    disagreeing sources have in common, or was decided with that answer, or (``reads_every_answer``) whoever decided it,
+    unless the user locked it. A read that only checks a decided file isn't asked again once it failed on the file as it
+    is now (``failed_here``).
     """
     wanted = spec.types & types
     if spec.reads_every_answer:
@@ -2192,10 +2189,7 @@ def _detector_pending(
         )
         or _rests_on_detector(spec, decisions, wanted)
         or (
-            (
-                spec.reads_every_answer
-                or (spec.checks_chapters and any(_decided_by_chapters_alone(decisions[t]) for t in wanted))
-            )
+            spec.reads_every_answer
             # The decision stands without the answer: a file the detector failed on isn't read again for it.
             and not spec.has_failed(rec, ctx)
         )

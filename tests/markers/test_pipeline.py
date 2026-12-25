@@ -4271,7 +4271,7 @@ class TestReadBackVerify:
         reg = _registry(media, ServerType.JELLYFIN)
         jf = ready_publisher("jellyfin_bridge")
         spec = pipeline.LocalDetectorSpec(
-            Source.CREDITS_TEXT, frozenset({T.CREDITS}), MagicMock(return_value=[]), checks_chapters=True
+            Source.CREDITS_TEXT, frozenset({T.CREDITS}), MagicMock(return_value=[]), reads_every_answer=True
         )
         _run(
             _ctx(store, reg, detectors=(spec,)), media, {"jellyfin-1": jf}, probe=_probe(CHAPTERS_BOTH), stage="process"
