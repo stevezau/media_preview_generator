@@ -67,6 +67,7 @@ def run(monkeypatch, tmp_path):
         return tracker
 
     dispatcher = MagicMock()
+    dispatcher.worker_pool._policies = None
     dispatcher.submit_items.side_effect = submit_items
     items = [ProcessableItem(canonical_path=p, server_id="", title=p) for p in ("/m/a.mkv", "/m/b.mkv")]
     for name, value in {

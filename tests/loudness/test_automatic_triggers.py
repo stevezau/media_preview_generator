@@ -179,6 +179,7 @@ def test_real_dispatch_queues_already_previewed_files_before_checking(automatic,
     manager, preview, cfg = automatic
     manager.merge_job_config(preview.id, {"source": "schedule"})
     dispatcher = MagicMock()
+    dispatcher.worker_pool._policies = None
     tracker = dispatcher.submit_items.return_value
     tracker.get_result.return_value = {"outcome": {"skipped_bif_exists": 1}}
     monkeypatch.setattr("media_preview_generator.jobs.dispatcher.get_or_create_dispatcher", lambda *args: dispatcher)

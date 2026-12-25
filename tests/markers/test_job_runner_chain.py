@@ -58,6 +58,7 @@ class ScriptedDispatcher:
     def __init__(self, world):
         self.world = world
         self.worker_pool = MagicMock()
+        self.worker_pool._policies = None
         self.cancelled = []
 
     def submit_items(self, *, job_id, items, carried_outcome=None, **_kwargs):

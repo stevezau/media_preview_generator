@@ -398,6 +398,7 @@ def env(monkeypatch):
     kind_handlers = MagicMock(return_value=handlers)
     monkeypatch.setattr(job_runner, "kind_handlers", kind_handlers)
     dispatcher = MagicMock()
+    dispatcher.worker_pool._policies = None
     tracker = MagicMock(priority=3)
     tracker.done_event = threading.Event()  # a MagicMock's is_set() is truthy and would fake "job finished"
     tracker.wait.return_value = True
