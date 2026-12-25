@@ -5,7 +5,7 @@ import threading
 import pytest
 
 from media_preview_generator.web.jobs import PRIORITY_HIGH, PRIORITY_LOW, PRIORITY_NORMAL
-from tests.job_gate_waiter import Waiter
+from tests.helpers.job_gate_waiter import Waiter
 
 
 @pytest.fixture

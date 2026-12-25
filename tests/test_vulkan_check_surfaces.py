@@ -17,7 +17,7 @@ from media_preview_generator.web.routes.api_vulkan import (
     cpu_preview_workers_configured as _REAL_CPU_PREVIEW_WORKERS_CONFIGURED,
 )
 from tests.helpers import worker_groups as shapes
-from tests.vulkan_diag import nvidia_diagnosis
+from tests.helpers.vulkan_diag import nvidia_diagnosis
 
 SOFTWARE_DEVICE = "llvmpipe (LLVM 18.1.3, 256 bits) (software) (0x0)"
 SOFTWARE = VulkanProbeResult(device=SOFTWARE_DEVICE, is_software=True)

@@ -13,7 +13,7 @@ from media_preview_generator.jobs import dispatcher as dispatcher_module
 from media_preview_generator.jobs import worker as worker_module
 from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
-from tests.dispatcher_helpers import KEYS, dispatch_config, fresh_dispatch_state, named_pool, queued_items
+from tests.helpers.dispatch_builders import KEYS, dispatch_config, fresh_dispatch_state, named_pool, queued_items
 
 PCP = "media_preview_generator.processing.multi_server.process_canonical_path"
 

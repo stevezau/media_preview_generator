@@ -30,7 +30,8 @@ from media_preview_generator.jobs.routing import NEEDS, PREFERS, Requirement, Ru
 from media_preview_generator.jobs.worker import Worker, WorkerPool
 from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
-from tests.dispatcher_helpers import (
+from tests.helpers import worker_groups as shapes
+from tests.helpers.dispatch_builders import (
     QUADRO,
     add_node_gpu,
     dispatch_config,
@@ -39,7 +40,6 @@ from tests.dispatcher_helpers import (
     named_pool,
     queued_items,
 )
-from tests.helpers import worker_groups as shapes
 from tests.helpers.waiting import wait_for
 
 MEDIAINFO = "media_preview_generator.processing.generator.MediaInfo"

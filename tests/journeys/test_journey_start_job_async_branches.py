@@ -1160,8 +1160,8 @@ class TestStartJobAsyncSimplifiedPayload:
         )
         assert "/mnt/tv" in tv_reason, (
             f"TV row must show TV hint, not the Movies one. row.reason={tv_reason!r}. "
-            "This is the audit-P4 regression: pre-fix the row would show whatever "
-            "hint landed at path_hints[0] regardless of which path it's about."
+            "A row that takes "
+            "path_hints[0] shows that hint whichever path it is about."
         )
 
 

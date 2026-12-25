@@ -15,7 +15,7 @@ from media_preview_generator.web.webhooks import (
     create_vendor_webhook_job,
 )
 
-pytest_plugins = ["tests.webhook_fixtures"]
+pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = pytest.mark.usefixtures("clean_webhook_state", "no_early_scan", "previews_on_for_every_path")
 
 

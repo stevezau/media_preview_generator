@@ -137,9 +137,8 @@ class TestWorker:
     def test_worker_progress_data(self):
         """``get_progress_data`` returns the dispatcher-contract dict shape.
 
-        Audit fix — original test set 4 fields and asserted those same 4
-        fields back. Tautological (write 50, read 50). Now also assert
-        the contract SHAPE: required keys are always present (even when
+        Reading back the values just set would be tautological, so this also
+        asserts the contract SHAPE: required keys are always present (even when
         worker is fresh and never touched), the types are right, and
         keys the dispatcher relies on for emit_worker_updates exist.
         """

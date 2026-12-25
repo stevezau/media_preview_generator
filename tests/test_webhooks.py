@@ -14,9 +14,9 @@ from urllib.parse import urlencode
 
 import pytest
 
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
-pytest_plugins = ["tests.webhook_fixtures"]
+pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = pytest.mark.usefixtures("clean_webhook_state", "no_early_scan", "previews_on_for_every_path")
 
 _BASE_SETTINGS = {"setup_complete": True, "webhook_enabled": True}

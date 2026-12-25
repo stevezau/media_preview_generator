@@ -306,7 +306,7 @@ def test_the_diagnostic_bundle_says_the_check_did_not_finish(ffmpeg):
 
 
 class TestOneOutcomePerProbe:
-    """The probe says once what it ended up with, after every retry (audit F0042)."""
+    """The probe says once what it ended up with, after every retry."""
 
     ICD = "/etc/vulkan/icd.d/nvidia_icd.json"
 

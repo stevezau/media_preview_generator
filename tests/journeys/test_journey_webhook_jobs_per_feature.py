@@ -19,7 +19,7 @@ import pytest
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS
 from media_preview_generator.markers.job_runner import WEBHOOK_FILES
 
-pytest_plugins = ["tests.webhook_fixtures"]
+pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = [pytest.mark.journey, pytest.mark.usefixtures("no_early_scan")]
 
 EPISODE = "/data/tv/Show (2020)/Season 01/Show (2020) - S01E01.mkv"

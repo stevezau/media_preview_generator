@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 import pytest
 
-pytest_plugins = ["tests.webhook_fixtures"]
+pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = [pytest.mark.journey, pytest.mark.usefixtures("previews_on_for_every_path", "no_early_scan")]
 
 

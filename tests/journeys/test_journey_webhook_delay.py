@@ -16,7 +16,7 @@ from media_preview_generator.web.routes import job_runner
 from .waiting import patch_job_runner_sleep
 from .webhook_client import source_payload
 
-pytest_plugins = ["tests.webhook_fixtures"]
+pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = [pytest.mark.journey, pytest.mark.usefixtures("previews_on_for_every_path")]
 
 _HEADERS = {"X-Auth-Token": "test-token-12345678"}

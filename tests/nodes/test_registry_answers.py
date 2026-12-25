@@ -8,7 +8,7 @@ from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes import registry as reg
 from media_preview_generator.nodes.client import NodeAuthError, NodeProtocolError
 from media_preview_generator.nodes.settings import normalise_key
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
 from .registry_fakes import APP_VERSION, Nodes, gpu, node_info, record
 

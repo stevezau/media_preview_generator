@@ -17,7 +17,7 @@ import pytest
 from media_preview_generator.inspector import lookups
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web.settings_manager import get_settings_manager
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
 TOKEN = "test-token-12345678"
 EMBY_KEY = "emby-key-SECRET-4242"

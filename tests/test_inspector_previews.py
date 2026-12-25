@@ -27,7 +27,7 @@ from media_preview_generator.servers import JellyfinServer, PlexServer
 from media_preview_generator.servers.base import ItemLookupError, Library, ServerConfig, ServerType
 from media_preview_generator.servers.ownership import OwnershipMatch
 from tests.conftest import write_bif
-from tests.inspector_lookup_fakes import fake_lookups
+from tests.helpers.inspector_lookup_fakes import fake_lookups
 
 MTIME = 1_780_000_000.0
 

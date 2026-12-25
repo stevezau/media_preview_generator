@@ -11,7 +11,7 @@ from media_preview_generator.web import webhooks as wh
 from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.settings_manager import get_settings_manager
 
-pytest_plugins = ["tests.webhook_fixtures"]
+pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = pytest.mark.usefixtures("no_early_scan")
 
 SHARED_FLASK_APP = True

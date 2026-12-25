@@ -14,7 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.web.jobs import JobManager
-from tests.job_history import keep_history_days
+from tests.helpers.job_history import keep_history_days
 
 
 @pytest.fixture

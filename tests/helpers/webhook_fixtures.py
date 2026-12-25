@@ -1,6 +1,7 @@
 """Fixtures the webhook test files share.
 
-A file loads them with ``pytest_plugins = ["tests.webhook_fixtures"]`` and opts in with ``pytest.mark.usefixtures``.
+A file loads them with ``pytest_plugins = ["tests.helpers.webhook_fixtures"]``
+and opts in with ``pytest.mark.usefixtures``.
 """
 
 from types import SimpleNamespace

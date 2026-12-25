@@ -31,7 +31,7 @@ from media_preview_generator.gpu.detect import (
 from media_preview_generator.gpu.enumeration import get_gpu_devices
 from media_preview_generator.gpu.ffmpeg_capabilities import get_ffmpeg_hwaccels, is_hwaccel_available
 from media_preview_generator.gpu.vaapi_probe import _probe_vaapi_driver, format_driver_label
-from tests.vulkan_diag import nvidia_diagnosis
+from tests.helpers.vulkan_diag import nvidia_diagnosis
 
 NODE = "/dev/dri/renderD128"
 

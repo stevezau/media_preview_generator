@@ -30,7 +30,8 @@ from media_preview_generator.nodes.registry import (
     NodeCapacity,
     set_registry,
 )
-from tests.dispatcher_helpers import (
+from tests.helpers import worker_groups as shapes
+from tests.helpers.dispatch_builders import (
     KEYS,
     FakeNodeRegistry,
     dispatch_config,
@@ -39,7 +40,6 @@ from tests.dispatcher_helpers import (
     queued_items,
     run_dispatch,
 )
-from tests.helpers import worker_groups as shapes
 from tests.helpers.waiting import wait_for
 from tests.nodes.registry_harness import Harness, check_now
 

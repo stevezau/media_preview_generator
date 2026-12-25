@@ -22,9 +22,9 @@ from tests import module_app
 from tests.docs_toolchain import DOCS_BUILD_TIMEOUT_S, build_site
 from tests.helpers.app_state import reset_app_state
 from tests.helpers.ram_temp import ram_temp_root
+from tests.helpers.sign_in import sign_in
 from tests.helpers.vcr_scrub import _scrub_request_uri, _scrub_response_body
 from tests.module_app import module_flask_app, shared_flask_app  # noqa: F401
-from tests.sign_in import sign_in
 
 # Their bare asserts keep pytest's value output. The fixtures below import them inside their bodies: the Windows job
 # loads this file, and the FFmpeg harness names signals Windows doesn't have.

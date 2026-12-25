@@ -11,7 +11,7 @@ import base64
 
 import pytest
 
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
 pytestmark = pytest.mark.journey
 

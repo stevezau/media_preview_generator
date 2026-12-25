@@ -10,7 +10,7 @@ import pytest
 
 from media_preview_generator.markers.store import RESTORE_PENDING_SUFFIX, MarkerStore
 from media_preview_generator.web.routes import api_settings
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
 
 @pytest.fixture

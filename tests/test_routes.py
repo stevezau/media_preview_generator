@@ -21,8 +21,8 @@ from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.conftest import tls_error
 from tests.helpers import worker_groups as shapes
+from tests.helpers.sign_in import sign_in
 from tests.helpers.skips import posix_not_root
-from tests.sign_in import sign_in
 
 # ---------------------------------------------------------------------------
 # Fixtures

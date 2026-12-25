@@ -21,10 +21,10 @@ from media_preview_generator.nodes.client import (
     NodeUnreachableError,
 )
 from media_preview_generator.web.routes import api_nodes
+from tests.helpers.sign_in import sign_in
 from tests.helpers.waiting import wait_for
 from tests.nodes.fake_answers import fake_answer
 from tests.nodes.registry_harness import check_now
-from tests.sign_in import sign_in
 
 APP_VERSION = "9.9.9"
 NODE_ROW_KEYS = {

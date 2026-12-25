@@ -11,7 +11,7 @@ from media_preview_generator.web.notifications import (
     _build_nvidia_driver_missing_notification,
     build_active_notifications,
 )
-from tests.bell import silence_bell_sources
+from tests.helpers.bell import silence_bell_sources
 
 VULKAN_CARD = {"id": "vulkan_software_fallback", "severity": "warning", "title": "t", "body_html": "b"}
 

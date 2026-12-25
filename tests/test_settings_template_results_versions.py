@@ -6,7 +6,7 @@ import pytest
 
 from media_preview_generator.results_versions.registry import FEATURES
 from media_preview_generator.web.settings_manager import get_settings_manager
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
 
 @pytest.fixture

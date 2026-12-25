@@ -8,7 +8,7 @@ import pytest
 
 from media_preview_generator.jobs import admission
 from media_preview_generator.web.jobs import PRIORITY_LOW, PRIORITY_NORMAL, JobStatus
-from tests.job_gate_waiter import Waiter
+from tests.helpers.job_gate_waiter import Waiter
 
 
 def register(gate, name, *, created="2026-01-01", priority=3, ready=True, kind="loudness"):

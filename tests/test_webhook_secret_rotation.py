@@ -35,7 +35,7 @@ from media_preview_generator.web.routes.api_settings import (
 )
 from media_preview_generator.web.settings_manager import get_settings_manager
 
-pytest_plugins = ["tests.webhook_fixtures"]
+pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = pytest.mark.usefixtures("clean_webhook_state")
 
 

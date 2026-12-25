@@ -27,7 +27,7 @@ from media_preview_generator.servers import (
 )
 from media_preview_generator.servers.base import ItemLookupError
 from tests.conftest import plex_server_config, tls_error
-from tests.plex_puts import record_pref_writes
+from tests.helpers.plex_puts import record_pref_writes
 
 
 @pytest.fixture

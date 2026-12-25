@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from plexapi.exceptions import NotFound
 
-pytest_plugins = ["tests.webhook_fixtures"]
+pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = pytest.mark.usefixtures("clean_webhook_state", "no_early_scan")
 
 SHARED_FLASK_APP = True

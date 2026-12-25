@@ -28,7 +28,7 @@ from media_preview_generator.processing.generator import (
     CodecNotSupportedError,
 )
 from media_preview_generator.processing.multi_server import MultiServerStatus
-from tests.dispatcher_helpers import (
+from tests.helpers.dispatch_builders import (
     INTEL,
     KEYS,
     QUADRO,

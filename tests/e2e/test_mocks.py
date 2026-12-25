@@ -27,7 +27,7 @@ from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin_auth import QuickConnectInitiation
 from media_preview_generator.web.settings_manager import get_settings_manager
 from media_preview_generator.worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
 from . import _inspector_fixtures as fx
 from . import _mocks

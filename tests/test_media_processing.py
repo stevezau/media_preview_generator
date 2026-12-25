@@ -56,7 +56,7 @@ from media_preview_generator.processing.hdr_detection import (
 )
 from media_preview_generator.processing.hdr_detection import dynamic_range, is_hdr_transfer
 from media_preview_generator.processing.hdr_detection import is_dolby_vision as _is_dolby_vision
-from tests.ffprobe_through_run import ffprobe_through_run  # noqa: F401 - a fixture
+from tests.helpers.ffprobe_through_run import ffprobe_through_run  # noqa: F401 - a fixture
 from tests.helpers.skips import needs_ffmpeg
 
 pytestmark = pytest.mark.usefixtures("ffprobe_through_run")

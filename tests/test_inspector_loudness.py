@@ -16,7 +16,7 @@ from media_preview_generator.inspector import lookups
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only
-from tests.inspector_fixtures import (  # noqa: F401 - shared route fixtures
+from tests.helpers.inspector_fixtures import (  # noqa: F401 - shared route fixtures
     MODULE_APP_AUTH_TOKEN,
     MODULE_APP_SETTINGS,
     SHARED_FLASK_APP,
@@ -29,8 +29,8 @@ from tests.inspector_fixtures import (  # noqa: F401 - shared route fixtures
     media_fixture,
     native_fixture,
 )
-from tests.inspector_lookup_fakes import fake_lookups
-from tests.sign_in import sign_in
+from tests.helpers.inspector_lookup_fakes import fake_lookups
+from tests.helpers.sign_in import sign_in
 
 
 def _read(client, film):

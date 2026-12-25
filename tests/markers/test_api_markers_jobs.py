@@ -4,9 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.helpers.sign_in import sign_in
 from tests.markers.conftest import api_headers as _api_headers
 from tests.markers.fakes import editor_server
-from tests.sign_in import sign_in
 
 SHARED_FLASK_APP = "signed_in"
 pytestmark = pytest.mark.usefixtures("configured_servers")

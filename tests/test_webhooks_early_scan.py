@@ -21,7 +21,7 @@ import pytest
 
 from media_preview_generator.servers.registry import saved_server_configs
 
-pytest_plugins = ["tests.webhook_fixtures"]
+pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = pytest.mark.usefixtures("clean_webhook_state", "previews_on_for_every_path")
 
 

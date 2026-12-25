@@ -14,7 +14,7 @@ from loguru import logger
 from media_preview_generator.gpu import vulkan_check as vc
 from media_preview_generator.gpu.vulkan_check import get_vulkan_checks as real_get_vulkan_checks
 from media_preview_generator.gpu.vulkan_probe import VulkanProbeResult
-from tests.vulkan_diag import nvidia_diagnosis
+from tests.helpers.vulkan_diag import nvidia_diagnosis
 
 SOFTWARE = VulkanProbeResult(device="llvmpipe (LLVM 18.1.3, 256 bits) (software) (0x0)", is_software=True)
 NOTHING = VulkanProbeResult(device=None, is_software=False)

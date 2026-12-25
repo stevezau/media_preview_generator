@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.upgrade import _USER_FACING_NOTES, CURRENT_SCHEMA_VERSION
-from tests.bell import silence_bell_sources
+from tests.helpers.bell import silence_bell_sources
 from tests.markers.store_seeds import lock_marker
 
 _ONE_GPU = [("nvidia", "/dev/nvidia0", {"name": "RTX 4090"})]

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.dockerfile_stages import stages
+from tests.helpers.dockerfile_stages import stages
 
 pytestmark = pytest.mark.tooling
 

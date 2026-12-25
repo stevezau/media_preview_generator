@@ -2,7 +2,7 @@
 
 import pytest
 
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
 ENDPOINT = "/api/setup/preview-file-path"
 

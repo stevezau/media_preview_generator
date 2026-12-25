@@ -23,7 +23,7 @@ import pytest
 
 from media_preview_generator.gpu.vulkan_probe import _reset_vulkan_device_cache
 from media_preview_generator.web.routes._helpers import _gpu_cache
-from tests.vulkan_diag import nvidia_diagnosis
+from tests.helpers.vulkan_diag import nvidia_diagnosis
 
 SOFTWARE_DEVICE = "llvmpipe (LLVM 18.1.3, 256 bits) (software) (0x0)"
 DIM = re.compile(r"\bdim(?:mer|ly|ness)?\b", re.IGNORECASE)

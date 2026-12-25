@@ -13,7 +13,7 @@ from media_preview_generator.markers.store import RESTORE_PENDING_SUFFIX, SCHEMA
 from media_preview_generator.upgrade import CURRENT_SCHEMA_VERSION
 from media_preview_generator.web import config_backup
 from tests.conftest import page_token
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
 TOKEN_LIVE = "live-token-0000000000"
 TOKEN_BACKUP = "backup-token-1111111111"

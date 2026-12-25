@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from tests.conftest import page_token
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
 API_TOKEN = "csrf-test-token-123"
 WEBHOOK_SECRET = "csrf-webhook-secret-456"
