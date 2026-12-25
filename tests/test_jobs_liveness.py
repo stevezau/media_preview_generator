@@ -1,12 +1,16 @@
 """Revive age counts the time the app was running, not the time it was stopped."""
 
 import os
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from media_preview_generator.web import app as app_mod
 from media_preview_generator.web import jobs
+
+_REAL_START_ACTIVITY_TIMER = jobs.JobManager._start_activity_timer
 
 
 @pytest.fixture(autouse=True)
@@ -38,7 +42,7 @@ def _reopen(config_dir, monkeypatch, now):
     return jobs.JobManager(str(config_dir))
 
 
-def test_outage_does_not_age_a_pending_job(tmp_path, monkeypatch):
+def test_outage_does_not_age_a_running_job(tmp_path, monkeypatch):
     activity = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
     job_id = _stopped_running_job(tmp_path, activity)
     _write_alive(tmp_path, activity + timedelta(minutes=1))
@@ -114,23 +118,28 @@ def test_garbage_liveness_file_does_not_stop_startup(tmp_path, monkeypatch):
         manager.close()
 
 
-def test_liveness_write_leaves_no_temp_file_and_uses_a_unique_name(tmp_path, monkeypatch):
-    now = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
-    manager = _reopen(tmp_path, monkeypatch, now)
-    opened = []
-    real_open = open
+def test_two_threads_writing_liveness_at_once_use_their_own_temp_files(tmp_path, monkeypatch):
+    manager = _reopen(tmp_path, monkeypatch, datetime(2026, 1, 1, 12, 0, tzinfo=UTC))
+    # Both writers must be alive at the rename: a finished thread's id is reused.
+    both_at_rename = threading.Barrier(2, timeout=5)
+    sources: list[str] = []
+    real_replace = os.replace
 
-    def spy(path, *args, **kwargs):
-        opened.append(str(path))
-        return real_open(path, *args, **kwargs)
+    def replace(source, target):
+        sources.append(source)
+        both_at_rename.wait()
+        real_replace(source, target)
 
-    monkeypatch.setattr("builtins.open", spy)
+    monkeypatch.setattr(jobs.os, "replace", replace)
     try:
-        manager.write_liveness()
+        writers = [threading.Thread(target=manager.write_liveness) for _ in range(2)]
+        for writer in writers:
+            writer.start()
+        for writer in writers:
+            writer.join()
     finally:
         manager.close()
-    temps = [p for p in opened if p.startswith(str(tmp_path / "last_alive"))]
-    assert temps and all(p != str(tmp_path / "last_alive.tmp") for p in temps)
+    assert len(set(sources)) == 2
     assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("last_alive")) == ["last_alive"]
 
 
@@ -168,27 +177,35 @@ def test_stale_liveness_file_does_not_revive_jobs_beyond_max_age(tmp_path, monke
         manager.close()
 
 
-def test_stale_liveness_file_still_applies_the_chain_age_cap(tmp_path, monkeypatch):
-    newest = datetime(2026, 1, 20, 12, 0, tzinfo=UTC)
-    _stopped_running_job(tmp_path, newest)
-    _write_alive(tmp_path, newest - timedelta(days=28))
-    manager = _reopen(tmp_path, monkeypatch, newest + timedelta(days=3))
+@pytest.mark.parametrize(
+    ("hours_old_at_stop", "status"),
+    [(2, jobs.JobStatus.PENDING), (30, jobs.JobStatus.FAILED)],
+    ids=["outage-does-not-age-a-chain", "older-than-a-day-before-the-stop"],
+)
+def test_the_chain_age_cap_counts_only_time_the_app_was_running(tmp_path, monkeypatch, hours_old_at_stop, status):
+    stopped = datetime(2026, 1, 20, 12, 0, tzinfo=UTC)
+    began = (stopped - timedelta(hours=hours_old_at_stop)).isoformat()
+    first = jobs.JobManager(str(tmp_path))
+    chain = first.create_job(config={"is_retry_chain": True, "retry_started_at": began})
+    retry = first.create_job(config={"is_retry": True, "parent_job_id": chain.id, "retry_attempt": 1})
+    for job in (chain, retry):
+        # The newest saved activity moves the age reference forward, so both rows predate the stop.
+        job.created_at = began
+        first._persist_job(job)
+        first._storage._conn.execute("UPDATE jobs SET created_at = ? WHERE id = ?", (began, job.id))
+        first._storage._conn.commit()
+    first.close()
+    _write_alive(tmp_path, stopped)
+    manager = _reopen(tmp_path, monkeypatch, stopped + timedelta(days=3))
+    monkeypatch.setattr(app_mod, "get_job_manager", lambda: manager)
     try:
-        chain_started = newest - timedelta(hours=30)
-        assert manager.age_reference_now() - chain_started > timedelta(hours=24)
+        app_mod._resume_interrupted_retry_chains_on_startup()
+
+        judged = manager.get_job(chain.id)
+        assert judged.status is status
+        assert (">24h" in (judged.error or "")) is (status is jobs.JobStatus.FAILED)
     finally:
         manager.close()
-
-
-def test_close_cancels_the_activity_timer(tmp_path, monkeypatch):
-    monkeypatch.undo()
-    manager = jobs.JobManager(str(tmp_path))
-    timer = manager._activity_timer
-    assert timer is not None
-    manager.close()
-    assert manager._activity_timer is None
-    assert timer.finished.is_set()
-    assert not timer.is_alive() or timer.finished.is_set()
 
 
 def test_leave_for_revive_keeps_a_running_job_revivable_and_logs_why(tmp_path):
@@ -260,8 +277,6 @@ def test_startup_removes_old_liveness_temp_files_only(tmp_path):
 
 
 def test_retry_slot_lets_only_one_of_two_racing_threads_create_the_retry(tmp_path):
-    import threading
-
     manager = jobs.JobManager(str(tmp_path))
     created: list[str] = []
     problems: list[str] = []

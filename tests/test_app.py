@@ -7,7 +7,7 @@ run_scheduled_job, and create_app configuration.
 
 import json
 import os
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -21,7 +21,7 @@ from media_preview_generator.web.app import (
     get_or_create_flask_secret,
     run_scheduled_job,
 )
-from media_preview_generator.web.jobs import Job
+from media_preview_generator.web.jobs import Job, JobStatus
 from media_preview_generator.web.settings_manager import reset_settings_manager
 
 _REAL_PREWARM = _app_module._prewarm_caches
@@ -155,8 +155,33 @@ class TestGetOrCreateFlaskSecret:
         assert mode == 0o600
 
 
+@pytest.fixture()
+def shared_job_manager_dir(tmp_path, monkeypatch):
+    """A job manager of the test's own, in a tmp config dir."""
+    import media_preview_generator.web.jobs as jobs_mod
+
+    config_dir = str(tmp_path / "jobs")
+    os.makedirs(config_dir, exist_ok=True)
+    monkeypatch.setenv("CONFIG_DIR", config_dir)
+    monkeypatch.setattr(jobs_mod, "_job_manager", None)
+    jobs_mod.get_job_manager(config_dir=config_dir)
+    return config_dir
+
+
 class TestRunScheduledJob:
     """Test module-level scheduled job callback."""
+
+    def test_a_scheduled_job_that_cannot_start_is_failed(self, shared_job_manager_dir):
+        from media_preview_generator.web.jobs import JobStatus, get_job_manager
+
+        with patch(
+            "media_preview_generator.web.routes._start_job_async", side_effect=RuntimeError("can't start new thread")
+        ):
+            run_scheduled_job(library_name="Movies")
+
+        (job,) = get_job_manager(config_dir=shared_job_manager_dir).get_all_jobs()
+        assert job.status == JobStatus.FAILED
+        assert "can't start new thread" in job.error
 
     @patch("media_preview_generator.web.routes._start_job_async")
     def test_creates_and_starts_job(self, mock_start, tmp_path):
@@ -238,179 +263,58 @@ class TestRunScheduledJob:
                     f"incoming_job_priority=High; got priority={job.priority}."
                 )
 
-    @patch("media_preview_generator.web.routes._start_job_async")
-    def test_includes_library_id_in_config(self, mock_start, tmp_path):
-        from media_preview_generator.web.app import create_app
 
-        config_dir = str(tmp_path / "scheduled_job2")
-        os.makedirs(config_dir, exist_ok=True)
-        auth_file = os.path.join(config_dir, "auth.json")
-        with open(auth_file, "w") as f:
-            json.dump({"token": "test-token-12345678"}, f)
-        settings_file = os.path.join(config_dir, "settings.json")
-        with open(settings_file, "w") as f:
-            json.dump({"setup_complete": True}, f)
+def _library_server(server_id: str, library_ids: list[str], server_type: str = "plex") -> dict:
+    return {
+        "id": server_id,
+        "type": server_type,
+        "name": f"Server {server_id}",
+        "enabled": True,
+        "url": f"http://{server_id}:32400",
+        "auth": {"token": "tok"},
+        "libraries": [{"id": lib, "name": f"Library {lib}", "enabled": True} for lib in library_ids],
+    }
 
-        with patch.dict(
-            os.environ,
-            {"CONFIG_DIR": config_dir, "WEB_AUTH_TOKEN": "test-token-12345678"},
-        ):
-            app = create_app(config_dir=config_dir)
-            with app.app_context():
-                run_scheduled_job(library_id="1", library_name="Movies")
-                config_overrides = mock_start.call_args[0][1]
-                # Assert the specific field the SUT controls, not a substring of the
-                # whole dict. Whichever field carries the library id, the dispatcher sees ["1"].
-                assert config_overrides.get("selected_library_ids") == ["1"] or config_overrides.get(
-                    "selected_libraries"
-                ) == ["1"], (
-                    f"library_id '1' must propagate as selected_library_ids OR selected_libraries; "
-                    f"got {config_overrides!r}"
-                )
 
-    @patch("media_preview_generator.web.routes._start_job_async")
-    def test_scheduled_job_infers_server_id_from_library_id(self, mock_start, tmp_path):
-        """A schedule's library id pins the scheduled run to the owning server.
+class TestScheduledJobServerPin:
+    """Which server a schedule's previews job is pinned to, and that the job is saved the way it is started."""
 
-        When a schedule passes ``library_id`` but no ``server_id``, the
-        scheduler callback must infer the server from the library.
-        Without this inference, scheduled "TV Shows" runs fan out to
-        every configured publisher (Emby/Jellyfin) and burn ~5s/item in
-        not-in-library lookups for files those servers don't have.
+    @pytest.mark.parametrize(
+        ("library_ids", "server_id", "pin", "server_name"),
+        [
+            pytest.param(["1", "2"], None, "plex-1", "Server plex-1", id="several-on-one-server"),
+            pytest.param(["1"], None, "plex-1", "Server plex-1", id="one"),
+            pytest.param(["1", "91"], None, None, None, id="on-two-servers"),
+            pytest.param(["1", "unknown"], None, None, None, id="one-unknown"),
+            pytest.param([], None, None, None, id="every-library"),
+            pytest.param(["1", "2"], "emby-1", "emby-1", "Server emby-1", id="explicit-server"),
+            pytest.param(["1", "2"], "gone", "gone", None, id="deleted-server-keeps-its-pin"),
+        ],
+    )
+    def test_pin(self, tmp_path, monkeypatch, library_ids, server_id, pin, server_name):
+        from media_preview_generator.web.jobs import get_job_manager
+        from media_preview_generator.web.settings_manager import get_settings_manager
 
-        Pre-fix: the manual /api/jobs POST path inferred but the
-        scheduler path did not. Symptom in production: scheduled "TV
-        Daily" took 20 min for 202 items, only 1 ran FFmpeg, the rest
-        were redundant cross-server lookups.
-
-        Production wiring in app.py:
-            if not server_id and library_id:
-                server_id, server_name, server_type = _infer_server_from_library_id(library_id)
-        """
-        config_dir = str(tmp_path / "scheduled_job_infer")
-        os.makedirs(config_dir, exist_ok=True)
-        with open(os.path.join(config_dir, "auth.json"), "w") as f:
-            json.dump({"token": "test-token-12345678"}, f)
-        # Pre-seed media_servers so the inference can find the owning server.
-        with open(os.path.join(config_dir, "settings.json"), "w") as f:
-            json.dump(
-                {
-                    "setup_complete": True,
-                    "media_servers": [
-                        {
-                            "id": "plex-tv",
-                            "type": "plex",
-                            "name": "Plex TV",
-                            "enabled": True,
-                            "url": "http://plex:32400",
-                            "auth": {"token": "tok"},
-                            "libraries": [{"id": "42", "name": "TV Shows", "enabled": True}],
-                        },
-                        # An OTHER server with a DIFFERENT library — must NOT
-                        # be picked. Without this in the test data, the
-                        # inference has only one option and would pass even
-                        # if the library-matching logic were broken.
-                        {
-                            "id": "emby-other",
-                            "type": "emby",
-                            "name": "Emby",
-                            "enabled": True,
-                            "url": "http://emby:8096",
-                            "auth": {"api_key": "key"},
-                            "libraries": [{"id": "99", "name": "Movies", "enabled": True}],
-                        },
-                    ],
-                },
-                f,
+        monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+        get_settings_manager(str(tmp_path)).set(
+            "media_servers", [_library_server("plex-1", ["1", "2"]), _library_server("emby-1", ["91"], "emby")]
+        )
+        get_job_manager(config_dir=str(tmp_path))
+        one = library_ids[0] if len(library_ids) == 1 else None
+        with patch("media_preview_generator.web.routes._start_job_async") as start:
+            run_scheduled_job(
+                library_id=one,
+                config={} if one or not library_ids else {"selected_library_ids": library_ids},
+                server_id=server_id,
             )
 
-        with patch.dict(
-            os.environ,
-            {"CONFIG_DIR": config_dir, "WEB_AUTH_TOKEN": "test-token-12345678"},
-        ):
-            from media_preview_generator.web.app import create_app
-            from media_preview_generator.web.jobs import get_job_manager
-
-            app = create_app(config_dir=config_dir)
-            with app.app_context():
-                # Ensure Job manager re-reads settings from this config dir.
-                run_scheduled_job(library_id="42", library_name="TV Shows")
-                mock_start.assert_called_once()
-
-                # The Job that was created must carry server_id="plex-tv"
-                # (inferred from library_id=42 → owned by plex-tv).
-                job_id = mock_start.call_args.args[0]
-                job = get_job_manager().get_job(job_id)
-                assert job is not None, f"Job {job_id} missing from manager"
-                assert job.server_id == "plex-tv", (
-                    f"Schedule with library_id=42 (owned by plex-tv) must produce a Job "
-                    f"with server_id='plex-tv'; got server_id={job.server_id!r}. "
-                    f"Pre-fix: server_id stayed empty → orchestrator fanned out to all "
-                    f"configured servers including the unrelated Emby."
-                )
-
-    @patch("media_preview_generator.web.routes._start_job_async")
-    def test_scheduled_job_explicit_server_id_overrides_inference(self, mock_start, tmp_path):
-        """When the schedule explicitly passes ``server_id``, no inference
-        runs. Pin so a refactor that always-infers (overriding the explicit
-        pin) is caught loudly.
-        """
-        config_dir = str(tmp_path / "scheduled_job_explicit")
-        os.makedirs(config_dir, exist_ok=True)
-        with open(os.path.join(config_dir, "auth.json"), "w") as f:
-            json.dump({"token": "test-token-12345678"}, f)
-        with open(os.path.join(config_dir, "settings.json"), "w") as f:
-            json.dump(
-                {
-                    "setup_complete": True,
-                    "media_servers": [
-                        {
-                            "id": "plex-tv",
-                            "type": "plex",
-                            "name": "Plex TV",
-                            "enabled": True,
-                            "url": "http://plex:32400",
-                            "auth": {"token": "tok"},
-                            "libraries": [{"id": "42", "name": "TV Shows", "enabled": True}],
-                        },
-                        {
-                            "id": "emby-explicit",
-                            "type": "emby",
-                            "name": "Emby Pinned",
-                            "enabled": True,
-                            "url": "http://emby:8096",
-                            "auth": {"api_key": "key"},
-                            "libraries": [{"id": "42", "name": "TV Shows", "enabled": True}],
-                        },
-                    ],
-                },
-                f,
-            )
-
-        with patch.dict(
-            os.environ,
-            {"CONFIG_DIR": config_dir, "WEB_AUTH_TOKEN": "test-token-12345678"},
-        ):
-            from media_preview_generator.web.app import create_app
-            from media_preview_generator.web.jobs import get_job_manager
-
-            app = create_app(config_dir=config_dir)
-            with app.app_context():
-                # library_id=42 is owned by BOTH plex-tv and emby-explicit;
-                # passing explicit server_id="emby-explicit" must win.
-                run_scheduled_job(
-                    library_id="42",
-                    library_name="TV Shows",
-                    server_id="emby-explicit",
-                )
-                mock_start.assert_called_once()
-
-                job_id = mock_start.call_args.args[0]
-                job = get_job_manager().get_job(job_id)
-                assert job.server_id == "emby-explicit", (
-                    f"Explicit server_id must override inference; got server_id={job.server_id!r} "
-                    f"(inference would have picked one of plex-tv / emby-explicit, but explicit wins)"
-                )
+        job_id, started = start.call_args.args
+        job = get_job_manager().get_job(job_id)
+        assert started.get("server_id") == pin, "the job runner pins publishing to this key"
+        assert (job.server_id, job.server_name) == (pin, server_name)
+        scope_key = "selected_library_ids" if len(library_ids) > 1 else "selected_libraries"
+        assert started == {scope_key: library_ids, **({"server_id": pin} if pin else {})}
+        assert job.config == started, "a resume or a restart replays the saved config"
 
 
 class TestWsgiModule:
@@ -619,26 +523,33 @@ class TestRequeueInterruptedOnStartup:
         ]
         mock_start_job.assert_not_called()
 
-    @patch("media_preview_generator.markers.triggers.create_intro_credits_job")
-    @patch("media_preview_generator.web.routes._start_job_async")
-    @patch("media_preview_generator.web.app.get_job_manager")
-    @patch("media_preview_generator.web.settings_manager.get_settings_manager")
-    def test_unrevived_season_jobs_do_not_create_another_job(
-        self, mock_get_settings_manager, mock_get_job_manager, mock_start_job, mock_create
-    ):
-        # Saved requests from an old Season job wait for the next explicit run.
-        mock_get_settings_manager.return_value.get.side_effect = lambda key, default=None: {
-            "auto_requeue_on_restart": False,
-        }.get(key, default)
-        left_behind = [
-            type("Job", (), {"id": "season-1", "config": {"source": "season", "late_requests": {"/m/e2.mkv": 7}}})()
+    def test_a_new_job_kind_with_its_own_runner_is_settled_too(self, monkeypatch):
+        """Only the kind lists name it: its leftovers are settled, and a failure to do so is logged by its name."""
+        from loguru import logger
+
+        monkeypatch.setattr(_app_module, "JOB_KINDS", (*_app_module.JOB_KINDS, "subtitles"))
+        monkeypatch.setattr(_app_module, "SELF_PAUSED_KINDS", _app_module.SELF_PAUSED_KINDS | {"subtitles"})
+        manager = MagicMock()
+        manager.fail_unrevived_interrupted_jobs.side_effect = lambda kind: 1 / (kind != "subtitles")
+        monkeypatch.setattr(_app_module, "get_job_manager", lambda: manager)
+        warnings: list[str] = []
+        sink = logger.add(lambda message: warnings.append(message.record["message"]), level="WARNING")
+
+        try:
+            _app_module._fail_unrevived_own_runner_jobs()
+        finally:
+            logger.remove(sink)
+
+        assert [call.args[0] for call in manager.fail_unrevived_interrupted_jobs.call_args_list] == [
+            "intro_credits",
+            "loudness",
+            "voice",
+            "subtitles",
         ]
-        mock_get_job_manager.return_value.fail_unrevived_interrupted_jobs.return_value = left_behind
-
-        _requeue_interrupted_on_startup("/tmp/config")
-
-        mock_create.assert_not_called()
-        mock_get_job_manager.return_value.fail_unrevived_interrupted_jobs.assert_any_call("intro_credits")
+        assert warnings == [
+            "Couldn't mark the subtitles jobs left over from before the restart as failed (ZeroDivisionError: division "
+            "by zero). They stay pending; cancel them on the dashboard"
+        ]
 
 
 class TestLeftoverIntroCreditsJobsBeforeSchedulesStart:
@@ -684,191 +595,129 @@ class TestLeftoverIntroCreditsJobsBeforeSchedulesStart:
 
 
 class TestResumeInterruptedRetryChains:
-    """Boot-phase reconciliation of retry-chain Jobs.
+    """What happens at boot to a retry chain's visible row that was pending or running when the app stopped."""
 
-    After the 2026-05-13 refactor, retry chains are driven by real
-    child Jobs (``is_retry=true``, ``parent_job_id=<chain>``) that
-    persist to ``jobs.db`` and are revived by the generic
-    ``_requeue_interrupted_on_startup`` path. This callback handles
-    the residual case: chain heads that were PENDING/RUNNING at
-    restart but have NO living retry child (either no child was
-    persisted in time, or all children went terminal during the
-    restart-marking pass). Such chains would otherwise sit PENDING
-    forever — mark them FAILED with a clear restart message.
+    @pytest.fixture(autouse=True)
+    def _no_swallowed_error(self):
+        """The reconciliation logs and swallows any exception, which leaves a chain PENDING: that must not pass."""
+        from loguru import logger
 
-    Matrix:
-      * No interrupted chains → no-op.
-      * Chain with a living (PENDING/RUNNING) retry child → leave it
-        alone; the generic requeue path will resume the child.
-      * Chain with NO living retry child → mark FAILED.
-      * Stale chain (started_at older than 24h) → mark FAILED
-        regardless of children, since re-firing day-old context is
-        unsafe.
-    """
+        messages: list[str] = []
+        sink = logger.add(lambda message: messages.append(message.record["message"]), level="WARNING")
+        yield
+        logger.remove(sink)
+        assert not [m for m in messages if m.startswith("Retry chain reconciliation hit an unexpected error")]
 
-    @patch("media_preview_generator.web.app.get_job_manager")
-    def test_no_interrupted_chains_is_noop(self, mock_get_job_manager):
-        mock_get_job_manager.return_value.consume_interrupted_retry_chains.return_value = []
-        mock_get_job_manager.return_value.get_all_jobs.return_value = []
+    @pytest.fixture
+    def restart(self, tmp_path, monkeypatch):
+        """Return ``restart(prepare)``: run ``prepare`` on a JobManager, then load its jobs in a new one."""
+        from media_preview_generator.web import jobs as jobs_mod
 
-        _resume_interrupted_retry_chains_on_startup("/tmp/config")
+        opened = []
 
-        # Just asserting no exception and that the function returned.
-        mock_get_job_manager.return_value.consume_interrupted_retry_chains.assert_called_once()
+        def _restart(prepare):
+            before = jobs_mod.JobManager(str(tmp_path))
+            prepare(before)
+            before.close()
+            after = jobs_mod.JobManager(str(tmp_path))
+            opened.append(after)
+            monkeypatch.setattr(jobs_mod, "_job_manager", after)
+            return after
 
-    @patch("media_preview_generator.web.app.get_job_manager")
-    def test_chain_with_living_retry_child_is_left_alone(self, mock_get_job_manager):
-        """The post-refactor model defers timing to real child Jobs.
-        If the chain has at least one child in PENDING/RUNNING state,
-        the generic requeue path will resume the child's backoff and
-        the chain advances naturally — no boot-time intervention
-        needed. This test pins that the resume callback does NOT
-        clobber such chains (which would orphan the still-living
-        retry).
-        """
-        from datetime import datetime
+        yield _restart
+        for manager in opened:
+            manager.close()
 
-        from media_preview_generator.web.jobs import JobStatus
-
-        chain = type(
-            "Chain",
-            (),
-            {
-                "id": "originating-uuid",
-                "library_name": "Foo",
-                "server_id": "jelly-1",
-                "created_at": datetime.now(UTC).isoformat(),
-                "config": {
-                    "is_retry_chain": True,
-                    "retry_attempt": 2,
-                    "retry_max_attempts": 5,
-                    "retry_started_at": datetime.now(UTC).isoformat(),
-                    "source": "sonarr",
-                },
-                "status": JobStatus.PENDING,
-                "error": None,
-                "completed_at": None,
+    @staticmethod
+    def _chain(manager, started_ago: timedelta = timedelta(0)) -> Job:
+        return manager.create_job(
+            library_name="Foo",
+            config={
+                "is_retry_chain": True,
+                "last_outcome": "running",
+                "retry_attempt": 1,
+                "retry_started_at": (datetime.now(UTC) - started_ago).isoformat(),
             },
-        )()
-        living_child = type(
-            "Child",
-            (),
-            {
-                "id": "child-uuid",
-                "status": JobStatus.PENDING,
-                "config": {"is_retry": True, "parent_job_id": "originating-uuid"},
-            },
-        )()
-        mock_get_job_manager.return_value.consume_interrupted_retry_chains.return_value = [chain]
-        mock_get_job_manager.return_value.get_all_jobs.return_value = [chain, living_child]
+        )
 
-        _resume_interrupted_retry_chains_on_startup("/tmp/config")
+    @staticmethod
+    def _retry_of(manager, parent_id: str) -> Job:
+        return manager.create_job(config={"is_retry": True, "parent_job_id": parent_id, "retry_attempt": 1})
 
-        # Chain MUST stay PENDING so the (revived) child's backoff
-        # wait can drive it forward. Flipping to FAILED here would
-        # leave the user with a dead chain row even though work is
-        # actively continuing in the background.
-        assert chain.status == JobStatus.PENDING, f"Chain with living child must stay PENDING; got {chain.status}"
+    def test_a_chain_with_a_waiting_retry_stays_pending(self, restart):
+        made = {}
 
-    @patch("media_preview_generator.web.app.get_job_manager")
-    def test_chain_without_living_child_marked_failed(self, mock_get_job_manager):
-        """Without a child to drive the chain, the head would sit
-        PENDING forever. Mark FAILED so the user knows to re-trigger.
-        """
-        from datetime import datetime
+        def prepare(manager):
+            made["chain"] = self._chain(manager)
+            self._retry_of(manager, made["chain"].id)
 
-        from media_preview_generator.web.jobs import JobStatus
+        manager = restart(prepare)
+        _resume_interrupted_retry_chains_on_startup()
 
-        chain = type(
-            "Chain",
-            (),
-            {
-                "id": "stuck-uuid",
-                "library_name": "Foo",
-                "server_id": "jelly-1",
-                "created_at": datetime.now(UTC).isoformat(),
-                "config": {
-                    "is_retry_chain": True,
-                    "retry_attempt": 1,
-                    "retry_started_at": datetime.now(UTC).isoformat(),
-                },
-                "status": JobStatus.PENDING,
-                "error": None,
-                "completed_at": None,
-            },
-        )()
-        # An unrelated job + a child whose parent_job_id points
-        # elsewhere — neither qualifies as a "living child" for
-        # this chain.
-        unrelated = type(
-            "Other",
-            (),
-            {
-                "id": "other-uuid",
-                "status": JobStatus.RUNNING,
-                "config": {},
-            },
-        )()
-        other_chain_child = type(
-            "OtherChild",
-            (),
-            {
-                "id": "other-child-uuid",
-                "status": JobStatus.PENDING,
-                "config": {"is_retry": True, "parent_job_id": "different-chain-uuid"},
-            },
-        )()
-        mock_get_job_manager.return_value.consume_interrupted_retry_chains.return_value = [chain]
-        mock_get_job_manager.return_value.get_all_jobs.return_value = [
-            chain,
-            unrelated,
-            other_chain_child,
-        ]
-        mock_get_job_manager.return_value.age_reference_now.return_value = datetime.now(UTC)
+        chain = manager.get_job(made["chain"].id)
+        assert (chain.status, chain.error, chain.completed_at) == (JobStatus.PENDING, None, None)
 
-        _resume_interrupted_retry_chains_on_startup("/tmp/config")
+    def test_a_chain_without_a_retry_of_its_own_is_failed_and_its_log_says_why(self, restart):
+        made = {}
 
-        assert chain.status == JobStatus.FAILED, f"Chain without living child must be FAILED; got {chain.status}"
-        assert chain.error and "restart" in chain.error.lower(), chain.error
+        def prepare(manager):
+            made["chain"] = self._chain(manager)
+            finished = self._retry_of(manager, made["chain"].id)
+            manager.start_job(finished.id)
+            manager.complete_job(finished.id)
+            made["other"] = self._chain(manager)
+            self._retry_of(manager, made["other"].id)
+            made["scan"] = manager.create_job(library_name="Movies")
 
-    @patch("media_preview_generator.web.app.get_job_manager")
-    def test_stale_chain_older_than_24h_marked_failed(self, mock_get_job_manager):
-        """Pin the stale-chain age threshold so a regression where the
-        24h check is dropped (or the comparison flipped) would mark
-        ancient chains PENDING and re-fire against potentially-deleted
-        media. Boundary: 25h must be stale.
-        """
-        from datetime import datetime, timedelta
+        manager = restart(prepare)
+        _resume_interrupted_retry_chains_on_startup()
 
-        from media_preview_generator.web.jobs import JobStatus
+        chain = manager.get_job(made["chain"].id)
+        assert chain.status is JobStatus.FAILED and chain.completed_at
+        assert "interrupted by restart" in chain.error
+        assert any(line.endswith(f"WARNING - {chain.error}") for line in manager.get_logs(chain.id))
+        assert manager.get_job(made["other"].id).status is JobStatus.PENDING
+        assert manager.get_job(made["scan"].id).status is JobStatus.PENDING
 
-        old_started = (datetime.now(UTC) - timedelta(hours=25)).isoformat()
-        chain = type(
-            "Chain",
-            (),
-            {
-                "id": "stale-uuid",
-                "library_name": "OldFile",
-                "server_id": "jelly-1",
-                "created_at": old_started,
-                "config": {
-                    "is_retry_chain": True,
-                    "retry_attempt": 3,
-                    "retry_started_at": old_started,
-                },
-                "status": JobStatus.PENDING,
-                "error": None,
-                "completed_at": None,
-            },
-        )()
-        mock_get_job_manager.return_value.consume_interrupted_retry_chains.return_value = [chain]
-        mock_get_job_manager.return_value.get_all_jobs.return_value = [chain]
-        mock_get_job_manager.return_value.age_reference_now.return_value = datetime.now(UTC)
+    @pytest.mark.parametrize(("hours", "kept"), [(23, True), (25, False)])
+    def test_a_chain_older_than_a_day_is_failed_even_with_a_waiting_retry(self, restart, hours, kept):
+        made = {}
 
-        _resume_interrupted_retry_chains_on_startup("/tmp/config")
+        def prepare(manager):
+            made["chain"] = self._chain(manager, started_ago=timedelta(hours=hours))
+            self._retry_of(manager, made["chain"].id)
 
-        assert chain.status == JobStatus.FAILED, f"stale must be FAILED; got {chain.status}"
-        assert chain.error and "24h" in chain.error, chain.error
+        manager = restart(prepare)
+        _resume_interrupted_retry_chains_on_startup()
+
+        chain = manager.get_job(made["chain"].id)
+        if kept:
+            assert (chain.status, chain.error) == (JobStatus.PENDING, None)
+        else:
+            assert chain.status is JobStatus.FAILED
+            assert "24h" in chain.error
+
+    def test_a_running_retry_is_requeued_before_its_chain_is_judged(self, tmp_path, monkeypatch):
+        """The retry loads as failed; judged before the requeue puts it back, its chain would be failed too."""
+        from media_preview_generator.web.app import create_app
+        from media_preview_generator.web.jobs import JobManager, get_job_manager
+
+        (tmp_path / "settings.json").write_text(json.dumps({"setup_complete": True}))
+        monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+        monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
+        before = JobManager(str(tmp_path))
+        chain = self._chain(before)
+        retry = self._retry_of(before, chain.id)
+        before.start_job(retry.id)
+        before.close()
+
+        with patch("media_preview_generator.web.routes._start_job_async"):
+            create_app(config_dir=str(tmp_path))
+
+        manager = get_job_manager()
+        assert manager.get_job(retry.id).status is JobStatus.PENDING
+        assert manager.get_job(chain.id).status is JobStatus.PENDING
+        assert manager.get_job(chain.id).error is None
 
 
 class TestPrewarmCaches:
@@ -977,21 +826,18 @@ class TestPrewarmCaches:
 
 
 class TestNoAutomaticMarkerJobsOnStart:
-    @pytest.mark.parametrize("due", [None, "2000-01-01T00:00:00+00:00"])
-    def test_start_does_not_arm_a_timer_or_create_an_upgrade_or_recheck_job(self, tmp_path, due):
+    def test_start_does_not_arm_a_timer_or_create_an_upgrade_or_recheck_job(self, tmp_path):
         import media_preview_generator.web.app as app_mod
         from media_preview_generator.markers import triggers
         from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
         from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType, Source
         from media_preview_generator.markers.store import MarkerStore
-        from media_preview_generator.upgrade import DECIDE_AGAIN_KEY
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         config_dir = str(tmp_path)
         get_settings_manager(config_dir).apply_changes(
             updates={
                 "media_servers": [{"id": "jf-1", "type": "jellyfin", "markers": {"enabled": True}}],
-                DECIDE_AGAIN_KEY: True,
             }
         )
         store = MarkerStore(str(tmp_path / "markers.db"))
@@ -1015,9 +861,6 @@ class TestNoAutomaticMarkerJobsOnStart:
             settings_fingerprint="old",
         )
         assert store.files_with_season_audio_intro() == [str(media)]
-        if due is not None:
-            with store._tx() as conn:
-                conn.execute("INSERT INTO meta(key, value) VALUES ('online_recheck_due', ?)", (due,))
         with (
             patch.dict(os.environ, {"CONFIG_DIR": config_dir, "WEB_AUTH_TOKEN": "test-token-12345678"}),
             patch("threading.Timer") as timer,

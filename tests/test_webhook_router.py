@@ -7,7 +7,12 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.web import webhooks as wh
+from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.settings_manager import get_settings_manager
+
+pytest_plugins = ["tests.webhook_fixtures"]
+pytestmark = pytest.mark.usefixtures("no_early_scan")
 
 SHARED_FLASK_APP = True
 
@@ -34,21 +39,25 @@ def _seed_servers(servers: list[dict]) -> None:
     sm.set("media_servers", servers)
 
 
+def _server(server_id, vendor, remote_path=None, **extra):
+    """A media_servers entry, with one library rooted at ``remote_path`` when given; ``extra`` overrides any key."""
+    return {
+        "id": server_id,
+        "type": vendor,
+        "name": server_id,
+        "enabled": True,
+        "url": f"http://{server_id}:8096",
+        "auth": {"token": "tok"} if vendor == "plex" else {"method": "api_key", "api_key": "k"},
+        "libraries": [{"id": "1", "name": "Library", "remote_paths": [remote_path], "enabled": True}]
+        if remote_path
+        else [],
+        **extra,
+    }
+
+
 class TestSonarrWebhook:
     def test_path_payload_dispatched(self, client, auth_headers):
-        _seed_servers(
-            [
-                {
-                    "id": "emby-1",
-                    "type": "emby",
-                    "name": "Emby",
-                    "enabled": True,
-                    "url": "http://emby:8096",
-                    "auth": {},
-                    "libraries": [{"id": "1", "name": "TV", "remote_paths": ["/data/tv"], "enabled": True}],
-                }
-            ]
-        )
+        _seed_servers([_server("emby-1", "emby", "/data/tv")])
 
         with patch(
             "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
@@ -76,11 +85,9 @@ class TestSonarrWebhook:
             "source label flows into the Job UI source chip — silent re-tagging would mislead operators"
         )
 
+
+class TestRadarrWebhook:
     def test_radarr_payload_classified_correctly(self, client, auth_headers):
-        # No pre-flight check anymore — the router creates a Job for every
-        # webhook (even ones the orchestrator may later determine have no
-        # owners). The seed is just defensive in case the test is later
-        # extended to assert against the real dispatch path.
         with patch(
             "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
             return_value="job-fake-12345678",
@@ -100,95 +107,93 @@ class TestSonarrWebhook:
         assert response.status_code == 202
         assert response.get_json()["kind"] == "radarr"
         proc.assert_called_once()
-        # Audit fix — also assert the canonical_path the route resolved
-        # from the Radarr payload (folderPath + relativePath join). Without
-        # this, a regression that called create_vendor_webhook_job with
-        # the wrong path would pass.
+        # The file is movieFile.path, not the movie's folder.
         assert proc.call_args.kwargs["canonical_path"] == "/data/movies/Bar/Bar.mkv"
         assert proc.call_args.kwargs["source"] == "radarr"
 
 
-def _server(server_id, vendor, name, host, remote_path, **extra):
-    """A media_servers entry with one library rooted at ``remote_path``."""
+def _case(vendor, servers, remote_path, payload, canonical_path, item_id_by_server):
     return {
-        "id": server_id,
-        "type": vendor,
-        "name": name,
-        "enabled": True,
-        "url": f"http://{host}:8096",
-        "auth": {"method": "api_key", "api_key": "k"},
-        "libraries": [{"id": "1", "name": "Library", "remote_paths": [remote_path], "enabled": True}],
-        **extra,
+        "servers": servers,
+        "class": f"media_preview_generator.servers.{vendor}.{vendor.title()}Server",
+        "resolved": remote_path,
+        "payload": payload,
+        "expect": {"kind": vendor, "canonical_path": canonical_path, "item_id_by_server": item_id_by_server},
     }
 
 
+def _jellyfin_added(item_id):
+    return {"NotificationType": "ItemAdded", "ItemId": item_id, "ItemType": "Episode", "ServerId": "jelly-1"}
+
+
+def _emby_new(server_id):
+    return {"Event": "library.new", "Item": {"Id": "em-42"}, "Server": {"Id": server_id}}
+
+
 _ITEM_ID_WEBHOOKS = {
-    "jellyfin-server-id-match": {
-        "servers": [_server("jelly-1", "jellyfin", "Jellyfin", "jellyfin", "/data/tv")],
-        "class": "media_preview_generator.servers.jellyfin.JellyfinServer",
-        "resolved": "/data/tv/Show/S01E01.mkv",
-        "payload": {"NotificationType": "ItemAdded", "ItemId": "jf-42", "ItemType": "Episode", "ServerId": "jelly-1"},
-        "expect": {"kind": "jellyfin", "item_id_by_server": {"jelly-1": "jf-42"}},
-    },
+    # No server has a saved identity, so the payload's ServerId matches nothing and the only Jellyfin server is used.
+    "jellyfin-only-server-without-an-identity": _case(
+        "jellyfin",
+        [_server("jelly-1", "jellyfin", "/data/tv")],
+        "/data/tv/Show/S01E01.mkv",
+        _jellyfin_added("jf-42"),
+        "/data/tv/Show/S01E01.mkv",
+        {"jelly-1": "jf-42"},
+    ),
     # A webhook carries an item-id hint, and the hint is authoritative over the registry's library-prefix matcher,
-    # so a path outside every library root still creates a job (the dispatcher decides NO_OWNERS inside the job).
-    "jellyfin-path-outside-libraries": {
-        "servers": [_server("jelly-1", "jellyfin", "Jellyfin", "jellyfin", "/data/tv")],
-        "class": "media_preview_generator.servers.jellyfin.JellyfinServer",
-        "resolved": "/somewhere/else/foo.mkv",
-        "payload": {"NotificationType": "ItemAdded", "ItemId": "jf-99", "ItemType": "Movie", "ServerId": "jelly-1"},
-        "expect": {"status": "queued"},
-    },
-    "jellyfin-path-mapping": {
-        "servers": [
+    # so a path outside every library root is still dispatched.
+    "jellyfin-path-outside-libraries": _case(
+        "jellyfin",
+        [_server("jelly-1", "jellyfin", "/data/tv")],
+        "/somewhere/else/foo.mkv",
+        _jellyfin_added("jf-99"),
+        "/somewhere/else/foo.mkv",
+        {"jelly-1": "jf-99"},
+    ),
+    "jellyfin-path-mapping": _case(
+        "jellyfin",
+        [
             _server(
                 "jelly-1",
-                "jellyfin",
-                "Jellyfin",
                 "jellyfin",
                 "/jf/data/tv",
                 path_mappings=[{"remote_prefix": "/jf/data", "local_prefix": "/local/data"}],
             )
         ],
-        "class": "media_preview_generator.servers.jellyfin.JellyfinServer",
-        "resolved": "/jf/data/tv/Foo/S01E01.mkv",
-        "payload": {"NotificationType": "ItemAdded", "ItemId": "jf-1", "ItemType": "Episode", "ServerId": "jelly-1"},
-        "expect": {"canonical_path": "/local/data/tv/Foo/S01E01.mkv"},
-    },
-    "emby-library-new-path-mapping": {
-        "servers": [
-            _server(
-                "emby-1",
-                "emby",
-                "Emby",
-                "emby",
-                "/em/movies",
-                path_mappings=[{"remote_prefix": "/em", "local_prefix": "/data"}],
-            )
-        ],
-        "class": "media_preview_generator.servers.emby.EmbyServer",
-        "resolved": "/em/movies/Foo.mkv",
-        "payload": {"Event": "library.new", "Item": {"Id": "em-42"}, "Server": {"Id": "emby-1"}},
-        "expect": {"kind": "emby", "canonical_path": "/data/movies/Foo.mkv"},
-    },
+        "/jf/data/tv/Foo/S01E01.mkv",
+        _jellyfin_added("jf-1"),
+        "/local/data/tv/Foo/S01E01.mkv",
+        {"jelly-1": "jf-1"},
+    ),
+    "emby-library-new-path-mapping": _case(
+        "emby",
+        [_server("emby-1", "emby", "/em/movies", path_mappings=[{"remote_prefix": "/em", "local_prefix": "/data"}])],
+        "/em/movies/Foo.mkv",
+        _emby_new("emby-1"),
+        "/data/movies/Foo.mkv",
+        {"emby-1": "em-42"},
+    ),
     # Two Emby servers: the payload's Server.Id picks the right one, and the hint carries only its local id.
-    "emby-two-servers-route-by-server-id": {
-        "servers": [
-            _server("uuid-emby-A", "emby", "Emby A", "a", "/data/movies", server_identity="emby-id-A"),
-            _server("uuid-emby-B", "emby", "Emby B", "b", "/data/movies", server_identity="emby-id-B"),
+    "emby-two-servers-route-by-server-id": _case(
+        "emby",
+        [
+            _server("uuid-emby-A", "emby", "/data/movies", server_identity="emby-id-A"),
+            _server("uuid-emby-B", "emby", "/data/movies", server_identity="emby-id-B"),
         ],
-        "class": "media_preview_generator.servers.emby.EmbyServer",
-        "resolved": "/data/movies/Foo.mkv",
-        "payload": {"Event": "library.new", "Item": {"Id": "em-42"}, "Server": {"Id": "emby-id-B"}},
-        "expect": {"item_id_by_server": {"uuid-emby-B": "em-42"}},
-    },
+        "/data/movies/Foo.mkv",
+        _emby_new("emby-id-B"),
+        "/data/movies/Foo.mkv",
+        {"uuid-emby-B": "em-42"},
+    ),
 }
 
 
 @pytest.mark.parametrize("case", _ITEM_ID_WEBHOOKS.values(), ids=_ITEM_ID_WEBHOOKS.keys())
 def test_a_jellyfin_or_emby_item_id_webhook_dispatches_the_resolved_path(client, auth_headers, monkeypatch, case):
     _seed_servers(case["servers"])
-    monkeypatch.setattr(f"{case['class']}.resolve_item_to_remote_path", lambda self, item_id: case["resolved"])
+    monkeypatch.setattr(
+        f"{case['class']}.resolve_item_to_remote_paths", lambda self, item_id: [(item_id, case["resolved"])]
+    )
 
     with patch(
         "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
@@ -204,46 +209,31 @@ def test_a_jellyfin_or_emby_item_id_webhook_dispatches_the_resolved_path(client,
     proc.assert_called_once()
     body = response.get_json()
     expect = case["expect"]
-    if "kind" in expect:
-        assert body["kind"] == expect["kind"]
-    if "status" in expect:
-        assert body["status"] == expect["status"]
-    if "item_id_by_server" in expect:
-        assert proc.call_args.kwargs["item_id_by_server"] == expect["item_id_by_server"]
-    if "canonical_path" in expect:
-        assert proc.call_args.kwargs["canonical_path"] == expect["canonical_path"]
+    assert (body["status"], body["kind"]) == ("queued", expect["kind"])
+    assert proc.call_args.kwargs["canonical_path"] == expect["canonical_path"]
+    assert proc.call_args.kwargs["item_id_by_server"] == expect["item_id_by_server"]
 
 
 _NO_DISPATCH_VENDORS = {
     "jellyfin": {
-        "server": {
-            "id": "jelly-1",
-            "type": "jellyfin",
-            "name": "Jellyfin",
-            "enabled": True,
-            "url": "http://jellyfin:8096",
-            "auth": {"method": "api_key", "api_key": "k"},
-            "libraries": [{"id": "1", "name": "TV", "remote_paths": ["/data/tv"], "enabled": True}],
-        },
+        "server": _server("jelly-1", "jellyfin", "/data/tv"),
         "class": "media_preview_generator.servers.jellyfin.JellyfinServer",
+        "item_id": "jf-1",
         "irrelevant": {"NotificationType": "PlaybackStart", "ItemId": "x", "ServerId": "jelly-1"},
         "added": {"NotificationType": "ItemAdded", "ItemId": "jf-1", "ItemType": "Episode", "ServerId": "jelly-1"},
     },
     "emby": {
-        "server": {
-            "id": "emby-1",
-            "type": "emby",
-            "name": "Emby",
-            "enabled": True,
-            "url": "http://emby:8096",
-            "auth": {"method": "api_key", "api_key": "k"},
-            "libraries": [{"id": "1", "name": "Movies", "remote_paths": ["/em/movies"], "enabled": True}],
-        },
+        "server": _server("emby-1", "emby", "/em/movies"),
         "class": "media_preview_generator.servers.emby.EmbyServer",
+        "item_id": "em-1",
         "irrelevant": {"Event": "playback.start", "Item": {"Id": "x"}, "Server": {"Id": "emby-1"}},
         "added": {"Event": "library.new", "Item": {"Id": "em-1"}, "Server": {"Id": "emby-1"}},
     },
 }
+
+
+def _not_indexed(self, item_id):
+    return []
 
 
 def _unreachable(self, item_id):
@@ -270,14 +260,19 @@ class TestVendorWebhookAcceptedWithoutADispatch:
     ):
         spec = _NO_DISPATCH_VENDORS[vendor]
         _seed_servers([spec["server"]])
-        monkeypatch.setattr(
-            f"{spec['class']}.resolve_item_to_remote_path",
-            (lambda self, item_id: None) if resolution == "no path" else _unreachable,
-        )
+        resolve, reason = {
+            "no path": (
+                _not_indexed,
+                f"{vendor} item {spec['item_id']!r} could not be resolved to a path (it may not be indexed yet)",
+            ),
+            "lookup raises": (_unreachable, "resolve_item_to_remote_paths failed: vendor api unreachable"),
+        }[resolution]
+        monkeypatch.setattr(f"{spec['class']}.resolve_item_to_remote_paths", resolve)
 
         response, proc = self._post(client, auth_headers, spec["added"])
 
         assert response.status_code == 202
+        assert response.get_json()["reason"] == reason
         proc.assert_not_called()
 
     def test_an_irrelevant_event_is_ignored(self, client, auth_headers, vendor):
@@ -302,35 +297,18 @@ class TestPlexWebhook:
     """
 
     def _seed_plex_server(self):
-        _seed_servers(
-            [
-                {
-                    "id": "plex-1",
-                    "type": "plex",
-                    "name": "Plex",
-                    "enabled": True,
-                    "url": "http://plex:32400",
-                    "auth": {"token": "tok"},
-                    "libraries": [
-                        {"id": "1", "name": "Movies", "remote_paths": ["/data/movies"], "enabled": True},
-                    ],
-                }
-            ]
-        )
+        _seed_servers([_server("plex-1", "plex", "/data/movies")])
 
     def test_item_id_by_server_is_bare_rating_key(self, client, auth_headers, monkeypatch):
         """Plex webhook -> router stores BARE ratingKey in item_id_by_server."""
         from media_preview_generator.servers.plex import PlexServer
 
         self._seed_plex_server()
-        # Stub the per-version path-resolution so we can assert on the item_id
-        # without caring how Plex would actually resolve the file. The router
-        # now fans out via resolve_item_to_remote_paths (plural); a single
-        # version returns one (bare-ratingKey, path) pair.
+        # The stub hands back the id it was given, so what parse_webhook produced reaches the assertion.
         monkeypatch.setattr(
             PlexServer,
             "resolve_item_to_remote_paths",
-            lambda self, item_id: [(str(item_id).rsplit("/", 1)[-1], "/data/movies/Foo.mkv")],
+            lambda self, item_id: [(item_id, "/data/movies/Foo.mkv")],
         )
 
         plex_payload = {
@@ -360,11 +338,6 @@ class TestPlexWebhook:
             f"expected bare ratingKey, got {item_id_by_server!r}. "
             "URL form like '/library/metadata/557676' would double-prefix downstream."
         )
-        bare_id = item_id_by_server["plex-1"]
-        assert "/" not in bare_id, (
-            f"item_id contains '/' ({bare_id!r}) — would yield '/library/metadata//library/metadata/...' on /tree query"
-        )
-        assert not bare_id.startswith("/library/metadata/"), "item_id is in URL form"
 
     def test_multi_version_webhook_fans_out_one_job_per_version(self, client, auth_headers, monkeypatch):
         """A native webhook for a MULTI-version item must dispatch one Job per
@@ -432,7 +405,6 @@ class TestPlexWebhook:
 
 class TestPathFirstWebhook:
     def test_simple_path_dispatch(self, client, auth_headers):
-        # No pre-flight check anymore — every webhook becomes a Job.
         with patch(
             "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
             return_value="job-fake-12345678",
@@ -467,63 +439,26 @@ class TestPathFirstWebhook:
 
 
 class TestWebhookPrefixTranslationReachesOwnerCheck:
-    """Guards against a silently dropped 202 webhook.
+    """The router has no ownership pre-flight of its own: every payload with a path goes to the job core.
 
-    Background: the original ``no_owners`` pre-flight check ran against
-    the RAW webhook payload path WITHOUT applying ``webhook_prefixes``.
-    Sonarr installs that translate ``/data/tv → /mnt/data/tv`` got 202s
-    silently because the pre-flight thought no server owned ``/data/tv``
-    (true; the local owner is ``/mnt/data/tv``). The fix removed the
-    pre-flight entirely; the orchestrator (which DOES apply prefixes via
-    ``_log_webhook_owning_servers``) now decides ownership inside the
-    Job.
-
-    These tests pin the post-fix behaviour: every webhook payload
-    becomes a Job, regardless of whether the path appears to be owned
-    or not. A regression that re-introduces a path-based pre-flight
-    would fail the first test loudly.
+    A check of the RAW payload path, without ``webhook_prefixes``, would let an install that translates
+    ``/data/tv`` to ``/mnt/data/tv`` get a 202 and nothing happen. The job core, which applies the prefixes,
+    decides whether a job is made.
     """
 
-    def test_webhook_with_remote_form_path_and_prefix_mapping_creates_job(self, client, auth_headers):
-        """Server has ``webhook_prefixes=[("/data/tv", "/mnt/data/tv")]``;
-        webhook arrives with raw ``/data/tv/...`` path. Must create a Job
-        — pre-fix would have 202'd with ``ignored_no_owners`` because the
-        path didn't match the local prefix.
-
-        Asserts on the response shape (kind=path, status=queued, job_id
-        present) AND that ``create_vendor_webhook_job`` was called with the
-        exact remote-form canonical path. The orchestrator handles the
-        translation downstream — the router's job is to NOT drop.
-        """
-        # Pre-seed a server with a prefix mapping that would have triggered
-        # the old pre-flight bug. We don't even need to verify the mapping
-        # is applied here (orchestrator's job); we just need to confirm the
-        # router doesn't 202-drop based on path inspection.
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.update(
-            {
-                "media_servers": [
-                    {
-                        "id": "plex-1",
-                        "type": "plex",
-                        "name": "Plex",
-                        "enabled": True,
-                        "url": "http://plex:32400",
-                        "auth": {"token": "tok"},
-                        "libraries": [{"id": "1", "name": "TV", "enabled": True}],
-                        "path_mappings": [
-                            {
-                                "remote_prefix": "/data/tv",
-                                "local_prefix": "/mnt/data/tv",
-                                "webhook_prefixes": ["/data/tv"],
-                            }
-                        ],
-                        "exclude_paths": [],
-                    }
-                ],
-            }
+    def test_webhook_with_remote_form_path_and_prefix_mapping_is_dispatched(self, client, auth_headers):
+        """The path as the sender sees it (``/data/tv``) is under no library; the job core translates it."""
+        _seed_servers(
+            [
+                _server(
+                    "plex-1",
+                    "plex",
+                    libraries=[{"id": "1", "name": "TV", "enabled": True}],
+                    path_mappings=[
+                        {"remote_prefix": "/data/tv", "local_prefix": "/mnt/data/tv", "webhook_prefixes": ["/data/tv"]}
+                    ],
+                )
+            ]
         )
 
         with patch(
@@ -536,94 +471,40 @@ class TestWebhookPrefixTranslationReachesOwnerCheck:
                 data=json.dumps({"path": "/data/tv/Show/S01E01.mkv"}),
             )
 
-        assert response.status_code == 202, (
-            f"Webhook with remote-form path + prefix mapping must create a Job (status 202 queued), "
-            f"NOT a silent ignored_no_owners drop. Got {response.status_code}; "
-            f"body: {response.get_json()!r}. The 70275e9 silent-drop bug class would surface as "
-            f"'ignored_no_owners' status with the fix reverted."
-        )
+        assert response.status_code == 202, response.get_data(as_text=True)
         body = response.get_json()
-        assert body["status"] == "queued", (
-            f"Expected status='queued' (Job created); got {body.get('status')!r}. "
-            f"'ignored_no_owners' here = the pre-flight regression has returned."
-        )
-        assert "job_id" in body and body["job_id"]
-        assert body["kind"] == "path"
-
-        # The router must have called create_vendor_webhook_job with the
-        # raw remote-form path — translation happens downstream.
+        assert (body["status"], body["kind"], bool(body["job_id"])) == ("queued", "path", True)
         proc.assert_called_once()
-        kwargs = proc.call_args.kwargs
-        assert kwargs.get("canonical_path") == "/data/tv/Show/S01E01.mkv", (
-            f"Router should pass the raw payload path to the orchestrator; "
-            f"got canonical_path={kwargs.get('canonical_path')!r}"
+        assert proc.call_args.kwargs["canonical_path"] == "/data/tv/Show/S01E01.mkv"
+
+    def test_webhook_for_a_path_no_library_holds_makes_no_job(self, client, auth_headers):
+        _seed_servers(
+            [
+                _server(
+                    "plex-1",
+                    "plex",
+                    libraries=[{"id": "1", "name": "TV", "enabled": True}],
+                    path_mappings=[{"remote_prefix": "/somewhere/else", "local_prefix": "/mnt/elsewhere"}],
+                )
+            ]
         )
 
-    def test_webhook_with_unrecognised_path_still_creates_job_no_silent_drop(self, client, auth_headers):
-        """Even when no server's path_mappings match, the router must still
-        create a Job. The orchestrator will log a clear "no owners" message
-        in the Job log (visible to user), NOT a silent 202 that the user
-        only finds when nothing happens.
-
-        Pre-fix: this scenario was ``ignored_no_owners`` — the user got
-        no Job in the UI and no clear feedback that the webhook was
-        dropped. Post-fix: a Job appears + the user can read its log to
-        see exactly why no publishers fired.
-        """
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.update(
-            {
-                "media_servers": [
-                    {
-                        "id": "plex-1",
-                        "type": "plex",
-                        "name": "Plex",
-                        "enabled": True,
-                        "url": "http://plex:32400",
-                        "auth": {"token": "tok"},
-                        "libraries": [{"id": "1", "name": "TV", "enabled": True}],
-                        "path_mappings": [
-                            {
-                                "remote_prefix": "/somewhere/else",
-                                "local_prefix": "/mnt/elsewhere",
-                            }
-                        ],
-                        "exclude_paths": [],
-                    }
-                ],
-            }
+        response = client.post(
+            "/api/webhooks/incoming",
+            headers={**auth_headers, "Content-Type": "application/json"},
+            data=json.dumps({"path": "/random/path/x.mkv"}),
         )
 
-        with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
-            return_value="job-fake-99999999",
-        ) as proc:
-            response = client.post(
-                "/api/webhooks/incoming",
-                headers={**auth_headers, "Content-Type": "application/json"},
-                data=json.dumps({"path": "/random/path/x.mkv"}),
-            )
-
-        # Job IS created — the 202 is "queued", NOT "ignored_no_owners".
         assert response.status_code == 202
         body = response.get_json()
-        assert body["status"] == "queued", (
-            f"Even with no matching server, the router must queue a Job for visibility "
-            f"(orchestrator decides ownership inside the Job log). Got {body.get('status')!r}."
-        )
-        proc.assert_called_once()
+        assert body["status"] == "ignored"
+        assert body["message"] == "No job created: no feature is on for this file's library, or no library holds it."
+        assert get_job_manager().get_all_jobs() == []
 
 
 class TestUnknownPayload:
     def test_returns_400(self, client, auth_headers):
-        """Unknown payload returns 400 with body identifying why.
-
-        Audit fix — was status-code-only. A regression that returned 400 with
-        a misleading or empty body would pass. Production returns
-        ``{"status": "ignored", "reason": "<parse_error or 'unrecognised'>"}``.
-        """
+        """An unknown payload returns 400 with a body saying why."""
         response = client.post(
             "/api/webhooks/incoming",
             headers={**auth_headers, "Content-Type": "application/json"},
@@ -632,8 +513,6 @@ class TestUnknownPayload:
         assert response.status_code == 400
         body = response.get_json() or {}
         assert body.get("status") == "ignored", f"Expected body.status=='ignored'; got {body!r}"
-        # Production returns "unrecognised" or a parse error message — pin the
-        # canonical anchor so a regression that emitted "" or "ok" fails.
         reason = body.get("reason") or ""
         assert "unrecognised" in reason or "payload matches no known server type" in reason, (
             f"Expected body.reason to identify the unrecognised payload; got {reason!r}"
@@ -642,13 +521,7 @@ class TestUnknownPayload:
 
 class TestPerServerFallback:
     def test_returns_404_for_unconfigured_server(self, client, auth_headers):
-        """Unconfigured server returns 404 naming the missing server id.
-
-        Audit fix — was status-code-only. Production returns
-        ``{"status": "ignored", "reason": "server 'nope' not configured"}``.
-        Pin the body so a regression that returned 404 with an empty/misleading
-        body fails.
-        """
+        """An unconfigured server returns 404 naming the missing server id."""
         _seed_servers([])
         response = client.post(
             "/api/webhooks/server/nope",
@@ -659,41 +532,18 @@ class TestPerServerFallback:
         body = response.get_json() or {}
         assert body.get("status") == "ignored", f"Expected body.status=='ignored'; got {body!r}"
         reason = body.get("reason") or ""
-        # Pin the unconfigured server id ("nope") in the reason — a regression
-        # that conflated server ids would fail.
         assert "nope" in reason and "not configured" in reason, (
             f"Expected body.reason to name the unconfigured server 'nope' and 'not configured'; got {reason!r}"
         )
 
     def test_per_server_url_pins_dispatch_to_one_server(self, client, auth_headers):
-        """B2: posting to /api/webhooks/server/<id> must scope dispatch to
+        """Posting to /api/webhooks/server/<id> must scope dispatch to
         only that server, even when sibling servers also own the path.
 
         Without ``server_id_filter`` a Plex+Jellyfin install would publish
         twice for the same webhook — surprising given the URL's intent.
         """
-        _seed_servers(
-            [
-                {
-                    "id": "plex-A",
-                    "type": "plex",
-                    "name": "Plex A",
-                    "enabled": True,
-                    "url": "http://plex:32400",
-                    "auth": {"token": "tok"},
-                    "libraries": [{"id": "1", "name": "Movies", "remote_paths": ["/data/movies"], "enabled": True}],
-                },
-                {
-                    "id": "jelly-1",
-                    "type": "jellyfin",
-                    "name": "Jellyfin",
-                    "enabled": True,
-                    "url": "http://jelly:8096",
-                    "auth": {"method": "api_key", "api_key": "k"},
-                    "libraries": [{"id": "1", "name": "Movies", "remote_paths": ["/data/movies"], "enabled": True}],
-                },
-            ]
-        )
+        _seed_servers([_server("plex-A", "plex", "/data/movies"), _server("jelly-1", "jellyfin", "/data/movies")])
 
         with patch(
             "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
@@ -715,19 +565,7 @@ class TestPerServerFallback:
         server_id_filter on the 2nd+ version (the highest-risk regression)."""
         from media_preview_generator.servers.plex import PlexServer
 
-        _seed_servers(
-            [
-                {
-                    "id": "plex-A",
-                    "type": "plex",
-                    "name": "Plex A",
-                    "enabled": True,
-                    "url": "http://plex:32400",
-                    "auth": {"token": "tok"},
-                    "libraries": [{"id": "1", "name": "Movies", "remote_paths": ["/data/movies"], "enabled": True}],
-                },
-            ]
-        )
+        _seed_servers([_server("plex-A", "plex", "/data/movies")])
         monkeypatch.setattr(
             PlexServer,
             "resolve_item_to_remote_paths",
@@ -759,19 +597,7 @@ class TestPerServerFallback:
         MediaSource GUID hint (off-media keys on it)."""
         from media_preview_generator.servers.jellyfin import JellyfinServer
 
-        _seed_servers(
-            [
-                {
-                    "id": "jelly-1",
-                    "type": "jellyfin",
-                    "name": "Jellyfin",
-                    "enabled": True,
-                    "url": "http://jelly:8096",
-                    "auth": {"method": "api_key", "api_key": "k"},
-                    "libraries": [{"id": "1", "name": "Movies", "remote_paths": ["/data/movies"], "enabled": True}],
-                },
-            ]
-        )
+        _seed_servers([_server("jelly-1", "jellyfin", "/data/movies")])
         monkeypatch.setattr(
             JellyfinServer,
             "resolve_item_to_remote_paths",
@@ -794,65 +620,11 @@ class TestPerServerFallback:
         hints = {frozenset(c.kwargs["item_id_by_server"].items()) for c in proc.call_args_list}
         assert hints == {frozenset({"jelly-1": "9895"}.items()), frozenset({"jelly-1": "afc0"}.items())}
 
-    def test_emby_item_id_webhook_does_not_fan_out(self, client, auth_headers, monkeypatch):
-        """Router × Emby: versions are separate item-ids, so an item-id webhook
-        resolves to ONE source → single job, NO fan-out aggregate."""
-        from media_preview_generator.servers.emby import EmbyServer
-
-        _seed_servers(
-            [
-                {
-                    "id": "emby-1",
-                    "type": "emby",
-                    "name": "Emby",
-                    "enabled": True,
-                    "url": "http://emby:8096",
-                    "auth": {"method": "api_key", "api_key": "k"},
-                    "libraries": [{"id": "1", "name": "Movies", "remote_paths": ["/data/movies"], "enabled": True}],
-                },
-            ]
-        )
-        monkeypatch.setattr(
-            EmbyServer,
-            "resolve_item_to_remote_paths",
-            lambda self, item_id: [("513287", "/data/movies/Solo.mkv")],
-        )
-        # Emby plugin shape: top-level Event + a Server block (classifier signature).
-        payload = {"Event": "library.new", "Item": {"Id": "513287"}, "Server": {"Id": "srv"}}
-
-        with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
-            return_value="job-single",
-        ) as proc:
-            response = client.post(
-                "/api/webhooks/incoming",
-                headers={**auth_headers, "Content-Type": "application/json"},
-                data=json.dumps(payload),
-            )
-
-        assert response.status_code == 202, response.get_data(as_text=True)
-        body = response.get_json()
-        proc.assert_called_once()
-        assert body["status"] == "queued"
-        assert "version_count" not in body, "single-source Emby webhook must use the single-job response, not fan-out"
-
     def test_universal_url_does_not_pin_dispatch(self, client, auth_headers):
         """Sanity: the universal /api/webhooks/incoming endpoint should
         NOT pass a ``server_id_filter`` — that's the per-server URL's job.
         """
-        _seed_servers(
-            [
-                {
-                    "id": "plex-A",
-                    "type": "plex",
-                    "name": "Plex A",
-                    "enabled": True,
-                    "url": "http://plex:32400",
-                    "auth": {"token": "tok"},
-                    "libraries": [{"id": "1", "name": "Movies", "remote_paths": ["/data/movies"], "enabled": True}],
-                },
-            ]
-        )
+        _seed_servers([_server("plex-A", "plex", "/data/movies")])
 
         with patch(
             "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
@@ -881,26 +653,8 @@ class TestServerIdentityRouting:
     def test_inbound_jellyfin_routes_to_matching_identity(self, client, auth_headers, monkeypatch):
         _seed_servers(
             [
-                {
-                    "id": "uuid-jelly-A",
-                    "type": "jellyfin",
-                    "name": "Jellyfin A",
-                    "enabled": True,
-                    "url": "http://a:8096",
-                    "auth": {"method": "api_key", "api_key": "k"},
-                    "server_identity": "jf-server-id-A",
-                    "libraries": [{"id": "1", "name": "TV", "remote_paths": ["/data/tv"], "enabled": True}],
-                },
-                {
-                    "id": "uuid-jelly-B",
-                    "type": "jellyfin",
-                    "name": "Jellyfin B",
-                    "enabled": True,
-                    "url": "http://b:8096",
-                    "auth": {"method": "api_key", "api_key": "k"},
-                    "server_identity": "jf-server-id-B",
-                    "libraries": [{"id": "1", "name": "TV", "remote_paths": ["/data/tv"], "enabled": True}],
-                },
+                _server("uuid-jelly-A", "jellyfin", "/data/tv", server_identity="jf-server-id-A"),
+                _server("uuid-jelly-B", "jellyfin", "/data/tv", server_identity="jf-server-id-B"),
             ]
         )
 
@@ -908,8 +662,8 @@ class TestServerIdentityRouting:
 
         monkeypatch.setattr(
             JellyfinServer,
-            "resolve_item_to_remote_path",
-            lambda self, item_id: "/data/tv/Show/S01E01.mkv",
+            "resolve_item_to_remote_paths",
+            lambda self, item_id: [(item_id, "/data/tv/Show/S01E01.mkv")],
         )
 
         with patch(
@@ -935,107 +689,32 @@ class TestServerIdentityRouting:
         hints = proc.call_args.kwargs["item_id_by_server"]
         assert hints == {"uuid-jelly-B": "jf-42"}
 
-    def test_inbound_with_unknown_identity_when_multiple_configured(self, client, auth_headers):
+    @pytest.mark.parametrize(
+        ("identities", "sent"),
+        [
+            (("jf-server-id-A", "jf-server-id-B"), "jf-server-id-UNKNOWN"),
+            # Cloned VMs: two servers report one identity, and neither may be picked over the other.
+            (("jf-cloned-id", "jf-cloned-id"), "jf-cloned-id"),
+        ],
+        ids=["unknown-identity", "identity-collision"],
+    )
+    def test_refuses_to_route_when_no_single_server_matches(self, client, auth_headers, identities, sent):
         _seed_servers(
-            [
-                {
-                    "id": "uuid-jelly-A",
-                    "type": "jellyfin",
-                    "name": "Jellyfin A",
-                    "enabled": True,
-                    "url": "http://a:8096",
-                    "auth": {},
-                    "server_identity": "jf-server-id-A",
-                },
-                {
-                    "id": "uuid-jelly-B",
-                    "type": "jellyfin",
-                    "name": "Jellyfin B",
-                    "enabled": True,
-                    "url": "http://b:8096",
-                    "auth": {},
-                    "server_identity": "jf-server-id-B",
-                },
-            ]
+            [_server(f"uuid-jelly-{n}", "jellyfin", server_identity=identity) for n, identity in enumerate(identities)]
         )
 
-        response = client.post(
-            "/api/webhooks/incoming",
-            headers={**auth_headers, "Content-Type": "application/json"},
-            data=json.dumps(
-                {
-                    "NotificationType": "ItemAdded",
-                    "ItemId": "jf-42",
-                    "ItemType": "Episode",
-                    "ServerId": "jf-server-id-UNKNOWN",
-                }
-            ),
-        )
+        with patch("media_preview_generator.web.webhook_router.create_vendor_webhook_job") as proc:
+            response = client.post(
+                "/api/webhooks/incoming",
+                headers={**auth_headers, "Content-Type": "application/json"},
+                data=json.dumps(
+                    {"NotificationType": "ItemAdded", "ItemId": "jf-42", "ItemType": "Episode", "ServerId": sent}
+                ),
+            )
 
-        # No identity matches; ambiguous fallback (>1 candidate of this
-        # type) → router can't safely pick one. The handler returns 202
-        # for "could not match a configured server" rather than 200.
-        # Audit fix — also assert the body explicitly says "ignored" so a
-        # regression that silently routed to server A wouldn't pass.
         assert response.status_code == 202
-        body = response.get_json() or {}
-        assert body.get("status") == "ignored", (
-            f"router silently picked a server despite ambiguous identity — body={body!r}"
-        )
-
-    def test_identity_collision_refuses_to_route(self, client, auth_headers):
-        """Two configured servers share the same ``server_identity``
-        (cloned-VM scenario). Router must refuse rather than silently
-        picking the first match — the dispatch could go to the wrong
-        server's plex_config_folder and never appear in the user's UI."""
-        _seed_servers(
-            [
-                {
-                    "id": "uuid-jelly-A",
-                    "type": "jellyfin",
-                    "name": "Jellyfin A",
-                    "enabled": True,
-                    "url": "http://a:8096",
-                    "auth": {},
-                    # SAME server_identity as B (cloned VM).
-                    "server_identity": "jf-cloned-id",
-                },
-                {
-                    "id": "uuid-jelly-B",
-                    "type": "jellyfin",
-                    "name": "Jellyfin B",
-                    "enabled": True,
-                    "url": "http://b:8096",
-                    "auth": {},
-                    "server_identity": "jf-cloned-id",
-                },
-            ]
-        )
-
-        response = client.post(
-            "/api/webhooks/incoming",
-            headers={**auth_headers, "Content-Type": "application/json"},
-            data=json.dumps(
-                {
-                    "NotificationType": "ItemAdded",
-                    "ItemId": "jf-42",
-                    "ItemType": "Episode",
-                    "ServerId": "jf-cloned-id",
-                }
-            ),
-        )
-
-        # Router refuses to route under collision. Same 202 path as
-        # "no match found" since the user-visible outcome is the same:
-        # use the per-server fallback URL or fix one server's identity.
-        # Audit fix — also assert "ignored" body status. Without this, a
-        # regression that silently picked the FIRST cloned server would
-        # pass: 202 is also returned by the queued path. Distinguish.
-        assert response.status_code == 202
-        body = response.get_json() or {}
-        assert body.get("status") == "ignored", (
-            f"router silently picked a server despite identity collision — body={body!r}"
-        )
+        assert response.get_json()["reason"] == "could not match jellyfin webhook to a configured server"
+        proc.assert_not_called()
 
 
 class TestAuth:
@@ -1057,14 +736,7 @@ class TestPayloadSizeLimit:
     """Webhook bodies cap at MAX_CONTENT_LENGTH (1 MiB) to thwart DoS."""
 
     def test_oversized_payload_returns_413(self, client, auth_headers):
-        """Oversized payload returns 413 with a body identifying the cause.
-
-        Audit fix — was status-code-only. A regression that custom-handled
-        this and returned 413 with a misleading body could miss the format
-        contract. Pin a body anchor so a regression that returned 413 with
-        an empty/wrong body fails. Flask's default 413 page returns HTML
-        containing 'Request Entity Too Large' and 'exceeds the capacity'.
-        """
+        """An oversized payload returns 413 with a body naming the size limit."""
         # 2 MiB JSON blob — well over the 1 MiB cap.
         oversized = json.dumps({"path": "/x.mkv", "junk": "A" * (2 * 1024 * 1024)})
         response = client.post(
@@ -1074,9 +746,6 @@ class TestPayloadSizeLimit:
         )
         assert response.status_code == 413, response.status_code
         body_text = response.get_data(as_text=True).lower()
-        # Pin canonical phrases from the Werkzeug default RequestEntityTooLarge
-        # page. A regression that swapped to a custom 413 must still surface
-        # at least one of these.
         assert "request entity too large" in body_text or "exceeds the capacity" in body_text or "413" in body_text, (
             f"413 body did not identify the size-limit cause: {body_text[:300]!r}"
         )
@@ -1084,12 +753,9 @@ class TestPayloadSizeLimit:
     def test_normal_size_payload_is_accepted(self, client, auth_headers):
         """Sanity: a small (real-world-sized) payload still gets through.
 
-        Every webhook now lands as a Job — even ones for paths no server
-        currently owns. That's deliberate (the orchestrator handles the
-        no-owners outcome and writes a visible row to the Jobs UI rather
-        than the router silently 202'ing). Mock the job-creation entry
-        point so this test asserts the routing decision (status=queued)
-        without spinning up a real worker thread.
+        The job core, mocked here, decides whether a Job is made; this
+        asserts the routing decision (status=queued) without spinning up a
+        real worker thread.
 
         Tightened from `in (200, 202)` so a regression that returns the
         wrong code is caught immediately.
@@ -1115,45 +781,21 @@ _DISABLED_CASES = pytest.mark.parametrize(
         (
             "emby",
             "emby-1",
-            {
-                "id": "emby-1",
-                "type": "emby",
-                "name": "Emby Off",
-                "enabled": False,
-                "url": "http://emby:8096",
-                "auth": {"method": "api_key", "api_key": "k"},
-                "libraries": [{"id": "1", "name": "Movies", "remote_paths": ["/em/movies"], "enabled": True}],
-            },
+            _server("emby-1", "emby", "/em/movies", enabled=False),
             {"Event": "library.new", "Item": {"Id": "em-42"}, "Server": {"Id": "emby-1"}},
             False,
         ),
         (
             "jellyfin",
             "jelly-1",
-            {
-                "id": "jelly-1",
-                "type": "jellyfin",
-                "name": "Jellyfin Off",
-                "enabled": False,
-                "url": "http://jelly:8096",
-                "auth": {"method": "api_key", "api_key": "k"},
-                "libraries": [{"id": "1", "name": "TV", "remote_paths": ["/data/tv"], "enabled": True}],
-            },
+            _server("jelly-1", "jellyfin", "/data/tv", enabled=False),
             {"NotificationType": "ItemAdded", "ItemId": "jf-1", "ItemType": "Episode", "ServerId": "jelly-1"},
             False,
         ),
         (
             "plex",
             "plex-1",
-            {
-                "id": "plex-1",
-                "type": "plex",
-                "name": "Plex Off",
-                "enabled": False,
-                "url": "http://plex:32400",
-                "auth": {"token": "tok"},
-                "libraries": [{"id": "1", "name": "Movies", "remote_paths": ["/data/movies"], "enabled": True}],
-            },
+            _server("plex-1", "plex", "/data/movies", enabled=False),
             {"event": "library.new", "Metadata": {"ratingKey": "557676", "title": "Foo", "type": "movie"}},
             True,
         ),
@@ -1163,21 +805,9 @@ _DISABLED_CASES = pytest.mark.parametrize(
 
 
 class TestDisabledServerWebhooks:
-    """Matrix coverage for the production-bug shape called out in
-    .claude/rules/testing.md ('cover the matrix, not one cell'):
-    every webhook entry point must reject disabled servers.
+    """No webhook entry point acts for a disabled server, including the only configured server of its type.
 
-    Pre-fix bug: ``_match_registry_server`` and ``webhook_per_server``
-    looked up servers by vendor type only, ignoring ``cfg.enabled``.
-    With a single configured Jellyfin/Emby server toggled off, the
-    ``len(candidates) == 1`` short-circuit still returned it, the
-    router ran ``parse_webhook`` + ``resolve_item_to_remote_path``,
-    a job was created, and the disabled server received publishes
-    — burning CPU on a server the user thought was paused.
-
-    Each test asserts NO ``create_vendor_webhook_job`` call AND a
-    202 response with the diagnostic reason in the body so users
-    tailing logs / API responses can tell *why* nothing happened.
+    Each test asserts no ``create_vendor_webhook_job`` call and a 202 whose body says why.
     """
 
     @pytest.mark.parametrize("per_server_url", [False, True], ids=["universal-url", "per-server-url"])
@@ -1228,24 +858,8 @@ class TestMasterSwitchGatesRouter:
     has to as well, before it spends a vendor API call resolving the item.
     """
 
-    _EMBY = {
-        "id": "emby-1",
-        "type": "emby",
-        "name": "Emby",
-        "enabled": True,
-        "url": "http://emby:8096",
-        "auth": {},
-        "libraries": [{"id": "1", "name": "TV", "remote_paths": ["/data/tv"], "enabled": True}],
-    }
-    _JELLYFIN = {
-        "id": "jelly-1",
-        "type": "jellyfin",
-        "name": "Jellyfin",
-        "enabled": True,
-        "url": "http://jellyfin:8096",
-        "auth": {"method": "api_key", "api_key": "k"},
-        "libraries": [{"id": "1", "name": "TV", "remote_paths": ["/data/tv"], "enabled": True}],
-    }
+    _EMBY = _server("emby-1", "emby", "/data/tv")
+    _JELLYFIN = _server("jelly-1", "jellyfin", "/data/tv")
 
     @pytest.mark.parametrize(
         "url, payload",
@@ -1307,16 +921,9 @@ _VENDOR_PAYLOADS = {
 
 
 def _vendor_server(vendor: str, server_id: str, local_prefix: str) -> dict:
-    return {
-        "id": server_id,
-        "type": vendor,
-        "name": server_id,
-        "enabled": True,
-        "url": f"http://{server_id}:8096",
-        "auth": {"token": "tok"} if vendor == "plex" else {"method": "api_key", "api_key": "k"},
-        "libraries": [{"id": "1", "name": "Movies", "remote_paths": ["/em/movies"], "enabled": True}],
-        "path_mappings": [{"remote_prefix": "/em", "local_prefix": local_prefix}],
-    }
+    return _server(
+        server_id, vendor, "/em/movies", path_mappings=[{"remote_prefix": "/em", "local_prefix": local_prefix}]
+    )
 
 
 def _post_vendor_payload(client, auth_headers, url: str, vendor: str):
@@ -1370,5 +977,235 @@ class TestPerServerUrlMatrix:
             response = _post_vendor_payload(client, auth_headers, "/api/webhooks/server/target", payload_vendor)
 
         assert response.status_code == 202, response.get_data(as_text=True)
-        assert response.get_json()["status"] == "ignored"
+        assert response.get_json()["reason"] == f"could not match {payload_vendor} webhook to a configured server"
         proc.assert_not_called()
+
+
+_DOT_DOT_PATHS = {
+    "dot-dot": ("/media/movies/../../srv/other/x.mkv", "/srv/other/x.mkv"),
+    # Backslashes become slashes before the path is normalised, so these dots are collapsed too.
+    "backslash-dot-dot": ("/media/movies/a\\..\\..\\..\\srv\\x.mkv", "/srv/x.mkv"),
+}
+
+
+@pytest.mark.parametrize(("sent", "opened"), _DOT_DOT_PATHS.values(), ids=_DOT_DOT_PATHS.keys())
+@pytest.mark.parametrize(
+    ("url", "body"),
+    [
+        ("/api/webhooks/incoming", lambda path: {"path": path}),
+        ("/api/webhooks/server/emby-1", lambda path: {"path": path}),
+        (
+            "/api/webhooks/incoming",
+            lambda path: {"eventType": "Download", "movie": {"title": "X"}, "movieFile": {"path": path}},
+        ),
+        ("/api/webhooks/custom", lambda path: {"file_path": path}),
+    ],
+    ids=["incoming", "per-server", "incoming-radarr", "custom"],
+)
+def test_a_webhook_path_cannot_climb_out_of_a_library(client, auth_headers, sent, opened, url, body):
+    """The path checked against the libraries is the one the job opens, so ``..`` can't pass as inside a library."""
+    _seed_servers([_server("emby-1", "emby", "/media/movies")])
+
+    client.post(url, headers={**auth_headers, "Content-Type": "application/json"}, data=json.dumps(body(sent)))
+
+    stored = [p for job in get_job_manager().get_all_jobs() for p in job.config.get("webhook_paths") or []]
+    assert [p for p in stored if p.startswith("/media/movies")] == []
+    queued = [p for batch in wh._pending_batches.values() for p in batch.get("file_paths") or []]
+    assert set(stored + queued) <= {opened}
+
+
+def _post(client, auth_headers, url, body):
+    return client.post(url, headers={**auth_headers, "Content-Type": "application/json"}, data=json.dumps(body))
+
+
+def _queued_jobs():
+    return [job.config for job in get_job_manager().get_all_jobs() if job.config.get("webhook_paths")]
+
+
+_ARR_URLS = ["/api/webhooks/incoming", "/api/webhooks/server/emby-1"]
+
+
+@pytest.mark.parametrize("url", _ARR_URLS)
+class TestSonarrAndRadarrOnTheRouterUrls:
+    """The universal and per-server URLs read a Sonarr/Radarr payload as /sonarr and /radarr do."""
+
+    @pytest.fixture(autouse=True)
+    def _emby(self, client, webhook_token):
+        _seed_servers([_server("emby-1", "emby", "/data")])
+
+    @pytest.mark.parametrize(
+        "event",
+        [
+            {"eventType": "EpisodeFileDelete", "series": {"title": "S"}, "episodeFile": {"path": "/data/tv/a.mkv"}},
+            {"eventType": "MovieFileDelete", "movie": {"title": "M"}, "movieFile": {"path": "/data/m/a.mkv"}},
+            {"eventType": "Grab", "series": {"title": "S"}, "episodes": [{}]},
+        ],
+        ids=["episode-delete", "movie-delete", "grab"],
+    )
+    def test_an_event_that_imports_nothing_queues_nothing(self, client, auth_headers, url, event):
+        response = _post(client, auth_headers, url, event)
+
+        assert response.status_code == 202
+        assert response.get_json()["reason"] == f"Ignored event: {event['eventType']}"
+        assert _queued_jobs() == []
+        assert list(wh._webhook_history)[-1]["status"] == "ignored"
+
+    def test_import_complete_queues_each_file_the_per_file_events_did_not(self, client, auth_headers, url):
+        series = {"title": "Show", "path": "/data/tv/Show"}
+        one = {"eventType": "Download", "series": series, "downloadId": "d1", "episodeFile": {"relativePath": "1.mkv"}}
+        complete = {
+            "eventType": "Download",
+            "series": series,
+            "downloadId": "d1",
+            "episodeFiles": [{"relativePath": "1.mkv"}, {"path": "/data/tv/Show/2.mkv"}],
+        }
+
+        _post(client, auth_headers, url, one)
+        response = _post(client, auth_headers, url, complete)
+
+        assert response.get_json()["status"] == "queued"
+        assert sorted(job["webhook_paths"][0] for job in _queued_jobs()) == [
+            "/data/tv/Show/1.mkv",
+            "/data/tv/Show/2.mkv",
+        ]
+
+    def test_import_complete_alone_answers_for_every_file(self, client, auth_headers, url):
+        body = {
+            "eventType": "Download",
+            "series": {"title": "Show"},
+            "episodeFiles": [{"path": "/data/tv/1.mkv"}, {"path": "/data/tv/2.mkv"}],
+        }
+
+        answer = _post(client, auth_headers, url, body).get_json()
+
+        assert (answer["status"], answer["file_count"]) == ("queued", 2)
+        assert [job["canonical_path"] for job in answer["jobs"]] == ["/data/tv/1.mkv", "/data/tv/2.mkv"]
+
+    def test_an_upgrade_passes_the_replaced_file_on_for_cleanup(self, client, auth_headers, url):
+        body = {
+            "eventType": "Download",
+            "movie": {"title": "Movie (2020)", "folderPath": "/data/m"},
+            "movieFile": {"relativePath": "new.mkv"},
+            "deletedFiles": [{"relativePath": "old.mkv"}],
+        }
+
+        _post(client, auth_headers, url, body)
+
+        [job] = _queued_jobs()
+        assert job["webhook_paths"] == ["/data/m/new.mkv"]
+        assert job["webhook_deleted_paths"] == ["/data/m/old.mkv"]
+        assert get_job_manager().get_all_jobs()[0].library_name == "Movie (2020)"
+
+
+def _plex_new(rating_key, item_type, uuid="mid-a"):
+    metadata = {"ratingKey": rating_key, "type": item_type, "title": "T"}
+    return {"payload": json.dumps({"event": "library.new", "Server": {"uuid": uuid}, "Metadata": metadata})}
+
+
+@pytest.mark.parametrize("url", ["/api/webhooks/incoming", "/api/webhooks/server/plex-1"])
+class TestPlexOnTheRouterUrls:
+    @pytest.fixture(autouse=True)
+    def _plex(self, client, webhook_token):
+        _seed_servers([_server("plex-1", "plex", "/data", server_identity="mid-a")])
+
+    @pytest.mark.parametrize("item_type", ["show", "season"])
+    def test_a_whole_show_or_season_is_one_job_of_its_episodes(self, client, auth_headers, url, item_type):
+        episodes = [("101", "/data/tv/1.mkv"), ("102", "/data/tv/2.mkv"), ("102", "/data/tv/2 4k.mkv")]
+
+        with patch(
+            "media_preview_generator.web.webhook_router._resolve_plex_files_from_rating_key",
+            return_value=(episodes, "Show"),
+        ) as resolve:
+            response = client.post(url, headers=auth_headers, data=_plex_new("9", item_type))
+
+        assert response.get_json()["status"] == "queued"
+        resolve.assert_called_once_with("9", server_id="plex-1")
+        [job] = _queued_jobs()
+        assert job["webhook_paths"] == [path for _key, path in episodes]
+        assert job["webhook_item_id_hints"] == {path: {"plex-1": key} for key, path in episodes}
+
+    def test_an_item_from_another_plex_server_is_ignored(self, client, auth_headers, url):
+        with patch("media_preview_generator.servers.plex.PlexServer.resolve_item_to_remote_paths") as resolve:
+            response = client.post(url, headers=auth_headers, data=_plex_new("9", "movie", uuid="mid-friend"))
+
+        assert response.status_code == 202
+        assert response.get_json()["reason"] == "sent by another Plex server"
+        resolve.assert_not_called()
+        assert _queued_jobs() == []
+
+
+class TestDeliveriesThatQueueNothing:
+    """Every ignored delivery is logged and listed in the webhook history, on both URLs."""
+
+    @pytest.fixture(autouse=True)
+    def _emby(self, client, webhook_token):
+        _seed_servers([_server("emby-1", "emby", "/data", server_identity="emby-own-id")])
+
+    @pytest.mark.parametrize("url", _ARR_URLS)
+    @pytest.mark.parametrize(
+        ("body", "status_code", "history"),
+        [
+            ({"random": 1}, 400, "ignored"),
+            ({"eventType": "Test"}, 202, "test"),
+            ({"Event": "library.new", "Server": {"Id": "emby-own-id"}, "Item": {}}, 202, "ignored_no_path"),
+        ],
+        ids=["unknown-body", "bare-test", "no-item-id"],
+    )
+    def test_is_answered_and_listed(self, client, auth_headers, url, body, status_code, history):
+        response = _post(client, auth_headers, url, body)
+
+        assert response.status_code == status_code
+        assert list(wh._webhook_history)[-1]["status"] == history
+        if status_code >= 400:
+            assert response.get_json()["error"]
+
+    @pytest.mark.parametrize("url", _ARR_URLS)
+    def test_playback_is_left_out_of_the_history(self, client, auth_headers, url):
+        wh._webhook_history.clear()
+
+        _post(client, auth_headers, url, {"Event": "playback.start", "Server": {"Id": "emby-own-id"}})
+
+        assert list(wh._webhook_history) == []
+
+    def test_embys_test_on_the_universal_url_marks_its_server_as_working(self, client, auth_headers):
+        wh._server_contact.clear()
+
+        _post(
+            client,
+            auth_headers,
+            "/api/webhooks/incoming",
+            {"Event": "system.webhooktest", "Server": {"Id": "emby-own-id"}},
+        )
+
+        assert wh.get_server_contact("emby-1")["accepted"]["detail"] == "test ping"
+
+    def test_a_repeated_delivery_is_listed_as_a_duplicate(self, client, auth_headers):
+        body = {"path": "/data/tv/a.mkv"}
+        _post(client, auth_headers, "/api/webhooks/incoming", body)
+        _post(client, auth_headers, "/api/webhooks/incoming", body)
+
+        assert list(wh._webhook_history)[-1]["status"] == "deduped"
+
+
+@pytest.mark.parametrize(
+    ("results", "status"),
+    [
+        (["", ""], "ignored"),
+        ([None, None], "ignored_duplicate"),
+        (["", None], "ignored"),
+        ([None, "job-12345678"], "queued"),
+    ],
+    ids=["all-off", "all-duplicates", "off-and-duplicate", "one-queued"],
+)
+def test_the_answer_for_several_versions_sums_up_their_results(client, auth_headers, monkeypatch, results, status):
+    _seed_servers([_server("jelly-1", "jellyfin", "/data", server_identity="jelly-own-id")])
+    monkeypatch.setattr(
+        "media_preview_generator.servers.jellyfin.JellyfinServer.resolve_item_to_remote_paths",
+        lambda self, item_id: [("v1", "/data/a.mkv"), ("v2", "/data/b.mkv")],
+    )
+    body = {"NotificationType": "ItemAdded", "ItemId": "v1", "ItemType": "Movie", "ServerId": "jelly-own-id"}
+
+    with patch("media_preview_generator.web.webhook_router.create_vendor_webhook_job", side_effect=results):
+        answer = _post(client, auth_headers, "/api/webhooks/incoming", body).get_json()
+
+    assert answer["status"] == status

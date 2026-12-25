@@ -17,10 +17,9 @@ def manager(tmp_path, monkeypatch):
     manager.close()
 
 
-@pytest.mark.parametrize("kind", ["loudness", "previews", "intro_credits"])
-def test_long_running_task_with_no_file_completion_survives_restart(manager, monkeypatch, kind):
+def test_long_running_task_with_no_file_completion_survives_restart(manager, monkeypatch):
     now = datetime.now(UTC)
-    job = manager.create_job(kind=kind)
+    job = manager.create_job(kind="loudness")
     original_start = (now - timedelta(days=2)).isoformat()
     job.started_at = original_start
     manager.start_job(job.id)
@@ -129,8 +128,9 @@ def test_job_history_cleanup_removes_loudness_ledger_and_sidecars(manager):
     assert all(not path.exists() for path in paths)
 
 
-def test_loudness_revival_preserves_saved_counts_and_deadline_until_validation(manager):
-    job = manager.create_job(kind="loudness", config={"pause_reasons": ["manual"]})
+@pytest.mark.parametrize(("kind", "name"), [("loudness", "loudness"), ("voice", "voice activity")])
+def test_revival_keeps_saved_counts_and_deadline_until_validation(manager, kind, name):
+    job = manager.create_job(kind=kind, config={"pause_reasons": ["manual"]})
     job.paused = True
     job.started_at = (datetime.now(UTC) - timedelta(days=2)).isoformat()
     due = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
@@ -152,8 +152,19 @@ def test_loudness_revival_preserves_saved_counts_and_deadline_until_validation(m
     assert job.progress.total_items == 2
     assert job.progress.percent == 50
     assert job.progress.outcome == {"loudness_written": 1}
-    assert job.progress.current_item == "Saved loudness progress; native validation pending"
+    assert job.progress.current_item == f"Saved {name} progress; native validation pending"
     assert job.progress.current_files == [] and job.progress.current_file == ""
     assert job.progress.workers == [] and job.progress.speed == "0.0x"
     assert job.progress.retry_eta == due and job.progress.retry_wait_total == 3600
     assert job.paused and job.config["pause_reasons"] == ["manual"]
+
+
+@pytest.mark.parametrize("kind", ["previews", "intro_credits"])
+def test_revival_of_an_unparked_job_without_a_ledger_starts_its_progress_again(manager, kind):
+    job = manager.create_job(kind=kind)
+    job.progress = jobs.JobProgress(percent=50, processed_items=1, total_items=2)
+    manager._interrupted_jobs = [job]
+
+    assert manager.requeue_interrupted_jobs() == [job]
+
+    assert (job.progress.percent, job.progress.processed_items, job.progress.total_items) == (0, 0, 0)

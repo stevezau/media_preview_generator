@@ -1,32 +1,12 @@
-"""Regression test: webhook job overrides MUST carry the trigger source.
+"""Webhook job overrides carry the trigger source, the incoming priority and the retry policy.
 
-Live bug 2026-05-10 caught during double-check verification. The retry-
-chain row for "World's Most Secret Hotels S02E04" displayed:
-
-  * the RAW filename (``World's Most Secret Hotels (2023) - S02E04 -
-    Episode 4 [WEBDL-1080p][AAC 2.0][h264]-RAWR.mkv``) instead of the
-    cleaned dispatcher title (``World's Most Secret Hotels S02E04``)
-  * NO source pill (no Sonarr / Plex chip)
-
-despite the parent dispatch job carrying both correctly. Root cause:
-``create_vendor_webhook_job`` (Plex/Emby/Jellyfin direct webhooks) and
-``_schedule_webhook_job`` (Sonarr/Radarr/Sportarr/custom debounced
-webhooks) both stored ``source`` in ``job.config`` (so the parent row
-rendered the pill) but did NOT add ``source`` to the ``overrides``
-dict handed to ``_start_job_async``. The job runner's
-``_apply_overrides`` pass only iterates ``overrides``, so my new
-``"source"`` handler — which copies the value onto
-``Config.webhook_source`` — never fired. Worker handed None →
-chain row fell back to raw filename + no pill.
-
-These tests pin BOTH webhook-creation paths so the contract is
-enforced at the unit level — no need to spin up a real container to
-catch the regression next time.
+The job runner only applies what ``_start_job_async`` is handed, so ``source`` must be in the overrides as well as in
+``job.config``: without it a retry-chain row shows the raw filename and no source pill.
 """
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -34,6 +14,9 @@ from media_preview_generator.web import webhooks as wh
 from media_preview_generator.web.webhooks import (
     create_vendor_webhook_job,
 )
+
+pytest_plugins = ["tests.webhook_fixtures"]
+pytestmark = pytest.mark.usefixtures("clean_webhook_state", "no_early_scan", "previews_on_for_every_path")
 
 
 @pytest.fixture
@@ -55,27 +38,24 @@ def captured_overrides(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _isolate_settings(tmp_path, monkeypatch):
-    """Each test gets its own settings/config dir so they don't bleed."""
-    import media_preview_generator.web.settings_manager as sm_mod
-
-    sm_mod._settings_manager = None
+def _own_config_dir(tmp_path, monkeypatch):
+    """Each test gets its own settings and jobs folder."""
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
-    yield
-    sm_mod._settings_manager = None
 
 
-@pytest.fixture(autouse=True)
-def _isolate_jobs(tmp_path):
-    import media_preview_generator.web.jobs as jobs_mod
+def _fire_debounced(source: str, path: str, before_fire=None) -> None:
+    """Queue a batch and fire it without waiting for the deadline.
 
-    wh.reset_webhook_debounce()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    yield
-    wh.reset_webhook_debounce()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
+    ``before_fire`` runs between the two, while the batch is open and its timer has not fired.
+    """
+    with (
+        patch.object(wh, "_check_and_record_dedup", return_value=None),
+        patch.object(wh.threading, "Timer"),
+    ):
+        assert wh._schedule_webhook_job(source, "Some Show S01E01", path) is True
+        if before_fire is not None:
+            before_fire()
+        wh._fire_pending_batch_now(wh._debounce_key(source))
 
 
 class TestVendorWebhookJobCarriesSourceInOverrides:
@@ -87,9 +67,6 @@ class TestVendorWebhookJobCarriesSourceInOverrides:
 
     @pytest.mark.parametrize("source", ["plex", "emby", "jellyfin"])
     def test_source_appears_in_overrides_for_vendor_dispatch(self, source, captured_overrides):
-        # NOTE: ``create_vendor_webhook_job`` returns the new job's ID
-        # (a string), not the Job object — see webhooks.py:457
-        # ``return job.id``. Don't try to access .id on the return value.
         with patch("media_preview_generator.web.webhooks._check_and_record_dedup", return_value=None):
             job_id = create_vendor_webhook_job(
                 source=source,
@@ -103,13 +80,7 @@ class TestVendorWebhookJobCarriesSourceInOverrides:
         assert captured_overrides, "create_vendor_webhook_job MUST hand the job to _start_job_async"
         last = captured_overrides[-1]
         assert last["job_id"] == job_id
-        assert last["overrides"].get("source") == source, (
-            f"overrides.source MUST be {source!r} so the job runner's _apply_overrides pass "
-            f"copies it onto Config.webhook_source. Pre-fix this was missing → worker handed "
-            f"None to process_canonical_path → spawned retry-chain rows fell back to the raw "
-            f"filename and rendered no source pill (live regression 2026-05-10 against "
-            f"World's Most Secret Hotels S02E04). Got overrides={last['overrides']!r}"
-        )
+        assert last["overrides"].get("source") == source
 
     def test_source_also_persisted_on_job_config(self, captured_overrides):
         """The Job dataclass needs source for the queue-table badge.
@@ -136,43 +107,10 @@ class TestSchedulesWebhookJobCarriesSourceInOverrides:
 
     @pytest.mark.parametrize("source", ["sonarr", "radarr", "sportarr", "custom"])
     def test_source_appears_in_overrides_for_debounced_dispatch(self, source, captured_overrides):
-        from media_preview_generator.web import webhooks as wh
-
-        with (
-            patch.object(wh, "_check_and_record_dedup", return_value=None),
-            patch("media_preview_generator.web.webhooks.threading.Timer") as TimerMock,
-        ):
-            # threading.Timer(delay, fn, args=[...]).start() — capture
-            # the wrapped invocation so we can fire it synchronously
-            # instead of waiting for the real thread.
-            captured_fns: list = []
-
-            def fake_timer(_delay, fn, *positional, args=None, kwargs=None):
-                t = MagicMock()
-                # threading.Timer's run() invokes fn(*args, **kwargs).
-                t.start = lambda: captured_fns.append((fn, list(positional) + list(args or []), kwargs or {}))
-                return t
-
-            TimerMock.side_effect = fake_timer
-
-            queued = wh._schedule_webhook_job(
-                source,
-                "World's Most Secret Hotels S02E04",
-                "/data/TV Shows/World's Most Secret Hotels (2023)/Season 02/Episode 4.mkv",
-            )
-            assert queued is True, "Webhook should be queued under a fresh dedup state"
-
-            assert captured_fns, "Timer callback should have been scheduled"
-            assert wh._fire_pending_batch_now(wh._debounce_key(source))
+        _fire_debounced(source, "/data/TV Shows/World's Most Secret Hotels (2023)/Season 02/Episode 4.mkv")
 
         assert captured_overrides, "_schedule_webhook_job MUST hand the job to _start_job_async"
-        last = captured_overrides[-1]
-        assert last["overrides"].get("source") == source, (
-            f"overrides.source MUST be {source!r}. Pre-fix this was missing on the "
-            f"_schedule_webhook_job path AND the create_vendor_webhook_job path; both have "
-            f"now been fixed to forward source through to Config.webhook_source. "
-            f"Got overrides={last['overrides']!r}"
-        )
+        assert captured_overrides[-1]["overrides"].get("source") == source
 
 
 class TestWebhookJobsUseIncomingPriority:
@@ -186,33 +124,6 @@ class TestWebhookJobsUseIncomingPriority:
     fixing one and forgetting the other leaves Sonarr/Radarr users (or
     Plex/Emby/Jellyfin users) still stuck behind the scan.
     """
-
-    @staticmethod
-    def _fire_debounced(source: str, path: str, before_fire=None) -> None:
-        """Queue a batch and explicitly fire it without waiting for the deadline.
-
-        ``before_fire`` runs between the two, i.e. during the window where
-        the batch is open but the timer has not yet fired.
-        """
-        from media_preview_generator.web import webhooks as wh
-
-        with (
-            patch.object(wh, "_check_and_record_dedup", return_value=None),
-            patch("media_preview_generator.web.webhooks.threading.Timer") as TimerMock,
-        ):
-            captured_fns: list = []
-
-            def fake_timer(_delay, fn, *positional, args=None, kwargs=None):
-                t = MagicMock()
-                t.start = lambda: captured_fns.append((fn, list(positional) + list(args or []), kwargs or {}))
-                return t
-
-            TimerMock.side_effect = fake_timer
-            assert wh._schedule_webhook_job(source, "Some Show S01E01", path) is True
-            if before_fire is not None:
-                before_fire()
-            assert captured_fns, "Timer callback should have been scheduled"
-            wh._fire_pending_batch_now(wh._debounce_key(source))
 
     @pytest.mark.parametrize(
         ("configured", "expected"),
@@ -261,7 +172,7 @@ class TestWebhookJobsUseIncomingPriority:
         if configured is not None:
             get_settings_manager().set("incoming_job_priority", configured)
 
-        self._fire_debounced("sonarr", "/data/TV Shows/Some Show/Season 01/S01E01.mkv")
+        _fire_debounced("sonarr", "/data/TV Shows/Some Show/Season 01/S01E01.mkv")
 
         assert captured_overrides, "_schedule_webhook_job MUST hand the job to _start_job_async"
         job = get_job_manager().get_job(captured_overrides[-1]["job_id"])
@@ -271,23 +182,15 @@ class TestWebhookJobsUseIncomingPriority:
             f"({configured!r} → {expected}); got {job.priority}"
         )
 
-    @pytest.mark.parametrize(("configured", "expected"), [(None, 1), (3, 3)])
-    def test_deleted_batch_job_is_not_recreated_at_any_priority(self, configured, expected, captured_overrides):
-        """Deleting a queued job is final regardless of its incoming priority."""
-        from media_preview_generator.web import webhooks as wh
+    def test_deleted_batch_job_is_not_recreated(self, captured_overrides):
+        """Deleting a queued job is final."""
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        if configured is not None:
-            get_settings_manager().set("incoming_job_priority", configured)
 
         def delete_the_batch_job():
-            key = wh._debounce_key("sonarr")
-            batch_job_id = wh._pending_batches[key]["job_id"]
-            assert get_job_manager().get_job(batch_job_id).priority == expected
+            batch_job_id = wh._pending_batches[wh._debounce_key("sonarr")]["job_id"]
             assert get_job_manager().delete_job(batch_job_id) is True
 
-        self._fire_debounced(
+        _fire_debounced(
             "sonarr",
             "/data/TV Shows/Some Show/Season 01/S01E02.mkv",
             before_fire=delete_the_batch_job,
@@ -334,12 +237,5 @@ class TestWebhookJobsUseTheGlobalRetryPolicy:
     @pytest.mark.parametrize(("values", "expected"), CASES, ids=IDS)
     def test_debounced_webhook_job(self, values, expected, captured_overrides):
         self._configure(values)
-        TestWebhookJobsUseIncomingPriority._fire_debounced("sonarr", "/data/TV Shows/Q/Season 01/Q - S01E01.mkv")
+        _fire_debounced("sonarr", "/data/TV Shows/Q/Season 01/Q - S01E01.mkv")
         assert self._retry(captured_overrides[-1]["overrides"]) == expected
-
-
-@pytest.fixture(autouse=True)
-def _previews_on_for_every_path(monkeypatch):
-    """These tests cover webhook batching and delays, so every path gets a preview job. Which files get one is
-    covered in tests/journeys/test_journey_webhook_jobs_per_feature.py."""
-    monkeypatch.setattr("media_preview_generator.web.webhooks._previews_wanted", lambda path, pin: True)

@@ -12,17 +12,20 @@ import re
 import threading
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import wraps
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 from flask import Blueprint, g, jsonify, request
 from loguru import logger
 
 from ..processing.retry_queue import retry_policy
 from ..shutdown import is_shutting_down
+from ..utils import sanitize_path
 from .auth import api_token_required, tokens_match, validate_token
+from .job_start import fail_unstarted_job
 from .jobs import Job, JobStatus, get_job_manager, incoming_job_priority
 from .settings_manager import get_settings_manager
 
@@ -35,11 +38,11 @@ _pending_timers: dict[str, threading.Timer] = {}
 _pending_batches: dict[str, dict[str, Any]] = {}
 _pending_lock = threading.RLock()
 
-# Recently dispatched (source, normalized_path) entries, used to drop
-# duplicate webhook deliveries that arrive after the debounce batch has
-# already fired — Plex in particular re-sends library.new events after
-# metadata refreshes and analyzer reruns.
-_recent_dispatches: dict[tuple[str, str, str], float] = {}
+# Recently dispatched (source, server_id, normalized_path, file_id) entries, used to drop duplicate webhook deliveries
+# that arrive after the debounce batch has already fired: Plex in particular re-sends library.new events after metadata
+# refreshes and analyzer reruns. ``file_id`` is the *arr's id of the imported file ("" for senders without one), so an
+# upgrade written under the same name is a new file.
+_recent_dispatches: dict[tuple[str, str, str, str], float] = {}
 _RECENT_DISPATCH_TTL_SECONDS = 600
 # Files Sonarr's per-file import events reported, keyed (source, server_id, downloadId, path), so its "Import
 # Complete" event for the same download doesn't queue them again. Kept for hours: a slow season pack's first files
@@ -56,39 +59,26 @@ def reset_webhook_debounce() -> None:
 
     Called by ``/api/__test/reset`` so a session-scoped Flask subprocess
     can be reused across e2e tests without one test's in-flight webhook
-    state contaminating the next. Three pieces of module-level state
-    must go together:
+    state contaminating the next. The module-level state must go together:
 
     * ``_pending_timers`` — ``threading.Timer`` instances scheduled by
       ``_schedule_webhook_job``. If left running, a Timer scheduled by
-      Test A's webhook will fire 60 s later inside Test B's
-      JobManager — producing the *"webhook debounce never fired"*
-      symptom documented in commit ``3179358``.
+      one test's webhook fires later inside the next test's JobManager.
     * ``_pending_batches`` — the payload-aggregation dict keyed by
       debounce source. Even if the Timer is cancelled, a surviving
       batch entry makes the next ``_schedule_webhook_job`` call for
       the same source ATTACH to the orphan batch instead of starting
       a fresh one — and that batch has no live Timer to fire it.
-      Verified via ``/api/webhooks/pending`` probe (2026-05-12): the
-      dict entry survives reset even after the Timer thread is gone.
-    * ``_recent_dispatches`` — the 600 s TTL dedup table. Without
-      clearing, Test B's first webhook for ``/data/foo.mkv`` is seen
-      as a "duplicate of a recent dispatch" from Test A and silently
-      dropped, producing the *"schedules-list assertions saw stale
-      rows"* symptom from the same commit.
+    * ``_recent_dispatches`` and ``_import_file_events`` — the dedup
+      tables. Without clearing, a later test's webhook for the same
+      file is dropped as a duplicate.
 
-    All three live under ``_pending_lock``; cancel + clear atomically.
+    All of it lives under ``_pending_lock``; cancel + clear atomically.
     Caller must already hold ``MPG_TEST_RESET=1`` gate.
     """
     with _pending_lock:
         for timer in _pending_timers.values():
-            try:
-                timer.cancel()
-            except Exception:
-                # Best-effort — a Timer mid-execution (rare; fires after
-                # 60 s default) may raise on cancel. Continue so the
-                # rest of the cleanup still runs.
-                pass
+            timer.cancel()
         _pending_timers.clear()
         _pending_batches.clear()
         _recent_dispatches.clear()
@@ -99,6 +89,9 @@ def reset_webhook_debounce() -> None:
 _HISTORY_MAX = 100
 _webhook_history: deque = deque(maxlen=_HISTORY_MAX)
 _history_lock = threading.Lock()
+# Held from the snapshot to the end of the write, so an older snapshot can't land on top of a newer one. Separate from
+# ``_history_lock`` so a slow disk doesn't block reading the history.
+_history_save_lock = threading.Lock()
 
 
 def _history_file_path() -> Path:
@@ -143,11 +136,18 @@ def _save_history_to_disk() -> None:
     try:
         from ..utils import atomic_json_save_with_backup
 
-        with _history_lock:
-            snapshot = list(_webhook_history)
-        atomic_json_save_with_backup(str(_history_file_path()), snapshot)
+        with _history_save_lock:
+            with _history_lock:
+                snapshot = list(_webhook_history)
+            atomic_json_save_with_backup(str(_history_file_path()), snapshot)
     except Exception as exc:
-        logger.debug("Failed to persist webhook history: {}", exc)
+        logger.warning(
+            "Couldn't save the webhook history to {} ({}: {}). Webhooks still work, but the Webhook activity page "
+            "will lose recent entries after a restart. Check the config folder is writable and has free space.",
+            _history_file_path(),
+            type(exc).__name__,
+            exc,
+        )
 
 
 def _authenticate_webhook(f):
@@ -237,6 +237,14 @@ def _authenticate_webhook(f):
     return decorated_function
 
 
+class ServerLabels(TypedDict, total=False):
+    """The server columns of a webhook history entry, and of the job it creates."""
+
+    server_id: str | None
+    server_name: str | None
+    server_type: str | None
+
+
 # Max basenames to store per history entry (matches job config cap for UI consistency)
 _HISTORY_FILES_PREVIEW_CAP = 20
 
@@ -321,12 +329,16 @@ def get_server_contact(server_id: str) -> dict[str, dict[str, str] | None]:
         return {"accepted": entry.get("accepted"), "rejected": entry.get("rejected")}
 
 
+# The only payload values written to the log: they name the event, never a person or a secret.
+_LOGGED_PAYLOAD_KEYS = frozenset({"eventType", "event", "type"})
+
+
 def _summarize_payload(data: dict, max_depth: int = 2) -> dict | str:
     """Return a shallow summary of a webhook payload for diagnostic logging.
 
-    Replaces leaf values with their type/length to avoid leaking sensitive data
-    while still showing the payload structure. Returns a string placeholder for
-    non-dict inputs or when max_depth is exhausted.
+    Keeps the key names and replaces each value with its type (and length), so the log shows the payload's structure
+    without account names or anything a custom sender put in its body. The event names (``_LOGGED_PAYLOAD_KEYS``) are
+    kept. Returns a string placeholder for non-dict inputs or when max_depth is exhausted.
     """
     if max_depth <= 0 or not isinstance(data, dict):
         return f"<{type(data).__name__}>"
@@ -335,12 +347,12 @@ def _summarize_payload(data: dict, max_depth: int = 2) -> dict | str:
     for key, value in list(data.items())[:30]:
         if isinstance(value, dict):
             summary[key] = _summarize_payload(value, max_depth - 1)
-        elif isinstance(value, list):
-            summary[key] = f"<list[{len(value)}]>"
-        elif isinstance(value, str):
-            summary[key] = value if len(value) <= 120 else f"{value[:120]}…"
+        elif key in _LOGGED_PAYLOAD_KEYS and isinstance(value, str):
+            summary[key] = value[:40]
+        elif isinstance(value, list | str):
+            summary[key] = f"<{type(value).__name__}[{len(value)}]>"
         else:
-            summary[key] = repr(value)
+            summary[key] = f"<{type(value).__name__}>"
     return summary
 
 
@@ -360,16 +372,8 @@ def _resolve_webhook_server_context(server_id: str | None) -> tuple[str | None, 
     Returns (None, None, None) when the id is missing or unknown — the job is
     then treated as "all owning servers" (legacy behaviour).
     """
-    if not server_id:
-        return None, None, None
-    try:
-        raw = get_settings_manager().get("media_servers") or []
-    except Exception:
-        return None, None, None
-    if not isinstance(raw, list):
-        return None, None, None
-    entry = next((e for e in raw if isinstance(e, dict) and e.get("id") == server_id), None)
-    if entry is None:
+    labels = _server_labels(server_id)
+    if not labels and server_id:
         # Vendor sent a ServerId we don't recognise — could be a server the
         # user just deleted, or two installs sharing a UUID (Plex VM clone
         # is the usual culprit). Surface it so the operator can debug
@@ -380,8 +384,29 @@ def _resolve_webhook_server_context(server_id: str | None) -> tuple[str | None, 
             "or use /api/webhooks/server/<id> to pick one.",
             server_id,
         )
-        return None, None, None
-    return (entry.get("id"), entry.get("name") or entry.get("id"), (entry.get("type") or "").lower() or None)
+    return labels.get("server_id"), labels.get("server_name"), labels.get("server_type")
+
+
+def _server_labels(server_id: str | None) -> ServerLabels:
+    """The server columns of a history entry or job for a configured server id; empty when it names none."""
+    if not server_id:
+        return {}
+    raw = get_settings_manager().get("media_servers") or []
+    if not isinstance(raw, list):
+        return {}
+    entry = next((e for e in raw if isinstance(e, dict) and e.get("id") == server_id), None)
+    if entry is None:
+        return {}
+    return {
+        "server_id": entry.get("id"),
+        "server_name": entry.get("name") or entry.get("id"),
+        "server_type": (entry.get("type") or "").lower() or None,
+    }
+
+
+def _url_server_labels() -> ServerLabels:
+    """The history's server columns for the ``?server_id=`` of the request's webhook URL."""
+    return _server_labels((request.args.get("server_id") or "").strip())
 
 
 def _webhook_servers(path: str, pin: str | None) -> tuple[list, list[str]]:
@@ -427,15 +452,15 @@ def _why_no_job(path: str, pin: str | None) -> str:
 
 def _queue_webhook_jobs(
     source: str,
-    path: str,
+    paths: list[str],
     pin: str | None,
     delay: int,
     item_id_hints: dict[str, dict[str, str]] | None = None,
 ) -> list[str]:
-    """Queue the webhook's Intro & Credits and loudness jobs, each only where that feature is on for the file."""
+    """Queue the webhook's Intro & Credits, loudness and voice activity jobs, each only where it is on for the files."""
     from ..markers.triggers import submit_webhook_jobs
 
-    return submit_webhook_jobs(paths=[path], source=source, pin=pin, item_id_hints=item_id_hints, delay_s=delay)
+    return submit_webhook_jobs(paths=paths, source=source, pin=pin, item_id_hints=item_id_hints, delay_s=delay)
 
 
 def _as_dict(value: object) -> dict:
@@ -443,14 +468,14 @@ def _as_dict(value: object) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _check_and_record_dedup(source: str, server_id: str | None, canonical_path: str) -> int | None:
+def _check_and_record_dedup(source: str, server_id: str | None, canonical_path: str, file_id: str = "") -> int | None:
     """Return None if this dispatch is fresh (and record it); seconds-ago if dup.
 
     Shared by ``_schedule_webhook_job`` (Sonarr/Radarr/Custom debounced
     path) and ``create_vendor_webhook_job`` (Plex/Emby/Jellyfin immediate
     path) so both flows use the same dedup semantics:
 
-    * Same ``(source, server_id, path)`` seen within ``_RECENT_DISPATCH_TTL_SECONDS``
+    * Same ``(source, server_id, path, file_id)`` seen within ``_RECENT_DISPATCH_TTL_SECONDS``
       → return age in seconds (caller drops the webhook).
     * Else → record the entry under ``now`` and return None. A caller whose
       Job creation then fails must undo it with ``_forget_dispatch``, or the
@@ -468,7 +493,7 @@ def _check_and_record_dedup(source: str, server_id: str | None, canonical_path: 
     expired = [k for k, ts in _recent_dispatches.items() if now_ts - ts >= _RECENT_DISPATCH_TTL_SECONDS]
     for k in expired:
         _recent_dispatches.pop(k, None)
-    dedup_key = (source, server_id or "", canonical_path)
+    dedup_key = (source, server_id or "", canonical_path, file_id)
     last = _recent_dispatches.get(dedup_key)
     if last is not None and (now_ts - last) < _RECENT_DISPATCH_TTL_SECONDS:
         return int(now_ts - last)
@@ -476,17 +501,17 @@ def _check_and_record_dedup(source: str, server_id: str | None, canonical_path: 
     return None
 
 
-def _forget_dispatch(source: str, server_id: str | None, canonical_path: str) -> None:
+def _forget_dispatch(source: str, server_id: str | None, canonical_path: str, file_id: str = "") -> None:
     """Undo ``_check_and_record_dedup`` after a failed Job creation. Caller must hold ``_pending_lock``."""
-    _recent_dispatches.pop((source, server_id or "", canonical_path), None)
+    _recent_dispatches.pop((source, server_id or "", canonical_path, file_id), None)
 
 
-def _was_recently_dispatched(source: str, server_id: str | None, canonical_path: str) -> bool:
-    """Whether ``_check_and_record_dedup`` saw this ``(source, server_id, path)`` within the TTL, without recording it.
+def _was_recently_dispatched(source: str, server_id: str | None, canonical_path: str, file_id: str = "") -> bool:
+    """Whether ``_check_and_record_dedup`` saw this ``(source, server_id, path, file_id)`` within the TTL, without recording it.
 
     Caller must hold ``_pending_lock``.
     """
-    last = _recent_dispatches.get((source, server_id or "", canonical_path))
+    last = _recent_dispatches.get((source, server_id or "", canonical_path, file_id))
     return last is not None and datetime.now(UTC).timestamp() - last < _RECENT_DISPATCH_TTL_SECONDS
 
 
@@ -521,28 +546,31 @@ def create_vendor_webhook_job(
     regenerate: bool = False,
     title: str | None = None,
     delay: int | None = None,
+    deleted_paths: list[str] | None = None,
+    extra_files: list[tuple[str, dict[str, str]]] | None = None,
+    file_ids: dict[str, str] | None = None,
 ) -> str | None:
-    """Create a single-file Job for a Plex/Emby/Jellyfin vendor webhook.
+    """Create a Job for a webhook that arrived on the universal or per-server URL.
 
-    Replaces the old inline-dispatch path in ``webhook_router``: every
-    webhook now lands as a Job in the UI so users can see what fired,
-    when, and what publisher outcomes resulted. The Job runner picks up
+    This decides whether a delivery becomes a Job; when it does, the Job
+    shows in the UI what fired, when, and what publisher outcomes resulted.
+    The Job runner picks up
     the work and routes through the same orchestrator path Sonarr/Radarr
     webhooks use, but with a hint-aware short-circuit that skips Plex
     resolution (the vendor payload already named the item).
 
     De-duplicates against ``_recent_dispatches`` keyed by
-    ``(source, server_id, canonical_path)``. Plex repeats ``library.new``
+    ``(source, server_id, path)``. Plex repeats ``library.new``
     after metadata refreshes — without dedup we'd spawn two-to-four
     identical jobs per imported file. Returns the new job's id, or
-    ``None`` when the dispatch was skipped as a recent duplicate.
+    ``None`` when every file was skipped as a recent duplicate.
 
-    When Previews is off for the file's library, no preview job is made: the
-    Intro & Credits and loudness jobs are queued on their own, and the first
-    of their ids is returned ("" when those are off too).
+    When Previews is off for every file's library, no preview job is made: the
+    Intro & Credits, loudness and voice activity jobs are queued on their own,
+    and the first of their ids is returned ("" when those are off too).
 
     Args:
-        source: Vendor identifier (``"plex"``, ``"emby"``, ``"jellyfin"``).
+        source: Sender identifier (``"plex"``, ``"emby"``, ``"jellyfin"``, ``"sonarr"``...).
             Surfaces in the Jobs UI as the "source" chip.
         canonical_path: Local-disk path the workers will operate on.
         item_id_by_server: Optional ``{server_id: item_id}`` hint that
@@ -555,54 +583,72 @@ def create_vendor_webhook_job(
         regenerate: Force a fresh extraction even if the .meta journal
             says the source is unchanged.
         title: Optional human-readable title (e.g. show + episode) for
-            the Jobs UI. Falls back to the file basename.
+            the Jobs UI. Falls back to the first file's basename.
         delay: Initial wait in seconds; defaults to the global webhook delay.
+        deleted_paths: Files an upgrade replaced, whose previews the job cleans up.
+        extra_files: Further ``(path, item_id_by_server)`` pairs for the same job, such as the other episodes of a
+            show Plex announced as a whole.
+        file_ids: The *arr's file id of each path that has one, so a replaced file of the same name is not dropped.
     """
     safe_source = str(source or "vendor").strip().lower() or "vendor"
-    canonical_path = (canonical_path or "").strip()
-    if not canonical_path:
+    files: dict[str, dict[str, str]] = {}
+    for raw_path, raw_hints in [(canonical_path, item_id_by_server), *(extra_files or [])]:
+        path = _normalise_path(raw_path)
+        if path:
+            files.setdefault(path, {str(sid): str(item) for sid, item in (raw_hints or {}).items() if sid and item})
+    if not files:
         return None
 
+    b_sid, b_sname, b_stype = _resolve_webhook_server_context(server_id)
+    server_labels: ServerLabels = {"server_id": b_sid, "server_name": b_sname, "server_type": b_stype}
+    ids = file_ids or {}
     with _pending_lock:
-        age_sec = _check_and_record_dedup(safe_source, server_id, canonical_path)
-    if age_sec is not None:
-        logger.info(
-            "Webhook from {}: dropping duplicate dispatch for '{}' (last seen {}s ago: Plex commonly "
-            "repeats library.new after a metadata refresh; the first webhook already created the job).",
-            safe_source,
-            os.path.basename(canonical_path),
-            age_sec,
+        ages = {path: _check_and_record_dedup(safe_source, server_id, path, ids.get(path, "")) for path in files}
+    for path, age_sec in ages.items():
+        if age_sec is not None:
+            logger.info(
+                "Webhook from {}: dropping duplicate dispatch for '{}' (last seen {}s ago: Plex commonly "
+                "repeats library.new after a metadata refresh; the first webhook already created the job).",
+                safe_source,
+                os.path.basename(path),
+                age_sec,
+            )
+    fresh = [path for path, age_sec in ages.items() if age_sec is None]
+    if not fresh:
+        _add_history_entry(
+            safe_source, "Webhook", title or os.path.basename(next(iter(files))), "deduped", **server_labels
         )
         return None
 
     try:
-        basename = os.path.basename(canonical_path)
-        # Vendor-webhook callers (Plex/Emby/Jellyfin via /webhook/incoming)
-        # don't pass a payload-derived title, so fall back to a basename-
-        # parsed clean title — keeps the Job-Queue Library column readable
-        # and consistent with Sonarr/Radarr rows that already get
-        # "Show SxxEyy" / "Movie (Year)" from their structured payload.
-        library_display = (title or "").strip() or _clean_title_from_basename(basename)
-
-        b_sid, b_sname, b_stype = _resolve_webhook_server_context(server_id)
+        # Where the previews would publish (``jobs.worker.resolve_per_item_pin``): the URL's pin, else an Emby or
+        # Jellyfin sender alone, else every server.
+        previews_pin = server_id_filter or (b_sid if b_stype not in (None, "plex") else None)
+        wanted = [path for path in fresh if _previews_wanted(path, previews_pin)]
+        first = (wanted or fresh)[0]
+        basenames = [os.path.basename(path) for path in wanted or fresh]
+        # Vendor-webhook callers (Plex/Emby/Jellyfin) don't always pass a payload-derived title, so fall back to a
+        # basename-parsed clean title — keeps the Job-Queue Library column readable and consistent with
+        # Sonarr/Radarr rows that already get "Show SxxEyy" / "Movie (Year)" from their structured payload.
+        library_display = (title or "").strip() or _clean_title_from_basename(os.path.basename(first))
 
         settings = get_settings_manager()
         retry_count, retry_delay = retry_policy(settings)
         delay = _effective_webhook_delay(delay)
-        clean_hints = {str(sid): str(item_id) for sid, item_id in (item_id_by_server or {}).items() if sid and item_id}
-        hints = {canonical_path: clean_hints} if clean_hints else None
+        hints = {path: files[path] for path in fresh if files[path]} or None
 
-        # Where the previews would publish (``jobs.worker.resolve_per_item_pin``): the URL's pin, else an Emby or
-        # Jellyfin sender alone, else every server.
-        previews_pin = server_id_filter or (b_sid if b_stype not in (None, "plex") else None)
-        if not _previews_wanted(canonical_path, previews_pin):
-            queued = _queue_webhook_jobs(safe_source, canonical_path, server_id_filter, delay, hints)
+        if not wanted:
+            queued = _queue_webhook_jobs(safe_source, fresh, server_id_filter, delay, hints)
             if not queued:
+                # No job came of it, so a resend (after the settings are fixed, say) is looked at again.
+                with _pending_lock:
+                    for path in fresh:
+                        _forget_dispatch(safe_source, server_id, path, ids.get(path, ""))
                 logger.info(
                     "Webhook from {}: '{}' ignored: {}",
                     safe_source,
                     library_display,
-                    _why_no_job(canonical_path, previews_pin),
+                    _why_no_job(first, previews_pin),
                 )
             _add_history_entry(
                 safe_source,
@@ -610,15 +656,13 @@ def create_vendor_webhook_job(
                 library_display,
                 "queued" if queued else "ignored",
                 job_id=queued[0] if queued else None,
-                server_id=b_sid,
-                server_name=b_sname,
-                server_type=b_stype,
+                **server_labels,
             )
             return queued[0] if queued else ""
 
         overrides: dict[str, object] = {
             "sort_by": "newest",
-            "webhook_paths": [canonical_path],
+            "webhook_paths": wanted,
             "webhook_retry_count": retry_count,
             "webhook_retry_delay": retry_delay,
             # Source pill (sonarr/radarr/sportarr/plex/emby/jellyfin/...)
@@ -632,13 +676,15 @@ def create_vendor_webhook_job(
         if hints:
             # {path: {server_id: item_id}} lets the orchestrator short-circuit Plex resolution and pass hints through.
             overrides["webhook_item_id_hints"] = hints
+        if deleted_paths:
+            overrides["webhook_deleted_paths"] = _dedupe_normalised_paths(deleted_paths)
         if server_id_filter:
             overrides["server_id"] = server_id_filter
         if regenerate:
             overrides["force_generate"] = True
 
         # Save the complete executable config before the job is visible to recovery.
-        # Vendor jobs retain their item hints and one-job-per-version response shape;
+        # These jobs retain their item hints and one-job-per-version response shape;
         # they do not join the path-only source batches used by dedicated routes.
         with _pending_lock:
             fire_at = datetime.now(UTC).timestamp() + delay
@@ -646,65 +692,78 @@ def create_vendor_webhook_job(
                 library_name=library_display,
                 config={
                     **overrides,
-                    "path_count": 1,
-                    "webhook_basenames": [basename],
+                    "path_count": len(wanted),
+                    "webhook_basenames": basenames[:_HISTORY_FILES_PREVIEW_CAP],
                     "webhook_debounce_pending": True,
                     "webhook_delay_mode": "vendor",
                     "webhook_fire_at": datetime.fromtimestamp(fire_at, tz=UTC).isoformat(),
                     "webhook_server_id": server_id,
                 },
-                server_id=b_sid,
-                server_name=b_sname,
-                server_type=b_stype,
                 priority=incoming_job_priority(),
+                **server_labels,
             )
             ensure_pending_webhook(job.id)
     except Exception:
         with _pending_lock:
-            _forget_dispatch(safe_source, server_id, canonical_path)
+            for path in fresh:
+                _forget_dispatch(safe_source, server_id, path, ids.get(path, ""))
         raise
-    _queue_webhook_jobs(safe_source, canonical_path, server_id_filter, delay, hints)
+    _queue_webhook_jobs(safe_source, fresh, server_id_filter, delay, hints)
     _add_history_entry(
         safe_source,
         "Webhook",
-        title or basename,
+        title or basenames[0],
         "queued",
         job_id=job.id,
-        path_count=1,
-        files_preview=[basename],
-        server_id=b_sid,
-        server_name=b_sname,
-        server_type=b_stype,
+        path_count=len(wanted),
+        files_preview=basenames,
+        **server_labels,
     )
     logger.info(
         "Webhook from {}: created job {} for '{}'{}: processing in {}s",
         safe_source,
         job.id[:8],
-        basename,
+        basenames[0] if len(wanted) == 1 else f"{len(wanted)} files of {library_display}",
         f" (pinned to {b_sname or server_id_filter})" if server_id_filter else "",
         delay,
     )
     return job.id
 
 
+def _normalise_path(path: object) -> str:
+    """A webhook's path with forward slashes and no ``.`` or ``..`` parts; "" when there's no usable path.
+
+    Every path a webhook sends goes through here before ownership is checked, and the result is the path that is
+    opened. Backslashes become slashes first, or ``..\\..`` from a Windows-style path would survive normalising.
+
+    Args:
+        path: The path as sent.
+    """
+    text = str(path or "").strip().replace("\\", "/")
+    if not text or "\0" in text:
+        return ""
+    return sanitize_path(text).replace("\\", "/")
+
+
 def _combine_path(base_path: str, relative_path: str) -> str:
     """Combine base and relative paths into a normalized absolute-ish path."""
     if not base_path or not relative_path:
         return ""
-    return os.path.normpath(os.path.join(base_path, relative_path)).replace("\\", "/")
+    return _normalise_path(os.path.join(base_path, relative_path))
+
+
+def _entry_path(entry: object, folder: object) -> str:
+    """The file a payload entry names: its ``path``, else its ``relativePath`` inside ``folder``; "" when neither."""
+    entry = _as_dict(entry)
+    absolute = str(entry.get("path") or "").strip()
+    if absolute:
+        return absolute
+    return _combine_path(str(folder or "").strip(), str(entry.get("relativePath") or "").strip())
 
 
 def _extract_radarr_file_path(payload: dict) -> str:
     """Extract a target file path from a Radarr Download webhook payload."""
-    movie_file = _as_dict(payload.get("movieFile"))
-    if movie_file.get("path"):
-        return str(movie_file.get("path")).strip()
-
-    combined = _combine_path(
-        str(_as_dict(payload.get("movie")).get("folderPath", "")).strip(),
-        str(movie_file.get("relativePath", "")).strip(),
-    )
-    return combined.strip()
+    return _entry_path(payload.get("movieFile"), _as_dict(payload.get("movie")).get("folderPath"))
 
 
 def _dedupe_normalised_paths(paths: list[str]) -> list[str]:
@@ -714,8 +773,8 @@ def _dedupe_normalised_paths(paths: list[str]) -> list[str]:
     for raw in paths:
         if not raw:
             continue
-        normalised = os.path.normpath(raw).replace("\\", "/")
-        if normalised in seen:
+        normalised = _normalise_path(raw)
+        if not normalised or normalised in seen:
             continue
         seen.add(normalised)
         out.append(normalised)
@@ -736,34 +795,13 @@ def _extract_radarr_deleted_paths(payload: dict) -> list[str]:
     blowing up on those would lose the legitimate new-file processing
     that this Download event is *primarily* about.
     """
-    paths: list[str] = []
-    folder_path = str(_as_dict(payload.get("movie")).get("folderPath", "")).strip()
-
-    raw_deleted = payload.get("deletedFiles") or []
-    if isinstance(raw_deleted, list):
-        for entry in raw_deleted:
-            if not isinstance(entry, dict):
-                continue
-            absolute = str(entry.get("path") or "").strip()
-            if not absolute:
-                relative = str(entry.get("relativePath") or "").strip()
-                absolute = _combine_path(folder_path, relative) if relative else ""
-            if absolute:
-                paths.append(absolute)
-
+    folder_path = _as_dict(payload.get("movie")).get("folderPath")
+    raw_deleted = payload.get("deletedFiles")
+    entries = list(raw_deleted) if isinstance(raw_deleted, list) else []
     # Some Radarr forks (and the older v3 ``OnDownload`` template)
     # surface the replaced file under ``movieFile.previousFile`` instead.
-    movie_file = _as_dict(payload.get("movieFile"))
-    previous = movie_file.get("previousFile")
-    if isinstance(previous, dict):
-        absolute = str(previous.get("path") or "").strip()
-        if not absolute:
-            relative = str(previous.get("relativePath") or "").strip()
-            absolute = _combine_path(folder_path, relative) if relative else ""
-        if absolute:
-            paths.append(absolute)
-
-    return _dedupe_normalised_paths(paths)
+    entries.append(_as_dict(payload.get("movieFile")).get("previousFile"))
+    return _dedupe_normalised_paths([_entry_path(entry, folder_path) for entry in entries])
 
 
 def _extract_sonarr_file_path(payload: dict) -> str:
@@ -774,20 +812,9 @@ def _extract_sonarr_file_path(payload: dict) -> str:
     2. ``series.path`` + ``episodeFile.relativePath``  (Sonarr fallback)
     3. ``filePath``  (Sportarr flat payload)
     """
-    episode_file = _as_dict(payload.get("episodeFile"))
-    if episode_file.get("path"):
-        return str(episode_file.get("path")).strip()
-
-    combined = _combine_path(
-        str(_as_dict(payload.get("series")).get("path", "")).strip(),
-        str(episode_file.get("relativePath", "")).strip(),
-    )
-    if combined.strip():
-        return combined.strip()
-
+    path = _entry_path(payload.get("episodeFile"), _as_dict(payload.get("series")).get("path"))
     # Sportarr uses a flat filePath key at the root level
-    file_path = str(payload.get("filePath", "")).strip()
-    return file_path
+    return path or str(payload.get("filePath") or "").strip()
 
 
 def _sonarr_file_list_paths(payload: dict, key: str) -> list[str]:
@@ -796,22 +823,10 @@ def _sonarr_file_list_paths(payload: dict, key: str) -> list[str]:
     Each entry has ``path`` or ``relativePath`` (combined with ``series.path``). Returns unique normalised paths in
     stable order; malformed entries are silently skipped (see :func:`_extract_radarr_deleted_paths` for the rationale).
     """
-    paths: list[str] = []
-    series_path = str(_as_dict(payload.get("series")).get("path", "")).strip()
-
-    raw_files = payload.get(key) or []
-    if isinstance(raw_files, list):
-        for entry in raw_files:
-            if not isinstance(entry, dict):
-                continue
-            absolute = str(entry.get("path") or "").strip()
-            if not absolute:
-                relative = str(entry.get("relativePath") or "").strip()
-                absolute = _combine_path(series_path, relative) if relative else ""
-            if absolute:
-                paths.append(absolute)
-
-    return _dedupe_normalised_paths(paths)
+    series_path = _as_dict(payload.get("series")).get("path")
+    raw_files = payload.get(key)
+    entries = raw_files if isinstance(raw_files, list) else []
+    return _dedupe_normalised_paths([_entry_path(entry, series_path) for entry in entries])
 
 
 def _extract_sonarr_deleted_paths(payload: dict) -> list[str]:
@@ -835,6 +850,135 @@ def _extract_sonarr_import_complete_paths(payload: dict) -> list[str]:
         Unique normalised paths; empty when the payload has no usable ``episodeFiles``.
     """
     return _sonarr_file_list_paths(payload, "episodeFiles")
+
+
+@dataclass(frozen=True)
+class ArrEvent:
+    """What a Radarr or Sonarr-compatible webhook says, however its URL goes on to schedule it.
+
+    Attributes:
+        event_type: The payload's ``eventType``.
+        about_new_file: Whether the event announces an imported file; no other event queues anything.
+        title: The movie, or the series plus episode codes ("Unknown" when the payload names neither).
+        titled: Whether ``title`` came from the payload.
+        paths: The imported files, normalised.
+        deleted_paths: The files an upgrade replaced.
+        file_ids: The *arr's file id of each imported path that has one.
+        download_id: Sonarr's ``downloadId``, which ties an Import Complete to its per-file events.
+        import_complete: Whether this is Sonarr's "Import Complete" summary of several files.
+    """
+
+    event_type: str
+    about_new_file: bool
+    title: str = "Unknown"
+    titled: bool = False
+    paths: list[str] = field(default_factory=list)
+    deleted_paths: list[str] = field(default_factory=list)
+    file_ids: dict[str, str] = field(default_factory=dict)
+    download_id: str = ""
+    import_complete: bool = False
+
+
+def _file_ids(entries: list[tuple[str, object]]) -> dict[str, str]:
+    """``{normalised path: file id}`` for the ``(path, payload entry)`` pairs whose entry has an ``id``."""
+    return {
+        normalised: str(file_id)
+        for path, entry in entries
+        if (normalised := _normalise_path(path)) and (file_id := _as_dict(entry).get("id"))
+    }
+
+
+def _read_radarr_event(data: dict) -> ArrEvent:
+    """Read a Radarr webhook payload."""
+    event_type = str(data.get("eventType", "")).strip()
+    if event_type != "Download":
+        return ArrEvent(event_type, about_new_file=False)
+    title = str(_as_dict(data.get("movie")).get("title", "")).strip()
+    return ArrEvent(
+        event_type,
+        about_new_file=True,
+        title=title or "Unknown",
+        titled=bool(title),
+        paths=_dedupe_normalised_paths([_extract_radarr_file_path(data)]),
+        deleted_paths=_extract_radarr_deleted_paths(data),
+        file_ids=_file_ids([(_extract_radarr_file_path(data), data.get("movieFile"))]),
+    )
+
+
+def _read_sonarr_event(data: dict) -> ArrEvent:
+    """Read a Sonarr or Sportarr webhook payload."""
+    event_type = str(data.get("eventType", "")).strip()
+    if event_type not in ("Download", "OnDownload"):
+        return ArrEvent(event_type, about_new_file=False)
+    # Sportarr uses eventTitle / instanceName instead of series.title
+    series_title = next(
+        (
+            text
+            for value in (_as_dict(data.get("series")).get("title"), data.get("eventTitle"), data.get("instanceName"))
+            if (text := str(value or "").strip())
+        ),
+        "",
+    )
+    paths = _dedupe_normalised_paths([_extract_sonarr_file_path(data)])
+    import_complete = False
+    files = [(path, data.get("episodeFile")) for path in paths]
+    if not paths:
+        paths = _extract_sonarr_import_complete_paths(data)
+        import_complete = bool(paths)
+        series_path = _as_dict(data.get("series")).get("path")
+        entries = data.get("episodeFiles")
+        files = [(_entry_path(entry, series_path), entry) for entry in (entries if isinstance(entries, list) else [])]
+    return ArrEvent(
+        event_type,
+        about_new_file=True,
+        title=_format_sonarr_episode_title(series_title or "Unknown", data.get("episodes")),
+        titled=bool(series_title),
+        paths=paths,
+        deleted_paths=_extract_sonarr_deleted_paths(data),
+        file_ids=_file_ids(files),
+        download_id=str(data.get("downloadId") or "").strip(),
+        import_complete=import_complete,
+    )
+
+
+def _new_import_paths(source: str, server_id: str | None, event: ArrEvent) -> list[str]:
+    """The files of a Sonarr event that still need a job.
+
+    With "On File Import" on too, Sonarr sends one event per file and then the "Import Complete" summary. A summary's
+    file is already covered when a per-file event of the same download got a job for it in the last few hours (a slow
+    season pack reports its first files long before the summary), or when it was dispatched within the dedup window.
+
+    Args:
+        source: ``"sonarr"`` or ``"sportarr"``.
+        server_id: The server the webhook URL names, if any.
+        event: The event as read from the payload.
+
+    Returns:
+        The paths to schedule; for a per-file event, all of its paths.
+    """
+    if not event.import_complete:
+        return event.paths
+    with _pending_lock:
+        return [
+            path
+            for path in event.paths
+            if not _was_recently_dispatched(source, server_id, path, event.file_ids.get(path, ""))
+            and not (event.download_id and _reported_by_import_file_event(source, server_id, event.download_id, path))
+        ]
+
+
+def _remember_queued_import_files(source: str, server_id: str | None, event: ArrEvent) -> None:
+    """After a per-file import event was scheduled, note the files that have a job, for its Import Complete.
+
+    A file that got no job (nothing to queue, or the job couldn't be created) is not in the dedup table and is left
+    out, so the summary looks at it again.
+    """
+    if event.import_complete or not event.download_id:
+        return
+    with _pending_lock:
+        for path in event.paths:
+            if _was_recently_dispatched(source, server_id, path, event.file_ids.get(path, "")):
+                _remember_import_file_event(source, server_id, event.download_id, path)
 
 
 _EP_CODE_RE = re.compile(r"\b[Ss](\d{1,3})[Ee](\d{1,3})\b")
@@ -1099,6 +1243,7 @@ def _schedule_webhook_job(
     deleted_paths: list[str] | None = None,
     early_scan: bool = True,
     delay: int | None = None,
+    file_id: str = "",
 ) -> bool:
     """Schedule a debounced single-file webhook job and batch paths per (source, server_id).
 
@@ -1107,12 +1252,13 @@ def _schedule_webhook_job(
     batch and forwarded to ``process_canonical_path`` so the orphan
     cleanup / deleted-path nudge can fire. ``early_scan=False`` leaves the
     early scan-nudge to the caller (Sonarr's Import Complete sends one per
-    folder, not one per file).
+    folder, not one per file). ``file_id`` is the *arr's id of the file, when
+    the payload has one.
     """
     safe_source = str(source or "unknown")
     safe_title = str(title or "Unknown")
-    normalized_input_path = str(file_path or "").strip()
-    if not normalized_input_path:
+    normalized_path = _normalise_path(file_path)
+    if not normalized_path:
         logger.warning(
             "Webhook from {}: ignored {!r}: the payload didn't carry a file path. "
             "Other webhooks from this source are still being processed. "
@@ -1128,31 +1274,38 @@ def _schedule_webhook_job(
     # are never silently shortened by the scheduler.
     delay = _effective_webhook_delay(delay)
     debounce_key = _debounce_key(safe_source, server_id)
-    normalized_path = os.path.normpath(normalized_input_path).replace("\\", "/")
     basename = os.path.basename(normalized_path)
     b_sid, b_sname, b_stype = _resolve_webhook_server_context(server_id)
 
     if not _previews_wanted(normalized_path, b_sid):
         with _pending_lock:
-            age_sec = _check_and_record_dedup(safe_source, server_id, normalized_path)
+            age_sec = _check_and_record_dedup(safe_source, server_id, normalized_path, file_id)
         if age_sec is not None:
             logger.info(
                 "Webhook: {} duplicate of '{}' ignored (already dispatched {}s ago)", safe_source, safe_title, age_sec
             )
-            _add_history_entry(safe_source, "Download", safe_title, "deduped")
+            _add_history_entry(safe_source, "Download", safe_title, "deduped", **_server_labels(b_sid))
             return False
-        if _queue_webhook_jobs(safe_source, normalized_path, b_sid, delay):
+        queued: list[str] = []
+        try:
+            queued = _queue_webhook_jobs(safe_source, [normalized_path], b_sid, delay)
+        finally:
+            if not queued:
+                # No job came of it, so a resend (after the settings are fixed, say) is looked at again.
+                with _pending_lock:
+                    _forget_dispatch(safe_source, server_id, normalized_path, file_id)
+        if queued:
             return True
         logger.info("Webhook from {}: '{}' ignored: {}", safe_source, safe_title, _why_no_job(normalized_path, b_sid))
-        _add_history_entry(safe_source, "Download", safe_title, "ignored")
+        _add_history_entry(safe_source, "Download", safe_title, "ignored", **_server_labels(b_sid))
         return False
 
     # NOTE: _schedule_webhook_job uses _check_and_record_dedup ONLY as a
     # "have I already created a Job for this path very recently?" guard —
     # the entry is recorded immediately, but Sonarr's batching means
     # multiple paths from the same season-pack import will all be debounced
-    # into one Job. The dedup catches *re-imports* (Sonarr re-firing after
-    # an upgrade) within TTL, not the in-flight batch.
+    # into one Job. The dedup catches the same delivery sent again within
+    # the TTL; an upgrade has a new file id and gets its own job.
     #
     # Job-at-batch-open: a fresh batch creates the Job inside this lock so
     # the early scan-nudge that fires right after lock release can attach
@@ -1175,7 +1328,7 @@ def _schedule_webhook_job(
                 timer = _pending_timers.pop(debounce_key, None)
                 if timer is not None:
                     timer.cancel()
-        age_sec = _check_and_record_dedup(safe_source, server_id, normalized_path)
+        age_sec = _check_and_record_dedup(safe_source, server_id, normalized_path, file_id)
         dedup_skip = age_sec is not None
 
         if not dedup_skip:
@@ -1183,14 +1336,8 @@ def _schedule_webhook_job(
                 batch = _pending_batches.get(debounce_key)
                 is_fresh_batch = batch is None
 
-                # Compute fire_at up-front so we can persist it onto the
-                # Job's config in BOTH the fresh-batch and merge paths.
-                # Pre-fix this lived only on the in-memory ``batch`` dict
-                # — meaning the dashboard's per-row countdown had no Job
-                # field to bind to and we leaned on the /api/webhooks/pending
-                # banner instead. Now the timestamp travels with the Job,
-                # the row renders the countdown natively, and the banner
-                # becomes redundant.
+                # Computed up front so both the fresh-batch and merge paths
+                # persist it on the Job, where the row's countdown reads it.
                 now_ts = datetime.now(UTC).timestamp()
                 opened_at = now_ts if batch is None else float(batch.get("opened_at", now_ts))
                 elapsed = now_ts - opened_at
@@ -1208,16 +1355,9 @@ def _schedule_webhook_job(
                             "source": source,
                             "path_count": 1,
                             "webhook_basenames": [basename],
-                            # webhook_paths MUST be persisted at batch-open.
-                            # If the container restarts during the debounce
-                            # window, requeue_interrupted_jobs revives the
-                            # Job with this exact ``job.config``; without
-                            # ``webhook_paths`` here the orchestrator's
-                            # branch at ``run_processing`` falls through to
-                            # _run_plex_full_scan_phase under the webhook's
-                            # Job ID: one
-                            # Sonarr webhook for one episode once produced
-                            # eight full-library scans.
+                            # webhook_paths must be saved when the batch opens: a restart
+                            # during the debounce revives the job with this config, and
+                            # without the paths it would run a full-library scan.
                             "webhook_paths": [normalized_path],
                             # ISO timestamp the debounce timer will fire at;
                             # the dashboard's job-row countdown reads this.
@@ -1258,9 +1398,6 @@ def _schedule_webhook_job(
                 batch["file_paths"].add(normalized_path)
                 batch["titles"].append(safe_title)
                 if deleted_paths:
-                    # Defensive: older batches may not have the field if they
-                    # were created by a stale code path concurrently.
-                    batch.setdefault("deleted_paths", set())
                     for old in deleted_paths:
                         if old:
                             batch["deleted_paths"].add(old)
@@ -1323,14 +1460,14 @@ def _schedule_webhook_job(
                 _arm_webhook_timer(debounce_key, batch, wait_s)
                 early_scan_job_id = batch["job_id"]
             except Exception:
-                _forget_dispatch(safe_source, server_id, normalized_path)
+                _forget_dispatch(safe_source, server_id, normalized_path, file_id)
                 raise
 
     if dedup_skip:
         logger.info(
             "Webhook: {} duplicate of '{}' ignored (already dispatched {}s ago)", safe_source, safe_title, age_sec
         )
-        _add_history_entry(safe_source, "Download", safe_title, "deduped")
+        _add_history_entry(safe_source, "Download", safe_title, "deduped", **_server_labels(b_sid))
         return False
 
     # Fire the early scan-nudge outside the debounce lock so a slow HTTP
@@ -1339,8 +1476,8 @@ def _schedule_webhook_job(
     # for *just its path* (idempotent and cheap; late-joining files in a
     # season-pack get their own head start).
     if early_scan and early_scan_job_id is not None:
-        _kick_early_scan(normalized_path, server_id, early_scan_job_id)
-    _queue_webhook_jobs(safe_source, normalized_path, b_sid, round(wait_s))
+        _kick_early_scan(normalized_path, b_sid, early_scan_job_id)
+    _queue_webhook_jobs(safe_source, [normalized_path], b_sid, round(wait_s))
 
     logger.info(
         "Webhook: {} imported '{}': scheduling job with {} path(s) in {}s",
@@ -1352,10 +1489,10 @@ def _schedule_webhook_job(
     return True
 
 
-def _kick_early_scan(path: str, server_id_filter: str | None, job_id: str) -> None:
+def _kick_early_scan(path: str, server_id_filter: str | None, job_id: str, *more_paths: str) -> None:
     """Fire a path-only ``trigger_refresh`` on each owning server.
 
-    Runs on a daemon thread so the webhook handler returns immediately;
+    Runs on one daemon thread so the webhook handler returns immediately;
     log lines attach to ``job_id`` via :meth:`JobManager.add_log` so the
     operator sees the head-start activity inside the Job's own log.
 
@@ -1364,6 +1501,12 @@ def _kick_early_scan(path: str, server_id_filter: str | None, job_id: str) -> No
     :func:`process_canonical_path` — this is purely a head-start that
     lets the server begin indexing during the file-stability delay
     window instead of waiting until processing begins.
+
+    Args:
+        path: A file to refresh for.
+        server_id_filter: The only server to refresh, when the webhook is pinned to one.
+        job_id: The job whose log gets the lines.
+        more_paths: Further files of the same delivery, each in another folder.
     """
 
     def _run() -> None:
@@ -1375,39 +1518,43 @@ def _kick_early_scan(path: str, server_id_filter: str | None, job_id: str) -> No
             settings = get_settings_manager()
             media_servers = settings.get("media_servers") or []
             registry = ServerRegistry.from_settings(media_servers)
-            # Best-effort head-start: the authoritative dispatch pass logs the
-            # path-mapping breadcrumb into the job log, so keep this resolution
-            # silent to avoid a duplicate per-path line.
-            canonical_path, matches = _resolve_webhook_path_to_canonical(path, registry.configs(), log_resolution=False)
-            if server_id_filter:
-                matches = [m for m in matches if m.server_id == server_id_filter]
-            if not matches:
-                job_manager.add_log(
-                    job_id,
-                    f"INFO - Early library refresh: no configured server owns {path!r}, skipped",
+            configs = registry.configs()
+            for webhook_path in (path, *more_paths):
+                # Best-effort head-start: the authoritative dispatch pass logs the
+                # path-mapping breadcrumb into the job log, so keep this resolution
+                # silent to avoid a duplicate per-path line.
+                canonical_path, matches = _resolve_webhook_path_to_canonical(
+                    webhook_path, configs, log_resolution=False
                 )
-                return
-            for match in matches:
-                server = registry.get(match.server_id)
-                if server is None:
+                if server_id_filter:
+                    matches = [m for m in matches if m.server_id == server_id_filter]
+                if not matches:
+                    job_manager.add_log(
+                        job_id,
+                        f"INFO - Early library refresh: no configured server owns {webhook_path!r}, skipped",
+                    )
                     continue
-                try:
-                    server.trigger_refresh(item_id=None, remote_path=canonical_path)
-                    job_manager.add_log(
-                        job_id,
-                        f"INFO - Early library refresh sent to {server.name} for {canonical_path}",
-                    )
-                except Exception as exc:
-                    job_manager.add_log(
-                        job_id,
-                        f"WARNING - Early library refresh on {server.name} failed for {canonical_path}: {exc}",
-                    )
-                    logger.debug(
-                        "Early scan-nudge failed on {} for {}: {}",
-                        server.name,
-                        canonical_path,
-                        exc,
-                    )
+                for match in matches:
+                    server = registry.get(match.server_id)
+                    if server is None:
+                        continue
+                    try:
+                        server.trigger_refresh(item_id=None, remote_path=canonical_path)
+                        job_manager.add_log(
+                            job_id,
+                            f"INFO - Early library refresh sent to {server.name} for {canonical_path}",
+                        )
+                    except Exception as exc:
+                        job_manager.add_log(
+                            job_id,
+                            f"WARNING - Early library refresh on {server.name} failed for {canonical_path}: {exc}",
+                        )
+                        logger.debug(
+                            "Early scan-nudge failed on {} for {}: {}",
+                            server.name,
+                            canonical_path,
+                            exc,
+                        )
         except Exception as exc:
             logger.debug("Early-scan kickoff aborted for job {}: {}", job_id, exc)
             try:
@@ -1418,30 +1565,33 @@ def _kick_early_scan(path: str, server_id_filter: str | None, job_id: str) -> No
     threading.Thread(target=_run, daemon=True, name=f"early-scan-{job_id[:8]}").start()
 
 
-def _execute_webhook_job(debounce_key: str, token: object | None = None) -> None:
+def _execute_webhook_job(debounce_key: str, token: object | None = None) -> bool | None:
     """Claim the matching batch once; cancelled timer callbacks cannot claim its replacement.
 
     While the app is stopping nothing is dispatched: the job stays PENDING and the next start revives it.
+
+    Returns:
+        None when there was no batch to claim or its job no longer waits; else whether the job was started.
     """
     if is_shutting_down():
-        return
+        return None
     with _pending_lock:
         batch = _pending_batches.get(debounce_key)
         if batch is None or (token is not None and batch.get("timer_token") is not token):
-            return
+            return None
         if token is not None and batch["fire_at"] > datetime.now(UTC).timestamp():
             _arm_webhook_timer(debounce_key, batch)
-            return
+            return None
         job = get_job_manager().get_job(cast(str, batch.get("job_id")))
         _pending_batches.pop(debounce_key)
         timer = _pending_timers.pop(debounce_key, None)
         if timer is not None:
             timer.cancel()
         if job is None or job.status in (JobStatus.CANCELLED, JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.RUNNING):
-            return
+            return None
         # Keep release and async-start registration under the same lock as resume's
         # pending-state check. The starter re-enters this lock on the same thread.
-        _dispatch_webhook_batch(debounce_key, batch)
+        return _dispatch_webhook_batch(debounce_key, batch)
 
 
 def _start_ready_webhook_job(job_id: str, config: dict) -> None:
@@ -1464,28 +1614,48 @@ def _start_ready_webhook_job(job_id: str, config: dict) -> None:
         _start_job_async(job_id, config)
 
 
-def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> None:
-    """Persist the complete executable job before handing the claimed batch to the runner."""
+def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
+    """Persist the complete executable job before handing the claimed batch to the runner.
+
+    Returns:
+        False when the job couldn't be started; it is then marked failed with the reason.
+    """
     source = str(batch.get("source", "unknown"))
     batch_titles = batch.get("titles") or []
 
     try:
         if batch.get("mode") == "vendor":
             job = get_job_manager().get_job(batch["job_id"])
-            if job is not None:
-                _start_ready_webhook_job(job.id, job.config)
-            return
+            if job is None:
+                return False
+            _start_ready_webhook_job(job.id, job.config)
+            _add_history_entry(
+                source,
+                "Webhook",
+                job.library_name,
+                "triggered",
+                job_id=job.id,
+                path_count=job.config.get("path_count"),
+                files_preview=job.config.get("webhook_basenames"),
+                server_id=job.server_id,
+                server_name=job.server_name,
+                server_type=job.server_type,
+            )
+            return True
         webhook_paths = sorted(path for path in batch.get("file_paths", set()) if isinstance(path, str) and path)
         if not webhook_paths:
             logger.warning(
                 "Webhook from {}: the webhooks waiting for this job had no valid file paths after removing duplicates, "
-                "so no job was created. Other webhooks are still being processed. "
+                "so the job is marked as failed. Other webhooks are still being processed. "
                 "If you expected files here, the sender most likely posted blank or duplicate paths: "
-                "check the recent webhook history on the Webhook activity page for the raw payloads.",
+                "check the recent webhook history on the Webhook activity page.",
                 source,
             )
-            _add_history_entry(source, "Download", "", "ignored_no_paths")
-            return
+            get_job_manager().complete_job(
+                batch["job_id"], error="Couldn't start this webhook job: the webhooks named no file."
+            )
+            _add_history_entry(source, "Download", "", "ignored_no_paths", job_id=batch["job_id"])
+            return False
 
         basenames = [os.path.basename(p) for p in webhook_paths]
         first_title = batch_titles[0] if batch_titles else None
@@ -1505,23 +1675,9 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> None:
         job_manager = get_job_manager()
         job = job_manager.get_job(batch["job_id"])
         if job is None:
-            return
+            return False
         job_manager.update_job_library_name(job.id, library_display)
         settings = get_settings_manager()
-        # ``selected_libraries`` is a Plex-only filter (the dispatch path
-        # uses it to scope a Plex full-scan to specific Section IDs).
-        # Only attach it when the webhook is unpinned OR pinned to Plex —
-        # for an Emby/Jellyfin-pinned webhook, pushing the Plex library
-        # list as an override is wrong on its face and could mis-filter
-        # if the dispatch path ever consumes it for non-Plex jobs.
-        from ..config import derive_legacy_plex_view
-
-        plex_view = derive_legacy_plex_view(settings.get("media_servers") or [])
-        selected_libraries: list[str] = []
-        if not b_stype or b_stype == "plex":
-            raw_libs = plex_view.get("selected_libraries") or settings.get("selected_libraries", [])
-            if isinstance(raw_libs, list):
-                selected_libraries = [str(name).strip() for name in raw_libs if str(name).strip()]
         retry_count, retry_delay = retry_policy(settings)
 
         # NOTE: dedup entries were already written by
@@ -1548,8 +1704,6 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> None:
             # overrides so the job runner can plumb it onto Config.
             "source": source,
         }
-        if selected_libraries:
-            overrides["selected_libraries"] = selected_libraries
         if b_sid:
             overrides["server_id"] = b_sid
         if webhook_deleted_paths:
@@ -1573,17 +1727,20 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> None:
             server_name=b_sname,
             server_type=b_stype,
         )
-    except Exception:
+        return True
+    except Exception as exc:
         title_label = batch_titles[0] if batch_titles else source
         logger.exception(
             "Webhook from {}: could not start the processing job for {!r} due to an unexpected error. "
-            "Other webhooks are still being accepted, but these files won't be processed. "
+            "Other webhooks are still being accepted. The job is marked as failed; reprocess it. "
             "See the traceback below for the underlying cause; if it repeats, please open a GitHub issue "
             "with the recent log lines.",
             source,
             title_label,
         )
-        _add_history_entry(source, "Download", title_label, "error")
+        fail_unstarted_job(batch["job_id"], exc)
+        _add_history_entry(source, "Download", title_label, "error", job_id=batch["job_id"])
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -1593,17 +1750,57 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> None:
 
 def _ignore_no_path_response(source: str, label: str, title: str, data: dict):
     """Record and answer a Radarr/Sonarr "Download" payload that carried no file path."""
-    logger.debug(
-        "Webhook: {} payload had no extractable file path. Structure: {}\nFull payload: {}",
-        label,
-        _summarize_payload(data),
-        json.dumps(data, default=str, ensure_ascii=False),
-    )
-    _add_history_entry(source, "Download", title, "ignored_no_path")
+    logger.debug("Webhook: {} payload had no extractable file path. Structure: {}", label, _summarize_payload(data))
+    _add_history_entry(source, "Download", title, "ignored_no_path", **_url_server_labels())
     return (
         jsonify({"success": True, "message": f"Ignored '{title}' download: no file path in payload"}),
         200,
     )
+
+
+def _open_delivery(source: str, label: str, advice: str, *, unnamed_event: str = ""):
+    """Read a dedicated URL's JSON body and answer what never queues anything: a bad body, a Test, the master switch.
+
+    Args:
+        source: Identifier for the history (``"radarr"``, ``"sonarr"``, ``"custom"``...).
+        label: The sender's name in messages.
+        advice: What to check in the sender when the body can't be read.
+        unnamed_event: The history's event type for a payload that names none.
+
+    Returns:
+        ``(data, event_type, response)``: ``response`` is the answer to return as it is, else None.
+    """
+    data = request.get_json(force=True, silent=True)
+    if not data or not isinstance(data, dict):
+        logger.warning(
+            "Webhook from {}: {} request ignored: the body wasn't valid JSON (Content-Type={}, Content-Length={}). "
+            "Other webhooks are still being accepted. {}",
+            request.remote_addr,
+            label,
+            request.content_type,
+            request.content_length,
+            advice,
+        )
+        return {}, "", (jsonify({"success": False, "error": "Invalid or missing JSON body"}), 400)
+
+    event_type = str(data.get("eventType", "")).strip()
+    if event_type == "Test":
+        _add_history_entry(source, "Test", "", "test", **_url_server_labels())
+        return data, event_type, jsonify({"success": True, "message": f"{label} webhook configured successfully"})
+
+    if not get_settings_manager().get("webhook_enabled", True):
+        _add_history_entry(source, event_type or unnamed_event, "", "disabled", **_url_server_labels())
+        logger.info("Webhook: {} event '{}' ignored (webhooks disabled)", label, event_type)
+        return data, event_type, jsonify({"success": True, "message": "Webhooks disabled"})
+
+    return data, event_type, None
+
+
+def _ignore_event_response(source: str, label: str, event_type: str):
+    """Record and answer a Radarr/Sonarr event that announces no imported file."""
+    _add_history_entry(source, event_type, "", "ignored", **_url_server_labels())
+    logger.info("Webhook: {} event '{}' ignored", label, event_type)
+    return jsonify({"success": True, "message": f"Ignored event: {event_type}"})
 
 
 def _not_queued_response(title: str):
@@ -1612,16 +1809,42 @@ def _not_queued_response(title: str):
     return jsonify({"success": True, "message": message}), 200
 
 
+def _schedule_webhook_files(
+    source: str, title: str, paths: list[str], server_id: str | None, file_ids: dict[str, str] | None = None
+) -> list[str]:
+    """Schedule each of one delivery's files, then send one early library refresh per folder.
+
+    A server scans a folder at a time, so a long file list needs no refresh per file.
+
+    Returns:
+        The paths that got a job.
+    """
+    kwargs = _webhook_job_kwargs(server_id)
+    ids = file_ids or {}
+    queued: list[str] = []
+    for path in paths:
+        options: dict[str, Any] = {**kwargs, "file_id": ids[path]} if path in ids else kwargs
+        if _schedule_webhook_job(source, title, path, early_scan=False, **options):
+            queued.append(path)
+    if queued:
+        _nudge_once_per_folder(queued, source, server_id)
+    return queued
+
+
 def _nudge_once_per_folder(queued_paths: list[str], source: str, server_id: str | None) -> None:
     """Send one early scan-nudge per folder for the paths just batched (a server scans a folder at a time)."""
     with _pending_lock:
         batch = _pending_batches.get(_debounce_key(source, server_id))
-        job_id = batch.get("job_id") if batch else None
-    if not job_id:
-        return
-    first_per_folder = {os.path.dirname(path): path for path in reversed(queued_paths)}
-    for path in sorted(first_per_folder.values()):
-        _kick_early_scan(path, server_id, job_id)
+        if batch is None:
+            return
+        job_id = batch["job_id"]
+        pin = batch.get("server_id_pin")
+        # A file whose library has previews off is queued without joining the batch: nothing to nudge for it.
+        batched = [p for p in map(_normalise_path, queued_paths) if p in batch["file_paths"]]
+    first_per_folder = {os.path.dirname(path): path for path in reversed(batched)}
+    if first_per_folder:
+        first, *others = sorted(first_per_folder.values())
+        _kick_early_scan(first, pin, job_id, *others)
 
 
 @webhooks_bp.route("/radarr", methods=["POST"])
@@ -1629,54 +1852,36 @@ def _nudge_once_per_folder(queued_paths: list[str], source: str, server_id: str 
 @_validate_webhook_delay
 def radarr_webhook():
     """Receive Radarr webhook payloads."""
-    data = request.get_json(force=True, silent=True)
-    if not data or not isinstance(data, dict):
-        logger.warning(
-            "Webhook from {}: Radarr request ignored: the body wasn't valid JSON "
-            "(Content-Type={}, Content-Length={}). Other webhooks are still being accepted. "
-            "Make sure Radarr is configured to send JSON (Settings → Connect → your webhook → "
-            "Method = POST). If you've added a custom proxy, check it isn't transforming the body.",
-            request.remote_addr,
-            request.content_type,
-            request.content_length,
-        )
-        return jsonify({"success": False, "error": "Invalid or missing JSON body"}), 400
+    data, event_type, response = _open_delivery(
+        "radarr",
+        "Radarr",
+        "Make sure Radarr is configured to send JSON (Settings → Connect → your webhook → Method = POST). "
+        "If you've added a custom proxy, check it isn't transforming the body.",
+    )
+    if response is not None:
+        return response
 
-    event_type = str(data.get("eventType", "")).strip()
+    event = _read_radarr_event(data)
+    if not event.about_new_file:
+        return _ignore_event_response("radarr", "Radarr", event_type)
 
-    if event_type == "Test":
-        _add_history_entry("radarr", "Test", "", "test")
-        return jsonify({"success": True, "message": "Radarr webhook configured successfully"})
-
-    settings = get_settings_manager()
-    if not settings.get("webhook_enabled", True):
-        _add_history_entry("radarr", event_type, "", "disabled")
-        logger.info("Webhook: Radarr event '{}' ignored (webhooks disabled)", event_type)
-        return jsonify({"success": True, "message": "Webhooks disabled"})
-
-    if event_type != "Download":
-        _add_history_entry("radarr", event_type, "", "ignored")
-        logger.info("Webhook: Radarr event '{}' ignored", event_type)
-        return jsonify({"success": True, "message": f"Ignored event: {event_type}"})
-
-    movie = _as_dict(data.get("movie"))
-    movie_title = str(movie.get("title", "Unknown")).strip() or "Unknown"
-    movie_file_path = _extract_radarr_file_path(data)
-    deleted_paths = _extract_radarr_deleted_paths(data)
+    movie_file_path = next(iter(event.paths), "")
 
     server_id = (request.args.get("server_id") or "").strip() or None
     kwargs = _webhook_job_kwargs(server_id)
-    if deleted_paths:
-        kwargs["deleted_paths"] = deleted_paths
-    if not _schedule_webhook_job("radarr", movie_title, movie_file_path, **kwargs):
-        if not (movie_file_path or "").strip():
-            return _ignore_no_path_response("radarr", "Radarr", movie_title, data)
-        return _not_queued_response(movie_title)
+    if movie_file_path in event.file_ids:
+        kwargs["file_id"] = event.file_ids[movie_file_path]
+    if event.deleted_paths:
+        kwargs["deleted_paths"] = event.deleted_paths
+    if not _schedule_webhook_job("radarr", event.title, movie_file_path, **kwargs):
+        if not movie_file_path:
+            return _ignore_no_path_response("radarr", "Radarr", event.title, data)
+        return _not_queued_response(event.title)
 
-    _add_history_entry("radarr", "Download", movie_title, "queued")
+    _add_history_entry("radarr", "Download", event.title, "queued", **_url_server_labels())
 
     return (
-        jsonify({"success": True, "message": f"Job created for '{movie_title}'"}),
+        jsonify({"success": True, "message": f"Job created for '{event.title}'"}),
         202,
     )
 
@@ -1691,120 +1896,74 @@ def _handle_sonarr_compatible_webhook(source: str):
         Flask response tuple.
     """
     label = source.title()
-    data = request.get_json(force=True, silent=True)
-    if not data or not isinstance(data, dict):
-        logger.warning(
-            "Webhook from {}: {} request ignored: the body wasn't valid JSON "
-            "(Content-Type={}, Content-Length={}). Other webhooks are still being accepted. "
-            "Check the {} Connect webhook is configured for POST with JSON body; if you've added a "
-            "proxy in front, confirm it isn't transforming the body.",
-            request.remote_addr,
-            label,
-            request.content_type,
-            request.content_length,
-            label,
-        )
-        return jsonify({"success": False, "error": "Invalid or missing JSON body"}), 400
+    data, event_type, response = _open_delivery(
+        source,
+        label,
+        f"Check the {label} Connect webhook is configured for POST with JSON body; if you've added a proxy in front, "
+        "confirm it isn't transforming the body.",
+    )
+    if response is not None:
+        return response
 
-    event_type = str(data.get("eventType", "")).strip()
-
-    if event_type == "Test":
-        _add_history_entry(source, "Test", "", "test")
-        return jsonify({"success": True, "message": f"{label} webhook configured successfully"})
-
-    settings = get_settings_manager()
-    if not settings.get("webhook_enabled", True):
-        _add_history_entry(source, event_type, "", "disabled")
-        logger.info("Webhook: {} event '{}' ignored (webhooks disabled)", label, event_type)
-        return jsonify({"success": True, "message": "Webhooks disabled"})
-
-    if event_type not in ("Download", "OnDownload"):
-        _add_history_entry(source, event_type, "", "ignored")
-        logger.info("Webhook: {} event '{}' ignored", label, event_type)
-        return jsonify({"success": True, "message": f"Ignored event: {event_type}"})
-
-    series = _as_dict(data.get("series"))
-    series_title = str(series.get("title", "")).strip()
-    # Sportarr uses eventTitle / instanceName instead of series.title
-    if not series_title:
-        series_title = str(data.get("eventTitle", "")).strip() or str(data.get("instanceName", "")).strip() or "Unknown"
-    display_title = _format_sonarr_episode_title(series_title, data.get("episodes"))
-    episode_file_path = _extract_sonarr_file_path(data)
-    deleted_paths = _extract_sonarr_deleted_paths(data)
+    event = _read_sonarr_event(data)
+    if not event.about_new_file:
+        return _ignore_event_response(source, label, event_type)
 
     server_id = (request.args.get("server_id") or "").strip() or None
-    download_id = str(data.get("downloadId") or "").strip()
-    if not episode_file_path:
-        import_complete_paths = _extract_sonarr_import_complete_paths(data)
-        if import_complete_paths:
-            return _handle_sonarr_import_complete(
-                source, display_title, import_complete_paths, server_id, download_id=download_id
-            )
-    elif download_id:
-        with _pending_lock:
-            _remember_import_file_event(
-                source, server_id, download_id, _dedupe_normalised_paths([episode_file_path])[0]
-            )
+    paths = _new_import_paths(source, server_id, event)
+    if event.import_complete:
+        return _handle_sonarr_import_complete(source, event, paths, server_id)
+    episode_file_path = next(iter(paths), "")
     kwargs = _webhook_job_kwargs(server_id)
-    if deleted_paths:
-        kwargs["deleted_paths"] = deleted_paths
-    if not _schedule_webhook_job(source, display_title, episode_file_path, **kwargs):
-        if not (episode_file_path or "").strip():
-            return _ignore_no_path_response(source, label, display_title, data)
-        return _not_queued_response(display_title)
+    if episode_file_path in event.file_ids:
+        kwargs["file_id"] = event.file_ids[episode_file_path]
+    if event.deleted_paths:
+        kwargs["deleted_paths"] = event.deleted_paths
+    scheduled = _schedule_webhook_job(source, event.title, episode_file_path, **kwargs)
+    _remember_queued_import_files(source, server_id, event)
+    if not scheduled:
+        if not episode_file_path:
+            return _ignore_no_path_response(source, label, event.title, data)
+        return _not_queued_response(event.title)
 
-    _add_history_entry(source, "Download", display_title, "queued")
+    _add_history_entry(source, "Download", event.title, "queued", **_url_server_labels())
 
     return (
-        jsonify({"success": True, "message": f"Job created for '{display_title}'"}),
+        jsonify({"success": True, "message": f"Job created for '{event.title}'"}),
         202,
     )
 
 
-def _handle_sonarr_import_complete(
-    source: str, display_title: str, paths: list[str], server_id: str | None, *, download_id: str = ""
-):
+def _handle_sonarr_import_complete(source: str, event: ArrEvent, fresh: list[str], server_id: str | None):
     """Queue the files of a Sonarr "Import Complete" event that no per-file event queued already.
 
-    With "On File Import" on too, Sonarr has sent one event per file and every file is queued, so this summary is
-    dropped quietly: a file counts as queued when a per-file event of the same download reported it in the last few
-    hours (a slow season pack reports its first files long before the summary), or when it was dispatched within
-    the dedup window. With only "On Import Complete" on, its files are queued here, through the same
+    Sonarr's per-file events queue every file when they're on, so the summary is then dropped quietly
+    (:func:`_new_import_paths`). With only "On Import Complete" on, its files are queued here, through the same
     ``_schedule_webhook_job`` normalisation and dedup as a per-file event, with one early scan-nudge per folder.
 
     Args:
         source: ``"sonarr"`` or ``"sportarr"``.
-        display_title: The event's title (series plus every episode code).
-        paths: The event's ``episodeFiles[]`` paths (``_extract_sonarr_import_complete_paths``).
+        event: The event as read from the payload.
+        fresh: The event's paths that no per-file event reported.
         server_id: The ``?server_id=`` the webhook URL carries, if any.
-        download_id: The event's ``downloadId`` ("" when Sonarr sent none, e.g. a manual import).
 
     Returns:
         Flask response tuple.
     """
-    with _pending_lock:
-        fresh = [
-            path
-            for path in paths
-            if not _was_recently_dispatched(source, server_id, path)
-            and not (download_id and _reported_by_import_file_event(source, server_id, download_id, path))
-        ]
-    kwargs = _webhook_job_kwargs(server_id)
-    queued = [path for path in fresh if _schedule_webhook_job(source, display_title, path, early_scan=False, **kwargs)]
+    queued = _schedule_webhook_files(source, event.title, fresh, server_id, event.file_ids)
     if not queued:
         logger.debug(
             "Webhook from {}: import-complete event for {!r} ignored: its {} file(s) were already queued by their "
             "own import events",
             source,
-            display_title,
-            len(paths),
+            event.title,
+            len(event.paths),
         )
-        return jsonify({"success": True, "message": f"'{display_title}': every file already has a job"}), 200
+        return jsonify({"success": True, "message": f"'{event.title}': every file already has a job"}), 200
 
-    _nudge_once_per_folder(queued, source, server_id)
-    _add_history_entry(source, "Download", display_title, "queued")
+    _add_history_entry(source, "Download", event.title, "queued", **_url_server_labels())
     return (
-        jsonify({"success": True, "message": f"Job created for '{display_title}' ({len(queued)} file(s))"}),
+        jsonify({"success": True, "message": f"Job created for '{event.title}' ({len(queued)} file(s))"}),
         202,
     )
 
@@ -1825,29 +1984,30 @@ def sportarr_webhook():
     return _handle_sonarr_compatible_webhook("sportarr")
 
 
-def _extract_plex_payload(req) -> tuple[dict | None, str | None]:
-    """Extract the JSON payload from a Plex multipart webhook request.
+def _plex_payload_field(req) -> str | None:
+    """The ``payload`` part of a Plex webhook's multipart body, or None when there is none.
 
-    Plex sends ``multipart/form-data`` with a ``payload`` part containing
-    the JSON event body and (for ``media.play`` / ``media.rate`` events)
-    a second part with a JPEG thumbnail.  Whether the payload arrives as
-    a regular form field or a file part depends on the client / proxy
-    in front of Plex, so we check both.  As a convenience for tests and
-    curl-based debugging we also accept a raw JSON body — Plex itself
-    will never send that.
+    Plex sends the JSON as a form field, followed for some events by a JPEG thumbnail. Whether it arrives as a form
+    field or as a file part depends on the client or proxy in front of Plex, so both are read.
+
+    Raises:
+        OSError: The file part couldn't be read.
     """
-    raw: str | None = None
+    if req.form and (raw := req.form.get("payload")) is not None:
+        return raw
+    file_part = req.files.get("payload") if req.files else None
+    return None if file_part is None else file_part.read().decode("utf-8", errors="replace")
 
-    if req.form:
-        raw = req.form.get("payload")
 
-    if raw is None and req.files:
-        file_part = req.files.get("payload")
-        if file_part is not None:
-            try:
-                raw = file_part.read().decode("utf-8", errors="replace")
-            except Exception as exc:
-                return None, f"could not read payload part: {exc}"
+def _extract_plex_payload(req) -> tuple[dict | None, str | None]:
+    """Extract the JSON payload from a Plex webhook request.
+
+    As a convenience for tests and curl-based debugging a raw JSON body is accepted too; Plex itself never sends one.
+    """
+    try:
+        raw = _plex_payload_field(req)
+    except OSError as exc:
+        return None, f"could not read payload part: {exc}"
 
     if raw is None:
         try:
@@ -1872,8 +2032,18 @@ def _resolve_plex_paths_from_rating_key(
     *,
     server_id: str | None = None,
 ) -> tuple[list[str], str | None]:
-    """Look up a Plex item by ratingKey and return its file paths and a
-    formatted display title.
+    """:func:`_resolve_plex_files_from_rating_key` as file paths only."""
+    files, display_title = _resolve_plex_files_from_rating_key(rating_key, server_id=server_id)
+    return [file_path for _rating_key, file_path in files], display_title
+
+
+def _resolve_plex_files_from_rating_key(
+    rating_key: int | str,
+    *,
+    server_id: str | None = None,
+) -> tuple[list[tuple[str, str]], str | None]:
+    """Look up a Plex item by ratingKey and return ``(ratingKey, file)`` for
+    every file under it, and a formatted display title.
 
     Plex's ``library.new`` payload identifies items by ratingKey but
     does not consistently include file paths in the Metadata block.
@@ -1888,17 +2058,13 @@ def _resolve_plex_paths_from_rating_key(
             a specific Plex install. Required for multi-Plex installs —
             without it the lookup projects from ``media_servers[0]`` and
             misses every ratingKey owned only by the second (or later)
-            Plex. Issue #244 shadow in the webhook flow.
+            Plex.
 
     Returns ``([], None)`` on any failure (item not found, Plex
     unreachable, no media parts).
     """
-    try:
-        from ..config import derive_legacy_plex_view, load_config
-        from ..plex_client import plex_server, retry_plex_call
-    except ImportError as exc:
-        logger.debug("Webhook: cannot import plex client modules: {}", exc)
-        return [], None
+    from ..config import derive_legacy_plex_view, load_config
+    from ..plex_client import plex_server, retry_plex_call
 
     try:
         # log_validation_errors=False — the warning below is the
@@ -1917,18 +2083,17 @@ def _resolve_plex_paths_from_rating_key(
 
     # Multi-Plex routing: when the caller knows which Plex sent the
     # webhook (matched the payload's Server.uuid against
-    # server_identity), project that Plex's URL/token onto ``config``
-    # so the plex_server() call connects to the right server.
+    # server_identity), project that Plex's connection settings onto
+    # ``config`` so the plex_server() call connects to the right server.
     # Without this, ``load_config`` returns the legacy view derived
     # from media_servers[0], and a Plex-B-only ratingKey lookup
     # silently fails with "ratingKey not recognised".
     try:
         raw_servers = get_settings_manager().get("media_servers") or []
         plex_view = derive_legacy_plex_view(raw_servers, server_id=server_id)
-        if plex_view.get("plex_url"):
-            config.plex_url = plex_view["plex_url"]
-        if plex_view.get("plex_token"):
-            config.plex_token = plex_view["plex_token"]
+        for key in ("plex_url", "plex_token", "plex_verify_ssl", "plex_timeout"):
+            if key in plex_view:
+                setattr(config, key, plex_view[key])
     except Exception as exc:
         logger.debug(
             "Plex webhook lookup: per-server view projection failed ({}). "
@@ -1962,23 +2127,22 @@ def _resolve_plex_paths_from_rating_key(
         )
         return [], None
 
-    # GitHub #227 — when Plex's library.new fires for a Show or Season
+    # When Plex's library.new fires for a Show or Season
     # (which happens whenever a whole series or season is added at
     # once, not just per-episode), the item itself has no media/parts
     # — those live on the child Episodes. Walk down to the leaf items
     # so the webhook actually finds files for TV instead of silently
     # logging "had no file paths" and dropping the trigger.
-    leaf_items = _walk_to_leaf_items(item)
-    paths: list[str] = []
-    for leaf in leaf_items:
+    files: list[tuple[str, str]] = []
+    for leaf in _walk_to_leaf_items(item):
         for media in getattr(leaf, "media", None) or []:
             for part in getattr(media, "parts", None) or []:
                 file_path = getattr(part, "file", None)
                 if file_path:
-                    paths.append(str(file_path))
+                    files.append((str(getattr(leaf, "ratingKey", "") or ""), str(file_path)))
 
     display_title = _format_plex_title_from_item(item)
-    return paths, display_title
+    return files, display_title
 
 
 def _walk_to_leaf_items(item) -> list:
@@ -1986,10 +2150,8 @@ def _walk_to_leaf_items(item) -> list:
 
     Movies / Episodes / Tracks are already leaves. Shows yield every
     episode across all seasons; Seasons yield their episodes. Anything
-    else (Album, Artist, etc.) gets best-effort treatment via
-    ``.episodes()`` / ``.tracks()`` if present, otherwise the item
-    itself is returned and the caller's media-walk handles the
-    "no parts" case.
+    else with ``.episodes()`` yields those, otherwise the item itself is
+    returned and the caller's media-walk handles the "no parts" case.
 
     Wrapped in retry_plex_call so transient API hiccups don't drop the
     webhook silently — the lazy ``.episodes()`` call hits the Plex
@@ -2002,10 +2164,6 @@ def _walk_to_leaf_items(item) -> list:
     if item_type in {"movie", "episode", "track", "clip"}:
         return [item]
     try:
-        if item_type == "show":
-            return list(retry_plex_call(item.episodes) or [])
-        if item_type == "season":
-            return list(retry_plex_call(item.episodes) or [])
         if hasattr(item, "episodes"):
             return list(retry_plex_call(item.episodes) or [])
     except Exception as exc:
@@ -2031,28 +2189,52 @@ def _classify_plex_event(data: dict) -> tuple[str, tuple | None]:
     resolution + dispatch.
 
     History entries for the early-exit cases are written here so the caller
-    doesn't repeat the wiring.
+    doesn't repeat the wiring. Events that aren't about new media (playback and
+    the like) get none: every Play would push real imports out of the history.
     """
     event = str(data.get("event", "")).strip()
 
     if event == "test.ping":
-        _add_history_entry("plex", "Test", "", "test")
+        _add_history_entry("plex", "Test", "", "test", **_url_server_labels())
         return event, (jsonify({"success": True, "message": "Plex webhook endpoint reachable"}), 200)
 
     settings = get_settings_manager()
     if not settings.get("webhook_enabled", True):
-        _add_history_entry("plex", event or "Plex", "", "disabled")
+        if event == "library.new":
+            _add_history_entry("plex", event, "", "disabled", **_url_server_labels())
         logger.info("Webhook: Plex event '{}' ignored (master webhook switch off)", event)
         return event, (jsonify({"success": True, "message": "Webhooks disabled"}), 200)
 
     if event != "library.new":
         # Plex always sends every event the user has subscribed the URL to —
         # ignoring noise like media.play silently is intentional.
-        _add_history_entry("plex", event or "Plex", "", "ignored")
         logger.debug("Webhook: Plex event '{}' ignored (not library.new)", event)
         return event, (jsonify({"success": True, "message": f"Ignored event: {event}"}), 200)
 
     return event, None
+
+
+def _sent_by_another_plex(payload: dict, identity: str | None) -> bool:
+    """Whether a Plex webhook names a different Plex server than the one with ``identity``.
+
+    Plex webhooks belong to the plex.tv account: ``library.new`` is sent for every library the account can use,
+    other people's shared servers included, and a ratingKey means nothing outside its own server. When the payload
+    carries no ``Server.uuid`` or the server has no saved identity (added while it was offline), this is False.
+    """
+    uuid = str(_as_dict(payload.get("Server")).get("uuid") or "").strip()
+    return bool(uuid and identity and uuid != identity)
+
+
+def _plex_lookup_identity(server_id: str | None) -> str | None:
+    """The saved identity of the Plex server a ratingKey would be looked up on."""
+    # As ``derive_legacy_plex_view`` picks it: the named enabled Plex, else the first enabled one.
+    enabled = [
+        e
+        for e in get_settings_manager().get("media_servers") or []
+        if isinstance(e, dict) and str(e.get("type") or "").lower() == "plex" and e.get("enabled", True)
+    ]
+    entry = next((e for e in enabled if e.get("id") == server_id), enabled[0] if enabled else {})
+    return entry.get("server_identity") or None
 
 
 def _resolve_plex_source_server_id(payload: dict) -> str | None:
@@ -2061,9 +2243,8 @@ def _resolve_plex_source_server_id(payload: dict) -> str | None:
     Two routing signals are checked, in precedence order:
 
     1. ``?server_id=`` query string — explicit operator pin. The value
-       must match a persisted ``media_servers[].id`` exactly. Mirrors
-       the Sonarr/Radarr webhook pattern (webhooks.py:1325) and beats
-       any payload heuristic.
+       must match a persisted ``media_servers[].id`` exactly, as on the
+       Sonarr/Radarr URLs, and beats any payload heuristic.
     2. ``payload["Server"]["uuid"]`` — Plex sends the source server's
        ``machineIdentifier`` in every webhook. We match it against each
        enabled Plex's persisted ``server_identity`` (captured at
@@ -2071,9 +2252,7 @@ def _resolve_plex_source_server_id(payload: dict) -> str | None:
        vendor payloads, so we match on identity, not id.
 
     Returns ``None`` when nothing matches — the caller should treat that
-    as "fall back to media_servers[0]'s view," which preserves the
-    pre-fix behaviour for single-Plex installs and any payload that
-    can't be confidently disambiguated. Identity collisions (the
+    as "fall back to the first enabled Plex". Identity collisions (the
     extremely rare cloned-VM case where two configured Plex installs
     share the same machineIdentifier) also return ``None`` because we
     can't tell which one to use; the warning matches webhook_router.py's
@@ -2081,12 +2260,7 @@ def _resolve_plex_source_server_id(payload: dict) -> str | None:
     """
     pin_id = (request.args.get("server_id") or "").strip() or None
 
-    raw_servers: list[dict[str, Any]] = []
-    try:
-        raw_servers = get_settings_manager().get("media_servers") or []
-    except Exception as exc:
-        logger.debug("Plex webhook routing: could not read media_servers ({}); falling back to no pin.", exc)
-        return pin_id if pin_id else None
+    raw_servers: list[dict[str, Any]] = get_settings_manager().get("media_servers") or []
 
     if pin_id:
         # Strict pin validation: id must point at an ENABLED PLEX entry.
@@ -2242,18 +2416,25 @@ def plex_webhook():
     # Multi-Plex routing: figure out which configured Plex this webhook
     # came from BEFORE we fall back to a ratingKey lookup that needs
     # to hit that exact server. Two signals, in precedence:
-    #   1. ``?server_id=`` query string — explicit operator pin. Mirrors
-    #      the Sonarr webhook pattern at line 1325. Wins because it's
-    #      an explicit deployment decision, not a heuristic.
+    #   1. ``?server_id=`` query string — explicit operator pin, as on
+    #      the Sonarr URL. Wins because it's an explicit deployment
+    #      decision, not a heuristic.
     #   2. ``Server.uuid`` in the payload matched against each
     #      configured Plex's persisted ``server_identity`` (captured
     #      from a successful test-connection probe — Plex's
     #      ``machineIdentifier``). The locally-generated id never
     #      appears in vendor payloads, so we match on identity, not id.
-    # Falls back to ``None`` when nothing matches — single-Plex installs
-    # and unknown-identity multi-Plex installs both behave the same as
-    # they always did (project from media_servers[0]).
+    # ``None`` when nothing matches: the lookup then uses the first
+    # enabled Plex.
     resolved_server_id = _resolve_plex_source_server_id(data)
+
+    # A ``?server_id=`` pin is the user's own choice of server; without one, don't look another server's item up.
+    pinned = resolved_server_id is not None and resolved_server_id == request.args.get("server_id", "").strip()
+    if not pinned and _sent_by_another_plex(data, _plex_lookup_identity(resolved_server_id)):
+        title = _format_plex_title_from_metadata(metadata) or str(metadata.get("title", "")).strip() or "Plex item"
+        logger.info("Webhook: Plex 'library.new' for {!r} ignored: sent by another Plex server", title)
+        _add_history_entry("plex", "library.new", title, "ignored", **_server_labels(resolved_server_id))
+        return jsonify({"success": True, "message": f"Ignored '{title}': sent by another Plex server"}), 200
 
     if not rating_key:
         raw_title = str(metadata.get("title", "")).strip() or "Plex item"
@@ -2265,7 +2446,9 @@ def plex_webhook():
             fallback_display,
             _summarize_payload(data),
         )
-        _add_history_entry("plex", "library.new", fallback_display, "ignored_no_path")
+        _add_history_entry(
+            "plex", "library.new", fallback_display, "ignored_no_path", **_server_labels(resolved_server_id)
+        )
         return jsonify({"success": False, "error": "Missing Metadata.ratingKey"}), 400
 
     paths, display_title = _resolve_plex_webhook_paths_and_title(
@@ -2283,7 +2466,9 @@ def plex_webhook():
             display_title,
             rating_key,
         )
-        _add_history_entry("plex", "library.new", display_title, "ignored_no_path")
+        _add_history_entry(
+            "plex", "library.new", display_title, "ignored_no_path", **_server_labels(resolved_server_id)
+        )
         return (
             jsonify(
                 {
@@ -2298,26 +2483,18 @@ def plex_webhook():
     #   1. The Jobs UI's source chip / server column shows the right Plex.
     #   2. The dedup key ``(source, server_id, canonical_path)`` doesn't
     #      collapse Plex-A and Plex-B events for the same path within the
-    #      60s window.
-    #   3. The orchestrator's full-scan gate (issue #244 part 1) sees a
+    #      dedup window.
+    #   3. The orchestrator's full-scan gate sees a
     #      pin and routes the webhook job to that Plex only — without
     #      this the gate's ``enabled_plex_count >= 2`` branch fans the
     #      path out to both Plex servers (double processing).
-    # Mirrors the Sonarr handler at line 1325-1329.
-    job_kwargs = _webhook_job_kwargs(resolved_server_id)
-    # Schedule EVERY resolved path (a show/season add resolves to many episodes — see _walk_to_leaf_items; a
-    # short-circuiting any() once queued only S01E01, regression #257). The early scan-nudge is sent once per
-    # folder below, not once per episode.
-    queued = [
-        path for path in paths if _schedule_webhook_job("plex", display_title, path, early_scan=False, **job_kwargs)
-    ]
+    # Every resolved path is scheduled: a show or season add resolves to all its episodes (_walk_to_leaf_items).
+    queued = _schedule_webhook_files("plex", display_title, paths, resolved_server_id)
 
     if not queued:
         return _not_queued_response(display_title)
 
-    _nudge_once_per_folder(queued, "plex", resolved_server_id)
-
-    _add_history_entry("plex", "library.new", display_title, "queued")
+    _add_history_entry("plex", "library.new", display_title, "queued", **_server_labels(resolved_server_id))
     return (
         jsonify({"success": True, "message": f"Job created for '{display_title}'"}),
         202,
@@ -2338,39 +2515,20 @@ def custom_webhook():
 
     At least one of ``file_path`` or ``file_paths`` is required (unless eventType is "Test").
     """
-    data = request.get_json(force=True, silent=True)
-    if not data or not isinstance(data, dict):
-        logger.warning(
-            "Webhook from {}: Custom request ignored: the body wasn't valid JSON "
-            "(Content-Type={}, Content-Length={}). Other webhooks are still being accepted. "
-            "Custom webhooks need a JSON body with at least 'file_path' (string) or 'file_paths' "
-            "(array of strings). Confirm Content-Type: application/json on the sender's side.",
-            request.remote_addr,
-            request.content_type,
-            request.content_length,
-        )
-        return jsonify({"success": False, "error": "Invalid or missing JSON body"}), 400
-
-    event_type = str(data.get("eventType", "")).strip()
-
-    if event_type == "Test":
-        _add_history_entry("custom", "Test", "", "test")
-        return jsonify({"success": True, "message": "Custom webhook configured successfully"})
-
-    settings = get_settings_manager()
-    if not settings.get("webhook_enabled", True):
-        _add_history_entry("custom", event_type or "Custom", "", "disabled")
-        logger.info("Webhook: Custom event ignored (webhooks disabled)")
-        return jsonify({"success": True, "message": "Webhooks disabled"})
+    data, _event_type, response = _open_delivery(
+        "custom",
+        "Custom",
+        "Custom webhooks need a JSON body with at least 'file_path' (string) or 'file_paths' (array of strings). "
+        "Confirm Content-Type: application/json on the sender's side.",
+        unnamed_event="Custom",
+    )
+    if response is not None:
+        return response
 
     paths = _extract_custom_paths(data)
     if not paths:
-        logger.debug(
-            "Webhook: Custom payload had no extractable file path. Structure: {}\nFull payload: {}",
-            _summarize_payload(data),
-            json.dumps(data, default=str, ensure_ascii=False),
-        )
-        _add_history_entry("custom", "Custom", "", "ignored_no_path")
+        logger.debug("Webhook: Custom payload had no extractable file path. Structure: {}", _summarize_payload(data))
+        _add_history_entry("custom", "Custom", "", "ignored_no_path", **_url_server_labels())
         return (
             jsonify(
                 {
@@ -2384,12 +2542,11 @@ def custom_webhook():
     title = str(data.get("title", "")).strip() or os.path.basename(paths[0])
 
     server_id = (request.args.get("server_id") or "").strip() or None
-    kwargs = _webhook_job_kwargs(server_id)
-    queued = [path for path in paths if _schedule_webhook_job("custom", title, path, **kwargs)]
+    queued = _schedule_webhook_files("custom", title, paths, server_id)
     if not queued:
         return _not_queued_response(title)
 
-    _add_history_entry("custom", "Custom", title, "queued")
+    _add_history_entry("custom", "Custom", title, "queued", **_url_server_labels())
 
     noun = "file" if len(queued) == 1 else "files"
     return (
@@ -2421,14 +2578,7 @@ def _extract_custom_paths(data: dict) -> list[str]:
             if isinstance(item, str) and item.strip():
                 raw_paths.append(item.strip())
 
-    seen: set[str] = set()
-    unique: list[str] = []
-    for p in raw_paths:
-        normalized = os.path.normpath(p).replace("\\", "/")
-        if normalized not in seen:
-            seen.add(normalized)
-            unique.append(normalized)
-    return unique
+    return _dedupe_normalised_paths(raw_paths)
 
 
 @webhooks_bp.route("/history")
@@ -2474,25 +2624,22 @@ def get_pending_webhooks():
     return jsonify({"pending": pending})
 
 
-def _fire_pending_batch_now(debounce_key: str, job_id: str | None = None) -> bool:
-    """Atomically close a batch now; its processing still runs asynchronously."""
+def _fire_pending_batch_now(debounce_key: str, job_id: str | None = None) -> bool | None:
+    """Atomically close a batch now; its processing still runs asynchronously.
+
+    Returns:
+        None when no batch was waiting under the key (for ``job_id``); else whether its job was started.
+    """
     with _pending_lock:
         batch = _pending_batches.get(debounce_key)
         if batch is None or (job_id is not None and batch["job_id"] != job_id):
-            return False
-        job = get_job_manager().get_job(cast(str, batch.get("job_id")))
-        fired = job is not None and job.status not in (
-            JobStatus.CANCELLED,
-            JobStatus.COMPLETED,
-            JobStatus.FAILED,
-            JobStatus.RUNNING,
-        )
-        if fired:
+            return None
+        started = _execute_webhook_job(debounce_key)
+        if started:
             logger.info(
                 "Webhooks waiting under {!r}: job {} started now on request.", debounce_key, batch.get("job_id")
             )
-        _execute_webhook_job(debounce_key)
-        return fired
+        return started
 
 
 def find_pending_batch_key_for_job(job_id: str) -> str | None:
@@ -2525,6 +2672,9 @@ def fire_pending_webhook_now(debounce_key: str):
     the same callback synchronously so the job appears in the queue
     on the next dashboard tick.
     """
-    if not _fire_pending_batch_now(debounce_key):
+    started = _fire_pending_batch_now(debounce_key)
+    if started is None:
         return jsonify({"error": "no pending webhook job with that key"}), 404
+    if not started:
+        return jsonify({"error": "Couldn't start the job. Its log on the Dashboard says why."}), 500
     return jsonify({"success": True, "fired": debounce_key}), 202

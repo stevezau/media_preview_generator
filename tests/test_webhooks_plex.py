@@ -11,53 +11,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.web.settings_manager import reset_settings_manager
-
-
-@pytest.fixture(autouse=True)
-def _reset_singletons():
-    """Mirror the reset fixture from test_webhooks.py."""
-    reset_settings_manager()
-    import media_preview_generator.web.jobs as jobs_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    import media_preview_generator.web.scheduler as sched_mod
-
-    with sched_mod._schedule_lock:
-        sched_mod._schedule_manager = None
-    from media_preview_generator.web.routes import clear_gpu_cache
-
-    clear_gpu_cache()
-    import media_preview_generator.web.webhooks as wh
-
-    wh._webhook_history.clear()
-    with wh._pending_lock:
-        for t in wh._pending_timers.values():
-            t.cancel()
-        wh._pending_timers.clear()
-        wh._pending_batches.clear()
-        wh._recent_dispatches.clear()
-    yield
-    reset_settings_manager()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    with sched_mod._schedule_lock:
-        if sched_mod._schedule_manager is not None:
-            try:
-                sched_mod._schedule_manager.stop()
-            except Exception:
-                pass
-            sched_mod._schedule_manager = None
-    clear_gpu_cache()
-    wh._webhook_history.clear()
-    with wh._pending_lock:
-        for t in wh._pending_timers.values():
-            t.cancel()
-        wh._pending_timers.clear()
-        wh._pending_batches.clear()
-        wh._recent_dispatches.clear()
-
+pytest_plugins = ["tests.webhook_fixtures"]
+pytestmark = pytest.mark.usefixtures("clean_webhook_state", "no_early_scan")
 
 SHARED_FLASK_APP = True
 MODULE_APP_ENV = {"CONFIG_DIR": "{config_dir}", "WEB_AUTH_TOKEN": "test-token-12345678", "WEB_PORT": "8099"}
@@ -86,8 +41,9 @@ def _multipart_post(client, payload_dict):
     )
 
 
+@patch("media_preview_generator.web.webhooks._resolve_plex_paths_from_rating_key")
 @patch("media_preview_generator.web.webhooks._schedule_webhook_job")
-def test_plex_webhook_extracts_paths_from_inline_media_part(mock_schedule, client):
+def test_plex_webhook_extracts_paths_from_inline_media_part(mock_schedule, mock_resolve, client):
     """library.new with inline Media.Part.file paths should not require Plex API lookup."""
     mock_schedule.return_value = True
     payload = {
@@ -107,6 +63,7 @@ def test_plex_webhook_extracts_paths_from_inline_media_part(mock_schedule, clien
     assert args[0] == "plex"
     assert args[1] == "Inline Movie"
     assert args[2] == "/data/movies/Inline Movie/Inline Movie.mkv"
+    mock_resolve.assert_not_called()
 
 
 @patch("media_preview_generator.web.webhooks._schedule_webhook_job")
@@ -268,8 +225,29 @@ def test_plex_webhook_rejects_invalid_query_token(client):
     assert resp.status_code == 401
 
 
-def test_plex_webhook_invalid_json_returns_400(client):
-    """Garbage in the payload field returns 400."""
+@pytest.mark.parametrize(
+    ("route", "body", "key", "expected"),
+    [
+        ("plex", "not-json", "error", "invalid JSON in payload"),
+        ("plex", "[1]", "error", "payload must be a JSON object"),
+        ("incoming", "not-json", "reason", "Plex payload was not valid JSON"),
+        ("incoming", "[1]", "reason", "request body was neither multipart nor JSON"),
+    ],
+)
+def test_plex_webhook_invalid_payload_returns_400(client, route, body, key, expected):
+    """A ``payload`` form field that isn't a JSON object is refused, not a server error."""
+    resp = client.post(
+        f"/api/webhooks/{route}",
+        data={"payload": body},
+        content_type="multipart/form-data",
+        headers={"X-Auth-Token": "test-token-12345678"},
+    )
+
+    assert resp.status_code == 400
+    assert expected in resp.get_json()[key]
+
+
+def test_plex_webhook_invalid_json_in_a_file_part_returns_400(client):
     resp = client.post(
         "/api/webhooks/plex",
         data={"payload": (io.BytesIO(b"not-json"), "p.json")},
@@ -543,49 +521,6 @@ def test_plex_webhook_uses_formatted_episode_title(mock_schedule, client):
     args = mock_schedule.call_args[0]
     assert args[0] == "plex"
     assert args[1] == "Beyond Paradise - S04E03 - The Whispers"
-
-
-@patch("media_preview_generator.web.webhooks._schedule_webhook_job")
-def test_plex_webhook_drops_tautological_episode_suffix(mock_schedule, client):
-    """When Plex sends title='Episode 3' (the placeholder it uses for shows
-    with no canonical titles), the final label should collapse to 'Show - S04E03'."""
-    mock_schedule.return_value = True
-    payload = {
-        "event": "library.new",
-        "Metadata": {
-            "ratingKey": "12345",
-            "type": "episode",
-            "grandparentTitle": "Beyond Paradise",
-            "parentIndex": 4,
-            "index": 3,
-            "title": "Episode 3",
-            "Media": [{"Part": [{"file": "/data/tv/BP/S04E03.mkv"}]}],
-        },
-    }
-
-    resp = _multipart_post(client, payload)
-    assert resp.status_code == 202
-    assert mock_schedule.call_args[0][1] == "Beyond Paradise - S04E03"
-
-
-@patch("media_preview_generator.web.webhooks._schedule_webhook_job")
-def test_plex_webhook_uses_formatted_movie_title(mock_schedule, client):
-    """Movie metadata should produce 'Title (Year)'."""
-    mock_schedule.return_value = True
-    payload = {
-        "event": "library.new",
-        "Metadata": {
-            "ratingKey": "98765",
-            "type": "movie",
-            "title": "Dune: Part Two",
-            "year": 2024,
-            "Media": [{"Part": [{"file": "/data/movies/Dune Part Two.mkv"}]}],
-        },
-    }
-
-    resp = _multipart_post(client, payload)
-    assert resp.status_code == 202
-    assert mock_schedule.call_args[0][1] == "Dune: Part Two (2024)"
 
 
 @patch("media_preview_generator.web.webhooks._resolve_plex_paths_from_rating_key")

@@ -3,7 +3,8 @@
 Single inbound URL — ``POST /api/webhooks/incoming`` — handles every
 source. The router classifies the payload by shape and (for vendor
 webhooks) by the server identifier embedded in every vendor's payload,
-then dispatches to :func:`process_canonical_path` for fan-out.
+then creates a job for the files; the job's run fans out to every owning
+server.
 
 Detection cascade:
 
@@ -33,6 +34,7 @@ typically only when two installations share a machine identifier).
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass, field
 from typing import Any
 
 from flask import Response, g, jsonify, request
@@ -49,13 +51,26 @@ from ..servers.ownership import apply_path_mappings
 from .routes._helpers import _param_to_bool
 from .settings_manager import get_settings_manager
 from .webhooks import (
+    ArrEvent,
+    ServerLabels,
     _add_history_entry,
     _authenticate_webhook,
+    _new_import_paths,
+    _normalise_path,
+    _plex_payload_field,
+    _read_radarr_event,
+    _read_sonarr_event,
+    _remember_queued_import_files,
+    _resolve_plex_files_from_rating_key,
+    _sent_by_another_plex,
     _validate_webhook_delay,
     create_vendor_webhook_job,
     record_server_contact,
     webhooks_bp,
 )
+
+# The server type behind each vendor payload kind.
+_VENDOR_TYPES = {"plex": ServerType.PLEX, "emby": ServerType.EMBY, "jellyfin": ServerType.JELLYFIN}
 
 
 def _build_registry_from_settings() -> ServerRegistry:
@@ -83,8 +98,11 @@ def _classify_payload(req) -> tuple[str, dict[str, Any] | None, str]:
     the router walks; ``error_message`` is non-empty only when parsing
     failed.
     """
-    # Plex sends multipart form data with a JSON ``payload`` field.
-    plex_payload = req.form.get("payload") if req.form else None
+    # Plex sends multipart form data with a JSON ``payload`` part.
+    try:
+        plex_payload = _plex_payload_field(req)
+    except OSError as exc:
+        return "plex", None, f"could not read the Plex payload part: {exc}"
     if plex_payload:
         try:
             data = json.loads(plex_payload)
@@ -158,11 +176,7 @@ def _match_registry_server(
     (some older webhook plugins omit it) and only one such server is
     configured — that's safe because there's no ambiguity to resolve.
     """
-    expected_type = {
-        "plex": ServerType.PLEX,
-        "emby": ServerType.EMBY,
-        "jellyfin": ServerType.JELLYFIN,
-    }.get(kind)
+    expected_type = _VENDOR_TYPES.get(kind)
 
     if expected_type is None:
         return None, None
@@ -211,6 +225,11 @@ def _match_registry_server(
     return None, None
 
 
+def _webhooks_enabled() -> bool:
+    """The "Enable webhook processing" master switch, which covers every incoming webhook."""
+    return bool(get_settings_manager().get("webhook_enabled", True))
+
+
 def _explicit_registry_server(
     registry: ServerRegistry,
     *,
@@ -227,7 +246,7 @@ def _explicit_registry_server(
     Returns:
         ``(live_server, config)``, or ``(None, None)`` when the id is unknown, disabled or another vendor's.
     """
-    expected_type = {"plex": ServerType.PLEX, "emby": ServerType.EMBY, "jellyfin": ServerType.JELLYFIN}.get(kind)
+    expected_type = _VENDOR_TYPES.get(kind)
     server_cfg = registry.get_config(server_id)
     live_server = registry.get(server_id)
     if server_cfg is None or live_server is None or not server_cfg.enabled or server_cfg.type is not expected_type:
@@ -236,112 +255,170 @@ def _explicit_registry_server(
 
 
 def _path_from_path_payload(payload: dict[str, Any]) -> str | None:
-    """Pull a path out of a Sonarr/Radarr/templated payload."""
+    """The top-level ``path`` of a templated payload, if it has one."""
     path = payload.get("path")
     if isinstance(path, str) and path.strip():
         return path.strip()
-    # Sonarr / Radarr embed paths under typed sub-objects.
-    movie_file = payload.get("movieFile") or {}
-    if isinstance(movie_file, dict) and movie_file.get("path"):
-        return str(movie_file["path"])
-    episode_file = payload.get("episodeFile") or {}
-    if isinstance(episode_file, dict) and episode_file.get("path"):
-        return str(episode_file["path"])
     return None
 
 
 def _canonicalize_path(remote_path: str, server_config: ServerConfig | None) -> str:
     """Translate a server's view of a path to the local canonical view.
 
-    Falls back to the input path unchanged when no server is provided
-    (e.g. Sonarr/Radarr payloads) — the dispatcher's ownership
-    resolver will still match if the path is already local.
+    Falls back to the input path when the server has no mappings — the
+    dispatcher's ownership resolver will still match if the path is
+    already local.
     """
+    path = _normalise_path(remote_path)
     if not server_config or not server_config.path_mappings:
-        return remote_path
-    candidates = apply_path_mappings(remote_path, server_config.path_mappings)
-    return candidates[0] if candidates else remote_path
+        return path
+    candidates = apply_path_mappings(path, server_config.path_mappings)
+    return _normalise_path(candidates[0]) if candidates else path
+
+
+@dataclass(frozen=True)
+class _Resolution:
+    """What a webhook payload asks for.
+
+    Attributes:
+        files: ``(canonical_path, {server_id: item_id})`` per file; empty when nothing is to be queued.
+        reason: Why nothing is queued.
+        history_status: The webhook history's status for that.
+        relevant: False for an event that isn't about new media (playback and the like), which is left out of the
+            history and the log: every Play in Plex would fill them.
+        title: The title the payload names, for the job.
+        deleted_paths: Files an upgrade replaced.
+        file_ids: The *arr's file id of each file that has one.
+        arr_event: The Sonarr or Radarr event the files came from.
+        one_job: Whether all files go into one job (a whole show or season) rather than one each.
+        noun: What the files are to each other, for the answer to several jobs.
+    """
+
+    files: list[tuple[str, dict[str, str]]] = field(default_factory=list)
+    reason: str = ""
+    history_status: str = "ignored"
+    relevant: bool = True
+    title: str | None = None
+    deleted_paths: list[str] = field(default_factory=list)
+    file_ids: dict[str, str] = field(default_factory=dict)
+    arr_event: ArrEvent | None = None
+    one_job: bool = False
+    noun: str = "version"
+
+
+_ANOTHER_PLEX = "sent by another Plex server"
+
+
+def _resolve_arr_payload(kind: str, payload: dict[str, Any], pin: str | None) -> _Resolution:
+    """Read a Sonarr or Radarr payload the way their own URLs do: same events, paths and Import Complete handling."""
+    event = _read_radarr_event(payload) if kind == "radarr" else _read_sonarr_event(payload)
+    if not event.about_new_file:
+        return _Resolution(reason=f"Ignored event: {event.event_type}")
+    if not event.paths:
+        return _Resolution(reason="payload did not carry a usable file path", history_status="ignored_no_path")
+    paths = _new_import_paths(kind, pin, event)
+    if not paths:
+        return _Resolution(reason="every file already has a job", relevant=False)
+    return _Resolution(
+        files=[(path, {}) for path in paths],
+        title=event.title if event.titled else None,
+        deleted_paths=[] if event.import_complete else event.deleted_paths,
+        file_ids=event.file_ids,
+        arr_event=event,
+        noun="file",
+    )
 
 
 def _resolve_to_canonical_paths(
     *,
     kind: str,
     payload: dict[str, Any],
-    registry: ServerRegistry,
-    explicit_server_id: str | None = None,
-) -> tuple[list[tuple[str, dict[str, str]]], str]:
-    """Convert any classified payload to one-or-more canonical local file paths.
+    live_server: MediaServer | None,
+    server_cfg: ServerConfig | None,
+    pin: str | None = None,
+) -> _Resolution:
+    """Convert any classified payload to the local files it is about.
 
-    Returns ``([(canonical_path, item_id_by_server), ...], error_message)``.
-
-    Usually one entry. A native Plex/Jellyfin webhook that carries only an
-    item id for a **multi-version** item fans out to one entry per version
+    Usually one file. A native Plex/Jellyfin webhook that carries only an
+    item id for a **multi-version** item gives one entry per version
     (each with that version's path + per-version item id) so every version
-    gets a preview — the webhook analog of the #268 scan fix. Path-bearing
-    webhooks (Sonarr/Radarr, templated Jellyfin) always yield one entry.
+    gets a preview — as a library scan does. A Plex show or
+    season gives one entry per episode file, for a single job.
 
-    ``item_id_by_server`` is forwarded to :func:`process_canonical_path` so
+    The item ids are forwarded to :func:`process_canonical_path` so
     per-server adapters that need a server-specific item id (Plex's bundle
     hash; Jellyfin's off-media GUID) use the dispatcher's hint instead of
     paying for a second API roundtrip.
+
+    Args:
+        kind: The classified payload kind.
+        payload: The parsed body.
+        live_server: The configured server a vendor payload came from, if one matched.
+        server_cfg: That server's configuration.
+        pin: The server a per-server URL names.
     """
     if kind in ("sonarr", "radarr", "path"):
         path = _path_from_path_payload(payload)
-        if not path:
-            return [], "payload did not carry a usable file path"
-        return [(path, {})], ""
+        if path:
+            return _Resolution(files=[(path, {})])
+        if kind == "path":
+            return _Resolution(reason="payload did not carry a usable file path", history_status="ignored_no_path")
+        return _resolve_arr_payload(kind, payload, pin)
 
-    if kind in ("plex", "emby", "jellyfin"):
-        if explicit_server_id:
-            # The per-server URL names our own server id, not the vendor's self-reported identity, so look it up
-            # directly; matching it as an identity only worked while one server of that type was configured.
-            live_server, server_cfg = _explicit_registry_server(registry, kind=kind, server_id=explicit_server_id)
-        else:
-            live_server, server_cfg = _match_registry_server(
-                registry,
-                kind=kind,
-                server_id_hint=_server_id_from_payload(kind, payload),
-            )
-        if live_server is None or server_cfg is None:
-            return [], f"could not match {kind} webhook to a configured server"
+    if live_server is None or server_cfg is None:
+        return _Resolution(reason=f"could not match {kind} webhook to a configured server")
 
-        try:
-            event: WebhookEvent | None = live_server.parse_webhook(payload, headers=dict(request.headers))
-        except Exception as exc:
-            logger.debug("parse_webhook raised for {}: {}", live_server.name, exc)
-            return [], f"{kind} webhook parsing failed: {exc}"
-        if event is None:
-            return [], f"{kind} payload not relevant (e.g. playback event)"
+    try:
+        event: WebhookEvent | None = live_server.parse_webhook(payload, headers=dict(request.headers))
+    except Exception as exc:
+        logger.debug("parse_webhook raised for {}: {}", live_server.name, exc)
+        return _Resolution(reason=f"{kind} webhook parsing failed: {exc}")
+    if event is None:
+        return _Resolution(reason=f"{kind} payload not relevant (e.g. playback event)", relevant=False)
 
-        # Path-bearing webhook (templated Jellyfin) — short-circuit, one path.
-        if event.remote_path:
-            canonical = _canonicalize_path(event.remote_path, server_cfg)
-            return [(canonical, {live_server.id: event.item_id} if event.item_id else {})], ""
+    if kind == "plex" and _sent_by_another_plex(payload, server_cfg.server_identity):
+        return _Resolution(reason=_ANOTHER_PLEX)
 
-        if not event.item_id:
-            return [], f"{kind} webhook had neither item id nor path"
+    # Path-bearing webhook (templated Jellyfin) — short-circuit, one path.
+    if event.remote_path:
+        canonical = _canonicalize_path(event.remote_path, server_cfg)
+        return _Resolution(files=[(canonical, {live_server.id: event.item_id} if event.item_id else {})])
 
-        # Item-id webhook: expand to EVERY version (multi-version fan-out).
-        # Single-version items return one pair, so the common path is unchanged.
-        try:
-            versions = live_server.resolve_item_to_remote_paths(event.item_id)
-        except Exception as exc:
-            return [], f"resolve_item_to_remote_paths failed: {exc}"
-        if not versions:
-            return (
-                [],
-                f"{kind} item {event.item_id!r} could not be resolved to a path (it may not be indexed yet)",
-            )
+    if not event.item_id:
+        return _Resolution(reason=f"{kind} webhook had neither item id nor path", history_status="ignored_no_path")
 
-        return (
-            [
-                (_canonicalize_path(remote_path, server_cfg), {live_server.id: version_id})
-                for version_id, remote_path in versions
-            ],
-            "",
+    unresolved = _Resolution(
+        reason=f"{kind} item {event.item_id!r} could not be resolved to a path (it may not be indexed yet)",
+        history_status="ignored_no_path",
+    )
+    metadata = payload.get("Metadata")
+    item_type = str(metadata.get("type") or "").lower() if isinstance(metadata, dict) else ""
+    if kind == "plex" and item_type in ("show", "season"):
+        # A show or season has no file of its own: its episodes do.
+        episodes, title = _resolve_plex_files_from_rating_key(event.item_id, server_id=server_cfg.id)
+        if not episodes:
+            return unresolved
+        return _Resolution(
+            files=[(_canonicalize_path(path, server_cfg), {live_server.id: key}) for key, path in episodes],
+            title=title,
+            one_job=True,
         )
 
-    return [], f"unsupported webhook kind: {kind}"
+    # Item-id webhook: expand to EVERY version (multi-version fan-out).
+    # Single-version items return one pair, so the common path is unchanged.
+    try:
+        versions = live_server.resolve_item_to_remote_paths(event.item_id)
+    except Exception as exc:
+        return _Resolution(reason=f"resolve_item_to_remote_paths failed: {exc}")
+    if not versions:
+        return unresolved
+
+    return _Resolution(
+        files=[
+            (_canonicalize_path(remote_path, server_cfg), {live_server.id: version_id})
+            for version_id, remote_path in versions
+        ]
+    )
 
 
 # Test pings: Sonarr/Radarr send eventType "Test"; Emby's webhook Test button sends Event "system.webhooktest".
@@ -357,21 +434,137 @@ def _event_name(payload: dict[str, Any]) -> str:
     return ""
 
 
-def _webhooks_disabled_response(kind: str) -> tuple[Response, int] | None:
-    """Honour the "Enable webhook processing" master switch, which covers every incoming webhook.
+def _server_labels(server_cfg: ServerConfig | None) -> ServerLabels:
+    """The webhook history's server columns."""
+    if server_cfg is None:
+        return {}
+    return {"server_id": server_cfg.id, "server_name": server_cfg.name, "server_type": server_cfg.type.value}
 
-    Checked before the registry is built so a disabled install makes no vendor API call.
+
+def _ignored(
+    kind: str,
+    reason: str,
+    *,
+    event: str = "",
+    history_status: str = "ignored",
+    http_status: int = 202,
+    server_cfg: ServerConfig | None = None,
+    advice: str = "",
+) -> tuple[Response, int]:
+    """Log a delivery that queues nothing, put it in the webhook history and answer it.
 
     Args:
-        kind: The classified payload kind, for the log line.
+        kind: The classified payload kind.
+        reason: Why nothing is queued; the answer's ``reason``, and its ``error`` when the status is an error.
+        event: The event the payload announces.
+        history_status: The webhook history's status.
+        http_status: The answer's status code.
+        server_cfg: The server the delivery is from, when known.
+        advice: What the user can do about it; makes the log line a warning.
 
     Returns:
-        A 202 "ignored" response when webhooks are disabled, else ``None``.
+        The response.
     """
-    if get_settings_manager().get("webhook_enabled", True):
-        return None
-    logger.info("Webhook router: {} payload from {} ignored (webhooks disabled)", kind, request.remote_addr)
-    return jsonify({"status": "ignored", "kind": kind, "reason": "webhooks disabled"}), 202
+    logger.log(
+        "WARNING" if advice else "INFO",
+        "Webhook router: ignoring {} payload from {}: {}{}",
+        kind,
+        request.remote_addr,
+        reason,
+        f". {advice}" if advice else "",
+    )
+    _add_history_entry(kind, event or "Webhook", "", history_status, **_server_labels(server_cfg))
+    body = {"status": "ignored", "kind": kind, "reason": reason}
+    if http_status >= 400:
+        body["error"] = reason
+    return jsonify(body), http_status
+
+
+_UNREADABLE_ADVICE = (
+    "Make sure the source is sending JSON (Content-Type: application/json). "
+    "Plex sends multipart/form-data with a 'payload' field; that's also accepted."
+)
+
+_UNKNOWN_ADVICE = (
+    'It matches no known server type (Plex / Emby / Jellyfin / Sonarr / Radarr / generic \'{"path": "..."}\'). '
+    "A custom integration needs a JSON body with a top-level 'path' field."
+)
+
+
+def _record_contact(server_id: str, contact: str, ignored_because: str = "") -> None:
+    """Note on the server's card that it reaches this app, and why the delivery was ignored if it was."""
+    record_server_contact(
+        server_id, "accepted", f"{contact}, ignored: {ignored_because}" if ignored_because else contact
+    )
+
+
+def _handle_delivery(
+    *,
+    kind: str,
+    payload: dict[str, Any],
+    parse_error: str,
+    live_server: MediaServer | None,
+    server_cfg: ServerConfig | None,
+    pin: str | None = None,
+):
+    """Answer a delivery from a known or unknown sender: test ping, unreadable event, or files to queue.
+
+    Shared by both URLs, after each has found the sending server its own way.
+    """
+    event = _event_name(payload)
+    is_test = event.lower() in _TEST_EVENTS
+    # Any request that gets here proves the server reaches us; the detail says when it was then ignored.
+    contact = "test ping" if is_test else event or "webhook"
+    if server_cfg is not None:
+        _record_contact(server_cfg.id, contact)
+
+    if is_test:
+        source = server_cfg.type.value if server_cfg is not None else kind
+        _add_history_entry(source, "Test", "", "test", **_server_labels(server_cfg))
+        return jsonify({"status": "ignored", "kind": kind, "reason": "Test event"}), 202
+    if kind == "unknown":
+        return _ignored(
+            kind,
+            parse_error or "unrecognised",
+            event=event,
+            http_status=400,
+            server_cfg=server_cfg,
+            advice=_UNKNOWN_ADVICE,
+        )
+
+    resolution = _resolve_to_canonical_paths(
+        kind=kind, payload=payload, live_server=live_server, server_cfg=server_cfg, pin=pin
+    )
+    if not resolution.files:
+        if not resolution.relevant:
+            logger.debug("Webhook router: {} payload from {}: {}", kind, request.remote_addr, resolution.reason)
+            return jsonify({"status": "ignored", "kind": kind, "reason": resolution.reason}), 202
+        if resolution.reason == _ANOTHER_PLEX and server_cfg is not None:
+            _record_contact(server_cfg.id, contact, resolution.reason)
+        return _ignored(
+            kind,
+            resolution.reason,
+            event=event,
+            history_status=resolution.history_status,
+            server_cfg=server_cfg,
+        )
+
+    logger.info(
+        "Webhook router: routing {} payload to {} file(s): {}",
+        kind,
+        len(resolution.files),
+        [path for path, _ in resolution.files],
+    )
+    response = _dispatch_resolved(
+        resolution,
+        kind=kind,
+        server_id_filter=pin,
+        regenerate=_extract_regenerate_flag(payload),
+        delay=g.webhook_delay,
+    )
+    if resolution.arr_event is not None:
+        _remember_queued_import_files(kind, pin, resolution.arr_event)
+    return response
 
 
 @webhooks_bp.route("/incoming", methods=["POST"])
@@ -382,8 +575,9 @@ def webhook_incoming():
 
     Single URL accepts payloads from Plex, Emby, Jellyfin, Sonarr,
     Radarr, and any custom integration that posts ``{"path": "..."}``.
-    The router resolves the payload to a canonical local path and calls
-    :func:`process_canonical_path` to fan out to every owning server.
+    The router resolves the payload to local paths and hands them to the job
+    core, which decides whether a job is made. A job fans out to every
+    owning server.
 
     Auth: same shared-secret token semantics as the existing
     Sonarr/Radarr webhooks (token in ``Authorization`` header or
@@ -392,8 +586,7 @@ def webhook_incoming():
     source.
     """
     kind, payload, parse_error = _classify_payload(request)
-    # Per-request classification at DEBUG only — the routing-decision line
-    # below at INFO is the actionable one. A high-volume Plex install
+    # Per-request classification at DEBUG only: a high-volume Plex install
     # would otherwise emit one INFO per webhook fire just for arrival.
     logger.debug(
         "Webhook arrived: kind={} remote={} content_type={} content_length={}",
@@ -403,58 +596,26 @@ def webhook_incoming():
         request.content_length,
     )
     if payload is None:
-        logger.warning(
-            "Webhook from {} rejected: {}. "
-            "The body couldn't be parsed: make sure the source is sending JSON (Content-Type: application/json). "
-            "Plex sends multipart/form-data with a 'payload' field; that's also accepted.",
-            request.remote_addr,
-            parse_error or "unrecognised payload",
-        )
-        return jsonify({"status": "ignored", "reason": parse_error or "unrecognised"}), 400
-
-    if kind == "unknown":
-        # Body parsed but didn't match any vendor signature — caller error.
-        logger.warning(
-            "Webhook from {} (Content-Type={}) parsed OK but didn't match any known server type "
-            '(Plex / Emby / Jellyfin / Sonarr / Radarr / generic \'{{"path": "..."}}\'). '
-            "If you're using a custom integration, post a JSON body with a top-level 'path' field.",
-            request.remote_addr,
-            request.content_type,
-        )
-        return (
-            jsonify({"status": "ignored", "kind": kind, "reason": parse_error or "unrecognised"}),
-            400,
-        )
-
-    disabled = _webhooks_disabled_response(kind)
-    if disabled is not None:
-        return disabled
-    if str(payload.get("eventType", "")).lower() == "test":
-        return jsonify({"status": "ignored", "kind": kind, "reason": "Test event"}), 202
+        return _ignored(kind, parse_error or "unrecognised", http_status=400, advice=_UNREADABLE_ADVICE)
 
     registry = _build_registry_from_settings()
-    resolved, error = _resolve_to_canonical_paths(
+    live_server, server_cfg = _match_registry_server(
+        registry, kind=kind, server_id_hint=_server_id_from_payload(kind, payload)
+    )
+
+    if not _webhooks_enabled():
+        event = _event_name(payload)
+        if server_cfg is not None:
+            _record_contact(server_cfg.id, event or "webhook", "webhook processing is turned off")
+        return _ignored(kind, "webhooks disabled", event=event, history_status="disabled", server_cfg=server_cfg)
+
+    return _handle_delivery(
         kind=kind,
         payload=payload,
-        registry=registry,
+        parse_error=parse_error,
+        live_server=live_server,
+        server_cfg=server_cfg,
     )
-
-    if not resolved:
-        logger.info(
-            "Webhook router: ignoring {} payload from {}: {}",
-            kind,
-            request.remote_addr,
-            error,
-        )
-        return jsonify({"status": "ignored", "kind": kind, "reason": error}), 202
-
-    logger.info(
-        "Webhook router: routing {} payload to {} version(s): {}",
-        kind,
-        len(resolved),
-        [c for c, _ in resolved],
-    )
-    return _dispatch_resolved(resolved, kind=kind, regenerate=_extract_regenerate_flag(payload), delay=g.webhook_delay)
 
 
 @webhooks_bp.route("/server/<server_id>", methods=["POST"])
@@ -471,67 +632,50 @@ def webhook_per_server(server_id: str):
        hint in the payload during resolution.
     2. **Dispatch pinning:** when the user explicitly POSTs to this URL
        they're saying "this webhook is for *this* server". We forward
-       ``server_id`` as a ``server_id_filter`` to ``process_canonical_path``
+       ``server_id`` as the job's ``server_id_filter``
        so previews are generated only for that server, even if a sibling
        server in the registry also owns the canonical path. Without
        this, the same Plex webhook on a Plex+Jellyfin install would
        publish to both publishers — surprising given the URL's intent.
     """
     kind, payload, parse_error = _classify_payload(request)
-    if payload is None:
-        record_server_contact(server_id, "rejected", f"the request couldn't be read: {parse_error}")
-        return jsonify({"status": "ignored", "reason": parse_error or "unrecognised"}), 400
-
-    event = _event_name(payload)
-    is_test = event.lower() in _TEST_EVENTS
-    # Any request that gets here proves the server reaches us; the detail says when it was then ignored.
-    contact = "test ping" if is_test else event or "webhook"
-
-    disabled = _webhooks_disabled_response(kind)
-    if disabled is not None:
-        record_server_contact(server_id, "accepted", f"{contact}, ignored: webhook processing is turned off")
-        return disabled
-
     registry = _build_registry_from_settings()
     server_cfg = registry.get_config(server_id)
+    if payload is None:
+        record_server_contact(server_id, "rejected", f"the request couldn't be read: {parse_error}")
+        return _ignored(
+            kind,
+            parse_error or "unrecognised",
+            http_status=400,
+            server_cfg=server_cfg,
+            advice=_UNREADABLE_ADVICE,
+        )
+
+    event = _event_name(payload)
+    contact = "test ping" if event.lower() in _TEST_EVENTS else event or "webhook"
+    if not _webhooks_enabled():
+        _record_contact(server_id, contact, "webhook processing is turned off")
+        return _ignored(kind, "webhooks disabled", event=event, history_status="disabled", server_cfg=server_cfg)
+
     if server_cfg is None:
-        return jsonify({"status": "ignored", "reason": f"server {server_id!r} not configured"}), 404
+        return _ignored(kind, f"server {server_id!r} not configured", event=event, http_status=404)
     if not server_cfg.enabled:
         # The server exists but the user has switched it off — return 202
         # (accepted-but-ignored) so the webhook source treats it as success
         # and stops retrying. 404 would imply "fix your config"; the user's
         # config is fine, they just paused this server.
-        logger.info(
-            "Webhook router: ignoring per-server payload for {!r} ({}): server is disabled. "
-            "Re-enable on the Servers page if you want webhooks to flow.",
-            server_cfg.name,
-            server_id,
-        )
-        record_server_contact(server_id, "accepted", f"{contact}, ignored: this server is turned off")
-        return jsonify({"status": "ignored", "reason": "server is disabled"}), 202
-    record_server_contact(server_id, "accepted", contact)
-    if is_test:
-        server_type = server_cfg.type.value
-        _add_history_entry(
-            server_type, "Test", "", "test", server_id=server_id, server_name=server_cfg.name, server_type=server_type
-        )
-        return jsonify({"status": "ignored", "kind": kind, "reason": "Test event"}), 202
+        _record_contact(server_id, contact, "this server is turned off")
+        return _ignored(kind, "server is disabled", event=event, server_cfg=server_cfg)
 
-    resolved, error = _resolve_to_canonical_paths(
+    # None for an unreadable body or another vendor's payload: the delivery is then ignored as unmatched.
+    live_server, _ = _explicit_registry_server(registry, kind=kind, server_id=server_id)
+    return _handle_delivery(
         kind=kind,
         payload=payload,
-        registry=registry,
-        explicit_server_id=server_id,
-    )
-    if not resolved:
-        return jsonify({"status": "ignored", "kind": kind, "reason": error}), 202
-
-    return _dispatch_resolved(
-        resolved,
-        kind=kind,
-        server_id_filter=server_id,
-        regenerate=_extract_regenerate_flag(payload),
-        delay=g.webhook_delay,
+        parse_error=parse_error,
+        live_server=live_server,
+        server_cfg=server_cfg,
+        pin=server_id,
     )
 
 
@@ -554,41 +698,45 @@ def _extract_regenerate_flag(payload: dict | None) -> bool:
 
 
 def _dispatch_resolved(
-    resolved: list[tuple[str, dict[str, str]]],
+    resolution: _Resolution,
     *,
     kind: str,
     server_id_filter: str | None = None,
     regenerate: bool = False,
     delay: int | None = None,
 ):
-    """Dispatch one-or-more resolved (path, hints) pairs.
+    """Create the job or jobs for a resolved delivery and answer it.
 
-    Single version (the dominant case, incl. all path-based webhooks) returns
-    the exact same one-job response as before. A multi-version item fans out to
-    one Job per version and returns an aggregate ``{"status": "queued",
-    "jobs": [...]}`` so the caller sees every version that fired.
+    One file, or a whole show or season, is one job and its own answer. Several versions of an item, or several
+    imported files, get one job each and an aggregate ``{"status": ..., "jobs": [...]}``.
     """
-    if len(resolved) == 1:
-        canonical, hints = resolved[0]
-        return _dispatch_canonical_path(
-            canonical, hints, kind=kind, server_id_filter=server_id_filter, regenerate=regenerate, delay=delay
-        )
+    options: dict[str, Any] = {
+        "kind": kind,
+        "server_id_filter": server_id_filter,
+        "regenerate": regenerate,
+        "delay": delay,
+        "title": resolution.title,
+        "deleted_paths": resolution.deleted_paths,
+        "file_ids": resolution.file_ids,
+    }
+    if resolution.one_job or len(resolution.files) == 1:
+        (canonical, hints), *others = resolution.files
+        return jsonify(_create_webhook_job(canonical, hints, extra_files=others, **options)), 202
 
-    jobs = [
-        _create_webhook_job(
-            canonical, hints, kind=kind, server_id_filter=server_id_filter, regenerate=regenerate, delay=delay
-        )
-        for canonical, hints in resolved
-    ]
-    queued = [j for j in jobs if j.get("status") == "queued"]
+    jobs = [_create_webhook_job(canonical, hints, **options) for canonical, hints in resolution.files]
+    statuses = [job["status"] for job in jobs]
+    if "queued" in statuses:
+        status = "queued"
+    else:
+        status = "ignored_duplicate" if set(statuses) == {"ignored_duplicate"} else "ignored"
     return (
         jsonify(
             {
-                "status": "queued" if queued else "ignored_duplicate",
+                "status": status,
                 "kind": kind,
-                "version_count": len(resolved),
+                f"{resolution.noun}_count": len(jobs),
                 "jobs": jobs,
-                "message": f"{len(queued)}/{len(resolved)} version(s) queued for a multi-version item",
+                "message": f"{statuses.count('queued')}/{len(jobs)} {resolution.noun}(s) queued",
             }
         ),
         202,
@@ -603,12 +751,17 @@ def _create_webhook_job(
     server_id_filter: str | None = None,
     regenerate: bool = False,
     delay: int | None = None,
+    title: str | None = None,
+    deleted_paths: list[str] | None = None,
+    extra_files: list[tuple[str, dict[str, str]]] | None = None,
+    file_ids: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Create one vendor-webhook Job and return a result dict (no Flask response).
+    """Create one webhook Job and return a result dict (no Flask response).
 
-    Shared by the single-path :func:`_dispatch_canonical_path` and the
-    multi-version :func:`_dispatch_resolved` fan-out so both build jobs the
-    same way (same dedup, same owner-sid selection).
+    No ownership pre-flight here: the path as sent may still need the server's ``webhook_prefixes``, which the
+    orchestrator applies. De-duplication of repeated Plex ``library.new`` fires happens inside
+    :func:`create_vendor_webhook_job`; webhooks from different sources (Plex + Sonarr for the same file)
+    intentionally still create separate Jobs.
     """
     owner_sid = server_id_filter or (next(iter(item_id_by_server), None) if item_id_by_server else None)
     job_id = create_vendor_webhook_job(
@@ -619,6 +772,10 @@ def _create_webhook_job(
         server_id_filter=server_id_filter,
         regenerate=regenerate,
         delay=delay,
+        title=title,
+        deleted_paths=deleted_paths,
+        extra_files=extra_files,
+        file_ids=file_ids,
     )
     if job_id is None:
         return {
@@ -634,53 +791,11 @@ def _create_webhook_job(
             "canonical_path": canonical_path,
             "message": "No job created: no feature is on for this file's library, or no library holds it.",
         }
+    files = f"{len(extra_files) + 1} files" if extra_files else canonical_path
     return {
         "status": "queued",
         "kind": kind,
         "canonical_path": canonical_path,
         "job_id": job_id,
-        "message": f"Job {job_id[:8]} created for {canonical_path}",
+        "message": f"Job {job_id[:8]} created for {files}",
     }
-
-
-def _dispatch_canonical_path(
-    canonical_path: str,
-    item_id_by_server: dict[str, str],
-    *,
-    kind: str,
-    server_id_filter: str | None = None,
-    regenerate: bool = False,
-    delay: int | None = None,
-):
-    """Create a Job for this vendor webhook and return ``{job_id, status}``.
-
-    Vendor webhooks (Plex / Emby / Jellyfin) used to dispatch inline through
-    ``process_canonical_path`` — fast, but invisible in the Jobs UI. They now
-    create a real Job so users can see what fired and what publishers did.
-    De-duplication of repeated Plex ``library.new`` fires (same source, same
-    path) happens inside :func:`create_vendor_webhook_job` — webhooks from
-    different sources (Plex + Sonarr for the same file) intentionally still
-    create separate Jobs because they represent different events
-    ("Plex indexed this" vs "Sonarr imported this").
-
-    The earlier no_owners pre-flight was removed: it used the raw payload
-    path without applying ``webhook_prefixes``, so Sonarr installs that
-    translate ``/data/tv → /mnt/data/tv`` got 202s and silent webhook
-    drops. Always create a Job; let the orchestrator (which DOES apply
-    webhook_prefixes via ``_log_webhook_owning_servers`` and the worker
-    pool) decide ownership.
-    """
-    # Single-path wrapper around the shared job core — preserves the exact
-    # one-job response shape every existing caller/test relies on.
-    result = _create_webhook_job(
-        canonical_path,
-        item_id_by_server,
-        kind=kind,
-        server_id_filter=server_id_filter,
-        regenerate=regenerate,
-        delay=delay,
-    )
-    return (
-        jsonify(result),
-        202,
-    )

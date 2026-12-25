@@ -120,10 +120,12 @@ class TestSettingsSaveKeepsPause:
         assert _paused(app) is True
         drain.assert_not_called()
 
-    def test_zero_workers_remain_a_resource_wait_after_restart(self, app, tmp_path):
+    def test_zero_workers_remain_a_resource_wait_after_restart(self, app):
         _post(app, "/api/settings", {"cpu_threads": 0})
         reset_settings_manager()
-        restarted = create_app(config_dir=str(tmp_path))
+        restarted = create_app(config_dir=app.config["CONFIG_DIR"])
+        with restarted.app_context():
+            assert get_settings_manager().cpu_threads == 0, "the restart must load the saved zero-worker settings"
 
         with patch(DRAIN) as drain:
             _post(restarted, "/api/settings", {"cpu_threads": 2})
