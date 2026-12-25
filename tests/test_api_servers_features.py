@@ -4,7 +4,7 @@
 * Vendor extraction status (GET /api/servers/{id}/vendor-extraction/status)
 * Server health check (GET /api/servers/{id}/health-check)
 * Server health check apply (POST /api/servers/{id}/health-check/apply)
-* One-click Jellyfin plugin install (POST /api/servers/{id}/install-plugin)
+* Scheduled trickplay task toggle (POST /api/servers/{id}/scheduled-trickplay)
 """
 
 from __future__ import annotations
@@ -82,11 +82,6 @@ def _seed_plex_server(server_id: str = "plex-1") -> None:
             }
         ],
     )
-
-
-# ---------------------------------------------------------------------------
-# POST /api/servers/{id}/vendor-extraction (commits a5070b6, 9e4ce73, 2c925db)
-# ---------------------------------------------------------------------------
 
 
 class TestVendorExtractionToggle:
@@ -197,13 +192,14 @@ class TestVendorExtractionToggle:
             PlexServer,
             "set_vendor_extraction",
             return_value={"6": skipped_reason},
-        ):
+        ) as mock_set:
             response = client.post(
                 "/api/servers/plex-1/vendor-extraction",
                 json={"scan_extraction": False, "library_ids": ["6"]},
                 headers=auth_headers,
             )
 
+        mock_set.assert_called_once_with(scan_extraction=False, library_ids=["6"])
         body = response.get_json()
         # The HTTP layer succeeded — the call reached the backend.
         # But the targeted toggle did NOT actually apply, so ok=false.
@@ -228,13 +224,14 @@ class TestVendorExtractionToggle:
             PlexServer,
             "set_vendor_extraction",
             return_value={"1": "ok", "6": skipped_reason},
-        ):
+        ) as mock_set:
             response = client.post(
                 "/api/servers/plex-1/vendor-extraction",
                 json={"scan_extraction": False, "library_ids": ["1", "6"]},
                 headers=auth_headers,
             )
 
+        mock_set.assert_called_once_with(scan_extraction=False, library_ids=["1", "6"])
         body = response.get_json()
         assert body["ok"] is False
         assert body["ok_count"] == 1
@@ -305,11 +302,6 @@ class TestVendorExtractionToggle:
             headers=auth_headers,
         )
         assert response.status_code == 404
-
-
-# ---------------------------------------------------------------------------
-# GET /api/servers/{id}/vendor-extraction/status
-# ---------------------------------------------------------------------------
 
 
 class TestScheduledTrickplayToggle:
@@ -440,11 +432,6 @@ class TestVendorExtractionStatus:
         assert "unreachable" in response.get_json().get("error", "").lower()
 
 
-# ---------------------------------------------------------------------------
-# GET /api/servers/{id}/health-check (commit be11807)
-# ---------------------------------------------------------------------------
-
-
 class TestServerHealthCheck:
     """Per-server settings audit. Returns per-library issues that the user
     can one-click apply via /apply.
@@ -525,11 +512,6 @@ class TestServerHealthCheck:
         _seed_jellyfin_server()
         response = client.get("/api/servers/does-not-exist/health-check", headers=auth_headers)
         assert response.status_code == 404
-
-
-# ---------------------------------------------------------------------------
-# POST /api/servers/{id}/health-check/apply (commit 4592852)
-# ---------------------------------------------------------------------------
 
 
 class TestServerHealthCheckApply:
