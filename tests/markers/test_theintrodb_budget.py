@@ -11,7 +11,7 @@ import pytest
 
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.models import Candidate, FileIdentity, MarkerType, MediaIds, Source
-from media_preview_generator.markers.sources.online import LookupResult
+from media_preview_generator.markers.sources.online import LookupResult, Refusal
 from media_preview_generator.markers.sources.theintrodb import series_key
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.servers.base import ServerType
@@ -25,7 +25,7 @@ from tests.markers.pipeline_helpers import (
 )
 
 NO_DATA = LookupResult("no_data")
-TIDB_BUDGET_EXHAUSTED = LookupResult("unavailable", detail="TheIntroDB budget_exhausted")
+TIDB_BUDGET_EXHAUSTED = LookupResult("unavailable", detail="TheIntroDB budget_exhausted", reason=Refusal.BUDGET)
 SHOW = "Rick and Morty (2013) {tvdb-275274}"
 PAUSE = pipeline.SERIES_NO_ENTRY_PAUSE
 

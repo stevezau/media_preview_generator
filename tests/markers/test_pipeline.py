@@ -50,7 +50,7 @@ from media_preview_generator.markers.publishers.base import (
 from media_preview_generator.markers.publishers.jellyfin import SEGMENT_TYPES
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources import ratelimit
-from media_preview_generator.markers.sources.online import LookupResult
+from media_preview_generator.markers.sources.online import LookupResult, Refusal
 from media_preview_generator.markers.store import EvidenceRow, MarkerStore
 from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.servers.base import PHOTO_LIBRARY_KIND, Library, ServerType
@@ -1513,14 +1513,14 @@ class TestOnlineLookups:
 
 # TheIntroDB's daily reserve, spent by other jobs, refuses this file's lookup exactly like a real
 # SourceLimiter.acquire() would.
-TIDB_BUDGET_EXHAUSTED = LookupResult("unavailable", detail="TheIntroDB budget_exhausted")
+TIDB_BUDGET_EXHAUSTED = LookupResult("unavailable", detail="TheIntroDB budget_exhausted", reason=Refusal.BUDGET)
 # Several episodes of one season without the season chapter step, which would run the real ffprobe on the siblings.
 NO_CHAPTERS = {
     "sources": [{"id": "chapters", "enabled": False}, {"id": "theintrodb", "enabled": True}],
     "detect": {"intro": True, "credits": False},
 }
-SKIPDB_BUDGET_EXHAUSTED = LookupResult("unavailable", detail="SkipDB budget_exhausted")
-INTRODB_BUDGET_EXHAUSTED = LookupResult("unavailable", detail="IntroDB budget_exhausted")
+SKIPDB_BUDGET_EXHAUSTED = LookupResult("unavailable", detail="SkipDB budget_exhausted", reason=Refusal.BUDGET)
+INTRODB_BUDGET_EXHAUSTED = LookupResult("unavailable", detail="IntroDB budget_exhausted", reason=Refusal.BUDGET)
 
 
 class TestBudgetExhaustedFileNote:
@@ -1663,18 +1663,18 @@ class TestBudgetExhaustedJobWarning:
         assert "add a TheIntroDB API key for a higher limit" in warnings[2]
 
     @pytest.mark.parametrize(
-        "detail",
+        ("detail", "reason"),
         [
-            "TheIntroDB rejected the API key (HTTP 401)",
-            "TheIntroDB rejected the API key (HTTP 403)",
-            "TheIntroDB requires an API key (HTTP 401)",
-            "TheIntroDB API key contains invalid characters",
+            ("TheIntroDB rejected the API key (HTTP 401)", Refusal.KEY_REFUSED),
+            ("TheIntroDB rejected the API key (HTTP 403)", Refusal.ACCOUNT_LOCKED),
+            ("TheIntroDB requires an API key (HTTP 401)", Refusal.KEY_REFUSED),
+            ("TheIntroDB API key contains invalid characters", Refusal.KEY_REFUSED),
         ],
     )
-    def test_a_refused_key_gives_one_job_warning_for_every_file(self, store, media, detail):
+    def test_a_refused_key_gives_one_job_warning_for_every_file(self, store, media, detail, reason):
         reg = _registry(media, ServerType.PLEX)
         others = [another_episode(media, n) for n in (2, 3)]
-        clients = _clients(theintrodb=LookupResult("unavailable", detail=detail))
+        clients = _clients(theintrodb=LookupResult("unavailable", detail=detail, reason=reason))
         ctx = _ctx(store, reg, clients=clients, settings_raw=NO_CHAPTERS)
         for p in (media, *others):
             _run(ctx, p, {"plex-1": ready_publisher()})
@@ -1683,19 +1683,27 @@ class TestBudgetExhaustedJobWarning:
         ]
 
     @pytest.mark.parametrize(
-        "detail",
-        ["TheIntroDB HTTP 500", "TheIntroDB network error: ConnectTimeout", "TheIntroDB rate_limited"],
+        ("detail", "reason"),
+        [
+            ("TheIntroDB HTTP 500", None),
+            ("TheIntroDB network error: ConnectTimeout", None),
+            ("TheIntroDB HTTP 429", Refusal.RATE_LIMITED),
+            ("TheIntroDB blocked", Refusal.BLOCKED),
+        ],
     )
-    def test_other_unavailable_answers_give_no_job_warning(self, store, media, detail):
+    def test_other_unavailable_answers_give_no_job_warning(self, store, media, detail, reason):
         reg = _registry(media, ServerType.PLEX)
-        ctx = _ctx(store, reg, clients=_clients(theintrodb=LookupResult("unavailable", detail=detail)))
+        answer = LookupResult("unavailable", detail=detail, reason=reason)
+        ctx = _ctx(store, reg, clients=_clients(theintrodb=answer))
         _run(ctx, media, {"plex-1": ready_publisher()})
         assert pipeline.budget_exhausted_warnings(ctx) == []
 
     def test_a_refused_key_and_a_used_up_budget_each_get_their_line(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         clients = _clients(
-            theintrodb=LookupResult("unavailable", detail="TheIntroDB rejected the API key (HTTP 401)"),
+            theintrodb=LookupResult(
+                "unavailable", detail="TheIntroDB rejected the API key (HTTP 401)", reason=Refusal.KEY_REFUSED
+            ),
             skipdb=SKIPDB_BUDGET_EXHAUSTED,
         )
         ctx = _ctx(store, reg, clients=clients)
@@ -1719,7 +1727,9 @@ class TestBudgetExhaustedJobWarning:
         assert "TheIntroDB" in budget_lines[0].getMessage()
 
 
-KEY_REJECTED = LookupResult("unavailable", detail="TheIntroDB rejected the API key (HTTP 401)")
+KEY_REJECTED = LookupResult(
+    "unavailable", detail="TheIntroDB rejected the API key (HTTP 401)", reason=Refusal.KEY_REFUSED
+)
 
 
 class TestJobWideRefusalsAcrossStages:

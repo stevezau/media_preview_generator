@@ -29,7 +29,7 @@ from .external_ids import (
 )
 from .models import ONLINE_SOURCES, SERVER_SOURCES, Candidate, Marker, MarkerType, MediaIds, Source, utcnow
 from .settings import GlobalMarkersSettings
-from .sources.online import LookupResult, PacedFailure, http_session, is_budget_exhausted, paced_post_json
+from .sources.online import LookupResult, PacedFailure, Refusal, http_session, paced_post_json
 from .sources.ratelimit import (
     MAP_LIMITER,
     PRIORITY_LOW,
@@ -45,10 +45,6 @@ from .sources.theintrodb import (
     TheIntroDbClient,
     episode_address,
     id_param,
-    is_different_item,
-    is_forbidden,
-    is_key_refusal,
-    is_rate_limited,
     sendable_api_key,
 )
 from .store import (
@@ -549,10 +545,7 @@ def _post(
     if status == 409 and path == "/submit":
         return _OVERLAP, "", parsed
     if status == 429:
-        if parsed.get("code") != "usage_limit_exceeded":
-            return _PAUSE, "", parsed
-        _limiter(limiter_name).mark_exhausted()
-        return _DAILY, "", parsed
+        return _PAUSE, "", parsed
     if status >= 500:
         return _TRANSIENT, "", parsed
     return _REFUSED, _reason(parsed, status), parsed
@@ -650,19 +643,19 @@ def _share_one(
     word = row.type.value
     looked = _lookup(row, client, cancel_check, answers)
     if looked.status == "unavailable":
-        if is_forbidden(looked.detail):
+        if looked.reason is Refusal.ACCOUNT_LOCKED:
             raise _Stop(ACCOUNT_LOCKED_WARNING)
-        if is_key_refusal(looked.detail):
+        if looked.reason is Refusal.KEY_REFUSED:
             raise _Stop(KEY_REFUSED_WARNING)
-        if is_budget_exhausted(looked.detail):
+        if looked.reason is Refusal.BUDGET:
+            # Used up: the daily limit line. Otherwise what is left of the day is held back for finding markers.
+            if _limiter("theintrodb").exhausted():
+                raise _Stop(daily="theintrodb")
             raise _Stop(note=BUDGET_WAIT_NOTE)
-        if is_different_item(looked.detail):
+        if looked.reason is Refusal.DIFFERENT_ITEM:
             line = f"{word} not sent, TheIntroDB answered for a different title"
             return _record(store, row, SHARE_EPISODE_MISMATCH, line, DIFFERENT_TITLE_DETAIL)
-        if is_rate_limited(looked.detail):
-            if looked.code == "usage_limit_exceeded":
-                _limiter("theintrodb").mark_exhausted()
-                raise _Stop(daily="theintrodb")
+        if looked.reason is Refusal.RATE_LIMITED:
             raise _Stop(note=SLOW_DOWN_NOTE)
         raise _Transient
     if looked.status == "not_applicable":

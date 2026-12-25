@@ -212,8 +212,8 @@ from .source_counts import DecidedByTally, decided_groups
 from .sources import introdb, skipdb, theintrodb
 from .sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from .sources.introdb import IntroDbClient
-from .sources.online import DAILY_LIMIT_CODE, LookupResult, is_budget_exhausted
-from .sources.ratelimit import PRIORITY_LOW, Acquire, after_reset, capped_waits, get_limiter
+from .sources.online import LookupResult, Refusal
+from .sources.ratelimit import PRIORITY_LOW, after_reset, capped_waits, get_limiter
 from .sources.server_markers import (
     PLEX_CHECKED_SINCE,
     READER_VERSION,
@@ -222,7 +222,7 @@ from .sources.server_markers import (
     read_server_markers,
 )
 from .sources.skipdb import SkipDbClient
-from .sources.theintrodb import TheIntroDbClient, episode_address, is_key_refusal
+from .sources.theintrodb import TheIntroDbClient, episode_address
 from .store import (
     DURATION_REMEASURE_VERSION,
     EvidenceRow,
@@ -573,7 +573,7 @@ class PipelineContext:
     # it changed on disk): the sources its earlier stages were checked without for the whole job's reason, with the
     # answer. The stage that finishes the file counts them even when it doesn't ask that source again (a forced run
     # asks each source once), and drops one that answers when it is asked again.
-    _pending_skips: dict[str, dict[Source, str]] = field(default_factory=dict, repr=False)
+    _pending_skips: dict[str, dict[Source, LookupResult]] = field(default_factory=dict, repr=False)
     # Sources whose running out this job already logged.
     _budget_warned: set[Source] = field(default_factory=set, repr=False)
     _budget_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -2356,25 +2356,24 @@ def _warn_budget_exhausted(ctx: PipelineContext, source: Source) -> None:
         )
 
 
-def _job_wide_refusal(source: Source, result: LookupResult | None) -> str | None:
-    """The answer when a source refused a lookup for a reason that holds for the whole job: its daily budget ran out,
-    or (TheIntroDB) it refused the API key, requires one, or the key can't be sent. None for anything else."""
-    if result is None or result.status != "unavailable":
-        return None
-    if is_budget_exhausted(result.detail) or (source is Source.THEINTRODB and is_key_refusal(result.detail)):
-        return result.detail
-    return None
+# Refusals that hold for the whole job: a used-up daily budget, or an API key the source won't take.
+_JOB_WIDE_REFUSALS = frozenset({Refusal.BUDGET, Refusal.KEY_REFUSED, Refusal.ACCOUNT_LOCKED})
 
 
-def _count_skipped(ctx: PipelineContext, skipped: dict[Source, str]) -> None:
+def _job_wide_refusal(result: LookupResult | None) -> LookupResult | None:
+    """``result`` when the source refused the lookup for a reason that holds for the whole job, otherwise None."""
+    return result if result is not None and result.reason in _JOB_WIDE_REFUSALS else None
+
+
+def _count_skipped(ctx: PipelineContext, skipped: dict[Source, LookupResult]) -> None:
     """Count one file whose finished run was checked without these sources, each with the answer that stopped it (a
     used-up daily budget or a refused API key)."""
     with ctx._budget_lock:
-        for source, detail in skipped.items():
-            if is_budget_exhausted(detail):
+        for source, answer in skipped.items():
+            if answer.reason is Refusal.BUDGET:
                 ctx._budget_exhausted[source] = ctx._budget_exhausted.get(source, 0) + 1
             else:
-                first_detail, count = ctx._key_refused.get(source, (detail, 0))
+                first_detail, count = ctx._key_refused.get(source, (answer.detail, 0))
                 ctx._key_refused[source] = (first_detail, count + 1)
 
 
@@ -2477,13 +2476,9 @@ def _lookup(
             rec.id, source, list(result.candidates), detail=result.detail, version=PARSER_VERSIONS[source]
         )
         return result
-    if result.status == "unavailable" and result.code == DAILY_LIMIT_CODE:
-        # The source says so before its limiter does: this file is counted with the ones refused after it.
-        get_limiter(source.value).mark_exhausted()
-        result = replace(result, detail=f"{_ONLINE_LABELS[source]} {Acquire.BUDGET_EXHAUSTED.value}")
     # unavailable / not_applicable: nothing is stored, so the next run asks again. A refused TheIntroDB key is logged
     # by its client, once per client (a job builds its own clients).
-    if is_budget_exhausted(result.detail):
+    if result.reason is Refusal.BUDGET:
         _warn_budget_exhausted(ctx, source)
     else:
         logger.debug("{} lookup for {}: {}", _ONLINE_LABELS[source], rec.canonical_path, result)
@@ -3967,7 +3962,7 @@ class _FileRun:
         phase: Callable[[str], None],
         cancel_check: Callable[[], bool] | None,
         pause_check: Callable[[], bool] | None,
-        skipped: dict[Source, str],
+        skipped: dict[Source, LookupResult],
         notes: RunNotes,
         ffmpeg_threads: int | None = None,
         fallback_callback: Callable[[str], None] | None = None,
@@ -4327,7 +4322,7 @@ class _FileRun:
                 identity=self.servers.answered_identity(),
             )
             _note_series_answer(ctx, source, lookup_ids, self.path, result)
-            refusal = _job_wide_refusal(source, result)
+            refusal = _job_wide_refusal(result)
             if refusal is not None:
                 self.skipped[source] = refusal
             elif result is not None and result.status in _STORED_LOOKUPS:
@@ -4592,7 +4587,7 @@ class _FileRun:
             # The file is done: a problem describing it mustn't fail it.
             logger.warning("Couldn't write the job log lines for {}: {!r}", self.path, exc)
         labels = tuple(
-            sorted(_ONLINE_LABELS[source] for source, answer in self.skipped.items() if is_budget_exhausted(answer))
+            sorted(_ONLINE_LABELS[source] for source, answer in self.skipped.items() if answer.reason is Refusal.BUDGET)
         )
         summary = _summary(decisions, types, labels)
         if read_failure:
@@ -4610,10 +4605,10 @@ _UNUSED_SERVER_MARKERS = {
 }
 
 
-# A limiter refusal's ``detail`` ends in its ``Acquire`` value; the job log says it in words.
+# A limiter refusal's ``detail`` carries the limiter's own term; the job log says it in words.
 _LIMITER_REFUSAL_WORDS = {
-    Acquire.BLOCKED.value: "no request allowed yet",
-    Acquire.CANCELLED.value: "the job was cancelled",
+    Refusal.BLOCKED: "no request allowed yet",
+    Refusal.CANCELLED: "the job was cancelled",
 }
 
 
@@ -4621,8 +4616,7 @@ def _unstored_lookup(source: Source, result: LookupResult | None) -> str:
     """What the job log says about an online lookup whose answer wasn't stored (the next run asks again)."""
     if result is None:
         return "lookup failed"
-    detail = result.detail.removeprefix(f"{_ONLINE_LABELS[source]} ")
-    detail = _LIMITER_REFUSAL_WORDS.get(detail, detail)
+    detail = _LIMITER_REFUSAL_WORDS.get(result.reason) or result.detail.removeprefix(f"{_ONLINE_LABELS[source]} ")
     if result.status == "not_applicable":
         return f"not asked ({detail})" if detail else "not asked"
     return f"unavailable ({detail})" if detail else "unavailable"

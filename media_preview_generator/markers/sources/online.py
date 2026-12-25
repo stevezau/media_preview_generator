@@ -7,6 +7,7 @@ import re
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any, cast
 
 import requests
@@ -26,12 +27,32 @@ _session: requests.Session | None = None
 _session_lock = threading.Lock()
 
 
+class Refusal(Enum):
+    """Why an ``unavailable`` lookup got no answer, where a caller has to act on it."""
+
+    BUDGET = "budget"  # no daily lookups left for this request, by the limiter's count or the source's own 429
+    BLOCKED = "blocked"  # the limiter allows no request yet
+    CANCELLED = "cancelled"  # the job was cancelled while waiting for a slot
+    RATE_LIMITED = "rate_limited"  # HTTP 429 that isn't the daily limit
+    KEY_REFUSED = "key_refused"  # the source refused the API key, requires one, or the key can't be sent
+    ACCOUNT_LOCKED = "account_locked"  # HTTP 403 for the key
+    DIFFERENT_ITEM = "different_item"  # the answer is for another title than the one asked
+
+
+_LIMITER_REFUSALS = {
+    Acquire.BUDGET_EXHAUSTED: Refusal.BUDGET,
+    Acquire.BLOCKED: Refusal.BLOCKED,
+    Acquire.CANCELLED: Refusal.CANCELLED,
+}
+
+
 @dataclass(frozen=True)
 class LookupResult:
     """Outcome of one online lookup.
 
     ``ok``/``no_data`` are stored as evidence; ``unavailable``/``not_applicable`` are not (tried again next run).
-    ``detail`` is shown to users and logged, so it never carries a response body, URL or API key.
+    ``detail`` is shown to users and logged, so it never carries a response body, URL or API key. It is wording only:
+    callers act on ``reason``.
     """
 
     status: str
@@ -43,6 +64,7 @@ class LookupResult:
     marked_none: frozenset[MarkerType] = frozenset()
     # The ``code`` of a JSON 404 (``episode_not_found``, ``media_not_found``, ...), empty when it had none.
     code: str = ""
+    reason: Refusal | None = None
 
 
 def http_session() -> requests.Session:
@@ -61,18 +83,6 @@ def http_session() -> requests.Session:
                 f"MediaPreviewGenerator/{__version__} (+https://github.com/stevezau/media_preview_generator)"
             )
         return _session
-
-
-_BUDGET_EXHAUSTED_SUFFIX = f" {Acquire.BUDGET_EXHAUSTED.value}"
-
-
-def is_budget_exhausted(detail: str) -> bool:
-    """Whether an ``unavailable`` result's ``detail`` is a limiter refusal for a used-up daily budget.
-
-    ``paced_get_json`` writes this detail as ``f"{label} {acquired.value}"``, so a real budget refusal always ends
-    with ``" budget_exhausted"`` — distinct from a rate-window block, a cancellation, or an HTTP/network failure.
-    """
-    return detail.endswith(_BUDGET_EXHAUSTED_SUFFIX)
 
 
 def valid_imdb(value: str | None) -> bool:
@@ -112,7 +122,8 @@ def confidence_value(value: object) -> float:
 
 @dataclass(frozen=True)
 class PacedFailure:
-    """A request that never produced a response: ``detail`` says why; ``acquired`` is the limiter's refusal, if any."""
+    """A request with no answer to read: ``detail`` says why; ``acquired`` is the limiter's refusal, if any, or
+    ``BUDGET_EXHAUSTED`` when the source answered that the daily lookups are used up."""
 
     detail: str
     acquired: Acquire | None = None
@@ -156,7 +167,28 @@ def _paced_request(
         return PacedFailure(f"{label} network error: {type(exc).__name__}")
     limiter.record(resp.status_code, resp.headers)
     logger.debug("{} {} → HTTP {}", label, what, resp.status_code)
+    if resp.status_code == 429 and _error_code(resp) == DAILY_LIMIT_CODE:
+        # The source says so before its limiter's count does. One title's own cap has another code.
+        limiter.mark_exhausted(retry_after_s=_retry_after_s(resp))
+        return PacedFailure(f"{label} {Acquire.BUDGET_EXHAUSTED.value}", Acquire.BUDGET_EXHAUSTED)
     return resp
+
+
+def _error_code(resp: requests.Response) -> str:
+    """The ``code`` of an answer's JSON object; empty when it has none."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return ""
+    code = body.get("code") if isinstance(body, dict) else None
+    return code if isinstance(code, str) else ""
+
+
+def _retry_after_s(resp: requests.Response) -> float | None:
+    try:
+        return float(resp.headers.get("Retry-After", ""))
+    except ValueError:
+        return None
 
 
 def paced_post_json(
@@ -246,22 +278,17 @@ def paced_get_json(
         headers=headers,
     )
     if isinstance(sent, PacedFailure):
-        return LookupResult("unavailable", detail=sent.detail)
+        reason = None if sent.acquired is None else _LIMITER_REFUSALS[sent.acquired]
+        return LookupResult("unavailable", detail=sent.detail, reason=reason)
     resp = sent
     if resp.status_code in (401, 403) and auth_refused:
-        return LookupResult("unavailable", detail=f"{auth_refused} (HTTP {resp.status_code})")
+        reason = Refusal.ACCOUNT_LOCKED if resp.status_code == 403 else Refusal.KEY_REFUSED
+        return LookupResult("unavailable", detail=f"{auth_refused} (HTTP {resp.status_code})", reason=reason)
     if resp.status_code in rejects:
         return LookupResult("not_applicable", detail=_rejection(label, resp))
     if resp.status_code not in (200, 404):
-        code = ""
-        if resp.status_code == 429:
-            try:
-                answer = resp.json()
-            except ValueError:
-                answer = None
-            if isinstance(answer, dict) and isinstance(answer.get("code"), str):
-                code = answer["code"]
-        return LookupResult("unavailable", detail=f"{label} HTTP {resp.status_code}", code=code)
+        reason = Refusal.RATE_LIMITED if resp.status_code == 429 else None
+        return LookupResult("unavailable", detail=f"{label} HTTP {resp.status_code}", reason=reason)
     try:
         body = resp.json()
     except ValueError:

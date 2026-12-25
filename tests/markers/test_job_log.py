@@ -71,7 +71,7 @@ from media_preview_generator.markers.outcomes import NOT_IN_LIBRARY, PLEX_PASS_U
 from media_preview_generator.markers.pipeline import DetectorUnavailableError, LocalDetectorSpec
 from media_preview_generator.markers.probe import Chapter, ProbeError
 from media_preview_generator.markers.publishers.base import PublishError
-from media_preview_generator.markers.sources.online import LookupResult
+from media_preview_generator.markers.sources.online import LookupResult, Refusal
 from media_preview_generator.markers.store import EvidenceRow
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
@@ -100,7 +100,7 @@ INTRO_CHAPTERS = (
     Chapter(126_771, 157_068, "Intro"),
     Chapter(157_068, None, "Chapter 2"),
 )
-BUDGET = LookupResult("unavailable", detail="TheIntroDB budget_exhausted")
+BUDGET = LookupResult("unavailable", detail="TheIntroDB budget_exhausted", reason=Refusal.BUDGET)
 TIDB = LookupResult("ok", (TIDB_CREDITS,))
 # TheIntroDB never decides alone (rule 6): its lone answer is the undecided case these lines are checked with.
 ONLINE_ONLY_REASON = "only TheIntroDB has the credits; an online answer needs a check against the file"
@@ -1340,7 +1340,12 @@ class TestSourceLines:
         )
 
     def test_a_source_skipped_for_the_whole_job_says_why(self):
-        skipped = {Source.THEINTRODB: "TheIntroDB budget_exhausted", Source.SKIPDB: "SkipDB rejected the API key"}
+        skipped = {
+            Source.THEINTRODB: BUDGET,
+            Source.SKIPDB: LookupResult(
+                "unavailable", detail="SkipDB rejected the API key", reason=Refusal.KEY_REFUSED
+            ),
+        }
         assert _lines_for(["theintrodb", "skipdb"], [], RunNotes(), skipped=skipped) == [
             "Checking TheIntroDB… skipped (daily limit reached)",
             "Checking SkipDB… skipped (rejected the API key)",
