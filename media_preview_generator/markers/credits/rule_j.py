@@ -85,6 +85,7 @@ ANCHOR_MAX_STEPS = 1
 # The skip ends at the roll's last credit frame only when more than this much of the file follows it;
 # otherwise it runs to the end of the file (no end), so a closing logo or a few seconds of black never become a stop.
 KEEP_AFTER_CREDITS_S = 30.0
+# How far around the last credit frame the end is read at 1 fps. No measurement of its own, as for the start's above.
 REFINE_END_BEFORE_S = 1.0
 REFINE_END_AFTER_S = 20.0
 # A roll follows story. Text on screen all through the tail makes credit runs wherever its frames read enough boxes: a
