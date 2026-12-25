@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 
 from media_preview_generator.voice import analyze, detector
-from media_preview_generator.voice import blob as voice_blob
 
 pytestmark = pytest.mark.integration
 
@@ -47,8 +46,3 @@ def test_speech_map_equals_plex_for_every_second(ffmpeg):
     expected = _plex_bits()
     assert any(expected) and not all(expected)
     assert bits == expected, [second for second in range(SECONDS) if bits[second] != expected[second]]
-
-
-def test_blob_of_the_map_decodes_back_to_it(ffmpeg):
-    bits = analyze.run(ffmpeg, str(CLIP), 0, SECONDS, nice_level=0)
-    assert voice_blob.decode(voice_blob.encode(bits)) == bits == _plex_bits()

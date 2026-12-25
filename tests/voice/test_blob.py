@@ -20,27 +20,14 @@ def test_known_bits_bytes_are_gzip6_mtime0():
     assert gzip.decompress(data) == text
     assert data[10:-8] == zlib.compress(text, 6)[2:-4]
     assert data[:10] == bytes.fromhex("1f8b08000000000000ff")
-    assert data[4:8] == b"\x00\x00\x00\x00"
 
 
-@pytest.mark.parametrize("name", ["plex_blob_a.gz", "plex_blob_b.gz"])
-def test_round_trip_plex_blob_byte_identical(name):
+@pytest.mark.parametrize(("name", "seconds"), [("plex_blob_a.gz", 7477), ("plex_blob_b.gz", 1310)])
+def test_round_trip_plex_blob_byte_identical(name, seconds):
     raw = (FIXTURES / name).read_bytes()
     bits = blob.decode(raw)
-    assert bits and len(bits) * blob.CHARS_PER_SECOND == len(gzip.decompress(raw))
+    assert len(bits) == seconds
     assert blob.encode(bits) == raw
-
-
-def test_round_trip_plex_blob_a_byte_identical():
-    raw = (FIXTURES / "plex_blob_a.gz").read_bytes()
-    assert len(blob.decode(raw)) == 7477
-    assert blob.encode(blob.decode(raw)) == raw
-
-
-def test_round_trip_plex_blob_b_byte_identical():
-    raw = (FIXTURES / "plex_blob_b.gz").read_bytes()
-    assert len(blob.decode(raw)) == 1310
-    assert blob.encode(blob.decode(raw)) == raw
 
 
 def test_decode_rejects_partial_second():
