@@ -1,4 +1,4 @@
-"""Waiting on the job threads: poll for a condition, and shorten only the job runner's own sleeps."""
+"""Shortening only the job runner's own sleeps; to wait for a condition use ``tests.helpers.waiting``."""
 
 from __future__ import annotations
 
@@ -7,15 +7,6 @@ import time
 from collections.abc import Callable
 
 _JOB_RUNNER = "media_preview_generator.web.routes.job_runner"
-
-
-def wait_for(predicate: Callable[[], object], *, timeout: float = 10.0, what: str | Callable[[], str] = "") -> None:
-    """Poll until ``predicate`` is truthy. Raises ``AssertionError`` naming ``what`` when it never is."""
-    deadline = time.monotonic() + timeout
-    while not predicate():
-        if time.monotonic() >= deadline:
-            raise AssertionError(f"Timed out after {timeout}s waiting for {what() if callable(what) else what}")
-        time.sleep(0.02)
 
 
 def patch_job_runner_sleep(monkeypatch, replacement: Callable[[float, Callable[[float], None]], None]) -> None:

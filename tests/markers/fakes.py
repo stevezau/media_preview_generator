@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pathlib
-import time
 from dataclasses import dataclass, field
 from unittest.mock import MagicMock
 
@@ -175,24 +174,6 @@ def read_count(path: pathlib.Path) -> int:
         return int(path.read_text() or 0)
     except (FileNotFoundError, ValueError):
         return 0
-
-
-def wait_for(predicate, timeout: float = 10.0, poll: float = 0.01) -> bool:
-    """Poll ``predicate`` every ``poll`` seconds until it is true or ``timeout`` passes; returns whether it was.
-
-    It is checked once more at the deadline, so a sleep that overshoots it on a busy host can't fail a test.
-    """
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(poll)
-    return bool(predicate())
-
-
-def poll_until(condition, *, within_s: float = 5.0) -> bool:
-    """:func:`wait_for` with a 5 second default."""
-    return wait_for(condition, within_s, poll=0.02)
 
 
 class SettableClock:

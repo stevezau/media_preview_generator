@@ -75,8 +75,9 @@ from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.store import EvidenceRow
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
+from tests.helpers.waiting import wait_for
 from tests.markers import pipeline_helpers
-from tests.markers.fakes import FakeClient, ready_publisher, wait_for
+from tests.markers.fakes import FakeClient, ready_publisher
 from tests.markers.pipeline_helpers import (
     DUR,
     NO_DATA,

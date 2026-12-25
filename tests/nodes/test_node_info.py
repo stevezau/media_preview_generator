@@ -14,6 +14,7 @@ from loguru import logger
 
 from media_preview_generator.markers.credits import textdet_helper
 from media_preview_generator.nodes.server import info, nodelog
+from tests.helpers.waiting import wait_for
 
 _REAL_FFMPEG = info._ffmpeg
 
@@ -22,15 +23,6 @@ _REAL_FFMPEG = info._ffmpeg
 def _no_real_ffmpeg(monkeypatch):
     """``block()`` asks FFmpeg for its version on first use; no test here may start the host's."""
     monkeypatch.setattr(info, "_ffmpeg", lambda: {"path": "/usr/bin/ffmpeg", "version": "ffmpeg version 7.1"})
-
-
-def _until(check, timeout: float = 10.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if check():
-            return
-        time.sleep(0.01)
-    raise AssertionError("timed out waiting")
 
 
 class TestDetection:
@@ -50,11 +42,11 @@ class TestDetection:
         worker = info.WorkerInfo(temp_root=str(tmp_path), recheck_s=3600, detect=lambda: calls.append(1) or [])
         worker.start()
         try:
-            _until(lambda: len(calls) == 1)
+            wait_for(lambda: len(calls) == 1)
 
             worker.note_gpu_error()
 
-            _until(lambda: len(calls) == 2)
+            wait_for(lambda: len(calls) == 2)
         finally:
             worker.stop()
 
@@ -74,7 +66,7 @@ class TestDetection:
         try:
             failed.wait(10)
             worker.note_gpu_error()
-            _until(lambda: len(calls) == 2)
+            wait_for(lambda: len(calls) == 2)
         finally:
             worker.stop()
 
@@ -186,9 +178,9 @@ class TestDetection:
         monkeypatch.setattr(worker, "rescan", lambda quiet=False: passes.append(quiet) or [])
         worker.start()
         try:
-            _until(lambda: len(passes) == 1)
+            wait_for(lambda: len(passes) == 1)
             worker.note_gpu_error()
-            _until(lambda: len(passes) == 2)
+            wait_for(lambda: len(passes) == 2)
         finally:
             worker.stop()
 
@@ -493,7 +485,7 @@ class TestVulkanCheck:
 
             release.set()
 
-            _until(lambda: worker.gpus()[0].get("vulkan") == check)
+            wait_for(lambda: worker.gpus()[0].get("vulkan") == check)
         finally:
             release.set()
             worker.stop()

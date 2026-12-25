@@ -6,17 +6,9 @@ import threading
 import time
 
 from media_preview_generator.nodes.server import info
+from tests.helpers.waiting import wait_for
 
 _GOOD = {"path": "/usr/bin/ffmpeg", "version": "ffmpeg version 7.1"}
-
-
-def _until(check, timeout: float = 10.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if check():
-            return
-        time.sleep(0.01)
-    raise AssertionError("timed out waiting")
 
 
 def test_info_answers_while_the_first_gpu_detection_hangs(tmp_path, monkeypatch):
@@ -44,7 +36,7 @@ def test_info_answers_while_the_first_gpu_detection_hangs(tmp_path, monkeypatch)
         assert answered[0]["gpu_checked_at"] is None
 
         release.set()
-        _until(lambda: worker.block(busy=0)["gpus"])
+        wait_for(lambda: worker.block(busy=0)["gpus"])
 
         assert worker.block(busy=0)["gpu_error"] is None
         assert len(calls) == 1
@@ -65,9 +57,9 @@ def test_a_recheck_that_raises_does_not_end_the_background_checks(tmp_path, monk
     monkeypatch.setattr(worker, "rescan", rescan)
     worker.start()
     try:
-        _until(lambda: len(passes) == 1)
+        wait_for(lambda: len(passes) == 1)
         worker.note_gpu_error()
-        _until(lambda: len(passes) == 2)
+        wait_for(lambda: len(passes) == 2)
     finally:
         worker.stop()
 
@@ -91,7 +83,7 @@ def test_an_ffmpeg_that_failed_once_is_asked_again_until_it_answers(tmp_path, mo
     worker = info.WorkerInfo(temp_root=str(tmp_path), recheck_s=3600, detect=list, ffmpeg_retry_s=0.01)
     worker.start()
     try:
-        _until(lambda: worker.block(busy=0).get("ffmpeg") == _GOOD)
+        wait_for(lambda: worker.block(busy=0).get("ffmpeg") == _GOOD)
         time.sleep(0.1)
     finally:
         worker.stop()

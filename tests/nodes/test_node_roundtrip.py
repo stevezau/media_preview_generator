@@ -31,6 +31,7 @@ from media_preview_generator.nodes.protocol import PathMapping
 from media_preview_generator.nodes.registry import NodeRegistry, set_registry
 from media_preview_generator.nodes.server import app as node_app
 from media_preview_generator.nodes.server import tasks
+from tests.helpers.waiting import wait_for
 
 from .executor_fakes import NODE_ID, NODE_NAME, identity_registry, write_file
 from .live_server import serve
@@ -105,13 +106,11 @@ def _spec(media, op: str = protocol.OP_PREVIEW_FRAMES) -> dict:
 
 
 def _wait(client: NodeClient, task_id: str) -> dict:
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
+    def finished() -> dict | None:
         state = client.poll_task(task_id)
-        if state["status"] in protocol.FINISHED_STATUSES:
-            return state
-        time.sleep(0.02)
-    raise AssertionError("task never finished")
+        return state if state["status"] in protocol.FINISHED_STATUSES else None
+
+    return wait_for(finished, what="the task to finish")
 
 
 class TestRoundTrip:
@@ -478,12 +477,7 @@ class TestANodeRecreatedWithANewKeyMidJob:
 
 
 def _wait_until_running(app, count: int) -> bool:
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        if app.extensions[node_app.EXTENSION].tasks.busy() >= count:
-            return True
-        time.sleep(0.01)
-    return False
+    return wait_for(lambda: app.extensions[node_app.EXTENSION].tasks.busy() >= count, timeout=5, what="running tasks")
 
 
 class TestAPlexDatabaseNodeSwappedAtItsAddress:

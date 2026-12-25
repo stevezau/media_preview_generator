@@ -16,6 +16,7 @@ from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.servers.base import ServerType
 from media_preview_generator.web.jobs import JobManager, JobStatus
+from tests.helpers.waiting import wait_for
 from tests.markers import test_job_runner, test_job_runner_real, test_triggers
 from tests.markers.audio import test_season
 from tests.markers.audio.test_season import (
@@ -27,7 +28,7 @@ from tests.markers.audio.test_season import (
     _season_ctx,
     _write,
 )
-from tests.markers.fakes import ready_publisher, wait_for
+from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import _run
 
 # Fixtures shared with the runner, trigger and detector tests.

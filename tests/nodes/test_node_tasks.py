@@ -16,18 +16,10 @@ from loguru import logger
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.protocol import OpError
 from media_preview_generator.nodes.server import tasks
+from tests.helpers.waiting import wait_for
 from tests.markers.fakes import SettableClock
 
 WAIT_S = 10.0
-
-
-def _until(check, timeout: float = WAIT_S) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if check():
-            return
-        time.sleep(0.01)
-    raise AssertionError("timed out waiting")
 
 
 @pytest.fixture
@@ -54,7 +46,7 @@ def make_table(tmp_path):
 
 @pytest.fixture
 def clock(monkeypatch):
-    """The task table's clock, moved by the test. Only its module's ``time``: ``_until`` keeps the real one."""
+    """The task table's clock, moved by the test. Only its module's ``time``: ``wait_for`` keeps the real one."""
     now = SettableClock(1000.0)
     monkeypatch.setattr(tasks, "time", SimpleNamespace(monotonic=now, sleep=time.sleep))
     return now
@@ -66,7 +58,7 @@ def _spec(media, op: str = "test.op", **extra) -> dict:
 
 
 def _finished(table: tasks.TaskTable, task_id: str) -> dict:
-    _until(lambda: table.poll(task_id)["status"] != protocol.STATUS_RUNNING)
+    wait_for(lambda: table.poll(task_id)["status"] != protocol.STATUS_RUNNING)
     return table.poll(task_id)
 
 
@@ -184,7 +176,7 @@ class TestStatuses:
 
         _finished(table, table.start(_spec(media)))
 
-        _until(lambda: rechecks == [1])
+        wait_for(lambda: rechecks == [1])
 
     @pytest.mark.parametrize(
         "error",
@@ -510,7 +502,7 @@ class TestClientTaskId:
 
         table = make_table({"test.op": op})
         first = table.start(_spec(media, client_task_id=self.CLIENT_ID))
-        _until(lambda: runs)
+        wait_for(lambda: runs)
         again = table.start(_spec(media, client_task_id=self.CLIENT_ID))
         release.set()
         _finished(table, first)
@@ -529,16 +521,16 @@ class TestClientTaskId:
 
         def op(ctx, node_path, params):
             seen["temp"] = ctx.temp_dir
-            _until(ctx.cancel_check)
+            wait_for(ctx.cancel_check)
             return {}
 
         table = make_table({"test.op": op})
         table.start(_spec(media, client_task_id=self.CLIENT_ID))
-        _until(lambda: "temp" in seen)
+        wait_for(lambda: "temp" in seen)
 
         assert table.delete(self.CLIENT_ID)
 
-        _until(lambda: not os.path.exists(seen["temp"]))
+        wait_for(lambda: not os.path.exists(seen["temp"]))
         assert self.CLIENT_ID not in table
 
     def test_a_start_that_arrives_after_its_delete_never_runs(self, make_table, media):
@@ -578,7 +570,7 @@ class TestCancelAndPause:
 
         def op(ctx, node_path, params):
             started.set()
-            _until(ctx.cancel_check)
+            wait_for(ctx.cancel_check)
             return {"partial": True}
 
         table = make_table({"test.op": op})
@@ -596,7 +588,7 @@ class TestCancelAndPause:
 
         def op(ctx, node_path, params):
             started.set()
-            _until(ctx.cancel_check)
+            wait_for(ctx.cancel_check)
             raise RuntimeError("ffmpeg killed")
 
         table = make_table({"test.op": op})
@@ -610,9 +602,9 @@ class TestCancelAndPause:
         seen: list[bool] = []
 
         def op(ctx, node_path, params):
-            _until(ctx.pause_check)
+            wait_for(ctx.pause_check)
             seen.append(True)
-            _until(lambda: not ctx.pause_check())
+            wait_for(lambda: not ctx.pause_check())
             seen.append(False)
             return {}
 
@@ -620,7 +612,7 @@ class TestCancelAndPause:
         task_id = table.start(_spec(media))
 
         assert table.set_paused(task_id, True)
-        _until(lambda: seen == [True])
+        wait_for(lambda: seen == [True])
         assert table.set_paused(task_id, False)
 
         assert _finished(table, task_id)["status"] == protocol.STATUS_DONE
@@ -756,16 +748,16 @@ class TestExpiry:
 
         def op(ctx, node_path, params):
             seen["temp"] = ctx.temp_dir
-            _until(ctx.cancel_check)
+            wait_for(ctx.cancel_check)
             seen["cancelled"] = True
             return {}
 
         table = make_table({"test.op": op}, unpolled_expiry_s=0.2)
         task_id = table.start(_spec(media))
 
-        _until(lambda: task_id not in table)
+        wait_for(lambda: task_id not in table)
 
-        _until(lambda: seen.get("cancelled") and not os.path.exists(seen["temp"]))
+        wait_for(lambda: seen.get("cancelled") and not os.path.exists(seen["temp"]))
 
     def test_polling_keeps_a_running_task_alive(self, make_table, media, clock):
         release = threading.Event()
@@ -799,7 +791,7 @@ class TestExpiry:
         clock.now += 2
         table.reap()
         # The reaper thread may have dropped it first and still be removing its folder.
-        _until(lambda: task_id not in table and not os.path.exists(temp))
+        wait_for(lambda: task_id not in table and not os.path.exists(temp))
 
     def test_delete_removes_at_once(self, make_table, media):
         table = make_table({"test.op": lambda ctx, p, q: {"temp": ctx.temp_dir}})
@@ -815,16 +807,16 @@ class TestExpiry:
 
         def op(ctx, node_path, params):
             seen["temp"] = ctx.temp_dir
-            _until(ctx.cancel_check)
+            wait_for(ctx.cancel_check)
             return {}
 
         table = make_table({"test.op": op})
         task_id = table.start(_spec(media))
-        _until(lambda: "temp" in seen)
+        wait_for(lambda: "temp" in seen)
 
         table.delete(task_id)
 
-        _until(lambda: not os.path.exists(seen["temp"]))
+        wait_for(lambda: not os.path.exists(seen["temp"]))
 
     def test_closing_cancels_running_ops_and_waits_for_them(self, make_table, media):
         """A node that stops (SIGTERM) waits for its cancelled ops, so their FFmpeg is stopped, not orphaned."""
@@ -832,14 +824,14 @@ class TestExpiry:
 
         def op(ctx, node_path, params):
             seen["temp"] = ctx.temp_dir
-            _until(ctx.cancel_check)
+            wait_for(ctx.cancel_check)
             time.sleep(0.3)  # stopping FFmpeg takes a moment
             stopped.set()
             return {}
 
         table = make_table({"test.op": op})
         table.start(_spec(media))
-        _until(lambda: "temp" in seen)
+        wait_for(lambda: "temp" in seen)
 
         table.close(wait_s=5)
 
@@ -930,7 +922,7 @@ class TestStopping:
     def test_a_task_the_stop_cancelled_is_answered_as_stopped_not_unknown(self, make_table, media):
         # Emptied at close, the table answered the app's next poll "unknown task", which the app counts as the node
         # dropping the file: two routine restarts failed a healthy file.
-        table = make_table({"test.op": lambda ctx, node_path, params: _until(ctx.cancel_check) or {}})
+        table = make_table({"test.op": lambda ctx, node_path, params: wait_for(ctx.cancel_check) and {}})
         task_id = table.start(_spec(media))
 
         table.close(wait_s=5)
@@ -943,7 +935,7 @@ class TestStopping:
         assert table.delete(task_id) is True and table.poll(task_id) is None
 
     def test_the_stopping_node_waits_until_the_app_asked_after_each_task_it_stopped(self, make_table, media):
-        table = make_table({"test.op": lambda ctx, node_path, params: _until(ctx.cancel_check) or {}})
+        table = make_table({"test.op": lambda ctx, node_path, params: wait_for(ctx.cancel_check) and {}})
         task_id = table.start(_spec(media))
         table.close(wait_s=5)
 
@@ -962,7 +954,7 @@ class TestStopping:
         assert 0.25 <= waited < 2
 
     def test_the_stopping_node_waits_no_longer_than_asked_for_an_app_that_never_asks(self, make_table, media):
-        table = make_table({"test.op": lambda ctx, node_path, params: _until(ctx.cancel_check) or {}})
+        table = make_table({"test.op": lambda ctx, node_path, params: wait_for(ctx.cancel_check) and {}})
         table.start(_spec(media))
         table.close(wait_s=5)
 

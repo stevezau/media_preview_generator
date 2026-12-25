@@ -24,7 +24,7 @@ from media_preview_generator.markers.audio import fingerprint as fpmod
 from media_preview_generator.markers.models import FileIdentity
 from media_preview_generator.markers.probe import AudioStream, ProbeError, ProbeStalledError, ProbeTimeoutError
 from media_preview_generator.markers.store import MarkerStore
-from tests.markers.fakes import poll_until as _wait_for
+from tests.helpers.waiting import wait_for
 from tests.markers.fakes import process_state as _state
 from tests.markers.fakes import read_count as _progress
 
@@ -588,10 +588,10 @@ class TestPause:
         paused = threading.Event()
         thread, out = self._in_background(ffmpeg=str(ffmpeg), pause_check=paused.is_set, timeout_s=2.0)
         try:
-            assert _wait_for(lambda: _progress(progress) >= 3)
+            assert wait_for(lambda: _progress(progress) >= 3)
             paused.set()
             pid = int((tmp_path / "ffmpeg.pid").read_text())
-            assert _wait_for(lambda: _state(pid) == "T")
+            assert wait_for(lambda: _state(pid) == "T")
             frozen_at = _progress(progress)
             time.sleep(2.3)  # past the 2 s limit
             assert _state(pid) == "T" and _progress(progress) == frozen_at
@@ -607,10 +607,10 @@ class TestPause:
         paused, cancelled = threading.Event(), threading.Event()
         thread, out = self._in_background(ffmpeg=str(ffmpeg), pause_check=paused.is_set,
                                           cancel_check=cancelled.is_set)  # fmt: skip
-        assert _wait_for(lambda: _progress(tmp_path / "progress") >= 2)
+        assert wait_for(lambda: _progress(tmp_path / "progress") >= 2)
         paused.set()
         pid = int((tmp_path / "ffmpeg.pid").read_text())
-        assert _wait_for(lambda: _state(pid) == "T")
+        assert wait_for(lambda: _state(pid) == "T")
         started = time.monotonic()
         cancelled.set()
         thread.join(10)
@@ -1223,7 +1223,7 @@ class TestProgress:
         )
         assert points.tolist() == [1]
         window = fpmod.window_s(400_000)
-        _wait_for(lambda: callback.call_count >= 2, within_s=5)
+        wait_for(lambda: callback.call_count >= 2, timeout=5)
         first, second = (call.args for call in callback.call_args_list[:2])
         assert first[1] == pytest.approx(20.0 * scale) and first[2] == pytest.approx(window)
         assert second[1] == pytest.approx(40.0 * scale)
@@ -1297,7 +1297,7 @@ class TestProgress:
                 cancel_check=lambda: callback.call_count > 0,
                 progress=lambda total_s, clock: fpmod.StepProgress(callback, total_s=total_s, clock=clock),
             )
-        _wait_for(lambda: not [t for t in threading.enumerate() if t.name == "fingerprint-progress"], within_s=5)
+        wait_for(lambda: not [t for t in threading.enumerate() if t.name == "fingerprint-progress"], timeout=5)
         assert self._open_pipes() == before
 
 

@@ -16,7 +16,7 @@ from media_preview_generator.nodes.client import (
 )
 from media_preview_generator.web import notifications as notif
 from tests.bell import silence_bell_sources
-from tests.markers.fakes import wait_for
+from tests.helpers.waiting import wait_for
 from tests.nodes.test_registry import GPU_BAD, GPU_OK, Harness, _info, _record
 
 

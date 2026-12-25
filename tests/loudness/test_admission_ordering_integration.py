@@ -1,7 +1,6 @@
 """Persisted job priority must reach real admission and balance the granted slot."""
 
 import threading
-import time
 
 import pytest
 from flask import Flask
@@ -13,15 +12,9 @@ from media_preview_generator.loudness.job import start_loudness_job_async
 from media_preview_generator.web import job_gate
 from media_preview_generator.web.jobs import JobStatus
 from media_preview_generator.web.routes import api_jobs
+from tests.helpers.waiting import wait_for
 
 from .conftest import Lifecycle
-
-
-def _wait_until(predicate, timeout: float = 3) -> None:
-    deadline = time.monotonic() + timeout
-    while not predicate() and time.monotonic() < deadline:
-        threading.Event().wait(0.01)
-    assert predicate(), "expected lifecycle boundary was not reached"
 
 
 @pytest.mark.parametrize(("initial_priority", "admitted_priority"), [(3, 1), (1, 3)])
@@ -80,10 +73,10 @@ def test_priority_api_updates_waiting_runner_start_up_order(
     try:
         start_loudness_job_async(entry.id)
         thread = next(t for t in threading.enumerate() if t.name == f"run_job_loudness_{entry.id}")
-        _wait_until(lambda: gate.snapshot() == (1, 1, 1), timeout=15)
+        wait_for(lambda: gate.snapshot() == (1, 1, 1), timeout=15)
         rival_thread = threading.Thread(target=rival, daemon=True)
         rival_thread.start()
-        _wait_until(lambda: gate.snapshot() == (1, 2, 1), timeout=15)
+        wait_for(lambda: gate.snapshot() == (1, 2, 1), timeout=15)
         assert entry.status is JobStatus.PENDING
         with app.test_request_context(json={"priority": admitted_priority}):
             response = api_jobs.set_job_priority.__wrapped__(entry.id)
@@ -91,13 +84,13 @@ def test_priority_api_updates_waiting_runner_start_up_order(
 
         real_release()  # the preview job that held the only slot has listed its files
         if admitted_priority == 1:
-            _wait_until(lambda: len(order) == 2, timeout=15)
+            wait_for(lambda: len(order) == 2, timeout=15)
             assert order == ["loudness-started-up", "preview-started-up"]
         else:
-            _wait_until(lambda: order == ["preview-started-up"], timeout=15)
+            wait_for(lambda: order == ["preview-started-up"], timeout=15)
             assert entry.status is not JobStatus.RUNNING
             real_release()  # the rival has listed its files; now the demoted job may start up
-            _wait_until(lambda: order == ["preview-started-up", "loudness-started-up"], timeout=15)
+            wait_for(lambda: order == ["preview-started-up", "loudness-started-up"], timeout=15)
         finish.set()
         thread.join(15)
         assert not thread.is_alive()
@@ -303,7 +296,7 @@ def test_failed_async_thread_start_releases_ownership_and_allows_retry(lifecycle
     assert not gate.has_request(entry.id)
     assert gate.snapshot() == (0, 0, job_gate.STARTUP_SLOTS)
     start_loudness_job_async(entry.id)
-    _wait_until(lambda: entry.id not in audio_runner._inflight_jobs)
+    wait_for(lambda: entry.id not in audio_runner._inflight_jobs)
     assert entry.status is JobStatus.COMPLETED
     assert lifecycle.analyses == [(source, 1)]
     assert gate.snapshot() == (0, 0, job_gate.STARTUP_SLOTS)

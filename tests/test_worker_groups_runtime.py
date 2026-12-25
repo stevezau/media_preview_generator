@@ -4,7 +4,6 @@ import errno
 import os
 import stat
 import threading
-import time
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -22,6 +21,7 @@ from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
 from media_preview_generator.jobs.group_runtime import capacity_wait_message, initial_pool_sizes, refresh_worker_groups
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.processing.types import ProcessableItem
+from tests.helpers.waiting import wait_for
 
 GPU = [("cuda", "cuda:0", {"name": "Test GPU", "workers": 2, "ffmpeg_threads": 2})]
 
@@ -43,14 +43,6 @@ def group(gid, count=1, *, resource="cpu", kinds=None, enabled=True):
 
 def item(name):
     return ProcessableItem("/media/" + name, "plex", {"plex": name}, name)
-
-
-def wait_until(predicate):
-    until = time.monotonic() + 3
-    while not predicate():
-        if time.monotonic() >= until:
-            pytest.fail("runtime did not reach expected state")
-        time.sleep(0.005)
 
 
 def test_group_scale_down_never_retires_other_cpu_group():
@@ -120,7 +112,7 @@ def test_gpu_only_never_assigns_loudness_and_skips_incompatible_head():
         dispatcher._trackers[name] = tracker
     try:
         dispatcher._assign_tasks()
-        wait_until(lambda: bool(taken))
+        wait_for(lambda: bool(taken))
         assert taken == [("second", "cuda")]
         assert len(dispatcher._trackers["first"].item_queue) == 1
     finally:
@@ -161,7 +153,7 @@ def test_park_waits_for_check_callback_and_does_not_count_unfinished_as_failed(t
     with pytest.raises(RuntimeError):
         dispatcher.detach_parked("job")
     release.set()
-    wait_until(lambda: tracker.active_checks == 0)
+    wait_for(lambda: tracker.active_checks == 0)
     snapshot = dispatcher.park_snapshot("job")
     assert [x["canonical_path"] for x in snapshot["items"]] == ["/media/first", "/media/second"]
     assert snapshot["state"]["failed"] == 0

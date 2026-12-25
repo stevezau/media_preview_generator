@@ -17,6 +17,7 @@ import media_preview_generator.nodes.server as server_package
 from media_preview_generator import __version__
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.server import app as node_app
+from tests.helpers.waiting import wait_for
 
 KEY = "test-key-123"
 HEADERS = {"Authorization": f"Bearer {KEY}", protocol.PROTOCOL_HEADER: "1"}
@@ -50,13 +51,11 @@ def media(tmp_path):
 
 
 def _wait_done(client, task_id: str) -> dict:
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
+    def finished() -> dict | None:
         body = client.get(f"/v1/tasks/{task_id}", headers=HEADERS).get_json()
-        if body["status"] != protocol.STATUS_RUNNING:
-            return body
-        time.sleep(0.01)
-    raise AssertionError("task never finished")
+        return body if body["status"] != protocol.STATUS_RUNNING else None
+
+    return wait_for(finished, what="the task to finish")
 
 
 def _fake_plex_db(
