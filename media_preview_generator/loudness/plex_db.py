@@ -11,27 +11,33 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
+from ..audio_jobs.fingerprint import SourceChangedError, SourceFingerprint
 from ..markers.publishers.base import Capability, PublishError
 from ..plex_db.codec import decode_extra_data, encode_extra_data
 from ..plex_db.database import LocalPlexDb
-from ..plex_db.errors import NEWER_PLEX_HINT, publish_error_from_sqlite
+from ..plex_db.errors import NEWER_PLEX_HINT, WrittenUnconfirmed, publish_error_from_sqlite
 from ..plex_db.plan import same_extra_data
-from ..plex_versions import not_optimized_copy_sql
+from ..plex_db.schema import (
+    ANALYSED_TYPES,
+    AUDIO,
+    NOT_OPTIMIZED_COPY,
+    PLEX_TYPE_EXTRA,
+    PLEX_TYPE_TRACK,
+    UPDATE_OF,
+)
 from ..utils import get_config_dir
 from .analyze import ANALYSIS_VERSION, LoudnessError, ln_fields
 
 if TYPE_CHECKING:
     from .guard import RemoteLoudnessDb
 
-AUDIO = 2
 # What a Plex database node advertises when it can run the reads and writes below on Plex's machine.
 LOUDNESS_CAPABILITY = "loudness_v1"
 # The mark on the item, and on each stream beside its measurements.
@@ -53,19 +59,8 @@ _REQUIRED_COLUMNS = {
     "media_items": {"id", "deleted_at", "duration", "metadata_item_id", "proxy_type"},
     "metadata_items": {"id", "extra_data", "guid", "metadata_type", "created_at"},
 }
-# A trigger that could fire on the item write: any UPDATE trigger except ``UPDATE OF <columns without extra_data>``
-# (Plex 1.43's title search triggers are ``UPDATE OF title, title_sort, original_title``).
-UPDATE_OF = re.compile(r"\bUPDATE\b(?:\s+OF\s+(.+?))?\s+ON\b", re.IGNORECASE | re.DOTALL)
 _log_lock = threading.Lock()
 MEASUREMENT_FIELDS = frozenset({"ln:loudness", "ln:peak", "ln:lra", "ln:threshold", "ln:gainOffset"})
-
-
-class SourceChangedError(PublishError):
-    """The analyzed source no longer matches Plex; retry from a fresh snapshot."""
-
-
-class WrittenUnconfirmed(PublishError):
-    """The write is committed in Plex, but confirming it failed (the read-back, or the undo record's confirmation)."""
 
 
 class NotAnalysedError(PublishError):
@@ -80,73 +75,6 @@ class NotAnalysedError(PublishError):
     def __init__(self, message: str, *, plex_type: int, state: Capability | None = None) -> None:
         super().__init__(message, state=state)
         self.plex_type = plex_type
-
-
-class SourceFingerprint(NamedTuple):
-    """Local source identity, including replacement and in-place modification."""
-
-    path: str
-    device: int
-    inode: int
-    size: int
-    modified_ns: int
-    changed_ns: int
-
-    @classmethod
-    def read(cls, path: str) -> SourceFingerprint:
-        """Capture the file before analysis; missing/inaccessible files remain retryable."""
-        # Here, not at module scope: output/ pulls in the app's server layer, and a Plex database node imports this
-        # module for its writes without ever reading a source file.
-        from ..output.plex_hash import get_source_fingerprint
-
-        try:
-            fingerprint = get_source_fingerprint(path)
-        except OSError as exc:
-            raise SourceChangedError(
-                "The audio source disappeared or became inaccessible; retry after Plex scans it"
-            ) from exc
-        return cls(path, *fingerprint)
-
-    def matches(self, other: Sequence[Any] | None) -> bool:
-        """Whether ``other``, a fingerprint taken during this run, is this same path's unchanged file.
-
-        Args:
-            other: The fingerprint to compare, or None.
-
-        Returns:
-            True for the same path and, by ``plex_hash.same_source``, the same file content.
-        """
-        from ..output.plex_hash import same_source
-
-        return (
-            isinstance(other, tuple | list)
-            and bool(other)
-            and other[0] == self.path
-            and same_source(self[1:], other[1:])
-        )
-
-    def matches_recorded(self, recorded: Sequence[Any] | None) -> bool:
-        """Whether a fingerprint saved by an earlier run, as a JSON list, still describes this file.
-
-        Args:
-            recorded: The saved fingerprint, or None.
-
-        Returns:
-            True for the same path and, by ``plex_hash.same_recorded_source``, the same size and modification time.
-        """
-        from ..output.plex_hash import same_recorded_source
-
-        return (
-            isinstance(recorded, tuple | list)
-            and bool(recorded)
-            and recorded[0] == self.path
-            and same_recorded_source(recorded[1:], self[1:])
-        )
-
-    def verify(self) -> None:
-        """Refuse results computed from bytes that have changed."""
-        if not self.read(self.path).matches(self):
-            raise SourceChangedError("The audio source changed during analysis; retry after Plex scans it")
 
 
 def database_identity(path: str) -> dict:
@@ -315,8 +243,6 @@ def _marked(item_extra_data: str | None) -> bool:
     return fields.get(VERSION_FIELD) == ANALYSIS_VERSION
 
 
-# Plex's optimized copies are never analysed.
-NOT_OPTIMIZED_COPY = not_optimized_copy_sql()
 _STREAM_SELECT = (
     'SELECT ms.id, ms."index", ms.codec, ms.extra_data, mi.duration, mp.file, md.id, md.extra_data, '
     "mp.id, mi.id, mp.hash, mp.size, mp.updated_at, ms.created_at, ms.channels, md.metadata_type "
@@ -326,17 +252,8 @@ _STREAM_SELECT = (
 )
 
 
-# Plex's metadata_type values.
-PLEX_TYPE_MOVIE = 1
-PLEX_TYPE_EPISODE = 4
-PLEX_TYPE_TRACK = 10
-PLEX_TYPE_EXTRA = 12  # a trailer, featurette or other extra
 # What Plex calls an item loudness isn't read for, by its metadata_type.
 _NOT_ANALYSED = {PLEX_TYPE_TRACK: "music isn't analysed", PLEX_TYPE_EXTRA: "trailers and other extras aren't analysed"}
-
-
-# Plex's metadata types that get loudness analysis and voice activity: movies and episodes.
-ANALYSED_TYPES = frozenset({PLEX_TYPE_MOVIE, PLEX_TYPE_EPISODE})
 
 
 def _stream_of(row: tuple, *, marked: bool) -> AudioStream:

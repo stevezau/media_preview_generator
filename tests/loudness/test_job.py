@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.audio_jobs import kind as audio_kind
+from media_preview_generator.audio_jobs import nice_level, owners
 from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.loudness import job
@@ -153,8 +154,9 @@ def test_a_file_plex_doesnt_list_is_judged_an_extra_by_its_path(db, tmp_path, na
 
 
 def test_an_extras_refusal_from_a_plex_database_node_keeps_its_type():
-    from media_preview_generator.loudness.plex_db import PLEX_TYPE_EXTRA, NotAnalysedError
+    from media_preview_generator.loudness.plex_db import NotAnalysedError
     from media_preview_generator.markers.publishers import plex_remote
+    from media_preview_generator.plex_db.schema import PLEX_TYPE_EXTRA
 
     sent = NotAnalysedError("trailers and other extras aren't analysed", plex_type=PLEX_TYPE_EXTRA)
     error = plex_remote.error_from_json(plex_remote.error_to_json(sent))
@@ -232,7 +234,7 @@ def test_a_missing_file_an_import_webhook_deleted_gets_its_job_log_line(ctx, tmp
 
 def _saved_nice_level(monkeypatch, saved) -> None:
     settings = {} if saved is None else {"loudness_nice_level": saved}
-    monkeypatch.setattr(job, "get_settings_manager", lambda: SimpleNamespace(get=settings.get))
+    monkeypatch.setattr(nice_level, "get_settings_manager", lambda: SimpleNamespace(get=settings.get))
 
 
 @pytest.mark.parametrize(
@@ -241,7 +243,7 @@ def _saved_nice_level(monkeypatch, saved) -> None:
 )
 def test_the_nice_level_is_the_saved_one_clamped_to_0_19(monkeypatch, saved, expected):
     _saved_nice_level(monkeypatch, saved)
-    assert job.loudness_nice_level() == expected
+    assert nice_level.loudness_nice_level() == expected
 
 
 def test_the_saved_nice_level_reaches_each_stream_run(ctx, db, media, monkeypatch):
@@ -385,9 +387,9 @@ def test_a_pinned_job_leaves_other_servers_alone():
     other = MagicMock(id="plex2", enabled=True, type=job.ServerType.PLEX, libraries=[])
     match = [MagicMock(library_id="4")]
     with (
-        patch.object(audio_kind, "owning_servers", return_value=[(plex, None, match), (other, None, match)]),
+        patch.object(owners, "owning_servers", return_value=[(plex, None, match), (other, None, match)]),
         patch.object(job, "load_server_loudness", return_value=MagicMock(enabled=True)),
-        patch.object(audio_kind, "library_chosen", return_value=True),
+        patch.object(owners, "library_chosen", return_value=True),
     ):
         assert [c.id for c in job.owners("/m/a.mkv", None)] == ["plex1", "plex2"]
         assert [c.id for c in job.owners("/m/a.mkv", None, "plex2")] == ["plex2"]
@@ -527,7 +529,7 @@ def test_an_item_that_cant_be_marked_fails_the_file(ctx, db, media):
 def test_a_server_with_loudness_off_owns_nothing():
     plex = MagicMock(id="plex1", enabled=True, type=job.ServerType.PLEX, libraries=[])
     with (
-        patch.object(audio_kind, "owning_servers", return_value=[(plex, None, [MagicMock(library_id="4")])]),
+        patch.object(owners, "owning_servers", return_value=[(plex, None, [MagicMock(library_id="4")])]),
         patch.object(job, "load_server_loudness", return_value=MagicMock(enabled=False)),
     ):
         assert job.owners("/m/a.mkv", None) == []
@@ -542,7 +544,7 @@ def test_a_server_with_loudness_off_owns_nothing():
     ],
 )
 def test_temporarily_unavailable_publication_remains_retryable(ctx, media, monkeypatch, stage, error):
-    monkeypatch.setattr(job, stage, MagicMock(side_effect=error))
+    monkeypatch.setattr(f"{job.__name__}.{stage}", MagicMock(side_effect=error))
     with _batch_gives():
         result = job.process_item(_item(media), ctx=ctx)
     assert result.outcome_key == job.WAITING

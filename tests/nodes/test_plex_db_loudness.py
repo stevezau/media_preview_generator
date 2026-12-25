@@ -19,6 +19,7 @@ from xml.etree.ElementTree import Element
 import pytest
 
 from media_preview_generator import utils
+from media_preview_generator.audio_jobs import fingerprint as fingerprint_mod
 from media_preview_generator.loudness import plex_db as loudness_db
 from media_preview_generator.loudness.guard import LoudnessPlexDb, RemoteLoudnessDb
 from media_preview_generator.markers.publishers import plex_remote
@@ -115,7 +116,7 @@ class TestWritesAreTheLocalWrites:
             conn.execute("UPDATE media_parts SET hash = 'replaced' WHERE id = 1")
         conn.close()
         # The type survives the trip: the job retries a changed source later instead of failing the file.
-        with pytest.raises(loudness_db.SourceChangedError, match="source changed"):
+        with pytest.raises(fingerprint_mod.SourceChangedError, match="source changed"):
             loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline(), expected=stream)
         assert _extra(folder, "media_streams", 11) == BEFORE
 
@@ -150,7 +151,7 @@ class TestWritesAreTheLocalWrites:
             )
         conn.close()
         loudness_db.write_stream(db, 20, FIELDS, deadline=_deadline())
-        with pytest.raises(loudness_db.SourceChangedError, match="versions changed"):
+        with pytest.raises(fingerprint_mod.SourceChangedError, match="versions changed"):
             loudness_db.mark_item(db, 1, deadline=_deadline(), expected=snapshot)
         assert _extra(folder, "metadata_items", 1) is None
 
@@ -158,10 +159,10 @@ class TestWritesAreTheLocalWrites:
         db, session = _remote(node)
         source = tmp_path / "local.mkv"
         source.write_bytes(b"old")
-        fingerprint = loudness_db.SourceFingerprint.read(str(source))
+        fingerprint = fingerprint_mod.SourceFingerprint.read(str(source))
         # A different size: Windows may not move the modified time for a rewrite within the same clock tick.
         source.write_bytes(b"replaced")
-        with pytest.raises(loudness_db.SourceChangedError):
+        with pytest.raises(fingerprint_mod.SourceChangedError):
             loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline(), source=fingerprint)
         assert "/v1/loudness/write" not in session.paths
         assert _extra(folder, "media_streams", 11) == BEFORE
@@ -412,8 +413,8 @@ class TestTheCodec:
             loudness_db.stream_from_json(raw)
 
     def test_a_changed_source_keeps_its_type_across_the_wire(self):
-        error = plex_remote.error_from_json(plex_remote.error_to_json(loudness_db.SourceChangedError("changed")))
-        assert type(error) is loudness_db.SourceChangedError and str(error) == "changed"
+        error = plex_remote.error_from_json(plex_remote.error_to_json(fingerprint_mod.SourceChangedError("changed")))
+        assert type(error) is fingerprint_mod.SourceChangedError and str(error) == "changed"
 
 
 _UNDO_RECORD_PLACES = pytest.mark.parametrize(
@@ -632,11 +633,11 @@ class TestAWriteWaitsForPlexInSlices:
     @pytest.fixture(autouse=True)
     def short_slices(self, monkeypatch):
         # The slices are what the tests wait out; their length isn't what they prove.
-        from media_preview_generator.loudness import guard
+        from media_preview_generator.plex_db import node_feature
 
         monkeypatch.setattr(locks, "WAIT_SLICE_S", 0.25)
-        monkeypatch.setattr(guard, "WAIT_SLICE_S", 0.25)
-        monkeypatch.setattr(guard, "BUSY_SLICE_PAUSE_S", 0.1)
+        monkeypatch.setattr(node_feature, "WAIT_SLICE_S", 0.25)
+        monkeypatch.setattr(node_feature, "BUSY_SLICE_PAUSE_S", 0.1)
 
     @staticmethod
     def _plex_holds_the_write_lock(folder: Path) -> sqlite3.Connection:
@@ -668,7 +669,7 @@ class TestAWriteWaitsForPlexInSlices:
         db, session = _remote(node)
         source = tmp_path / "local.mkv"
         source.write_bytes(b"old")
-        fingerprint = loudness_db.SourceFingerprint.read(str(source))
+        fingerprint = fingerprint_mod.SourceFingerprint.read(str(source))
         plex = self._plex_holds_the_write_lock(folder)
         calls = []
 
@@ -679,7 +680,7 @@ class TestAWriteWaitsForPlexInSlices:
             return False
 
         try:
-            with pytest.raises(loudness_db.SourceChangedError):
+            with pytest.raises(fingerprint_mod.SourceChangedError):
                 loudness_db.write_stream(
                     db, 11, FIELDS, deadline=time.monotonic() + 60, source=fingerprint, cancel_check=cancel_check
                 )

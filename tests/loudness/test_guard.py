@@ -16,6 +16,8 @@ from plexapi.exceptions import BadRequest
 from media_preview_generator.loudness import guard
 from media_preview_generator.loudness.guard import create_loudness_db, loudness_capability
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, PublishError
+from media_preview_generator.plex_db import guarded as guarded_mod
+from media_preview_generator.plex_db import node_feature
 from media_preview_generator.servers.base import ServerType
 from tests.loudness.guard_fixtures import (
     _remote_loudness_db,
@@ -174,7 +176,7 @@ def test_non_wal_database_is_refused(guarded, monkeypatch):
 def test_capability_uses_own_schema_without_marker_consent(guarded, monkeypatch):
     _, cfg, server = guarded
     monkeypatch.setattr(
-        "media_preview_generator.loudness.guard.LocalPlexDb.file_checks",
+        "media_preview_generator.plex_db.database.LocalPlexDb.file_checks",
         lambda self, **kwargs: CapabilityReport(Capability.READY, ""),
     )
     assert loudness_capability(server, cfg).ready
@@ -183,7 +185,7 @@ def test_capability_uses_own_schema_without_marker_consent(guarded, monkeypatch)
 def test_capability_preserves_file_readiness_failure(guarded, monkeypatch):
     _, cfg, server = guarded
     monkeypatch.setattr(
-        "media_preview_generator.loudness.guard.LocalPlexDb.file_checks",
+        "media_preview_generator.plex_db.database.LocalPlexDb.file_checks",
         lambda self, **kwargs: CapabilityReport(Capability.NEEDS_LOCAL_DB, "Network share"),
     )
     report = loudness_capability(server, cfg)
@@ -196,7 +198,7 @@ def test_capability_refuses_changed_schema(guarded, monkeypatch):
     with sqlite3.connect(db._path()) as conn:
         conn.execute("DROP TABLE media_streams")
     monkeypatch.setattr(
-        "media_preview_generator.loudness.guard.LocalPlexDb.file_checks",
+        "media_preview_generator.plex_db.database.LocalPlexDb.file_checks",
         lambda self, **kwargs: CapabilityReport(Capability.READY, ""),
     )
     assert loudness_capability(server, cfg).state is Capability.UNSUPPORTED_SCHEMA
@@ -360,7 +362,7 @@ def test_reads_trust_a_recent_identity_but_writes_and_expired_trust_prove_it_aga
         pass
     assert query.call_count == 2
 
-    db._identity_proven_at -= guard.TRUST_S
+    db._identity_proven_at -= guarded_mod.TRUST_S
     with db.database(read_only=True, deadline=1e12):
         pass
     assert query.call_count == 3
@@ -482,9 +484,9 @@ def test_a_busy_slice_is_followed_by_a_pause_before_the_next(monkeypatch):
 
     db = object.__new__(guard.RemoteLoudnessDb)
     monkeypatch.setattr(db, "_call", call)
-    monkeypatch.setattr(guard.time, "sleep", lambda seconds: events.append(("sleep", seconds)))
+    monkeypatch.setattr(time, "sleep", lambda seconds: events.append(("sleep", seconds)))
     result = db._write_in_slices(
         "write", {}, deadline=time.monotonic() + 60, source=None, cancel_check=None, cancelled="cancelled"
     )
     assert result == {"ok": True}
-    assert events == ["send", ("sleep", guard.BUSY_SLICE_PAUSE_S), "send"]
+    assert events == ["send", ("sleep", node_feature.BUSY_SLICE_PAUSE_S), "send"]

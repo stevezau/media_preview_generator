@@ -9,6 +9,7 @@ import pytest
 
 from media_preview_generator.loudness import plex_db
 from media_preview_generator.markers.publishers.base import PublishError
+from media_preview_generator.plex_db import errors
 from media_preview_generator.plex_db.codec import encode_extra_data
 from tests.loudness.plex_fixture import BEFORE, FIELDS, FILE
 
@@ -116,7 +117,7 @@ def test_a_committed_write_that_cant_be_confirmed_says_so(db, tmp_path, monkeypa
     else:
         _fail_the_read_back(monkeypatch, db)
 
-    with pytest.raises(plex_db.WrittenUnconfirmed):
+    with pytest.raises(errors.WrittenUnconfirmed):
         if write == "stream":
             plex_db.write_stream(db, 11, FIELDS, deadline=1e12)
         else:

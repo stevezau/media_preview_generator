@@ -645,7 +645,7 @@ def follow_up(monkeypatch):
 
 def test_follow_up_is_skipped_when_loudness_is_off_everywhere(follow_up, monkeypatch):
     triggers, created = follow_up
-    monkeypatch.setattr("media_preview_generator.loudness.settings.loudness_enabled_anywhere", lambda configs: False)
+    monkeypatch.setattr("media_preview_generator.loudness.job.loudness_enabled_anywhere", lambda configs: False)
     triggers.submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", None)
     assert created == []
 
@@ -658,7 +658,7 @@ def test_follow_up_drops_a_known_non_plex_originator_pin_and_keeps_a_plex_pin(fo
     ]
     monkeypatch.setattr(triggers, "_server_configs", lambda: configs)
     monkeypatch.setattr(
-        "media_preview_generator.loudness.settings.loudness_enabled_anywhere",
+        "media_preview_generator.loudness.job.loudness_enabled_anywhere",
         lambda configs: any(c.id == "plex-1" for c in configs),
     )
     assert triggers.submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", "jellyfin-1") == ["ld-1"]
@@ -734,7 +734,7 @@ def test_a_failing_loudness_job_never_costs_the_webhooks_intro_job(monkeypatch):
 
 def test_follow_up_runs_at_normal_and_skips_paths_already_queued_for_the_preview(follow_up, monkeypatch):
     triggers, created = follow_up
-    monkeypatch.setattr("media_preview_generator.loudness.settings.loudness_enabled_anywhere", lambda configs: True)
+    monkeypatch.setattr("media_preview_generator.loudness.job.loudness_enabled_anywhere", lambda configs: True)
     assert triggers.submit_loudness_follow_up("p1", ["/m/a.mkv"], "sonarr", None) == ["ld-1"]
     assert created[0]["priority"] == triggers.PRIORITY_NORMAL  # never ahead of its High preview, nor below Normal
     assert created[0]["library_name"] == "Plex loudness · Show S01E01"
@@ -765,7 +765,7 @@ def test_different_preview_always_gets_its_own_follow_up(follow_up, monkeypatch,
     triggers, created = follow_up
     configs = [_follow_up_plex(sid) for sid in ("plex-1", "plex-2")]
     monkeypatch.setattr(triggers, "_server_configs", lambda: configs)
-    monkeypatch.setattr("media_preview_generator.loudness.settings.loudness_enabled_anywhere", lambda configs: True)
+    monkeypatch.setattr("media_preview_generator.loudness.job.loudness_enabled_anywhere", lambda configs: True)
     earlier = SimpleNamespace(
         kind=job.JOB_KIND_LOUDNESS,
         started_at=None if state == "pending" else "2026-10-04T00:00:00Z",
@@ -798,7 +798,7 @@ def test_different_preview_preserves_mapped_sender_retries(follow_up, monkeypatc
     triggers, created = follow_up
     configs = [_follow_up_plex(mappings=[{"remote_prefix": "/remote", "local_prefix": "/m"}])]
     monkeypatch.setattr(triggers, "_server_configs", lambda: configs)
-    monkeypatch.setattr("media_preview_generator.loudness.settings.loudness_enabled_anywhere", lambda configs: True)
+    monkeypatch.setattr("media_preview_generator.loudness.job.loudness_enabled_anywhere", lambda configs: True)
     triggers.get_job_manager().get_all_jobs.return_value = [
         SimpleNamespace(
             kind=job.JOB_KIND_LOUDNESS,
@@ -815,7 +815,7 @@ def test_different_preview_preserves_mapped_sender_retries(follow_up, monkeypatc
 
 def test_marker_follow_up_cannot_cover_loudness(follow_up, monkeypatch):
     triggers, created = follow_up
-    monkeypatch.setattr("media_preview_generator.loudness.settings.loudness_enabled_anywhere", lambda configs: True)
+    monkeypatch.setattr("media_preview_generator.loudness.job.loudness_enabled_anywhere", lambda configs: True)
     triggers.get_job_manager().get_pending_jobs.return_value = [
         SimpleNamespace(
             id="intro-1",
@@ -947,7 +947,7 @@ def test_handler_exception_clears_its_current_file(tmp_path, monkeypatch, handle
         assert entry.progress.current_files == ["/media/failure.mkv"]
         raise OSError("file vanished")
 
-    monkeypatch.setattr(job, "check_item" if handler == "check_fn" else "process_item", fail)
+    monkeypatch.setattr(f"{job.__name__}.{'check_item' if handler == 'check_fn' else 'process_item'}", fail)
 
     def activity(path: str, started: bool) -> None:
         manager.update_progress(entry.id, **{"file_started" if started else "file_finished": path})
