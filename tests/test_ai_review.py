@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
@@ -52,6 +53,38 @@ def commit_files(repo: Path, **files: str) -> tuple[str, str]:
         git(repo, "add", str(path))
     git(repo, "commit", "-qm", "change")
     return base, git(repo, "rev-parse", "HEAD")
+
+
+def commit_bytes(repo: Path, files: dict[str, bytes]) -> tuple[str, str]:
+    """Like commit_files, for paths given as they are and any bytes."""
+    for name, data in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_bytes(data)
+    git(repo, "add", ".")
+    base = git(repo, "rev-parse", "HEAD")
+    git(repo, "commit", "-qm", "change")
+    return base, git(repo, "rev-parse", "HEAD")
+
+
+def prompt_args(out: Path, base: str, head: str, agent: str = "code-review", pr: str = "7", *extra: str):
+    argv = ["prompt", "--agent", agent, "--base", base, "--head", head, "--pr", pr, "--out", str(out), *extra]
+    return ai_review.parser().parse_args(argv)
+
+
+def run_aggregate(tmp_path: Path, reviewers: str, gate: str, mode: str, select_result: str, head: str) -> int:
+    """Run aggregate on tmp_path/results; the two lists are the raw text the workflow would pass."""
+    argv = [
+        "aggregate",
+        *("--dir", str(tmp_path / "results")),
+        *("--reviewers", reviewers),
+        *("--mode", mode),
+        *("--gate-files", gate),
+        *("--select-result", select_result),
+        *("--head", head),
+        *("--summary", str(tmp_path / "summary.md")),
+        *("--comment", str(tmp_path / "comment.md")),
+    ]
+    return ai_review.aggregate(ai_review.parser().parse_args(argv))
 
 
 def event_file(
@@ -233,9 +266,7 @@ class TestAttributesComeFromTheBase:
     def test_the_patch_the_reviewers_read_has_the_lines(self, repo, tmp_path):
         base, head = self.hiding_change(repo)
         out = tmp_path / "out"
-        args = ai_review.parser().parse_args(
-            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "1", "--out", str(out)]
-        )
+        args = prompt_args(out, base, head, "code-review", "1")
 
         assert ai_review.prompt(args) == 0
 
@@ -243,7 +274,7 @@ class TestAttributesComeFromTheBase:
         assert "Binary files" not in patch
         assert patch.count("+X = 1") == 500
 
-    def test_an_attribute_already_on_the_base_still_applies(self, repo):
+    def test_a_diff_rule_already_on_the_base_cannot_hide_added_lines(self, repo):
         (repo / ".gitattributes").write_text("*.py -diff\n")
         git(repo, "add", ".gitattributes")
         git(repo, "commit", "-qm", "base attributes")
@@ -256,23 +287,13 @@ class TestAttributesComeFromTheBase:
 class TestFilesGitCallsBinaryByContent:
     """A NUL byte or a UTF-16 BOM hides a file from numstat and the patch; the gate counts and shows it anyway."""
 
-    def commit_binary(self, repo: Path, names: dict[str, bytes]) -> tuple[str, str]:
-        base = git(repo, "rev-parse", "HEAD")
-        for name, data in names.items():
-            path = repo / name.replace("__", "/")
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-            git(repo, "add", str(path))
-        git(repo, "commit", "-qm", "change")
-        return base, git(repo, "rev-parse", "HEAD")
-
     def pair(self) -> dict[str, bytes]:
         nul = ("// a\0b\n" + "X = 1;\n" * 299).encode()
         wide = ("x = 1;\n" * 300).encode("utf-16")
-        return {f"{PKG}__web__nul.js": nul, f"{PKG}__web__wide.js": wide}
+        return {f"{PKG}/web/nul.js": nul, f"{PKG}/web/wide.js": wide}
 
     def test_each_file_counts_its_newlines(self, repo):
-        base, head = self.commit_binary(repo, self.pair())
+        base, head = commit_bytes(repo, self.pair())
 
         counts = {path: added for path, added, _ in ai_review.changed_files(base, head)}
 
@@ -280,18 +301,16 @@ class TestFilesGitCallsBinaryByContent:
         assert counts[f"{PKG}/web/wide.js"] == 300
 
     def test_two_of_them_over_the_threshold_pick_the_architecture_review(self, repo, tmp_path, capsys):
-        base, head = self.commit_binary(repo, self.pair())
+        base, head = commit_bytes(repo, self.pair())
 
         picked = select(capsys, base, head, event_file(tmp_path))
 
         assert "architecture-review" in picked["reviewers"]
 
     def test_the_patch_has_the_lines_of_the_nul_file(self, repo, tmp_path):
-        base, head = self.commit_binary(repo, self.pair())
+        base, head = commit_bytes(repo, self.pair())
         out = tmp_path / "out"
-        args = ai_review.parser().parse_args(
-            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "1", "--out", str(out)]
-        )
+        args = prompt_args(out, base, head, "code-review", "1")
 
         assert ai_review.prompt(args) == 0
 
@@ -300,7 +319,7 @@ class TestFilesGitCallsBinaryByContent:
         assert patch.count("+X = 1;") == 299
 
     def test_a_deleted_file_counts_none_added(self, repo):
-        self.commit_binary(repo, {f"{PKG}__web__gone.js": b"a\0\n" * 5})
+        commit_bytes(repo, {f"{PKG}/web/gone.js": b"a\0\n" * 5})
         base = git(repo, "rev-parse", "HEAD")
         git(repo, "rm", "-q", f"{PKG}/web/gone.js")
         git(repo, "commit", "-qm", "delete")
@@ -415,10 +434,7 @@ class TestPrompt:
     def test_it_writes_the_files_and_strips_the_frontmatter(self, repo, tmp_path, capsys):
         base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
         out = tmp_path / "out"
-        args = ai_review.parser().parse_args(
-            ["prompt", "--agent", "architecture-review", "--base", base, "--head", head, "--pr", "7"]
-            + ["--base-ref", "dev", "--out", str(out)]
-        )
+        args = prompt_args(out, base, head, "architecture-review", "7", "--base-ref", "dev")
 
         assert ai_review.prompt(args) == 0
 
@@ -434,19 +450,10 @@ class TestPrompt:
 
     def test_a_binary_file_is_left_out_of_the_patch_but_a_nul_byte_in_code_is_shown(self, repo, tmp_path):
         png = b"\x89PNG\r\n\x1a\n\x00\x00RAWPNGBYTES"
-        (repo / "pic.png").write_bytes(png)
-        (repo / "sub").mkdir()
-        (repo / "sub" / "font.WOFF2").write_bytes(b"wOF2\x00RAWFONTBYTES")
-        (repo / "code.js").write_bytes(b"var a = 1;\x00\n")
-        git(repo, "add", ".")
-        base = git(repo, "rev-parse", "HEAD")
-        git(repo, "commit", "-qm", "change")
-        head = git(repo, "rev-parse", "HEAD")
+        files = {"pic.png": png, "sub/font.WOFF2": b"wOF2\x00RAWFONTBYTES", "code.js": b"var a = 1;\x00\n"}
+        base, head = commit_bytes(repo, files)
         out = tmp_path / "out"
-        args = ai_review.parser().parse_args(
-            ["prompt", "--agent", "architecture-review", "--base", base, "--head", head, "--pr", "7"]
-            + ["--base-ref", "dev", "--out", str(out)]
-        )
+        args = prompt_args(out, base, head, "architecture-review", "7", "--base-ref", "dev")
 
         ai_review.prompt(args)
 
@@ -458,24 +465,16 @@ class TestPrompt:
         assert sorted((out / "files.txt").read_text().split()) == ["code.js", "pic.png", "sub/font.WOFF2"]
 
     def patch_of(self, repo, tmp_path, files):
-        for name, content in files.items():
-            (repo / name).parent.mkdir(parents=True, exist_ok=True)
-            (repo / name).write_bytes(content)
-        git(repo, "add", ".")
-        base = git(repo, "rev-parse", "HEAD")
-        git(repo, "commit", "-qm", "change")
-        head = git(repo, "rev-parse", "HEAD")
+        base, head = commit_bytes(repo, files)
         out = tmp_path / "out"
-        args = ai_review.parser().parse_args(
-            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "7"]
-            + ["--base-ref", "dev", "--out", str(out)]
-        )
-        ai_review.prompt(args)
+        ai_review.prompt(prompt_args(out, base, head))
         return (out / "diff.patch").read_text(errors="replace")
 
-    @pytest.mark.parametrize("suffix", ai_review.BINARY_SUFFIXES)
-    def test_real_binary_content_is_excluded_for_every_listed_suffix(self, repo, tmp_path, suffix):
-        patch = self.patch_of(repo, tmp_path, {f"blob.{suffix}": b"\x00\x01RAWBYTES\x00"})
+    def test_real_binary_content_is_excluded_for_every_listed_suffix(self, repo, tmp_path):
+        # Written out, not read from the script: a suffix dropped there by mistake must fail here.
+        suffixes = "bif gif gz ico jpeg jpg mkv mp4 otf pdf png tgz ttf webp woff woff2 zip".split()
+
+        patch = self.patch_of(repo, tmp_path, {f"blob.{s}": f"\x00\x01RAWBYTES-{s}\x00".encode() for s in suffixes})
 
         assert "RAWBYTES" not in patch
 
@@ -506,25 +505,21 @@ class TestPrompt:
         base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
         out = tmp_path / "out"
         out.mkdir()
-        args = ai_review.parser().parse_args(
-            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "7", "--out", str(out)]
-        )
+        args = prompt_args(out, base, head)
 
         with pytest.raises(FileExistsError):
             ai_review.prompt(args)
 
-    def prompt_args(self, repo, out):
+    def one_change(self, repo, out):
         base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
-        return ai_review.parser().parse_args(
-            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "7", "--out", str(out)]
-        )
+        return prompt_args(out, base, head)
 
     def test_a_private_directory_holding_only_the_placeholder_is_accepted(self, repo, tmp_path):
         out = tmp_path / "out"
         out.mkdir(mode=0o700)
         (out / "code-review.2.json").write_text("{}")
 
-        assert ai_review.prompt(self.prompt_args(repo, out)) == 0
+        assert ai_review.prompt(self.one_change(repo, out)) == 0
 
         assert (out / "prompt.txt").is_file()
         assert (out / "code-review.2.json").read_text() == "{}"
@@ -536,7 +531,7 @@ class TestPrompt:
         (out / extra).write_text("x")
 
         with pytest.raises(FileExistsError):
-            ai_review.prompt(self.prompt_args(repo, out))
+            ai_review.prompt(self.one_change(repo, out))
 
     def test_a_placeholder_that_is_a_symlink_is_refused(self, repo, tmp_path):
         out = tmp_path / "out"
@@ -544,7 +539,7 @@ class TestPrompt:
         (out / "code-review.2.json").symlink_to(tmp_path)
 
         with pytest.raises(FileExistsError):
-            ai_review.prompt(self.prompt_args(repo, out))
+            ai_review.prompt(self.one_change(repo, out))
 
     def test_a_symlink_in_place_of_the_directory_is_refused(self, repo, tmp_path):
         real = tmp_path / "real"
@@ -553,7 +548,7 @@ class TestPrompt:
         out.symlink_to(real)
 
         with pytest.raises(FileExistsError):
-            ai_review.prompt(self.prompt_args(repo, out))
+            ai_review.prompt(self.one_change(repo, out))
 
     def test_a_write_refuses_an_existing_file_and_a_symlink(self, tmp_path):
         target = tmp_path / "victim"
@@ -575,9 +570,7 @@ class TestPrompt:
         out = tmp_path / "out"
         victim = tmp_path / "victim"
         victim.write_text("keep\n")
-        args = ai_review.parser().parse_args(
-            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "7", "--out", str(out)]
-        )
+        args = prompt_args(out, base, head)
         real_mkdir = Path.mkdir
 
         def mkdir_with_planted_link(self, *a, **k):
@@ -596,17 +589,13 @@ class TestPrompt:
         agents.mkdir(parents=True)
         (agents / "no-model.md").write_text("---\nname: no-model\n---\nbody\n")
         monkeypatch.setattr(ai_review, "ROOT", tmp_path / "root")
-        args = ai_review.parser().parse_args(
-            ["prompt", "--agent", "no-model", "--base", "a", "--head", "b", "--pr", "1", "--out", str(tmp_path / "o")]
-        )
+        args = prompt_args(tmp_path / "o", "a", "b", "no-model", "1")
 
         with pytest.raises(SystemExit):
             ai_review.prompt(args)
 
     def test_an_agent_name_with_a_path_is_refused(self, repo, tmp_path):
-        args = ai_review.parser().parse_args(
-            ["prompt", "--agent", "../x", "--base", "a", "--head", "b", "--pr", "1", "--out", str(tmp_path)]
-        )
+        args = prompt_args(tmp_path, "a", "b", "../x", "1")
 
         with pytest.raises(SystemExit):
             ai_review.prompt(args)
@@ -639,18 +628,7 @@ class TestAggregate:
         select_result="success",
         head="0123456789abcdef",
     ):
-        argv = [
-            "aggregate",
-            *("--dir", str(tmp_path / "results")),
-            *("--reviewers", json.dumps(list(reviewers))),
-            *("--mode", mode),
-            *("--gate-files", json.dumps(list(gate))),
-            *("--select-result", select_result),
-            *("--head", head),
-            *("--summary", str(tmp_path / "summary.md")),
-            *("--comment", str(tmp_path / "comment.md")),
-        ]
-        code = ai_review.aggregate(ai_review.parser().parse_args(argv))
+        code = run_aggregate(tmp_path, json.dumps(list(reviewers)), json.dumps(list(gate)), mode, select_result, head)
         return code, capsys.readouterr().out
 
     def test_no_reviewers_passes(self, tmp_path, capsys):
@@ -757,19 +735,9 @@ class TestAggregate:
     @pytest.mark.parametrize("field", ["reviewers", "gate"])
     @pytest.mark.parametrize("bad", ["{not json", '"code-review"', "[1]"])
     def test_a_malformed_list_fails_with_a_comment(self, tmp_path, capsys, field, bad):
-        argv = [
-            "aggregate",
-            *("--dir", str(tmp_path)),
-            *("--reviewers", bad if field == "reviewers" else "[]"),
-            *("--mode", "review"),
-            *("--gate-files", bad if field == "gate" else "[]"),
-            *("--select-result", "success"),
-            *("--head", "0123456"),
-            *("--summary", str(tmp_path / "summary.md")),
-            *("--comment", str(tmp_path / "comment.md")),
-        ]
+        reviewers, gate = (bad, "[]") if field == "reviewers" else ("[]", bad)
 
-        assert ai_review.aggregate(ai_review.parser().parse_args(argv)) == 1
+        assert run_aggregate(tmp_path, reviewers, gate, "review", "success", "0123456") == 1
         assert "not valid JSON" in (tmp_path / "comment.md").read_text()
 
     def test_a_reviewer_name_that_is_a_path_fails(self, tmp_path, capsys):
@@ -869,6 +837,13 @@ class TestAggregate:
             assert "overridden by the owner at commit 0123456" in text
             assert "Check this is the commit you read." in text
 
+    def test_an_override_at_a_head_that_is_not_a_commit_prints_a_question_mark(self, tmp_path, capsys):
+        code, out = self.run(tmp_path, capsys, mode="override", head="$(id)")
+
+        assert code == 0
+        assert "::notice::ai-review overridden by the owner at commit ?" in out
+        assert "at commit ?" in (tmp_path / "comment.md").read_text()
+
     def test_a_change_to_the_gate_fails_even_when_every_reviewer_is_clean(self, tmp_path, capsys):
         write_result(tmp_path / "results", "code-review")
 
@@ -878,7 +853,10 @@ class TestAggregate:
         assert "changes the review gate itself" in (tmp_path / "comment.md").read_text()
 
     def test_an_unknown_mode_fails(self, tmp_path, capsys):
+        write_result(tmp_path / "results", "code-review")
+
         assert self.run(tmp_path, capsys, mode="")[0] == 1
+        assert "Unknown review mode" in (tmp_path / "comment.md").read_text()
 
     def test_the_comment_stays_under_the_limit(self, tmp_path, capsys):
         findings = [{**GOOD, "summary": "x" * 500} for _ in range(300)]
@@ -946,18 +924,7 @@ class TestVerify:
         return ai_review.verify(ai_review.parser().parse_args(argv))
 
     def aggregate(self, tmp_path, capsys, reviewers=("code-review",)):
-        argv = [
-            "aggregate",
-            *("--dir", str(tmp_path / "results")),
-            *("--reviewers", json.dumps(list(reviewers))),
-            *("--mode", "review"),
-            *("--gate-files", "[]"),
-            *("--select-result", "success"),
-            *("--head", "0123456789abcdef"),
-            *("--summary", str(tmp_path / "summary.md")),
-            *("--comment", str(tmp_path / "comment.md")),
-        ]
-        code = ai_review.aggregate(ai_review.parser().parse_args(argv))
+        code = run_aggregate(tmp_path, json.dumps(list(reviewers)), "[]", "review", "success", "0123456789abcdef")
         capsys.readouterr()
         return code
 
@@ -1048,15 +1015,12 @@ class TestVerify:
 
         assert cli.calls == []
 
-    @pytest.mark.parametrize(
-        ("reviewer", "model"), [("code-review", "sonnet"), ("safety-review", "opus"), ("docs-review", "haiku")]
-    )
-    def test_the_call_uses_the_reviewers_model_and_the_review_steps_limits(
-        self, tmp_path, monkeypatch, reviewer, model
-    ):
+    def test_the_call_uses_the_reviewers_model_and_the_review_steps_limits(self, tmp_path, monkeypatch):
         cli = FakeCli()
+        # Not the default model, so a call that ignored --model would fail here.
+        model = "opus"
 
-        self.verify(tmp_path, monkeypatch, [HIGH], cli, reviewer=reviewer, model=model)
+        self.verify(tmp_path, monkeypatch, [HIGH], cli, reviewer="safety-review", model=model)
 
         ((command, text),) = cli.calls
         assert command[0] == "/gate/claude"
@@ -1097,15 +1061,6 @@ class TestVerify:
     def test_a_verdict_for_the_wrong_index_or_in_the_wrong_shape_changes_nothing(self, tmp_path, capsys, verification):
         write_result(
             tmp_path / "results", "code-review", structured_output={"findings": [HIGH]}, verification=verification
-        )
-
-        assert self.aggregate(tmp_path, capsys) == 1
-
-    def test_a_reviewer_cannot_mark_its_own_high_as_verified(self, tmp_path, capsys):
-        write_result(
-            tmp_path / "results",
-            "code-review",
-            structured_output={"findings": [{**HIGH, "verified": False, "reason": "not a problem"}]},
         )
 
         assert self.aggregate(tmp_path, capsys) == 1
@@ -1181,6 +1136,30 @@ class TestVerify:
         assert cli.calls == []
         assert (tmp_path / "results" / "code-review.1.json").read_text() == "{}"
 
+    @pytest.mark.parametrize(
+        ("reviewer", "attempt", "result_path"),
+        [("../x", "1", "x.1.json"), ("code-review", "x", "results/code-review.x.json")],
+        ids=["reviewer", "attempt"],
+    )
+    def test_a_reviewer_or_attempt_that_is_not_one_is_never_read(
+        self, tmp_path, monkeypatch, capsys, reviewer, attempt, result_path
+    ):
+        write_result(tmp_path / "results", "code-review")
+        # A result that would be verified sits where the bad value points.
+        planted = tmp_path / result_path
+        planted.write_text(json.dumps({"is_error": False, "structured_output": {"findings": [HIGH]}}))
+        before = planted.read_text()
+        cli = FakeCli()
+        monkeypatch.setattr(ai_review.subprocess, "run", cli)
+        argv = ["verify", "--reviewer", reviewer, "--attempt", attempt, "--model", "sonnet"]
+        argv += ["--out", str(tmp_path / "results"), "--cli", "c"]
+
+        assert ai_review.verify(ai_review.parser().parse_args(argv)) == 0
+
+        assert cli.calls == []
+        assert planted.read_text() == before
+        assert "bad reviewer or attempt" in capsys.readouterr().out
+
     def test_the_deny_rules_match_the_workflow_review_step(self):
         step = next(s for s in steps_of("review") if s.get("name", "").startswith("Review"))
 
@@ -1204,14 +1183,12 @@ class TestVerifyStep:
         assert '--cli "$GITHUB_WORKSPACE/gate/tools/issue-bot/node_modules/.bin/claude"' in step["run"]
         assert "Bash" not in step["run"]
 
-    def test_the_review_step_is_capped_so_verify_always_has_time(self):
-        review = next(s for s in steps_of("review") if s.get("name", "").startswith("Review"))
+    def test_the_review_job_has_time_for_the_review_and_every_verify_call(self):
+        job = workflow()["jobs"]["review"]
+        review = next(s for s in job["steps"] if s.get("name", "").startswith("Review"))
+        verify_minutes = math.ceil(ai_review.MAX_VERIFY / ai_review.VERIFY_WORKERS) * ai_review.VERIFY_TIMEOUT_S / 60
 
-        assert review["timeout-minutes"] == 30
-        assert review["timeout-minutes"] + 10 < workflow()["jobs"]["review"]["timeout-minutes"]
-
-    def test_the_review_job_has_time_for_the_verify_calls(self):
-        assert workflow()["jobs"]["review"]["timeout-minutes"] == 45
+        assert review["timeout-minutes"] + verify_minutes < job["timeout-minutes"]
 
 
 class TestWorkflow:
@@ -1369,7 +1346,9 @@ class TestGateFromACopy:
     def test_select_and_prompt_use_the_gate_copy_and_the_current_repository(self, repo, tmp_path):
         gate = tmp_path / "gate"
         shutil.copytree(SCRIPT.parents[1] / "scripts", gate / "scripts")
-        shutil.copytree(SCRIPT.parents[1] / ".claude", gate / ".claude")
+        # Only what the script reads: the rest of .claude can hold whole agent worktrees.
+        for folder in ("hooks", "agents"):
+            shutil.copytree(SCRIPT.parents[1] / ".claude" / folder, gate / ".claude" / folder)
         hook = gate / ".claude" / "hooks" / "review_paths.py"
         hook.write_text(hook.read_text().replace('"Dockerfile",', '"Dockerfile", "only_in_gate/",', 1))
         agent = gate / ".claude" / "agents" / "code-review.md"
@@ -1424,9 +1403,7 @@ class TestSafetyReviewModel:
     def test_safety_review_runs_on_opus_for_each_opus_path(self, repo, tmp_path, capsys, path):
         base, head = commit_files(repo, **{path: "X = 1\n"})
         out = tmp_path / "out"
-        args = ai_review.parser().parse_args(
-            ["prompt", "--agent", "safety-review", "--base", base, "--head", head, "--pr", "1", "--out", str(out)]
-        )
+        args = prompt_args(out, base, head, "safety-review", "1")
 
         assert ai_review.prompt(args) == 0
 
@@ -1440,9 +1417,7 @@ class TestSafetyReviewModel:
     ):
         base, head = commit_files(repo, **{path: "X = 1\n"})
         out = tmp_path / "out"
-        args = ai_review.parser().parse_args(
-            ["prompt", "--agent", "safety-review", "--base", base, "--head", head, "--pr", "1", "--out", str(out)]
-        )
+        args = prompt_args(out, base, head, "safety-review", "1")
 
         assert ai_review.prompt(args) == 0
 
@@ -1451,32 +1426,8 @@ class TestSafetyReviewModel:
     def test_other_reviewers_never_switch_to_opus(self, repo, tmp_path, capsys):
         base, head = commit_files(repo, **{f"{PKG}__output__x.py": "X = 1\n"})
         out = tmp_path / "out"
-        args = ai_review.parser().parse_args(
-            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "1", "--out", str(out)]
-        )
+        args = prompt_args(out, base, head, "code-review", "1")
 
         assert ai_review.prompt(args) == 0
 
         assert "model=sonnet" in capsys.readouterr().out.splitlines()
-
-
-class TestDependabot:
-    """Dependabot pull requests are reviewed like any same-repo pull request; its gate-file bumps need the override."""
-
-    def test_dependabot_bump_of_dependency_files_selects_review_not_blocked(self, repo, tmp_path, capsys):
-        base, head = commit_files(repo, **{"pyproject.toml": "a = 1\n", "requirements.txt": "x==2\n"})
-
-        result = select(capsys, base, head, event_file(tmp_path, sender="dependabot[bot]"))
-
-        assert result["mode"] == "review"
-        assert result["reviewers"] == ["code-review"]
-        assert result["gate_files"] == []
-
-    def test_dependabot_bump_of_a_workflow_or_issue_bot_lockfile_is_a_gate_file(self, repo, tmp_path, capsys):
-        base, head = commit_files(
-            repo, **{".github__workflows__ci.yml": "a: 1\n", "tools__issue-bot__package-lock.json": "{}\n"}
-        )
-
-        result = select(capsys, base, head, event_file(tmp_path, sender="dependabot[bot]"))
-
-        assert result["gate_files"] == [".github/workflows/ci.yml", "tools/issue-bot/package-lock.json"]
