@@ -58,8 +58,6 @@ def _fast(monkeypatch, tmp_path):
     monkeypatch.setitem(_NODE_TEMP, "root", str(tmp_path))
     monkeypatch.setattr(executor, "POLL_INTERVAL_S", 0.0)
     monkeypatch.setattr(ops, "_node_ffmpeg", lambda: FFMPEG)
-    yield
-    set_registry(None)
 
 
 @pytest.fixture

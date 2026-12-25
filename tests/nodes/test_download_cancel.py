@@ -35,8 +35,6 @@ def slow_artifact_server() -> AbstractContextManager[str]:
 @pytest.fixture(autouse=True)
 def _fast(monkeypatch):
     monkeypatch.setattr(executor, "POLL_INTERVAL_S", 0.0)
-    yield
-    set_registry(None)
 
 
 def test_cancel_during_a_slow_but_healthy_frames_download_ends_the_file_promptly(tmp_path):

@@ -16,13 +16,10 @@ from media_preview_generator.markers.credits import textdet_helper
 from media_preview_generator.nodes.server import info, nodelog
 from media_preview_generator.nodes.temp_problem import TempProblem
 
+# ``block()`` asks FFmpeg for its version on first use; no test here may start the host's. The fixture stubs that, and
+# the tests of the real one call it through the name bound here.
+pytestmark = pytest.mark.usefixtures("clean_node_env")
 _REAL_FFMPEG = info._ffmpeg
-
-
-@pytest.fixture(autouse=True)
-def _no_real_ffmpeg(monkeypatch):
-    """``block()`` asks FFmpeg for its version on first use; no test here may start the host's."""
-    monkeypatch.setattr(info, "_ffmpeg", lambda: {"path": "/usr/bin/ffmpeg", "version": "ffmpeg version 7.1"})
 
 
 def _until(check, timeout: float = 10.0) -> None:

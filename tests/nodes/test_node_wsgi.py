@@ -16,6 +16,8 @@ from collections.abc import Callable, Iterator
 
 import pytest
 
+from tests.nodes.conftest import NODE_ENV_VARS
+
 KEY = "wsgi-test-key-0123456789"
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -34,7 +36,7 @@ def _free_port() -> int:
 
 
 def _env(tmp_path, **extra: str) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k not in ("NODE_KEY", "AGENT_TOKEN", "NODE_ROLES", "NODE_PORT")}
+    env = {k: v for k, v in os.environ.items() if k not in NODE_ENV_VARS}
     # The Plex database role: no GPU detection running in the background of a test.
     plex = tmp_path / "plex"
     plex.mkdir(exist_ok=True)
@@ -117,16 +119,13 @@ def test_a_worker_node_whose_temp_folder_cant_be_made_exits_once_without_a_trace
 
 
 @pytest.fixture
-def node_env(tmp_path, monkeypatch):
+def node_env(clean_node_env, monkeypatch):
     from loguru import logger
 
     from media_preview_generator.nodes.server import wsgi
 
-    for name in ("NODE_PORT", "NODE_HOST", "LOG_LEVEL", "AGENT_TOKEN", "NODE_ROLES"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("LOG_LEVEL", raising=False)
     monkeypatch.setenv("MODE", "node")  # main() setdefaults it; set here, it is undone after the test
-    monkeypatch.setenv("NODE_TEMP_DIR", str(tmp_path / "tmp"))
-    monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("NODE_KEY", KEY)
     monkeypatch.setattr(wsgi, "_setup_logging", lambda: None)
     lines: list[str] = []

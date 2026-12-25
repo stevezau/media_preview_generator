@@ -70,8 +70,6 @@ def _fast_polls(monkeypatch):
     # Polls take no time here, so the node counts as gone on the failed-poll count alone.
     monkeypatch.setattr(executor, "NODE_GONE_AFTER_S", 0.0)
     monkeypatch.setattr(executor, "_pending_deletes", {})
-    yield
-    set_registry(None)
 
 
 @pytest.fixture

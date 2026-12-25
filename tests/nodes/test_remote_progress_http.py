@@ -41,7 +41,6 @@ def node(tmp_path, monkeypatch, clean_node_env):
     with serve_app(app) as url:
         set_registry(identity_registry(NodeClient(NodeAddress(url, KEY), session=direct_session())))
         yield
-        set_registry(None)
     app.extensions[node_app.EXTENSION].close()
 
 
