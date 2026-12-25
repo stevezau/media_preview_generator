@@ -2878,16 +2878,43 @@ class TestSystemAPI:
 
     def test_media_servers_status_uses_30s_cache(self, client):
         from media_preview_generator.web.routes import api_system
+        from media_preview_generator.web.settings_manager import get_settings_manager
 
+        entries = [{"id": "p1", "name": "X", "type": "plex"}]
+        get_settings_manager().set("media_servers", entries)
         with api_system._media_server_status_lock:
             api_system._media_server_status_cache.update(
-                result=[{"id": "p1", "status": "connected", "name": "X", "type": "plex"}], fetched_at=time.time()
+                result=[{"id": "p1", "status": "connected", "name": "X", "type": "plex"}],
+                entries=entries,
+                fetched_at=time.time(),
             )
 
         body = client.get("/api/system/media-servers", headers=_api_headers()).get_json()
 
         assert body["cached"] is True
         assert body["servers"][0]["id"] == "p1"
+
+    def test_a_server_added_renamed_or_deleted_shows_at_once(self, client):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        def rows() -> list[str]:
+            body = client.get("/api/system/media-servers", headers=_api_headers()).get_json()
+            return [row["name"] for row in body["servers"]]
+
+        def save(*names: str) -> None:
+            get_settings_manager().set(
+                "media_servers",
+                [{"id": "e1", "name": name, "type": "emby", "enabled": False} for name in names],
+            )
+
+        save()
+        assert rows() == []
+        save("Added")
+        assert rows() == ["Added"]
+        save("Renamed")
+        assert rows() == ["Renamed"]
+        save()
+        assert rows() == []
 
     def test_media_servers_status_classifies_401_as_unauthorised(self, client):
         """The reason is in ``ConnectionResult.message``; a rejected token must not read as "unreachable"."""

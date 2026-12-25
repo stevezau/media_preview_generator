@@ -1,5 +1,6 @@
 """System, health, config, library, and log-history API routes."""
 
+import copy
 import glob
 import gzip
 import json as _json
@@ -359,7 +360,8 @@ def dismiss_config_health_warning():
     return jsonify({"ok": True, "dismissed": dismissed})
 
 
-_media_server_status_cache: dict = {"result": None, "fetched_at": 0.0}
+# ``entries`` is the server list that was probed: an answer is only reused while the saved list still equals it.
+_media_server_status_cache: dict = {"result": None, "entries": None, "fetched_at": 0.0}
 _media_server_status_lock = threading.Lock()
 _MEDIA_SERVER_STATUS_TTL = 30  # seconds
 
@@ -430,22 +432,24 @@ def get_media_servers_status() -> Any:
     """Per-server reachability summary for the dashboard.
 
     Returns one row per configured ``media_servers`` entry, each tagged
-    with a status string the UI maps to a coloured badge. Cached for 30s
+    with a status string the UI maps to a coloured badge. Cached for 30s, or until a saved server changes,
     so a busy dashboard doesn't open a TCP connection per refresh; the
     settings UI can call ``/api/servers/<id>/test-connection`` for an
     immediate probe.
     """
     from ..settings_manager import get_settings_manager
 
+    raw = get_settings_manager().get("media_servers") or []
+    # A copy: what was probed must not change when the stored list does.
+    entries = copy.deepcopy([e for e in raw if isinstance(e, dict)]) if isinstance(raw, list) else []
+
     now = time.time()
     with _media_server_status_lock:
         cached = _media_server_status_cache["result"]
+        probed = _media_server_status_cache["entries"]
         fetched = _media_server_status_cache["fetched_at"]
-        if cached is not None and (now - fetched) < _MEDIA_SERVER_STATUS_TTL:
+        if cached is not None and probed == entries and (now - fetched) < _MEDIA_SERVER_STATUS_TTL:
             return jsonify({"servers": cached, "cached": True, "ttl": _MEDIA_SERVER_STATUS_TTL})
-
-    raw = get_settings_manager().get("media_servers") or []
-    entries = [e for e in raw if isinstance(e, dict)] if isinstance(raw, list) else []
 
     # Probe servers in parallel so N offline servers don't each consume
     # the full timeout serially (cold-cache 3-server probe was 90s with
@@ -461,6 +465,7 @@ def get_media_servers_status() -> Any:
 
     with _media_server_status_lock:
         _media_server_status_cache["result"] = summaries
+        _media_server_status_cache["entries"] = entries
         _media_server_status_cache["fetched_at"] = time.time()
 
     return jsonify({"servers": summaries, "cached": False, "ttl": _MEDIA_SERVER_STATUS_TTL})
