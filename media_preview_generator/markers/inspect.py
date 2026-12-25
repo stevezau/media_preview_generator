@@ -1179,32 +1179,35 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
     return payload
 
 
-def _verdict(row: EvidenceRow, markers: tuple[Marker, ...], duration_ms: int) -> dict | None:
+def _verdict(answer: Candidate, markers: tuple[Marker, ...], duration_ms: int | None) -> dict | None:
     """What the decision made of one answer, against the nearest decided section by the edge the decision checks.
 
     Args:
-        row: An evidence row that carries times.
+        answer: One source's stored times.
         markers: The decided sections of its type, in the order the payload lists them.
         duration_ms: The file's length.
 
     Returns:
         ``kind`` (``used``: its source is behind that section; ``agrees``; ``differs``), ``gap_ms`` between the checked
-        edges and ``section`` (the index in the type's markers); None when nothing is decided for the type.
+        edges and ``section`` (the index in the type's markers); None when nothing is decided for the type, or the
+        file's length isn't known.
     """
-    if not markers:
+    if not markers or duration_ms is None:
         return None
-    answer = Candidate(row.type, row.start_ms, row.end_ms, row.source)
     compared = [marker_agreement(answer, marker, duration_ms) for marker in markers]
     section = min(range(len(markers)), key=lambda i: compared[i][1])
     agrees, gap = compared[section]
-    used = row.source.value in markers[section].decided_by
+    used = answer.source.value in markers[section].decided_by
     return {"kind": "used" if used else "agrees" if agrees else "differs", "gap_ms": gap, "section": section}
 
 
-def _evidence_dict(row: EvidenceRow, decided: dict[MarkerType, tuple[Marker, ...]], duration_ms: int) -> dict:
+def _evidence_dict(row: EvidenceRow, decided: dict[MarkerType, tuple[Marker, ...]], duration_ms: int | None) -> dict:
     """One evidence row for the Inspector; a credits chapter found on story is an answer without times."""
     on_story = row.type is not None and row.found_nothing
-    timed = row.type is not None and not on_story and row.start_ms is not None
+    verdict = None
+    if row.type is not None and row.start_ms is not None and not on_story:
+        answer = Candidate(row.type, row.start_ms, row.end_ms, row.source)
+        verdict = _verdict(answer, decided.get(row.type, ()), duration_ms)
     return {
         "source": row.source.value,
         "origin": row.origin,
@@ -1216,7 +1219,7 @@ def _evidence_dict(row: EvidenceRow, decided: dict[MarkerType, tuple[Marker, ...
         "fetched_at": row.fetched_at,
         "label": row.label,
         "stale": row.detail == STALE_SERVER_MARKERS_DETAIL,
-        "verdict": _verdict(row, decided.get(row.type, ()), duration_ms) if timed else None,
+        "verdict": verdict,
     }
 
 

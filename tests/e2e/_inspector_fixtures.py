@@ -24,7 +24,7 @@ from PIL import Image, ImageDraw
 from playwright.sync_api import Page, Response, Route, expect
 
 from media_preview_generator.markers import inspect
-from media_preview_generator.markers.models import STALE_SERVER_MARKERS_DETAIL, Marker, MarkerType, Source
+from media_preview_generator.markers.models import Marker, MarkerType, Source
 from media_preview_generator.markers.store import EvidenceRow
 
 from ._helpers import settle
@@ -154,27 +154,27 @@ def evidence_row(source: str, mtype: str | None, start: int | None, end: int | N
 def as_served(item: dict) -> dict:
     """``item`` with each evidence row's ``stale`` and ``verdict``, worked out by the app's own code."""
     decided = {
-        mtype: [Marker(MarkerType(m["type"]), m["start_ms"], m["end_ms"], tuple(m["decided_by"])) for m in d["markers"]]
+        MarkerType(mtype): tuple(
+            Marker(MarkerType(m["type"]), m["start_ms"], m["end_ms"], tuple(m["decided_by"])) for m in d["markers"]
+        )
         for mtype, d in item.get("decisions", {}).items()
         if d["status"] == "decided"
     }
     rows = []
     for row in item.get("evidence", []):
-        verdict = None
-        if row["type"] is not None and row["start_ms"] is not None:
-            evidence = EvidenceRow(
-                source=Source(row["source"]),
-                origin=row["origin"],
-                type=MarkerType(row["type"]),
-                start_ms=row["start_ms"],
-                end_ms=row["end_ms"],
-                confidence=row["confidence"],
-                detail=row["detail"],
-                fetched_at=row["fetched_at"],
-                label=row["label"],
-            )
-            verdict = inspect._verdict(evidence, tuple(decided.get(row["type"], ())), item["duration_ms"])
-        rows.append({**row, "stale": row["detail"] == STALE_SERVER_MARKERS_DETAIL, "verdict": verdict})
+        stored = EvidenceRow(
+            source=Source(row["source"]),
+            origin=row["origin"],
+            type=None if row["type"] is None else MarkerType(row["type"]),
+            start_ms=row["start_ms"],
+            end_ms=row["end_ms"],
+            confidence=row["confidence"],
+            detail=row["detail"],
+            fetched_at=row["fetched_at"],
+            label=row["label"],
+        )
+        worked_out = inspect._evidence_dict(stored, decided, item["duration_ms"])
+        rows.append({**row, "stale": worked_out["stale"], "verdict": worked_out["verdict"]})
     return {**item, "evidence": rows}
 
 
