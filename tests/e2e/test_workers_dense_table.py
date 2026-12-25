@@ -57,7 +57,6 @@ def _worker(group: dict, number: int, *, busy: bool, kind: str = "previews", mem
         "current_file": f"/data/tv/Episode {number}.mkv" if busy else "",
         "job_id": JOB.format(number) if busy else None,
         "job_kind": kind,
-        "library_name": "TV Shows",
         "ffmpeg_started": busy and kind == "previews",
         "speed": "3.2x",
         "eta": "4m 10s",
@@ -429,7 +428,7 @@ class TestContrast:
                     return base;
                 };
                 const out = [];
-                const sel = '.worker-slot [data-title], .worker-slot [data-library], .worker-slot [data-percent], .worker-slot [data-kind-chip],'
+                const sel = '.worker-slot [data-title], .worker-slot [data-percent], .worker-slot [data-kind-chip],'
                     + ' .worker-slot [data-worker-job], .worker-slot [data-worker-logs], .worker-slot [data-worker-id], .g-name, .devname .nm, .wg-idle-row';
                 for (const el of document.querySelectorAll(sel)) {
                     if (!el.getClientRects().length || !el.textContent.trim()) continue;

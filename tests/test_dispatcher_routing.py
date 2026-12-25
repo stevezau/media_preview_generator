@@ -8,13 +8,13 @@ the HDR rule's own tests are in test_hdr_detection.py.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections import deque
 from unittest.mock import MagicMock, call, patch
 
 import pytest
-from loguru import logger
 
 from media_preview_generator.jobs import dispatcher as dispatcher_module
 from media_preview_generator.jobs import routing
@@ -38,6 +38,7 @@ from tests.dispatcher_helpers import (
     named_pool,
     queued_items,
 )
+from tests.helpers import worker_groups as shapes
 
 MEDIAINFO = "media_preview_generator.processing.generator.MediaInfo"
 PROCESS = "media_preview_generator.processing.multi_server.process_canonical_path"
@@ -298,18 +299,10 @@ class TestGroups:
 
     @staticmethod
     def _groups(*, gpu_enabled: bool = True, gpu_job_types: tuple[str, ...] = ("previews",)) -> list[dict]:
-        def group(group_id: str, member: dict, enabled: bool = True) -> dict:
-            return {
-                "id": group_id,
-                "name": group_id.upper(),
-                "enabled": enabled,
-                "availability": {"mode": "always", "windows": []},
-                "members": [{"id": "m1", "count": 1, **member}],
-            }
-
+        gpu = shapes.member("m1", "gpu", QUADRO, 1, gpu_job_types)
         return [
-            group("gpu", {"resource": "gpu", "device": QUADRO, "job_types": list(gpu_job_types)}, gpu_enabled),
-            group("cpu", {"resource": "cpu", "device": None, "job_types": ["previews"]}),
+            shapes.group("gpu", gpu, name="GPU", enabled=gpu_enabled),
+            shapes.group("cpu", shapes.member("m1", job_types=["previews"]), name="CPU"),
         ]
 
     @pytest.mark.parametrize(
@@ -926,16 +919,14 @@ class TestWhyItWaits:
 
         assert tracker.progress_message(3) == "3/10 completed"
 
-    def test_the_job_log_says_why_a_file_waits_for_a_gpu(self):
-        lines: list[str] = []
-        sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
+    def test_the_job_log_says_why_a_file_waits_for_a_gpu(self, loguru_caplog):
         tracker = JobTracker("j1", queued_items(), _config(), MagicMock())
         (item,) = queued_items("/m/Film (2020).mkv")
-        try:
-            TestCheck._check(tracker, item, lambda path, **_kw: _media_info("AV1"))
-        finally:
-            logger.remove(sink)
 
+        TestCheck._check(tracker, item, lambda path, **_kw: _media_info("AV1"))
+
+        # A job's log keeps INFO and up.
+        lines = [r.getMessage() for r in loguru_caplog.records if r.levelno >= logging.INFO]
         assert "Film (2020).mkv is AV1, so it waits for a GPU worker." in lines
 
 

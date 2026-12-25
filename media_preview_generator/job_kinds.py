@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from types import SimpleNamespace
 from typing import Any
 
 JOB_KIND_PREVIEWS = "previews"
@@ -70,18 +69,6 @@ class ItemOutcome:
     def failed(self) -> bool:
         """Whether the item counts as a failure."""
         return self.outcome_key == "failed"
-
-
-def outcome_value(key: str) -> object:
-    """Wrap an outcome key for ``_notify_file_result``, which reads ``outcome.value``.
-
-    Args:
-        key: Outcome key to wrap.
-
-    Returns:
-        An object whose ``value`` attribute is ``key``.
-    """
-    return SimpleNamespace(value=key)
 
 
 def normalize_outcome(value: object, outcome_keys: tuple[str, ...]) -> ItemOutcome:

@@ -399,6 +399,7 @@ def env(monkeypatch):
     kind_handlers = MagicMock(return_value=handlers)
     monkeypatch.setattr(job_runner, "kind_handlers", kind_handlers)
     dispatcher = MagicMock()
+    dispatcher.worker_pool._policies = None
     tracker = MagicMock(priority=3)
     tracker.done_event = threading.Event()  # a MagicMock's is_set() is truthy and would fake "job finished"
     tracker.wait.return_value = True
@@ -1335,7 +1336,7 @@ class TestRun:
         claimed, threads, restarted = set(), [], []
         env.sm.processing_paused = True
         env.job.status = JobStatus.PENDING
-        monkeypatch.setattr(job_runner, "_inflight_jobs", claimed)
+        monkeypatch.setattr(admission, "_inflight_jobs", claimed)
         monkeypatch.setattr(admission, "claim_admission", MagicMock())
 
         def finish(*args):
@@ -1800,23 +1801,31 @@ class TestRestart:
         monkeypatch.setattr("media_preview_generator.web.settings_manager.get_settings_manager", lambda *a: sm)
         monkeypatch.setattr(webhooks, "get_settings_manager", lambda *a: sm)
         runs = []
+        started = []
+
+        def thread(*, target, name, **kwargs):
+            started.append(name)
+            # The Intro & Credits job runs inline; the preview job's thread is only recorded.
+            run = target if name == f"run_job_intro_credits_{ic.id}" else lambda: None
+            return SimpleNamespace(start=run)
+
         with (
             patch.object(job_runner, "run_intro_credits_job", side_effect=runs.append),
-            patch.object(preview_runner, "threading") as preview_threads,
+            patch.object(admission, "threading", SimpleNamespace(Thread=thread)),
         ):
             app_mod._requeue_interrupted_on_startup(config_dir)
             # A second start for the same job (e.g. the pending drain after a resume) while it is in flight.
-            with job_runner._inflight_lock:
-                job_runner._inflight_jobs.add(ic.id)
+            with admission._inflight_lock:
+                admission._inflight_jobs.add(ic.id)
             try:
                 preview_runner._start_job_async(ic.id, ic.config)
             finally:
-                with job_runner._inflight_lock:
-                    job_runner._inflight_jobs.discard(ic.id)
-                preview_runner._inflight_jobs.discard(preview.id)
+                with admission._inflight_lock:
+                    admission._inflight_jobs.discard(ic.id)
+                admission._inflight_jobs.discard(preview.id)
 
         assert runs == [ic.id]
-        preview_threads.Thread.assert_called_once()
+        assert sorted(started) == sorted([f"run_job_intro_credits_{ic.id}", f"run_job_previews_{preview.id}"])
         assert len(after.get_all_jobs()) == 2
         assert after.get_job(ic.id).config == expected_config
         assert after.get_job(ic.id).kind == JOB_KIND_INTRO_CREDITS
@@ -3497,40 +3506,40 @@ class TestStartAsync:
     def test_starts_one_daemon_thread_and_forgets_the_job_when_it_ends(self, monkeypatch):
         runs = []
         monkeypatch.setattr(job_runner, "run_intro_credits_job", runs.append)
-        with patch.object(job_runner, "threading") as threading_mod:
+        with patch.object(admission, "threading") as threading_mod:
             job_runner.start_intro_credits_job_async("start-1")
         threading_mod.Thread.assert_called_once()
         assert threading_mod.Thread.call_args.kwargs["daemon"] is True
-        assert "start-1" in job_runner._inflight_jobs
+        assert "start-1" in admission._inflight_jobs
         threading_mod.Thread.call_args.kwargs["target"]()
         assert runs == ["start-1"]
-        assert "start-1" not in job_runner._inflight_jobs
+        assert "start-1" not in admission._inflight_jobs
 
     def test_duplicate_start_while_in_flight_is_ignored(self, monkeypatch):
         monkeypatch.setattr(job_runner, "run_intro_credits_job", MagicMock(side_effect=AssertionError("ran twice")))
-        with job_runner._inflight_lock:
-            job_runner._inflight_jobs.add("start-3")
+        with admission._inflight_lock:
+            admission._inflight_jobs.add("start-3")
         try:
-            with patch.object(job_runner, "threading") as threading_mod:
+            with patch.object(admission, "threading") as threading_mod:
                 job_runner.start_intro_credits_job_async("start-3")
             threading_mod.Thread.assert_not_called()
         finally:
-            job_runner._inflight_jobs.discard("start-3")
+            admission._inflight_jobs.discard("start-3")
 
     def test_a_crashing_run_still_forgets_the_job(self, monkeypatch):
         monkeypatch.setattr(job_runner, "run_intro_credits_job", MagicMock(side_effect=RuntimeError("boom")))
         with pytest.raises(RuntimeError):
             job_runner.start_intro_credits_job_async("start-4")
-        assert "start-4" not in job_runner._inflight_jobs
+        assert "start-4" not in admission._inflight_jobs
 
     def test_a_thread_that_cant_start_raises_and_leaves_the_job_startable(self, monkeypatch):
         runs = []
         monkeypatch.setattr(job_runner, "run_intro_credits_job", runs.append)
-        with patch.object(job_runner, "threading") as threading_mod:
+        with patch.object(admission, "threading") as threading_mod:
             threading_mod.Thread.return_value.start.side_effect = RuntimeError("can't start new thread")
             with pytest.raises(RuntimeError, match="can't start new thread"):
                 job_runner.start_intro_credits_job_async("start-6")
-        assert "start-6" not in job_runner._inflight_jobs
+        assert "start-6" not in admission._inflight_jobs
         job_runner.start_intro_credits_job_async("start-6")
         assert runs == ["start-6"]
 
@@ -3602,10 +3611,10 @@ def test_start_job_async_delegates_by_kind(kind, delegated, monkeypatch):
     job_id = f"job-delegation-{kind}"
     with (
         patch("media_preview_generator.markers.job_runner.start_intro_credits_job_async") as start,
-        patch.object(preview_runner, "threading") as threading_mod,
+        patch.object(admission, "threading") as threading_mod,
     ):
         preview_runner._start_job_async(job_id, {"a": 1})
-    preview_runner._inflight_jobs.discard(job_id)
+    admission._inflight_jobs.discard(job_id)
     if delegated:
         start.assert_called_once_with(job_id, {"a": 1})
         threading_mod.Thread.assert_not_called()
@@ -3626,13 +3635,13 @@ def test_start_job_async_does_not_start_when_the_job_cant_be_read(lookup, monkey
     job_id = f"job-delegation-fallback-{type(lookup).__name__}"
     with (
         patch("media_preview_generator.markers.job_runner.start_intro_credits_job_async") as start,
-        patch.object(preview_runner, "threading") as threading_mod,
+        patch.object(admission, "threading") as threading_mod,
         patch.object(preview_runner, "logger") as log,
     ):
         preview_runner._start_job_async(job_id, None)
     start.assert_not_called()
     threading_mod.Thread.assert_not_called()
-    assert job_id not in preview_runner._inflight_jobs
+    assert job_id not in admission._inflight_jobs
     if isinstance(lookup, Exception):
         log.error.assert_called_once()
 
@@ -3649,7 +3658,7 @@ def test_start_job_async_rechecks_terminal_or_deleted_job_before_spawning(curren
     job_id = f"job-reread-{current_status}"
     with (
         patch("media_preview_generator.web.webhooks.ensure_pending_webhook", return_value=False) as debounce,
-        patch.object(preview_runner, "threading") as threading_mod,
+        patch.object(admission, "threading") as threading_mod,
     ):
         try:
             preview_runner._start_job_async(job_id)
@@ -3659,9 +3668,9 @@ def test_start_job_async_rechecks_terminal_or_deleted_job_before_spawning(curren
                 threading_mod.Thread.return_value.start.assert_called_once()
             else:
                 threading_mod.Thread.assert_not_called()
-                assert job_id not in preview_runner._inflight_jobs
+                assert job_id not in admission._inflight_jobs
         finally:
-            preview_runner._inflight_jobs.discard(job_id)
+            admission._inflight_jobs.discard(job_id)
 
 
 @pytest.mark.parametrize("known_status", ["pending", "cancelled", "completed", "failed"])
@@ -3675,7 +3684,7 @@ def test_start_job_async_uses_last_known_status_when_locked_reread_fails(known_s
     job_id = f"job-reread-failure-{known_status}"
     with (
         patch("media_preview_generator.web.webhooks.ensure_pending_webhook", return_value=False),
-        patch.object(preview_runner, "threading") as threading_mod,
+        patch.object(admission, "threading") as threading_mod,
     ):
         try:
             preview_runner._start_job_async(job_id)
@@ -3684,9 +3693,9 @@ def test_start_job_async_uses_last_known_status_when_locked_reread_fails(known_s
                 threading_mod.Thread.return_value.start.assert_called_once()
             else:
                 threading_mod.Thread.assert_not_called()
-                assert job_id not in preview_runner._inflight_jobs
+                assert job_id not in admission._inflight_jobs
         finally:
-            preview_runner._inflight_jobs.discard(job_id)
+            admission._inflight_jobs.discard(job_id)
 
 
 class TestShareStep:

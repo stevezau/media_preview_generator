@@ -21,6 +21,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.jobs import admission
+
 SCAN = "media_preview_generator.jobs.orchestrator._run_recently_added_multi_server"
 EPISODE = "/data/tv/Show/Season 01/Show - S01E01.mkv"
 
@@ -33,12 +35,11 @@ MODULE_APP_AUTH_TOKEN = "test-token-12345678"
 @pytest.fixture(autouse=True)
 def _reset_singletons():
     import media_preview_generator.web.job_gate as gate_mod
-    import media_preview_generator.web.routes.job_runner as jr_mod
 
     def reset():
         gate_mod.reset_job_gate()
-        with jr_mod._inflight_lock:
-            jr_mod._inflight_jobs.clear()
+        with admission._inflight_lock:
+            admission._inflight_jobs.clear()
 
     reset()
     yield
@@ -259,7 +260,7 @@ class TestFailedFilesAreListedOnceAtTheEnd:
         assert lines[0].endswith(f"ERROR - 1. [GPU] exit=234 | {self.REASON} | {EPISODE}")
 
     def test_a_full_scan_of_one_plex_server(self, app):
-        """The one way of running that reaches the orchestrator's own list as well."""
+        """A full scan reaches the orchestrator's own list as well."""
         from media_preview_generator.processing.generator import record_failure
         from media_preview_generator.web.routes.job_runner import _start_job_async
         from media_preview_generator.web.settings_manager import get_settings_manager
@@ -267,19 +268,17 @@ class TestFailedFilesAreListedOnceAtTheEnd:
         sm = get_settings_manager()
         sm.set("media_servers", [s for s in sm.get("media_servers") if s["type"] == "plex"])
 
-        def scan_phase(config, registry, *, totals, aggregate_outcome, **kwargs):
+        def full_scan(config, **kwargs):
             record_failure(EPISODE, 234, self.REASON, "GPU")
-            totals.update(processed=2, successful=1, failed=1)
-            aggregate_outcome.update(generated=1, failed=1)
-            return True
+            return {"generated": 1, "failed": 1}
 
         job = _jm().create_job(library_name="TV")
         with patch(
-            "media_preview_generator.jobs.orchestrator._run_plex_full_scan_phase", side_effect=scan_phase
-        ) as phase:
+            "media_preview_generator.jobs.orchestrator._run_full_scan_multi_server", side_effect=full_scan
+        ) as scan:
             _start_job_async(job.id, {})
 
-        phase.assert_called_once()
+        scan.assert_called_once()
         logs = _jm().get_logs(job.id)
         assert any("Processing complete" in line for line in logs), logs
         lines = self._end_of_run_lines(job.id)

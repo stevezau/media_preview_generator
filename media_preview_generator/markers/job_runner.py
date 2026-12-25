@@ -10,6 +10,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Collection, Sequence
 from datetime import datetime
+from functools import partial
 from types import SimpleNamespace
 from typing import Any, TypedDict
 
@@ -17,6 +18,7 @@ from loguru import logger
 
 from ..config import load_config
 from ..job_kinds import JOB_KIND_INTRO_CREDITS
+from ..jobs.admission import start_job_thread
 from ..jobs.checkpoints import checkpoint_items, read_checkpoint
 from ..jobs.dispatcher import get_or_create_dispatcher
 from ..jobs.group_runtime import admission_options, runtime_capacity, wait_for_capacity
@@ -43,8 +45,6 @@ from ..web.jobs import (
 from ..web.routes.job_runner import (
     _build_selected_gpus,
     _format_eta,
-    _inflight_jobs,
-    _inflight_lock,
     _is_force_fire_now_set,
     _retry_job_label,
     fit_pool_to_settings,
@@ -1170,7 +1170,6 @@ def worker_cards(jm) -> Callable[[list], None]:
                     job_id=w.get("job_id"),
                     current_file=w.get("current_file", ""),
                     current_title=w.get("current_title", ""),
-                    library_name=w.get("library_name", ""),
                     progress_percent=w.get("progress_percent", 0),
                     speed=w.get("speed", "0.0x"),
                     eta=_format_eta(float(remaining)) if isinstance(remaining, int | float) and remaining > 0 else "",
@@ -1976,37 +1975,12 @@ def start_intro_credits_job_async(job_id: str, config_overrides: dict | None = N
                 }
                 if updates:
                     jm.merge_job_config(job_id, updates)
-    with _inflight_lock:
-        if job_id in _inflight_jobs:
-            logger.info("Skipping duplicate Intro & Credits start for {}: already running", job_id)
-            return
-        _inflight_jobs.add(job_id)
 
-    from ..jobs.admission import claim_admission, finish_admission
+    def run() -> Callable[[], None] | None:
+        run_intro_credits_job(job_id)
+        if job_id not in _stopped_for_pause:
+            return None
+        _stopped_for_pause.discard(job_id)
+        return partial(restart_if_resume_was_missed, job_id)
 
-    try:
-        admission_owner = claim_admission(get_job_manager(), job_id, job=queued)
-    except BaseException:
-        finish_admission(job_id, None)
-        with _inflight_lock:
-            _inflight_jobs.discard(job_id)
-        raise
-
-    def _run() -> None:
-        try:
-            run_intro_credits_job(job_id)
-        finally:
-            finish_admission(job_id, admission_owner)
-            with _inflight_lock:
-                _inflight_jobs.discard(job_id)
-        if job_id in _stopped_for_pause:
-            _stopped_for_pause.discard(job_id)
-            restart_if_resume_was_missed(job_id)
-
-    try:
-        threading.Thread(target=_run, daemon=True, name=f"run_job_intro_credits_{job_id}").start()
-    except BaseException:
-        finish_admission(job_id, admission_owner)
-        with _inflight_lock:
-            _inflight_jobs.discard(job_id)
-        raise
+    start_job_thread(get_job_manager(), job_id, run, name=f"run_job_intro_credits_{job_id}", last_seen=queued)

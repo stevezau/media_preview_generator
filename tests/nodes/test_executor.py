@@ -1649,7 +1649,7 @@ class TestAppStop:
         def work() -> None:
             try:
                 _run(media)
-            except Exception as exc:  # noqa: BLE001 - the test reads how the file ended
+            except Exception as exc:  # the test reads how the file ended
                 ended.append(type(exc))
 
         worker = threading.Thread(target=work, daemon=True)
@@ -1670,5 +1670,5 @@ def _run_on(node_id: str, media: str) -> None:
     try:
         with placed_on(Placement(node_id, node_id)):
             run_on_node(protocol.OP_INTRO_FINGERPRINT, media, {"duration_ms": 1000}, gpu=None, cancel_check=None)
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass

@@ -7,7 +7,7 @@ decoded it. ``GPU_FALLBACK_STREAK`` fallen-back files in a row flag the GPU; the
 the CPU by design (a format the GPU lacks, credits kept on the CPU) and CPU workers never count.
 
 Workers are threads and several can share one GPU, so every record takes the lock. The key is the GPU's ``device``
-from ``gpu_config`` (the worker's ``gpu_device``), the same identity Settings → GPU uses.
+from ``gpu_config`` (the worker's ``gpu_device``), the same identity Settings → Processing options uses.
 """
 
 from __future__ import annotations

@@ -1,20 +1,7 @@
-"""Server-namespace webhook paths must resolve through path mappings.
+"""A path in the media server's own namespace resolves through that server's path mappings (#254).
 
-Regression guard for issue #254. A Plex ``library.new`` webhook resolves the
-file path via the ratingKey / ``Part.file`` lookup, which returns Plex's OWN
-view of the path (e.g. ``/mnt/Media/TV/...``). When the operator has a path
-mapping translating that media-server root to a different local mount
-(``/mnt/Media`` → ``/media``), the ownership check translated the library's
-``remote_paths`` to the LOCAL form (``/media/TV``) and compared it against the
-still-untranslated server-namespace incoming path — which can never match.
-Result: "no configured server owns" / "fast-skipping" even though manual runs
-(which enumerate the library directly) processed the same file fine.
-
-The resolver only seeded match candidates from ``apply_webhook_prefixes`` (the
-Sonarr/Radarr ``/data`` namespace), never from ``apply_path_mappings`` (the
-media-server's own remote→local translation). The fix feeds the incoming path
-through the server's own path mappings too, so a server-namespace path is
-translated to local before the ownership check.
+A Plex ``library.new`` webhook gives Plex's view of the file, so it must be translated to the local path
+before the ownership check, like the library's folders are.
 """
 
 from __future__ import annotations
@@ -72,7 +59,7 @@ class TestServerNamespaceWebhookResolution:
         assert [m.server_id for m in owners] == ["plex-1"]
 
     def test_sonarr_namespace_path_still_resolves(self):
-        """Regression guard: the existing ``/data`` webhook-sender translation still works."""
+        """A webhook sender's own prefix (``/data``) is translated too."""
         configs = [_plex_with_local_mapping()]
         sonarr_path = "/data/TV/LBW - Love Beyond Wicket/Season 1/LBW - S01E01.mkv"
 
@@ -86,8 +73,7 @@ class TestServerNamespaceWebhookResolution:
         assert [m.server_id for m in owners] == ["plex-1"]
 
     def test_no_mapping_server_path_matches_directly(self):
-        """Regression guard: with NO path mapping, a server-namespace path matches the
-        untranslated library prefix directly (the dominant single-mount install)."""
+        """With no path mapping, the server's path matches the library folder as it is."""
         cfg = server_config_from_dict(
             {
                 "id": "plex-1",
@@ -131,7 +117,15 @@ class TestOneFileUnderTwoLocalMounts:
         registry.configs.return_value = configs
         registry.get_config.side_effect = lambda sid: next((c for c in configs if c.id == sid), None)
         config = SimpleNamespace(
-            webhook_paths=["/data/Movies/X.mkv"], webhook_item_id_hints=hints, server_id_filter=pin
+            webhook_paths=["/data/Movies/X.mkv"],
+            webhook_item_id_hints=hints,
+            server_id_filter=pin,
+            library_ids_by_server=None,
+            regenerate_thumbnails=False,
+            regenerated_paths=None,
+            webhook_source=None,
+            webhook_deleted_paths=None,
+            routing_rules={},
         )
         dispatched: list = []
         with (

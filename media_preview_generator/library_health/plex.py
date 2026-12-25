@@ -617,7 +617,7 @@ def _count_from_db(
                 voice_unavailable=voice_unavailable,
                 server_name=cfg.name,
             )
-        except Exception as exc:  # noqa: BLE001 - one library failing must not hide the others
+        except Exception as exc:  # one library failing must not hide the others
             logger.warning("Library Health: could not count {} on {}: {}", scope.name, cfg.name, exc)
             libraries.append(scope.uncounted(CellState.ERROR, str(exc)))
             continue
@@ -688,7 +688,7 @@ def _count_from_api(
                 todo.extend(library_todo)
             except CheckCancelled:
                 raise
-            except Exception as exc:  # noqa: BLE001 - one library failing must not hide the others
+            except Exception as exc:  # one library failing must not hide the others
                 # A cancel while waiting to try a page again ends as that page's error.
                 if cancel_check():
                     raise CheckCancelled() from exc

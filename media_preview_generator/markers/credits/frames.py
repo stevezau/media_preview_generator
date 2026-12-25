@@ -36,6 +36,8 @@ from ...processing.generator import (
     FALLBACK_IO_ERROR,
     FALLBACK_SIGNAL,
     GPU_LACKS_FORMAT,
+    GPU_LOST_COLORS,
+    GPU_MISDECODES_GRAYSCALE,
     NO_DECODER_SUMMARY,
     _extract_ffmpeg_error_summary,
     _gpu_hand_off,
@@ -605,9 +607,9 @@ def _gpu_misdecoded(command: list[str], stderr_file: BinaryIO, frame: bytes) -> 
     if hwaccel_in(command) == "cuda":
         listing = os.pread(stderr_file.fileno(), _STDERR_PEEK_BYTES, 0).decode("utf-8", "replace")
         if _input_video_codec(listing.splitlines()) == "h264" and _input_is_greyscale_h264(command):
-            return "the GPU decodes grayscale H.264 into the wrong colors"
+            return GPU_MISDECODES_GRAYSCALE
     if int(np.max(np.frombuffer(frame, dtype=np.uint8))) <= _LOST_COLOUR_CHROMA_MAX:
-        return "the GPU decoded this file's video without its colors"
+        return GPU_LOST_COLORS
     return None
 
 

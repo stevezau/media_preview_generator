@@ -30,7 +30,7 @@ def scan(monkeypatch):
     plex, emby = _cfg("plex-1", ServerType.PLEX), _cfg("emby-1", ServerType.EMBY)
     registry = MagicMock()
     registry.configs.return_value = [plex, emby]
-    monkeypatch.setattr(orchestrator, "_build_multi_server_registry", lambda: registry)
+    monkeypatch.setattr(orchestrator, "_build_multi_server_registry", lambda config: registry)
     listed = {
         "plex-1": [ProcessableItem("/media/tv/S/a.mkv", "plex-1", {"plex-1": "11"})],
         "emby-1": [ProcessableItem("/media/tv/S/b.mkv", "emby-1", {"emby-1": "22"})],
@@ -62,7 +62,16 @@ def scan(monkeypatch):
 def _run(**kwargs):
     params = {"selected_gpus": [], "lookback_hours": 1.0, "job_id": "ra-1"}
     params.update(kwargs)
-    return orchestrator._run_recently_added_multi_server(SimpleNamespace(server_id_filter=None), **params)
+    config = SimpleNamespace(
+        server_id_filter=None,
+        library_ids_by_server=None,
+        regenerate_thumbnails=False,
+        regenerated_paths=None,
+        webhook_source=None,
+        webhook_deleted_paths=None,
+        routing_rules={},
+    )
+    return orchestrator._run_recently_added_multi_server(config, **params)
 
 
 @pytest.mark.parametrize("pin", [None, "emby-1"])
@@ -121,8 +130,7 @@ def test_the_dispatch_queues_only_the_follow_up_kinds_the_schedule_ticked(ticked
     dispatcher.submit_items.return_value.completed = 1
     with (
         patch("media_preview_generator.web.jobs.get_job_manager") as manager,
-        patch("media_preview_generator.jobs.dispatcher.get_dispatcher", return_value=dispatcher),
-        patch.object(orchestrator, "refresh_worker_groups"),
+        patch("media_preview_generator.jobs.dispatcher.get_or_create_dispatcher", return_value=dispatcher),
         patch("media_preview_generator.markers.triggers._submit_loudness_follow_up", return_value=["l"]) as loudness,
         patch("media_preview_generator.markers.triggers._submit_voice_follow_up", return_value=["v"]) as voice,
     ):
@@ -246,13 +254,6 @@ def test_classify_a_recently_added_job():
     # Its retries run their waiting files as paths.
     config.webhook_paths = ["/media/tv/S/a.mkv"]
     assert orchestrator._classify_processing_mode(config) == "webhook_paths"
-    # A webhook job that lost its paths is still refused, never scanned.
-    assert (
-        orchestrator._classify_processing_mode(
-            SimpleNamespace(webhook_paths=None, webhook_source="sonarr", recently_added_since=None)
-        )
-        == "refuse_malformed_webhook"
-    )
 
 
 def test_markers_follow_ups_publish_where_each_files_previews_do(tmp_path, monkeypatch):

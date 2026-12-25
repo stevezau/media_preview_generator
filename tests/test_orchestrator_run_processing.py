@@ -9,12 +9,10 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from loguru import logger
 
 from media_preview_generator.jobs.orchestrator import _build_path_mapping_mismatch_hints, run_processing
-from media_preview_generator.processing import ProcessingResult
+from media_preview_generator.processing.generator import ProcessingResult
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
-from media_preview_generator.web.jobs import PRIORITY_NORMAL
 from media_preview_generator.web.settings_manager import reset_settings_manager
 
 MODULE = "media_preview_generator.jobs.orchestrator"
@@ -31,6 +29,12 @@ def _make_config(tmp_path, **overrides):
         "plex_url": "http://plex:32400",
         "plex_token": "tok",
         "server_id_filter": None,
+        "library_ids_by_server": None,
+        "regenerate_thumbnails": False,
+        "regenerated_paths": None,
+        "webhook_source": None,
+        "webhook_deleted_paths": None,
+        "routing_rules": {},
     }
     defaults.update(overrides)
     return SimpleNamespace(**defaults)
@@ -64,7 +68,7 @@ def _real_dispatch_with_mock_dispatcher(result):
     tracker.get_result.return_value = result
     dispatcher = MagicMock()
     dispatcher.submit_items.return_value = tracker
-    with patch("media_preview_generator.jobs.dispatcher.get_dispatcher", return_value=dispatcher):
+    with patch("media_preview_generator.jobs.dispatcher.get_or_create_dispatcher", return_value=dispatcher):
         yield dispatcher
 
 
@@ -105,6 +109,23 @@ def _processables(items, *, server_id="plex-1", library_id="lib-1"):
     return [_processable(key, title, server_id=server_id, library_id=library_id) for key, title, *_ in items]
 
 
+@contextmanager
+def _plex_listing(*, return_value=None, side_effect=None):
+    """One enabled Plex server whose library listing gives ``return_value`` or raises ``side_effect``."""
+    processor = MagicMock()
+    processor.list_canonical_paths.return_value = return_value
+    processor.list_canonical_paths.side_effect = side_effect
+    registry = MagicMock()
+    registry.configs.return_value = [
+        ServerConfig(id="plex-1", type=ServerType.PLEX, name="Plex", enabled=True, url="http://plex", auth={})
+    ]
+    with (
+        patch(f"{MODULE}._build_multi_server_registry", return_value=registry),
+        patch("media_preview_generator.processing.get_processor_for", return_value=processor),
+    ):
+        yield processor
+
+
 # ---------------------------------------------------------------------------
 # Patches applied to every test
 # ---------------------------------------------------------------------------
@@ -133,8 +154,8 @@ def loguru_lines():
 def _isolate(tmp_path, monkeypatch):
     """Keep the failure log and the saved settings of other tests out.
 
-    ``run_processing`` reads the saved servers to choose between the single-Plex and the multi-server scan, so a
-    settings manager left holding an Emby or second Plex server would send a test down the other path.
+    ``run_processing`` reads the saved servers, so a settings manager left holding another test's list would change
+    what a run here sees.
     """
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
     reset_settings_manager()
@@ -720,8 +741,7 @@ class TestLibraryScanFlow:
         config = _make_config(tmp_path)
 
         with (
-            patch(
-                f"{MODULE}._enumerate_plex_full_scan_items",
+            _plex_listing(
                 return_value=iter([]),
             ),
             fake_dispatch() as MockPool,
@@ -744,8 +764,7 @@ class TestLibraryScanFlow:
                 lst.reverse()
 
         with (
-            patch(
-                f"{MODULE}._enumerate_plex_full_scan_items",
+            _plex_listing(
                 return_value=iter(items_a + items_b),
             ),
             patch(f"{MODULE}.random.Random", return_value=_RevShuffler()),
@@ -763,8 +782,7 @@ class TestLibraryScanFlow:
         items = _processables([("k1", "Movie A", "movie"), ("k2", "Movie B", "movie"), ("k3", "Movie C", "movie")])
 
         with (
-            patch(
-                f"{MODULE}._enumerate_plex_full_scan_items",
+            _plex_listing(
                 return_value=iter(items),
             ),
             fake_dispatch() as MockPool,
@@ -783,8 +801,7 @@ class TestLibraryScanFlow:
         progress = MagicMock()
 
         with (
-            patch(
-                f"{MODULE}._enumerate_plex_full_scan_items",
+            _plex_listing(
                 return_value=iter(items),
             ),
             _real_dispatch_with_mock_dispatcher(_pool_result(completed=2)),
@@ -900,7 +917,7 @@ class TestCancellation:
                 yield item
 
         with (
-            patch(f"{MODULE}._enumerate_plex_full_scan_items", return_value=listing()),
+            _plex_listing(return_value=listing()),
             fake_dispatch() as MockPool,
         ):
             result = run_processing(config, selected_gpus=[], cancel_check=lambda: len(pulled) >= 2)
@@ -919,7 +936,7 @@ class TestCancellation:
             listed.append(True)
 
         with (
-            patch(f"{MODULE}._enumerate_plex_full_scan_items", return_value=listing()),
+            _plex_listing(return_value=listing()),
             fake_dispatch() as MockPool,
         ):
             result = run_processing(config, selected_gpus=[], cancel_check=lambda: bool(listed))
@@ -948,8 +965,7 @@ class TestSummaryAndWarnings:
         outcome["failed"] = 1
 
         with (
-            patch(
-                f"{MODULE}._enumerate_plex_full_scan_items",
+            _plex_listing(
                 return_value=iter(_processables(items)),
             ),
             fake_dispatch() as MockPool,
@@ -976,8 +992,7 @@ class TestSummaryAndWarnings:
         sink_id = loguru_logger.add(lambda message: records.append(message.record), level="DEBUG")
         try:
             with (
-                patch(
-                    f"{MODULE}._enumerate_plex_full_scan_items",
+                _plex_listing(
                     return_value=iter(_processables([("k1", "M1", "movie")])),
                 ),
                 fake_dispatch() as MockPool,
@@ -1007,8 +1022,7 @@ class TestSummaryAndWarnings:
         captured = []
 
         with (
-            patch(
-                f"{MODULE}._enumerate_plex_full_scan_items",
+            _plex_listing(
                 return_value=iter(_processables(items)),
             ),
             fake_dispatch() as MockPool,
@@ -1036,7 +1050,7 @@ class TestSummaryAndWarnings:
         outcome["skipped_bif_exists"] = 3
         records: list[tuple[str, str]] = []
         with (
-            patch(f"{MODULE}._enumerate_plex_full_scan_items", return_value=iter(_processables(items))),
+            _plex_listing(return_value=iter(_processables(items))),
             fake_dispatch() as MockPool,
         ):
             MockPool.return_value.dispatch_items.return_value = _pool_result(completed=3, outcome=outcome)
@@ -1054,26 +1068,29 @@ class TestSummaryAndWarnings:
         """A cancelled run's summary line says it was stopped, so it isn't read as a finished one."""
         config = _make_config(tmp_path)
         items = [("k1", "M1", "movie")]
+        cancelled = []
 
         with (
-            patch(
-                f"{MODULE}._enumerate_plex_full_scan_items",
+            _plex_listing(
                 return_value=iter(_processables(items)),
             ),
             fake_dispatch() as MockPool,
         ):
-            MockPool.return_value.dispatch_items.return_value = _pool_result(completed=0, cancelled=True)
+            # The cancel arrives while the dispatch runs.
+            MockPool.return_value.dispatch_items.side_effect = lambda *a, **k: (
+                cancelled.append(True) or _pool_result(completed=0, cancelled=True)
+            )
             with loguru_lines() as logs:
-                result = run_processing(config, selected_gpus=[])
+                result = run_processing(config, selected_gpus=[], cancel_check=lambda: bool(cancelled))
 
         assert result is not None
         assert "outcome" in result
         assert any("stopped by cancellation" in line.lower() for line in logs), (
-            f"Cancellation was reported by the pool but the summary log line did not "
+            f"The job was cancelled but the summary log line did not "
             f"include 'stopped by cancellation'. Captured logs: {logs!r}"
         )
         assert not any("processing complete:" in line.lower() for line in logs), (
-            f"When cancellation is reported, the 'Processing complete:' summary must NOT fire — found it in: {logs!r}"
+            f"After a cancel, the 'Processing complete:' summary must NOT fire — found it in: {logs!r}"
         )
 
 
@@ -1091,16 +1108,12 @@ class TestErrorHandling:
 
     def test_full_scan_enumeration_error_is_logged_and_returns_a_result(self, tmp_path):
         config = _make_config(tmp_path)
-        records: list[tuple[str, str]] = []
-        sink_id = logger.add(lambda m: records.append((m.record["level"].name, m.record["message"])), level="DEBUG")
-        try:
-            with patch(f"{MODULE}._enumerate_plex_full_scan_items", side_effect=ConnectionError("refused")):
-                result = run_processing(config, selected_gpus=[])
-        finally:
-            logger.remove(sink_id)
+        with _plex_listing(side_effect=ConnectionError("refused")), loguru_lines() as logs:
+            result = run_processing(config, selected_gpus=[])
 
         assert sum(result["outcome"].values()) == 0
-        assert [message for level, message in records if level == "ERROR" and "Plex" in message], records
+        assert result["warning"].startswith("Couldn't list items on 1 server(s) (Plex). No items were processed.")
+        assert any("WARNING" in line and "Couldn't list items on plex server" in line for line in logs), logs
 
     def test_keyboard_interrupt_swallowed(self, tmp_path):
         """KeyboardInterrupt during enumeration is caught and returns
@@ -1109,46 +1122,14 @@ class TestErrorHandling:
         Same path as Ctrl+C from the operator during a scan.
         """
         config = _make_config(tmp_path)
-        with patch(f"{MODULE}._enumerate_plex_full_scan_items", side_effect=KeyboardInterrupt):
+        with _plex_listing(side_effect=KeyboardInterrupt):
             result = run_processing(config, selected_gpus=[])
 
-        # The full-scan-phase catches Exception (NOT BaseException), so
+        # The listing catches Exception (NOT BaseException), so
         # KeyboardInterrupt propagates up to ``run_processing``'s outer
         # ``except KeyboardInterrupt`` handler, which logs and falls
         # through (implicit ``return None``).
         assert result is None
-
-
-# ---------------------------------------------------------------------------
-# Cleanup: worker pool shutdown and temp folder removal
-# ---------------------------------------------------------------------------
-
-
-class TestCleanup:
-    """Tests for the finally block: pool shutdown, callback, temp cleanup."""
-
-    def test_temp_folder_cleaned_up(self, tmp_path):
-        """working_tmp_folder is removed in the finally block."""
-        work_dir = tmp_path / "work"
-        work_dir.mkdir()
-        (work_dir / "temp_file.jpg").touch()
-        config = _make_config(tmp_path, working_tmp_folder=str(work_dir))
-
-        with patch(f"{MODULE}._enumerate_plex_full_scan_items", return_value=iter([])):
-            run_processing(config, selected_gpus=[])
-
-        assert not work_dir.exists()
-
-    def test_cleanup_on_error(self, tmp_path):
-        """Temp folder is cleaned even when enumeration fails."""
-        work_dir = tmp_path / "work"
-        work_dir.mkdir()
-        config = _make_config(tmp_path, working_tmp_folder=str(work_dir))
-
-        with patch(f"{MODULE}._enumerate_plex_full_scan_items", side_effect=ConnectionError("fail")):
-            run_processing(config, selected_gpus=[])
-
-        assert not work_dir.exists()
 
 
 # ---------------------------------------------------------------------------
@@ -1159,8 +1140,9 @@ class TestCleanup:
 class TestJobDispatcherPath:
     """Tests for the job_id/dispatcher-based dispatch path."""
 
-    def test_dispatcher_existing_pool(self, tmp_path):
-        """An existing dispatcher's worker pool is reused: a second pool would double the worker count."""
+    def test_the_scan_uses_the_shared_dispatcher_and_registers_its_pool(self, tmp_path):
+        """One pool for every job: a second would double the worker count, and a registered pool nothing runs on
+        would take the Settings saves instead of the running one."""
         config = _make_config(tmp_path)
         items = _processables([("k1", "M1", "movie")])
         on_start = MagicMock()
@@ -1168,73 +1150,28 @@ class TestJobDispatcherPath:
         tracker.get_result.return_value = _pool_result(completed=1)
         dispatcher = MagicMock()
         dispatcher.submit_items.return_value = tracker
-
-        with (
-            patch(f"{MODULE}._enumerate_plex_full_scan_items", return_value=iter(items)),
-            patch("media_preview_generator.jobs.dispatcher.get_dispatcher", return_value=dispatcher),
-            patch(f"{MODULE}.WorkerPool") as MockPool,
-        ):
-            run_processing(config, selected_gpus=[], job_id="job-1", on_dispatch_start=on_start)
-
-        on_start.assert_called_once()
-        MockPool.assert_not_called()
-        dispatcher.submit_items.assert_called_once()
-        submitted = dispatcher.submit_items.call_args.kwargs
-        assert submitted["job_id"] == "job-1"
-        assert submitted["priority"] == PRIORITY_NORMAL
-        assert submitted["items"] == items
-
-    def test_lost_dispatcher_race_registers_the_dispatchers_pool(self, tmp_path):
-        """Two jobs start at once: this one finds no dispatcher and builds a pool, but the other job creates the
-        dispatcher first. This job must register the dispatcher's pool as its active pool, not its own unused one,
-        or saves during the job resize a pool nothing runs on."""
-        config = _make_config(tmp_path)
-        tracker = MagicMock()
-        tracker.get_result.return_value = _pool_result(completed=1)
-        winners_pool = MagicMock(name="winners_pool")
-        winner = MagicMock(worker_pool=winners_pool)
-        winner.submit_items.return_value = tracker
         registered = []
 
-        def get_dispatcher(worker_pool=None):
-            # Nothing yet when this job looks; the other job's dispatcher exists by the time this one registers.
-            return None if worker_pool is None else winner
-
         with (
+            _plex_listing(return_value=iter(items)),
             patch(
-                f"{MODULE}._enumerate_plex_full_scan_items", return_value=iter(_processables([("k1", "M1", "movie")]))
-            ),
-            patch(f"{MODULE}.WorkerPool") as MockPool,
-            patch("media_preview_generator.jobs.dispatcher.get_dispatcher", side_effect=get_dispatcher),
+                "media_preview_generator.jobs.dispatcher.get_or_create_dispatcher", return_value=dispatcher
+            ) as shared,
         ):
-            run_processing(config, selected_gpus=[], job_id="job-b", worker_pool_callback=registered.append)
+            run_processing(
+                config,
+                selected_gpus=[],
+                job_id="job-1",
+                priority=1,
+                on_dispatch_start=on_start,
+                worker_pool_callback=registered.append,
+            )
 
-        assert MockPool.return_value is not winners_pool
-        assert registered == [winners_pool]
-        winner.submit_items.assert_called_once()
-
-    def test_dispatcher_creates_new_pool(self, tmp_path):
-        """With no dispatcher yet, a new WorkerPool is built and handed to the one that gets created."""
-        config = _make_config(tmp_path)
-        items = _processables([("k1", "M1", "movie")])
-        tracker = MagicMock()
-        tracker.get_result.return_value = _pool_result(completed=1)
-        dispatcher = MagicMock()
-        dispatcher.submit_items.return_value = tracker
-
-        with (
-            patch(f"{MODULE}._enumerate_plex_full_scan_items", return_value=iter(items)),
-            patch(f"{MODULE}.WorkerPool") as MockPool,
-            patch(
-                "media_preview_generator.jobs.dispatcher.get_dispatcher", side_effect=[None, dispatcher]
-            ) as get_dispatcher,
-        ):
-            run_processing(config, selected_gpus=[], job_id="job-2", priority=1)
-
-        MockPool.assert_called_once()
-        assert get_dispatcher.call_args_list[1].args == (MockPool.return_value,)
+        shared.assert_called_once_with(config, [])
+        assert registered == [dispatcher.worker_pool]
+        on_start.assert_called_once()
         submitted = dispatcher.submit_items.call_args.kwargs
-        assert submitted["job_id"] == "job-2"
+        assert submitted["job_id"] == "job-1"
         assert submitted["priority"] == 1
         assert submitted["items"] == items
 
@@ -1258,8 +1195,7 @@ class TestSummaryBranches:
         outcome["no_media_parts"] = 1
 
         with (
-            patch(
-                f"{MODULE}._enumerate_plex_full_scan_items",
+            _plex_listing(
                 return_value=iter(_processables(items)),
             ),
             fake_dispatch() as MockPool,
@@ -1270,33 +1206,6 @@ class TestSummaryBranches:
         assert result["outcome"]["skipped_excluded"] == 4
         assert result["outcome"]["skipped_invalid_hash"] == 2
         assert result["outcome"]["no_media_parts"] == 1
-
-
-# ---------------------------------------------------------------------------
-# Cleanup edge cases
-# ---------------------------------------------------------------------------
-
-
-class TestCleanupEdgeCases:
-    """Cover error handling within the finally block."""
-
-    def test_temp_cleanup_error_is_logged(self, tmp_path):
-        """Error removing temp folder is caught AND surfaced in the log, so an operator can debug a stuck folder."""
-        work_dir = tmp_path / "work"
-        work_dir.mkdir()
-        config = _make_config(tmp_path, working_tmp_folder=str(work_dir))
-
-        with (
-            patch(f"{MODULE}._enumerate_plex_full_scan_items", return_value=iter([])),
-            patch(f"{MODULE}.shutil.rmtree", side_effect=OSError("perm denied")),
-        ):
-            with loguru_lines() as logs:
-                result = run_processing(config, selected_gpus=[])
-
-        assert result is not None
-        assert any(
-            "perm denied" in line.lower() or "cleanup" in line.lower() or "rmtree" in line.lower() for line in logs
-        ), f"temp cleanup error was swallowed silently. logs={logs!r}"
 
 
 # ---------------------------------------------------------------------------

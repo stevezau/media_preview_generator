@@ -11,6 +11,7 @@ from loguru import logger
 from media_preview_generator.jobs import parking
 from media_preview_generator.jobs.checkpoints import read_checkpoint
 from media_preview_generator.web.jobs import JobManager, JobStatus
+from tests.helpers.worker_groups import group, member
 
 
 def _tracker(*, requested=False):
@@ -43,6 +44,8 @@ def handoff(tmp_path, monkeypatch):
             "outcome_counts": {"loudness_written": 2, "failed": 1},
             "publishers_aggregate": {},
             "cpu_fallback_files": 1,
+            "slow_path_files": 3,
+            "slow_path_interval": 6,
             "total_items": 4,
         },
     }
@@ -116,6 +119,7 @@ def test_old_checkpoint_cleanup_failure_does_not_fail_committed_park(handoff, mo
     dispatcher.detach_parked.assert_called_once_with(job.id)
     assert job.status is JobStatus.PENDING and job.progress.processed_items == 3
     assert job.progress.cpu_fallback_files == 1
+    assert (job.progress.slow_path_files, job.progress.slow_path_interval) == (3, 6)
     assert read_checkpoint(manager.config_dir, job.id, job.config["parked_checkpoint"])["bookkeeping"] == {
         "retry": ["x"]
     }
@@ -148,16 +152,6 @@ def test_cancel_after_commit_is_terminal_and_never_restarts_checkpoint(handoff, 
     dispatcher.cancel_job.assert_called_once_with(job.id)
 
 
-def _loudness_group(gid, *, enabled=True):
-    return {
-        "id": gid,
-        "name": gid,
-        "enabled": enabled,
-        "availability": {"mode": "always", "windows": []},
-        "members": [{"id": "m1", "resource": "cpu", "device": None, "count": 1, "job_types": ["loudness"]}],
-    }
-
-
 @pytest.mark.parametrize(
     ("second_group_enabled", "parks"),
     [(True, False), (False, True)],
@@ -168,7 +162,11 @@ def test_job_parks_only_when_no_group_has_an_open_member_for_its_kind(monkeypatc
 
     pool = WorkerPool(0, 0, [])
     pool.reconcile_groups(
-        [_loudness_group("closed", enabled=False), _loudness_group("open", enabled=second_group_enabled)], []
+        [
+            group("closed", member(job_types=["loudness"]), enabled=False),
+            group("open", member(job_types=["loudness"]), enabled=second_group_enabled),
+        ],
+        [],
     )
     dispatcher = MagicMock()
     dispatcher.worker_pool = pool

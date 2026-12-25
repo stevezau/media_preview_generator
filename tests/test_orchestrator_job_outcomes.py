@@ -41,6 +41,11 @@ def _config(**overrides) -> SimpleNamespace:
         "gpu_threads": 0,
         "cpu_threads": 1,
         "working_tmp_folder": "/nonexistent/work",
+        "library_ids_by_server": None,
+        "regenerate_thumbnails": False,
+        "regenerated_paths": None,
+        "webhook_deleted_paths": None,
+        "routing_rules": {},
     }
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -67,10 +72,13 @@ class TestARunThatCouldDoNothingSaysSo:
         assert sum(result["outcome"].values()) == 0
 
     def test_a_plex_listing_that_raises_is_a_warning(self):
-        with patch(f"{MODULE}._enumerate_plex_full_scan_items", side_effect=ConnectionError("refused")):
+        processor = MagicMock()
+        processor.list_canonical_paths.side_effect = ConnectionError("refused")
+        with patch("media_preview_generator.processing.get_processor_for", return_value=processor):
             result = _run(_config(), [PLEX])
 
-        assert "Couldn't list the Plex libraries" in result["warning"]
+        assert result["warning"].startswith("Couldn't list items on 1 server(s)")
+        assert "ConnectionError: refused" in result["warning"]
 
     def test_a_webhook_job_without_its_file_list_is_a_warning(self):
         result = _run(_config(webhook_source="sonarr"), [PLEX])
@@ -140,8 +148,7 @@ class TestEveryDispatchGetsTheJobsCallbacks:
         on_item_complete = MagicMock()
         dispatcher = _dispatcher()
         with (
-            patch("media_preview_generator.jobs.dispatcher.get_dispatcher", return_value=dispatcher),
-            patch(f"{MODULE}.refresh_worker_groups"),
+            patch("media_preview_generator.jobs.dispatcher.get_or_create_dispatcher", return_value=dispatcher),
             patch(f"{MODULE}._enumerate_items_for_servers", return_value=(listed, [])),
         ):
             _run(_config(**overrides), servers, item_complete_callback=on_item_complete)
@@ -156,16 +163,14 @@ def test_a_parked_webhook_job_resumes_with_its_webhook_resolution():
     config = _config(webhook_paths=["/media/Movies/a.mkv", "/elsewhere/b.mkv"])
     dispatcher = _dispatcher()
     with (
-        patch("media_preview_generator.jobs.dispatcher.get_dispatcher", return_value=dispatcher),
-        patch(f"{MODULE}.refresh_worker_groups"),
+        patch("media_preview_generator.jobs.dispatcher.get_or_create_dispatcher", return_value=dispatcher),
     ):
         _run(config, [PLEX])
     saved_context = dict(dispatcher.submit_items.call_args.kwargs["continuation_context"])
 
     resumed = _dispatcher(failed_paths=["/media/Movies/a.mkv"])
     with (
-        patch("media_preview_generator.jobs.dispatcher.get_dispatcher", return_value=resumed),
-        patch(f"{MODULE}.refresh_worker_groups"),
+        patch("media_preview_generator.jobs.dispatcher.get_or_create_dispatcher", return_value=resumed),
         patch(f"{MODULE}.checkpoint_items", return_value=[ProcessableItem("/media/Movies/a.mkv", "")]),
     ):
         result = _run(config, [PLEX], continuation={"context": saved_context, "state": {}})

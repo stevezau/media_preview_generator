@@ -17,8 +17,15 @@ from media_preview_generator.jobs.gpu_fallback import (
 )
 from media_preview_generator.jobs.worker import Worker, WorkerPool
 from media_preview_generator.markers.credits.textdet_helper import CREDITS_KEPT_ON_CPU_PREFIX, CREDITS_VULKAN_UNKNOWN
-from media_preview_generator.processing import CancellationError, CodecNotSupportedError
-from media_preview_generator.processing.generator import GPU_LACKS_FORMAT
+from media_preview_generator.processing.generator import (
+    FALLBACK_IO_ERROR,
+    FALLBACK_STALL,
+    GPU_LACKS_FORMAT,
+    GPU_LOST_COLORS,
+    GPU_MISDECODES_GRAYSCALE,
+    CancellationError,
+    CodecNotSupportedError,
+)
 from media_preview_generator.processing.multi_server import PublisherResult, PublisherStatus
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.web.jobs import JobManager
@@ -389,6 +396,57 @@ class TestOnlyAFaultCountsAgainstTheGpu:
             _run_custom(worker, process)
         (state,) = get_gpu_fallback_tracker().flagged()
         assert (state.streak, state.last_reason) == (5, "decoded t.mkv on the CPU: the GPU read no frames")
+
+    @pytest.mark.parametrize("kind", [FALLBACK_IO_ERROR, FALLBACK_STALL])
+    @pytest.mark.parametrize("job", ["previews", "intro_credits"])
+    def test_files_a_slow_or_failing_disk_sent_to_the_cpu_never_flag_the_gpu(self, job, kind):
+        worker = Worker(0, "GPU", "intel", "/dev/dri/renderD128", 0, "GPU A")
+
+        def preview(*args, gpu=None, **kwargs):
+            if gpu is not None:
+                raise CodecNotSupportedError("GPU processing failed (I/O error)", kind=kind)
+            return _published("extracted")
+
+        def custom(item, **kwargs):
+            if kwargs["gpu"] is not None:
+                raise CodecNotSupportedError("GPU processing failed (I/O error)", kind=kind)
+            return ItemOutcome("markers_published")
+
+        for _ in range(GPU_FALLBACK_STREAK):
+            if job == "previews":
+                _run_preview(worker, preview)
+            else:
+                _run_custom(worker, custom)
+
+        assert get_gpu_fallback_tracker().states() == []
+        assert worker.last_task_cpu_fallback is True
+
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            f"GPU processing failed ({GPU_LACKS_FORMAT} this video's format) for f.mkv",
+            f"GPU processing skipped ({GPU_MISDECODES_GRAYSCALE}) for f.mkv",
+            f"GPU processing failed ({GPU_LOST_COLORS}) for f.mkv",
+            GPU_MISDECODES_GRAYSCALE,
+            GPU_LOST_COLORS,
+        ],
+        ids=["no-decoder", "previews-grayscale", "previews-colors", "credits-grayscale", "credits-colors"],
+    )
+    @pytest.mark.parametrize("arrives_as", ["error", "fallback_callback"])
+    def test_a_format_the_gpu_gets_wrong_never_flags_it(self, reason, arrives_as):
+        worker = Worker(0, "GPU", "nvidia", "cuda:0", 0, "GPU A")
+
+        def process(item, **kwargs):
+            if arrives_as == "fallback_callback":
+                kwargs["fallback_callback"](f"decoded t.mkv on the CPU: {reason}")
+            elif kwargs["gpu"] is not None:
+                raise CodecNotSupportedError(reason)
+            return ItemOutcome("markers_published")
+
+        for _ in range(GPU_FALLBACK_STREAK):
+            _run_custom(worker, process)
+
+        assert get_gpu_fallback_tracker().states() == []
 
     def test_the_next_file_starts_without_the_last_ones_fault(self):
         worker = Worker(0, "GPU", "intel", "/dev/dri/renderD128", 0, "GPU A")

@@ -11,8 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.jobs.orchestrator import _run_full_scan_multi_server
-from media_preview_generator.processing import ProcessingResult
-from media_preview_generator.processing.generator import CodecNotSupportedError
+from media_preview_generator.processing.generator import CodecNotSupportedError, ProcessingResult
 from media_preview_generator.processing.multi_server import MultiServerStatus
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerConfig, ServerType
@@ -35,6 +34,11 @@ def _config(cpu_threads: int = 1, gpu_threads: int = 1):
         webhook_paths=None,
         server_id_filter=None,
         regenerate_thumbnails=False,
+        library_ids_by_server=None,
+        regenerated_paths=None,
+        webhook_source=None,
+        webhook_deleted_paths=None,
+        routing_rules={},
     )
 
 

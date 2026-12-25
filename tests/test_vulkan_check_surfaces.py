@@ -17,6 +17,7 @@ from media_preview_generator.web.routes._helpers import _gpu_cache
 from media_preview_generator.web.routes.api_vulkan import (
     _cpu_preview_workers_configured as _REAL_CPU_PREVIEW_WORKERS_CONFIGURED,
 )
+from tests.helpers import worker_groups as shapes
 from tests.vulkan_diag import nvidia_diagnosis
 
 SOFTWARE_DEVICE = "llvmpipe (LLVM 18.1.3, 256 bits) (software) (0x0)"
@@ -83,16 +84,10 @@ _NIGHTS = {"mode": "scheduled", "windows": [{"days": [0, 1, 2, 3, 4, 5, 6], "sta
 
 def _group(resource, device, count, job_types, *, gid=None, enabled=True, availability=None):
     """One saved worker group with one member, as Settings → Workers saves it."""
-    return {
-        "id": gid or f"{resource}-a",
-        "name": f"{resource} group",
-        "enabled": enabled,
-        "resource": resource,
-        "device": device,
-        "count": count,
-        "job_types": job_types,
-        "availability": availability or {"mode": "always", "windows": []},
-    }
+    device_member = shapes.member("m1", resource, device, count, job_types)
+    return shapes.group(
+        gid or f"{resource}-a", device_member, name=f"{resource} group", enabled=enabled, availability=availability
+    )
 
 
 @pytest.fixture

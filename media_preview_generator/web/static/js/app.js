@@ -2714,7 +2714,7 @@ function updateWorkerStatuses(workers) {
                         <div class="wk-idle-note" data-idle-note>Waiting for work</div>
                         <div class="worker-current-job" data-current-job>
                             <details class="worker-file wk-title" data-file><summary data-title></summary><div class="queue-full-path" data-file-path></div></details>
-                            <div class="worker-card-context wk-meta"><span class="worker-job-type task" data-kind-chip><i class="bi" data-kind-icon aria-hidden="true"></i><span data-worker-kind></span></span><span class="wk-library" data-library></span><button type="button" class="worker-job-link jobref" data-worker-job></button><button type="button" class="worker-job-logs" data-worker-logs hidden><i class="bi bi-file-text" aria-hidden="true"></i>Logs</button></div>
+                            <div class="worker-card-context wk-meta"><span class="worker-job-type task" data-kind-chip><i class="bi" data-kind-icon aria-hidden="true"></i><span data-worker-kind></span></span><button type="button" class="worker-job-link jobref" data-worker-job></button><button type="button" class="worker-job-logs" data-worker-logs hidden><i class="bi bi-file-text" aria-hidden="true"></i>Logs</button></div>
                         </div>
                         <div class="progress" data-progress-wrap><div class="progress-bar" data-progress></div></div>
                         <div class="worker-card-metrics" data-metrics><span data-percent></span><span class="d-none" data-chapter-stage></span><span class="worker-speed"><span class="text-body-secondary">Speed </span><strong data-speed></strong></span><span class="worker-eta"><span class="text-body-secondary">ETA </span><strong data-eta></strong></span></div>
@@ -2802,8 +2802,6 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     workerId.textContent = `#${worker.slot_number}`;
     workerId.setAttribute('aria-label', `Worker ${worker.slot_number}`);
     workerId.title = `Worker ${worker.slot_number}`;
-    const library = col.querySelector('[data-library]');
-    library.textContent = isProcessing ? worker.library_name || '' : '';
     const kind = col.querySelector('[data-worker-kind]');
     kind.textContent = isProcessing && worker.job_kind ? (JOB_KIND_LABELS[worker.job_kind] || worker.job_kind) : '';
     kind.parentElement.hidden = !kind.textContent;

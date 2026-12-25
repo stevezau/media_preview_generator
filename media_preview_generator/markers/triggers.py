@@ -454,7 +454,7 @@ def submit_follow_ups(
     from ..jobs.worker import resolve_per_item_pin
 
     lookup = _ServerLookup(_server_configs())
-    job_config = SimpleNamespace(server_id_filter=pin or None)
+    job_config = SimpleNamespace(server_id_filter=pin or None, library_ids_by_server=None)
     groups: dict[str | None, list[ProcessableItem]] = {}
     for item in items:
         # No multi-server picks in this config, so the pin is one server or none, never a set.

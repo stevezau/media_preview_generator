@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.jobs.worker import Worker
-from media_preview_generator.processing import ProcessingResult
+from media_preview_generator.processing.generator import ProcessingResult
 from media_preview_generator.web.jobs import JobManager, JobProgress
 from tests.conftest import _ms, _pi, _pi_list_or_passthrough  # noqa: F401
 
@@ -124,13 +124,13 @@ class TestWorkerOutcomeCounts:
             "skipped_file_not_found", canonical_path="/data/Show - S01E01.mkv", message=message
         )
         rows: list[tuple] = []
-        set_file_result_callback(lambda *args: rows.append(args))
+        set_file_result_callback(lambda *args: rows.append(args), job_id="job-1")
         try:
             worker = Worker(0, "CPU")
-            worker.assign_task(_pi("k", title="T", media_type="episode"), MagicMock(), MagicMock())
+            worker.assign_task(_pi("k", title="T", media_type="episode"), MagicMock(), MagicMock(), job_id="job-1")
             worker.current_thread.join(timeout=2)
         finally:
-            set_file_result_callback(None)
+            set_file_result_callback(None, job_id="job-1")
 
         assert worker.outcome_counts["skipped_file_not_found"] == 1
         assert worker.outcome_counts["failed"] == 0
@@ -150,13 +150,13 @@ class TestWorkerOutcomeCounts:
             "skipped_source_gone", canonical_path="/data/Show - S06E02-CAKES.mkv", message=message
         )
         rows: list[tuple] = []
-        set_file_result_callback(lambda *args: rows.append(args))
+        set_file_result_callback(lambda *args: rows.append(args), job_id="job-1")
         try:
             worker = Worker(0, "CPU")
-            worker.assign_task(_pi("k", title="T", media_type="episode"), MagicMock(), MagicMock())
+            worker.assign_task(_pi("k", title="T", media_type="episode"), MagicMock(), MagicMock(), job_id="job-1")
             worker.current_thread.join(timeout=2)
         finally:
-            set_file_result_callback(None)
+            set_file_result_callback(None, job_id="job-1")
 
         assert worker.outcome_counts["skipped_source_gone"] == 1
         assert worker.outcome_counts["failed"] == 0

@@ -52,7 +52,7 @@ class PlexProcessor(_MediaServerProcessor):
         client = PlexServer(server_config)
         try:
             plex = client.connect()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "Could not connect to Plex server {!r} for recently-added scan: {}. This job finds no items.",
                 server_config.name or server_config.id,
@@ -62,7 +62,7 @@ class PlexProcessor(_MediaServerProcessor):
 
         try:
             sections = retry_plex_call(plex.library.sections)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "Could not list Plex sections on server {!r}: {}.",
                 server_config.name or server_config.id,
@@ -101,7 +101,7 @@ class PlexProcessor(_MediaServerProcessor):
 
             try:
                 results = retry_plex_call(by_date)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.debug(
                     "Plex addedAt filter failed on {!r} ({}); falling back to sort-by-addedAt scan",
                     getattr(section, "title", "?"),
@@ -109,7 +109,7 @@ class PlexProcessor(_MediaServerProcessor):
                 )
                 try:
                     results = retry_plex_call(newest_first)
-                except Exception as exc2:  # noqa: BLE001
+                except Exception as exc2:
                     logger.warning(
                         "Recently-added scan: could not search Plex library {!r} ({}: {}). "
                         "Skipping this library for this run.",

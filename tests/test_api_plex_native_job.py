@@ -19,9 +19,9 @@ from media_preview_generator.loudness import guard as loudness_guard
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
 from media_preview_generator.voice import guard as voice_guard
 from media_preview_generator.web.settings_manager import get_settings_manager
+from tests.helpers.worker_groups import cpu_group, window
 from tests.markers.conftest import app, client  # noqa: F401 - fixtures
 from tests.markers.test_plex_detection_route import JELLYFIN, _plex, conn, seed  # noqa: F401 - fixtures
-from tests.test_worker_group_policy import cpu_group, window
 
 SHARED_FLASK_APP = "signed_in"
 

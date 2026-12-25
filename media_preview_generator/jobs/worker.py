@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Optional, cast
 from loguru import logger
 
 from ..config import Config
-from ..job_kinds import CPU_ONLY_KINDS, ItemOutcome, normalize_outcome, outcome_value
+from ..job_kinds import CPU_ONLY_KINDS, ItemOutcome, normalize_outcome
 from ..markers.credits.textdet_helper import (
     CREDITS_KEPT_ON_CPU_PREFIX,
     CREDITS_ON_CPU_PREFIX,
@@ -25,7 +25,7 @@ from ..nodes.executor import FileNotVisibleError, NodeRequeue, NodeUnavailableEr
 from ..processing.generator import (
     FALLBACK_IO_ERROR,
     FALLBACK_STALL,
-    GPU_LACKS_FORMAT,
+    GPU_LACKS_FORMAT_REASONS,
     CancellationError,
     CodecNotSupportedError,
     ProcessingResult,
@@ -59,6 +59,9 @@ _job_thread_ids_lock = threading.Lock()
 # Loguru ``extra`` key: a record bound with it stays out of a job's own log (the app log still has it) — a traceback,
 # say, that belongs in the log file but would bury the job's Logs panel. Honoured by both kinds' job logs.
 JOB_LOG_SKIP = "job_log_skip"
+
+# Why a GPU run stopped that isn't the GPU's doing: the disk or share under the file stalled or failed a read.
+_DISK_FALLBACKS = (FALLBACK_IO_ERROR, FALLBACK_STALL)
 
 
 def register_job_thread(job_id: str = "") -> None:
@@ -156,10 +159,10 @@ def resolve_per_item_pin(config: Any, item: ProcessableItem, registry: Any) -> s
     """
     from ..servers.base import ServerType as _ST
 
-    config_pin = getattr(config, "server_id_filter", None) or None
+    config_pin = config.server_id_filter or None
     if config_pin:
         return config_pin
-    picked = getattr(config, "library_ids_by_server", None)
+    picked = config.library_ids_by_server
     allow_list = frozenset(picked) if isinstance(picked, dict) and picked else None
     origin_cfg = registry.get_config(item.server_id) if registry and item.server_id else None
     if origin_cfg is not None and origin_cfg.type is not _ST.PLEX:
@@ -184,9 +187,9 @@ def resolve_per_item_regenerate(config: Config, item: ProcessableItem) -> bool:
     Returns:
         True when the item's previews and chapters must be made again.
     """
-    if not getattr(config, "regenerate_thumbnails", False):
+    if not config.regenerate_thumbnails:
         return False
-    return item.canonical_path not in (getattr(config, "regenerated_paths", None) or ())
+    return item.canonical_path not in (config.regenerated_paths or ())
 
 
 def _extracted_frames(ms_result: "MultiServerResult") -> bool:
@@ -296,7 +299,6 @@ class Worker:
         self.remaining_time = 0.0  # Remaining time calculated from FFmpeg data
         self.media_title = ""
         self.media_file = ""  # Actual file path being processed
-        self.library_name = ""
         self.ffmpeg_started = False  # Track if FFmpeg has started outputting progress
         self.start_logged = False  # "Started processing" once per file, though a step-by-step kind restarts progress
         self.task_start_time: float = 0  # Track when task started
@@ -416,7 +418,6 @@ class Worker:
         registry: "ServerRegistry",
         progress_callback: Callable[..., None] | None = None,
         job_id: str | None = None,
-        library_name: str = "",
         cancel_check: Callable[[], bool] | None = None,
         pause_check: Callable[[], bool] | None = None,
         process_fn: Callable[..., ItemOutcome] | None = None,
@@ -428,7 +429,7 @@ class Worker:
     ) -> None:
         """Assign a :class:`ProcessableItem` to this worker.
 
-        Worker UI fields (media_title, media_file, library_name) are
+        Worker UI fields (media_title, media_file) are
         populated from the ProcessableItem so the dashboard's per-worker
         panel shows what each worker is doing.
 
@@ -440,7 +441,6 @@ class Worker:
                 this.
             progress_callback: Optional callback for progress updates.
             job_id: Optional job identifier for multi-job dispatch routing.
-            library_name: Library name the item belongs to.
             cancel_check: Optional callable returning True when job is
                 cancelled.
             pause_check: Optional callable returning True while the job is
@@ -487,7 +487,6 @@ class Worker:
         self.current_job_id = job_id
         self.media_title = item.title or item.canonical_path
         self.media_file = item.canonical_path
-        self.library_name = library_name
         self.progress_percent = 0
         self.speed = "0.0x"
         self.remaining_time = 0.0
@@ -594,7 +593,7 @@ class Worker:
             per_item_pin: str | frozenset[str] | None = resolve_per_item_pin(config, item, registry)
 
             # Set on Config when this dispatch came from a webhook (Sonarr/Radarr/Plex/…).
-            _webhook_source = getattr(config, "webhook_source", None) or None
+            _webhook_source = config.webhook_source or None
 
             def _run_once(gpu: str | None, gpu_device: str | None) -> "MultiServerResult":
                 return process_canonical_path(
@@ -619,7 +618,7 @@ class Worker:
                     # pass inside process_canonical_path looks at each
                     # path's parent folder so unrelated entries simply
                     # find no matching artifacts and become no-ops.
-                    deleted_paths=getattr(config, "webhook_deleted_paths", None) or None,
+                    deleted_paths=config.webhook_deleted_paths or None,
                     source=_webhook_source,
                 )
 
@@ -637,28 +636,13 @@ class Worker:
 
             def _persist(outcome: ProcessingResult, reason: str = "") -> None:
                 effective_reason = reason or self.last_ms_message or ""
-                # Defensive: _notify_file_result writes a JSONL row + emits
-                # SocketIO. A disk-full or emit-state hiccup must not bubble
-                # out of the per-item try/except (which is scoped to FFmpeg
-                # failures) and drop the worker out of the dispatch loop.
-                # Swallow with a WARNING so the operator sees the persist
-                # failure even though this file's row is lost.
-                try:
-                    _notify_file_result(
-                        item.canonical_path,
-                        outcome,
-                        effective_reason,
-                        self.display_name,
-                        servers=list(self.last_publishers or []),
-                    )
-                except Exception as persist_exc:
-                    logger.warning(
-                        "Failed to persist {} result for {}: {}: {}",
-                        outcome.value if hasattr(outcome, "value") else outcome,
-                        item.canonical_path,
-                        type(persist_exc).__name__,
-                        persist_exc,
-                    )
+                _notify_file_result(
+                    item.canonical_path,
+                    outcome,
+                    effective_reason,
+                    self.display_name,
+                    servers=list(self.last_publishers or []),
+                )
 
             # Capture this task's publisher fan-out for the dispatcher to
             # merge into JobTracker.publishers_by_server. Each entry
@@ -788,7 +772,8 @@ class Worker:
         self.decoding_on_cpu = True
         self.rerunning_on_cpu = True
         self.fallback_reason = reason
-        self._blame_gpu_for(reason)
+        if exc.kind not in _DISK_FALLBACKS:
+            self._blame_gpu_for(reason)
         note = self._no_other_gpu_note()
         if self.process_fn is None:
             after_reason = f". {gpu_fallback_advice(exc.kind)}{note}"
@@ -880,8 +865,7 @@ class Worker:
     def _hand_off_to_another_gpu(self, exc: CodecNotSupportedError, reason: str, display_name: str) -> bool:
         """Give the file back for a worker on another GPU, when this GPU couldn't run it and another runs its kind.
 
-        A disk that stalled or failed a read isn't the GPU's doing, so another GPU wouldn't help: the CPU rerun takes
-        it as before. Once every GPU that runs the kind has failed the file, the last one reruns it on its CPU.
+        After a disk fallback (``_DISK_FALLBACKS``) another GPU wouldn't help: the CPU rerun takes it. Once every GPU that runs the kind has failed the file, the last one reruns it on its CPU.
 
         Args:
             exc: Why the GPU run stopped.
@@ -891,7 +875,7 @@ class Worker:
         Returns:
             True when the file was given back; the caller then records no outcome for it.
         """
-        if self.other_gpu_runs is None or exc.kind in (FALLBACK_IO_ERROR, FALLBACK_STALL):
+        if self.other_gpu_runs is None or exc.kind in _DISK_FALLBACKS:
             return False
         if not self.other_gpu_runs({*self.gpus_refused, self.group_resource}):
             return False
@@ -928,12 +912,12 @@ class Worker:
     def _blame_gpu_for(self, reason: str) -> None:
         """Count this file's fallback against its GPU, unless the GPU only lacks the video's format, keeps credits on
         the CPU by design or is still waiting for its Vulkan check. None of these is a fault, and "GPU keeps failing"
-        would send the user to a driver that's fine.
+        would send the user to a driver that's fine. A disk fallback never gets here (``_DISK_FALLBACKS``).
 
         Args:
             reason: Why the file, or a step of it, ran on the CPU.
         """
-        if GPU_LACKS_FORMAT in reason:
+        if any(lacks in reason for lacks in GPU_LACKS_FORMAT_REASONS):
             self.gpu_lacked_format = True
         elif not reason.startswith((CREDITS_KEPT_ON_CPU_PREFIX, CREDITS_VULKAN_UNKNOWN)):
             self.gpu_blame_reason = reason
@@ -1081,16 +1065,13 @@ class Worker:
                 )
             self.last_publishers = rows
             self.last_ms_message = outcome.message or ""
-            try:
-                _notify_file_result(
-                    item.canonical_path,
-                    cast(ProcessingResult, outcome_value(outcome.outcome_key)),
-                    outcome.message,
-                    self.display_name,
-                    servers=rows,
-                )
-            except Exception as persist_exc:
-                logger.warning("Failed to persist result for {}: {}", item.canonical_path, persist_exc)
+            _notify_file_result(
+                item.canonical_path,
+                outcome.outcome_key,
+                outcome.message,
+                self.display_name,
+                servers=rows,
+            )
 
     def check_completion(self) -> bool:
         """Check if this worker has completed its current task.
@@ -1151,7 +1132,6 @@ class Worker:
             "group_resource": self.group_resource,
             "retiring": self._pending_removal,
             "worker_type": self.worker_type,
-            "library_name": self.library_name,
             "chapter_progress": self.chapter_progress if self.is_busy else None,
         }
 

@@ -99,7 +99,7 @@ def count_embyish(
             )
         except CheckCancelled:
             raise
-        except Exception as exc:  # noqa: BLE001 - one library failing must not hide the others
+        except Exception as exc:  # one library failing must not hide the others
             logger.warning("Library Health: could not count {} on {}: {}", scope.name, cfg.name, exc)
             libraries.append(scope.uncounted(CellState.ERROR, str(exc)))
             continue

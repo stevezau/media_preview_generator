@@ -10,15 +10,17 @@ import os
 import re
 import shutil
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from types import SimpleNamespace
 
 from loguru import logger
 
 from ...config import derive_legacy_plex_view, normalize_exclude_paths, normalize_path_mappings, split_library_selectors
 from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, JOB_KIND_VOICE
+from ...jobs.admission import start_job_thread
 from ...jobs.orchestrator import SUCCESS_OUTCOME_KEYS, count_successes
 from ...jobs.parking import JobParked
 from ...processing.retry_queue import scaled_backoff_delay
@@ -44,12 +46,6 @@ _recently_added_creation_lock = threading.RLock()
 
 # The source of a scheduled "Recently added" scan's job: its lookback and libraries are read only from such a job.
 RECENTLY_ADDED_JOB_SOURCE = "scheduled_recently_added"
-
-# Tracks job IDs that already have a run_job thread in flight so that
-# resume / auto-resume calls during the long library scan don't spawn
-# duplicate threads for the same job.
-_inflight_jobs: set = set()
-_inflight_lock = threading.Lock()
 
 # The only Config attributes a job override may set directly; the other overrides are the named keys the
 # override loop in run_job translates itself. Anything else that names a Config attribute (ffmpeg_path,
@@ -1101,46 +1097,6 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
         if current is None or current.status != JobStatus.PENDING:
             return
         config_overrides = dict(current.config)
-    admission_job = queued
-    with _inflight_lock:
-        duplicate = job_id in _inflight_jobs
-        terminal = False
-        if not duplicate:
-            try:
-                current = get_job_manager().get_job(job_id)
-                if current is not None:
-                    admission_job = current
-                terminal = current is None or current.status in (
-                    JobStatus.CANCELLED,
-                    JobStatus.COMPLETED,
-                    JobStatus.FAILED,
-                )
-            except Exception as exc:
-                logger.debug("Could not re-read job {} before starting its thread: {}", job_id, exc)
-                # A failed lookup is unknown, unlike a successful missing-row read. Let the preview thread
-                # report the error unless the last successful read already proved the job terminal.
-                terminal = queued is not None and queued.status in (
-                    JobStatus.CANCELLED,
-                    JobStatus.COMPLETED,
-                    JobStatus.FAILED,
-                )
-            if not terminal:
-                _inflight_jobs.add(job_id)
-    if duplicate or terminal:
-        if duplicate:
-            logger.info("Skipping duplicate _start_job_async for {}: already in flight", job_id)
-        return
-
-    from ...jobs.admission import claim_admission, finish_admission
-
-    try:
-        admission_owner = claim_admission(get_job_manager(), job_id, job=admission_job)
-    except BaseException:
-        finish_admission(job_id, None)
-        with _inflight_lock:
-            _inflight_jobs.discard(job_id)
-        raise
-
     skipped_for_pause = False
 
     def run_job_once():
@@ -1275,7 +1231,6 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         job_id=worker_data.get("job_id"),
                         current_file=worker_data.get("current_file", ""),
                         current_title=worker_data.get("current_title", ""),
-                        library_name=worker_data.get("library_name", ""),
                         progress_percent=worker_data.get("progress_percent", 0),
                         speed=worker_data.get("speed", "0.0x"),
                         eta=worker_eta,
@@ -2365,31 +2320,18 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                 except (ValueError, TypeError):
                     logger.debug("Could not remove job log handler", exc_info=True)
 
-    def run_job():
+    def run_job() -> Callable[[], None] | None:
         nonlocal config_overrides
-        try:
-            while run_job_once():
-                current = get_job_manager().get_job(job_id)
-                if current is None or current.status != JobStatus.PENDING:
-                    break
-                config_overrides = {
-                    key: value for key, value in (current.config or {}).items() if key not in _RUNNER_STATE_KEYS
-                }
-        finally:
-            finish_admission(job_id, admission_owner)
-            with _inflight_lock:
-                _inflight_jobs.discard(job_id)
-        if skipped_for_pause:
-            restart_if_resume_was_missed(job_id)
+        while run_job_once():
+            current = get_job_manager().get_job(job_id)
+            if current is None or current.status != JobStatus.PENDING:
+                break
+            config_overrides = {
+                key: value for key, value in (current.config or {}).items() if key not in _RUNNER_STATE_KEYS
+            }
+        return partial(restart_if_resume_was_missed, job_id) if skipped_for_pause else None
 
-    try:
-        thread = threading.Thread(target=run_job, daemon=True)
-        thread.start()
-    except BaseException:
-        finish_admission(job_id, admission_owner)
-        with _inflight_lock:
-            _inflight_jobs.discard(job_id)
-        raise
+    start_job_thread(get_job_manager(), job_id, run_job, name=f"run_job_previews_{job_id}", last_seen=queued)
 
 
 def _previews_since_epoch() -> float | None:

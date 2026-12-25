@@ -16,9 +16,7 @@ from media_preview_generator.jobs.dispatcher import (
     JobTracker,
 )
 from media_preview_generator.jobs.worker import WorkerPool
-from media_preview_generator.processing import (
-    CodecNotSupportedError,
-)
+from media_preview_generator.processing.generator import CodecNotSupportedError
 from tests.conftest import _ms, _pi_list_or_passthrough
 
 pytest_plugins = ("tests.helpers.dispatcher",)
@@ -713,40 +711,6 @@ class TestProgressIncludesInFlightWork:
             assert tracker.wait(timeout=10)
 
 
-class TestInflightJobGuard:
-    """Verify _start_job_async skips duplicate calls for the same job ID."""
-
-    def test_duplicate_call_is_skipped(self):
-        from media_preview_generator.web.routes.job_runner import (
-            _inflight_jobs,
-            _inflight_lock,
-            _start_job_async,
-        )
-
-        fake_id = "test-guard-12345"
-        calls = []
-
-        with _inflight_lock:
-            _inflight_jobs.discard(fake_id)
-
-        original_Thread = threading.Thread
-
-        class SpyThread(original_Thread):
-            def __init__(self, *a, **kw):
-                calls.append("spawned")
-                super().__init__(*a, **kw)
-
-        with patch("media_preview_generator.web.routes.job_runner.threading.Thread", SpyThread):
-            with _inflight_lock:
-                _inflight_jobs.add(fake_id)
-
-            _start_job_async(fake_id)
-            assert len(calls) == 0, "Second call should not spawn a thread"
-
-        with _inflight_lock:
-            _inflight_jobs.discard(fake_id)
-
-
 # ---------------------------------------------------------------------------
 # Sub-second worker visibility (state-change throttle bypass)
 # ---------------------------------------------------------------------------
@@ -1025,7 +989,7 @@ class TestProgressNeverEndsOnAStaleCount:
         dispatcher = make_dispatcher(pool)
 
         def third_completion_then_periodic_emit(tracker):
-            tracker._last_progress_update = time.time()  # the completion's own emit is throttled away
+            tracker._last_progress_update = time.monotonic()  # the completion's own emit is throttled away
             tracker.record_completion(True, "CPU 1", "t2")
             tracker._last_progress_update = 0.0
             dispatcher._trackers[tracker.job_id] = tracker
@@ -1061,9 +1025,9 @@ class TestProgressNeverEndsOnAStaleCount:
             while not stop.is_set():
                 dispatcher._emit_progress_updates()
 
-        # Every time.time() read is 10 s later than the last, so neither emit path is ever throttled.
+        # Every clock read is 10 s later than the last, so neither emit path is ever throttled.
         with patch("media_preview_generator.jobs.dispatcher.time") as fake_time:
-            fake_time.time.side_effect = lambda: next(ticks)
+            fake_time.monotonic.side_effect = lambda: next(ticks)
             completers = [threading.Thread(target=complete, args=(total // 8,)) for _ in range(8)]
             ticker = threading.Thread(target=periodic)
             ticker.start()
@@ -1163,7 +1127,7 @@ class TestDispatcherProgressLogSkipsRepeats:
         first = self._add_tracker(dispatcher, "aaaaaaaa-job")
         dispatcher._log_progress()
         first.cancel()
-        first._done_at = time.time() - 61
+        first._done_at = time.monotonic() - 61
         dispatcher._cleanup_done_trackers()
         assert "aaaaaaaa-job" not in dispatcher._trackers
         remembered = [
@@ -1178,6 +1142,52 @@ class TestDispatcherProgressLogSkipsRepeats:
             "Dispatcher progress: job aaaaaaaa 0/4 (0%)",
             "Dispatcher progress: job aaaaaaaa 0/4 (0%)",
         ]
+
+    def test_a_clock_set_back_neither_silences_progress_nor_keeps_a_finished_job(self, dispatcher):
+        """An NTP correction moves ``time.time()`` back; the throttle and the 60 s retention must not wait for it."""
+        emitted = []
+        tracker = self._add_tracker(dispatcher, "clockjob-job")
+        tracker.progress_callback = lambda *args, **kwargs: emitted.append(args)
+        wall = [1_000_000.0]
+        mono = [500.0]
+        with patch("media_preview_generator.jobs.dispatcher.time") as clock:
+            clock.time.side_effect = lambda: wall[0]
+            clock.monotonic.side_effect = lambda: mono[0]
+            tracker.emit_progress(1.0)
+            tracker.cancel()
+            dispatcher._cleanup_done_trackers()
+            wall[0] -= 3600
+            mono[0] += 61
+            tracker.emit_progress(1.0)
+            dispatcher._cleanup_done_trackers()
+
+        assert len(emitted) == 2
+        assert "clockjob-job" not in dispatcher._trackers
+
+
+def test_a_job_id_is_refused_while_its_tracker_is_live_and_accepted_once_it_is_done():
+    pool = MagicMock()
+    pool._snapshot_workers.return_value = []
+    dispatcher = JobDispatcher(pool)
+    with patch.object(dispatcher, "_ensure_dispatch_running"):
+        first = dispatcher.submit_items(
+            "twice-job",
+            _pi_list_or_passthrough([("/key/1", "Movie 1"), ("/key/2", "Movie 2")]),
+            _make_config(),
+            MagicMock(),
+        )
+
+        with pytest.raises(RuntimeError, match="already has an attached"):
+            dispatcher.submit_items(
+                "twice-job", _pi_list_or_passthrough([("/key/1", "Movie 1")]), _make_config(), MagicMock()
+            )
+
+        assert dispatcher._trackers["twice-job"] is first
+        first.cancel()
+        second = dispatcher.submit_items(
+            "twice-job", _pi_list_or_passthrough([("/key/1", "Movie 1")]), _make_config(), MagicMock()
+        )
+    assert dispatcher._trackers["twice-job"] is second
 
 
 def test_concurrent_first_submits_start_one_dispatch_loop():

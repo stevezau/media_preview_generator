@@ -34,9 +34,10 @@ from media_preview_generator.nodes.registry import (
     NodeView,
     set_registry,
 )
-from media_preview_generator.processing import CodecNotSupportedError
+from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.processing.types import ProcessableItem
 from tests.conftest import _ms, _pi
+from tests.helpers import worker_groups as shapes
 
 DEVICE = "/dev/dri/renderD128"
 
@@ -272,11 +273,8 @@ def _group(
     enabled=True,
     device: str | None = None,
 ) -> dict:
-    resource = "gpu" if device else "cpu"
-    member = {"id": "m1", "resource": resource, "device": device, "count": 1, "job_types": list(kinds)}
-    if node is not None:
-        member["node"] = node
-    return {"id": gid, "name": gid, "enabled": enabled, "availability": availability, "members": [member]}
+    device_member = shapes.member("m1", "gpu" if device else "cpu", device, 1, list(kinds), node)
+    return shapes.group(gid, device_member, enabled=enabled, availability=availability)
 
 
 class TestCanRunOutsideWithGroups:

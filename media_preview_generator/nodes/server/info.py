@@ -68,7 +68,7 @@ def _vulkan_checks(gpus: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
     try:
         checks = vulkan_check.get_vulkan_checks(gpus, diagnose_nvidia_environment)
         return [vulkan_check.shown_check(gpu, check) for gpu, check in zip(gpus, checks, strict=True)]
-    except Exception as exc:  # noqa: BLE001 - see docstring
+    except Exception as exc:  # see docstring
         logger.debug("Couldn't check why Vulkan is unavailable on this node: {}", exc)
         return [None] * len(gpus)
 
@@ -272,7 +272,7 @@ class WorkerInfo:
         while not self._stop.is_set():
             try:
                 self.rescan(quiet=not first)
-            except Exception:  # noqa: BLE001 - one failed pass must not end the re-checks
+            except Exception:  # one failed pass must not end the re-checks
                 logger.exception("The GPU check failed on this node; it runs again later")
             first = False
             self._wake.wait(self._recheck_s)
@@ -284,7 +284,7 @@ class WorkerInfo:
             try:
                 if self._read_ffmpeg():
                     return
-            except Exception:  # noqa: BLE001 - one failed read must not end the retries
+            except Exception:  # one failed read must not end the retries
                 logger.exception("Couldn't check FFmpeg on this node; it tries again later")
             self._stop.wait(self._ffmpeg_retry_s)
 
@@ -356,7 +356,7 @@ class WorkerInfo:
                     "The GPU check didn't finish: {}. This node keeps its last GPU list and tries again by itself.",
                     error,
                 )
-            except Exception as exc:  # noqa: BLE001 - a broken probe must not take /v1/info down with it
+            except Exception as exc:  # a broken probe must not take /v1/info down with it
                 logger.opt(exception=True).warning("GPU detection failed on this node; it keeps its last GPU list")
                 with self._cache_lock:
                     found = list(self._gpus) if self._gpus is not None else []
@@ -420,7 +420,7 @@ class WorkerInfo:
             row = dict(entry)
             try:
                 credit = _credit_text(row["type"], row["device"])
-            except Exception:  # noqa: BLE001 - an optional detail; /v1/info must still answer
+            except Exception:  # an optional detail; /v1/info must still answer
                 credit = None
             if credit is not None:
                 row["credit_text"] = credit

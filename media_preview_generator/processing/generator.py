@@ -341,6 +341,10 @@ FALLBACK_SIGNAL = "signal"
 # A hand-off's reason holds this when the GPU only lacks the video's format (``gpu_lacks_the_format``): no driver fault,
 # so the worker doesn't count it towards "GPU keeps failing".
 GPU_LACKS_FORMAT = "this GPU has no decoder for"
+# The same for the formats a GPU decodes without an error but wrongly (``markers.credits.frames`` words them too).
+GPU_MISDECODES_GRAYSCALE = "the GPU decodes grayscale H.264 into the wrong colors"
+GPU_LOST_COLORS = "the GPU decoded the video without its colors"
+GPU_LACKS_FORMAT_REASONS = (GPU_LACKS_FORMAT, GPU_MISDECODES_GRAYSCALE, GPU_LOST_COLORS)
 
 
 class InputVideoStream(NamedTuple):
@@ -513,7 +517,7 @@ def clear_failures() -> None:
 #
 # Dispatch reads the active ``job_id`` from ``_failure_job_id_var``, the same ContextVar ``failure_scope`` uses. Every
 # call site of ``_notify_file_result`` runs inside ``failure_scope(job_id)`` (worker.py:_process_item for generation,
-# dispatcher.py:_run_check for the checking stage). The ``""`` bucket is for unit tests that call it outside a scope.
+# dispatcher.py:_run_check and _record_failed_item for the dispatcher's own rows).
 # ---------------------------------------------------------------------------
 
 _file_result_callback_lock = threading.Lock()
@@ -522,7 +526,7 @@ _file_result_callbacks: dict[str, Callable[..., Any]] = {}
 _file_result_warned_jobs: set[str] = set()
 
 
-def set_file_result_callback(callback, *, job_id: str | None = None) -> None:
+def set_file_result_callback(callback, *, job_id: str) -> None:
     """Register / clear the per-file result callback for a job.
 
     The callback signature is: ``callback(file_path, outcome_str, reason,
@@ -530,38 +534,30 @@ def set_file_result_callback(callback, *, job_id: str | None = None) -> None:
 
     Args:
         callback: Callable to register, or None to clear.
-        job_id: Job identifier the callback belongs to. Defaults to the
-            ``failure_scope`` currently active on this thread; when neither
-            is set, the callback goes into the ``""`` bucket (used by
-            scope-less unit tests of ``_notify_file_result``).
+        job_id: Job identifier the callback belongs to.
     """
-    key = job_id if job_id is not None else (_failure_job_id_var.get() or "")
     with _file_result_callback_lock:
-        _file_result_warned_jobs.discard(key)
+        _file_result_warned_jobs.discard(job_id)
         if callback is None:
-            _file_result_callbacks.pop(key, None)
+            _file_result_callbacks.pop(job_id, None)
         else:
-            _file_result_callbacks[key] = callback
+            _file_result_callbacks[job_id] = callback
 
 
 def _notify_file_result(
     file_path: str,
-    outcome: "ProcessingResult",
+    outcome: "ProcessingResult | str",
     reason: str = "",
     worker: str = "",
     servers: list[dict] | None = None,
 ) -> None:
     """Invoke the per-job file-result callback for the active scope.
 
-    Looks up the callback for the thread's current ``failure_scope`` job.
-    Scope-less calls (unit tests exercising ``_notify_file_result``
-    directly) read from the ``""`` bucket. Runs nothing when no
-    callback is registered.
+    ``outcome`` is a preview's :class:`ProcessingResult`, or another job kind's own outcome key.
 
-    Scoped callers never fall back to ``""`` — that fallback would
-    re-introduce the clobber bug (two concurrent jobs both reading one
-    shared slot). Each job must register its own callback with an
-    explicit ``job_id``.
+    Looks up the callback for the thread's current ``failure_scope`` job and runs nothing when that job has none.
+    Never raises: a callback that fails is warned about once per job. A call outside any scope is a programming
+    error: it is logged and dropped.
 
     ``servers`` carries per-publisher attribution for this file (one entry
     per (server, adapter) the file fanned out to). The Jobs UI uses it to
@@ -569,20 +565,28 @@ def _notify_file_result(
     dict shape Worker._capture_publishers builds — keys: server_id,
     server_name, server_type, status, message, adapter_name, frame_source.
     """
-    if outcome.value == ProcessingResult.FAILED.value and is_shutting_down():
+    key_of_outcome = outcome.value if isinstance(outcome, ProcessingResult) else outcome
+    if key_of_outcome == ProcessingResult.FAILED.value and is_shutting_down():
         # FFmpeg dies with the app on a stop; the file is redone when the job is revived on the next start.
         logger.info("Not recording {} as failed: the app is shutting down", file_path)
         return
-    key = _failure_job_id_var.get() or ""
+    job_id = _failure_job_id_var.get()
+    if job_id is None:
+        logger.warning(
+            "The result of {!r} ({}) couldn't be added to a job's Files panel. Please report it.",
+            file_path,
+            key_of_outcome,
+        )
+        return
     with _file_result_callback_lock:
-        cb = _file_result_callbacks.get(key)
+        cb = _file_result_callbacks.get(job_id)
     if cb is not None:
         try:
-            cb(file_path, outcome.value, reason, worker, servers or [])
+            cb(file_path, key_of_outcome, reason, worker, servers or [])
         except Exception as exc:
             with _file_result_callback_lock:
-                first_of_the_job = key not in _file_result_warned_jobs
-                _file_result_warned_jobs.add(key)
+                first_of_the_job = job_id not in _file_result_warned_jobs
+                _file_result_warned_jobs.add(job_id)
             if first_of_the_job:
                 logger.warning(
                     "Couldn't add {} to the job's Files panel: {}. The panel may miss other files of this job too. "
@@ -2334,7 +2338,7 @@ def generate_images(
             video_file,
         )
         raise CodecNotSupportedError(
-            f"GPU processing skipped (the GPU decodes grayscale H.264 into the wrong colors) for {video_file}",
+            f"GPU processing skipped ({GPU_MISDECODES_GRAYSCALE}) for {video_file}",
             kind=FALLBACK_CODEC,
         )
     # Only frames kept as CUDA or VAAPI surfaces need turning by the app: FFmpeg turns frames in memory itself (the
@@ -3145,7 +3149,7 @@ def generate_images(
         )
         _clean_output_images(output_folder)
         raise CodecNotSupportedError(
-            f"GPU processing failed (the GPU decoded the video without its colors) for {video_file}",
+            f"GPU processing failed ({GPU_LOST_COLORS}) for {video_file}",
             kind=FALLBACK_CODEC,
         )
 

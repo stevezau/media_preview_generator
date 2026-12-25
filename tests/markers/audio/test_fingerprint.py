@@ -583,7 +583,7 @@ class TestPause:
         def run():
             try:
                 out["points"] = fpmod.compute_fingerprint("/m/a.mkv", 60_000, **kwargs).tolist()
-            except BaseException as exc:  # noqa: BLE001 - collected for the assertions
+            except BaseException as exc:  # collected for the assertions
                 out["error"] = exc
 
         thread = threading.Thread(target=run, daemon=True)
@@ -790,7 +790,7 @@ def test_eight_workers_fingerprint_at_once_with_no_app_wide_limit(store, tmp_pat
     def work(rec):
         try:
             results.append(fpmod.ensure_fingerprint(store, rec, ffmpeg="f").tolist())
-        except BaseException as exc:  # noqa: BLE001 - collected for the assertion
+        except BaseException as exc:  # collected for the assertion
             results.append(exc)
 
     with patch.object(fpmod, "compute_fingerprint", side_effect=compute):

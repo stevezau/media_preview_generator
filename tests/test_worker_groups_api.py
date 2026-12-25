@@ -7,18 +7,14 @@ from media_preview_generator.worker_groups import validate_worker_groups
 from tests.helpers import worker_groups as shapes
 from tests.helpers.worker_groups import cpu_group
 
-from .test_settings_save_keeps_pause import (  # noqa: F401
-    MODULE_APP_ENV,
-    SHARED_FLASK_APP,
-    TOKEN,
-    _reset_singletons,
-    app,
-)
+SHARED_FLASK_APP = True
+TOKEN = "test-token-12345678"
+MODULE_APP_ENV = {"CONFIG_DIR": "{config_dir}", "WEB_AUTH_TOKEN": TOKEN}
 
 
 @pytest.fixture
-def client(app):  # noqa: F811 — pytest injects the imported shared fixture.
-    client = app.test_client()
+def client(two_cpu_worker_app):
+    client = two_cpu_worker_app.test_client()
     client.environ_base["HTTP_X_AUTH_TOKEN"] = TOKEN
     return client
 

@@ -7,12 +7,14 @@ import threading
 from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any, cast
 
 from loguru import logger
 
 from ..config import load_config
 from ..job_kinds import ItemOutcome, KindHandlers
+from ..jobs.admission import start_job_thread
 from ..jobs.dispatcher import get_or_create_dispatcher
 from ..jobs.group_runtime import admission_options, runtime_capacity, wait_for_capacity
 from ..jobs.orchestrator import _build_multi_server_registry, fold_publisher_rows_into_aggregate
@@ -43,13 +45,7 @@ from ..shutdown import is_shutting_down
 from ..utils import redact_secrets, redacted_traceback
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
 from ..web.jobs import JobLogSink, JobStatus, get_job_manager
-from ..web.routes.job_runner import (
-    _build_selected_gpus,
-    _inflight_jobs,
-    _inflight_lock,
-    fit_pool_to_settings,
-    restart_if_resume_was_missed,
-)
+from ..web.routes.job_runner import _build_selected_gpus, fit_pool_to_settings, restart_if_resume_was_missed
 from ..web.settings_manager import get_settings_manager
 from . import chain
 from .deleted_sources import confirmed_deleted_paths
@@ -582,44 +578,15 @@ def start_kind_job_async(job_id: str, spec: AudioJobKind, config_overrides: dict
         return
     if config_overrides:
         _merge_start_overrides(job_id, config_overrides)
-    with _inflight_lock:
-        if job_id in _inflight_jobs:
-            logger.info("Skipping duplicate {} start for {}: already in flight", spec.noun, job_id)
-            return
-        # Read under the lock: a run that just ended has left the set, and its job must not run again.
-        current = get_job_manager().get_job(job_id)
-        if current is None or has_ended(current):
-            return
-        _inflight_jobs.add(job_id)
 
-    from ..jobs.admission import claim_admission, finish_admission
+    def run() -> Callable[[], None] | None:
+        spec.run(job_id)
+        if job_id not in _stopped_for_pause:
+            return None
+        _stopped_for_pause.discard(job_id)
+        return partial(restart_if_resume_was_missed, job_id)
 
-    try:
-        admission_owner = claim_admission(get_job_manager(), job_id, job=queued)
-    except BaseException:
-        finish_admission(job_id, None)
-        with _inflight_lock:
-            _inflight_jobs.discard(job_id)
-        raise
-
-    def _run() -> None:
-        try:
-            spec.run(job_id)
-        finally:
-            finish_admission(job_id, admission_owner)
-            with _inflight_lock:
-                _inflight_jobs.discard(job_id)
-        if job_id in _stopped_for_pause:
-            _stopped_for_pause.discard(job_id)
-            restart_if_resume_was_missed(job_id)
-
-    try:
-        threading.Thread(target=_run, daemon=True, name=f"run_job_{spec.kind}_{job_id}").start()
-    except BaseException:
-        finish_admission(job_id, admission_owner)
-        with _inflight_lock:
-            _inflight_jobs.discard(job_id)
-        raise
+    start_job_thread(get_job_manager(), job_id, run, name=f"run_job_{spec.kind}_{job_id}", last_seen=queued)
 
 
 def create_kind_job(

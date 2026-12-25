@@ -17,6 +17,7 @@ import pytest
 
 import media_preview_generator.web.jobs as jobs_mod
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
+from media_preview_generator.jobs import admission
 from media_preview_generator.web.jobs import JobManager, JobStatus
 from media_preview_generator.web.settings_manager import reset_settings_manager
 
@@ -141,7 +142,6 @@ class TestFollowUpsStayWithTheirPreviewJob:
 def app(tmp_path, monkeypatch):
     """A real app (settings, jobs.db, the preview runner run inline by conftest) with one Plex server."""
     import media_preview_generator.web.job_gate as gate_mod
-    import media_preview_generator.web.routes.job_runner as jr_mod
     from media_preview_generator.web.app import create_app
 
     def reset():
@@ -149,8 +149,8 @@ def app(tmp_path, monkeypatch):
         with jobs_mod._job_lock:
             jobs_mod._job_manager = None
         gate_mod.reset_job_gate()
-        with jr_mod._inflight_lock:
-            jr_mod._inflight_jobs.clear()
+        with admission._inflight_lock:
+            admission._inflight_jobs.clear()
 
     reset()
     config_dir = tmp_path / "config"

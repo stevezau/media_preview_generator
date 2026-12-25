@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 
 from media_preview_generator.audio_jobs import runner as audio_runner
+from media_preview_generator.jobs import admission
 from media_preview_generator.loudness import job
 from media_preview_generator.markers import job_runner as markers_runner
 from media_preview_generator.processing.retry_queue import scaled_backoff_delay
@@ -66,6 +67,7 @@ def run(monkeypatch, tmp_path):
         return tracker
 
     dispatcher = MagicMock()
+    dispatcher.worker_pool._policies = None
     dispatcher.submit_items.side_effect = submit_items
     items = [ProcessableItem(canonical_path=p, server_id="", title=p) for p in ("/m/a.mkv", "/m/b.mkv")]
     for name, value in {
@@ -465,12 +467,12 @@ def test_start_merges_changed_overrides_runs_once_and_skips_a_job_in_flight(monk
     monkeypatch.setattr(audio_runner, "get_job_manager", lambda: jm)
     started = threading.Event()
     monkeypatch.setattr(job, "run_loudness_job", lambda job_id: started.set())
-    audio_runner._inflight_jobs.add("busy")
+    admission._inflight_jobs.add("busy")
     try:
         job.start_loudness_job_async("busy")
         assert not started.wait(0.2)
     finally:
-        audio_runner._inflight_jobs.discard("busy")
+        admission._inflight_jobs.discard("busy")
     job.start_loudness_job_async("j1", {"priority_hint": 1, "server_id": "plex1"})
     jm.merge_job_config.assert_called_once_with("j1", {"server_id": "plex1"})
     assert started.wait(2)
@@ -505,7 +507,7 @@ def test_a_thread_that_cant_start_raises_and_leaves_the_job_startable(monkeypatc
         threading_module.Thread.return_value.start.side_effect = RuntimeError("can't start new thread")
         with pytest.raises(RuntimeError, match="can't start new thread"):
             job.start_loudness_job_async("unstarted")
-    assert "unstarted" not in audio_runner._inflight_jobs
+    assert "unstarted" not in admission._inflight_jobs
 
     job.start_loudness_job_async("unstarted")
 

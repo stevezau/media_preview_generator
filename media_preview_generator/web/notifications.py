@@ -129,7 +129,7 @@ def _vulkan_failures() -> list[tuple[dict[str, Any], Any]]:
     try:
         gpus = list(_ensure_gpu_cache())
         checks = get_vulkan_checks(gpus, _diagnose_vulkan_environment)
-    except Exception as exc:  # noqa: BLE001 - the card still shows, with the general text
+    except Exception as exc:  # the card still shows, with the general text
         logger.debug("Couldn't check why Vulkan is unavailable for the notification: {}", exc)
         return []
     return [(gpu, check) for gpu, check in zip(gpus, checks, strict=True) if check is not None and not check.ok]

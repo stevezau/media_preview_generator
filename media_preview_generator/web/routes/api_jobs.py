@@ -2000,7 +2000,6 @@ def _build_idle_workers_from_config():
         "job_id": None,
         "current_file": "",
         "current_title": "",
-        "library_name": "",
         "progress_percent": 0,
         "speed": "0.0x",
         "remaining_time": 0.0,

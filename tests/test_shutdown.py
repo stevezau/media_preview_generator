@@ -13,9 +13,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator import shutdown
+from media_preview_generator.jobs import admission
 from media_preview_generator.jobs.worker import Worker
-from media_preview_generator.processing import set_file_result_callback
-from media_preview_generator.processing.generator import ProcessingResult, _notify_file_result, record_failure
+from media_preview_generator.processing.generator import (
+    ProcessingResult,
+    _notify_file_result,
+    record_failure,
+    set_file_result_callback,
+)
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.jobs import JobManager, JobStatus
 from media_preview_generator.web.settings_manager import reset_settings_manager
@@ -151,7 +156,6 @@ class TestPreviewJobRunnerWhileShuttingDown:
     @pytest.mark.real_job_async
     def test_job_whose_files_were_killed_by_the_stop_stays_running_and_is_revived(self, app):
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes import job_runner
         from media_preview_generator.web.routes.job_runner import _start_job_async
 
         ran = []
@@ -172,9 +176,9 @@ class TestPreviewJobRunnerWhileShuttingDown:
             _start_job_async(job.id, None)
             # Taking the id out of the in-flight set is the runner's last step, after it has handled the result.
             deadline = time.monotonic() + 10
-            while job.id in job_runner._inflight_jobs and time.monotonic() < deadline:
+            while job.id in admission._inflight_jobs and time.monotonic() < deadline:
                 time.sleep(0.02)
-            assert job.id not in job_runner._inflight_jobs, "the runner did not finish"
+            assert job.id not in admission._inflight_jobs, "the runner did not finish"
 
             assert ran
             assert jm.get_file_results(job.id) == []

@@ -115,7 +115,7 @@ def look_up(path: str, asks: Iterable[Callable[[], object]], *, timeout_s: float
             for call in calls:
                 try:
                     found = title_of(call())
-                except Exception as exc:  # noqa: BLE001 - a server's failure only costs the film its title
+                except Exception as exc:  # a server's failure only costs the film its title
                     logger.debug("Title lookup for {} failed: {}", path, type(exc).__name__)
                     continue
                 if found[0]:
@@ -129,7 +129,7 @@ def look_up(path: str, asks: Iterable[Callable[[], object]], *, timeout_s: float
     try:
         TITLE_CACHE.put(path, NO_TITLE)
         threading.Thread(target=ask_each, name="ic-title-lookup", daemon=True).start()
-    except Exception as exc:  # noqa: BLE001 - no thread, no title: the run goes on
+    except Exception as exc:  # no thread, no title: the run goes on
         _IN_FLIGHT.release()
         logger.debug("Title lookup for {} not started: {}", path, type(exc).__name__)
         return NO_TITLE

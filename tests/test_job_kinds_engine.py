@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
-from media_preview_generator.jobs.dispatcher import JobDispatcher
+from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.markers.credits.textdet_helper import CREDITS_ON_CPU_PREFIX
 from media_preview_generator.processing.generator import (
@@ -21,6 +21,8 @@ from media_preview_generator.processing.generator import (
 )
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
+
+pytest_plugins = ("tests.helpers.dispatcher",)
 
 KEYS = ("markers_published", "markers_none", "failed")
 
@@ -70,9 +72,9 @@ def _run_custom(worker, process_fn=None, *, path="/m/t.mkv", registry=None, job_
     return notify
 
 
-def test_terminal_check_outcome_never_uses_a_worker():
+def test_terminal_check_outcome_never_uses_a_worker(make_dispatcher):
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     process = MagicMock()
     handlers = KindHandlers(
         check_fn=lambda item, *, cancel_check: ItemOutcome("markers_published", "ok", [_row()]),
@@ -91,15 +93,14 @@ def test_terminal_check_outcome_never_uses_a_worker():
     assert tracker.outcome_counts == {"markers_published": 1, "markers_none": 0, "failed": 0}
     assert tracker.successful == 1
     args, kwargs = notify.call_args
-    assert args[0] == "/m/a.mkv" and args[1].value == "markers_published" and args[2] == "ok"
+    assert args[0] == "/m/a.mkv" and args[1] == "markers_published" and args[2] == "ok"
     assert args[3] == "Lookup" and kwargs["servers"] == [_row()]
     assert tracker.publishers_aggregate["s1"]["counts"] == {"markers_written": 1}
-    dispatcher.shutdown()
 
 
-def test_none_from_check_routes_item_to_worker_with_kwargs():
+def test_none_from_check_routes_item_to_worker_with_kwargs(make_dispatcher):
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     (worker,) = pool._snapshot_workers()
     seen = {}
 
@@ -170,12 +171,11 @@ def test_none_from_check_routes_item_to_worker_with_kwargs():
     assert kwargs["progress_callback"].args == (worker,)
     assert seen["phase_on_worker"] == "Detecting intro"
     assert tracker.outcome_counts["markers_none"] == 1
-    dispatcher.shutdown()
 
 
-def test_check_exception_routes_to_worker():
+def test_check_exception_routes_to_worker(make_dispatcher):
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
 
     def check(item, *, cancel_check):
         raise RuntimeError("boom")
@@ -199,13 +199,12 @@ def test_check_exception_routes_to_worker():
     assert process.call_args.args[0].canonical_path == "/m/c.mkv"
     assert tracker.outcome_counts == {"markers_published": 1, "markers_none": 0, "failed": 0}
     assert tracker.failed == 0 and tracker.successful == 1
-    dispatcher.shutdown()
 
 
 @pytest.mark.parametrize("bad", [object(), ItemOutcome("not_a_known_key", "?")])
-def test_malformed_check_outcome_counts_as_failed_and_job_completes(bad):
+def test_malformed_check_outcome_counts_as_failed_and_job_completes(bad, make_dispatcher):
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     process = MagicMock()
     handlers = KindHandlers(check_fn=lambda item, *, cancel_check: bad, process_fn=process, outcome_keys=KEYS)
     with (
@@ -219,13 +218,32 @@ def test_malformed_check_outcome_counts_as_failed_and_job_completes(bad):
     process.assert_not_called()
     assert tracker.outcome_counts == {"markers_published": 0, "markers_none": 0, "failed": 1}
     assert tracker.failed == 1 and tracker.successful == 0
-    assert notify.call_args.args[1].value == "failed"
-    dispatcher.shutdown()
+    assert notify.call_args.args[1] == "failed"
 
 
-def test_recording_error_still_completes_the_item():
+def test_a_job_cancelled_while_an_unsettled_file_is_queued_keeps_it_out(make_dispatcher):
+    """The cancel drains the queue between the check's last look at the job and its append."""
+    handlers = KindHandlers(check_fn=lambda item, *, cancel_check: None, process_fn=MagicMock(), outcome_keys=KEYS)
+    tracker = JobTracker("j1", _items(), _config(), MagicMock(), kind="intro_credits", handlers=handlers)
+    (item,) = _items("/m/a.mkv")
+
+    class CancelAfterTheGuard(threading.Event):
+        def is_set(self) -> bool:
+            seen = super().is_set()
+            if not seen and not tracker.cancelled:
+                tracker.cancel()
+            return seen
+
+    tracker.done_event = CancelAfterTheGuard()
+    make_dispatcher(WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))._run_custom_check(tracker, item)
+
+    assert tracker.cancelled
+    assert list(tracker.item_queue) == []
+
+
+def test_recording_error_still_completes_the_item(make_dispatcher):
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     # publisher_rows=5 makes list() raise inside the recording block — the item must still complete.
     handlers = KindHandlers(
         check_fn=lambda item, *, cancel_check: ItemOutcome("markers_published", "ok", 5),
@@ -242,7 +260,6 @@ def test_recording_error_still_completes_the_item():
         assert tracker.wait(timeout=10)
     assert tracker.completed == 1 and tracker.successful == 1
     assert sum(tracker.outcome_counts.values()) == 1
-    dispatcher.shutdown()
 
 
 @pytest.mark.parametrize(
@@ -250,10 +267,10 @@ def test_recording_error_still_completes_the_item():
     [[object()], [{"server_id": "s1", "status": ["unhashable"]}]],
     ids=["non_dict_row", "dict_row_the_fold_rejects"],
 )
-def test_worker_stage_bad_publisher_rows_still_complete_the_item(rows):
+def test_worker_stage_bad_publisher_rows_still_complete_the_item(rows, make_dispatcher):
     """The worker is idle once it returns, so a merge that raised before record_completion hung the job forever."""
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     handlers = KindHandlers(
         check_fn=lambda item, *, cancel_check: None,
         process_fn=lambda item, **kw: ItemOutcome("markers_published", "ok", rows),
@@ -266,12 +283,11 @@ def test_worker_stage_bad_publisher_rows_still_complete_the_item(rows):
         assert tracker.wait(timeout=10)
     assert tracker.completed == 1 and tracker.successful == 1
     assert tracker.outcome_counts == {"markers_published": 1, "markers_none": 0, "failed": 0}
-    dispatcher.shutdown()
 
 
-def test_merge_error_still_completes_the_worker_item():
+def test_merge_error_still_completes_the_worker_item(make_dispatcher):
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     handlers = KindHandlers(
         check_fn=lambda item, *, cancel_check: None,
         process_fn=lambda item, **kw: ItemOutcome("markers_published"),
@@ -283,7 +299,6 @@ def test_merge_error_still_completes_the_worker_item():
         )
         assert tracker.wait(timeout=10)
     assert tracker.completed == 1 and tracker.successful == 1
-    dispatcher.shutdown()
 
 
 def test_worker_outcome_with_unknown_key_counts_as_failed():
@@ -294,7 +309,7 @@ def test_worker_outcome_with_unknown_key_counts_as_failed():
     assert w.failed == 1 and w.completed == 0
     delta = w.last_task_outcome_delta()
     assert delta["failed"] == 1 and delta.get("mystery", 0) == 0
-    assert notify.call_args.args[1].value == "failed"
+    assert notify.call_args.args[1] == "failed"
 
 
 @pytest.mark.parametrize("kind", ["intro_credits", "previews"])
@@ -344,13 +359,13 @@ class _ThreadThatWontStart:
 
 
 @pytest.mark.parametrize("kind", ["intro_credits", "previews"])
-def test_an_item_whose_worker_cannot_start_it_fails_on_its_row_and_frees_the_worker(kind):
+def test_an_item_whose_worker_cannot_start_it_fails_on_its_row_and_frees_the_worker(kind, make_dispatcher):
     """Without a started thread the worker's own completion counted a failure with no outcome and no Files row."""
     from media_preview_generator.jobs import worker as worker_module
     from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
 
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     (worker,) = pool._snapshot_workers()
     process = MagicMock()
     handlers = None
@@ -361,7 +376,7 @@ def test_an_item_whose_worker_cannot_start_it_fails_on_its_row_and_frees_the_wor
     needs_worker = MultiServerResult(canonical_path="/m/a.mkv", status=MultiServerStatus.NEEDS_GENERATION)
     no_threads = SimpleNamespace(**{**vars(threading), "Thread": _ThreadThatWontStart})
     rows = []
-    # The job's own Files-panel callback: the row must reach this job, not the scope-less bucket.
+    # The job's own Files-panel callback: the row must reach this job.
     set_file_result_callback(lambda *row: rows.append(row), job_id="j-start")
     try:
         with (
@@ -382,12 +397,12 @@ def test_an_item_whose_worker_cannot_start_it_fails_on_its_row_and_frees_the_wor
     assert worker.is_busy is False and worker.current_task is None
 
 
-def test_while_threads_cannot_start_each_tick_fails_one_item_not_the_whole_queue():
+def test_while_threads_cannot_start_each_tick_fails_one_item_not_the_whole_queue(make_dispatcher):
     from media_preview_generator.jobs import worker as worker_module
     from media_preview_generator.jobs.dispatcher import JobTracker
 
     pool = WorkerPool(cpu_workers=2, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     tracker = JobTracker(job_id="j-limit", items=[], config=_config(), registry=MagicMock())
     tracker.total_items = 3
     tracker.item_queue.extend(_items("/m/a.mkv", "/m/b.mkv", "/m/c.mkv"))
@@ -648,15 +663,15 @@ def test_custom_item_cancel_and_fallback_failures_count_once_as_failed(
     assert w.failed == 1 and w.completed == 0
     assert w.last_task_outcome_delta()["failed"] == 1
     assert notify.call_count == 1
-    assert notify.call_args.args[1].value == "failed"
+    assert notify.call_args.args[1] == "failed"
     assert notify.call_args.args[2] == expected_message
     if cancel_requested:
         assert w.fallback_active is False
 
 
-def test_paused_kind_tracker_does_not_block_other_tracker():
+def test_paused_kind_tracker_does_not_block_other_tracker(make_dispatcher):
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     ran = []
     handlers = KindHandlers(
         check_fn=lambda item, *, cancel_check: None,
@@ -685,16 +700,15 @@ def test_paused_kind_tracker_does_not_block_other_tracker():
         paused["value"] = False
         assert t_paused.wait(timeout=10)
     assert ran == ["/m/l.mkv", "/m/p.mkv"]
-    dispatcher.shutdown()
 
 
 @pytest.mark.parametrize("kind", ["previews", "intro_credits"])
-def test_check_thread_raising_still_releases_global_and_kind_slots(kind):
+def test_check_thread_raising_still_releases_global_and_kind_slots(kind, make_dispatcher):
     """A leaked per-kind count would cap that kind below its share forever (or at zero once it hits the cap)."""
     from media_preview_generator.jobs.dispatcher import JobTracker
 
     pool = WorkerPool(cpu_workers=0, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     handlers = None
     if kind == "intro_credits":
         handlers = KindHandlers(check_fn=MagicMock(), process_fn=MagicMock(), outcome_keys=KEYS, check_share=0.5)
@@ -708,14 +722,13 @@ def test_check_thread_raising_still_releases_global_and_kind_slots(kind):
         dispatcher._run_check_and_release(tracker, tracker.check_queue[0])
     assert dispatcher._checks_in_flight == 0
     assert dispatcher._checks_by_kind == {kind: 0}
-    dispatcher.shutdown()
 
 
-def test_failed_check_thread_start_releases_slots_keeps_the_item_and_backs_off(loguru_caplog):
+def test_failed_check_thread_start_releases_slots_keeps_the_item_and_backs_off(loguru_caplog, make_dispatcher):
     from media_preview_generator.jobs.dispatcher import JobTracker
 
     pool = WorkerPool(cpu_workers=0, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     handlers = KindHandlers(
         check_fn=lambda item, *, cancel_check: ItemOutcome("markers_published"),
         process_fn=MagicMock(),
@@ -752,14 +765,13 @@ def test_failed_check_thread_start_releases_slots_keeps_the_item_and_backs_off(l
         dispatcher._submit_checks()
         assert tracker.wait(timeout=10)
     assert tracker.outcome_counts["markers_published"] == 2
-    dispatcher.shutdown()
 
 
-def test_no_file_is_handed_to_a_worker_while_check_threads_cannot_start():
+def test_no_file_is_handed_to_a_worker_while_check_threads_cannot_start(make_dispatcher):
     from media_preview_generator.jobs.dispatcher import JobTracker
 
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     progress = MagicMock()
     tracker = JobTracker("jt", [], _config(), MagicMock(), callbacks={"progress_callback": progress})
     tracker.total_items = 1
@@ -799,11 +811,11 @@ def test_no_file_is_handed_to_a_worker_while_check_threads_cannot_start():
     ids=["revived", "none", "empty"],
 )
 def test_counts_carried_from_before_a_restart_show_in_live_progress_and_the_result(
-    carried, expected_total, expected_outcome
+    carried, expected_total, expected_outcome, make_dispatcher
 ):
     # A revived job's "x/y" and breakdown must not jump when it completes.
     pool = WorkerPool(cpu_workers=0, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     handlers = KindHandlers(
         check_fn=lambda item, *, cancel_check: ItemOutcome("markers_published"),
         process_fn=MagicMock(),
@@ -840,15 +852,14 @@ def test_counts_carried_from_before_a_restart_show_in_live_progress_and_the_resu
         "cancelled": False,
         "outcome": expected_outcome,
     }
-    dispatcher.shutdown()
 
 
-def test_kind_check_share_caps_in_flight_checks_and_leaves_room_for_previews():
+def test_kind_check_share_caps_in_flight_checks_and_leaves_room_for_previews(make_dispatcher):
     """Online lookups can sleep on rate limits inside check_fn; a backfill must not fill every checking thread."""
     from tests.conftest import _ms
 
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     release = threading.Event()
     lock = threading.Lock()
     in_flight = []
@@ -896,12 +907,12 @@ def test_kind_check_share_caps_in_flight_checks_and_leaves_room_for_previews():
     assert t_ic.outcome_counts["markers_published"] == 6
 
 
-def test_capped_kinds_together_leave_a_quarter_of_the_threads_for_previews():
+def test_capped_kinds_together_leave_a_quarter_of_the_threads_for_previews(make_dispatcher):
     """Intro & Credits and loudness at half each would fill every checking thread; together they stop at 3/4."""
     from tests.conftest import _ms
 
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     release = threading.Event()
     lock = threading.Lock()
     in_flight: dict[str, int] = {"ic": 0, "loud": 0}
@@ -966,11 +977,11 @@ def test_capped_kinds_together_leave_a_quarter_of_the_threads_for_previews():
     assert peak["total"] == 6
 
 
-def test_previews_tracker_without_handlers_still_calls_process_canonical_path_with_same_kwargs():
+def test_previews_tracker_without_handlers_still_calls_process_canonical_path_with_same_kwargs(make_dispatcher):
     from tests.conftest import _ms
 
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     calls = []
 
     def pcp(**kwargs):
@@ -986,7 +997,6 @@ def test_previews_tracker_without_handlers_still_calls_process_canonical_path_wi
     assert tracker.kind == "previews" and tracker.handlers is None
     assert calls[0]["check_only"] is True and calls[0]["canonical_path"] == "/m/x.mkv"
     assert calls[0]["server_id_filter"] is None and calls[0]["gpu"] is None
-    dispatcher.shutdown()
 
 
 @pytest.mark.parametrize(
@@ -998,12 +1008,12 @@ def test_previews_tracker_without_handlers_still_calls_process_canonical_path_wi
     ],
     ids=["intro-credits", "previews"],
 )  # fmt: skip
-def test_the_periodic_banner_says_what_each_completion_says(handlers, checking):
+def test_the_periodic_banner_says_what_each_completion_says(handlers, checking, make_dispatcher):
     """The 3 s progress emit and each completion's emit give the job banner one text, not two taking turns."""
     from media_preview_generator.jobs.dispatcher import JobTracker
 
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
+    dispatcher = make_dispatcher(pool)
     messages = []
     tracker = JobTracker(
         job_id="banner",
@@ -1028,4 +1038,3 @@ def test_the_periodic_banner_says_what_each_completion_says(handlers, checking):
         tracker._last_progress_update = 0.0
         dispatcher._emit_progress_updates()
     assert messages == ["Waiting for a free worker", checking, checking, "1/3 completed"]
-    dispatcher.shutdown()

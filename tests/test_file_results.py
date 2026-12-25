@@ -191,7 +191,7 @@ class TestFileResultCallback:
     """set_file_result_callback and _notify_file_result wiring."""
 
     def test_callback_gets_the_path_outcome_reason_worker_and_servers(self):
-        from media_preview_generator.processing import (
+        from media_preview_generator.processing.generator import (
             ProcessingResult,
             _notify_file_result,
             failure_scope,
@@ -215,7 +215,7 @@ class TestFileResultCallback:
         ]
 
     def test_callback_cleared(self):
-        from media_preview_generator.processing import (
+        from media_preview_generator.processing.generator import (
             ProcessingResult,
             _notify_file_result,
             failure_scope,
@@ -239,7 +239,7 @@ class TestFileResultCallback:
         """
         from unittest.mock import MagicMock
 
-        from media_preview_generator.processing import (
+        from media_preview_generator.processing.generator import (
             ProcessingResult,
             _notify_file_result,
             failure_scope,
@@ -279,7 +279,7 @@ class TestFileResultCallbackConcurrency:
         associated with the *current* thread's scope — not a single
         shared global.
         """
-        from media_preview_generator.processing import (
+        from media_preview_generator.processing.generator import (
             ProcessingResult,
             _notify_file_result,
             failure_scope,
@@ -314,7 +314,7 @@ class TestFileResultCallbackConcurrency:
         installs its callback, then clears it on exit, job A's callback
         must still fire for the remainder of job A's run.
         """
-        from media_preview_generator.processing import (
+        from media_preview_generator.processing.generator import (
             ProcessingResult,
             _notify_file_result,
             failure_scope,
@@ -346,7 +346,7 @@ class TestFileResultCallbackConcurrency:
         """Two threads whose ``failure_scope`` blocks are open at the same time each reach their own callback."""
         import threading
 
-        from media_preview_generator.processing import (
+        from media_preview_generator.processing.generator import (
             ProcessingResult,
             _notify_file_result,
             failure_scope,
@@ -893,6 +893,18 @@ class TestFileResultsCap:
         rows = after.get_file_results(job.id)
         assert [r["file"] for r in rows if r["file"]][4:] == ["/g2.mkv", "/f2.mkv"]
         assert [r["outcome"] for r in rows if not r["file"]] == ["truncated:generated"]
+
+    def test_rows_that_cannot_be_written_are_one_warning_per_job(self, jm, loguru_caplog):
+        jobs = [jm.create_job(library_name=name) for name in ("A", "B")]
+        for job in jobs:
+            os.makedirs(jm._file_results_path(job.id))  # a folder where the file goes: every append fails
+
+        for job in jobs:
+            for name in ("one", "two"):
+                jm.record_file_result(job.id, f"/media/{name}.mkv", "generated")
+
+        warnings = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
+        assert [job.id for line in warnings for job in jobs if job.id in line] == [job.id for job in jobs], warnings
 
 
 class TestFileResultsAPI:

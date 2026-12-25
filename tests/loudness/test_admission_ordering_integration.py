@@ -7,6 +7,7 @@ import pytest
 from flask import Flask
 
 from media_preview_generator.audio_jobs import runner as audio_runner
+from media_preview_generator.jobs import admission
 from media_preview_generator.jobs import dispatcher as dispatcher_module
 from media_preview_generator.loudness import job
 from media_preview_generator.loudness.job import start_loudness_job_async
@@ -299,11 +300,11 @@ def test_failed_async_thread_start_releases_ownership_and_allows_retry(lifecycle
         local.setattr(audio_runner.threading, "Thread", lambda **kwargs: SimpleNamespace(start=fail_start))
         with pytest.raises(RuntimeError, match="simulated thread start failure"):
             start_loudness_job_async(entry.id)
-    assert entry.id not in audio_runner._inflight_jobs
+    assert entry.id not in admission._inflight_jobs
     assert not gate.has_request(entry.id)
     assert gate.snapshot() == (0, 0, job_gate.STARTUP_SLOTS)
     start_loudness_job_async(entry.id)
-    _wait_until(lambda: entry.id not in audio_runner._inflight_jobs)
+    _wait_until(lambda: entry.id not in admission._inflight_jobs)
     assert entry.status is JobStatus.COMPLETED
     assert lifecycle.analyses == [(source, 1)]
     assert gate.snapshot() == (0, 0, job_gate.STARTUP_SLOTS)

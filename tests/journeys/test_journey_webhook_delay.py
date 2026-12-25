@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.jobs import admission
 from media_preview_generator.web import jobs
 from media_preview_generator.web import webhooks as wh
 from media_preview_generator.web.app import _requeue_interrupted_on_startup
@@ -217,10 +218,10 @@ def test_next_start_after_lookup_failure_preserves_pending_deadline(delay_flow) 
     with patch.object(manager, "get_job", side_effect=fail_once):
         job_runner._start_job_async(job.id, None)
         flow.run.assert_not_called()
-        assert job.id not in job_runner._inflight_jobs
+        assert job.id not in admission._inflight_jobs
         job_runner._start_job_async(job.id, None)
     flow.run.assert_not_called()
-    assert job.id not in job_runner._inflight_jobs
+    assert job.id not in admission._inflight_jobs
     assert job.status == jobs.JobStatus.PENDING
     assert job.config["webhook_fire_at"] == deadline
     assert not timer.cancelled

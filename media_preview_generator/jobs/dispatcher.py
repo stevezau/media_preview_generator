@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast, overload
 from loguru import logger
 
 from ..config import Config
-from ..job_kinds import JOB_KIND_PREVIEWS, ItemOutcome, KindHandlers, normalize_outcome, outcome_value
+from ..job_kinds import JOB_KIND_PREVIEWS, ItemOutcome, KindHandlers, normalize_outcome
 from ..nodes.executor import REQUEUE_NODE_NOT_STARTED, REQUEUE_NODE_UNAVAILABLE, NodeRequeue
 from ..processing.generator import CodecNotSupportedError, ProcessingResult
 from ..web.jobs import PRIORITY_NORMAL
@@ -413,7 +413,7 @@ class JobTracker:
         if not self.progress_callback:
             return
         with self._progress_emit_lock:
-            now = time.time()
+            now = time.monotonic()
             if not force and now - self._last_progress_update < min_interval:
                 return
             # The counts lock is released before the callback runs: a callback is free to read the tracker.
@@ -582,7 +582,7 @@ class JobTracker:
             logger.warning("Could not save the per-server results of job {}: {}", self.job_id, exc)
 
     def _publish_file_result(
-        self, path: str, outcome: ProcessingResult, reason: str, worker_name: str, rows: list[dict]
+        self, path: str, outcome: ProcessingResult | str, reason: str, worker_name: str, rows: list[dict]
     ) -> None:
         """Save a checked file's per-server totals and its Files-panel row. Never raises.
 
@@ -596,10 +596,7 @@ class JobTracker:
         from ..processing.generator import _notify_file_result
 
         self.fold_publishers(rows)
-        try:
-            _notify_file_result(path, outcome, reason, worker_name, servers=rows)
-        except Exception as exc:
-            logger.warning("Could not record the file result of {}: {}", path, exc)
+        _notify_file_result(path, outcome, reason, worker_name, servers=rows)
 
     def record_check_result(self, item: "ProcessableItem", result: "MultiServerResult") -> None:
         """Record an item decided by the checking stage (no processing worker).
@@ -690,7 +687,7 @@ class JobTracker:
                 )
             self._publish_file_result(
                 item.canonical_path,
-                cast(ProcessingResult, outcome_value(valid.outcome_key)),
+                valid.outcome_key,
                 valid.message,
                 label,
                 rows,
@@ -1734,7 +1731,6 @@ class JobDispatcher:
                             tracker.registry,
                             progress_callback=progress_callback,
                             job_id=tracker.job_id,
-                            library_name="",
                             cancel_check=tracker.is_cancelled,
                             pause_check=tracker.freeze_check,
                             process_fn=tracker.handlers.process_fn if tracker.handlers else None,
@@ -1854,19 +1850,15 @@ class JobDispatcher:
             _forget_file_limits(tracker, item.canonical_path)
         with tracker._counts_lock:
             tracker.outcome_counts[failed] = tracker.outcome_counts.get(failed, 0) + 1
-        try:
-            with failure_scope(tracker.job_id):
-                _notify_file_result(item.canonical_path, ProcessingResult.FAILED, reason, worker_display_name)
-        except Exception as notify_exc:
-            logger.warning("Could not record the failure of {}: {}", item.canonical_path, notify_exc)
-        finally:
-            tracker.record_completion(
-                False,
-                worker_display_name,
-                getattr(item, "title", "") or item.canonical_path,
-                canonical_path=item.canonical_path,
-                node_failure=reason if node_failure else "",
-            )
+        with failure_scope(tracker.job_id):
+            _notify_file_result(item.canonical_path, ProcessingResult.FAILED, reason, worker_display_name)
+        tracker.record_completion(
+            False,
+            worker_display_name,
+            getattr(item, "title", "") or item.canonical_path,
+            canonical_path=item.canonical_path,
+            node_failure=reason if node_failure else "",
+        )
 
     def _get_next_check_item(self) -> "tuple[JobTracker, ProcessableItem] | None":
         """Pick the next item to CHECK, priority-aware, skipping paused jobs.
@@ -2045,7 +2037,7 @@ class JobDispatcher:
         # ``_notify_file_result`` rows + ``record_failure`` to this job — the
         # processing worker wraps process_canonical_path the same way
         # (worker.py). Without it, a checked item's Files-panel row + any
-        # failure land in the anonymous "" bucket and are dropped.
+        # failure belong to no job and are dropped.
         with failure_scope(tracker.job_id):
             try:
                 result = process_canonical_path(
@@ -2434,7 +2426,6 @@ class JobDispatcher:
                 job_id = worker.current_job_id if has_task else None
                 current_file = worker.current_task if has_task else ""
                 current_title = worker.media_title if has_task else ""
-                library_name = worker.library_name if has_task else ""
                 ffmpeg_started = worker.ffmpeg_started if has_task else False
                 current_phase = worker.current_phase if has_task else ""
                 group_id, group_name, group_resource = worker.group_id, worker.group_name, worker.group_resource
@@ -2483,7 +2474,6 @@ class JobDispatcher:
                     "job_id": job_id,
                     "current_file": current_file,
                     "current_title": current_title,
-                    "library_name": library_name,
                     "progress_percent": (progress_data["progress_percent"] if has_task else 0),
                     "speed": progress_data["speed"] if has_task else "0.0x",
                     "remaining_time": (progress_data["remaining_time"] if has_task else 0.0),
@@ -2519,8 +2509,8 @@ class JobDispatcher:
                 if not still_referenced:
                     tracker = self._trackers[jid]
                     if tracker._done_at is None:
-                        tracker._done_at = time.time()
-                    elif time.time() - tracker._done_at > 60:
+                        tracker._done_at = time.monotonic()
+                    elif time.monotonic() - tracker._done_at > 60:
                         del self._trackers[jid]
 
     def _all_idle(self) -> bool:
@@ -2622,6 +2612,8 @@ def get_or_create_dispatcher(config: Config, selected_gpus: list) -> JobDispatch
             )
     if created:
         existing.worker_pool.log_created()
+    else:
+        logger.info("Using the running worker pool ({})", existing.worker_pool.size_summary())
     return existing
 
 

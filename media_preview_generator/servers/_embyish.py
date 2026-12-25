@@ -396,7 +396,7 @@ class EmbyApiClient(MediaServer):
             response = self._request("GET", "/Items", params=params)
             response.raise_for_status()
             payload = response.json()
-        except Exception as exc:  # noqa: BLE001 — protocol contract is "empty list on failure"
+        except Exception as exc:  # protocol contract is "empty list on failure"
             logger.warning(
                 "Could not query /Items on {} server {!r} ({}: {}). "
                 "Returning empty list: verify the server is reachable and the token is valid.",
@@ -625,7 +625,7 @@ class EmbyApiClient(MediaServer):
             data = response.json()
             if not isinstance(data, dict):
                 raise ValueError("the answer isn't an object")
-        except Exception as exc:  # noqa: BLE001 — degrade to primary-only on any error
+        except Exception as exc:  # degrade to primary-only on any error
             logger.warning(
                 "Could not read the versions of {} item {} on server {!r} ({}: {}). "
                 "Only its main version is used this time.",

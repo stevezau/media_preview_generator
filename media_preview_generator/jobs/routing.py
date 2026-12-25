@@ -164,7 +164,7 @@ def file_requirement(path: str, config: Any) -> Requirement | None:
     Returns:
         The reasons of every rule that matched, needed if any ``NEEDS`` rule matched; None when none did.
     """
-    states = rule_states(getattr(config, "routing_rules", None))
+    states = rule_states(config.routing_rules)
     enabled = [rule for rule in RULES if states[rule.id]]
     if not enabled:
         return None

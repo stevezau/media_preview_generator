@@ -1,16 +1,6 @@
-"""Regression: a manual/webhook job pointed at a *folder* must expand the
-folder into the video files inside it before dispatch.
+"""A manual or webhook job pointed at a folder runs one item per video file inside it (#266).
 
-Issue #266: a user ran Manual Generation against a TV show folder
-(``…/Ben 10 (2005)``) instead of a single file. The unified dispatch engine
-(introduced in #243) builds ``ProcessableItem``s directly and never called
-``_expand_directory_to_media_files`` — that helper only ran in the legacy
-webhook path (since removed). So the folder reached
-``process_canonical_path`` as-is, failed ``os.path.isfile`` and was reported
-as "Source video file is missing on disk", then retried forever.
-
-These tests pin the wiring: ``_run_webhook_paths_phase`` must turn a folder
-into one dispatch item per contained video file.
+A folder handed to ``process_canonical_path`` as it is would be reported as a missing source file.
 """
 
 from __future__ import annotations

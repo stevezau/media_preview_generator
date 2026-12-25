@@ -11,12 +11,12 @@ from media_preview_generator.processing import get_processor_for
 from media_preview_generator.servers import EmbyServer, JellyfinServer, PlexServer
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
-VENDOR_ROUTES = [("plex", "single"), ("plex", "multi"), ("emby", "multi"), ("jellyfin", "multi")]
+VENDORS = ["plex", "emby", "jellyfin"]
 LISTED_ITEMS = 8  # paths the three fake libraries hold before any filter
 
 
 def _full_scan(
-    monkeypatch: pytest.MonkeyPatch, vendor: str, route: str, config: SimpleNamespace
+    monkeypatch: pytest.MonkeyPatch, vendor: str, config: SimpleNamespace
 ) -> tuple[list, list[tuple], MagicMock, dict]:
     """Run a full scan of three fake libraries through the real adapter of ``vendor``.
 
@@ -133,25 +133,12 @@ def _full_scan(
     log = MagicMock()
     monkeypatch.setattr("media_preview_generator.processing._shared.logger.info", log)
     dispatch = MagicMock(return_value={"completed": 4, "failed": 0, "cancelled": False})
-    if route == "single":
-        counts = {"processed": 0, "successful": 0, "failed": 0, "cancelled": False}
-        assert orchestrator._run_plex_full_scan_phase(
-            config,
-            registry,
-            dispatch_items=dispatch,
-            progress_callback=None,
-            cancel_check=None,
-            totals=counts,
-            aggregate_outcome={},
-        )
-        items = dispatch.call_args.args[0] if dispatch.called else []
-    else:
-        monkeypatch.setattr(orchestrator, "_build_multi_server_registry", lambda: registry)
-        monkeypatch.setattr(orchestrator, "_dispatch_processable_items", dispatch)
-        warnings = []
-        counts = orchestrator._run_full_scan_multi_server(config, selected_gpus=[], warnings_out=warnings)
-        assert warnings == []
-        items = [item for cfg, item in dispatch.call_args.args[0]] if dispatch.called else []
+    monkeypatch.setattr(orchestrator, "_build_multi_server_registry", lambda config: registry)
+    monkeypatch.setattr(orchestrator, "_dispatch_processable_items", dispatch)
+    warnings = []
+    counts = orchestrator._run_full_scan_multi_server(config, selected_gpus=[], warnings_out=warnings)
+    assert warnings == []
+    items = [item for cfg, item in dispatch.call_args.args[0]] if dispatch.called else []
     summaries = [call.args for call in log.call_args_list if call.args and str(call.args[0]).startswith("Filters kept")]
     return items, summaries, dispatch, counts
 
@@ -161,9 +148,9 @@ def _filters(**overrides: object) -> SimpleNamespace:
     return SimpleNamespace(**{**values, **overrides})
 
 
-@pytest.mark.parametrize(("vendor", "route"), VENDOR_ROUTES)
-def test_filters_reach_real_adapters_before_dispatch(monkeypatch: pytest.MonkeyPatch, vendor: str, route: str) -> None:
-    items, summaries, _dispatch, _counts = _full_scan(monkeypatch, vendor, route, _filters())
+@pytest.mark.parametrize("vendor", VENDORS)
+def test_filters_reach_real_adapters_before_dispatch(monkeypatch: pytest.MonkeyPatch, vendor: str) -> None:
+    items, summaries, _dispatch, _counts = _full_scan(monkeypatch, vendor, _filters())
 
     expected = ["/local/film.mkv", "/local/film-4k.mkv", "/local/b2.mkv", "/local/a2-other-library.mkv"]
     assert [item.canonical_path for item in items] == expected
@@ -172,20 +159,15 @@ def test_filters_reach_real_adapters_before_dispatch(monkeypatch: pytest.MonkeyP
     assert sum(args[2] for args in summaries) == LISTED_ITEMS - len(expected)
 
 
-@pytest.mark.parametrize(("vendor", "route"), VENDOR_ROUTES)
-def test_a_filter_that_matches_nothing_dispatches_nothing(
-    monkeypatch: pytest.MonkeyPatch, vendor: str, route: str
-) -> None:
+@pytest.mark.parametrize("vendor", VENDORS)
+def test_a_filter_that_matches_nothing_dispatches_nothing(monkeypatch: pytest.MonkeyPatch, vendor: str) -> None:
     config = _filters(added_filter="date_range", added_from="9999-12-31", added_to="9999-12-31")
 
-    items, summaries, dispatch, counts = _full_scan(monkeypatch, vendor, route, config)
+    items, summaries, dispatch, counts = _full_scan(monkeypatch, vendor, config)
 
     assert items == []
     dispatch.assert_not_called()
-    if route == "single":
-        assert counts["processed"] == counts["failed"] == 0
-    else:
-        assert all(value == 0 for value in counts.values())
+    assert all(value == 0 for value in counts.values())
     assert len(summaries) == 3
     assert sum(args[1] for args in summaries) == 0
     assert sum(args[2] for args in summaries) == LISTED_ITEMS
@@ -198,7 +180,7 @@ def test_relative_cutoff_is_shared_across_servers_and_fresh_for_each_run(monkeyp
     ]
     registry = MagicMock()
     registry.configs.return_value = servers
-    monkeypatch.setattr(orchestrator, "_build_multi_server_registry", lambda: registry)
+    monkeypatch.setattr(orchestrator, "_build_multi_server_registry", lambda config: registry)
     snapshots = []
     processor = MagicMock()
 
@@ -224,7 +206,7 @@ def test_recently_added_automation_does_not_apply_full_scan_filters(monkeypatch:
     server = ServerConfig(id="server", type=ServerType.JELLYFIN, name="Test", enabled=True, url="http://test", auth={})
     registry = MagicMock()
     registry.configs.return_value = [server]
-    monkeypatch.setattr(orchestrator, "_build_multi_server_registry", lambda: registry)
+    monkeypatch.setattr(orchestrator, "_build_multi_server_registry", lambda config: registry)
     processor = MagicMock()
     media = ProcessableItem(canonical_path="/media/old-season.mkv", server_id="server")
     processor.scan_recently_added.return_value = iter([media])

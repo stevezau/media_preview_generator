@@ -22,23 +22,16 @@ from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
 from media_preview_generator.jobs.group_runtime import capacity_wait_message, initial_pool_sizes, refresh_worker_groups
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.processing.types import ProcessableItem
+from tests.helpers.worker_groups import group, member
 
 GPU = [("cuda", "cuda:0", {"name": "Test GPU", "workers": 2, "ffmpeg_threads": 2})]
 
 
-def group(gid, count=1, *, resource="cpu", kinds=None, enabled=True):
-    return {
-        "id": gid,
-        "name": gid,
-        "enabled": enabled,
-        "resource": resource,
-        "device": None if resource == "cpu" else "cuda:0",
-        "count": count,
-        "job_types": kinds or ["previews", "intro_credits", "loudness"]
-        if resource == "cpu"
-        else kinds or ["previews", "intro_credits"],
-        "availability": {"mode": "always", "windows": []},
-    }
+def one_device_group(gid, count=1, *, resource="cpu", kinds=None, enabled=True):
+    """A group of one device, this app's CPU or its test GPU, taking every job type that device can."""
+    every_kind = ["previews", "intro_credits"] + (["loudness"] if resource == "cpu" else [])
+    device = None if resource == "cpu" else "cuda:0"
+    return group(gid, member("m1", resource, device, count, kinds or every_kind), enabled=enabled)
 
 
 def item(name):
@@ -55,17 +48,17 @@ def wait_until(predicate):
 
 def test_group_scale_down_never_retires_other_cpu_group():
     pool = WorkerPool(0, 0, [])
-    pool.reconcile_groups([group("a", 2), group("b")], [])
+    pool.reconcile_groups([one_device_group("a", 2), one_device_group("b")], [])
     a = [w for w in pool.workers if w.group_id == "a"]
     b = next(w for w in pool.workers if w.group_id == "b")
     a[0].is_busy = True
-    pool.reconcile_groups([group("a"), group("b")], [])
+    pool.reconcile_groups([one_device_group("a"), one_device_group("b")], [])
     assert a[0] in pool.workers and not a[0]._pending_removal
     assert a[1] not in pool.workers
     assert b in pool.workers
-    pool.reconcile_groups([group("a", enabled=False), group("b")], [])
+    pool.reconcile_groups([one_device_group("a", enabled=False), one_device_group("b")], [])
     assert a[0]._pending_removal and b.is_available()
-    pool.reconcile_groups([group("a"), group("b")], [])
+    pool.reconcile_groups([one_device_group("a"), one_device_group("b")], [])
     assert a[0] in pool.workers and not a[0]._pending_removal
     assert len(pool.workers) == 2
 
@@ -73,11 +66,11 @@ def test_group_scale_down_never_retires_other_cpu_group():
 @pytest.mark.parametrize("resource", ["cpu", "gpu"])
 def test_closed_group_draining_uses_replacement_resource_budget(resource):
     pool = WorkerPool(0, 0, GPU)
-    pool.reconcile_groups([group("old", 2, resource=resource)], GPU)
+    pool.reconcile_groups([one_device_group("old", 2, resource=resource)], GPU)
     old = list(pool.workers)
     for worker in old:
         worker.is_busy = True
-    pool.reconcile_groups([group("new", 2, resource=resource)], GPU)
+    pool.reconcile_groups([one_device_group("new", 2, resource=resource)], GPU)
     assert all(w._pending_removal for w in old)
     assert pool._find_available_worker(kind="previews", claim=True) is None
     old[0].is_busy = False
@@ -90,10 +83,10 @@ def test_closed_group_draining_uses_replacement_resource_budget(resource):
 
 def test_changed_resource_keeps_busy_slot_ownership():
     pool = WorkerPool(0, 0, GPU)
-    pool.reconcile_groups([group("work")], GPU)
+    pool.reconcile_groups([one_device_group("work")], GPU)
     old = pool.workers[0]
     old.is_busy = True
-    pool.reconcile_groups([group("work", resource="gpu")], GPU)
+    pool.reconcile_groups([one_device_group("work", resource="gpu")], GPU)
     assert old.group_resource == "cpu" and old._pending_removal
     gpu = pool._find_available_worker(kind="previews", claim=True)
     assert gpu.group_resource == "gpu:cuda:0"
@@ -102,7 +95,7 @@ def test_changed_resource_keeps_busy_slot_ownership():
 
 def test_gpu_only_never_assigns_loudness_and_skips_incompatible_head():
     pool = WorkerPool(0, 0, GPU)
-    pool.reconcile_groups([group("video", resource="gpu")], GPU)
+    pool.reconcile_groups([one_device_group("video", resource="gpu")], GPU)
     dispatcher = JobDispatcher(pool)
     taken = []
     release = threading.Event()
@@ -130,6 +123,24 @@ def test_gpu_only_never_assigns_loudness_and_skips_incompatible_head():
                 worker.current_thread.join(3)
         dispatcher._check_completions()
     assert dispatcher._trackers["second"].successful == 1
+
+
+def test_a_parked_job_starts_no_new_check_when_a_group_for_it_is_open():
+    """A group can open again while the parked job's running files drain; it must still hand over its queue."""
+    pool = WorkerPool(0, 0, [])
+    pool.reconcile_groups([one_device_group("video", kinds=["previews"])], [])
+    dispatcher = JobDispatcher(pool)
+    tracker = JobTracker("job", [], SimpleNamespace(), None)
+    tracker.check_queue.extend([item("a"), item("b")])
+    dispatcher._trackers["job"] = tracker
+
+    assert dispatcher.request_park("job")
+
+    assert pool.has_capacity_for(tracker.kind)
+    assert dispatcher._get_next_check_item() is None
+    assert list(tracker.check_queue) == [item("a"), item("b")]
+    assert tracker.active_checks == 0
+    assert dispatcher.park_snapshot("job")["items"] == [item_descriptor(item("a")), item_descriptor(item("b"))]
 
 
 def test_park_waits_for_check_callback_and_does_not_count_unfinished_as_failed(tmp_path):
@@ -196,7 +207,9 @@ def test_restored_tracker_keeps_success_failure_counts_without_repeating_finishe
 
 def test_a_new_pool_is_numbered_from_the_groups_alone(monkeypatch):
     monkeypatch.setattr("media_preview_generator.web.settings_manager.peek_settings_manager", lambda: None)
-    config = SimpleNamespace(gpu_threads=0, cpu_threads=2, worker_groups=[group("audio", count=2, kinds=["loudness"])])
+    config = SimpleNamespace(
+        gpu_threads=0, cpu_threads=2, worker_groups=[one_device_group("audio", count=2, kinds=["loudness"])]
+    )
 
     pool = WorkerPool(selected_gpus=[], **initial_pool_sizes(config, []))
     refresh_worker_groups(pool, config, [], force=True)
@@ -216,7 +229,7 @@ def test_a_new_pool_without_groups_is_sized_by_the_worker_counts(monkeypatch, se
 
 def test_a_lifted_park_is_picked_again():
     pool = WorkerPool(0, 0, [])
-    pool.reconcile_groups([group("audio", kinds=["loudness"])], [])
+    pool.reconcile_groups([one_device_group("audio", kinds=["loudness"])], [])
     dispatcher = JobDispatcher(pool)
     tracker = JobTracker("job", [item("a")], MagicMock(), MagicMock(), kind="loudness")
     dispatcher._trackers["job"] = tracker
@@ -255,18 +268,18 @@ def test_checkpoint_rejects_foreign_reference(tmp_path):
 def test_capability_and_policy_matrix(kind, resource):
     pool = WorkerPool(0, 0, GPU)
     allowed = ["previews", "intro_credits", "loudness"]
-    pool.reconcile_groups([group("one", resource=resource, kinds=allowed)], GPU)
+    pool.reconcile_groups([one_device_group("one", resource=resource, kinds=allowed)], GPU)
     worker = pool._find_available_worker(kind=kind, claim=True)
     assert (worker is not None) == (kind != "loudness" or resource == "cpu")
     if worker:
         worker.is_busy = False
-    pool.reconcile_groups([group("one", resource=resource, kinds=["intro_credits"])], GPU)
+    pool.reconcile_groups([one_device_group("one", resource=resource, kinds=["intro_credits"])], GPU)
     assert (pool._find_available_worker(kind=kind, claim=True) is not None) == (kind == "intro_credits")
 
 
 def test_no_eligible_groups_do_not_begin_checking():
     pool = WorkerPool(0, 0, GPU)
-    pool.reconcile_groups([group("video", resource="gpu")], GPU)
+    pool.reconcile_groups([one_device_group("video", resource="gpu")], GPU)
     dispatcher = JobDispatcher(pool)
     tracker = JobTracker("audio", [item("a")], SimpleNamespace(), None, kind="loudness")
     dispatcher._trackers["audio"] = tracker
@@ -277,10 +290,10 @@ def test_no_eligible_groups_do_not_begin_checking():
 
 def test_resource_capacity_counts_draining_only_once():
     pool = WorkerPool(0, 0, [])
-    pool.reconcile_groups([group("old", 2)], [])
+    pool.reconcile_groups([one_device_group("old", 2)], [])
     for w in pool.workers:
         w.is_busy = True
-    pool.reconcile_groups([group("new", 2)], [])
+    pool.reconcile_groups([one_device_group("new", 2)], [])
     assert pool.capacity_for("loudness")["available"] == 0
     pool.workers[0].is_busy = False
     pool._apply_deferred_removals()
@@ -291,13 +304,13 @@ def test_resource_capacity_counts_draining_only_once():
 def test_current_settings_override_stale_group_config(monkeypatch):
     from media_preview_generator.jobs.group_runtime import refresh_worker_groups
 
-    settings = SimpleNamespace(worker_groups=[group("saved", kinds=["loudness"])])
+    settings = SimpleNamespace(worker_groups=[one_device_group("saved", kinds=["loudness"])])
     settings.get = lambda key: settings.worker_groups if key == "worker_groups" else None
     settings.locked = nullcontext
     settings.worker_groups_revision = 0
     monkeypatch.setattr("media_preview_generator.web.settings_manager.peek_settings_manager", lambda: settings)
     pool = WorkerPool(0, 0, [])
-    stale = SimpleNamespace(worker_groups=[group("old", 4)])
+    stale = SimpleNamespace(worker_groups=[one_device_group("old", 4)])
     assert refresh_worker_groups(pool, stale, [], force=True)
     assert [w.group_id for w in pool.workers] == ["saved"]
     settings.worker_groups = []
@@ -320,8 +333,8 @@ def test_weekly_closure_retires_exact_slots_and_reopen_reuses_busy(monkeypatch):
 
     monkeypatch.setattr(policy, "datetime", Clock)
     monkeypatch.setenv("TZ", "UTC")
-    early = group("early")
-    late = group("late")
+    early = one_device_group("early")
+    late = one_device_group("late")
     early["availability"] = {"mode": "scheduled", "windows": [{"days": [0], "start": "22:00", "end": "23:00"}]}
     late["availability"] = {"mode": "scheduled", "windows": [{"days": [0], "start": "23:00", "end": "07:00"}]}
     pool = WorkerPool(0, 0, [])
@@ -380,7 +393,7 @@ def test_a_folder_that_refuses_to_sync_still_takes_a_checkpoint(tmp_path, monkey
 
 def test_park_drains_active_failure_then_restores_remaining_work(tmp_path):
     pool = WorkerPool(0, 0, [])
-    pool.reconcile_groups([group("audio", kinds=["loudness"])], [])
+    pool.reconcile_groups([one_device_group("audio", kinds=["loudness"])], [])
     dispatcher = JobDispatcher(pool)
     entered = threading.Event()
     finish = threading.Event()
@@ -436,18 +449,18 @@ def test_invalid_checkpoint_counters_are_not_restored(tmp_path, bad):
 
 def test_stale_policy_revision_cannot_undo_newer_saved_count():
     pool = WorkerPool(0, 0, [])
-    pool.reconcile_groups([group("cpu", 3)], [], revision=5)
+    pool.reconcile_groups([one_device_group("cpu", 3)], [], revision=5)
     current = list(pool.workers)
-    pool.reconcile_groups([group("cpu")], [], revision=4)
+    pool.reconcile_groups([one_device_group("cpu")], [], revision=4)
     assert pool.workers == current
     assert pool.capacity_for("loudness")["open"] == 3
-    pool.reconcile_groups([group("cpu", 2)], [], revision=6)
+    pool.reconcile_groups([one_device_group("cpu", 2)], [], revision=6)
     assert len(pool.workers) == 2
 
 
 def test_periodic_policy_refresh_preserves_current_hardware_selection():
     pool = WorkerPool(0, 0, [])
-    groups = [group("gpu", resource="gpu")]
+    groups = [one_device_group("gpu", resource="gpu")]
     pool.reconcile_groups(groups, [], revision=2)
     assert pool.capacity_for("previews")["reason"] == "hardware"
     pool.reconcile_groups(groups, GPU, revision=2)
@@ -467,7 +480,7 @@ def test_preview_continuation_uses_only_unfinished_descriptors_and_exact_account
     # delivery. The saved owner was removed during downtime, so its remaining
     # file now settles through the actual no-owner path without external I/O.
     settings = settings_manager.SettingsManager(tmp_path)
-    settings.update({"media_servers": [], "worker_groups": [group("cpu")]})
+    settings.update({"media_servers": [], "worker_groups": [one_device_group("cpu")]})
     monkeypatch.setattr(settings_manager, "_settings_manager", settings)
     outcomes = {r.value: 0 for r in ProcessingResult}
     outcomes["generated"] = 5001  # Files-panel history's cap is not recovery state.
@@ -501,10 +514,15 @@ def test_preview_continuation_uses_only_unfinished_descriptors_and_exact_account
         scan_workers=1,
         regenerate_thumbnails=True,
         working_tmp_folder=str(tmp_path / "work"),
-        worker_groups=[group("cpu")],
+        worker_groups=[one_device_group("cpu")],
         plex_url="",
         plex_token="",
         server_id_filter=None,
+        library_ids_by_server=None,
+        regenerated_paths=None,
+        webhook_source=None,
+        webhook_deleted_paths=None,
+        routing_rules={},
     )
     observed, progress = [], []
     reset_dispatcher()
@@ -530,7 +548,7 @@ def test_preview_continuation_uses_only_unfinished_descriptors_and_exact_account
 
 def test_assignment_does_not_read_external_pause_state_under_pool_lock():
     pool = WorkerPool(0, 0, [])
-    pool.reconcile_groups([group("cpu")], [])
+    pool.reconcile_groups([one_device_group("cpu")], [])
     dispatcher = JobDispatcher(pool)
     checks, processed = [], []
 
@@ -566,7 +584,7 @@ def test_assignment_does_not_read_external_pause_state_under_pool_lock():
 
 def test_grouped_pool_rejects_unpersisted_direct_scaling():
     pool = WorkerPool(0, 0, [])
-    pool.reconcile_groups([group("cpu", 2)], [])
+    pool.reconcile_groups([one_device_group("cpu", 2)], [])
     current = list(pool.workers)
     for action in (pool.add_workers, pool.remove_workers):
         with pytest.raises(ValueError, match="saved count"):
@@ -599,10 +617,12 @@ def test_preview_continuation_preserves_follow_up_scope_with_two_owners(tmp_path
         }
         for sid in ("plex-a", "plex-b")
     ]
-    settings.update({"media_servers": servers, "worker_groups": [group("cpu")]})
+    settings.update({"media_servers": servers, "worker_groups": [one_device_group("cpu")]})
     monkeypatch.setattr(settings_manager, "_settings_manager", settings)
     manager = jobs.JobManager(config_dir=str(tmp_path))
     monkeypatch.setattr(jobs, "_job_manager", manager)
+    # triggers binds get_job_manager when first imported, which another test can do while it is patched.
+    monkeypatch.setattr(triggers, "get_job_manager", lambda: manager)
     # Keep the real persisted follow-up queued; its separate execution is not
     # part of resuming a preview and must not contact either Plex server here.
     monkeypatch.setattr(loudness_job, "start_loudness_job_async", lambda *_: None)
@@ -628,7 +648,12 @@ def test_preview_continuation_preserves_follow_up_scope_with_two_owners(tmp_path
         scan_workers=1,
         regenerate_thumbnails=True,
         working_tmp_folder=str(tmp_path / "work"),
-        worker_groups=[group("cpu")],
+        worker_groups=[one_device_group("cpu")],
+        library_ids_by_server=None,
+        regenerated_paths=None,
+        webhook_source=None,
+        webhook_deleted_paths=None,
+        routing_rules={},
         server_id_filter=pin,
         plex_url="",
         plex_token="",
@@ -654,16 +679,10 @@ def test_preview_continuation_preserves_follow_up_scope_with_two_owners(tmp_path
 def member_group(gid="g", *, gpu=3, cpu=2, enabled=True, availability=None):
     members = []
     if gpu:
-        members.append({"id": "gpu1", "resource": "gpu", "device": "cuda:0", "count": gpu, "job_types": ["previews"]})
+        members.append(member("gpu1", "gpu", "cuda:0", gpu, ["previews"]))
     if cpu:
-        members.append({"id": "cpu1", "resource": "cpu", "device": None, "count": cpu, "job_types": ["loudness"]})
-    return {
-        "id": gid,
-        "name": gid,
-        "enabled": enabled,
-        "availability": availability or {"mode": "always", "windows": []},
-        "members": members,
-    }
+        members.append(member("cpu1", "cpu", None, cpu, ["loudness"]))
+    return group(gid, *members, enabled=enabled, availability=availability)
 
 
 def test_members_own_their_slots_and_job_types():
@@ -757,7 +776,10 @@ def test_idle_gpu_worker_is_picked_before_idle_cpu_worker_whatever_the_group_ord
 
 def test_gpu_groups_keep_their_order_and_cpu_only_kinds_still_get_the_cpu():
     pool = WorkerPool(0, 0, GPU)
-    pool.reconcile_groups([group("cpu"), group("gpu-a", resource="gpu"), group("gpu-b", resource="gpu")], GPU)
+    pool.reconcile_groups(
+        [one_device_group("cpu"), one_device_group("gpu-a", resource="gpu"), one_device_group("gpu-b", resource="gpu")],
+        GPU,
+    )
 
     assert pool._find_available_worker(kind="loudness", claim=True).group_id == "cpu"
     assert pool._find_available_worker(kind="previews", claim=True).group_id == "gpu-a"

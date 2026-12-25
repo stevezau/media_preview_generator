@@ -263,6 +263,23 @@ class TestStartFailures:
         assert seen == [True]
         assert os.listdir(tmp_path / "tmp") == []
 
+    def test_a_job_whose_processing_raises_leaves_no_temp_folder(self, app, tmp_path):
+        def run(config, *args, **kwargs):
+            open(os.path.join(config.working_tmp_folder, "00001.jpg"), "w").close()
+            raise ConnectionError("fail")
+
+        job, _ = _start(run=run)
+
+        assert job.status == JobStatus.FAILED
+        assert os.listdir(tmp_path / "tmp") == []
+
+    def test_a_temp_folder_that_cant_be_deleted_is_warned_about(self, app, warnings):
+        with patch.object(job_runner.shutil, "rmtree", side_effect=OSError("perm denied")):
+            job, _ = _start()
+
+        assert job.status == JobStatus.COMPLETED
+        assert any("Could not clean up the working temp folder" in line and "perm denied" in line for line in warnings)
+
     def test_a_webhook_job_that_lost_its_file_list_fails(self, app):
         job, _ = _start(run=lambda *a, **k: {"outcome": {"generated": 0}, "error": "webhook_paths_missing"})
 

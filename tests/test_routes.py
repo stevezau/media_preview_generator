@@ -14,13 +14,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.config import normalize_path_mappings
 from media_preview_generator.job_kinds import JOB_KINDS
+from media_preview_generator.jobs import admission
 from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.conftest import tls_error
+from tests.helpers import worker_groups as shapes
 from tests.sign_in import sign_in
 
 # ---------------------------------------------------------------------------
@@ -32,23 +33,9 @@ def _save_test_worker_group(resource="cpu", count=1):
     """Save one unambiguous group using the same validated policy as the UI."""
     from media_preview_generator.web.settings_manager import get_settings_manager
 
-    group = {
-        "id": "test-group",
-        "name": "Test workers",
-        "enabled": True,
-        "availability": {"mode": "always"},
-        "members": [
-            {
-                "id": "m1",
-                "resource": resource,
-                "device": "cuda:0" if resource == "gpu" else None,
-                "count": count,
-                "job_types": (
-                    ["previews", "intro_credits"] if resource == "gpu" else ["previews", "intro_credits", "loudness"]
-                ),
-            }
-        ],
-    }
+    job_types = ["previews", "intro_credits"] if resource == "gpu" else ["previews", "intro_credits", "loudness"]
+    device = "cuda:0" if resource == "gpu" else None
+    group = shapes.group("test-group", shapes.member("m1", resource, device, count, job_types), name="Test workers")
     get_settings_manager().update_worker_groups([group])
     return group
 
@@ -1236,7 +1223,6 @@ class TestJobsAPI:
             "worker_name",
             "status",
             "current_title",
-            "library_name",
             "progress_percent",
             "speed",
             "remaining_time",
@@ -3547,19 +3533,13 @@ class TestReprocessJob:
     @pytest.fixture(autouse=True)
     def _no_job_left_in_flight(self):
         """A runner with its thread mocked out never takes its job off the in-flight list."""
-        from media_preview_generator.markers import job_runner as marker_runner
-        from media_preview_generator.web.routes import job_runner as preview_runner
-
-        runners = (preview_runner, marker_runner, audio_runner)
-        before = [set(runner._inflight_jobs) for runner in runners]
+        before = set(admission._inflight_jobs)
         yield
-        for runner, jobs in zip(runners, before, strict=True):
-            runner._inflight_jobs.intersection_update(jobs)
+        admission._inflight_jobs.intersection_update(before)
 
     @pytest.mark.parametrize("kind", JOB_KINDS)
     @pytest.mark.parametrize("outcome", ["completed", "exhausted"])
     def test_explicit_head_rerun_dispatches_new_job_while_generic_resume_skips_head(self, client, kind, outcome):
-        from media_preview_generator.markers import job_runner as marker_runner
         from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.routes import job_runner as preview_runner
         from media_preview_generator.web.settings_manager import get_settings_manager
@@ -3580,13 +3560,10 @@ class TestReprocessJob:
         child = jm.create_job(kind=kind, config={"is_retry": True, "parent_job_id": head.id})
         assert jm.request_pause(child.id)
         with (
-            patch.object(preview_runner, "threading") as previews,
-            patch.object(marker_runner, "threading") as markers,
-            patch.object(audio_runner, "threading") as audio,
+            patch.object(admission, "threading") as threads,
         ):
             preview_runner.resume_running_and_drain_pending()
-            for runner in (previews, markers, audio):
-                runner.Thread.assert_not_called()
+            threads.Thread.assert_not_called()
             jm.complete_job(child.id)
             jm.upsert_retry_chain_job(**chain, outcome=outcome)
             response = client.post(f"/api/jobs/{head.id}/reprocess", headers=_api_headers())
@@ -3597,15 +3574,9 @@ class TestReprocessJob:
             assert new_job.kind == kind
             assert new_job.config["file_paths"] == ["/test/original.mkv"]
             assert "is_retry_chain" not in new_job.config
-            expected = {"previews": previews, "intro_credits": markers, "loudness": audio, "voice": audio}[kind]
-            expected.Thread.assert_called_once()
-            expected.Thread.return_value.start.assert_called_once()
-            for runner in (previews, markers, audio):
-                if runner is not expected:
-                    runner.Thread.assert_not_called()
-            # Loudness and voice share one runner; only the thread's name tells them apart.
-            if kind != "previews":
-                assert expected.Thread.call_args.kwargs["name"] == f"run_job_{kind}_{new_id}"
+            threads.Thread.assert_called_once()
+            assert threads.Thread.call_args.kwargs["name"] == f"run_job_{kind}_{new_id}"
+            threads.Thread.return_value.start.assert_called_once()
 
     def test_reprocess_completed_job(self, client):
         """Re-run of a chain that gave up keeps the files and drops every key of the retry chain."""
@@ -7710,25 +7681,12 @@ class TestQueueDiscoveryContracts:
         assert row["current_file"] == ""
 
 
-def _member(id, resource="cpu", device=None, count=2):
-    return {
-        "id": id,
-        "resource": resource,
-        "device": device,
-        "count": count,
-        "job_types": ["previews", "intro_credits"] if resource == "gpu" else ["previews", "loudness"],
-    }
-
-
 def _save_groups(*groups):
     """Save groups given as ``(id, [members])`` using the validated v22 shape."""
     from media_preview_generator.web.settings_manager import get_settings_manager
 
     get_settings_manager().update_worker_groups(
-        [
-            {"id": gid, "name": gid.title(), "enabled": True, "availability": {"mode": "always"}, "members": members}
-            for gid, members in groups
-        ]
+        [shapes.group(gid, *members, name=gid.title()) for gid, members in groups]
     )
 
 
@@ -7742,7 +7700,7 @@ class TestLegacyWorkerScalingWithMembers:
     """``/api/workers/add|remove`` pick the one member with that resource, or refuse with the candidates."""
 
     def test_unique_member_in_multi_member_group_is_scaled_and_reported(self, client):
-        _save_groups(("off", [_member("g1", "gpu", "cuda:0", 3), _member("c1", count=10)]))
+        _save_groups(("off", [shapes.member("g1", "gpu", "cuda:0", 3), shapes.member("c1", count=10)]))
         with patch("media_preview_generator.web.routes.api_worker_groups.reconcile_group_settings", return_value=None):
             response = client.post("/api/workers/add", headers=_api_headers(), json={"worker_type": "CPU", "count": 1})
         assert response.status_code == 200
@@ -7751,7 +7709,7 @@ class TestLegacyWorkerScalingWithMembers:
         assert _saved_counts() == {("off", "g1"): 3, ("off", "c1"): 11}
 
     def test_several_matching_members_are_409_listing_group_and_member(self, client):
-        _save_groups(("a", [_member("c1")]), ("b", [_member("c9", count=4)]))
+        _save_groups(("a", [shapes.member("c1", count=2)]), ("b", [shapes.member("c9", count=4)]))
         response = client.post("/api/workers/add", headers=_api_headers(), json={"worker_type": "CPU", "count": 1})
         assert response.status_code == 409
         body = response.get_json()
@@ -7760,7 +7718,7 @@ class TestLegacyWorkerScalingWithMembers:
         assert _saved_counts() == {("a", "c1"): 2, ("b", "c9"): 4}
 
     def test_member_id_picks_one_of_several(self, client):
-        _save_groups(("a", [_member("c1")]), ("b", [_member("c9", count=4)]))
+        _save_groups(("a", [shapes.member("c1", count=2)]), ("b", [shapes.member("c9", count=4)]))
         with patch("media_preview_generator.web.routes.api_worker_groups.reconcile_group_settings", return_value=None):
             response = client.post(
                 "/api/workers/add",
@@ -7772,7 +7730,7 @@ class TestLegacyWorkerScalingWithMembers:
         assert _saved_counts() == {("a", "c1"): 2, ("b", "c9"): 5}
 
     def test_remove_below_one_in_multi_member_group_is_400(self, client):
-        _save_groups(("off", [_member("g1", "gpu", "cuda:0", 3), _member("c1", count=1)]))
+        _save_groups(("off", [shapes.member("g1", "gpu", "cuda:0", 3), shapes.member("c1", count=1)]))
         response = client.post("/api/workers/remove", headers=_api_headers(), json={"worker_type": "CPU", "count": 1})
         assert response.status_code == 400
         assert _saved_counts()[("off", "c1")] == 1
@@ -7780,7 +7738,7 @@ class TestLegacyWorkerScalingWithMembers:
     def test_remove_at_one_in_single_member_group_disables_it(self, client):
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        _save_groups(("solo", [_member("m1", count=1)]))
+        _save_groups(("solo", [shapes.member("m1", count=1)]))
         with patch("media_preview_generator.web.routes.api_worker_groups.reconcile_group_settings", return_value=None):
             response = client.post(
                 "/api/workers/remove", headers=_api_headers(), json={"worker_type": "CPU", "count": 1}
@@ -7789,7 +7747,7 @@ class TestLegacyWorkerScalingWithMembers:
         assert get_settings_manager().worker_groups[0]["enabled"] is False
 
     def test_remove_reports_scheduled_from_the_members_own_snapshot_row(self, client):
-        _save_groups(("off", [_member("g1", "gpu", "cuda:0", 3), _member("c1", count=4)]))
+        _save_groups(("off", [shapes.member("g1", "gpu", "cuda:0", 3), shapes.member("c1", count=4)]))
         pool = MagicMock()
         pool.member_snapshots.side_effect = [
             [
@@ -7822,12 +7780,12 @@ class TestLegacySettingsCountsWithMembers:
             yield
 
     def test_cpu_threads_sets_the_cpu_member_only(self, client):
-        _save_groups(("off", [_member("g1", "gpu", "cuda:0", 3), _member("c1", count=10)]))
+        _save_groups(("off", [shapes.member("g1", "gpu", "cuda:0", 3), shapes.member("c1", count=10)]))
         assert client.post("/api/settings", headers=_api_headers(), json={"cpu_threads": 6}).status_code == 200
         assert _saved_counts() == {("off", "g1"): 3, ("off", "c1"): 6}
 
     def test_gpu_config_workers_sets_the_member_on_that_device(self, client):
-        _save_groups(("off", [_member("g1", "gpu", "cuda:0", 3), _member("g2", "gpu", "cuda:1", 2)]))
+        _save_groups(("off", [shapes.member("g1", "gpu", "cuda:0", 3), shapes.member("g2", "gpu", "cuda:1", 2)]))
         response = client.post(
             "/api/settings", headers=_api_headers(), json={"gpu_config": [{"device": "cuda:1", "workers": 5}]}
         )
@@ -7837,7 +7795,7 @@ class TestLegacySettingsCountsWithMembers:
     def test_gpu_config_disabled_disables_the_single_member_group(self, client):
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        _save_groups(("solo", [_member("g1", "gpu", "cuda:0", 3)]))
+        _save_groups(("solo", [shapes.member("g1", "gpu", "cuda:0", 3)]))
         response = client.post(
             "/api/settings", headers=_api_headers(), json={"gpu_config": [{"device": "cuda:0", "enabled": False}]}
         )
@@ -7849,7 +7807,7 @@ class TestLegacySettingsCountsWithMembers:
     def test_no_matching_member_creates_a_one_member_group(self, client):
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        _save_groups(("gpus", [_member("g1", "gpu", "cuda:0", 3)]))
+        _save_groups(("gpus", [shapes.member("g1", "gpu", "cuda:0", 3)]))
         assert client.post("/api/settings", headers=_api_headers(), json={"cpu_threads": 4}).status_code == 200
         created = get_settings_manager().worker_groups[-1]
         assert (created["name"], created["enabled"]) == ("CPU workers", True)
@@ -7864,14 +7822,14 @@ class TestLegacySettingsCountsWithMembers:
         ]
 
     def test_several_matching_members_are_refused_unchanged(self, client):
-        _save_groups(("a", [_member("c1")]), ("b", [_member("c9", count=4)]))
+        _save_groups(("a", [shapes.member("c1", count=2)]), ("b", [shapes.member("c9", count=4)]))
         response = client.post("/api/settings", headers=_api_headers(), json={"cpu_threads": 1})
         assert response.status_code == 400
         assert "Several worker groups use this resource" in response.get_json()["error"]
         assert _saved_counts() == {("a", "c1"): 2, ("b", "c9"): 4}
 
     def test_zero_on_a_shared_group_member_is_refused(self, client):
-        _save_groups(("off", [_member("g1", "gpu", "cuda:0", 3), _member("c1", count=10)]))
+        _save_groups(("off", [shapes.member("g1", "gpu", "cuda:0", 3), shapes.member("c1", count=10)]))
         response = client.post("/api/settings", headers=_api_headers(), json={"cpu_threads": 0})
         assert response.status_code == 400
         assert _saved_counts()[("off", "c1")] == 10
@@ -7888,7 +7846,7 @@ class TestLegacySettingsOnSharedGroups:
     def _save_shared(self, enabled=True):
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        _save_groups(("off", [_member("g1", "gpu", "cuda:0", 3), _member("c1", count=10)]))
+        _save_groups(("off", [shapes.member("g1", "gpu", "cuda:0", 3), shapes.member("c1", count=10)]))
         if not enabled:
             groups = get_settings_manager().worker_groups
             groups[0]["enabled"] = False
@@ -7937,8 +7895,8 @@ class TestLegacySettingsOnSharedGroups:
 class TestGetSettingsWorkerGroupsEcho:
     def test_single_member_groups_carry_the_flat_echo_and_shared_groups_do_not(self, client):
         _save_groups(
-            ("solo", [_member("m1", "gpu", "cuda:0", 4)]),
-            ("shared", [_member("c1", count=2), _member("g9", "gpu", "cuda:1", 1)]),
+            ("solo", [shapes.member("m1", "gpu", "cuda:0", 4)]),
+            ("shared", [shapes.member("c1", count=2), shapes.member("g9", "gpu", "cuda:1", 1)]),
         )
 
         rows = {g["id"]: g for g in client.get("/api/settings", headers=_api_headers()).get_json()["worker_groups"]}
@@ -7951,7 +7909,7 @@ class TestIdleWorkerRowsPerMember:
     def test_synthesised_rows_carry_group_and_member_ids_per_member(self, app):
         from media_preview_generator.web.routes.api_jobs import _build_idle_workers_from_config
 
-        _save_groups(("off", [_member("g1", "gpu", "cuda:0", 2), _member("c1", count=1)]))
+        _save_groups(("off", [shapes.member("g1", "gpu", "cuda:0", 2), shapes.member("c1", count=1)]))
         gpus = [{"device": "cuda:0", "name": "RTX", "type": "nvidia", "status": "ok"}]
         with patch("media_preview_generator.web.routes.api_jobs._ensure_gpu_cache", return_value=gpus):
             rows = _build_idle_workers_from_config()
@@ -7966,7 +7924,7 @@ class TestIdleWorkerRowsPerMember:
     def test_member_with_missing_gpu_gets_no_rows_but_cpu_member_does(self, app):
         from media_preview_generator.web.routes.api_jobs import _build_idle_workers_from_config
 
-        _save_groups(("off", [_member("g1", "gpu", "cuda:1", 2), _member("c1", count=1)]))
+        _save_groups(("off", [shapes.member("g1", "gpu", "cuda:1", 2), shapes.member("c1", count=1)]))
         with patch("media_preview_generator.web.routes.api_jobs._ensure_gpu_cache", return_value=[]):
             rows = _build_idle_workers_from_config()
         assert [(r["member_id"], r["worker_type"]) for r in rows] == [("c1", "CPU")]

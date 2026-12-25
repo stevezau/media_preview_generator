@@ -60,6 +60,13 @@ def test_a_lost_row_is_warned_about_once_per_job(job, lines):
     assert any(line.startswith("DEBUG|") and "/media/two.mkv" in line for line in lines), lines
 
 
+def test_a_result_outside_any_job_is_warned_about_and_dropped(lines):
+    _notify_file_result("/media/one.mkv", ProcessingResult.GENERATED)
+
+    (warning,) = _warnings(lines)
+    assert "/media/one.mkv" in warning
+
+
 def test_each_job_gets_its_own_warning(job, lines):
     job("job-a")
     job("job-b")
