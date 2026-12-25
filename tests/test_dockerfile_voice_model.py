@@ -8,34 +8,26 @@ from pathlib import Path
 
 import pytest
 
+from tests.dockerfile_stages import stages
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("fetch_voice_model", ROOT / "scripts/fetch_voice_model.py")
 fetch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fetch)
 
 
-def _stages() -> dict[str, str]:
-    """Each build stage's instructions (comments left out) by stage name (``""`` for the unnamed final stage)."""
-    stages = {}
-    for block in re.split(r"(?m)^FROM ", (ROOT / "Dockerfile").read_text())[1:]:
-        header, _, body = block.partition("\n")
-        instructions = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
-        stages[header.split(" AS ", 1)[1].strip() if " AS " in header else ""] = instructions
-    return stages
-
-
 def test_stage_fetches_pinned_model():
-    stages = _stages()
-    assert "COPY scripts/model_fetch.py /tmp/model_fetch.py" in stages["voice-model"]
-    assert "COPY scripts/fetch_voice_model.py /tmp/fetch_voice_model.py" in stages["voice-model"]
-    assert "RUN python3 /tmp/fetch_voice_model.py --out /models" in stages["voice-model"]
+    by_name = stages()
+    assert "COPY scripts/model_fetch.py /tmp/model_fetch.py" in by_name["voice-model"]
+    assert "COPY scripts/fetch_voice_model.py /tmp/fetch_voice_model.py" in by_name["voice-model"]
+    assert "RUN python3 /tmp/fetch_voice_model.py --out /models" in by_name["voice-model"]
     # An edit to the fetch script must not invalidate the dependency wheel cache the builder's Layer A keeps.
-    assert "fetch_voice_model" not in stages["toolchain"] + stages["builder"] + stages["model"]
+    assert "fetch_voice_model" not in by_name["toolchain"] + by_name["builder"] + by_name["model"]
     assert fetch.MODEL_URL.startswith("https://") and "/raw/v4.0/" in fetch.MODEL_URL
 
 
 def test_runtime_copies_the_fetched_folder_to_app_models():
-    runtime = _stages()[""]
+    runtime = stages()[""]
     assert "COPY --from=voice-model /models/ /app/models/" in runtime
 
 
