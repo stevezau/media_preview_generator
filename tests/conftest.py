@@ -319,15 +319,21 @@ def fixtures_dir():
 
 
 def write_bif(
-    path, *, frames: int | None = None, multiplier_ms: int = 10_000, timestamps: list[int] | None = None
+    path,
+    *,
+    frames: int | None = None,
+    multiplier_ms: int = 10_000,
+    timestamps: list[int] | None = None,
+    jpegs: list[bytes] | None = None,
 ) -> str:
-    """Write a minimal BIF with one tiny JPEG per index entry.
+    """Write a minimal BIF with one JPEG per index entry.
 
     Args:
         path: Destination file; parent directories are created.
         frames: Frame count (default: ``len(timestamps)``).
         multiplier_ms: Header interval multiplier in milliseconds.
         timestamps: Index timestamps (default: ``0, 1, 2, ...``).
+        jpegs: The bytes of each frame (default: a tiny different one for each timestamp).
 
     Returns:
         The path as a string.
@@ -337,8 +343,9 @@ def write_bif(
     from media_preview_generator.bif_reader import BIF_MAGIC
 
     if timestamps is None:
-        timestamps = list(range(frames or 0))
-    jpegs = [b"\xff\xd8\xff" + bytes([i % 256]) * 10 for i in range(len(timestamps))]
+        timestamps = list(range(len(jpegs) if jpegs is not None else frames or 0))
+    if jpegs is None:
+        jpegs = [b"\xff\xd8\xff" + bytes([i % 256]) * 10 for i in range(len(timestamps))]
     header = BIF_MAGIC + struct.pack("<III", 0, len(jpegs), multiplier_ms) + b"\x00" * 44
     offset = len(header) + 8 * (len(jpegs) + 1)
     index = b""
@@ -350,6 +357,16 @@ def write_bif(
     with open(path, "wb") as f:
         f.write(header + index + b"".join(jpegs))
     return str(path)
+
+
+def page_token(client, path: str = "/logs", headers: dict | None = None) -> str:
+    """The CSRF token a page of the app hands its scripts (base.html's meta tag)."""
+    import re
+
+    html = client.get(path, headers=headers).get_data(as_text=True)
+    match = re.search(r'<meta name="csrf-token" content="([^"]+)"', html)
+    assert match, f"{path} has no csrf-token meta tag"
+    return match.group(1)
 
 
 # Metadata-only changes: an *arr re-import that re-hardlinks the file, a chmod, a touch that keeps its times.

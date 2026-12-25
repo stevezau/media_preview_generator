@@ -48,7 +48,7 @@ from media_preview_generator.servers import (
     ServerRegistry,
     ServerType,
 )
-from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
+from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source, write_bif
 from tests.helpers.generate_images import generate_images_result
 from tests.helpers.multi_server import populate_frames as _populate_frames
 from tests.helpers.multi_server import seed_canonical_file as _seed_canonical_file
@@ -1427,27 +1427,8 @@ class TestCrossServerBifReuse:
         ``timestamp_step`` 1 numbers the index 0, 1, 2… as this app does; another writer leaves ``interval_ms`` at 0
         and counts seconds (``timestamp_step`` 5 for a frame every 5 s).
         """
-        import array
-        import struct
-
-        magic = [0x89, 0x42, 0x49, 0x46, 0x0D, 0x0A, 0x1A, 0x0A]
-        count = len(frames)
-        with open(path, "wb") as f:
-            array.array("B", magic).tofile(f)
-            f.write(struct.pack("<I", 0))  # version
-            f.write(struct.pack("<I", count))
-            f.write(struct.pack("<I", interval_ms))
-            array.array("B", [0x00] * 44).tofile(f)
-            table_size = 8 + (8 * count)
-            image_offset = 64 + table_size
-            for i, frame in enumerate(frames):
-                f.write(struct.pack("<I", i * timestamp_step))
-                f.write(struct.pack("<I", image_offset))
-                image_offset += len(frame)
-            f.write(struct.pack("<I", 0xFFFFFFFF))
-            f.write(struct.pack("<I", image_offset))
-            for frame in frames:
-                f.write(frame)
+        stamps = [i * timestamp_step for i in range(len(frames))]
+        write_bif(path, jpegs=frames, multiplier_ms=interval_ms, timestamps=stamps)
 
     def test_emby_existing_bif_feeds_jellyfin_without_running_ffmpeg(self, mock_config_for_processing, tmp_path):
         """Two publishers: Emby has a fresh BIF, Jellyfin doesn't have a

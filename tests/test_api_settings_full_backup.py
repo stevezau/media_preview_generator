@@ -11,6 +11,7 @@ import pytest
 from media_preview_generator.markers.store import RESTORE_PENDING_SUFFIX, SCHEMA_VERSION, MarkerStore
 from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
 from media_preview_generator.web import config_backup
+from tests.conftest import page_token
 from tests.sign_in import sign_in
 
 TOKEN_LIVE = "live-token-0000000000"
@@ -70,16 +71,9 @@ def client(app):
     return client
 
 
-def _page_token(client) -> str:
-    html = client.get("/logs").get_data(as_text=True)
-    match = re.search(r'<meta name="csrf-token" content="([^"]+)"', html)
-    assert match
-    return match.group(1)
-
-
 @pytest.fixture
 def post(client):
-    token = _page_token(client)
+    token = page_token(client)
 
     def _post(url: str, **kwargs):
         headers = {"X-CSRFToken": token, **kwargs.pop("headers", {})}
@@ -173,7 +167,7 @@ class TestAuth:
         assert resp.mimetype != "application/zip"
 
     def test_download_accepts_csrf_form_field(self, client):
-        resp = client.post("/api/settings/full-backup/download", data={"csrf_token": _page_token(client)})
+        resp = client.post("/api/settings/full-backup/download", data={"csrf_token": page_token(client)})
 
         assert resp.status_code == 200
         assert resp.mimetype == "application/zip"
@@ -433,7 +427,7 @@ def test_round_trip_into_fresh_config_dir(post, config_dir, tmp_path, monkeypatc
     fresh_app.config["TESTING"] = True
     client = fresh_app.test_client()
     sign_in(client)
-    token = _page_token(client)
+    token = page_token(client)
 
     resp = client.post(
         "/api/settings/full-backup/restore",
