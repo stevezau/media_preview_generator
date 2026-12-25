@@ -32,7 +32,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 
@@ -55,6 +55,9 @@ from .filter_chain import (
     DV5_PATH_VAAPI_VULKAN,
 )
 from .hwaccel import hwaccel_decode_args
+
+if TYPE_CHECKING:
+    from ..config import Config
 
 # Added to the stderr lines a run returns when the stall watchdog stopped it: the exit code (-9) alone reads like an OOM
 # kill, and the retry cascade words its CPU hand-off by the real cause (``generator._gpu_hand_off``).
@@ -143,11 +146,11 @@ def create_ffmpeg_runner(
     output_folder: str,
     gpu: str | None,
     gpu_device_path: str | None,
-    config,
-    progress_callback: Callable | None,
+    config: Config,
+    progress_callback: Callable[..., None] | None,
     ffmpeg_threads_override: int | None,
-    cancel_check: Callable | None,
-    pause_check: Callable | None = None,
+    cancel_check: Callable[[], bool] | None,
+    pause_check: Callable[[], bool] | None = None,
     path_kind: str,
     libplacebo_vf: str | None,
     use_libplacebo: bool,
@@ -661,18 +664,18 @@ def create_ffmpeg_runner(
                 return [line for line in (raw.strip() for raw in raw_lines) if line]
 
             def speed_capture_callback(
-                progress_percent,
-                current_duration,
-                total_duration_param,
-                speed_value,
-                remaining_time=None,
-                frame=0,
-                fps=0,
-                q=0,
-                size=0,
-                time_str="00:00:00.00",
-                bitrate=0,
-            ):
+                progress_percent: float,
+                current_duration: float,
+                total_duration_param: float | None,
+                speed_value: str | None,
+                remaining_time: float | None = None,
+                frame: int = 0,
+                fps: float = 0,
+                q: float = 0,
+                size: int = 0,
+                time_str: str = "00:00:00.00",
+                bitrate: float = 0,
+            ) -> None:
                 nonlocal speed_local
                 if speed_value and speed_value != "0.0x":
                     speed_local = speed_value
