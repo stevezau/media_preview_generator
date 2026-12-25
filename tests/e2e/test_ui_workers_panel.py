@@ -79,7 +79,7 @@ class TestWorkersPanelRemoval:
 @pytest.mark.e2e
 class TestWorkerCardPhaseRendering:
     """Worker card with ``current_phase`` set + ``ffmpeg_started=false``
-    must render the phase string (e.g. "Resolving item id on Jellyfin…")
+    must render the phase string (e.g. "Looking up the file on Jellyfin…")
     INSTEAD of the misleading "0.0% / 0.0x". ``_patchWorkerCard``
     swaps the percent label for the phase text in this state.
 
@@ -99,7 +99,7 @@ class TestWorkerCardPhaseRendering:
                     worker_id: 'gpu-0', worker_type: 'GPU', worker_name: 'GPU 0',
                     status: 'processing',
                     current_title: 'Some movie',
-                    current_phase: 'Resolving item id on Jellyfin…',
+                    current_phase: 'Looking up the file on Jellyfin…',
                     ffmpeg_started: false,
                     progress_percent: 0,
                     speed: null,
@@ -117,7 +117,7 @@ class TestWorkerCardPhaseRendering:
         )
 
         assert result.get("error") is None, f"Setup failed: {result.get('error')!r}"
-        assert result["percentText"] == "Resolving item id on Jellyfin…", (
+        assert result["percentText"] == "Looking up the file on Jellyfin…", (
             f"Pre-FFmpeg phase must render the phase text in place of the percent label; "
             f"got {result['percentText']!r}. The misleading '0.0%' is what the user reported "
             f"as 'worker is hung' (commit 933a26d) — this rendering distinguishes the two."
@@ -144,7 +144,7 @@ class TestWorkerCardPhaseRendering:
                     worker_id: 'gpu-0', worker_type: 'GPU', worker_name: 'GPU 0',
                     status: 'processing',
                     current_title: 'Some movie',
-                    current_phase: 'Resolving item id on Jellyfin…',  // would be stale
+                    current_phase: 'Looking up the file on Jellyfin…',  // would be stale
                     ffmpeg_started: true,
                     progress_percent: 42.5,
                     speed: '5.2x',
