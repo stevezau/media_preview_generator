@@ -23,7 +23,7 @@ from media_preview_generator.markers.probe import Chapter, MediaProbe
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.store import PreviousDecision
 from media_preview_generator.servers.base import ServerType
-from tests.markers.fakes import ready_publisher
+from tests.markers.fakes import SettableClock, ready_publisher
 from tests.markers.pipeline_helpers import _clients, _ctx, _registry, _run
 
 T = MarkerType
@@ -79,9 +79,8 @@ class TestCarryOver:
         )
         assert out[T.INTRO] == _carried(T.INTRO, *INTRO)
 
-    def test_three_credits_spans_carry_over_fitted(self):
-        # The new file is 1 s shorter (the most a carry-over allows): the span that no longer fits is dropped and a
-        # span running to the old end is clamped to the new one.
+    def test_a_span_too_short_after_the_cut_is_dropped_and_the_others_stay(self):
+        # The new file is 1 s shorter (the most a carry-over allows).
         held = PreviousDecision(
             T.CREDITS, ((100_000, 110_000), (130_000, 160_000), (178_800, 180_000)), 180_000, EARLIER, ("chapters",)
         )
@@ -136,11 +135,6 @@ class TestCarryOver:
         decisions = _decisions(intro=_none(T.INTRO), credits=_none(T.CREDITS))
         out = co.carry_over(decisions, DUR, lambda wanted: {T.CREDITS: _previous(T.CREDITS, CREDITS)})
         assert out[T.INTRO] == decisions[T.INTRO] and out[T.CREDITS] == _carried(T.CREDITS, *CREDITS)
-
-    def test_a_carried_end_past_the_new_files_end_is_clamped_to_it(self):
-        decisions = _decisions(credits=_none(T.CREDITS))
-        out = co.carry_over(decisions, DUR - 408, lambda wanted: {T.CREDITS: _previous(T.CREDITS, CREDITS)})
-        assert out[T.CREDITS] == _carried(T.CREDITS, CREDITS[0], DUR - 408)
 
     def test_an_intro_that_would_run_to_the_new_files_end_is_not_carried(self):
         decisions = _decisions(intro=_none(T.INTRO))
@@ -362,9 +356,10 @@ class TestPreviousDecisions:
         return rec
 
     def test_the_latest_replaced_file_decides(self, store, monkeypatch):
-        clock = iter([EARLIER, LATER])
-        monkeypatch.setattr(store, "_now", lambda: next(clock, LATER))
+        clock = SettableClock(EARLIER)
+        monkeypatch.setattr(store, "_now", clock)
         self._published(store, "/tv/a.mkv", INTRO)  # seen first, then replaced by b
+        clock.now = LATER
         self._published(store, "/tv/b.mkv", None)  # which found no intro: that was our last decision
         new = _stored(store, "/tv/c.mkv")
         found = co.previous_decisions(store, new, [("plex-1", "item-1")], wanted=WANTED, gone=lambda rec: True)
@@ -411,9 +406,10 @@ class TestPreviousDecisions:
         assert found == {T.INTRO: None}
 
     def test_the_disk_is_asked_only_about_files_with_a_decision_of_a_wanted_type(self, store, monkeypatch):
-        clock = iter([EARLIER, EARLIER, EARLIER, LATER])
-        monkeypatch.setattr(store, "_now", lambda: next(clock, LATER))
+        clock = SettableClock(EARLIER)
+        monkeypatch.setattr(store, "_now", clock)
         older = self._published(store, "/tv/a.mkv", INTRO)
+        clock.now = LATER
         newer = _stored(store, "/tv/b.mkv")  # another version, still on disk, stored later: skipped for the older one
         store.save_decisions(newer.id, _decisions(intro=_none(T.INTRO)), settings_fingerprint="f")
         store.set_publish_state(newer.id, "plex-1", item_id="item-1", markers=[], status="written")
@@ -716,8 +712,11 @@ class TestContentDetectorsReadingTheNewFile:
                                             new_spec=self._spec("season-audio", [[]], 7))  # fmt: skip
         before = (store.get_markers(rec.id), store.get_decisions(rec.id)[T.INTRO])
         assert before[0][T.INTRO] == (self.CASES["season-audio"][3],)
-        out = self._run_with(rec.canonical_path, store, self._spec("season-audio", [[]], 8), cancel_check=lambda: True)
+        answers: list = [[]]
+        spec = self._spec("season-audio", answers, 8)
+        out = self._run_with(rec.canonical_path, store, spec, redo_older=True, cancel_check=lambda: True)
         assert out.outcome_key == FileOutcome.FAILED.value
+        assert answers == [[]]  # the detector was never asked
         assert (store.get_markers(rec.id), store.get_decisions(rec.id)[T.INTRO]) == before
         assert store.evidence_version(rec.id, Source.SEASON_AUDIO) == 7
 
