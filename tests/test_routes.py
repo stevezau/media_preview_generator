@@ -1511,38 +1511,63 @@ class TestJobsAPI:
         assert get_settings_manager().worker_groups[0]["members"][0]["count"] == 2
 
     def test_scale_workers_remove_returns_unavailable_when_fewer_workers_exist(self, client):
-        """Remove endpoint returns unavailable when requesting more than existing workers."""
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            create_resp = client.post("/api/jobs", headers=_api_headers(), json={})
-        job_id = create_resp.get_json()["id"]
-
+        """Asking to remove more workers than the group has removes what is there and reports the rest."""
         from media_preview_generator.web.jobs import get_job_manager
+        from media_preview_generator.web.settings_manager import get_settings_manager
 
-        jm = get_job_manager()
-        jm.start_job(job_id)
+        _save_test_worker_group(count=1)
+        job = get_job_manager().create_job()
+        get_job_manager().start_job(job.id)
+
+        resp = client.post(
+            f"/api/jobs/{job.id}/workers/remove",
+            headers=_api_headers(),
+            json={"worker_type": "CPU", "count": 2},
+        )
+
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert (data["removed"], data["scheduled_removal"], data["unavailable"]) == (1, 0, 1)
+        group = get_settings_manager().worker_groups[0]
+        assert group["enabled"] is False
+        assert group["members"][0]["count"] == 1
+
+    @pytest.mark.parametrize(
+        ("action", "worker_type", "pool_call", "pool_result", "expected"),
+        [
+            ("add", "CPU", ("reconcile_cpu_workers", (5,)), {"removed": 0, "deferred": 0}, {"added": 2}),
+            ("add", "GPU", ("add_workers", ("GPU", 2)), 2, {"added": 2}),
+            (
+                "remove",
+                "GPU",
+                ("remove_workers", ("GPU", 2)),
+                {"removed": 1, "scheduled": 1, "unavailable": 0},
+                {"removed": 1, "scheduled_removal": 1, "unavailable": 0},
+            ),
+        ],
+        ids=["cpu-add", "gpu-add", "gpu-remove"],
+    )
+    def test_scale_workers_without_saved_groups_goes_to_the_pool(
+        self, client, action, worker_type, pool_call, pool_result, expected
+    ):
+        """A settings.json that could not be migrated has no worker groups, and the old endpoints drive the pool."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        get_settings_manager().update({"worker_groups": None, "cpu_threads": 3})
+        method, args = pool_call
         pool = MagicMock()
-        pool.remove_workers.return_value = {
-            "removed": 1,
-            "scheduled": 0,
-            "unavailable": 1,
-        }
-        jm.set_active_worker_pool(job_id, pool)
+        getattr(pool, method).return_value = pool_result
 
-        with patch(
-            "media_preview_generator.web.routes.api_jobs._change_saved_cpu_worker_count",
-            return_value=({"removed": 1, "deferred": 0}, 1, 0),
-        ):
-            remove_resp = client.post(
-                f"/api/jobs/{job_id}/workers/remove",
-                headers=_api_headers(),
-                json={"worker_type": "CPU", "count": 2},
+        with patch("media_preview_generator.web.routes.api_jobs._get_shared_worker_pool", return_value=pool):
+            resp = client.post(
+                f"/api/workers/{action}", headers=_api_headers(), json={"worker_type": worker_type, "count": 2}
             )
-        assert remove_resp.status_code == 200
-        pool.remove_workers.assert_not_called()
-        data = remove_resp.get_json()
-        assert data["removed"] == 1
-        assert data["scheduled_removal"] == 0
-        assert data["unavailable"] == 1
+
+        assert resp.status_code == 200, resp.get_json()
+        data = resp.get_json()
+        assert {key: data[key] for key in expected} == expected
+        getattr(pool, method).assert_called_once_with(*args)
+        assert get_settings_manager().cpu_threads == (5 if worker_type == "CPU" else 3)
 
     def test_workers_add_global_no_pool_updates_saved_group(self, client):
         """POST /api/workers/add persists the group even before a pool exists."""
@@ -2145,17 +2170,21 @@ class TestSettingsAPI:
 
     @patch("media_preview_generator.logging_config.setup_logging")
     def test_update_log_level(self, mock_setup_logging, client):
-        """Test PUT /api/settings/log-level hot-reloads logging."""
+        """PUT /api/settings/log-level saves the level and applies it with the saved rotation and retention."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        get_settings_manager().update({"log_rotation_size": "3 MB", "log_retention_count": 2})
+
         resp = client.put(
             "/api/settings/log-level",
             headers=_api_headers(),
-            json={"log_level": "DEBUG"},
+            json={"log_level": "debug"},
         )
+
         assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["success"] is True
-        assert data["log_level"] == "DEBUG"
-        mock_setup_logging.assert_called_once()
+        assert resp.get_json() == {"success": True, "log_level": "DEBUG"}
+        mock_setup_logging.assert_called_once_with(log_level="DEBUG", rotation="3 MB", retention=2)
+        assert client.get("/api/settings", headers=_api_headers()).get_json()["log_level"] == "DEBUG"
 
     def test_update_log_level_invalid(self, client):
         """Test invalid log level returns 400."""
@@ -2183,14 +2212,14 @@ class TestSettingsAPI:
         resp = client.post(
             "/api/settings",
             headers=_api_headers(),
-            json={"webhook_retry_count": 5, "webhook_retry_delay": 60},
+            json={"webhook_retry_count": 3, "webhook_retry_delay": 60},
         )
         assert resp.status_code == 200
         assert resp.get_json()["success"] is True
 
         resp2 = client.get("/api/settings", headers=_api_headers())
         data = resp2.get_json()
-        assert data["webhook_retry_count"] == 5
+        assert data["webhook_retry_count"] == 3
         assert data["webhook_retry_delay"] == 60
 
     def test_get_settings_defaults_incoming_priority_to_high(self, client):
@@ -3611,20 +3640,14 @@ class TestReprocessJob:
         audio_runner._inflight_jobs.discard(new_id)
 
     def test_reprocess_completed_job(self, client):
+        """Re-run of a chain that gave up keeps the files and drops every key of the retry chain."""
         from media_preview_generator.web.jobs import get_job_manager
 
         jm = get_job_manager()
-        # Created the way the retry path creates a retry child (POST /api/jobs
-        # only saves its allow-listed keys, so it can't seed these).
+        # POST /api/jobs saves only its allow-listed keys, so a retry child is made the way the retry path makes one.
         job_id = jm.create_job(
             library_name="Movies",
             config={
-                # Seed the per-firing retry markers a retry child
-                # would carry. ``is_retry_chain`` and the rest of
-                # the chain-head bookkeeping are set below via
-                # ``upsert_retry_chain_job`` — production's only
-                # path for writing them — so the test exercises
-                # the same key set the bug exposed.
                 "is_retry": True,
                 "retry_attempt": 2,
                 "max_retries": 3,
@@ -3632,12 +3655,7 @@ class TestReprocessJob:
                 "webhook_paths": ["/data/movie.mkv"],
             },
         ).id
-        # Drive the job into the terminal chain-exhausted state through
-        # the production API so the config carries every key
-        # ``upsert_retry_chain_job`` writes — ``is_retry_chain``,
-        # ``retry_chain_for``, ``retry_started_at``, ``retry_basename``,
-        # ``retry_max_attempts``, ``last_outcome``. Bypassing this and
-        # hand-seeding the keys was the original test's bug-blind spot.
+        # The one writer of the chain keys, so the job carries the set a real exhausted chain does.
         jm.upsert_retry_chain_job(
             canonical_path="/data/movie.mkv",
             basename="movie.mkv",
@@ -3652,32 +3670,42 @@ class TestReprocessJob:
 
         with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
             resp = client.post(f"/api/jobs/{job_id}/reprocess", headers=_api_headers())
+
         assert resp.status_code == 201
         body = resp.get_json()
-        new_id = body["id"]
-        assert new_id != job_id
-
-        # Audit fix — the whole point of the reprocess endpoint is the
-        # config-cloning + retry-key-stripping. Bare id != old_id was
-        # bug-blind to a regression that just emitted a fresh empty job.
+        assert body["id"] != job_id
         assert body["library_name"] == "Movies", body
-        # Inspect the persisted new-job config — every chain-state key
-        # written by ``upsert_retry_chain_job`` must be stripped so the
-        # new run starts fresh. Asserting against the production
-        # constant ``RETRY_STATE_CONFIG_KEYS`` (rather than a hand-typed
-        # list) keeps the test and SUT pinned to the same source of
-        # truth — adding a new chain-state key only requires updating
-        # one place, and this test will automatically cover it.
-        from media_preview_generator.web.jobs import RETRY_STATE_CONFIG_KEYS
+        assert jm.get_job(body["id"]).config == {"webhook_paths": ["/data/movie.mkv"]}
 
-        new_job = jm.get_job(new_id)
-        assert new_job is not None
-        for stripped_key in RETRY_STATE_CONFIG_KEYS:
-            assert stripped_key not in new_job.config, (
-                f"reprocess must strip {stripped_key!r}; left in {new_job.config!r}"
-            )
-        # And the non-retry config (webhook_paths) is preserved.
-        assert new_job.config.get("webhook_paths") == ["/data/movie.mkv"]
+    def test_reprocess_of_a_retry_child_takes_every_file_of_its_parent(self, client):
+        """A retry child holds only the files still unresolved; its Re-run is of the whole original job."""
+        from media_preview_generator.web.jobs import get_job_manager
+
+        jm = get_job_manager()
+        parent = jm.create_job(
+            library_name="Season 1",
+            config={
+                "webhook_paths": ["/data/e01.mkv", "/data/e02.mkv"],
+                "webhook_basenames": ["e01.mkv", "e02.mkv"],
+                "path_count": 2,
+            },
+        )
+        child = jm.create_job(
+            library_name="Retry: e02.mkv",
+            config={"is_retry": True, "parent_job_id": parent.id, "webhook_paths": ["/data/e02.mkv"]},
+        )
+        jm.complete_job(child.id)
+
+        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
+            resp = client.post(f"/api/jobs/{child.id}/reprocess", headers=_api_headers())
+
+        assert resp.status_code == 201
+        assert resp.get_json()["library_name"] == "Season 1"
+        assert jm.get_job(resp.get_json()["id"]).config == {
+            "webhook_paths": ["/data/e01.mkv", "/data/e02.mkv"],
+            "webhook_basenames": ["e01.mkv", "e02.mkv"],
+            "path_count": 2,
+        }
 
     def test_reprocess_while_paused_resumes_and_drains_pending(self, client):
         """Reprocess clears the global pause (user's intent to run). Since pause
