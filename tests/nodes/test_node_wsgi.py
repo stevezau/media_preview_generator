@@ -3,6 +3,7 @@ its reason, keeps answering while connections hold half-sent requests, and stops
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import signal
@@ -11,12 +12,11 @@ import subprocess
 import sys
 import time
 import urllib.request
+from collections.abc import Callable, Iterator
 
 import pytest
 
 KEY = "wsgi-test-key-0123456789"
-# Long enough for a server on the loopback to read what a test just sent it.
-SERVER_READS_S = 0.5
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
@@ -60,25 +60,38 @@ def _health(port: int, timeout: float) -> int:
         return response.status
 
 
+@contextlib.contextmanager
+def _running_node(tmp_path, port: int, *, port_argument: str | None = None) -> Iterator[subprocess.Popen]:
+    """A node process that answers on ``port``, killed when the block ends; ``port_argument`` is what its ``--port``
+    says when that differs from the plain number."""
+    command = _command(port)
+    if port_argument is not None:
+        command[command.index("--port") + 1] = port_argument
+    proc = subprocess.Popen(command, cwd=REPO, env=_env(tmp_path), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True)  # fmt: skip
+    try:
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                assert _health(port, 1) == 200
+                break
+            except OSError:
+                if proc.poll() is not None or time.monotonic() > deadline:
+                    proc.kill()
+                    pytest.fail(f"the node never answered: {proc.communicate()[0]}")
+                time.sleep(0.1)
+        yield proc
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+
+
 @pytest.fixture
 def node(tmp_path):
     port = _free_port()
-    proc = subprocess.Popen(_command(port), cwd=REPO, env=_env(tmp_path), stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True)  # fmt: skip
-    deadline = time.monotonic() + 60
-    while True:
-        try:
-            _health(port, 1)
-            break
-        except OSError:
-            if proc.poll() is not None or time.monotonic() > deadline:
-                proc.kill()
-                pytest.fail(f"the node never answered: {proc.communicate()[0]}")
-            time.sleep(0.1)
-    yield proc, port
-    if proc.poll() is None:
-        proc.kill()
-        proc.communicate()
+    with _running_node(tmp_path, port) as proc:
+        yield proc, port
 
 
 def test_a_node_that_refuses_to_start_exits_once_with_its_reason(tmp_path):
@@ -118,7 +131,11 @@ def node_env(tmp_path, monkeypatch):
     monkeypatch.setattr(wsgi, "_setup_logging", lambda: None)
     lines: list[str] = []
     sink = logger.add(lambda m: lines.append(f"{m.record['level'].name} {m.record['message']}"), level="INFO")
+    # main() leaves both signals at SIG_DFL, which would let a later Ctrl-C kill the test process outright.
+    handlers = {signum: signal.getsignal(signum) for signum in (signal.SIGINT, signal.SIGTERM)}
     yield wsgi, lines
+    for signum, handler in handlers.items():
+        signal.signal(signum, handler)
     logger.remove(sink)
 
 
@@ -185,24 +202,8 @@ def test_a_port_with_spaces_or_a_windows_line_ending_around_it_is_that_port(valu
 def test_a_crlf_node_port_serves_on_that_port(tmp_path):
     # An env file saved on Windows: wrapper.sh hands the value on as it is (--port "${NODE_PORT:-9494}").
     port = _free_port()
-    command = [*_command(port)[:-4], "--port", f"{port}\r", "--threads", "4"]
-    proc = subprocess.Popen(command, cwd=REPO, env=_env(tmp_path), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True)  # fmt: skip
-    try:
-        deadline = time.monotonic() + 60
-        while True:
-            try:
-                assert _health(port, 1) == 200
-                break
-            except OSError:
-                if proc.poll() is not None or time.monotonic() > deadline:
-                    proc.kill()
-                    pytest.fail(f"the node never answered: {proc.communicate()[0]}")
-                time.sleep(0.1)
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.communicate()
+    with _running_node(tmp_path, port, port_argument=f"{port}\r"):
+        pass  # entering the block waits for the node to answer on that port
 
 
 def test_half_sent_requests_dont_stop_health_answering(node):
@@ -213,7 +214,6 @@ def test_half_sent_requests_dont_stop_health_answering(node):
             conn = socket.create_connection(("127.0.0.1", port))
             conn.sendall(b"GET /v1/health HTTP/1.1\r\nHost: x\r\n")
             held.append(conn)
-        time.sleep(SERVER_READS_S)
 
         start = time.monotonic()
         assert _health(port, 5) == 200
@@ -374,7 +374,7 @@ def test_a_body_the_node_accepts_is_never_written_to_a_temp_file_before_the_app_
 
 @pytest.fixture
 def served(monkeypatch):
-    """A node server in this process for a tiny app; yields its port and lets a test shrink its limits first."""
+    """Starts a node server in this process for a tiny app, with its limits shrunk as a test asks; returns it."""
     import threading
 
     from media_preview_generator.nodes.server import wsgi
@@ -391,11 +391,28 @@ def served(monkeypatch):
         server = wsgi.create_node_server(app, host="127.0.0.1", port=0, threads=2)
         threading.Thread(target=server.run, daemon=True).start()
         servers.append(server)
-        return server.effective_port
+        return server
 
     yield start
     for server in servers:
         server.close()
+
+
+def _channels(server, source: str) -> list:
+    """The connections ``server`` holds open from ``source``."""
+    return [channel for channel in list(server._map.values()) if getattr(channel, "caller", None) == source]
+
+
+def _wait_for(state: Callable[[], bool]) -> None:
+    """Wait until the server has got to ``state``: it reads on a thread of its own."""
+    deadline = time.monotonic() + 10
+    while not state():
+        assert time.monotonic() < deadline, "the server never got there"
+        time.sleep(0.01)
+
+
+def _wait_for_body(server, source: str, size: int) -> None:
+    _wait_for(lambda: any(channel.held_bytes >= size for channel in _channels(server, source)))
 
 
 def _half_sent(port: int, source: str) -> socket.socket:
@@ -411,11 +428,12 @@ def _health_from(port: int, source: str) -> bytes:
 
 
 def test_one_address_cant_hold_every_connection_the_node_takes(served):
-    port = served(CONNECTION_LIMIT=20, CONNECTIONS_PER_ADDRESS=5)
+    server = served(CONNECTION_LIMIT=20, CONNECTIONS_PER_ADDRESS=5)
+    port = server.effective_port
     # 127.0.0.2 is another address on the loopback: the flood comes from it, the app's check from 127.0.0.1.
     held = [_half_sent(port, "127.0.0.2") for _ in range(25)]
     try:
-        time.sleep(SERVER_READS_S)
+        _wait_for(lambda: len(_channels(server, "127.0.0.2")) == 5)
         start = time.monotonic()
         assert b" 200 " in _health_from(port, "127.0.0.1")
         assert time.monotonic() - start < 2
@@ -432,13 +450,14 @@ def test_each_address_in_an_ipv6_64_has_its_own_limit_and_the_64_a_looser_one(se
     # Loopback has one IPv6 address, so IPv4 loopback addresses stand in for addresses in one /64.
     in_64 = {"127.0.0.2", "127.0.0.3", "127.0.0.4", "127.0.0.5"}
     monkeypatch.setattr(wsgi, "caller_network", lambda address: "2001:db8:1:2::/64" if address in in_64 else None)
-    port = served(CONNECTION_LIMIT=40, CONNECTIONS_PER_ADDRESS=5, CONNECTIONS_PER_NETWORK=8)
+    server = served(CONNECTION_LIMIT=40, CONNECTIONS_PER_ADDRESS=5, CONNECTIONS_PER_NETWORK=8)
+    port = server.effective_port
     held = [_half_sent(port, "127.0.0.2") for _ in range(5)]
     try:
-        time.sleep(SERVER_READS_S)
+        _wait_for(lambda: len(_channels(server, "127.0.0.2")) == 5)
         assert b" 200 " in _answer_from(port, "127.0.0.3")
         held += [_half_sent(port, "127.0.0.4") for _ in range(3)]
-        time.sleep(SERVER_READS_S)
+        _wait_for(lambda: len(_channels(server, "127.0.0.4")) == 3)
         assert _answer_from(port, "127.0.0.5") == b""
         assert b" 200 " in _answer_from(port, "127.0.0.1")
     finally:
@@ -455,10 +474,11 @@ def _half_sent_body(port: int, source: str, size: int) -> socket.socket:
 def test_request_bodies_the_node_holds_before_any_key_check_have_a_budget(served):
     # waitress holds each request whole in memory before the key is checked: a thousand connections sending bodies
     # near the body limit held half a gigabyte, enough to take down a small node.
-    port = served(REQUEST_BYTES_FREE=10_000, REQUEST_BYTES_BUDGET=200_000)
+    server = served(REQUEST_BYTES_FREE=10_000, REQUEST_BYTES_BUDGET=200_000)
+    port = server.effective_port
     first = _half_sent_body(port, "127.0.0.2", 120_000)
     try:
-        time.sleep(SERVER_READS_S)
+        _wait_for_body(server, "127.0.0.2", 120_000)
         second = _half_sent_body(port, "127.0.0.3", 120_000)
         try:
             assert _closed_by_the_node(second)
@@ -467,7 +487,7 @@ def test_request_bodies_the_node_holds_before_any_key_check_have_a_budget(served
         assert b" 200 " in _answer_from(port, "127.0.0.1"), "a request within its free bytes is still read"
     finally:
         first.close()
-    time.sleep(SERVER_READS_S)
+    _wait_for(lambda: not _channels(server, "127.0.0.2"))
     third = _half_sent_body(port, "127.0.0.3", 120_000)
     try:
         assert not _closed_by_the_node(third), "the budget comes back once the first connection is gone"
@@ -478,11 +498,12 @@ def test_request_bodies_the_node_holds_before_any_key_check_have_a_budget(served
 def test_one_address_cant_hold_the_whole_request_budget(served):
     # One machine sending large bodies on many connections held all 64 MB: every other caller's large request was
     # closed until its bodies timed out.
-    port = served(REQUEST_BYTES_FREE=10_000, REQUEST_BYTES_BUDGET=400_000, REQUEST_BYTES_PER_CALLER=100_000)
+    server = served(REQUEST_BYTES_FREE=10_000, REQUEST_BYTES_BUDGET=400_000, REQUEST_BYTES_PER_CALLER=100_000)
+    port = server.effective_port
     first = _half_sent_body(port, "127.0.0.2", 70_000)
     held = [first]
     try:
-        time.sleep(SERVER_READS_S)
+        _wait_for_body(server, "127.0.0.2", 70_000)
         second = _half_sent_body(port, "127.0.0.2", 70_000)
         held.append(second)
         assert _closed_by_the_node(second), "its second body takes it past its share"
@@ -490,7 +511,7 @@ def test_one_address_cant_hold_the_whole_request_budget(served):
         held.append(other)
         assert not _closed_by_the_node(other), "another address still has the rest of the budget"
         first.close()
-        time.sleep(SERVER_READS_S)
+        _wait_for(lambda: not _channels(server, "127.0.0.2"))
         again = _half_sent_body(port, "127.0.0.2", 70_000)
         held.append(again)
         assert not _closed_by_the_node(again), "its share comes back once its first connection is gone"
@@ -504,10 +525,11 @@ def test_a_machine_with_an_address_per_connection_in_its_ipv6_64_has_one_share_o
 
     in_64 = {"127.0.0.2", "127.0.0.3"}
     monkeypatch.setattr(wsgi, "caller_network", lambda address: "2001:db8:1:2::/64" if address in in_64 else None)
-    port = served(REQUEST_BYTES_FREE=10_000, REQUEST_BYTES_BUDGET=400_000, REQUEST_BYTES_PER_CALLER=100_000)
+    server = served(REQUEST_BYTES_FREE=10_000, REQUEST_BYTES_BUDGET=400_000, REQUEST_BYTES_PER_CALLER=100_000)
+    port = server.effective_port
     held = [_half_sent_body(port, "127.0.0.2", 70_000)]
     try:
-        time.sleep(SERVER_READS_S)
+        _wait_for_body(server, "127.0.0.2", 70_000)
         held.append(_half_sent_body(port, "127.0.0.3", 70_000))
         assert _closed_by_the_node(held[-1])
         held.append(_half_sent_body(port, "127.0.0.4", 70_000))
@@ -547,7 +569,7 @@ def _answer_from(port: int, source: str) -> bytes:
 def test_an_address_at_its_limit_gives_up_an_idle_keep_alive_rather_than_refuse(served):
     # One keep-alive per worker thread running a file here: 110 workers against a 100-connection limit left 10 polls
     # refused every second, and each refused poll handed a file back.
-    port = served(CONNECTIONS_PER_ADDRESS=5)
+    port = served(CONNECTIONS_PER_ADDRESS=5).effective_port
     idle = [_keep_alive(port, "127.0.0.1") for _ in range(5)]
     try:
         assert b" 200 " in _answer_from(port, "127.0.0.1")
@@ -558,10 +580,11 @@ def test_an_address_at_its_limit_gives_up_an_idle_keep_alive_rather_than_refuse(
 
 
 def test_an_address_whose_every_connection_is_busy_is_still_refused(served):
-    port = served(CONNECTIONS_PER_ADDRESS=5)
+    server = served(CONNECTIONS_PER_ADDRESS=5)
+    port = server.effective_port
     held = [_half_sent(port, "127.0.0.2") for _ in range(5)]
     try:
-        time.sleep(SERVER_READS_S)
+        _wait_for(lambda: sum(c.request is not None for c in _channels(server, "127.0.0.2")) == 5)
         assert _answer_from(port, "127.0.0.2") == b""
         assert not any(_closed_by_the_node(conn) for conn in held)
     finally:
@@ -581,7 +604,7 @@ def test_one_address_may_hold_a_connection_for_every_worker_one_app_can_give_a_n
 
 
 def test_a_request_sent_a_line_at_a_time_is_closed_after_the_read_limit(served):
-    port = served(REQUEST_READ_S=1)
+    port = served(REQUEST_READ_S=1).effective_port
     started = time.monotonic()
     conn = _half_sent(port, "127.0.0.1")
     conn.settimeout(0.3)
