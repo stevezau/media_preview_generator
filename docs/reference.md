@@ -2297,9 +2297,10 @@ What an upgrade can redo ([After an upgrade, will files be redone?](faq.md#after
 ## Rate limiting
 
 Wrong access tokens and webhook secrets are limited: 10 a minute per client address in the `Authorization` and
-`X-Auth-Token` headers and on webhooks, 5 a minute on the sign-in page, 10 a minute on `POST /api/auth/login`,
+`X-Auth-Token` headers, 10 a minute on webhooks, 5 a minute on the sign-in page, 10 a minute on `POST /api/auth/login`,
 and 60 a minute from one network connection, such as a reverse proxy. Over a limit, the answer is `429` until the
-minute is up, also for the right one. A right token or secret never counts.
+minute is up, also for the right one. The exception is a webhook with the right webhook secret, which is always
+accepted. A right token or secret never counts.
 
 These endpoints are also limited on every call, per client address:
 
@@ -2312,10 +2313,6 @@ These endpoints are also limited on every call, per client address:
 | `GET /api/bif/search`, `GET /api/bif/servers/{id}/search` | 10 per minute |
 
 Dashboard polling endpoints have no limit. A request over the limit gets `429`.
-
-Wrong access tokens and webhook secrets are also counted together, whether they arrive at sign-in, in a header or at a
-webhook. After 20 from one address, that address gets `429` with `Retry-After` for a few seconds, even with the right
-token. It can then try one every 3 seconds. Signed-in browsers are never held back.
 
 ---
 

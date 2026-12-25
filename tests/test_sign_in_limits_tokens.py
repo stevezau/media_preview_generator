@@ -1,4 +1,4 @@
-"""Wrong access tokens in headers and wrong webhook secrets run into the same limits as the sign-in routes."""
+"""Wrong access tokens in headers and wrong webhook secrets are limited like wrong tokens on the sign-in routes."""
 
 from __future__ import annotations
 
@@ -58,7 +58,9 @@ def test_each_wrong_one_counts_once_and_the_right_one_is_then_held_back(client, 
     send = SENDERS[sender]
 
     assert [send(client, "wrong-value", "203.0.113.1") for _ in range(CLIENT_LIMIT)] == [401] * CLIENT_LIMIT
-    assert send(client, RIGHT[sender], "203.0.113.1") == 429
+    # The webhook secret is the one that still gets through.
+    assert send(client, RIGHT[sender], "203.0.113.1") == (200 if sender == "webhook" else 429)
+    assert send(client, TOKEN, "203.0.113.1") == 429
     assert send(client, RIGHT[sender], "203.0.113.2") == 200
 
 
@@ -77,5 +79,25 @@ def test_one_connection_address_runs_out_over_headers_webhooks_and_sign_in_toget
         assert senders[attempt % len(senders)](client, "wrong-value", f"203.0.113.{attempt}") == 401, attempt
 
     assert [send(client, TOKEN, "198.51.100.1") for send in senders] == [429] * len(senders)
+    assert _webhook(client, SECRET, "198.51.100.1") == 200
     client.application.config["WTF_CSRF_ENABLED"] = False  # the sign-in API asks for the page's CSRF token
     assert client.post("/api/auth/login", json={"token": TOKEN}).status_code == 429
+
+
+def test_an_old_token_in_a_script_never_holds_up_a_webhook_with_the_right_secret(client):
+    for _ in range(CLIENT_LIMIT + 1):
+        _api(client, "old-token-value", "203.0.113.1")
+
+    assert _webhook(client, SECRET, "203.0.113.1") == 200
+    assert _webhook(client, TOKEN, "203.0.113.1") == 200
+
+
+def test_the_webhook_secret_gets_through_after_too_many_wrong_ones(client):
+    """A second sender on the same address with an old secret must not cost the right one its import."""
+    wrong = [_webhook(client, "wrong-value", "203.0.113.1") for _ in range(CLIENT_LIMIT * 2)]
+
+    assert wrong == [401] * CLIENT_LIMIT + [429] * CLIENT_LIMIT
+    assert _webhook(client, SECRET, "203.0.113.1") == 200
+    # The access token is also a person's password: it stays held back, so it can't be guessed here without limit.
+    assert _webhook(client, TOKEN, "203.0.113.1") == 429
+    assert _api(client, TOKEN, "203.0.113.1") == 200
