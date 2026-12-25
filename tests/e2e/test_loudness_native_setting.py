@@ -18,7 +18,7 @@ from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.loudness.test_guard import guarded  # noqa: F401
 from tests.markers.test_plex_detection_route import _plex
 
-from ._helpers import serve_flask, sign_in
+from ._helpers import expect_modal_shown, serve_flask, sign_in, watch_modal_shown
 
 pytestmark = pytest.mark.e2e
 
@@ -119,10 +119,12 @@ def test_native_schedule_is_recommended_off(page: Page, native_server, mode, des
 def test_cancel_preserves_native_schedule_then_confirm_writes_and_refreshes(page: Page, native_server):
     body = _open(page, native_server)
     action = body.get_by_role("button", name="Set to Never", exact=True)
+    watch_modal_shown(page, "readinessConfirmModal")
     action.click()
     modal = page.locator("#readinessConfirmModal")
     for text in ("music", "unselected", "Existing measurements"):
         expect(modal).to_contain_text(text)
+    expect_modal_shown(page, "readinessConfirmModal")
     modal.get_by_role("button", name="Cancel", exact=True).click()
     expect(modal).to_be_hidden()
     assert native_server.puts == [] and native_server.mode == "scheduled"
@@ -183,8 +185,10 @@ def test_native_setting_and_warning_fit_desktop_and_mobile(page: Page, native_se
     action.scroll_into_view_if_needed()
     expect(action).to_be_in_viewport()
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    watch_modal_shown(page, "readinessConfirmModal")
     action.click()
     modal = page.locator("#readinessConfirmModal")
+    expect_modal_shown(page, "readinessConfirmModal")
     expect(modal.get_by_role("button", name="Confirm", exact=True)).to_be_in_viewport()
     expect(modal).to_contain_text("unselected movie and TV libraries")
     assert modal.locator(".modal-body").evaluate("el => el.scrollWidth <= el.clientWidth")
@@ -204,7 +208,9 @@ def test_no_cpu_loudness_group_keeps_native_schedule_and_links_to_workers(page: 
 
 def test_cpu_capacity_removed_after_confirmation_open_is_rechecked(page: Page, native_server):
     body = _open(page, native_server)
+    watch_modal_shown(page, "readinessConfirmModal")
     body.get_by_role("button", name="Set to Never", exact=True).click()
+    expect_modal_shown(page, "readinessConfirmModal")
     get_settings_manager().update_worker_groups([])
     page.locator("#readinessConfirmSubmit").click()
     expect(page.locator(".toast", has_text="Couldn't apply the change")).to_contain_text("CPU")

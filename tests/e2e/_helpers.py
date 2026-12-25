@@ -890,8 +890,11 @@ def _seed_servers_for_schedule_modal(page: Page) -> None:
 def _open_new_schedule(page: Page, app_url: str) -> None:
     page.goto(f"{app_url}/automation#schedules")
     page.wait_for_load_state("domcontentloaded")
+    # Opened, not just visible: a click that lands while the dialog is still sliding in can miss.
+    watch_modal_shown(page, "newScheduleModal")
     page.locator('button:has-text("Add schedule")').first.click()
     expect(page.locator("#newScheduleForm")).to_be_visible(timeout=2000)
+    expect_modal_shown(page, "newScheduleModal")
 
 
 def _capture_schedule_writes(page: Page, schedules: list[dict]) -> list[tuple[str, dict]]:

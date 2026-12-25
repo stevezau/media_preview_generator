@@ -11,6 +11,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from . import _inspector_fixtures as fx
+from ._helpers import expect_modal_shown, watch_modal_shown
 from .conftest import accept_app_confirm
 
 USE_OURS = "/api/markers/item/use-ours"
@@ -104,9 +105,11 @@ class TestAskingFirst:
         api = fx.install(authed_page, _plex_own_episode())
         fx.open_file(authed_page, app_url, fx.EPISODE)
         _open_menu(authed_page)
+        watch_modal_shown(authed_page, "appConfirmModal")
         authed_page.locator("#inspResetForget").click()
 
         expect(authed_page.locator("#appConfirmModalOkBtn")).to_have_text("Clear")
+        expect_modal_shown(authed_page, "appConfirmModal")
         authed_page.locator("#appConfirmModalCancelBtn").click()
         expect(authed_page.locator("#appConfirmModal")).to_be_hidden()
 

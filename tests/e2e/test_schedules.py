@@ -629,8 +629,10 @@ class TestBuiltinJobsCard:
     def test_catch_up_switch_is_only_in_the_library_health_dialog(self, authed_page: Page, app_url: str) -> None:
         self._open(authed_page, app_url)
 
+        watch_modal_shown(authed_page, "builtinJobModal")
         authed_page.locator('tr[data-builtin-id="check_servers"] button[title="Edit"]').click()
         expect(authed_page.locator("#builtinJobTime")).to_have_value("04:30", timeout=3000)
+        expect_modal_shown(authed_page, "builtinJobModal")
         expect(authed_page.locator("#builtinJobCatchUp")).to_be_hidden()
         expect(authed_page.locator("#builtinJobEnabled")).to_be_attached()
         authed_page.locator("#builtinJobModal .btn-close").click()
