@@ -181,7 +181,7 @@ class TestPlexRecentlyAdded:
     @staticmethod
     def _client(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
         client = MagicMock()
-        monkeypatch.setattr("media_preview_generator.processing.plex.PlexServer", lambda _config: client)
+        monkeypatch.setattr("media_preview_generator.servers.plex.PlexServer", lambda _config: client)
         return client
 
     def test_goes_on_after_a_library_that_cant_be_searched(self, monkeypatch):

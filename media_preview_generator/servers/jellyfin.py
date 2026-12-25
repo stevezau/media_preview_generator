@@ -1932,7 +1932,7 @@ class JellyfinServer(EmbyishHealthClient):
             "title": "Jellyfin's own preview generation",
             # Advisory only — the per-library rows carry the real
             # severity for this flag. When the probe itself fails we
-            # surface that (ok=False, info) so the UI doesn't lie
+            # surface that (ok=False, recommended) so the UI doesn't lie
             # about state we couldn't read.
             "ok": state["ok"],
             "severity": severity,
@@ -2020,7 +2020,7 @@ class JellyfinServer(EmbyishHealthClient):
                 "description": str(task.get("Description") or ""),
                 "error": "",
             }
-        # Task not present on this server (older Emby version, or feature
+        # Task not present on this server (older Jellyfin version, or feature
         # disabled by build flag) — not an error, just nothing to flag.
         return missing()
 

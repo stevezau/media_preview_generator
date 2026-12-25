@@ -163,7 +163,7 @@ class TestGenerateImages:
             assert config.server_display_name == "Plex A" and kwargs["ffmpeg_threads_override"] == 3
             for second in (0, 5):
                 write_file(os.path.join(out, f"{second:010d}.jpg"), f"frame {second}".encode())
-            progress(40.0, 4.0, 10.0, "1.5x", 4.0, 2, 1.0, 2.0, 10, "00:00:04.00", 9.0, media_file=video)
+            progress(40.0, 4.0, 10.0, "1.5x", 4.0, media_file=video)
             generator.record_failure(video, 234, "retry on the CPU", "GPU")
             return (True, 2, True, 3.25, "1.5x", "")
 
@@ -184,7 +184,6 @@ class TestGenerateImages:
         assert result == (True, 2, True, 3.25, "1.5x", "")
         assert sorted(os.listdir(slot)) == ["0000000000.jpg", "0000000005.jpg"]
         assert (slot / "0000000005.jpg").read_bytes() == b"frame 5"
-        # The six values an older node sends after the time left are dropped.
         assert progress == [((40.0, 4.0, 10.0, "1.5x", 4.0), {"media_file": media})]
         assert failures == [{"file": media, "exit_code": 234, "reason": "retry on the CPU", "worker_type": "GPU"}]
         spec = client.specs[0]

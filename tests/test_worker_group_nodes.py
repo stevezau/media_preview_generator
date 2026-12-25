@@ -570,7 +570,7 @@ class TestWorkerStatuses:
         registry.put("tower", name="Tower box")
         pool = WorkerPool(0, 0, LOCAL_GPU)
         pool.reconcile_groups(node_groups(), LOCAL_GPU)
-        statuses = {(s["member_id"], s["worker_name"]): s for s in JobDispatcher(pool)._build_worker_statuses()}
+        statuses = {(s["member_id"], s["worker_name"]): s for s in JobDispatcher(pool).build_worker_statuses()}
         names = sorted(name for _, name in statuses)
         assert names == [
             "GPU Worker 1 (Local RTX)",
@@ -593,7 +593,7 @@ class TestWorkerStatuses:
         pool.workers[0].is_busy = True
         registry.put("tower", state=STATE_OFFLINE, reason="node offline")
         pool.reconcile_groups(groups, [])
-        (status,) = JobDispatcher(pool)._build_worker_statuses()
+        (status,) = JobDispatcher(pool).build_worker_statuses()
         assert (status["node_state"], status["retiring"]) == ("offline", True)
 
     @pytest.mark.parametrize("cause", ["restarting", "rate_limited", "unreachable"])
@@ -606,7 +606,7 @@ class TestWorkerStatuses:
         pool.workers[0].is_busy = True
         registry.put("tower", state=STATE_OFFLINE, reason="node offline", cause=cause)
         pool.reconcile_groups(groups, [])
-        (status,) = JobDispatcher(pool)._build_worker_statuses()
+        (status,) = JobDispatcher(pool).build_worker_statuses()
         assert (status["node_state"], status["node_cause"]) == ("offline", cause)
 
 

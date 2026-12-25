@@ -248,8 +248,8 @@ def _server_off_response(cfg: Any) -> tuple[Any, int]:
 def marker_server_status(server_id: str):
     """Intro & Credits status for a server's Edit dialog.
 
-    Query: ``refresh=1`` drops this server's cached answer first — the Plex marker agent's "Check again" button,
-    where the point is to ask the agent again rather than read a few-seconds-old answer.
+    Query: ``refresh=1`` drops this server's cached answer first — the Plex database node's "Check again" button,
+    where the point is to ask the node again rather than read a few-seconds-old answer.
 
     Returns:
         200 with ``markers.inspect.server_status_payload`` (capability checked as if Intro & Credits were on, state

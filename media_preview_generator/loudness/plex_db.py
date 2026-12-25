@@ -638,7 +638,7 @@ def _log_write(
             "format": 2,
             "kind": "commit",
             "transaction_id": uuid.uuid4().hex,
-            "database": database_identity(cast(str, db._path())),
+            "database": database_identity(cast(str, db.database_path())),
         }
         _append_record(
             {

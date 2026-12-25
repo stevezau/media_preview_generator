@@ -506,7 +506,7 @@ class MarkerPublisher(ABC):
         """
 
     def remove_server_markers(
-        self, item_id: str, types: Iterable[MarkerType], *, previous: list[Marker] | None = None
+        self, item_id: str, types: Iterable[MarkerType], *, previous: list[Marker]
     ) -> frozenset[MarkerType]:
         """Delete the server's own markers of ``types`` from one item, never this app's. Plex only.
 

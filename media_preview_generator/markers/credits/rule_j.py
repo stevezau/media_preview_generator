@@ -654,7 +654,7 @@ def reach_back(
 
     The dark bridge is deliberately not honoured here: :func:`credit_runs` has already joined everything it reaches
     across dark frames, so a stretch the run stopped at holds a lit frame. Letting the walk cross it as well takes the
-    start into dark scenes: two more of the 205 land over 10 s before their chapter and both publish at High
+    start into dark scenes: two more of the 205 land over 10 s before their chapter and both are published
     (17 wrong against 15).
 
     Nor does the walk step onto a row of ``run`` itself. The anchor has already ruled on those: where it stepped over a

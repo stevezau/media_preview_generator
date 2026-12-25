@@ -60,8 +60,7 @@ CREDITS_TEXT_VERSION = 18
 # for a window the user chose. The smallest window (300 s) gives 300,000 plus the version, so a chosen window's version
 # never equals Automatic's, and another window's answer is asked again.
 WINDOW_VERSION_STEP = 1000
-# Stored with every answer, at the front of what it was based on (``detector_runs``). An answer without it was read
-# when the look-back stopped after one step (:func:`credits_text_due`).
+# Stored with every answer, at the front of what it was based on (``detector_runs``).
 LOOK_BACK_BASIS = "steps back to the earliest kept start"
 # In a "nothing found"'s basis, after the servers' credits sections it was to check: the check couldn't finish then.
 _UNREAD_SINCE = " unread since "

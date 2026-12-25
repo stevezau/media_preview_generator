@@ -1,11 +1,13 @@
 """The connection to a Plex server and its retries, folder scan requests, and turning folders into media files."""
 
+from __future__ import annotations
+
 import os
 import threading
 import time
 import xml.etree.ElementTree
 from collections.abc import Callable
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import requests
 import urllib3
@@ -17,6 +19,9 @@ from . import utils
 from .config import (
     expand_path_mapping_candidates,
 )
+
+if TYPE_CHECKING:
+    from plexapi.server import PlexServer
 
 _T = TypeVar("_T")
 
@@ -54,7 +59,7 @@ class _PlexCall(threading.local):
     """
 
     running = False
-    session: "_PlexSession | None" = None
+    session: _PlexSession | None = None
 
 
 _plex_call = _PlexCall()
@@ -247,7 +252,9 @@ def _log_plex_failure(session: _PlexSession | None, error: Exception) -> None:
     logger.error("{}{} Further failures are logged at debug level until Plex answers.", prefix, why)
 
 
-def plex_server(url: str, token: str, *, verify_ssl: bool, timeout: int, server_display_name: str | None = None):
+def plex_server(
+    url: str, token: str, *, verify_ssl: bool, timeout: int, server_display_name: str | None = None
+) -> PlexServer:
     """Connect to a Plex server.
 
     Args:

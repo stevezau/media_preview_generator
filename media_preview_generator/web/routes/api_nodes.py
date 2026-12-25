@@ -75,7 +75,7 @@ NODE_REMOVED = "This node was removed in another tab."
 def _used_by(node_id: str) -> dict[str, list[dict[str, str]]]:
     """The worker groups and Plex servers that use the node (:func:`nodes.settings.node_users`)."""
     sm = get_settings_manager()
-    return node_users(node_id, sm.get("worker_groups"), sm.get("media_servers"))
+    return node_users(node_id, sm.worker_groups, sm.get("media_servers"))
 
 
 def _node_sent(value: object) -> Any:
@@ -132,7 +132,7 @@ def _to_fix(record: dict, details: NodeDetails | None) -> dict[str, int]:
     envelope = node_readiness(
         details,
         key=str(record.get("key") or ""),
-        worker_groups=sm.get("worker_groups"),
+        worker_groups=sm.worker_groups,
         app_version=app_version(),
         node_uid=str(record.get("node_uid") or ""),
         file_checks=cached_file_checks,
@@ -341,9 +341,8 @@ def _this_app() -> dict[str, Any]:
     busy = sum(row.get("running", 0) for row in snapshots if not row.get("node"))
     groups = [
         {"id": str(group.get("id") or ""), "name": str(group.get("name") or "")}
-        for group in get_settings_manager().get("worker_groups") or []
-        if isinstance(group, dict)
-        and any(isinstance(member, dict) and not member.get("node") for member in group.get("members") or [])
+        for group in get_settings_manager().worker_groups
+        if any(not member.get("node") for member in group["members"])
     ]
     return {"gpus": gpus, "cpu": {"cores": available_cores()}, "busy": busy, "used_by": {"groups": groups}}
 
@@ -640,7 +639,7 @@ def node_health(node_id: str):
     envelope = node_readiness(
         details,
         key=str(record.get("key") or ""),
-        worker_groups=sm.get("worker_groups"),
+        worker_groups=sm.worker_groups,
         app_version=app_version(),
         app_build=protocol.build_sha(),
         node_uid=str(record.get("node_uid") or ""),

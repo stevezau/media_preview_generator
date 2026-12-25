@@ -1664,13 +1664,13 @@ def _configured_cpu_workers() -> int:
         from ...web.settings_manager import peek_settings_manager
 
         settings = peek_settings_manager()
-        if settings is not None and isinstance(settings.get("worker_groups"), list):
+        if settings is not None:
             from ...worker_groups import configured_cpu_workers_for
 
             # Each CPU worker's peak over the week, on this machine: a group's hours ending leaves its workers
             # finishing their files, and a node's members run their own helpers.
             return configured_cpu_workers_for(settings.worker_groups, "intro_credits")
-        return 1 if settings is None else max(0, int(settings.cpu_threads))
+        return 1
     except Exception as exc:  # a helper count must never fail a request
         logger.debug("Couldn't read the CPU worker count for text detection, so one CPU helper: {}", exc)
         return 1

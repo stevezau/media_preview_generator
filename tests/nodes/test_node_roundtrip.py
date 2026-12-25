@@ -580,7 +580,7 @@ class TestAPlexDatabaseNodeSwappedAtItsAddress:
                    "node_id": "n1"}}}  # fmt: skip
         # A job's server: its own config copy, and the same server saved, naming the same node.
         get_settings_manager().set("media_servers", [{"id": "p1", "type": "plex", "markers": markers}])
-        server = MagicMock(_server_config=SimpleNamespace(id="p1", markers=markers, output={}))
+        server = MagicMock(server_config=SimpleNamespace(id="p1", markers=markers, output={}))
         target = ChapterTarget(
             7, 8, 9, "a" * 40, "/data/tv/S01E01.mkv", 1_000_000, 100, (Chapter(1, 0, 1000, "", 10, 20),), "plex-a"
         )

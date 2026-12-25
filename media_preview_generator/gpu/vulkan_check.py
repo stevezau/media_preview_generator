@@ -1,7 +1,8 @@
 """Say why a GPU can't use Vulkan (issue #408).
 
-Credits text detection and Dolby Vision Profile 5 tone mapping need a hardware Vulkan device (on NVIDIA, Profile 5 only
-for its retry when FFmpeg has ``tonemap_cuda``: :func:`ffmpeg_capabilities.dv5_uses_cuda`). When the probe found only
+Credits text detection needs a hardware Vulkan device. Dolby Vision Profile 5 tone mapping needs one only where
+:func:`vulkan_probe.dv5_needs_vulkan` is true (not Intel on ``/dev/dri``; on NVIDIA with ``tonemap_cuda``, only for
+its retry). When the probe found only
 a software renderer (or nothing), :func:`check_gpus` works out, per GPU, which of a few concrete causes applies and
 what the user can do about it. Everything here is plain text, worked out from the GPU list, the probe result and a
 read-only look at the container (render node, sysfs, env, ``/proc``); the web pages and the remote node escape and

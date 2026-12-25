@@ -40,6 +40,7 @@ from ..web.job_gate import format_wait_message, get_job_gate, release_slot
 from ..web.jobs import (
     PAUSED_BY_SCHEDULE,
     RUNNER_STATE_CONFIG_KEYS,
+    TERMINAL_STATUSES,
     JobLogSink,
     JobStatus,
     WorkerStatus,
@@ -1303,8 +1304,6 @@ class _PassState:
 # Jobs whose thread stopped for Pause all, until it has given up its in-flight claim.
 _stopped_for_pause: set[str] = set()
 
-_ENDED_STATUSES = (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED)
-
 
 def has_ended(job) -> bool:
     """Whether a job is over, so a thread about to run it must not.
@@ -1316,7 +1315,7 @@ def has_ended(job) -> bool:
         True for a completed, failed or cancelled job (one cancelled while it was parking among them: the gate would
         never admit it, and its thread would wait for good).
     """
-    return job.status in _ENDED_STATUSES
+    return job.status in TERMINAL_STATUSES
 
 
 def _run_intro_credits_pass(job_id: str) -> bool | None:

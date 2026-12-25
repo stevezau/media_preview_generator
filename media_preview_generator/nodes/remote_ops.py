@@ -157,8 +157,8 @@ def generate_images(
     clean_output_images(output_folder)
     relay = None
     if progress_callback is not None:
-        # The position, the length, the speed and the time left. An older node sends six more values after them.
-        relay = _Relay(lambda percent, args: progress_callback(percent, *args[:4], media_file=video_file))
+        # The position, the length, the speed and the time left.
+        relay = _Relay(lambda percent, args: progress_callback(percent, *args, media_file=video_file))
     try:
         result = run_on_node(
             protocol.OP_PREVIEW_FRAMES,

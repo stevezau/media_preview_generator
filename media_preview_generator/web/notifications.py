@@ -611,7 +611,6 @@ def _build_library_health_check_failed_notification() -> dict[str, Any] | None:
         "body_html": "<p class='mb-0'>The last check couldn't finish. Library Health shows why.</p>",
         "action": {"label": "Open Library Health", "href": "/library-health"},
         "dismissable": True,
-        "permanent_dismissable": False,
         "source": "library_health",
     }
 
@@ -745,7 +744,7 @@ def _build_node_notifications() -> list[dict[str, Any]]:
 
     views = get_registry().views()
     settings = get_settings_manager()
-    groups, servers = settings.get("worker_groups"), settings.get("media_servers")
+    groups, servers = settings.worker_groups, settings.get("media_servers")
     cards = []
     for view in views:
         kind = _node_card_kind(view.state, view.cause)

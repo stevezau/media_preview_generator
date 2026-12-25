@@ -59,8 +59,7 @@ class TestPreviewProgress:
     def test_ffmpeg_progress_on_the_node_fills_the_workers_progress_fields(self, node, media, tmp_path, monkeypatch):
         def fake(video, out, gpu, device, config, progress, **kwargs):
             write_file(os.path.join(out, "0000000000.jpg"), b"frame")
-            # An older node relays six more values than the app takes.
-            progress(40.0, 4.0, 10.0, "1.5x", 6.0, 20, 5.0, 2.0, 10, "00:00:04.00", 9.0, media_file=video)
+            progress(40.0, 4.0, 10.0, "1.5x", 6.0, media_file=video)
             return (True, 1, True, 3.25, "1.5x", "")
 
         monkeypatch.setattr(generator, "generate_images", fake)

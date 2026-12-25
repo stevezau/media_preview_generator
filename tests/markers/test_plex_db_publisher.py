@@ -4127,8 +4127,11 @@ class TestRemoveServerMarkers:
         db, pub = self._db_with_ours_and_plexs_intro(tmp_path)
         before = _rows(db, "SELECT * FROM taggings")
 
+        parts = pub._db.read_item(7, deadline=time.monotonic() + 5).parts
         with pytest.raises(PublishError, match="no record of what it sent Plex") as ei:
-            pub.remove_server_markers("7", {T.INTRO}, previous=None)
+            pub._db.remove_own_rows(
+                plex_db.RemoveOwnRequest(7, parts, frozenset({T.INTRO}), None), deadline=time.monotonic() + 5
+            )
 
         assert "Nothing was removed." in str(ei.value)
         assert _rows(db, "SELECT * FROM taggings") == before

@@ -2629,7 +2629,7 @@ class PlexServer(MediaServer):
             return None
         return sum(1 for media in node.findall("Media") if not media.get("proxyType"))
 
-    def parse_webhook(self, payload: dict[str, Any] | bytes, headers: dict[str, str]) -> WebhookEvent | None:
+    def parse_webhook(self, payload: dict[str, Any], headers: dict[str, str]) -> WebhookEvent | None:
         """Normalise a Plex webhook payload to a :class:`WebhookEvent`.
 
         Plex sends multipart form-data with a JSON ``payload`` field; the

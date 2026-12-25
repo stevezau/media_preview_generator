@@ -14,13 +14,14 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Any
+from typing import Any, cast
 
 from loguru import logger
 
 from ..plex_client import retry_plex_call
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
 from ..servers.plex import PLEX_VIDEO_TYPE_IDS, PlexServer, listing_row, photo_videos_key
+from ..servers.registry import ServerRegistry
 from ..utils import to_utc_naive
 from ._shared import MediaServerProcessor, previews_library_ids
 from .registry import register_processor
@@ -50,7 +51,7 @@ class PlexProcessor(MediaServerProcessor):
             LibrariesNotListedError: After the last library, when any of them couldn't be listed in full.
             Exception: Plex couldn't be reached, or couldn't list its libraries.
         """
-        plex = PlexServer(server_config).connect()
+        plex = cast(PlexServer, ServerRegistry.build_server(server_config)).connect()
         sections = retry_plex_call(plex.library.sections)
 
         wanted = previews_library_ids(server_config, library_ids)
