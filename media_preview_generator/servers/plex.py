@@ -45,6 +45,7 @@ from .base import (
 )
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
 from .path_match import ends_in, folder_and_name, path_key
+from .plex_scheduled_jobs import MOVIE_TV_SECTION_TYPES
 from .rating_key import bare_rating_key
 
 if TYPE_CHECKING:
@@ -87,6 +88,9 @@ _BUNDLE_PARTS_READ_TTL_S = 300.0
 _BUNDLE_PARTS_READ_DEADLINE_S = 2.0
 # Read to tell whether Plex's database is on a local disk (tests point it at their own).
 _MOUNTINFO_PATH = "/proc/self/mountinfo"
+
+# A section's ``METADATA_TYPE`` -> the ``type=`` id of the videos it lists. Libraries of any other type hold none.
+_PLEX_VIDEO_TYPE_IDS: dict[str, int] = {"movie": 1, "episode": 4, PHOTO_LIBRARY_KIND: 12}
 
 _SD_FLAG = '"mi:indexes":"sd"'
 _SD_FLAG_URL_FORM = "mi%3Aindexes=sd"
@@ -208,6 +212,11 @@ def _listed_original_title(m: Any) -> object:
     film), so only what the listing loaded is read.
     """
     return vars(m).get("originalTitle")
+
+
+def _section_by_key(sections: list[Any], library_id: str) -> Any | None:
+    """The library section with this key in an already fetched section list, else None."""
+    return next((s for s in sections if str(getattr(s, "key", "") or "") == str(library_id)), None)
 
 
 def _plex_item_id(m: Any) -> str:
@@ -614,7 +623,7 @@ class PlexServer(MediaServer):
             # callers (curl / Tdarr / API consumers) could trigger
             # this path — defend at the write-site like Emby/Jellyfin.
             section_type = str(getattr(section, "type", "") or "")
-            if section_type not in ("movie", "show"):
+            if section_type not in MOVIE_TV_SECTION_TYPES:
                 continue
             section_key = str(getattr(section, "key", "") or "")
             if not section_key:
@@ -648,7 +657,7 @@ class PlexServer(MediaServer):
         for section in sections:
             # ``section.type``, not ``METADATA_TYPE``, which is "episode" for a TV library. Music and photo libraries
             # have no preview setting (#237).
-            if str(getattr(section, "type", "") or "") not in ("movie", "show"):
+            if str(getattr(section, "type", "") or "") not in MOVIE_TV_SECTION_TYPES:
                 continue
             section_key = str(getattr(section, "key", "") or "")
             section_title = str(getattr(section, "title", "") or section_key or "Unknown library")
@@ -1478,10 +1487,7 @@ class PlexServer(MediaServer):
             )
             return
 
-        target = next(
-            (s for s in sections if str(getattr(s, "key", "") or "") == str(library_id)),
-            None,
-        )
+        target = _section_by_key(sections, library_id)
         if target is None:
             logger.warning(
                 "Plex library with id {} no longer exists on the server: it may have been "
@@ -1498,7 +1504,7 @@ class PlexServer(MediaServer):
             search_kwargs["sort"] = "addedAt:asc"
         if target.METADATA_TYPE == "episode":
             search_kwargs["libtype"] = "episode"
-        elif target.METADATA_TYPE not in ("movie", PHOTO_LIBRARY_KIND):
+        if target.METADATA_TYPE not in _PLEX_VIDEO_TYPE_IDS:
             logger.info(
                 "Skipping Plex library {} (unsupported METADATA_TYPE={})",
                 target.title,
@@ -1769,7 +1775,7 @@ class PlexServer(MediaServer):
         which can have previews turned off.
         """
         from ..config.paths import expand_path_mapping_candidates
-        from ..plex_client import _resolve_item_media_type, retry_plex_call
+        from ..plex_client import retry_plex_call
 
         if not server_view_path:
             return
@@ -1787,15 +1793,6 @@ class PlexServer(MediaServer):
             logger.debug("Plex reverse-lookup: section enumeration failed: {}", exc)
             return
 
-        # Plex's file= filter is scoped per (section_key, type_id). Movie
-        # libraries use type=1, TV libraries use type=4 (episodes), photo
-        # libraries type=12 (their videos); other METADATA_TYPEs (artist etc.)
-        # don't host video for previews and are skipped.
-        type_id_for_section = {
-            "movie": 1,
-            "episode": 4,
-            PHOTO_LIBRARY_KIND: 12,
-        }
         # Respect the user's enabled-library selection. Without it, a
         # same-basename collision in a user-disabled library (e.g. a 4K mirror of a
         # movie also in the enabled HD library) returns the disabled
@@ -1829,8 +1826,7 @@ class PlexServer(MediaServer):
             section_key = getattr(section, "key", None)
             if section_key is None:
                 continue
-            media_type = _resolve_item_media_type(getattr(section, "METADATA_TYPE", ""))
-            type_id = type_id_for_section.get(media_type or "")
+            type_id = _PLEX_VIDEO_TYPE_IDS.get(str(getattr(section, "METADATA_TYPE", "")))
             if type_id is None:
                 continue
             ekey = f"/library/sections/{section_key}/all?type={type_id}&file={quote(basename)}"
@@ -2394,7 +2390,7 @@ class PlexServer(MediaServer):
         for section in sections:
             section_type = str(getattr(section, "type", "") or "")
             section_key = str(getattr(section, "key", "") or "")
-            if section_type not in ("movie", "show") or section_key not in wanted:
+            if section_type not in MOVIE_TV_SECTION_TYPES or section_key not in wanted:
                 continue
             entry: dict[str, Any] = {"type": section_type, "intro": None, "credits": None}
             out[section_key] = entry
@@ -2435,11 +2431,11 @@ class PlexServer(MediaServer):
             sections = retry_plex_call(plex.library.sections)
         except Exception as exc:
             return f"couldn't list Plex's libraries: {redact_secrets(str(exc))}"
-        section = next((s for s in sections if str(getattr(s, "key", "") or "") == str(library_id)), None)
+        section = _section_by_key(sections, library_id)
         if section is None:
             return f"library {library_id} not found on this Plex"
         section_type = str(getattr(section, "type", "") or "")
-        if section_type not in ("movie", "show"):
+        if section_type not in MOVIE_TV_SECTION_TYPES:
             return f"library {library_id} is not a movie or TV library"
         if LIBRARY_MARKER_DETECTION_PREFS["intro"] in names and section_type != "show":
             return f"library {library_id} has no intro detection: only TV libraries do"
@@ -2530,14 +2526,13 @@ class PlexServer(MediaServer):
             sections = retry_plex_call(plex.library.sections)
         except Exception as exc:
             return f"couldn't list Plex's libraries: {redact_secrets(str(exc))}"
-        by_key = {str(getattr(s, "key", "") or ""): s for s in sections}
         pref = next(job.library_pref for job in plex_scheduled_jobs.PLEX_JOBS if job.key == job_key)
         for library_id in dict.fromkeys(str(i) for i in library_ids):
-            section = by_key.get(library_id)
+            section = _section_by_key(sections, library_id)
             if section is None:
                 return f"library {library_id} not found on this Plex"
             title = str(getattr(section, "title", "") or library_id)
-            if str(getattr(section, "type", "") or "") not in ("movie", "show"):
+            if str(getattr(section, "type", "") or "") not in MOVIE_TV_SECTION_TYPES:
                 return f"{title} is not a movie or TV library"
             error = self._put_library_prefs(
                 library_id, {pref: 0}, f"turn off Plex's {label} in library {library_id} ({title})"

@@ -26,6 +26,8 @@ _BUTLER_START_PREF = "ButlerStartHour"
 _BUTLER_END_PREF = "ButlerEndHour"
 _SCHEDULED = "scheduled"
 _ASAP = "asap"
+# The Plex library section types that hold films or episodes: the ones with per-library video settings.
+MOVIE_TV_SECTION_TYPES = ("movie", "show")
 HOLD_PREVIEWS_CHECK_ID = "plex_scheduled_jobs_hold_previews"
 SET_JOBS_ACTION = "set_plex_jobs_for_previews"
 
@@ -109,7 +111,7 @@ def read_library_prefs(server: PlexServer, sections: list[Any] | None = None) ->
         if section_type == PHOTO_LIBRARY_KIND:
             libraries[str(section.key)] = None
             continue
-        if section_type not in ("movie", "show"):
+        if section_type not in MOVIE_TV_SECTION_TYPES:
             continue
         switches: dict[str, bool] = {}
         for setting in retry_plex_call(section.settings, max_retries=0):
@@ -139,7 +141,7 @@ def plex_library_state(
     selected_ids = {lib.id for lib in selected}
     has_other = any(
         (music_counts and section_type == "artist")
-        or (section_type in ("movie", "show") and str(section.key) not in selected_ids)
+        or (section_type in MOVIE_TV_SECTION_TYPES and str(section.key) not in selected_ids)
         for section in sections
         for section_type in [str(getattr(section, "type", "") or "")]
     )
