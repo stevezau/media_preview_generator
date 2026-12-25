@@ -60,12 +60,10 @@ if reset_routes_enabled():
 from ._helpers import (  # noqa: E402, F401
     MEDIA_ROOT,
     PLEX_DATA_ROOT,
-    _is_within_base,
     _param_to_bool,
     _safe_resolve_within,
     clear_gpu_cache,
     limiter,
 )
-from .api_libraries import _fetch_libraries_via_http  # noqa: E402, F401
 from .job_runner import _start_job_async  # noqa: E402, F401
 from .socketio_handlers import register_socketio_handlers  # noqa: E402, F401

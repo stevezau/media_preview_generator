@@ -170,9 +170,7 @@ def _reset_job_manager(config_dir) -> None:
         jm._worker_statuses.clear()
         jm._cancellation_flags.clear()
         jm._pause_flags.clear()
-        jm._pause_events.clear()
         jm._active_worker_pools.clear()
-        jm._on_progress_callbacks.clear()
 
 
 def _reset_schedules() -> None:

@@ -825,7 +825,6 @@ class JobManager:
         self._log_write_lock = threading.Lock()
         self._running_job_ids: set = set()
         self._publishers_saved_at: dict[str, float] = {}
-        self._on_progress_callbacks: list[Callable] = []
 
         # SocketIO events waiting to be sent, oldest first, and whether a sender thread is draining them.
         self._pending_events: deque[tuple[str, dict]] = deque()
@@ -858,7 +857,6 @@ class JobManager:
         # Cancellation flags
         self._cancellation_flags: dict[str, bool] = {}
         self._pause_flags: dict[str, bool] = {}
-        self._pause_events: dict[str, threading.Event] = {}
         self._active_worker_pools: dict[str, Any] = {}
 
         # Background retention timer
@@ -872,7 +870,7 @@ class JobManager:
         # revived by the generic ``_requeue_interrupted_on_startup``
         # path; this list lets the app's boot phase reconcile the
         # remaining "chain head with no living child" cases. Surfaced
-        # via ``interrupted_retry_chains()``.
+        # through ``consume_interrupted_retry_chains()``.
         self._interrupted_retry_chains: list[Job] = []
 
         # Set when the saved jobs could not be read: an empty job list then says nothing about which logs are orphans.
@@ -1247,7 +1245,6 @@ class JobManager:
         self._job_logs.pop(job_id, None)
         self._publishers_saved_at.pop(job_id, None)
         self._pause_flags.pop(job_id, None)
-        self._pause_events.pop(job_id, None)
         self._cancellation_flags.pop(job_id, None)
         removed = self._jobs.pop(job_id)
         self._persist_delete(job_id, input_reference=(removed.config or {}).get("file_paths_ref"))
@@ -1809,24 +1806,12 @@ class JobManager:
             logger.info("Marked interrupted job {} ({}) failed: it was not resumed", job.id[:8], job.library_name)
         return failed
 
-    def interrupted_retry_chains(self) -> list[Job]:
-        """Return chain Jobs that were in PENDING/RUNNING at load time.
-
-        The boot-phase reconciler walks this list and, for each chain,
-        checks whether a living retry child Job exists (the generic
-        requeue path revives the child if so). Chains without a living
-        child are marked FAILED so the user knows to re-trigger. The
-        accessor itself is read-only — the caller is responsible for
-        clearing the list after consuming via
-        :meth:`consume_interrupted_retry_chains`.
-        """
-        return list(self._interrupted_retry_chains)
-
     def consume_interrupted_retry_chains(self) -> list[Job]:
-        """Pop the interrupted-chains list — idempotent across boots.
+        """Pop the chain Jobs that were in PENDING/RUNNING at load time; a second call returns nothing.
 
-        Returns the chains, then clears the list so a second call
-        returns nothing. The boot-phase resume code calls this once.
+        The boot-phase reconciler walks them once and, for each chain, checks whether a living retry child Job
+        exists (the generic requeue path revives the child if so). Chains without a living child are marked FAILED
+        so the user knows to re-trigger.
         """
         chains = list(self._interrupted_retry_chains)
         self._interrupted_retry_chains = []
@@ -3260,7 +3245,7 @@ class JobManager:
     # ========================================================================
 
     def _set_pause_reasons(self, job: Job, reasons: set[str]) -> None:
-        """Update persisted compatibility fields and the in-memory wake event under the manager lock."""
+        """Update the persisted pause fields and the in-memory pause flag under the manager lock."""
         job.config = dict(job.config or {})
         if reasons:
             job.config[JOB_PAUSE_REASONS] = sorted(reasons)
@@ -3272,8 +3257,6 @@ class JobManager:
             job.config.pop(PAUSED_BY_SCHEDULE, None)
         job.paused = bool(reasons)
         self._pause_flags[job.id] = job.paused
-        event = self._pause_events.setdefault(job.id, threading.Event())
-        event.clear() if job.paused else event.set()
 
     def request_pause(self, job_id: str, *, by_schedule: bool = False) -> bool:
         """Add a manual or schedule hold to a pending/running job without replacing another owner's hold."""
@@ -3334,7 +3317,6 @@ class JobManager:
         """
         with self._lock:
             self._pause_flags.pop(job_id, None)
-            self._pause_events.pop(job_id, None)
             job = self._jobs.get(job_id)
             if job and job.status in TERMINAL_STATUSES:
                 job.paused = False
