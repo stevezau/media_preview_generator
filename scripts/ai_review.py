@@ -92,7 +92,7 @@ BINARY_SUFFIXES = (
 )
 # A tool writes these from other tracked files, so they are left out of the patch like the binaries. Lockfiles stay in:
 # nothing else would show a swapped package.
-GENERATED_FILES = {Path("docs", "llms-full.txt").as_posix()}
+GENERATED_FILES = {"docs/llms-full.txt"}
 # The most diff one review job is given; only a single line longer than this goes over it. A reviewer handed
 # megabytes reads a small part and still answers: 5.6.0's 2.4 MB release diff passed on about 136,000 cache-read tokens
 # in 11 turns.
