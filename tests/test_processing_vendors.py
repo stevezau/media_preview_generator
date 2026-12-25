@@ -375,6 +375,29 @@ class TestPlexProcessorRecentlyAdded:
         assert results[0].canonical_path == "/l/recent.mkv"
         assert results[0].title == "Recent Movie"
 
+    def test_scan_recently_added_fans_out_multi_version(self):
+        """One Plex item with a 4K and a 1080p file (or a film in parts) needs a preview for every file."""
+        import time
+
+        cfg = _config("srv-plex", ServerType.PLEX, mappings=[{"remote_prefix": "/r", "local_prefix": "/l"}])
+        section = MagicMock()
+        section.key = "1"
+        section.METADATA_TYPE = "movie"
+        item = MagicMock()
+        item.ratingKey = 7
+        item.title = "Multi"
+        item.originalTitle = "Mehrfach"
+        item.addedAt = datetime.fromtimestamp(time.time())
+        item.locations = ["/r/Multi - 2160p.mkv", "/r/Multi - 1080p.mkv"]
+        section.search.return_value = [item]
+
+        with patch("media_preview_generator.processing.plex.PlexServer") as klass:
+            klass.return_value._connect.return_value.library.sections.return_value = [section]
+            items = list(PlexProcessor().scan_recently_added(cfg, lookback_hours=1))
+
+        assert [i.canonical_path for i in items] == ["/l/Multi - 2160p.mkv", "/l/Multi - 1080p.mkv"]
+        assert [(i.title, i.library_id, i.item_id_by_server) for i in items] == [("Multi", "1", {"srv-plex": "7"})] * 2
+
     @pytest.mark.parametrize(("attrs", "expected"), [(' originalTitle="PREZIDENTKA"', "PREZIDENTKA"), ("", None)])
     def test_a_movies_original_title_is_carried_without_reloading_it(self, attrs, expected):
         import time
