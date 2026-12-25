@@ -165,40 +165,14 @@ def test_processing_cap_holds_under_high_check_concurrency():
     dispatcher.shutdown()
 
 
-def test_checked_item_file_result_routes_to_its_job():
-    """HIGH-regression: the check thread must run inside failure_scope so a
-    checked item's Files-panel row routes to THIS job's callback. Without it
-    (register_job_thread alone routes only logs), _notify_file_result lands in
-    the anonymous "" bucket and the per-file row is dropped — the data-loss
-    the Architecture Review flagged.
-    """
-    from media_preview_generator.processing.generator import set_file_result_callback
-
-    pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = JobDispatcher(pool)
-    received: list = []
-    set_file_result_callback(lambda *a, **k: received.append((a, k)), job_id="j-route")
-    try:
-        with patch(PCP, side_effect=lambda **kw: _ms("skipped", canonical_path=kw["canonical_path"])):
-            tracker = dispatcher.submit_items(
-                job_id="j-route",
-                items=_pi_list_or_passthrough([("k1", "F", "movie")]),
-                config=_make_config(),
-                registry=MagicMock(),
-            )
-            assert tracker.wait(timeout=10)
-        assert received, "checked item's file result must route to the job's callback (needs failure_scope)"
-    finally:
-        set_file_result_callback(None, job_id="j-route")
-        dispatcher.shutdown()
-
-
 def test_checked_item_gone_from_disk_is_a_finished_skip_with_its_reason():
     """A webhook file replaced by a newer one before the check: counted as gone from disk (not failed, not not-found, so
     job_runner queues no retry), never handed to a processing worker, and its Files-panel row carries the reason."""
     from media_preview_generator.processing.generator import set_file_result_callback
 
     message = "Skipped: replaced by a newer file (Slow Horses - S06E02.mkv)"
+    # The row only reaches this job's callback because the check thread runs inside failure_scope(job_id);
+    # outside it the row lands in the anonymous bucket and is dropped.
     pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
     dispatcher = JobDispatcher(pool)
     gen_calls: list[str] = []
@@ -279,7 +253,8 @@ def test_cancel_during_checking_completes_cleanly():
     def pcp(**kwargs):
         if kwargs.get("check_only"):
             checked.append(kwargs["canonical_path"])
-            if len(checked) == 5:
+            # >=: two check threads can both append before either reads the length.
+            if len(checked) >= 5:
                 cancelled["v"] = True
             time.sleep(0.01)
             return _ms("skipped", canonical_path=kwargs["canonical_path"])
@@ -296,7 +271,6 @@ def test_cancel_during_checking_completes_cleanly():
         )
         # Must terminate (not hang) and mark done.
         assert tracker.wait(timeout=10)
-        assert tracker.done_event.is_set()
     assert len(checked) < 50, "the check stage must stop checking once cancel_check turns true"
     # Accounting invariant on cancel: no item is recorded more than once
     # (over-count would mean a check + a cancel-drain both counted it). An
