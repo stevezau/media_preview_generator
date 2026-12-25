@@ -79,7 +79,7 @@ def test_parses_duration_and_chapters_and_passes_exact_args():
         "stream=codec_type,duration,avg_frame_rate,r_frame_rate:stream_disposition=attached_pic:stream_tags",
         "/m/a.mkv",
     ]
-    assert kwargs == {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True}
+    assert kwargs == {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "encoding": "utf-8", "errors": "replace"}
     assert proc.communicate.call_args.kwargs == {"timeout": 60.0}
     assert probe.duration_ms == 1_321_472
     assert probe.chapters == (
@@ -379,11 +379,22 @@ def test_a_timeout_kills_ffprobe_and_is_a_probe_timeout():
     proc = _proc()
     proc.communicate.side_effect = [subprocess.TimeoutExpired(cmd="ffprobe", timeout=60), ("", "")]
     with patch(RUN, return_value=proc):
-        with pytest.raises(ProbeTimeoutError, match="ffprobe failed for /m/a.mkv: TimeoutExpired"):
+        with pytest.raises(
+            ProbeTimeoutError, match=r"^ffprobe didn't answer within 60 s \(the disk or network share may be stalled\)$"
+        ):
             probe_media("/m/a.mkv", ffprobe="ffprobe")
     proc.kill.assert_called_once_with()
     # Collected with a bounded wait, never subprocess.run's unbounded one.
     assert proc.communicate.call_args.kwargs == {"timeout": probe.KILL_WAIT_S}
+
+
+def test_a_byte_that_isnt_utf_8_in_ffprobes_message_is_still_a_probe_error(tmp_path):
+    script = tmp_path / "ffprobe"
+    script.write_text("#!/bin/sh\nprintf 'Am\\351lie.mkv: Invalid data' >&2\nexit 1\n")
+    script.chmod(0o755)
+
+    with pytest.raises(ProbeError, match="ffprobe exited 1 for /m/a.mkv: Am\ufffdlie.mkv: Invalid data"):
+        probe_media("/m/a.mkv", ffprobe=str(script))
 
 
 @pytest.mark.parametrize("holds_output", [False, True], ids=["exits-when-killed", "output-outlives-the-kill"])
@@ -639,7 +650,12 @@ class TestVideoPackets:
         assert args[0] == ["/usr/bin/ffprobe", "-v", "error", "-select_streams", "V:0", "-read_intervals", "%+#24",
                            "-show_entries", "packet=pts_time,flags:stream=codec_name,pix_fmt:stream_side_data=displaymatrix",
                            "-of", "json", "/m/a.webm"]  # fmt: skip
-        assert kwargs == {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True}
+        assert kwargs == {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "encoding": "utf-8",
+            "errors": "replace",
+        }
         assert proc.communicate.call_args.kwargs == {"timeout": 60.0}
         assert probed == VideoPackets("vp9", (VideoPacket(0.0, True), VideoPacket(0.041667, False),
                                               VideoPacket(None, True), VideoPacket(None, True),
@@ -717,7 +733,7 @@ class TestVideoPackets:
         proc = _proc()
         proc.communicate.side_effect = [subprocess.TimeoutExpired(cmd="ffprobe", timeout=30), ("", "")]
         with patch(RUN, return_value=proc):
-            with pytest.raises(ProbeTimeoutError, match="ffprobe failed for /m/a.mkv: TimeoutExpired"):
+            with pytest.raises(ProbeTimeoutError, match=r"^ffprobe didn't answer within 30 s "):
                 video_packets("/m/a.mkv", ffprobe="ffprobe", packets=24, timeout_s=30.0)
         proc.kill.assert_called_once_with()
         assert proc.communicate.call_args.kwargs == {"timeout": probe.KILL_WAIT_S}

@@ -171,6 +171,21 @@ def _seconds(value: Any) -> float | None:
     return seconds if math.isfinite(seconds) else None
 
 
+def _is_cover_art(stream: dict[str, Any]) -> bool:
+    """Whether a stream is an attached picture (cover art), which is neither the file's picture nor its length."""
+    return bool((stream.get("disposition") or {}).get("attached_pic"))
+
+
+def _stream_length_s(stream: dict[str, Any]) -> float | None:
+    """The length a stream states: its own ``duration`` (MP4), else its ``DURATION`` tag (Matroska; older mkvmerge
+    names it ``DURATION-eng``); None when it states neither."""
+    tagged = next(
+        (value for key, value in (stream.get("tags") or {}).items() if str(key).upper().split("-")[0] == "DURATION"),
+        None,
+    )
+    return _seconds(stream.get("duration")) or _clock_s(tagged)
+
+
 def probe_media(path: str, *, ffprobe: str, timeout_s: float = 60.0) -> MediaProbe:
     """Read duration, chapters and the container's first timestamp.
 
@@ -193,13 +208,7 @@ def probe_media(path: str, *, ffprobe: str, timeout_s: float = 60.0) -> MediaPro
     entries = "stream=codec_type,duration,avg_frame_rate,r_frame_rate:stream_disposition=attached_pic:stream_tags"
     cmd = [ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_chapters",
            "-show_entries", entries, path]  # fmt: skip
-    stdout = _run_ffprobe(cmd, path, timeout_s)
-    try:
-        data = json.loads(stdout or "")
-    except ValueError as exc:
-        raise ProbeError(f"ffprobe returned invalid JSON for {path}") from exc
-    if not isinstance(data, dict):
-        raise ProbeError(f"ffprobe returned unexpected JSON for {path}: top level was {type(data).__name__}")
+    data = _ffprobe_json(cmd, path, timeout_s)
     chapters = []
     for raw in data.get("chapters") or []:
         tags = {str(k).lower(): v for k, v in (raw.get("tags") or {}).items()}
@@ -264,15 +273,7 @@ def _non_picture_ms(streams: object) -> int | None:
     for stream in streams if isinstance(streams, list) else []:
         if not isinstance(stream, dict) or stream.get("codec_type") == "video":
             continue
-        tagged = next(
-            (
-                value
-                for key, value in (stream.get("tags") or {}).items()
-                if str(key).upper().split("-")[0] == "DURATION"
-            ),
-            None,
-        )
-        seconds = _seconds(stream.get("duration")) or _clock_s(tagged)
+        seconds = _stream_length_s(stream)
         if seconds and seconds > 0:
             ends_s.append(seconds)
     return _ms(max(ends_s)) if ends_s else None
@@ -302,25 +303,15 @@ def _picture_and_sound_ms(streams: object) -> int | None:
     any of them states no length (the longest of the rest could end well before the picture).
 
     The container's duration is its longest track's, and a subtitle track can run far past the picture (#434: a
-    Blu-ray carrying the broadcast's subtitles, 7 min longer than its video and audio). A Matroska stream's length is
-    in its ``DURATION`` tag (``00:51:59.742000000``; older mkvmerge names it ``DURATION-eng``); an MP4's is the
-    stream's own ``duration``.
+    Blu-ray carrying the broadcast's subtitles, 7 min longer than its video and audio).
     """
     ends_s = []
     for stream in streams if isinstance(streams, list) else []:
         if not isinstance(stream, dict) or stream.get("codec_type") not in ("video", "audio"):
             continue
-        if (stream.get("disposition") or {}).get("attached_pic"):
+        if _is_cover_art(stream):
             continue
-        tagged = next(
-            (
-                value
-                for key, value in (stream.get("tags") or {}).items()
-                if str(key).upper().split("-")[0] == "DURATION"
-            ),
-            None,
-        )
-        seconds = _seconds(stream.get("duration")) or _clock_s(tagged)
+        seconds = _stream_length_s(stream)
         if not seconds or seconds <= 0:
             return None
         ends_s.append(seconds)
@@ -343,7 +334,7 @@ def _video_frame_rate(streams: object) -> float | None:
     for stream in streams if isinstance(streams, list) else []:
         if not isinstance(stream, dict) or stream.get("codec_type") != "video":
             continue
-        if (stream.get("disposition") or {}).get("attached_pic"):
+        if _is_cover_art(stream):
             continue
         return _rate(stream.get("avg_frame_rate")) or _rate(stream.get("r_frame_rate"))
     return None
@@ -405,12 +396,8 @@ def audio_streams(path: str, *, ffprobe: str, timeout_s: float = 60.0) -> list[A
     """
     cmd = [ffprobe, "-v", "error", "-select_streams", "a", "-show_entries",
            "stream=index,codec_name,channels:stream_disposition=default:stream_tags=language", "-of", "json", path]  # fmt: skip
-    stdout = _run_ffprobe(cmd, path, timeout_s)
-    try:
-        data = json.loads(stdout or "")
-    except ValueError as exc:
-        raise ProbeError(f"ffprobe returned invalid JSON for {path}") from exc
-    streams = data.get("streams") if isinstance(data, dict) else None
+    data = _ffprobe_json(cmd, path, timeout_s)
+    streams = data.get("streams")
     if not isinstance(streams, list):
         raise ProbeError(f"ffprobe returned an unexpected stream list for {path}")
     ranked: list[tuple[bool, int, AudioStream]] = []
@@ -452,13 +439,7 @@ def stream_starts(path: str, *, ffprobe: str, timeout_s: float = 60.0) -> Stream
            "format=start_time:stream=codec_type,start_time,pix_fmt:stream_disposition=attached_pic"
            ":stream_side_data=displaymatrix", "-of", "json",
            path]  # fmt: skip
-    stdout = _run_ffprobe(cmd, path, timeout_s)
-    try:
-        data = json.loads(stdout or "")
-    except ValueError as exc:
-        raise ProbeError(f"ffprobe returned invalid JSON for {path}") from exc
-    if not isinstance(data, dict):
-        raise ProbeError(f"ffprobe returned unexpected JSON for {path}: top level was {type(data).__name__}")
+    data = _ffprobe_json(cmd, path, timeout_s)
     streams = data.get("streams") or []
     if not isinstance(streams, list):
         raise ProbeError(f"ffprobe returned an unexpected stream list for {path}")
@@ -466,11 +447,7 @@ def stream_starts(path: str, *, ffprobe: str, timeout_s: float = 60.0) -> Stream
     fmt = data.get("format") or {}
     audio: dict[str, Any] = next((stream for stream in streams if stream.get("codec_type") == "audio"), {})
     picture = next(
-        (
-            stream
-            for stream in streams
-            if stream.get("codec_type") == "video" and not (stream.get("disposition") or {}).get("attached_pic")
-        ),
+        (stream for stream in streams if stream.get("codec_type") == "video" and not _is_cover_art(stream)),
         None,
     )
     pix_fmt = picture.get("pix_fmt") if picture is not None else None
@@ -555,12 +532,8 @@ def video_packets(path: str, *, ffprobe: str, packets: int, timeout_s: float = 6
     cmd = [ffprobe, "-v", "error", "-select_streams", "V:0", "-read_intervals", f"%+#{packets}",
            "-show_entries", "packet=pts_time,flags:stream=codec_name,pix_fmt:stream_side_data=displaymatrix", "-of", "json",
            path]  # fmt: skip
-    stdout = _run_ffprobe(cmd, path, timeout_s)
-    try:
-        data = json.loads(stdout or "")
-    except ValueError as exc:
-        raise ProbeError(f"ffprobe returned invalid JSON for {path}") from exc
-    raw = data.get("packets", []) if isinstance(data, dict) else None
+    data = _ffprobe_json(cmd, path, timeout_s)
+    raw = data.get("packets", [])
     if not isinstance(raw, list) or not all(isinstance(packet, dict) for packet in raw):
         raise ProbeError(f"ffprobe returned an unexpected packet list for {path}")
     streams = data.get("streams", [])
@@ -607,12 +580,8 @@ def last_video_time_s(
         bound = f"+{max_span_s:.3f}" if max_span_s is not None else ""
         cmd += ["-read_intervals", f"{from_s:.3f}%{bound}"]
     cmd += ["-show_entries", "packet=pts_time:format=start_time", "-of", "json=compact=1", path]
-    stdout = _run_ffprobe(cmd, path, timeout_s)
-    try:
-        data = json.loads(stdout or "")
-    except ValueError as exc:
-        raise ProbeError(f"ffprobe returned invalid JSON for {path}") from exc
-    raw = data.get("packets", []) if isinstance(data, dict) else None
+    data = _ffprobe_json(cmd, path, timeout_s)
+    raw = data.get("packets", [])
     if not isinstance(raw, list) or not all(isinstance(packet, dict) for packet in raw):
         raise ProbeError(f"ffprobe returned an unexpected packet list for {path}")
     times = [seconds for packet in raw if (seconds := _seconds(packet.get("pts_time"))) is not None]
@@ -621,6 +590,24 @@ def last_video_time_s(
     container = data.get("format")
     start_s = _seconds(container.get("start_time")) if isinstance(container, dict) else None
     return max(times) - (start_s or 0.0)
+
+
+def _ffprobe_json(cmd: list[str], path: str, timeout_s: float) -> dict[str, Any]:
+    """Run ffprobe (:func:`_run_ffprobe`) and read its JSON object.
+
+    Raises:
+        ProbeStalledError: ``MAX_STUCK_FFPROBES`` earlier ffprobes are still stuck; none is started.
+        ProbeTimeoutError: ffprobe ran past ``timeout_s``.
+        ProbeError: ffprobe missing, failed or returned something other than a JSON object.
+    """
+    stdout = _run_ffprobe(cmd, path, timeout_s)
+    try:
+        data = json.loads(stdout or "")
+    except ValueError as exc:
+        raise ProbeError(f"ffprobe returned invalid JSON for {path}") from exc
+    if not isinstance(data, dict):
+        raise ProbeError(f"ffprobe returned unexpected JSON for {path}: top level was {type(data).__name__}")
+    return data
 
 
 def _run_ffprobe(cmd: list[str], path: str, timeout_s: float) -> str:
@@ -635,14 +622,18 @@ def _run_ffprobe(cmd: list[str], path: str, timeout_s: float) -> str:
     if stuck >= MAX_STUCK_FFPROBES:
         raise ProbeStalledError(f"Not reading {path}: {stuck} earlier ffprobes are still stuck reading their files")
     try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        # ffprobe's messages quote names and tags as the file has them, which needn't be UTF-8.
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
     except OSError as exc:
         raise ProbeError(f"ffprobe failed for {path}: {type(exc).__name__}: {exc}") from exc
     try:
         stdout, stderr = proc.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired as exc:
         kill_and_collect(proc, what=f"ffprobe reading {os.path.basename(path)}", reaper_name=FFPROBE_REAPER)
-        raise ProbeTimeoutError(f"ffprobe failed for {path}: {type(exc).__name__}: {exc}") from exc
+        # Shown to the user, who is told the file by whoever reports it; the exception's text is the command line.
+        raise ProbeTimeoutError(
+            f"ffprobe didn't answer within {timeout_s:.0f} s (the disk or network share may be stalled)"
+        ) from exc
     if proc.returncode != 0:
         raise ProbeError(f"ffprobe exited {proc.returncode} for {path}: {(stderr or '').strip()[:300]}")
     return stdout
