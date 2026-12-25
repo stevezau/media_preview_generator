@@ -1551,7 +1551,7 @@ const STATUS_META = {
     loudness_no_owners:      { footnote: true, label: 'No server with Loudness on', cls: 'bg-secondary', tip: 'No Plex server with Loudness turned on has this file' },
     loudness_not_in_library: { label: 'Not in Plex yet', cls: 'bg-info text-dark', tip: 'Plex had not added this file when it was checked. The job status shows whether another attempt is scheduled.' },
     loudness_waiting:        { label: 'Waiting for Plex', cls: 'bg-info text-dark', tip: 'Plex or the file wasn\'t available. The job status shows whether another attempt is scheduled.' },
-    loudness_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analyzed for loudness.' },
+    loudness_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analysed for loudness.' },
 
     // Plex voice activity: file outcomes (voice/job.py).
     voice_written:        { label: 'Voice activity written', cls: 'bg-success', tip: 'Voice activity was saved to Plex.' },
@@ -1559,7 +1559,7 @@ const STATUS_META = {
     voice_no_owners:      { footnote: true, label: 'No server with Voice activity on', cls: 'bg-secondary', tip: 'No Plex server with Voice activity turned on has this file.' },
     voice_not_in_library: { label: 'Not in Plex yet', cls: 'bg-info text-dark', tip: 'Plex had not added this file when it was checked. The job status shows whether another attempt is scheduled.' },
     voice_waiting:        { label: 'Waiting for Plex', cls: 'bg-info text-dark', tip: 'Plex or the file wasn\'t available. The job status shows whether another attempt is scheduled.' },
-    voice_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analyzed for voice activity.' },
+    voice_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analysed for voice activity.' },
 };
 
 const JOB_KIND_INTRO_CREDITS = 'intro_credits';
@@ -2015,7 +2015,7 @@ function _renderPublishersBlock(job, options) {
                 ['ready', 'Chapters ready', 'bg-success', 'Chapter thumbnails are ready. This older result doesn\'t say whether this job changed them.'],
                 ['none', 'No chapters', 'bg-secondary', 'These files have no chapters to make thumbnails for.'],
                 ['skipped', 'Chapters skipped', 'bg-secondary', 'Chapter thumbnails aren\'t supported for these files (for example a version split into several files, or Dolby Vision without an HDR base layer), or Plex shows another version\'s chapter thumbnails for the title. Open Files for the reason.'],
-                ['waiting', 'Chapters waiting for Plex', 'bg-warning text-dark', 'Plex hasn\'t indexed the source or analyzed its chapters yet. Open Files for the reason.'],
+                ['waiting', 'Chapters waiting for Plex', 'bg-warning text-dark', 'Plex hasn\'t indexed the source or analysed its chapters yet. Open Files for the reason.'],
                 ['incomplete', 'Chapters incomplete', 'bg-warning text-dark', 'Older results don\'t say whether these are waiting or failed. Open Files for each reason.'],
                 ['failed', 'Chapters failed', 'bg-danger', 'Chapter thumbnails failed. Open Files for the reason.']
             ].forEach(function (s) {
@@ -2984,7 +2984,7 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     } else if (isProcessing && !ffmpegStarted) {
         const phaseRaw = (worker.current_phase || '').trim();
         const isReusePhase = phaseRaw && _PHASE_REUSE_RE.test(phaseRaw);
-        const phaseLabel = loudnessStream ? `Analyzing audio · stream ${loudnessStream[1]}/${loudnessStream[2]}` : phaseRaw || (isLoudnessWork ? 'Analyzing audio…' : 'Working…');
+        const phaseLabel = loudnessStream ? `Analysing audio · stream ${loudnessStream[1]}/${loudnessStream[2]}` : phaseRaw || (isLoudnessWork ? 'Analysing audio…' : 'Working…');
         const phaseDisplay = isReusePhase ? `✓ ${phaseLabel}` : phaseLabel;
         if (percent.textContent !== phaseDisplay) percent.textContent = phaseDisplay;
         if (percent.title !== phaseLabel) percent.title = phaseLabel;

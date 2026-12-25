@@ -124,7 +124,7 @@ def test_a_trailer_or_other_extra_is_skipped_not_a_failed_music_file(ctx, db, me
     assert (outcome.outcome_key, outcome.message) == (job.SKIPPED, "Extras aren't analysed for loudness")
     assert [(row["server_id"], row["status"]) for row in outcome.publisher_rows] == [("plex1", job.SKIPPED)]
     # The job log names each file as it happens: a skipped extra wrote no line at all.
-    write_line.assert_called_once_with(f"{job.display_name(str(local))}: extras aren't analyzed for loudness")
+    write_line.assert_called_once_with(f"{job.display_name(str(local))}: extras aren't analysed for loudness")
     assert job.SKIPPED in job.OUTCOME_KEYS
     # Neither a success nor a failure: a job of nothing else completes without an error or a warning.
     assert audio_runner._completion({job.SKIPPED: 2}, [], job.LOUDNESS_KIND) == (0, None)
@@ -313,7 +313,7 @@ def test_worker_analyses_each_stream_once_and_writes_it(ctx, db, media):  # noqa
     assert run_many.call_args.args == (ctx.ffmpeg, media, BATCH_TRACKS)
     assert outcome.outcome_key == job.WRITTEN
     row = outcome.publisher_rows[0]
-    assert row["status"] == job.WRITTEN and row["message"] == "2 stream(s), item marked analyzed"
+    assert row["status"] == job.WRITTEN and row["message"] == "2 stream(s), item marked analysed"
     assert all(json.loads(v)["ln:loudness"] == "-23.23" for v in _streams(db).values())
     # Done now: the next check never reaches a worker.
     assert job.check_item(_item(media), ctx=ctx).outcome_key == job.UP_TO_DATE
@@ -518,7 +518,7 @@ def test_a_file_analysed_but_its_item_unmarked_is_marked_without_analysing_again
     run.assert_not_called()
     assert outcome.outcome_key == job.UP_TO_DATE
     assert outcome.publisher_rows[0]["status"] == job.UP_TO_DATE
-    assert outcome.publisher_rows[0]["message"] == "Existing loudness reused; item marked analyzed"
+    assert outcome.publisher_rows[0]["message"] == "Existing loudness reused; item marked analysed"
     assert job.check_item(_item(media), ctx=ctx).outcome_key == job.UP_TO_DATE
 
 

@@ -20,7 +20,7 @@ let _manualSubmitting = false;
 const _MANUAL_KIND_HELP = {
     previews: 'Creates previews on every server that has these files.',
     intro_credits: 'Finds Intro & Credits markers on enabled servers that have these files.',
-    loudness: 'Analyzes audio loudness on Plex servers that have these files.',
+    loudness: 'Analyses audio loudness on Plex servers that have these files.',
     voice: 'Speech map for subtitle auto-sync, stored in Plex.',
 };
 

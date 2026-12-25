@@ -2814,7 +2814,7 @@ Requirements:
 - The app is tested against Plex 1.43. If a Plex update changes the database's shape, the app stops writing and shows a
   message.
 
-If Plex's own detection re-analyzes an item, it can replace this app's markers. The next Intro & Credits job that checks the
+If Plex's own detection re-analyses an item, it can replace this app's markers. The next Intro & Credits job that checks the
 file notices (see [Checking the servers still show them](https://mediapreviewgenerator.dev/guides/#checking-the-servers-still-show-them)). Then the server's
 **When Plex has its own markers** setting decides:
 
@@ -3338,7 +3338,7 @@ Turning this app's chapter option off removes these checks and keeps the images 
 
 **Loudness measurements can be stored** (or **cannot be stored**) checks that this app can write measurements into Plex's database. Choose the movie and TV libraries to analyse in the server's loudness settings.
 
-**Plex also analyzes loudness** (or **Plex's own loudness analysis is off**, or **…is off in this app's libraries**) checks whether Plex repeats this app's work. The fix is **Turn off in this app's libraries** when Plex has other libraries, and **Set to Never** otherwise. [Plex loudness analysis](https://mediapreviewgenerator.dev/plex-loudness-normalization/#checking-the-results) explains both and when they are offered.
+**Plex also analyses loudness** (or **Plex's own loudness analysis is off**, or **…is off in this app's libraries**) checks whether Plex repeats this app's work. The fix is **Turn off in this app's libraries** when Plex has other libraries, and **Set to Never** otherwise. [Plex loudness analysis](https://mediapreviewgenerator.dev/plex-loudness-normalization/#checking-the-results) explains both and when they are offered.
 
 ---
 

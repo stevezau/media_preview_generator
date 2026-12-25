@@ -417,7 +417,7 @@ def check_item(item: ProcessableItem, *, ctx: LoudnessContext) -> ItemOutcome | 
             rows.append(server_row(cfg, UP_TO_DATE))
     outcome = settle(rows, LOUDNESS_KIND)
     if outcome.outcome_key == SKIPPED:
-        write_line(f"{display_name(path)}: extras aren't analyzed for loudness")
+        write_line(f"{display_name(path)}: extras aren't analysed for loudness")
     return outcome
 
 
@@ -767,10 +767,10 @@ class _ServerRun:
         if self.waiting:
             return server_row(self.cfg, WAITING, "; ".join(self.waiting))
         if self.written:
-            done = [f"{self.written} stream(s)"] + (["item marked analyzed"] if self.marked else []) + self.skipped
+            done = [f"{self.written} stream(s)"] + (["item marked analysed"] if self.marked else []) + self.skipped
             return server_row(self.cfg, WRITTEN, ", ".join(done))
         if self.marked:
-            first = "Item marked analyzed" if self.skipped else "Existing loudness reused; item marked analyzed"
+            first = "Item marked analysed" if self.skipped else "Existing loudness reused; item marked analysed"
             return server_row(self.cfg, UP_TO_DATE, ", ".join([first, *self.skipped]))
         return server_row(self.cfg, UP_TO_DATE, ", ".join(self.skipped))
 

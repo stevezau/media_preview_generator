@@ -1424,7 +1424,7 @@ Requirements:
 - The app is tested against Plex 1.43. If a Plex update changes the database's shape, the app stops writing and shows a
   message.
 
-If Plex's own detection re-analyzes an item, it can replace this app's markers. The next Intro & Credits job that checks the
+If Plex's own detection re-analyses an item, it can replace this app's markers. The next Intro & Credits job that checks the
 file notices (see [Checking the servers still show them](#checking-the-servers-still-show-them)). Then the server's
 **When Plex has its own markers** setting decides:
 

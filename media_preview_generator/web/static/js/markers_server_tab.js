@@ -214,7 +214,7 @@
         const detectionTip = infoIcon(
             'Whether Plex finds intros and credits itself.',
             '<p>The setting is in Plex settings → Library → <em>Generate intro / credits video markers</em>.</p>'
-                + '<p>When on, Plex can analyze a file again and replace this app\'s markers. "When Plex has its own markers" below '
+                + '<p>When on, Plex can analyse a file again and replace this app\'s markers. "When Plex has its own markers" below '
                 + 'decides what happens then.</p>',
         );
         if (detectionOn === true) {
