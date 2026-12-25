@@ -3,7 +3,6 @@ reader's words."""
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 
@@ -96,8 +95,6 @@ def test_a_lavapipe_only_environment_lists_a_software_renderer():
 
 
 def _nvidia_pci_bus_id() -> str:
-    if shutil.which("nvidia-smi") is None:
-        pytest.skip("no NVIDIA GPU")
     from media_preview_generator.markers.credits.devices import worker_pci_bus_id
 
     pci_bus_id = worker_pci_bus_id("NVIDIA", "cuda:0")
@@ -116,7 +113,7 @@ def _nvidia_helper_env(pci_bus_id: str) -> dict[str, str]:
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("software", [False, True], ids=["nvidia-vulkan", "lavapipe-only"])
-def test_the_real_helper_serves_from_the_gpu_only_on_a_hardware_adapter(model, software):
+def test_the_real_helper_serves_from_the_gpu_only_on_a_hardware_adapter(cuda, model, software):
     # Dawn takes whichever adapter the helper's Vulkan environment leaves it: with only lavapipe's driver it runs on the
     # CPU's software renderer, which finds the CPU's boxes, so no self-test would ever turn it away.
     pytest.importorskip("onnxruntime_ep_webgpu")
@@ -139,7 +136,7 @@ def test_the_real_helper_serves_from_the_gpu_only_on_a_hardware_adapter(model, s
 
 
 @pytest.mark.gpu
-def test_webgpu_on_an_nvidia_gpu_matches_the_cpu_and_is_used(model):
+def test_webgpu_on_an_nvidia_gpu_matches_the_cpu_and_is_used(cuda, model):
     textdet = pytest.importorskip("media_preview_generator.markers.credits.textdet")
     _nvidia_pci_bus_id()
     from media_preview_generator.gpu.vulkan_probe import get_vulkan_device_info

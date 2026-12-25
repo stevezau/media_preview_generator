@@ -4,22 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import re
-import shutil
 
 import pytest
 
 from media_preview_generator.markers.credits import decode_check, frames
-from tests.markers.credits.helpers import vaapi_node
 
 pytestmark = pytest.mark.integration
-
-
-@pytest.fixture(scope="module")
-def ffmpeg():
-    found = shutil.which("ffmpeg")
-    if found is None:
-        pytest.skip("no ffmpeg")
-    return found
 
 
 @pytest.mark.parametrize("clip", decode_check.REFERENCE_CLIPS, ids=lambda clip: clip.name)
@@ -44,9 +34,7 @@ def _check(gpu, device, ffmpeg, loguru_caplog, decode=decode_check.decode_clip):
 
 
 @pytest.mark.gpu
-def test_this_hosts_nvidia_gpu_passes_the_check(ffmpeg, loguru_caplog):
-    if shutil.which("nvidia-smi") is None:
-        pytest.skip("no NVIDIA GPU")
+def test_this_hosts_nvidia_gpu_passes_the_check(cuda, ffmpeg, loguru_caplog):
     answer, lines = _check("NVIDIA", "cuda:0", ffmpeg, loguru_caplog)
     assert answer is True, lines
     (line,) = lines
@@ -54,21 +42,16 @@ def test_this_hosts_nvidia_gpu_passes_the_check(ffmpeg, loguru_caplog):
 
 
 @pytest.mark.gpu
-def test_this_hosts_vaapi_gpu_passes_the_check(ffmpeg, loguru_caplog):
-    node = vaapi_node()
-    if node is None:
-        pytest.skip("no Intel or AMD render node here (an NVIDIA-only host skips this)")
-    device, vendor = node
+def test_this_hosts_vaapi_gpu_passes_the_check(vaapi, ffmpeg, loguru_caplog):
+    device, vendor = vaapi
     answer, lines = _check(vendor, device, ffmpeg, loguru_caplog)
     assert answer is True, lines
 
 
 @pytest.mark.gpu
-def test_a_gpu_path_whose_pixels_differ_is_caught_on_real_frames(ffmpeg, loguru_caplog):
+def test_a_gpu_path_whose_pixels_differ_is_caught_on_real_frames(cuda, ffmpeg, loguru_caplog):
     # The check has teeth on real hardware: the same GPU decode, scaled by bilinear instead of the nearest pixel, gives
     # the same timestamps but other pixels, and the warning says so.
-    if shutil.which("nvidia-smi") is None:
-        pytest.skip("no NVIDIA GPU")
 
     def blurred(ffmpeg, clip, *, scale, gpu, gpu_device_path, timeout_s):
         if gpu is None:

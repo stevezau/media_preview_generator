@@ -4,25 +4,22 @@ from __future__ import annotations
 
 import itertools
 import os
-import shutil
 import subprocess
 
 import pytest
 
 from media_preview_generator.markers.credits import detector, frames, textdet_helper
+from tests.markers.credits.conftest import FONT
 
 pytestmark = pytest.mark.integration
 
-FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-
 
 @pytest.fixture
-def real_model(monkeypatch):
-    """ffmpeg, with the text detection model set for the helper; skips without either or the font."""
+def real_model(monkeypatch, ffmpeg, drawtext_font):
+    """ffmpeg, with the text detection model set for the helper; skips without it."""
     model = os.environ.get(textdet_helper.MODEL_ENV, textdet_helper.DEFAULT_MODEL_PATH)
-    ffmpeg = shutil.which("ffmpeg")
-    if not (ffmpeg and os.path.isfile(model) and os.path.isfile(FONT)):
-        pytest.skip("needs ffmpeg, the DejaVuSans font and the text detection model")
+    if not os.path.isfile(model):
+        pytest.skip("needs the text detection model")
     monkeypatch.setenv(textdet_helper.MODEL_ENV, model)
     return ffmpeg
 
