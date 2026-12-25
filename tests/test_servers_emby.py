@@ -1427,9 +1427,14 @@ class TestEmbyApplyFlagValues:
         targets = [named, every] if named_first else [every, named]
         assert self._apply(family(), targets) == {"m": {"EnableRealtimeMonitor": False}}
 
-    def test_the_text_false_turns_a_flag_off(self, family):
-        targets = [{"flag": "EnableRealtimeMonitor", "value": "false", "library_ids": ["t"]}]
-        assert self._apply(family(), targets) == {"t": {"EnableRealtimeMonitor": False}}
+    @pytest.mark.parametrize("value", ["false", 0])
+    def test_a_value_that_only_reads_as_false_is_refused_and_writes_nothing(self, family, value):
+        targets = [{"flag": "EnableRealtimeMonitor", "value": value, "library_ids": ["t"]}]
+        server = family()
+        with patch.object(type(server), "_request") as request:
+            results = server.apply_flag_values(targets)
+        assert results == {":EnableRealtimeMonitor": "error: the value must be true or false"}
+        request.assert_not_called()
 
     def test_emby_without_the_trickplay_key_is_not_given_one(self, emby):
         targets = [{"flag": "ExtractTrickplayImagesDuringLibraryScan", "value": True, "library_ids": None}]
@@ -1552,7 +1557,7 @@ class TestEmbyPreviewsReadiness:
             "library_ids": ["t"],
         }
 
-    def test_an_emby_older_than_4_8_says_the_trickplay_setting_is_unavailable(self, emby):
+    def test_a_library_without_the_trickplay_setting_gets_no_row_about_it(self, emby):
         options = {k: v for k, v in _GOOD_OPTIONS.items() if k != "ExtractTrickplayImagesDuringLibraryScan"}
         folders = [{"Name": "Movies", "ItemId": "m", "LibraryOptions": options}]
         fake_request, unexpected = _readiness_server(folders, version="4.7.14.0")
@@ -1561,8 +1566,7 @@ class TestEmbyPreviewsReadiness:
 
         assert unexpected == []
         section = next(s for s in payload["sections"] if s["id"] == "library_settings")
-        row = next(c for c in section["checks"] if c["id"] == "trickplay_flag_unavailable")
-        assert (row["ok"], row["severity"], row["actions"]) == (True, "info", {})
+        assert not [c["id"] for c in section["checks"] if "trickplay" in c["id"].lower()]
         assert section["ok"] is True
 
     def test_skips_non_video_collection_types(self, emby):
