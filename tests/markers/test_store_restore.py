@@ -1,11 +1,14 @@
 """A markers.db restored from a backup goes in at the next start, with the live one kept as a snapshot."""
 
 import os
+import shutil
 import sqlite3
 
 import pytest
+from loguru import logger
 
 from media_preview_generator.markers import store as store_mod
+from media_preview_generator.markers.models import FileIdentity
 from media_preview_generator.markers.store import (
     PRE_RESTORE_SUFFIX,
     RESTORE_PENDING_SUFFIX,
@@ -27,6 +30,20 @@ def _label(path: str) -> str:
     conn = sqlite3.connect(path)
     try:
         return conn.execute("SELECT label FROM probe").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def _leave_wal_of_another_database(db_path: str, other: str) -> None:
+    """Put another database's live ``-wal`` and ``-shm`` beside ``db_path``, as a process that died would leave them."""
+    conn = sqlite3.connect(other)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE other(label TEXT)")
+        conn.commit()
+        # Copied while the connection is open: closing it would checkpoint and delete them.
+        for suffix in ("-wal", "-shm"):
+            shutil.copyfile(other + suffix, db_path + suffix)
     finally:
         conn.close()
 
@@ -75,17 +92,20 @@ class TestApplyPendingRestore:
         assert _label(db_path) == "live"
         assert os.path.exists(db_path + RESTORE_PENDING_SUFFIX)
 
-    def test_pending_restore_removes_stale_wal_and_shm(self, db_path):
-        _make_db(db_path, "live")
+    @pytest.mark.parametrize("live", [False, True], ids=["no-live-db", "live-db"])
+    def test_pending_restore_removes_the_old_wal_and_shm(self, db_path, tmp_path, monkeypatch, live):
+        if live:
+            _make_db(db_path, "live")
+            # The real snapshot opens the live database and SQLite then drops its WAL itself.
+            monkeypatch.setattr(store_mod, "backup_database", lambda src, dest: None)
         _make_db(db_path + RESTORE_PENDING_SUFFIX, "restored")
-        for suffix in ("-wal", "-shm"):
-            with open(db_path + suffix, "wb") as handle:
-                handle.write(b"stale")
+        _leave_wal_of_another_database(db_path, str(tmp_path / "other.db"))
 
-        apply_pending_restore(db_path)
+        assert apply_pending_restore(db_path) is True
 
-        assert not os.path.exists(db_path + "-wal")
-        assert not os.path.exists(db_path + "-shm")
+        # Checked before anything opens the database: opening it would recover or reset these files.
+        for suffix in ("-wal", "-shm", ".pre-restore-wal", ".pre-restore-shm"):
+            assert not os.path.exists(db_path + suffix)
         assert _label(db_path) == "restored"
 
     def test_failed_swap_puts_wal_and_shm_back_and_keeps_pending(self, db_path, monkeypatch):
@@ -130,23 +150,48 @@ class TestBackupDatabase:
         assert not os.path.exists(dest + ".partial")
 
 
-def test_get_marker_store_opens_restored_db(tmp_path):
+def _store_with_file(config_dir, path: str) -> None:
+    store = get_marker_store(str(config_dir))
+    store.upsert_file(FileIdentity(path, 1, 1), duration_ms=1_000, season_key=None, is_movie=True)
+    reset_marker_store()
+
+
+def test_get_marker_store_puts_the_restore_in_before_it_opens(tmp_path):
+    live = str(tmp_path / "markers.db")
     reset_marker_store()
     try:
-        first = get_marker_store(str(tmp_path))
-        first.close()
-        reset_marker_store()
-        live = str(tmp_path / "markers.db")
-        restored = live + RESTORE_PENDING_SUFFIX
-        os.replace(live, restored)
-        for suffix in ("-wal", "-shm"):
-            if os.path.exists(live + suffix):
-                os.remove(live + suffix)
+        _store_with_file(tmp_path / "backup", "/m/restored.mkv")
+        _store_with_file(tmp_path, "/m/live.mkv")
+        os.replace(tmp_path / "backup" / "markers.db", live + RESTORE_PENDING_SUFFIX)
 
         opened = get_marker_store(str(tmp_path))
+        opened.upsert_file(FileIdentity("/m/new.mkv", 1, 1), duration_ms=1_000, season_key=None, is_movie=True)
 
-        assert not os.path.exists(restored)
-        assert os.path.exists(live)
-        assert opened.db_path == live
+        # Read the file on disk: a store opened before the swap keeps writing to the replaced database.
+        conn = sqlite3.connect(live)
+        try:
+            paths = {row[0] for row in conn.execute("SELECT canonical_path FROM files")}
+        finally:
+            conn.close()
+        assert paths == {"/m/restored.mkv", "/m/new.mkv"}
+        assert not os.path.exists(live + RESTORE_PENDING_SUFFIX)
     finally:
         reset_marker_store()
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_the_restore_log_names_the_snapshot_only_when_one_was_made(db_path, live):
+    if live:
+        _make_db(db_path, "live")
+    _make_db(db_path + RESTORE_PENDING_SUFFIX, "restored")
+    lines: list[str] = []
+    sink = logger.add(lines.append, level="INFO", format="{message}")
+    try:
+        assert apply_pending_restore(db_path) is True
+    finally:
+        logger.remove(sink)
+
+    said = "".join(lines)
+    assert "Restored markers.db from a backup" in said
+    assert ("the previous one is kept as" in said) is live
+    assert ("markers.db.pre-restore.bak" in said) is live

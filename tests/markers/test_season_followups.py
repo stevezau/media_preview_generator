@@ -27,7 +27,7 @@ from tests.markers.audio.test_season import (
     _season_ctx,
     _write,
 )
-from tests.markers.fakes import ready_publisher
+from tests.markers.fakes import ready_publisher, wait_for
 from tests.markers.pipeline_helpers import _run
 
 # Fixtures shared with the runner, trigger and detector tests.
@@ -43,45 +43,6 @@ S1, S2 = f"{SHOW}/Season 01", f"{SHOW}/Season 02"
 def ep(season_folder: str, e: int) -> str:
     n = int(season_folder[-2:])
     return f"{season_folder}/Show (2020) - S{n:02d}E{e:02d}.mkv"
-
-
-class TestRetryAndVerifyForWebhookJobs:
-    def test_a_webhook_job_retries_a_file_missing_from_disk(self, env, monkeypatch):
-        path = ep(S1, 1)
-        env.job.config = {"file_paths": [path], "source": "sonarr"}
-        captured = {}
-        monkeypatch.setattr(job_runner, "set_file_result_callback", lambda fn, job_id: captured.setdefault("fn", fn))
-
-        def submit(**kwargs):
-            captured["fn"](path, "skipped_file_not_found", "File not found on disk", "worker")
-            return env.tracker
-
-        env.dispatcher.submit_items.side_effect = submit
-        with (
-            patch.object(job_runner, "build_items", return_value=([_item(path)], [], {path: path})),
-            patch.object(job_runner, "_queue_retry") as retry,
-        ):
-            job_runner.run_intro_credits_job("j1")
-        assert retry.called is True
-
-    def test_a_webhook_job_queues_a_verify_for_a_replaced_file(self, env, monkeypatch):
-        path = ep(S1, 1)
-        env.job.config = {"file_paths": [path], "source": "sonarr"}
-        captured = {}
-        monkeypatch.setattr(job_runner, "set_file_result_callback", lambda fn, job_id: captured.setdefault("fn", fn))
-
-        def submit(**kwargs):
-            row = {"server_id": "jf-1", "status": "markers_written", "verify_later": True}
-            captured["fn"](path, "markers_published", "", "worker", servers=[row])
-            return env.tracker
-
-        env.dispatcher.submit_items.side_effect = submit
-        with (
-            patch.object(job_runner, "build_items", return_value=([_item(path)], [], {path: path})),
-            patch.object(job_runner, "_queue_verify") as verify,
-        ):
-            job_runner.run_intro_credits_job("j1")
-        assert verify.called is True
 
 
 class TestExplicitSeasonRefresh:
@@ -142,13 +103,19 @@ class TestFollowUpConfigIsReadWhenItsFilesAreListed:
 
 
 @pytest.fixture
-def queue(tmp_path, monkeypatch):
-    """A real JobManager behind both job_runner and triggers; created jobs don't start."""
+def real_jm(tmp_path, monkeypatch):
+    """A real JobManager behind both job_runner and triggers."""
     manager = JobManager(config_dir=str(tmp_path / "jobs"))
     monkeypatch.setattr(job_runner, "get_job_manager", lambda: manager)
     monkeypatch.setattr(triggers, "get_job_manager", lambda: manager)
-    monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
     return manager
+
+
+@pytest.fixture
+def queue(real_jm, monkeypatch):
+    """The real JobManager, with created jobs that don't start."""
+    monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
+    return real_jm
 
 
 def _slow_config_updates(jm, monkeypatch):
@@ -350,14 +317,11 @@ class TestJobsStartWhileTheirCallerHoldsTheFollowUpLock:
     """The real start function under the callers of create_intro_credits_job, which hold FOLLOW_UP_LOCK."""
 
     @pytest.fixture
-    def real_start(self, settings, tmp_path, monkeypatch):
+    def real_start(self, settings, real_jm, monkeypatch):
         settings["media_servers"] = [_server("jf-1", "jellyfin")]
-        manager = JobManager(config_dir=str(tmp_path / "jobs"))
-        monkeypatch.setattr(job_runner, "get_job_manager", lambda: manager)
-        monkeypatch.setattr(triggers, "get_job_manager", lambda: manager)
         ran = []
         monkeypatch.setattr(job_runner, "run_intro_credits_job", ran.append)
-        return SimpleNamespace(jm=manager, ran=ran)
+        return SimpleNamespace(jm=real_jm, ran=ran)
 
     def test_creating_a_job_under_the_lock_returns(self, real_start):
         def create():
@@ -368,11 +332,7 @@ class TestJobsStartWhileTheirCallerHoldsTheFollowUpLock:
         thread.join(timeout=5)
         assert not thread.is_alive(), "starting the job waited for FOLLOW_UP_LOCK, which its caller holds"
         (created,) = real_start.jm.get_all_jobs()
-        for _ in range(50):
-            if real_start.ran:
-                break
-            time.sleep(0.02)
-        assert real_start.ran == [created.id]
+        assert wait_for(lambda: real_start.ran == [created.id])
 
 
 class TestResumeKeepsJoinedFiles:

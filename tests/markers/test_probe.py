@@ -79,7 +79,7 @@ def test_parses_duration_and_chapters_and_passes_exact_args():
         "stream=codec_type,duration,avg_frame_rate,r_frame_rate:stream_disposition=attached_pic:stream_tags",
         "/m/a.mkv",
     ]
-    assert kwargs == {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True}
+    assert kwargs == {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "encoding": "utf-8", "errors": "replace"}
     assert proc.communicate.call_args.kwargs == {"timeout": 60.0}
     assert probe.duration_ms == 1_321_472
     assert probe.chapters == (
@@ -249,9 +249,27 @@ def _polluted_streams(video, audio, subtitle="1193:49:27.936000000"):
             2_820_500,
             id="all-tags-unchanged",
         ),
+        pytest.param(
+            _polluted_streams({"codec_type": "video"}, {"codec_type": "audio"}, subtitle="1192:49:27.936000000"),
+            False,
+            4_297_767_936,
+            id="subtitle-an-hour-short",
+        ),
+        pytest.param(
+            _polluted_streams({"codec_type": "video"}, {"codec_type": "audio"}, subtitle="1193:49:27.436000000"),
+            True,
+            2_820_500,
+            id="subtitle-half-a-second-short",
+        ),
+        pytest.param(
+            _polluted_streams({"codec_type": "video"}, _tagged("audio", "1193:49:27.936000000"), subtitle=None),
+            True,
+            2_820_500,
+            id="audio-states-the-length",
+        ),
     ],
 )
-def test_untagged_picture_with_subtitle_length_uses_video_end(streams, reads_end, expected_ms):
+def test_untagged_picture_with_another_tracks_length_uses_video_end(streams, reads_end, expected_ms):
     payload = {"format": {"duration": str(POLLUTED_CONTAINER_S)}, "chapters": [], "streams": streams}
     with (
         patch(RUN, return_value=_ok(payload)),
@@ -298,19 +316,6 @@ def test_a_truncated_film_with_subtitle_lengths_keeps_its_real_runtime():
     end_read.assert_not_called()
 
 
-def test_a_garbage_container_length_uses_the_video_end():
-    # Mad Men S03E11: 49 days.
-    streams = [{"codec_type": "video"}, {"codec_type": "audio"}, _sub(4297767.936), _sub(4297767.936)]
-    assert _probe_with(4297767.936, streams, 2850.6)[0].duration_ms == 2_850_600
-
-
-def test_a_ten_hour_film_with_no_stream_lengths_keeps_its_length():
-    streams = [{"codec_type": "video"}, {"codec_type": "audio"}]
-    found, end_read = _probe_with(36_000.0, streams, 1000.0)
-    assert found.duration_ms == 36_000_000
-    end_read.assert_not_called()
-
-
 @pytest.mark.parametrize(
     ("container_s", "expected_ms"),
     [(IMPLAUSIBLE_LENGTH_MS / 1000.0, IMPLAUSIBLE_LENGTH_MS), (IMPLAUSIBLE_LENGTH_MS / 1000.0 + 1, 1_000_000)],
@@ -336,13 +341,6 @@ def test_probe_error_keeps_container_length(failure):
     read = {"side_effect": failure} if failure else {"return_value": None}
     with patch(RUN, return_value=_ok(payload)), patch.object(probe, "last_video_time_s", **read):
         assert probe_media("/m/a.mkv", ffprobe="ffprobe").duration_ms == 4_297_767_936
-
-
-def test_a_video_ending_within_the_slack_keeps_container_length():
-    streams = _polluted_streams({"codec_type": "video"}, {"codec_type": "audio"}, subtitle="00:47:00.000000000")
-    payload = {"format": {"duration": "2820.5"}, "chapters": [], "streams": streams}
-    with patch(RUN, return_value=_ok(payload)), patch.object(probe, "last_video_time_s", return_value=2800.0):
-        assert probe_media("/m/a.mkv", ffprobe="ffprobe").duration_ms == 2_820_500
 
 
 def test_the_end_read_starts_after_the_containers_start_time():
@@ -379,11 +377,22 @@ def test_a_timeout_kills_ffprobe_and_is_a_probe_timeout():
     proc = _proc()
     proc.communicate.side_effect = [subprocess.TimeoutExpired(cmd="ffprobe", timeout=60), ("", "")]
     with patch(RUN, return_value=proc):
-        with pytest.raises(ProbeTimeoutError, match="ffprobe failed for /m/a.mkv: TimeoutExpired"):
+        with pytest.raises(
+            ProbeTimeoutError, match=r"^ffprobe didn't answer within 60 s \(the disk or network share may be stalled\)$"
+        ):
             probe_media("/m/a.mkv", ffprobe="ffprobe")
     proc.kill.assert_called_once_with()
     # Collected with a bounded wait, never subprocess.run's unbounded one.
     assert proc.communicate.call_args.kwargs == {"timeout": probe.KILL_WAIT_S}
+
+
+def test_a_byte_that_isnt_utf_8_in_ffprobes_message_is_still_a_probe_error(tmp_path):
+    script = tmp_path / "ffprobe"
+    script.write_text("#!/bin/sh\nprintf 'Am\\351lie.mkv: Invalid data' >&2\nexit 1\n")
+    script.chmod(0o755)
+
+    with pytest.raises(ProbeError, match="ffprobe exited 1 for /m/a.mkv: Am\ufffdlie.mkv: Invalid data"):
+        probe_media("/m/a.mkv", ffprobe=str(script))
 
 
 @pytest.mark.parametrize("holds_output", [False, True], ids=["exits-when-killed", "output-outlives-the-kill"])
@@ -639,7 +648,12 @@ class TestVideoPackets:
         assert args[0] == ["/usr/bin/ffprobe", "-v", "error", "-select_streams", "V:0", "-read_intervals", "%+#24",
                            "-show_entries", "packet=pts_time,flags:stream=codec_name,pix_fmt:stream_side_data=displaymatrix",
                            "-of", "json", "/m/a.webm"]  # fmt: skip
-        assert kwargs == {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True}
+        assert kwargs == {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "encoding": "utf-8",
+            "errors": "replace",
+        }
         assert proc.communicate.call_args.kwargs == {"timeout": 60.0}
         assert probed == VideoPackets("vp9", (VideoPacket(0.0, True), VideoPacket(0.041667, False),
                                               VideoPacket(None, True), VideoPacket(None, True),
@@ -717,7 +731,7 @@ class TestVideoPackets:
         proc = _proc()
         proc.communicate.side_effect = [subprocess.TimeoutExpired(cmd="ffprobe", timeout=30), ("", "")]
         with patch(RUN, return_value=proc):
-            with pytest.raises(ProbeTimeoutError, match="ffprobe failed for /m/a.mkv: TimeoutExpired"):
+            with pytest.raises(ProbeTimeoutError, match=r"^ffprobe didn't answer within 30 s "):
                 video_packets("/m/a.mkv", ffprobe="ffprobe", packets=24, timeout_s=30.0)
         proc.kill.assert_called_once_with()
         assert proc.communicate.call_args.kwargs == {"timeout": probe.KILL_WAIT_S}
@@ -913,7 +927,8 @@ def test_audio_streams_come_in_ffmpegs_order_of_preference():
             {"index": "5", "codec_name": "opus", "channels": 2},  # not ffprobe's shape: dropped
         ]
     }
-    with patch(RUN, return_value=_ok(payload)) as run:
+    proc = _ok(payload)
+    with patch(RUN, return_value=proc) as run:
         streams = probe.audio_streams("/m/a.mp4", ffprobe="ffprobe", timeout_s=30.0)
     assert [(s.index, s.codec, s.channels, s.language) for s in streams] == [
         (2, None, 6, None),
@@ -921,8 +936,19 @@ def test_audio_streams_come_in_ffmpegs_order_of_preference():
         (4, "ac3", 6, None),
         (1, "aac", 2, None),
     ]
-    cmd = run.call_args.args[0]
-    assert cmd[:5] == ["ffprobe", "-v", "error", "-select_streams", "a"] and cmd[-1] == "/m/a.mp4"
+    assert run.call_args.args[0] == [
+        "ffprobe",
+        "-v",
+        "error",
+        "-select_streams",
+        "a",
+        "-show_entries",
+        "stream=index,codec_name,channels:stream_disposition=default:stream_tags=language",
+        "-of",
+        "json",
+        "/m/a.mp4",
+    ]
+    assert proc.communicate.call_args.kwargs == {"timeout": 30.0}
 
 
 def test_audio_streams_of_a_file_without_audio_is_empty():

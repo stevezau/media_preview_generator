@@ -1,10 +1,13 @@
-"""Freezing a worker's running markers subprocess while everything is paused, as previews freeze their FFmpeg.
+"""Stopping a running subprocess where it is while processing is paused, and going on from there afterwards.
 
-Pause all, quiet hours and a job's schedule's stop time stop a running preview's FFmpeg where it is (SIGSTOP) and let it
-go on from there on resume (SIGCONT), its stall clock frozen meanwhile (``processing.ffmpeg_runner``). The credits
-decodes, the end-picture decodes and the audio fingerprints do the same through :class:`Freeze`, and their time limits
-leave the paused time out. A pause of one Intro & Credits job by hand is not such a pause: it gives the job's slot back
-and lets the running file finish (``job_runner``), so it never reaches this module.
+Pause all, the Pause schedule and a job's schedule's stop time stop a running subprocess (SIGSTOP) and let it go on on
+resume (SIGCONT) through :class:`Freeze`, and the time limits of whoever runs it leave the paused time out. Every helper
+that reads a file uses it: the credits and end-picture decodes, title text, the audio fingerprints, loudness analysis
+and voice activity, and the steps a worker node runs for this app (``nodes.executor`` adds the time held there).
+Previews stop their FFmpeg the same way with code of their own (``processing.ffmpeg_runner``).
+
+Pausing one job by hand is another thing: it gives the job's slot back and lets the running file finish (the job
+runners), so it never reaches this module.
 """
 
 from __future__ import annotations
@@ -39,8 +42,8 @@ def _signal(proc: subprocess.Popen, sig: signal.Signals) -> bool:
 class Freeze:
     """The pause that stops a running subprocess where it is, and the time it has held the caller.
 
-    One per detector run: the time held adds up across its subprocesses, so a time limit shared by several decodes (the
-    credits look-back's) leaves the pause out as each decode's own limit does (:meth:`clock`).
+    One per file's run of a step: the time held adds up across its subprocesses, so a time limit shared by several
+    decodes (the credits look-back's) leaves the pause out as each decode's own limit does (:meth:`clock`).
     """
 
     def __init__(self, paused: Callable[[], bool] | None = None, *, poll_s: float = POLL_S) -> None:

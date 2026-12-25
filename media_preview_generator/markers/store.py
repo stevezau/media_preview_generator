@@ -1,20 +1,21 @@
 """SQLite store for Intro & Credits.
 
-One connection shared by the web threads, checking threads and workers: every call takes a lock, multi-statement
-changes run in ``BEGIN IMMEDIATE`` transactions. Reads queue up behind writes just like everything else here,
-since every caller shares one connection and one lock -- WAL mode only benefits a second, independent connection
-(an external inspection tool, a future replica), not callers going through this class.
+Writes go through one connection under the store's lock, several statements in a ``BEGIN IMMEDIATE`` transaction.
+Reads run on pooled read-only connections and, with WAL, wait for neither the lock nor a writer. Only a thread inside
+its own transaction reads on the writing connection, so it sees what it has written.
 """
 
 from __future__ import annotations
 
 import functools
+import glob
 import hashlib
 import json
 import os
 import re
 import sqlite3
 import threading
+import urllib.parse
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -31,6 +32,7 @@ from .decide import (
     TypeDecision,
     story_chapter_ms,
 )
+from .fs import disk_identity
 from .models import (
     CREDITS_ROLL_DETAIL,
     NAME_SHOWN_DETAILS,
@@ -63,10 +65,6 @@ _FINGERPRINT_CHECKED_UP_TO = "fingerprint_checked_up_to"
 # (``file_checks``).
 _FILES_CHECKED_UP_TO = "files_checked_up_to"
 _MISSING_CHECKED_UP_TO = "missing_files_checked_up_to"
-# The schema whose migration first copies markers.db aside (several spans per type), and the copy's suffix: an older
-# build refuses the new schema, and the copy is what a downgrade puts back.
-_BACKUP_BEFORE_SCHEMA = 4
-BACKUP_SUFFIX = ".pre-v4.bak"
 # A pair's cached runs are versioned ``PAIR_RUNS_VERSION + step × speeds`` (``audio.season.SeasonClock``, which
 # takes the step from here): caching a pair drops its rows of another runs version, which nothing reads again.
 PAIR_VERSION_STEP = 1_000
@@ -104,6 +102,19 @@ _PER_FILE_ANSWER_TABLES = (
 )
 # Tables keyed by two files (a matched pair), cleared for either.
 _PAIR_TABLES = ("season_pair_runs", "season_end_pictures")
+
+
+def _meta(conn: sqlite3.Connection, key: str) -> str | None:
+    """The ``meta`` value stored under ``key``, None when there is none."""
+    row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else None
+
+
+def _set_meta(conn: sqlite3.Connection, key: str, value: int) -> None:
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, str(value)),
+    )
 
 
 def _identity_failures_table(table: str) -> str:
@@ -427,10 +438,9 @@ _SCHEMA = (
     "CREATE INDEX IF NOT EXISTS idx_theintrodb_shares_ready ON theintrodb_shares(status, ready_at)",
 )
 
-# Ordered migrations: _MIGRATIONS[v] holds the statements that take an existing database from schema
-# version v to v+1. `_SCHEMA` is CREATE TABLE IF NOT EXISTS only, so a column added there alone never
-# reaches an existing install -- every new column needs its ALTER TABLE here too. A future bump appends
-# `SCHEMA_VERSION - 1: (...)` here rather than changing this class's open logic.
+# Ordered migrations: _MIGRATIONS[v] holds the statements that take an existing database from schema version v to
+# v+1. Only a change an older build can't live with takes a version: it refuses the newer database. A plain new column
+# goes in _ADDED_COLUMNS instead, and a new table only in _SCHEMA.
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     1: (
         "ALTER TABLE markers ADD COLUMN locked_at TEXT",
@@ -480,6 +490,53 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
         "ALTER TABLE replaced_decisions_v4 RENAME TO replaced_decisions",
     ),
 }
+
+# Columns added to a table after it shipped, as ``(table, column, declaration)``. `_SCHEMA` is CREATE TABLE IF NOT
+# EXISTS only, so an existing database gains them on open; an older build ignores them.
+_ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("files", "original_title", "TEXT"),
+    ("season_end_pictures", "card_ends", "TEXT"),
+    ("theintrodb_shares", "episode_tvdb", "TEXT"),
+    ("theintrodb_shares", "mapping", "TEXT"),
+    ("theintrodb_shares", "tidb_tvdb", "TEXT"),
+    ("theintrodb_shares", "tidb_season", "INTEGER"),
+    ("theintrodb_shares", "tidb_episode", "INTEGER"),
+    ("decisions", "told_by_others", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+
+def backup_suffix(version: int | str) -> str:
+    """The suffix of the copy made of markers.db before it is upgraded to schema ``version``."""
+    return f".pre-v{version}.bak"
+
+
+# The copy this build makes: an older build refuses the new schema, and the copy is what a downgrade puts back.
+BACKUP_SUFFIX = backup_suffix(SCHEMA_VERSION)
+
+
+class MarkerStoreUnavailable(RuntimeError):
+    """markers.db can't be opened (made by a newer version, or damaged). The message says what to do."""
+
+
+def _upgrade_copy(db_path: str) -> str | None:
+    """The copy made before an upgrade that this build can open, the highest schema first; None when there is none."""
+    openable: list[tuple[int, str]] = []
+    for path in glob.glob(glob.escape(db_path) + backup_suffix("*")):
+        try:
+            # immutable: a copy nothing writes is read without creating -wal or -shm files beside it.
+            uri = f"file:{urllib.parse.quote(os.path.abspath(path))}?mode=ro&immutable=1"
+            conn = sqlite3.connect(uri, uri=True)
+            conn.row_factory = sqlite3.Row
+            try:
+                version = MarkerStore._schema_version(conn)
+            finally:
+                conn.close()
+        except (sqlite3.Error, ValueError):
+            continue
+        if version <= SCHEMA_VERSION:
+            openable.append((version, path))
+    return max(openable)[1] if openable else None
+
 
 # The reason stored (and shown) for a type the user locked in the Inspector. `decide.decide()` writes the same words
 # for a locked marker on the next run; `test_store.py` pins the two together so a save and a run never disagree.
@@ -603,15 +660,6 @@ class DecisionRow:
     told_by_others: bool = False
 
 
-def _same_identity_on_disk(path: str, size: int, mtime_ns: int) -> bool:
-    """Whether the file on disk is still the one a record describes (path + size + mtime)."""
-    try:
-        st = os.stat(path)
-    except OSError:
-        return False
-    return (st.st_size, st.st_mtime_ns) == (size, mtime_ns)
-
-
 @dataclass(frozen=True)
 class ItemPublishStateRow:
     """What this app last left on one server item (from any file)."""
@@ -688,7 +736,9 @@ class ShareRow:
     @property
     def identity_complete(self) -> bool:
         """Whether the row holds what an episode is sent with (a movie needs no episode id)."""
-        return self.kind != "episode" or (self.episode_tvdb is not None and self.episode_tvdb.isdigit())
+        if self.kind != "episode":
+            return True
+        return self.episode_tvdb is not None and self.episode_tvdb.isascii() and self.episode_tvdb.isdigit()
 
 
 @dataclass(frozen=True)
@@ -894,11 +944,11 @@ class MarkerStore:
         rewritten it -- but a refused open closes the connection either way and writes nothing.
 
         Raises:
-            RuntimeError: The database's ``schema_version`` is newer than this build supports.
+            MarkerStoreUnavailable: The database's ``schema_version`` is newer than this build supports.
         """
         before = self._schema_version(self._conn)
         self._refuse_newer(before)
-        if before < _BACKUP_BEFORE_SCHEMA:
+        if before < SCHEMA_VERSION:
             self._backup_before_migrating()
         self._conn.execute("PRAGMA journal_mode=WAL")
         with self._tx() as conn:
@@ -910,104 +960,65 @@ class MarkerStore:
                 current += 1
             for stmt in _SCHEMA:
                 conn.execute(stmt)
-            self._add_original_title_column(conn)
-            self._add_card_ends_column(conn)
-            self._add_share_identity_columns(conn)
-            self._add_told_by_others_column(conn)
-            conn.execute(
-                "INSERT INTO meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (str(current),),
-            )
+            self._add_missing_columns(conn)
+            _set_meta(conn, "schema_version", current)
 
     @staticmethod
-    def _add_original_title_column(conn: sqlite3.Connection) -> None:
-        """Add ``files.original_title`` to a database made before it existed.
-
-        It is added on open rather than by a schema bump: a bump would make the previous image refuse the database
-        with no backup to go back to, while that image simply ignores the extra column.
-        """
-        columns = {row["name"] for row in conn.execute("PRAGMA table_info(files)")}
-        if "original_title" not in columns:
-            conn.execute("ALTER TABLE files ADD COLUMN original_title TEXT")
-
-    @staticmethod
-    def _add_card_ends_column(conn: sqlite3.Connection) -> None:
-        """Add ``season_end_pictures.card_ends`` to a database made before it existed (on open, like the above)."""
-        columns = {row["name"] for row in conn.execute("PRAGMA table_info(season_end_pictures)")}
-        if "card_ends" not in columns:
-            conn.execute("ALTER TABLE season_end_pictures ADD COLUMN card_ends TEXT")
-
-    @staticmethod
-    def _add_share_identity_columns(conn: sqlite3.Connection) -> None:
-        """Add the episode identity columns to a ``theintrodb_shares`` made before them (on open, like the above)."""
-        columns = {row["name"] for row in conn.execute("PRAGMA table_info(theintrodb_shares)")}
-        for name, kind in (
-            ("episode_tvdb", "TEXT"),
-            ("mapping", "TEXT"),
-            ("tidb_tvdb", "TEXT"),
-            ("tidb_season", "INTEGER"),
-            ("tidb_episode", "INTEGER"),
-        ):
-            if name not in columns:
-                conn.execute(f"ALTER TABLE theintrodb_shares ADD COLUMN {name} {kind}")
+    def _add_missing_columns(conn: sqlite3.Connection) -> None:
+        """Add the ``_ADDED_COLUMNS`` a database made before them doesn't have, and what depends on them."""
+        added: set[tuple[str, str]] = set()
+        for table, column, declaration in _ADDED_COLUMNS:
+            if column not in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+                added.add((table, column))
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_theintrodb_shares_tidb "
             "ON theintrodb_shares(tidb_tvdb, tidb_season, tidb_episode)"
         )
-
-    @staticmethod
-    def _add_told_by_others_column(conn: sqlite3.Connection) -> None:
-        """Add ``decisions.told_by_others`` to a database made before it existed (on open, like the above). Until then
-        only the start of the reason said it, so the stored decisions get it from there."""
-        columns = {row["name"] for row in conn.execute("PRAGMA table_info(decisions)")}
-        if "told_by_others" in columns:
-            return
-        conn.execute("ALTER TABLE decisions ADD COLUMN told_by_others INTEGER NOT NULL DEFAULT 0")
-        conn.execute(
-            "UPDATE decisions SET told_by_others=1 WHERE type=? AND (reason LIKE ? OR reason LIKE ?)",
-            (MarkerType.INTRO.value, f"{KNOWN_TITLES_REASON}%", f"{KNOWN_PICTURES_REASON}%"),
-        )
+        if ("decisions", "told_by_others") in added:
+            # Until the column, only the start of the reason said it, so the stored decisions get it from there.
+            conn.execute(
+                "UPDATE decisions SET told_by_others=1 WHERE type=? AND (reason LIKE ? OR reason LIKE ?)",
+                (MarkerType.INTRO.value, f"{KNOWN_TITLES_REASON}%", f"{KNOWN_PICTURES_REASON}%"),
+            )
 
     def _backup_before_migrating(self) -> None:
-        """Copy markers.db to ``<db>.pre-v4.bak`` once, before the migration to schema 4 runs.
+        """Copy markers.db to ``<db>.pre-v<N>.bak`` once, before the migration to schema N runs.
 
-        SQLite's backup API copies a consistent snapshot, whatever is still in the WAL. An existing copy is kept (the
-        first one is the database before any schema-4 build touched it). A copy that fails is logged, and the
-        migration goes on: without it only a downgrade loses its way back.
+        An existing copy is kept (the first one is the database before any schema-N build touched it). A copy that
+        fails is logged, and the migration goes on: without it only a downgrade loses its way back.
         """
-        backup = self.db_path + BACKUP_SUFFIX
+        backup = self.db_path + backup_suffix(SCHEMA_VERSION)
         if os.path.exists(backup):
             return
-        partial = backup + ".partial"
         try:
-            dest = sqlite3.connect(partial)
-            try:
-                self._conn.backup(dest)
-            finally:
-                dest.close()
-            os.replace(partial, backup)
+            backup_database(self.db_path, backup)
             logger.info("Copied markers.db to {} before upgrading its schema", os.path.basename(backup))
         except (OSError, sqlite3.Error) as exc:
             logger.warning("Couldn't copy markers.db before upgrading its schema: {}", exc)
-            try:
-                os.remove(partial)
-            except OSError:
-                pass
 
-    @staticmethod
-    def _refuse_newer(current: int) -> None:
+    def _refuse_newer(self, current: int) -> None:
         """Stop opening a database written by a build that knows more than this one.
 
         Args:
             current: The version just read.
 
         Raises:
-            RuntimeError: ``current`` is newer than this build supports.
+            MarkerStoreUnavailable: ``current`` is newer than this build supports.
         """
-        if current > SCHEMA_VERSION:
-            raise RuntimeError(
-                f"markers.db was created by a newer version (schema {current}, this build supports {SCHEMA_VERSION})"
-            )
+        if current <= SCHEMA_VERSION:
+            return
+        copy = _upgrade_copy(self.db_path)
+        way_back = (
+            f"To go back to this version, stop the app and put {os.path.basename(copy)} back as markers.db. "
+            "What Intro & Credits stored since that copy is lost."
+            if copy
+            else "Upgrade again, or stop the app and put back a markers.db backup made with this version."
+        )
+        raise MarkerStoreUnavailable(
+            f"markers.db was created by a newer version (schema {current}, this build supports {SCHEMA_VERSION}). "
+            f"{way_back}"
+        )
 
     @staticmethod
     def _schema_version(conn: sqlite3.Connection) -> int:
@@ -1023,8 +1034,8 @@ class MarkerStore:
         meta_exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
         if not meta_exists:
             return SCHEMA_VERSION
-        row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-        return int(row["value"]) if row else SCHEMA_VERSION
+        stored = _meta(conn, "schema_version")
+        return SCHEMA_VERSION if stored is None else int(stored)
 
     def _now(self) -> str:
         return self._clock().isoformat()
@@ -1623,10 +1634,7 @@ class MarkerStore:
     def files_decided_by_online_and_server_markers(self) -> list[str]:
         """Canonical paths of the files with an unlocked intro or credits decided by an IntroDB or TheIntroDB answer
         together with a server's own marker, and by no source that reads the file (chapters, season audio, credit
-        text), sorted; files missing from disk are left out. Settings v18 decides them again: on a 25 fps file the
-        pair can be online times from the film-rate release and a marker made for an earlier file of the item. On that
-        run the server's answer is read again and flagged when Plex says so, or, from a Plex server that shows our
-        markers now (so can't be read again), stops counting."""
+        text), sorted; files missing from disk are left out."""
         with self._reading() as conn:
             rows = conn.execute(
                 "SELECT DISTINCT f.canonical_path FROM markers m JOIN files f ON f.id = m.file_id "
@@ -1815,7 +1823,7 @@ class MarkerStore:
             return
         marks = ",".join("?" * len(SERVER_SOURCES))
         stored, typed = conn.execute(
-            f"SELECT COUNT(*), COUNT(type) FROM evidence WHERE file_id=? AND origin=? AND source IN ({marks})",  # noqa: S608
+            f"SELECT COUNT(*), COUNT(type) FROM evidence WHERE file_id=? AND origin=? AND source IN ({marks})",
             (file_id, server_id, *_SERVER_SOURCE_VALUES),
         ).fetchone()
         if stored and not typed:
@@ -1892,7 +1900,7 @@ class MarkerStore:
     @staticmethod
     def _delete_credits_text_answers(conn: sqlite3.Connection, file_id: int) -> None:
         for table in ("evidence", "evidence_versions", "detector_runs", "detector_failures"):
-            conn.execute(f"DELETE FROM {table} WHERE file_id=? AND source=?", (file_id, Source.CREDITS_TEXT.value))  # noqa: S608
+            conn.execute(f"DELETE FROM {table} WHERE file_id=? AND source=?", (file_id, Source.CREDITS_TEXT.value))
 
     def mark_duration_remeasured(self, file_id: int) -> None:
         """Record that the file's stored length was measured again, whatever the answer was. Kept as a version row
@@ -2380,20 +2388,17 @@ class MarkerStore:
         """
         if limit <= 0:
             return []
-        query = (
-            "SELECT p.file_id, f.canonical_path, f.size, f.mtime_ns, f.missing_since FROM fingerprints p "
-            "JOIN files f ON f.id = p.file_id WHERE p.file_id {} ? GROUP BY p.file_id ORDER BY p.file_id LIMIT ?"
-        )
         with self._reading(snapshot=True) as conn:
-            row = conn.execute("SELECT value FROM meta WHERE key=?", (_FINGERPRINT_CHECKED_UP_TO,)).fetchone()
-            after = int(row["value"]) if row else 0
-            batch = conn.execute(query.format(">"), (after, limit)).fetchall()
-            if len(batch) < limit:
-                batch += conn.execute(query.format("<="), (after, limit - len(batch))).fetchall()
+            batch = self._cursor_batch(
+                conn,
+                "EXISTS (SELECT 1 FROM fingerprints p WHERE p.file_id = files.id)",
+                _FINGERPRINT_CHECKED_UP_TO,
+                limit,
+            )
         marked_before = None if missing_for is None else self._clock() - missing_for
         return [
             FingerprintCheck(
-                r["file_id"],
+                r["id"],
                 r["canonical_path"],
                 r["size"],
                 r["mtime_ns"],
@@ -2422,10 +2427,7 @@ class MarkerStore:
         """
         dropped = 0
         with self._tx() as conn:
-            conn.execute(
-                "INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (_FINGERPRINT_CHECKED_UP_TO, str(checked_up_to)),
-            )
+            _set_meta(conn, _FINGERPRINT_CHECKED_UP_TO, checked_up_to)
             for check in gone:
                 unchanged = conn.execute(
                     "SELECT 1 FROM files WHERE id=? AND size=? AND mtime_ns=? AND canonical_path=?",
@@ -2435,7 +2437,7 @@ class MarkerStore:
                     continue
                 dropped += 1
                 conn.execute("DELETE FROM fingerprints WHERE file_id=?", (check.file_id,))
-                for table in ("season_pair_runs", "season_end_pictures"):
+                for table in _PAIR_TABLES:
                     conn.execute(f"DELETE FROM {table} WHERE file_a=? OR file_b=?", (check.file_id, check.file_id))
                 for table in ("member_probe_failures", "member_fingerprint_failures", "end_picture_failures"):
                     conn.execute(f"DELETE FROM {table} WHERE canonical_path=?", (check.canonical_path,))
@@ -2465,9 +2467,9 @@ class MarkerStore:
         """Up to ``limit`` rows of ``files`` matching ``where``, in id order from after the cursor, wrapping round."""
         if limit <= 0:
             return []
-        query = f"SELECT * FROM files WHERE {where} AND id {{}} ? ORDER BY id LIMIT ?"  # noqa: S608 - fixed clauses
-        row = conn.execute("SELECT value FROM meta WHERE key=?", (cursor_key,)).fetchone()
-        after = int(row["value"]) if row else 0
+        # ``where`` is put into the SQL as it is: callers pass fixed clauses only.
+        query = f"SELECT * FROM files WHERE {where} AND id {{}} ? ORDER BY id LIMIT ?"
+        after = int(_meta(conn, cursor_key) or 0)
         batch = conn.execute(query.format(">"), (after, limit)).fetchall()
         if len(batch) < limit:
             batch += conn.execute(query.format("<="), (after, limit - len(batch))).fetchall()
@@ -2483,11 +2485,7 @@ class MarkerStore:
         with self._tx() as conn:
             for key, value in ((_MISSING_CHECKED_UP_TO, missing_up_to), (_FILES_CHECKED_UP_TO, on_disk_up_to)):
                 if value is not None:
-                    conn.execute(
-                        "INSERT INTO meta(key, value) VALUES (?, ?) "
-                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                        (key, str(value)),
-                    )
+                    _set_meta(conn, key, value)
 
     def mark_missing(self, rec: FileRecord) -> bool:
         """Mark a file found gone from disk as missing, keeping everything stored about it.
@@ -2771,7 +2769,8 @@ class MarkerStore:
             ready_at=r["ready_at"],
             checked_at=r["checked_at"],
             updated_at=r["updated_at"],
-            canonical_path=r["canonical_path"] if "canonical_path" in r.keys() else "",  # noqa: SIM118
+            # ``in`` on a sqlite3.Row looks through its values, so the column names are asked for.
+            canonical_path=r["canonical_path"] if "canonical_path" in r.keys() else "",
             episode_tvdb=r["episode_tvdb"],
             mapping=r["mapping"],
             tidb_tvdb=r["tidb_tvdb"],
@@ -2907,16 +2906,11 @@ class MarkerStore:
         None when it has no such row, or an episode row that holds no episode id (queued before it was kept).
         """
         with self._reading() as conn:
-            row = conn.execute(
-                "SELECT * FROM theintrodb_shares WHERE file_id=? AND status!=?"
-                " AND (kind!='episode' OR (episode_tvdb IS NOT NULL AND episode_tvdb!=''"
-                " AND episode_tvdb NOT GLOB '*[^0-9]*')) ORDER BY type LIMIT 1",
-                (file_id, SHARE_SENT),
-            ).fetchone()
-        if row is None:
-            return None
-        share = self._share_row(row)
-        if not share.identity_complete:
+            rows = conn.execute(
+                "SELECT * FROM theintrodb_shares WHERE file_id=? AND status!=? ORDER BY type", (file_id, SHARE_SENT)
+            ).fetchall()
+        share = next((s for s in map(self._share_row, rows) if s.identity_complete), None)
+        if share is None:
             return None
         return share.ids, share.episode_tvdb, share.mapping
 
@@ -2951,7 +2945,7 @@ class MarkerStore:
             return []
         with self._reading() as conn:
             rows = conn.execute(
-                f"SELECT type, start_ms, end_ms FROM theintrodb_shares WHERE status=? AND {where}",  # noqa: S608
+                f"SELECT type, start_ms, end_ms FROM theintrodb_shares WHERE status=? AND {where}",
                 (SHARE_SENT, *args),
             ).fetchall()
         return [(MarkerType(r["type"]), r["start_ms"], r["end_ms"]) for r in rows]
@@ -3037,7 +3031,7 @@ class MarkerStore:
         if row is not None:
             where += " AND start_ms IS ? AND end_ms IS ?"
             args += [row.start_ms, row.end_ms]
-        sql = f"UPDATE theintrodb_shares SET {', '.join(sets)} WHERE {where}"  # noqa: S608
+        sql = f"UPDATE theintrodb_shares SET {', '.join(sets)} WHERE {where}"
         with self._tx() as conn:
             cur = conn.execute(sql, args)
             if cur.rowcount == 0 and row is not None and status == SHARE_SENT:
@@ -3130,12 +3124,12 @@ class MarkerStore:
             if row is None:
                 return
             for table in (*_PER_FILE_ANSWER_TABLES, "markers", "replaced_decisions", "replaced_versions"):
-                conn.execute(f"DELETE FROM {table} WHERE file_id=?", (file_id,))  # noqa: S608
+                conn.execute(f"DELETE FROM {table} WHERE file_id=?", (file_id,))
             self._clear_unsent_shares(conn, file_id)
             for table in _PAIR_TABLES:
-                conn.execute(f"DELETE FROM {table} WHERE file_a=? OR file_b=?", (file_id, file_id))  # noqa: S608
+                conn.execute(f"DELETE FROM {table} WHERE file_a=? OR file_b=?", (file_id, file_id))
             for table in _IDENTITY_FAILURE_TABLES:
-                conn.execute(f"DELETE FROM {table} WHERE canonical_path=?", (row["canonical_path"],))  # noqa: S608
+                conn.execute(f"DELETE FROM {table} WHERE canonical_path=?", (row["canonical_path"],))
 
     def _record_identity_failure(
         self, table: str, identity: FileIdentity, failed_at: datetime, forget_before: datetime
@@ -3148,9 +3142,9 @@ class MarkerStore:
         if table not in _IDENTITY_FAILURE_TABLES:
             raise ValueError(table)
         with self._tx() as conn:
-            conn.execute(f"DELETE FROM {table} WHERE failed_at < ?", (forget_before.isoformat(),))  # noqa: S608
+            conn.execute(f"DELETE FROM {table} WHERE failed_at < ?", (forget_before.isoformat(),))
             conn.execute(
-                f"INSERT OR REPLACE INTO {table} (canonical_path, size, mtime_ns, failed_at) VALUES (?,?,?,?)",  # noqa: S608
+                f"INSERT OR REPLACE INTO {table} (canonical_path, size, mtime_ns, failed_at) VALUES (?,?,?,?)",
                 (identity.canonical_path, identity.size, identity.mtime_ns, failed_at.isoformat()),
             )
 
@@ -3161,7 +3155,7 @@ class MarkerStore:
             raise ValueError(table)
         with self._reading() as conn:
             r = conn.execute(
-                f"SELECT failed_at FROM {table} WHERE canonical_path=? AND size=? AND mtime_ns=?",  # noqa: S608
+                f"SELECT failed_at FROM {table} WHERE canonical_path=? AND size=? AND mtime_ns=?",
                 (identity.canonical_path, identity.size, identity.mtime_ns),
             ).fetchone()
         return datetime.fromisoformat(r["failed_at"]) if r else None
@@ -3357,7 +3351,10 @@ class MarkerStore:
             kept: dict[str, set[MarkerType]] = {}
             for r in conn.execute("SELECT item_id, type FROM item_kept_types WHERE server_id=?", (server_id,)):
                 kept.setdefault(r["item_id"], set()).add(MarkerType(r["type"]))
-            own: dict[str, set[MarkerType]] = {}
+            files = {
+                r["item_id"]: tuple(json.loads(r["files_json"]))
+                for r in conn.execute("SELECT item_id, files_json FROM item_versions WHERE server_id=?", (server_id,))
+            }
             kept_own_rows = [
                 r
                 for r in conn.execute(
@@ -3368,16 +3365,12 @@ class MarkerStore:
                 )
                 if is_kept_own(DecisionStatus.DISABLED, r["reason"])
             ]
+        own: dict[str, set[MarkerType]] = {}
         for r in kept_own_rows:
             # A file gone or replaced since its run says nothing about the item now (a deleted version's kept status
             # would list the item as missing on every run).
-            if _same_identity_on_disk(r["canonical_path"], r["size"], r["mtime_ns"]):
+            if disk_identity(r["canonical_path"]) == (r["size"], r["mtime_ns"]):
                 own.setdefault(r["item_id"], set()).add(MarkerType(r["type"]))
-        with self._reading() as conn:
-            files = {
-                r["item_id"]: tuple(json.loads(r["files_json"]))
-                for r in conn.execute("SELECT item_id, files_json FROM item_versions WHERE server_id=?", (server_id,))
-            }
         out = []
         for r in rows:
             markers = self._markers_from_json(r["markers_json"])
@@ -3425,7 +3418,7 @@ class MarkerStore:
                 "SELECT i.server_id, i.item_id, i.updated_at, r.retries, r.retried_at FROM item_publish_state i "
                 "LEFT JOIN failed_item_retries r ON r.server_id = i.server_id AND r.item_id = i.item_id "
                 "AND r.item_version = i.version "
-                f"WHERE i.status = 'failed' AND i.server_id IN ({marks})",  # noqa: S608 - placeholders only
+                f"WHERE i.status = 'failed' AND i.server_id IN ({marks})",
                 ids,
             ).fetchall()
         due = []
@@ -3497,7 +3490,7 @@ class MarkerStore:
             rows = conn.execute(
                 "SELECT DISTINCT f.canonical_path, p.server_id FROM markers m "
                 "JOIN files f ON f.id = m.file_id JOIN publish_state p ON p.file_id = m.file_id "
-                f"WHERE m.locked=1 AND p.status IN ('failed','skipped') AND p.server_id IN ({marks}) "  # noqa: S608
+                f"WHERE m.locked=1 AND p.status IN ('failed','skipped') AND p.server_id IN ({marks}) "
                 "AND f.missing_since IS NULL ORDER BY f.canonical_path, p.server_id",
                 ids,
             ).fetchall()
@@ -3534,14 +3527,14 @@ class MarkerStore:
             rows = conn.execute(
                 "WITH answers AS ("
                 "  SELECT file_id, origin AS server_id, MAX(fetched_at) AS fetched_at FROM evidence"
-                f"  WHERE source IN (?, ?) AND origin IN ({marks})"  # noqa: S608 - placeholders only
+                f"  WHERE source IN (?, ?) AND origin IN ({marks})"
                 "  GROUP BY origin, file_id HAVING COUNT(type) = 0"
                 ") "
                 "SELECT a.file_id, a.server_id, f.canonical_path FROM answers a "
                 "JOIN files f ON f.id = a.file_id "
                 "LEFT JOIN server_marker_rereads r ON r.file_id = a.file_id AND r.server_id = a.server_id "
                 "WHERE f.missing_since IS NULL AND MAX(a.fetched_at, COALESCE(r.failed_reread_at, '')) "
-                f"< (CASE COALESCE(r.rereads, 0) {steps} END) "  # noqa: S608 - placeholders only
+                f"< (CASE COALESCE(r.rereads, 0) {steps} END) "
                 "AND (r.taken_at IS NULL OR r.taken_at < ?) "
                 "AND EXISTS (SELECT 1 FROM decisions d WHERE d.file_id = a.file_id AND d.status = ? "
                 "            AND d.type IN (?, ?)) "
@@ -3580,7 +3573,7 @@ class MarkerStore:
                 "INSERT INTO server_marker_rereads (file_id, server_id, taken_at) "
                 "SELECT f.id, ?, ? FROM files f WHERE f.canonical_path = ? AND ("
                 "  SELECT COUNT(*) > 0 AND COUNT(e.type) = 0 FROM evidence e"
-                f"  WHERE e.file_id = f.id AND e.origin = ? AND e.source IN ({marks})"  # noqa: S608 - placeholders only
+                f"  WHERE e.file_id = f.id AND e.origin = ? AND e.source IN ({marks})"
                 ") ON CONFLICT(file_id, server_id) DO UPDATE SET taken_at = excluded.taken_at",
                 [(server_id, now, path, server_id, *_SERVER_SOURCE_VALUES) for path, server_id in pairs],
             )
@@ -3602,7 +3595,7 @@ class MarkerStore:
         with self._reading(snapshot=True) as conn:
             stored, typed, fetched = conn.execute(
                 "SELECT COUNT(*), COUNT(type), MAX(fetched_at) FROM evidence "
-                f"WHERE file_id=? AND origin=? AND source IN ({marks})",  # noqa: S608 - placeholders only
+                f"WHERE file_id=? AND origin=? AND source IN ({marks})",
                 (file_id, server_id, *_SERVER_SOURCE_VALUES),
             ).fetchone()
             row = conn.execute(
@@ -3867,9 +3860,11 @@ def apply_pending_restore(db_path: str) -> bool:
     pending = db_path + RESTORE_PENDING_SUFFIX
     if not os.path.exists(pending):
         return False
+    kept = ""
     try:
         if os.path.exists(db_path):
             backup_database(db_path, db_path + PRE_RESTORE_SUFFIX)
+            kept = f"; the previous one is kept as {os.path.basename(db_path + PRE_RESTORE_SUFFIX)}"
     except (OSError, sqlite3.Error) as exc:
         logger.error("Couldn't put the restored markers.db in place; the current one stays: {}", exc)
         return False
@@ -3888,7 +3883,7 @@ def apply_pending_restore(db_path: str) -> bool:
         return False
     for _source, target in aside:
         os.remove(target)
-    logger.info("Restored markers.db from a backup; the previous one is kept as {}", PRE_RESTORE_SUFFIX.lstrip("."))
+    logger.info("Restored markers.db from a backup{}", kept)
     return True
 
 
@@ -3897,14 +3892,28 @@ _store_lock = threading.Lock()
 
 
 def get_marker_store(config_dir: str | None = None) -> MarkerStore:
-    """Process-wide store at ``<CONFIG_DIR>/markers.db``."""
+    """Process-wide store at ``<CONFIG_DIR>/markers.db``.
+
+    Raises:
+        MarkerStoreUnavailable: The database was made by a newer version, or is damaged.
+    """
     global _store
     with _store_lock:
         if _store is None:
             base = config_dir or os.environ.get("CONFIG_DIR", "/config")
             db_path = os.path.join(base, "markers.db")
             apply_pending_restore(db_path)
-            _store = MarkerStore(db_path)
+            try:
+                _store = MarkerStore(db_path)
+            except sqlite3.DatabaseError as exc:
+                # Only these two say the file itself is bad; a lock or a full disk passes.
+                if not getattr(exc, "sqlite_errorname", "").startswith(("SQLITE_CORRUPT", "SQLITE_NOTADB")):
+                    raise
+                copy = _upgrade_copy(db_path)
+                hint = f" {os.path.basename(copy)} is the copy made before an upgrade." if copy else ""
+                raise MarkerStoreUnavailable(
+                    f"markers.db is damaged ({exc}). Stop the app and put a backup back as markers.db.{hint}"
+                ) from exc
         return _store
 
 

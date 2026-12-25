@@ -46,36 +46,60 @@ def find(*, online_starts_s: tuple[float, ...] = (ONLINE_S,), is_episode: bool =
     )
 
 
+def decode_video(monkeypatch: pytest.MonkeyPatch, frame_at) -> list[dict]:
+    """Fake only the decode, so ``find_credits`` runs its real readings; returns every call's arguments.
+
+    The keyframe readings see no text anywhere; ``frame_at(second)`` is what a reading at a fixed frame rate sees.
+    """
+    calls: list[dict] = []
+
+    def decode_rows(_path, **kwargs):
+        calls.append(kwargs)
+        start_s, length_s = kwargs["start_s"], kwargs["length_s"]
+        end_s = DURATION_MS / 1000.0 if length_s is None else start_s + length_s
+        # A keyframe reading has no frame rate: a keyframe each second.
+        step = 1.0 / (kwargs["fps"] or 1.0)
+        shown = bright if kwargs["keyframes_only"] else frame_at
+        return [shown(start_s + i * step) for i in range(int(round((end_s - start_s) / step)))]
+
+    monkeypatch.setattr(frames, "decode_rows", decode_rows)
+    return calls
+
+
+def window(call: dict) -> tuple:
+    """A decode's (start, length, keyframes only, frame rate, scale)."""
+    return (call["start_s"], call["length_s"], call["keyframes_only"], call["fps"], call.get("scale", 1))
+
+
 class TestFindCredits:
     def test_reads_around_the_online_start_when_the_tail_has_no_roll(self, monkeypatch, no_probes) -> None:
-        readings: list[dict] = []
+        decodes = decode_video(monkeypatch, lambda t: dark(t, 4) if t >= ONLINE_S else bright(t))
+        assert find().start_s == pytest.approx(ONLINE_S, abs=1.0)
+        # The tail's keyframes at 320x180 and 640x360, then 2 fps from 45 s before the online start to 80 s after it
+        # and the roll's edge at 1 fps. No 640x360 reading after the answer: a later roll is no start near this one.
+        assert [window(call) for call in decodes] == [
+            (1050, None, True, None, 1),
+            (1050, None, True, None, 2),
+            (1301, 125, False, detector.ONLINE_READ_FPS, 1),
+            (1326, 21, False, 1.0, 1),
+        ]
 
-        def roll(_path, read, **options):
-            readings.append({**read.keywords, **options})
-            return answer() if len(readings) == 1 else answer(1351.0)
-
-        monkeypatch.setattr(detector, "_the_roll", roll)
-        assert find().start_s == 1351.0
-        tail, online = readings
-        assert "sample_fps" not in tail and tail["tail_start"] == 1050.0
-        assert online["sample_fps"] == detector.ONLINE_READ_FPS == 2
-        assert online["tail_start"] == ONLINE_S - 45.0
-        assert online["earliest_start_s"] == ONLINE_S - 10.0
-        assert online["window_end_s"] == ONLINE_S + 80.0
-        # No 640x360 reading after an answer's end: a later roll in the window is no start near the online one.
-        assert online["after_end"] is False
+    def test_both_sizes_are_read_at_the_online_start_when_it_holds_no_roll(self, monkeypatch, no_probes) -> None:
+        decodes = decode_video(monkeypatch, bright)
+        assert find().start_s is None
+        assert [window(call) for call in decodes] == [
+            (1050, None, True, None, 1),
+            (1050, None, True, None, 2),
+            (1301, 125, False, detector.ONLINE_READ_FPS, 1),
+            (1301, 125, False, detector.ONLINE_READ_FPS, 2),
+        ]
 
     def test_the_start_on_the_files_clock_is_read_when_the_first_holds_no_roll(self, monkeypatch, no_probes) -> None:
-        readings: list[float] = []
-
-        def roll(_path, read, **_options):
-            readings.append(read.keywords.get("tail_start"))
-            return answer(1291.0) if len(readings) == 3 else answer()
-
-        monkeypatch.setattr(detector, "_the_roll", roll)
-        # The tail, the raw online start (nothing), then the same start on a 25 fps file's clock (a roll).
-        assert find(online_starts_s=(ONLINE_S, 1290.9)).start_s == 1291.0
-        assert readings == [1050.0, ONLINE_S - 45.0, 1290.9 - 45.0]
+        # A 25 fps file: the credits are on its own clock, 1290.9 s, and the raw online start finds nothing there.
+        decodes = decode_video(monkeypatch, lambda t: dark(t, 4) if 1291.0 <= t < 1300.0 else bright(t))
+        find(online_starts_s=(ONLINE_S, 1290.9))
+        starts = [window(call)[0] for call in decodes if call["fps"] == detector.ONLINE_READ_FPS]
+        assert list(dict.fromkeys(starts)) == [ONLINE_S - 45.0, pytest.approx(1290.9 - 45.0)]
 
     def test_a_roll_at_the_first_start_reads_no_second(self, monkeypatch, no_probes) -> None:
         roll = Mock(side_effect=[answer(), answer(1351.0)])
