@@ -188,3 +188,42 @@ class TestFolderPicker:
         authed_page.locator("#manualStartButton").click()
         expect(authed_page.locator("#manualTriggerModal")).to_be_hidden()
         assert [body["file_paths"] for body in writes] == [["/media/Film.mkv", "/media/tv/Show"]]
+
+    def test_a_start_folder_that_will_not_open_leaves_nothing_to_pick(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        _wizard_mocks(wizard_page)
+        mock_browse_directories(wizard_page)
+        wizard_page.route(
+            "**/api/system/browse?path=%2Fnope",
+            lambda route: _fulfill_json(route, {"error": "Folder not found"}, status=404),
+        )
+        _open_picker_via_wizard(wizard_page, app_url_wizard, start="/nope")
+
+        expect(wizard_page.locator("#folderPickerError")).to_have_text("Folder not found")
+        expect(wizard_page.locator("#folderPickerSelectedPath")).to_have_text("—")
+        expect(wizard_page.locator("#folderPickerConfirmBtn")).to_be_disabled()
+        expect(wizard_page.locator("#folderPickerPathInput")).to_have_value("/nope")
+
+    def test_a_folder_opens_from_the_keyboard_when_files_can_be_picked(self, authed_page: Page, app_url: str) -> None:
+        mock_dashboard_defaults(authed_page)
+        mock_browse_directories(
+            authed_page,
+            tree={
+                "/": [{"name": "media", "path": "/media", "is_dir": True}],
+                "/media": [{"name": "Film.mkv", "path": "/media/Film.mkv", "is_dir": False}],
+            },
+        )
+        authed_page.goto(f"{app_url}/")
+        authed_page.get_by_role("button", name="Process a file or folder", exact=True).click()
+        watch_modal_shown(authed_page, "folderPickerModal")
+        authed_page.locator("#manualBrowseBtn").click()
+        expect_modal_shown(authed_page, "folderPickerModal")
+
+        authed_page.locator("#folderPickerList button", has_text="media").press("Enter")
+
+        expect(authed_page.locator("#folderPickerSelectedPath")).to_have_text("/media")
+        expect(authed_page.locator("#folderPickerList").get_by_text("Film.mkv")).to_be_visible()
+        # The pressed row is gone; the keyboard is still inside the picker.
+        authed_page.keyboard.press("Escape")
+        expect(authed_page.locator("#folderPickerModal")).to_be_hidden()
