@@ -2,7 +2,6 @@
 
 import io
 import json
-import os
 import re
 import sqlite3
 import zipfile
@@ -12,6 +11,7 @@ import pytest
 from media_preview_generator.markers.store import RESTORE_PENDING_SUFFIX, SCHEMA_VERSION, MarkerStore
 from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
 from media_preview_generator.web import config_backup
+from tests.sign_in import sign_in
 
 TOKEN_LIVE = "live-token-0000000000"
 TOKEN_BACKUP = "backup-token-1111111111"
@@ -66,8 +66,7 @@ def app(config_dir):
 @pytest.fixture
 def client(app):
     client = app.test_client()
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
+    sign_in(client)
     return client
 
 
@@ -121,11 +120,41 @@ def _backup_entries(**overrides) -> dict[str, bytes]:
     return entries
 
 
-class TestAuth:
-    def test_signed_out_is_refused(self, app):
-        resp = app.test_client().post("/api/settings/full-backup/download")
+@pytest.fixture
+def assert_unchanged(config_dir):
+    """Record every file a restore can touch; the returned check fails if any of them is different afterwards.
 
-        assert resp.status_code in (400, 401)
+    Only those: the running app writes to jobs.db and last_alive on its own.
+    """
+
+    def snapshot():
+        files = {}
+        for name in (*config_backup.FULL_BACKUP_JSON_FILES, "markers.db" + RESTORE_PENDING_SUFFIX):
+            path = config_dir / name
+            files[name] = path.read_bytes() if path.exists() else None
+        return files, sorted(p.name for p in config_dir.glob("*.bak"))
+
+    def record():
+        before = snapshot()
+
+        def check():
+            assert snapshot() == before
+
+        return check
+
+    return record
+
+
+class TestAuth:
+    @pytest.mark.parametrize("path", ["download", "restore"])
+    def test_signed_out_is_refused(self, app, path):
+        client = app.test_client()
+        html = client.get("/login").get_data(as_text=True)
+        csrf_token = re.search(r'name="csrf_token" value="([^"]+)"', html).group(1)
+
+        resp = client.post(f"/api/settings/full-backup/{path}", headers={"X-CSRFToken": csrf_token})
+
+        assert resp.status_code == 401
         assert resp.mimetype != "application/zip"
 
     @pytest.mark.parametrize("path", ["download", "restore"])
@@ -204,6 +233,14 @@ class TestRestore:
         if name == "webhook_history.json":
             assert list(webhooks._webhook_history) == history
 
+    def test_every_file_a_backup_can_hold_is_put_back_in_order(self, post):
+        entries = {name: _backup_entries()[name] for name in reversed(config_backup.FULL_BACKUP_JSON_FILES)}
+
+        resp = _restore(post, entries)
+
+        assert resp.status_code == 200, resp.get_data(as_text=True)
+        assert resp.get_json()["restored"] == list(config_backup.FULL_BACKUP_JSON_FILES)
+
     def test_restored_files_are_private(self, post, config_dir):
         resp = _restore(post, _backup_entries())
 
@@ -213,6 +250,10 @@ class TestRestore:
 
     def test_restore_snapshots_each_live_file_first(self, post, config_dir):
         (config_dir / "schedules.json").write_text(json.dumps({"schedules": {}, "marker": "live"}))
+        # The app's start already backed settings.json up; drop that so the restore's own backup is the oldest one.
+        for backup in config_dir.glob("settings.json.*.bak"):
+            backup.unlink()
+        live_settings = (config_dir / "settings.json").read_bytes()
 
         resp = _restore(post, _backup_entries())
 
@@ -222,12 +263,12 @@ class TestRestore:
         assert json.loads(auth_snaps[0].read_text()) == {"token": TOKEN_LIVE}
         assert auth_snaps[0].stat().st_mode & 0o777 == 0o600
         assert (config_dir / "auth.json").stat().st_mode & 0o777 == 0o600
-        assert list(config_dir.glob("settings.json.*.bak"))
+        assert sorted(config_dir.glob("settings.json.*.bak"))[0].read_bytes() == live_settings
         schedule_snaps = list(config_dir.glob("schedules.json.*.bak"))
         assert json.loads(schedule_snaps[0].read_text())["marker"] == "live"
 
-    def test_restore_refuses_newer_settings_schema_changes_nothing(self, post, config_dir):
-        before = (config_dir / "settings.json").read_text()
+    def test_restore_refuses_newer_settings_schema_changes_nothing(self, post, assert_unchanged):
+        check = assert_unchanged()
         entries = _backup_entries(
             **{"settings.json": _json_bytes({"setup_complete": True, "_schema_version": _CURRENT_SCHEMA_VERSION + 1})}
         )
@@ -236,17 +277,17 @@ class TestRestore:
 
         assert resp.status_code == 409
         assert "newer version" in resp.get_json()["error"]
-        assert (config_dir / "settings.json").read_text() == before
-        assert json.loads((config_dir / "auth.json").read_text()) == {"token": TOKEN_LIVE}
+        check()
 
-    def test_restore_refuses_an_unreadable_shape_changes_nothing(self, post, config_dir):
+    def test_restore_refuses_an_unreadable_shape_changes_nothing(self, post, assert_unchanged):
+        check = assert_unchanged()
         entries = _backup_entries(**{"webhook_history.json": _json_bytes({"not": "a list"})})
 
         resp = _restore(post, entries)
 
         assert resp.status_code == 409
         assert "can't be read" in resp.get_json()["error"]
-        assert json.loads((config_dir / "auth.json").read_text()) == {"token": TOKEN_LIVE}
+        check()
 
     def test_restore_migrates_older_settings_schema(self, post, config_dir):
         from media_preview_generator.web.settings_manager import get_settings_manager
@@ -275,37 +316,40 @@ class TestRestore:
         assert client.get("/api/settings/backups").get_json()["markers_restore_pending"] is True
 
     def test_restore_leaves_no_staging_folder_behind(self, post, config_dir):
-        _restore(post, _backup_entries())
-        _restore(post, {"schedules.json": b"{}"})
+        assert _restore(post, _backup_entries()).status_code == 200
+        assert _restore(post, {"schedules.json": b"{}"}).status_code == 400  # refused: no settings.json
 
         assert [p.name for p in config_dir.iterdir() if p.name.startswith(".restore-")] == []
 
-    def test_restore_rejects_oversize_upload_413(self, post, config_dir, monkeypatch):
+    def test_restore_rejects_oversize_upload_413(self, post, monkeypatch, assert_unchanged):
+        check = assert_unchanged()
         monkeypatch.setattr(config_backup, "MAX_UPLOAD_BYTES", 2000)
         entries = {"settings.json": _json_bytes({"setup_complete": True, "pad": "x" * 5000})}
 
         resp = _restore(post, entries)
 
         assert resp.status_code == 413
-        assert json.loads((config_dir / "settings.json").read_text())["log_retention_count"] == 9
+        check()
 
     @pytest.mark.parametrize("bad_name", ["../settings.json", "/etc/passwd", "sub/auth.json", "flask_secret.key"])
-    def test_restore_rejects_bad_names_and_writes_nothing(self, post, config_dir, tmp_path, bad_name):
-        before = sorted(p.name for p in config_dir.iterdir())
+    def test_restore_rejects_bad_names_and_writes_nothing(self, post, tmp_path, bad_name, assert_unchanged):
+        check = assert_unchanged()
         entries = {**_backup_entries(), bad_name: b"{}"}
 
         resp = _restore(post, entries)
 
         assert resp.status_code == 400
-        assert sorted(p.name for p in config_dir.iterdir()) == before
-        assert json.loads((config_dir / "auth.json").read_text()) == {"token": TOKEN_LIVE}
+        check()
         assert not (tmp_path / "settings.json").exists()
 
-    def test_restore_without_a_file_is_refused(self, post):
+    def test_restore_without_a_file_is_refused(self, post, assert_unchanged):
+        check = assert_unchanged()
+
         resp = post("/api/settings/full-backup/restore", data={}, content_type="multipart/form-data")
 
         assert resp.status_code == 400
         assert "Nothing was changed" in resp.get_json()["error"]
+        check()
 
     def test_failure_part_way_names_what_was_restored(self, post, config_dir, monkeypatch):
         from media_preview_generator.web.routes import api_settings
@@ -333,8 +377,8 @@ class TestRestore:
         lines: list[str] = []
         sink = logger.add(lambda message: lines.append(str(message)), level="DEBUG")
         try:
-            _restore(post, _backup_entries())
-            post("/api/settings/full-backup/download")
+            assert _restore(post, _backup_entries()).status_code == 200
+            assert post("/api/settings/full-backup/download").status_code == 200
         finally:
             logger.remove(sink)
 
@@ -388,8 +432,7 @@ def test_round_trip_into_fresh_config_dir(post, config_dir, tmp_path, monkeypatc
     fresh_app = create_app(config_dir=str(fresh))
     fresh_app.config["TESTING"] = True
     client = fresh_app.test_client()
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
+    sign_in(client)
     token = _page_token(client)
 
     resp = client.post(
@@ -409,4 +452,3 @@ def test_round_trip_into_fresh_config_dir(post, config_dir, tmp_path, monkeypatc
         assert row == (str(SCHEMA_VERSION),)
     finally:
         pending.close()
-    assert os.listdir(fresh)

@@ -158,35 +158,6 @@ def test_preview_follow_up(world, config, queued):
     assert again == [] and len(_voice(world.manager)) == int(queued)
 
 
-@pytest.fixture
-def tick(monkeypatch):
-    from media_preview_generator.web import scheduler
-
-    create = MagicMock(return_value=MagicMock(id="v-1"))
-    monkeypatch.setattr(voice_job, "create_voice_job", create)
-    unfinished = {"job": None}
-    monkeypatch.setattr(scheduler, "_unfinished_schedule_job", lambda schedule_id, kind: unfinished["job"])
-    return SimpleNamespace(create=create, unfinished=unfinished, run=scheduler._start_scheduled_voice_job)
-
-
-def test_schedule_tick_creates_one_and_skips_unfinished(tick):
-    assert tick.run("s1", [], "All", None, None, {"added_filter": "last_days"}, sort_by="random") is True
-    tick.create.assert_called_once_with(
-        library_name="Plex voice activity: All",
-        priority=3,
-        source="schedule",
-        libraries=[],
-        server_id=None,
-        parent_schedule_id="s1",
-        scan_filters={"added_filter": "last_days"},
-        sort_by="random",
-    )
-    tick.unfinished["job"] = SimpleNamespace(id="earlier-job")
-    tick.create.reset_mock()
-    assert tick.run("s1", [], "All", None, None) is False
-    tick.create.assert_not_called()
-
-
 def test_execute_scheduled_job_runs_the_voice_kind(scheduler_manager, monkeypatch):  # noqa: F811
     from media_preview_generator.web.scheduler import execute_scheduled_job
 

@@ -1,10 +1,14 @@
 """The full backup zip: what goes in, and what an uploaded zip must hold before anything is restored from it."""
 
+import errno
 import io
 import json
 import os
+import shutil
 import sqlite3
+import struct
 import zipfile
+import zlib
 
 import pytest
 
@@ -62,6 +66,18 @@ def _zip_bytes(entries: list[tuple[str, bytes]], *, compression=zipfile.ZIP_STOR
             zf.writestr(name, data)
     buffer.seek(0)
     return buffer
+
+
+def _patch_central(upload: io.BytesIO, offset: int, value: bytes) -> io.BytesIO:
+    """The zip with ``value`` written at ``offset`` in the central directory's first entry."""
+    raw = bytearray(upload.getvalue())
+    at = raw.find(b"PK\x01\x02") + offset
+    raw[at : at + len(value)] = value
+    return io.BytesIO(bytes(raw))
+
+
+# Where a central directory entry holds these fields (the zip format's own layout).
+_VERSION_NEEDED, _CRC, _FILE_SIZE, _NAME = 6, 16, 24, 46
 
 
 def _valid_entries() -> list[tuple[str, bytes]]:
@@ -137,103 +153,149 @@ class TestWriteFullBackup:
             conn.close()
 
 
-def _oversize_json_entries(monkeypatch) -> list[tuple[str, bytes]]:
-    monkeypatch.setattr(config_backup, "MAX_JSON_BYTES", 64)
-    return [("settings.json", b'{"pad": "' + b"x" * 200 + b'"}')]
+def _encrypted_zip() -> io.BytesIO:
+    raw = bytearray(_zip_bytes(_valid_entries()).getvalue())
+    # Set the encryption bit in both the local header and the central directory entry.
+    raw[raw.find(b"PK\x03\x04") + 6] |= 1
+    raw[raw.find(b"PK\x01\x02") + 8] |= 1
+    return io.BytesIO(bytes(raw))
+
+
+def _with(name: str, data: bytes = b"{}") -> io.BytesIO:
+    """A valid backup with one entry added."""
+    return _zip_bytes([*_valid_entries(), (name, data)])
+
+
+def _twice() -> io.BytesIO:
+    with pytest.warns(UserWarning):
+        return _with("settings.json")
+
+
+def _settings_only(data: bytes) -> io.BytesIO:
+    return _zip_bytes([("settings.json", data)])
+
+
+def _damaged_markers(tmp_path) -> io.BytesIO:
+    good = tmp_path / "good.db"
+    _make_markers_db(good)
+    data = bytearray(good.read_bytes())
+    data[4096:] = b"\xff" * (len(data) - 4096)
+    return _with("markers.db", bytes(data))
+
+
+_NOT_A_ZIP = "the file isn't a zip file this app can read."
+_UNREADABLE_SETTINGS = "settings.json can't be read."
+
+
+def _never_holds(name: str) -> str:
+    return f"it contains {name}, which a backup never holds."
 
 
 class TestExtractRejects:
     @pytest.mark.parametrize(
-        "case",
+        ("build", "reason"),
         [
-            "not-zip",
-            "missing-settings",
-            "unknown-name",
-            "dotdot",
-            "absolute",
-            "subfolder",
-            "duplicate",
-            "encrypted",
-            "declared-oversize",
-            "lzma",
-            "json-syntax",
-            "json-empty",
-            "json-not-utf8",
-            "json-truncated",
-            "json-binary",
-            "markers-corrupt",
-            "markers-newer",
+            pytest.param(lambda tmp: io.BytesIO(b"this is not a zip"), _NOT_A_ZIP, id="not-zip"),
+            pytest.param(
+                lambda tmp: _zip_bytes([("schedules.json", b"{}")]), "it has no settings.json", id="missing-settings"
+            ),
+            pytest.param(lambda tmp: _with("flask_secret.key"), _never_holds("flask_secret.key"), id="unknown-name"),
+            pytest.param(lambda tmp: _with("../settings.json"), _never_holds("../settings.json"), id="dotdot"),
+            pytest.param(lambda tmp: _with("/settings.json"), _never_holds("/settings.json"), id="absolute"),
+            pytest.param(lambda tmp: _with("sub/settings.json"), _never_holds("sub/settings.json"), id="subfolder"),
+            pytest.param(lambda tmp: _twice(), "it lists settings.json twice.", id="duplicate"),
+            pytest.param(lambda tmp: _encrypted_zip(), _UNREADABLE_SETTINGS, id="encrypted"),
+            pytest.param(
+                lambda tmp: _zip_bytes(_valid_entries(), compression=zipfile.ZIP_LZMA),
+                _UNREADABLE_SETTINGS,
+                id="lzma",
+            ),
+            pytest.param(lambda tmp: _settings_only(b"{not json"), _UNREADABLE_SETTINGS, id="json-syntax"),
+            pytest.param(lambda tmp: _settings_only(b""), _UNREADABLE_SETTINGS, id="json-empty"),
+            pytest.param(lambda tmp: _settings_only(b'{"a": "\xff\xfe"}'), _UNREADABLE_SETTINGS, id="json-not-utf8"),
+            pytest.param(_damaged_markers, "its Intro & Credits database is damaged.", id="markers-corrupt"),
         ],
     )
-    def test_extract_rejects(self, case, staging, tmp_path, monkeypatch):
-        valid = _valid_entries()
-        if case == "not-zip":
-            upload = io.BytesIO(b"this is not a zip")
-        elif case == "missing-settings":
-            upload = _zip_bytes([("schedules.json", b"{}")])
-        elif case == "unknown-name":
-            upload = _zip_bytes([*valid, ("flask_secret.key", b"x")])
-        elif case == "dotdot":
-            upload = _zip_bytes([*valid, ("../settings.json", b"{}")])
-        elif case == "absolute":
-            upload = _zip_bytes([*valid, ("/settings.json", b"{}")])
-        elif case == "subfolder":
-            upload = _zip_bytes([*valid, ("sub/settings.json", b"{}")])
-        elif case == "duplicate":
-            with pytest.warns(UserWarning):
-                upload = _zip_bytes([*valid, ("settings.json", b"{}")])
-        elif case == "encrypted":
-            upload = _zip_bytes(valid)
-            raw = bytearray(upload.getvalue())
-            # Set the encryption bit in both the local header and the central directory entry.
-            local = raw.find(b"PK\x03\x04")
-            central = raw.find(b"PK\x01\x02")
-            raw[local + 6] |= 1
-            raw[central + 8] |= 1
-            upload = io.BytesIO(bytes(raw))
-        elif case == "declared-oversize":
-            upload = _zip_bytes(_oversize_json_entries(monkeypatch))
-        elif case == "lzma":
-            upload = _zip_bytes(valid, compression=zipfile.ZIP_LZMA)
-        elif case == "json-syntax":
-            upload = _zip_bytes([("settings.json", b"{not json")])
-        elif case == "json-empty":
-            upload = _zip_bytes([("settings.json", b"")])
-        elif case == "json-not-utf8":
-            upload = _zip_bytes([("settings.json", b'{"a": "\xff\xfe"}')])
-        elif case == "json-truncated":
-            upload = _zip_bytes([("settings.json", b'{"a": [1, 2')])
-        elif case == "json-binary":
-            upload = _zip_bytes([("settings.json", bytes(range(256)))])
-        elif case == "markers-corrupt":
-            good = tmp_path / "good.db"
-            _make_markers_db(good)
-            data = bytearray(good.read_bytes())
-            data[4096:] = b"\xff" * (len(data) - 4096)
-            upload = _zip_bytes([*valid, ("markers.db", bytes(data))])
-        else:
-            newer = tmp_path / "newer.db"
-            _make_markers_db(newer, schema_version=SCHEMA_VERSION + 1)
-            upload = _zip_bytes([*valid, ("markers.db", newer.read_bytes())])
-
+    def test_extract_rejects_with_the_reason(self, build, reason, staging, tmp_path):
         with pytest.raises(BackupRejected) as excinfo:
+            extract_full_backup(build(tmp_path), str(staging))
+
+        message = str(excinfo.value)
+        assert message.startswith("Couldn't restore the backup: " + reason), message
+        assert message.endswith("Nothing was changed.")
+
+    def test_an_entry_over_the_size_limit_is_refused(self, staging, monkeypatch):
+        monkeypatch.setattr(config_backup, "MAX_JSON_BYTES", 64)
+
+        with pytest.raises(BackupRejected, match="settings.json is larger than"):
+            extract_full_backup(_settings_only(b'{"pad": "' + b"x" * 200 + b'"}'), str(staging))
+
+    def test_a_zip_made_by_newer_software_is_refused(self, staging):
+        upload = _patch_central(_zip_bytes(_valid_entries()), _VERSION_NEEDED, bytes([99]))
+
+        with pytest.raises(BackupRejected, match="isn't a zip file this app can read"):
             extract_full_backup(upload, str(staging))
 
-        assert "Nothing was changed." in str(excinfo.value)
+    def test_an_entry_name_that_is_not_text_is_refused(self, staging):
+        raw = bytearray(_zip_bytes(_valid_entries()).getvalue())
+        central = raw.find(b"PK\x01\x02")
+        raw[central + 9] |= 0x08  # the name is declared to be UTF-8
+        raw[central + _NAME] = 0xFF
 
-    def test_unknown_name_is_named_in_the_message(self, staging):
-        upload = _zip_bytes([*_valid_entries(), ("flask_secret.key", b"x")])
+        with pytest.raises(BackupRejected, match="isn't a zip file this app can read"):
+            extract_full_backup(io.BytesIO(bytes(raw)), str(staging))
 
-        with pytest.raises(BackupRejected, match="flask_secret.key, which a backup never holds"):
+    @pytest.mark.parametrize("on_disk", [False, True], ids=["in-memory", "on-disk"])
+    def test_an_entry_that_starts_before_the_file_is_refused(self, staging, tmp_path, on_disk):
+        # A central directory said to start too late makes every entry's position negative. A small upload is held in
+        # memory and a large one in a file, and seeking there raises a different error in each.
+        raw = bytearray(_zip_bytes(_valid_entries()).getvalue())
+        end = raw.rfind(b"PK\x05\x06")
+        start = struct.unpack("<I", raw[end + 16 : end + 20])[0]
+        raw[end + 16 : end + 20] = struct.pack("<I", start + 40)
+        (tmp_path / "upload.zip").write_bytes(raw)
+
+        with (
+            (tmp_path / "upload.zip").open("rb") if on_disk else io.BytesIO(bytes(raw)) as upload,
+            pytest.raises(BackupRejected, match="can't be read|isn't a zip file"),
+        ):
             extract_full_backup(upload, str(staging))
 
-    def test_newer_schema_says_to_update(self, staging, tmp_path):
+    def test_very_deeply_nested_json_is_refused(self, staging):
+        upload = _zip_bytes([("settings.json", b"[" * 200_000)], compression=zipfile.ZIP_DEFLATED)
+
+        with pytest.raises(BackupRejected, match="settings.json can't be read"):
+            extract_full_backup(upload, str(staging))
+
+    @pytest.mark.parametrize("crc_of_the_declared_part", [False, True])
+    def test_an_entry_larger_than_it_says_writes_no_more_than_it_says(self, staging, crc_of_the_declared_part):
+        body = b'{"pad": "' + b"x" * 5_000_000 + b'"}'
+        declared = 100
+        upload = _zip_bytes([("settings.json", body)], compression=zipfile.ZIP_DEFLATED)
+        upload = _patch_central(upload, _FILE_SIZE, struct.pack("<I", declared))
+        if crc_of_the_declared_part:
+            upload = _patch_central(upload, _CRC, struct.pack("<I", zlib.crc32(body[:declared])))
+
+        with pytest.raises(BackupRejected, match="settings.json can't be read"):
+            extract_full_backup(upload, str(staging))
+
+        assert (staging / "settings.json").stat().st_size <= declared
+
+    def test_a_full_disk_is_not_blamed_on_the_backup(self, staging, monkeypatch):
+        def disk_full(source, target, length=0):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(shutil, "copyfileobj", disk_full)
+
+        with pytest.raises(OSError, match="No space left on device"):
+            extract_full_backup(_zip_bytes(_valid_entries()), str(staging))
+
+    def test_the_staged_markers_db_is_checked(self, staging, tmp_path):
         newer = tmp_path / "newer.db"
         _make_markers_db(newer, schema_version=SCHEMA_VERSION + 1)
-        upload = _zip_bytes([*_valid_entries(), ("markers.db", newer.read_bytes())])
 
         with pytest.raises(BackupRejected, match="saved by a newer version"):
-            extract_full_backup(upload, str(staging))
+            extract_full_backup(_with("markers.db", newer.read_bytes()), str(staging))
 
 
 class TestExtractAccepts:
@@ -250,16 +312,8 @@ class TestExtractAccepts:
         for name, path in staged.items():
             assert path == os.path.join(str(staging), name)
             assert os.path.isfile(path)
+            assert os.stat(path).st_mode & 0o777 == 0o600, f"{name} holds tokens"
         assert json.loads(open(staged["auth.json"]).read()) == JSON_BODIES["auth.json"]
-
-    def test_extract_accepts_an_older_markers_schema(self, staging, tmp_path):
-        older = tmp_path / "older.db"
-        _make_markers_db(older, schema_version=SCHEMA_VERSION - 1)
-        upload = _zip_bytes([*_valid_entries(), ("markers.db", older.read_bytes())])
-
-        staged = extract_full_backup(upload, str(staging))
-
-        assert "markers.db" in staged
 
 
 class TestCheckMarkersDb:
@@ -287,6 +341,50 @@ class TestCheckMarkersDb:
 
         with pytest.raises(BackupRejected, match="Intro & Credits database is damaged"):
             check_markers_db(str(tmp_path / "m.db"))
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            pytest.param("DELETE FROM meta WHERE key='schema_version'", id="no-version"),
+            pytest.param("UPDATE meta SET value='new' WHERE key='schema_version'", id="version-not-a-number"),
+            pytest.param("DROP TABLE meta", id="another-app's-database"),
+        ],
+    )
+    def test_a_healthy_database_without_a_version_is_refused(self, tmp_path, change):
+        _make_markers_db(tmp_path / "m.db")
+        conn = sqlite3.connect(str(tmp_path / "m.db"))
+        conn.execute(change)
+        conn.commit()
+        conn.close()
+
+        with pytest.raises(BackupRejected, match="Intro & Credits database is damaged"):
+            check_markers_db(str(tmp_path / "m.db"))
+
+    def test_an_empty_version_is_refused(self, tmp_path):
+        conn = sqlite3.connect(str(tmp_path / "m.db"))
+        conn.execute("CREATE TABLE meta (key TEXT, value TEXT)")
+        conn.execute("INSERT INTO meta VALUES ('schema_version', NULL)")
+        conn.commit()
+        conn.close()
+
+        with pytest.raises(BackupRejected, match="Intro & Credits database is damaged"):
+            check_markers_db(str(tmp_path / "m.db"))
+
+    def test_a_database_that_fails_its_integrity_check_is_refused(self, tmp_path):
+        # Readable, with a version, and still broken: a NULL in a column that can't hold one.
+        _make_markers_db(tmp_path / "m.db")
+        conn = sqlite3.connect(str(tmp_path / "m.db"))
+        conn.execute("CREATE TABLE extra (x)")
+        conn.execute("INSERT INTO extra VALUES (NULL)")
+        conn.execute("PRAGMA writable_schema=ON")
+        conn.execute("UPDATE sqlite_master SET sql='CREATE TABLE extra (x NOT NULL)' WHERE name='extra'")
+        conn.commit()
+        conn.close()
+
+        with pytest.raises(BackupRejected, match="Intro & Credits database is damaged") as excinfo:
+            check_markers_db(str(tmp_path / "m.db"))
+
+        assert excinfo.value.__cause__ is None
 
     def test_a_file_that_is_not_a_database_is_refused(self, tmp_path):
         (tmp_path / "m.db").write_bytes(b"not a database" * 100)

@@ -15,6 +15,7 @@ from media_preview_generator.web.auth import (
     get_auth_method,
     validate_proxy_auth_config,
 )
+from tests.sign_in import sign_in
 
 API_TOKEN = "proxy-test-api-token-123"
 SECRET = "s" * 40
@@ -269,8 +270,7 @@ class TestSignOutPage:
     def test_proxy_sign_out_opens_the_logout_url(self, proxy_app, monkeypatch):
         monkeypatch.setenv("AUTH_PROXY_LOGOUT_URL", "https://auth.example.com/logout")
         client = proxy_app.test_client()
-        with client.session_transaction() as sess:
-            sess["authenticated"] = True
+        sign_in(client)
 
         resp = client.post("/logout", data={"csrf_token": _page_token(client, PROXY_HEADERS)}, headers=PROXY_HEADERS)
 
@@ -282,8 +282,7 @@ class TestSignOutPage:
     def test_proxy_sign_out_without_a_logout_url_says_to_sign_out_at_the_proxy(self, proxy_app):
         # Redirecting to /login would bounce straight back to the Dashboard: the proxy still signs the browser in.
         client = proxy_app.test_client()
-        with client.session_transaction() as sess:
-            sess["authenticated"] = True
+        sign_in(client)
 
         resp = client.post("/logout", data={"csrf_token": _page_token(client, PROXY_HEADERS)}, headers=PROXY_HEADERS)
 
@@ -302,8 +301,7 @@ class TestSignOutPage:
     def test_forged_proxy_headers_do_not_reach_the_logout_url(self, proxy_app, monkeypatch, headers):
         monkeypatch.setenv("AUTH_PROXY_LOGOUT_URL", "https://auth.example.com/logout")
         client = proxy_app.test_client()
-        with client.session_transaction() as sess:
-            sess["authenticated"] = True
+        sign_in(client)
 
         resp = client.post("/logout", data={"csrf_token": _page_token(client, {})}, headers=headers)
 
@@ -313,8 +311,7 @@ class TestSignOutPage:
         # Someone on port 8080 signed in with the token: the proxy is not involved, so its sign-out page is not either.
         monkeypatch.setenv("AUTH_PROXY_LOGOUT_URL", "https://auth.example.com/logout")
         client = proxy_app.test_client()
-        with client.session_transaction() as sess:
-            sess["authenticated"] = True
+        sign_in(client)
 
         resp = client.post("/logout", data={"csrf_token": _page_token(client, {})})
 
@@ -324,8 +321,7 @@ class TestSignOutPage:
 
     def test_token_signed_in_user_gets_the_normal_page(self, proxy_app):
         client = proxy_app.test_client()
-        with client.session_transaction() as sess:
-            sess["authenticated"] = True
+        sign_in(client)
         text = client.get("/logout").get_data(as_text=True)
         assert "You'll need your access token" in text
 

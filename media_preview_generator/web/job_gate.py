@@ -48,6 +48,7 @@ class _Request:
     ready: bool = False
     preflight_complete: bool = False
     preflight_waiting: bool = False
+    policy_error_logged: bool = False
 
 
 def format_wait_message(active: int) -> str:
@@ -209,7 +210,17 @@ class JobGate:
             try:
                 policy = request.policy(request.preflight_complete)
                 priority, ready = policy if policy is not None else (request.priority, False)
-            except Exception:
+                request.policy_error_logged = False
+            except Exception as exc:
+                # Every waiter refreshes about once a second, so warn once until the policy works again.
+                if not request.policy_error_logged:
+                    request.policy_error_logged = True
+                    logger.opt(exception=exc).warning(
+                        "Couldn't check whether job {} can start, so it stays Pending: {}: {}",
+                        request.order[1],
+                        type(exc).__name__,
+                        exc,
+                    )
                 policy = (request.priority, False)
                 priority, ready = request.priority, False
             updates.append((request, revision, priority, ready, policy is None))

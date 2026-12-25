@@ -62,10 +62,11 @@ def module_flask_app(request, tmp_path_factory):
 
     Builds what conftest's ``_neutralize_create_app`` leaves out for a function-scoped app, and ends it at the module's
     end: no prewarm threads, no logging handlers and no node registry health loop; the job manager is closed and the
-    schedule manager is stopped.
+    schedule manager is stopped. That holds for the ones it built even when a test dropped or replaced them.
     """
     import media_preview_generator.logging_config as lc_mod
     import media_preview_generator.web.app as app_mod
+    import media_preview_generator.web.jobs as jobs_mod
     import media_preview_generator.web.scheduler as sched_mod
     from media_preview_generator.nodes import registry as registry_mod
     from media_preview_generator.web.routes import clear_gpu_cache
@@ -115,6 +116,7 @@ def module_flask_app(request, tmp_path_factory):
                 app = app_mod.create_app(config_dir=str(config_dir))
         finally:
             building_shared_app = False
+        built_job_manager, built_schedule_manager = jobs_mod._job_manager, sched_mod._schedule_manager
         app.config["TESTING"] = True
         app.config.update(app_config)
         baseline = copy.deepcopy(get_settings_manager()._settings)
@@ -130,6 +132,9 @@ def module_flask_app(request, tmp_path_factory):
                 if sched_mod._schedule_manager is not None:
                     sched_mod._schedule_manager.stop()
                     sched_mod._schedule_manager = None
+            # A test may have dropped or replaced either singleton; closing and stopping twice is harmless.
+            built_job_manager.close()
+            built_schedule_manager.stop()
             registry_mod.set_registry(None)
             reset_settings_manager()
 

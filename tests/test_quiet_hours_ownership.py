@@ -78,17 +78,14 @@ def test_migrated_monday_overnight_edges_match_effective_windows():
     assert not is_now_in_any_quiet_window(legacy, datetime(2026, 10, 6, 0, 0))
 
 
-def test_apply_quiet_hours_registers_only_the_per_minute_recheck(tmp_path):
-    from media_preview_generator.web.scheduler import ScheduleManager
+def test_start_up_applies_quiet_hours_without_starting_pending_jobs(tmp_path, monkeypatch):
+    """Pending jobs are started later in the start-up, once the app can run them."""
+    monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", str(tmp_path / "auth.json"))
+    from media_preview_generator.web.app import create_app
+    from media_preview_generator.web.settings_manager import reset_settings_manager
 
-    manager = ScheduleManager(str(tmp_path))
-    try:
-        with patch("media_preview_generator.web.scheduler._quiet_hours_recompute_and_apply"):
-            manager.apply_quiet_hours(
-                {"enabled": True, "windows": [{"start": "23:00", "end": "07:00", "days": ["mon"]}]}
-            )
-        ids = {job.id for job in manager.scheduler.get_jobs()}
-        assert "__qh_recheck" in ids
-        assert not any(i.startswith(("__qh_pause_", "__qh_resume_")) for i in ids)
-    finally:
-        manager.stop()
+    reset_settings_manager()
+    with patch("media_preview_generator.web.scheduler.ScheduleManager.apply_quiet_hours") as apply:
+        create_app(config_dir=str(tmp_path))
+
+    apply.assert_called_once_with({}, drain=False)

@@ -52,6 +52,8 @@ _EXPECTED_CURRENT = {
     "/servers": [("", "/servers")],
     "/automation": [("navAutomationDropdown", "/automation")],
     "/settings": [("navSettingsDropdown", "/settings")],
+    # The Settings menu, the Nodes item inside it and the Nodes link in the settings sidebar.
+    "/nodes": [("navSettingsDropdown", "/settings"), ("", "/nodes"), ("", "/nodes")],
     "/logs": [("navToolsDropdown", "/inspector"), ("", "/logs")],
     "/webhook-activity": [("navToolsDropdown", "/inspector"), ("", "/webhook-activity")],
     "/inspector": [("navToolsDropdown", "/inspector"), ("", "/inspector")],
@@ -61,7 +63,7 @@ _EXPECTED_CURRENT = {
 
 class TestNavbarAriaCurrent:
     def test_marks_only_current_page_when_page_is_visited(self, authenticated_client):
-        """One app serves every page: building it per page would cost eight app builds for the same check."""
+        """One app serves every page: building it per page would cost nine app builds for the same check."""
         actual = {
             path: _current_links(authenticated_client.get(path).get_data(as_text=True)) for path in _EXPECTED_CURRENT
         }

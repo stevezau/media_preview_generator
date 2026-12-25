@@ -7,31 +7,16 @@ import pytest
 from media_preview_generator.web.settings_manager import get_settings_manager
 
 
-@pytest.fixture
-def mock_auth_config(tmp_path, monkeypatch):
-    """Mock auth module to use temp directory."""
+@pytest.fixture(autouse=True)
+def _no_token_from_the_environment(monkeypatch):
+    """The set-token tests read the saved token back, and ``WEB_AUTH_TOKEN`` would win over it."""
     monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
-    auth_file = str(tmp_path / "auth.json")
-    monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", auth_file)
-    monkeypatch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: str(tmp_path))
-    from media_preview_generator.web.settings_manager import reset_settings_manager
-
-    reset_settings_manager()
-    from media_preview_generator.web.routes import clear_gpu_cache
-
-    clear_gpu_cache()
-    return str(tmp_path)
 
 
 @pytest.fixture
-def flask_app(tmp_path, mock_auth_config):
-    """Create Flask test app with temp directory."""
-    from media_preview_generator.web.app import create_app
-
-    app = create_app(config_dir=str(tmp_path))
-    app.config["TESTING"] = True
-    app.config["WTF_CSRF_ENABLED"] = False  # CSRF has its own tests: tests/test_csrf.py
-    return app
+def flask_app(flask_app):
+    flask_app.config["WTF_CSRF_ENABLED"] = False  # CSRF has its own tests: tests/test_csrf.py
+    return flask_app
 
 
 class TestSetupNotComplete:
@@ -66,6 +51,22 @@ class TestSetupNotComplete:
         assert get_auth_token() == "test-tok-12345678", (
             "set-token returned 200 with success=True but the token wasn't actually changed"
         )
+
+    def test_a_token_typed_with_spaces_works_for_scripts(self, client):
+        """The token is saved without them: a header is trimmed on arrival, so a padded one could never match."""
+        body = {"token": " padded-token-1 ", "confirm_token": " padded-token-1 "}
+
+        assert client.post("/api/setup/set-token", json=body).status_code == 200
+
+        get_settings_manager().set("setup_complete", True)
+        assert client.get("/api/settings", headers={"X-Auth-Token": "padded-token-1"}).status_code == 200
+
+    @pytest.mark.parametrize("token", [12345678, "        ", None])
+    def test_set_token_refuses_what_is_not_a_token(self, client, token):
+        response = client.post("/api/setup/set-token", json={"token": token, "confirm_token": token})
+
+        assert response.status_code == 400
+        assert response.get_json()["success"] is False
 
     def test_unauthenticated_get_plex_servers(self, client):
         """Test unauthenticated GET /api/plex/servers when setup incomplete.

@@ -7,49 +7,38 @@ import re
 import pytest
 from flask import render_template
 
-
-@pytest.fixture
-def app(tmp_path, monkeypatch):
-    monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", str(tmp_path / "auth.json"))
-    from media_preview_generator.web.app import create_app
-    from media_preview_generator.web.settings_manager import reset_settings_manager
-
-    reset_settings_manager()
-    flask_app = create_app(config_dir=str(tmp_path))
-    flask_app.config["TESTING"] = True
-    flask_app.config["WTF_CSRF_ENABLED"] = False
-    return flask_app
+SHARED_FLASK_APP = True
 
 
-def _login_html(app, **context) -> str:
-    with app.test_request_context("/login"):
+def _login_html(flask_app, **context) -> str:
+    with flask_app.test_request_context("/login"):
         return render_template("login.html", **context)
 
 
 @pytest.fixture
-def setup_html(app) -> str:
-    return app.test_client().get("/setup").get_data(as_text=True)
+def setup_html(client) -> str:
+    return client.get("/setup").get_data(as_text=True)
 
 
 class TestLoginPage:
-    def test_token_field_keeps_ids_and_has_one_submit_when_page_renders(self, app):
-        html = _login_html(app)
+    def test_token_field_keeps_ids_and_has_one_submit_when_page_renders(self, flask_app):
+        html = _login_html(flask_app)
 
         assert re.search(r'<input[^>]*id="token"[^>]*name="token"[^>]*required[^>]*autofocus', html)
         assert 'type="password"' in html
         assert 'name="csrf_token"' in html
         assert html.count('type="submit"') == 1
 
-    def test_reveal_toggle_is_a_labelled_non_submit_button_when_page_renders(self, app):
-        html = _login_html(app)
+    def test_reveal_toggle_is_a_labelled_non_submit_button_when_page_renders(self, flask_app):
+        html = _login_html(flask_app)
 
         button = re.search(r'<button[^>]*id="tokenReveal"[^>]*>', html).group(0)
         assert 'type="button"' in button
         assert 'aria-label="Show access token"' in button
         assert 'aria-pressed="false"' in button
 
-    def test_help_is_collapsed_by_default(self, app):
-        html = _login_html(app)
+    def test_help_is_collapsed_by_default(self, flask_app):
+        html = _login_html(flask_app)
 
         details = re.search(r'<details[^>]*id="loginTokenHelp"[^>]*>', html).group(0)
         assert " open" not in details
@@ -57,27 +46,27 @@ class TestLoginPage:
         assert "WEB_AUTH_TOKEN" in html
 
     @pytest.mark.parametrize("context", [{"error": "Invalid token"}, {"rate_limited": True}])
-    def test_help_opens_when_sign_in_failed_or_was_rate_limited(self, app, context):
-        html = _login_html(app, **context)
+    def test_help_opens_when_sign_in_failed_or_was_rate_limited(self, flask_app, context):
+        html = _login_html(flask_app, **context)
 
         assert re.search(r'<details[^>]*id="loginTokenHelp"[^>]* open', html)
 
-    def test_wrong_token_shows_danger_alert_and_marks_field_invalid(self, app):
-        html = _login_html(app, error="Invalid token")
+    def test_wrong_token_shows_danger_alert_and_marks_field_invalid(self, flask_app):
+        html = _login_html(flask_app, error="Invalid token")
 
         assert "alert-danger" in html
         assert "didn&rsquo;t work" in html
         assert 'aria-invalid="true"' in html
 
-    def test_rate_limited_shows_warning_without_invalid_field(self, app):
-        html = _login_html(app, rate_limited=True)
+    def test_rate_limited_shows_warning_without_invalid_field(self, flask_app):
+        html = _login_html(flask_app, rate_limited=True)
 
         assert "Too many attempts" in html
         assert "alert-danger" not in html
         assert "aria-invalid" not in html
 
-    def test_expired_page_shows_warning_when_flagged(self, app):
-        html = _login_html(app, page_expired=True)
+    def test_expired_page_shows_warning_when_flagged(self, flask_app):
+        html = _login_html(flask_app, page_expired=True)
 
         assert "This sign-in page expired" in html
         assert "alert-danger" not in html
@@ -137,12 +126,13 @@ class TestSetupPage:
         assert missing == []
 
     def test_path_mappings_and_excludes_sit_in_the_advanced_disclosure(self, setup_html):
-        advanced = setup_html[setup_html.index('id="setupAdvancedDetails"') :]
+        opens = setup_html.index('id="setupAdvancedDetails"')
+        advanced = setup_html[opens : setup_html.index("</details>", opens)]
 
         for control in ("setupAddPathMappingBtn", "setupAddExcludePathBtn"):
             assert f'id="{control}"' in advanced
         assert setup_html.index('id="setupCheckFile"') < setup_html.index('id="setupAdvancedDetails"')
 
-    def test_slim_top_bar_replaces_the_app_navbar_during_setup(self, setup_html):
+    def test_slim_top_bar_has_sign_out_and_theme_buttons(self, setup_html):
         assert 'id="setupLogoutBtn"' in setup_html
         assert 'id="setupThemeBtn"' in setup_html

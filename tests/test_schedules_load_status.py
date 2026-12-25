@@ -15,12 +15,13 @@ Fix surfaces the load failure in two places:
 
 Matrix coverage per .claude/rules/testing.md:
   * load_status: ok / permission_denied / corrupt_json / load_failed
-  * recover: success / no_backup / backup_unreadable / backup_invalid /
-    write_failed / chown_failed
+  * recover: ok / no_backup / write_failed (unreadable and wrong-shaped
+    backups are passed over)
 """
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import time
@@ -144,6 +145,18 @@ class TestLoadStatusCorruptJson:
             manager.stop()
 
 
+class TestLoadStatusLoadFailed:
+    def test_a_read_error_that_is_neither_permission_nor_json_yields_load_failed(self, tmp_path):
+        _write_schedules_file(tmp_path, {"schedules": {}})
+        with patch("builtins.open", side_effect=OSError(errno.EIO, "Input/output error")):
+            manager = _make_manager(tmp_path)
+        try:
+            assert manager.load_status["status"] == "load_failed"
+            assert manager.load_status["error_type"] == "OSError"
+        finally:
+            manager.stop()
+
+
 class TestRecoverFromBackup:
     def test_recover_when_no_backup_returns_no_backup(self, tmp_path):
         manager = _make_manager(tmp_path)
@@ -194,31 +207,29 @@ class TestRecoverFromBackup:
             manager.stop()
 
     def test_recover_picks_newest_backup_by_mtime(self, tmp_path):
-        """When multiple .bak files exist, the newest (by mtime) wins.
-
-        Catches the bug where alphabetical sort would prefer
-        ``schedules.json.20260101.bak`` over the more recent
-        ``schedules.json.bak``.
-        """
+        """When there are several backups, the newest by modified time wins, whatever their names sort as."""
         live = tmp_path / "schedules.json"
         live.write_text("{not valid json")
 
-        old_bak = tmp_path / "schedules.json.20260101-000000.bak"
-        old_bak.write_text(json.dumps({"schedules": {"old-1": {"name": "Old", "enabled": True}}}))
-        os.utime(old_bak, (time.time() - 86400, time.time() - 86400))  # 1 day old
-
-        new_bak = tmp_path / "schedules.json.bak"
-        new_bak.write_text(json.dumps({"schedules": {"new-1": {"name": "New", "enabled": True}}}))
-        # mtime defaults to now → newer than old_bak.
+        # The newest is the one whose name sorts in the middle, so neither name order picks it.
+        ages = {
+            "schedules.json.20260101-000000.bak": 2 * 86400,
+            "schedules.json.20260510-000000.bak": 0,
+            "schedules.json.bak": 86400,
+        }
+        now = time.time()
+        for name, age in ages.items():
+            backup = tmp_path / name
+            backup.write_text(json.dumps({"schedules": {"s": {"name": name, "enabled": False}}}))
+            os.utime(backup, (now - age, now - age))
+        newest = tmp_path / "schedules.json.20260510-000000.bak"
 
         manager = _make_manager(tmp_path)
         try:
             result = manager.recover_schedules_from_backup()
             assert result["status"] == "ok"
-            assert result["backup_path"] == str(new_bak), (
-                f"Expected newest .bak ({new_bak}); got {result['backup_path']}"
-            )
-            assert manager.get_all_schedules()[0]["name"] == "New"
+            assert result["backup_path"] == str(newest)
+            assert manager.get_all_schedules()[0]["name"] == newest.name
         finally:
             manager.stop()
 
@@ -314,5 +325,82 @@ class TestRecoverFromBackup:
             assert result["status"] == "ok"
             assert result["backup_path"] == str(good)
             assert manager.get_all_schedules()[0]["name"] == "Recovered"
+        finally:
+            manager.stop()
+
+
+class TestRecoverIsSafe:
+    def _backup(self, tmp_path, name, content, age=0):
+        path = tmp_path / name
+        path.write_text(content)
+        os.utime(path, (time.time() - age, time.time() - age))
+        return path
+
+    @pytest.mark.parametrize("wrong", ['{"schedules": []}', '{"schedules": null}', "[]"])
+    def test_a_backup_of_the_wrong_shape_is_passed_over(self, tmp_path, wrong):
+        (tmp_path / "schedules.json").write_text("{not valid json")
+        self._backup(tmp_path, "schedules.json.20260510-070000.bak", wrong)
+        good = self._backup(
+            tmp_path, "schedules.json.20260101-000000.bak", '{"schedules": {"a": {"name": "Kept"}}}', age=86400
+        )
+        manager = _make_manager(tmp_path)
+        try:
+            result = manager.recover_schedules_from_backup()
+
+            assert (result["status"], result["backup_path"]) == ("ok", str(good))
+        finally:
+            manager.stop()
+
+    def test_a_copy_the_user_made_is_not_taken_for_a_backup(self, tmp_path):
+        (tmp_path / "schedules.json").write_text("{not valid json")
+        self._backup(tmp_path, "schedules.json.old-nas.bak", '{"schedules": {}}')
+        manager = _make_manager(tmp_path)
+        try:
+            assert manager.load_status["backup_path"] is None
+            assert manager.recover_schedules_from_backup()["status"] == "no_backup"
+        finally:
+            manager.stop()
+
+    def test_the_restored_file_is_on_disk_before_it_replaces_the_old_one(self, tmp_path):
+        (tmp_path / "schedules.json").write_text("{not valid json")
+        self._backup(tmp_path, "schedules.json.bak", '{"schedules": {}}')
+        manager = _make_manager(tmp_path)
+        calls: list[str] = []
+        real_fsync, real_replace = os.fsync, os.replace
+        try:
+            with (
+                patch("os.fsync", side_effect=lambda fd: calls.append("fsync") or real_fsync(fd)),
+                patch("os.replace", side_effect=lambda a, b: calls.append("replace") or real_replace(a, b)),
+            ):
+                assert manager.recover_schedules_from_backup()["status"] == "ok"
+
+            assert calls.index("fsync") < calls.index("replace")
+        finally:
+            manager.stop()
+
+    def test_a_restore_that_cannot_be_written_leaves_the_live_file_alone(self, tmp_path):
+        live = tmp_path / "schedules.json"
+        live.write_text("{not valid json")
+        backup = self._backup(tmp_path, "schedules.json.bak", '{"schedules": {}}')
+        manager = _make_manager(tmp_path)
+        try:
+            before = sorted(p.name for p in tmp_path.iterdir())
+            with patch("os.replace", side_effect=OSError(errno.EROFS, "Read-only file system")):
+                result = manager.recover_schedules_from_backup()
+
+            assert (result["status"], result["backup_path"]) == ("write_failed", str(backup))
+            assert "Read-only file system" in result["error"]
+            assert live.read_text() == "{not valid json"
+            assert sorted(p.name for p in tmp_path.iterdir()) == before, "no temporary file left behind"
+            assert manager.load_status["status"] == "corrupt_json"
+        finally:
+            manager.stop()
+
+    def test_a_failure_says_why_where_the_page_reads_it(self, tmp_path):
+        manager = _make_manager(tmp_path)
+        try:
+            result = manager.recover_schedules_from_backup()
+
+            assert result["error"] == "No schedules.json backup file was found in the config directory."
         finally:
             manager.stop()

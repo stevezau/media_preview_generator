@@ -9,6 +9,7 @@ the write paths, and a health endpoint the banner reads.
 
 from __future__ import annotations
 
+import errno
 import os
 from unittest.mock import patch
 
@@ -41,13 +42,17 @@ _UNWRITABLE = {
     "hint": "On the host run `chown -R 1000:1000 <your config folder>` and restart.",
     "warnings": [],
     "read_only_mount": False,
-    "network_fs": None,
     "free_bytes": 1,
     "low_space": False,
     "process_user": "1000:1000",
     "dir_owner": "0:0",
     "dir_mode": "0o755",
 }
+
+
+def _refused_open():
+    """Fail the probe's create the way a folder without write permission does; a chmod wouldn't stop root."""
+    return patch("media_preview_generator.web.config_health.os.open", side_effect=PermissionError(errno.EACCES, "no"))
 
 
 class TestProbeConfigHealth:
@@ -59,13 +64,8 @@ class TestProbeConfigHealth:
         assert not any(name.startswith(".config-write-probe") for name in os.listdir(tmp_path))
 
     def test_readonly_directory_is_not_writable_with_chown_hint(self, tmp_path):
-        ro = tmp_path / "ro"
-        ro.mkdir()
-        os.chmod(ro, 0o500)
-        try:
-            health = probe_config_health(str(ro))
-        finally:
-            os.chmod(ro, 0o700)  # restore so pytest can clean up
+        with _refused_open():
+            health = probe_config_health(str(tmp_path))
         assert health["writable"] is False
         assert health["status"] == "not_writable"
         assert "chown" in health["hint"]
@@ -96,25 +96,65 @@ class TestProbeConfigHealth:
             return_value=("nfs4", {"rw"}),
         ):
             health = probe_config_health(str(tmp_path))
-        assert health["network_fs"] == "nfs4"
+        assert health["fs_type"] == "nfs4"
+        assert health["fs_advisory"] == "network"
         assert any(w["kind"] == "network_fs" for w in health["warnings"])
 
     def test_readonly_mount_gives_ro_specific_hint(self, tmp_path):
-        ro = tmp_path / "ro2"
-        ro.mkdir()
-        os.chmod(ro, 0o500)
-        try:
-            with patch(
-                "media_preview_generator.web.config_health._mount_for_path",
-                return_value=("ext4", {"ro"}),
-            ):
-                health = probe_config_health(str(ro))
-        finally:
-            os.chmod(ro, 0o700)
+        with (
+            _refused_open(),
+            patch("media_preview_generator.web.config_health._mount_for_path", return_value=("ext4", {"ro"})),
+        ):
+            health = probe_config_health(str(tmp_path))
         assert health["writable"] is False
         assert health["status"] == "read_only_mount"
         assert ":ro" in health["hint"]
         assert "chown" not in health["hint"]
+
+
+def _failing_write(code: int):
+    return patch(
+        "media_preview_generator.web.config_health.os.fsync",
+        side_effect=OSError(code, os.strerror(code)),
+    )
+
+
+class TestProbeWritesRealData:
+    """Creating an empty file succeeds on a full disk, so the probe has to write and flush bytes."""
+
+    @pytest.mark.parametrize(
+        ("code", "status", "hint"),
+        [
+            (errno.ENOSPC, "disk_full", "Free up space"),
+            (errno.EDQUOT, "disk_full", "Free up space"),
+            (errno.EROFS, "read_only_mount", ":ro"),
+            (errno.EACCES, "not_writable", "chown"),
+            (errno.EPERM, "not_writable", "chown"),
+            (errno.EIO, "not_writable", "disk or share"),
+        ],
+    )
+    def test_each_write_failure_gets_its_own_status_and_fix(self, tmp_path, code, status, hint):
+        with _failing_write(code):
+            health = probe_config_health(str(tmp_path))
+        assert health["writable"] is False
+        assert health["status"] == status
+        assert hint in health["hint"]
+        assert os.listdir(tmp_path) == []
+
+    def test_full_disk_is_not_also_reported_as_low_space(self, tmp_path):
+        with (
+            patch("media_preview_generator.web.config_health.os.statvfs") as mock_statvfs,
+            _failing_write(errno.ENOSPC),
+        ):
+            mock_statvfs.return_value = type("S", (), {"f_bavail": 0, "f_frsize": 4096})()
+            health = probe_config_health(str(tmp_path))
+        assert health["warnings"] == []
+
+    def test_job_creation_is_refused_on_a_full_disk(self, client):
+        with _failing_write(errno.ENOSPC):
+            resp = client.post("/api/jobs", json={"library_ids": ["1"]}, headers=_headers())
+        assert resp.status_code == 503
+        assert resp.get_json()["config_health"]["status"] == "disk_full"
 
 
 class TestConfigHealthEndpoint:
@@ -151,33 +191,38 @@ class TestScanGuard:
 
 
 class TestScheduleReadonlyError:
-    def test_readonly_db_returns_503_not_misleading_500(self, client):
-        readonly_exc = Exception("(sqlite3.OperationalError) attempt to write a readonly database")
+    @staticmethod
+    def _create_with_failing_db(client, message: str):
         with patch("media_preview_generator.web.routes.api_schedules.get_schedule_manager") as mock_gsm:
-            mock_gsm.return_value.create_schedule.side_effect = readonly_exc
-            resp = client.post(
+            mock_gsm.return_value.create_schedule.side_effect = Exception(f"(sqlite3.OperationalError) {message}")
+            return client.post(
                 "/api/schedules",
                 json={"name": "Nightly Scan", "cron_expression": "0 3 * * *"},
                 headers=_headers(),
             )
+
+    # Both database messages mean the config folder can't be written, not that the cron syntax is wrong.
+    @pytest.mark.parametrize("message", ["attempt to write a readonly database", "unable to open database file"])
+    def test_readonly_db_returns_503_with_a_message_when_the_folder_itself_is_writable(self, client, message):
+        """The folder passes the probe (only scheduler.db is unwritable), so the probe has no text of its own."""
+        resp = self._create_with_failing_db(client, message)
+
         assert resp.status_code == 503
         body = resp.get_json()
-        assert "hint" in body
-        assert "config_health" in body
+        assert body["error"] == "The config folder isn't writable, so the schedule can't be saved."
+        assert body["hint"] == (
+            "Make the config folder writable by the container (check PUID/PGID and that the "
+            "mount isn't read-only), then try again."
+        )
 
-    def test_unable_to_open_database_also_returns_503(self, client):
-        # The classifier routes BOTH "readonly database" and "unable to open
-        # database" to the permissions 503 — cover the second cell too.
-        exc = Exception("(sqlite3.OperationalError) unable to open database file")
-        with patch("media_preview_generator.web.routes.api_schedules.get_schedule_manager") as mock_gsm:
-            mock_gsm.return_value.create_schedule.side_effect = exc
-            resp = client.post(
-                "/api/schedules",
-                json={"name": "Nightly Scan", "cron_expression": "0 3 * * *"},
-                headers=_headers(),
-            )
+    def test_readonly_db_returns_the_probes_own_message_when_the_folder_is_unwritable(self, client):
+        with patch("media_preview_generator.web.config_health.probe_config_health", return_value=_UNWRITABLE):
+            resp = self._create_with_failing_db(client, "attempt to write a readonly database")
+
         assert resp.status_code == 503
-        assert "hint" in resp.get_json()
+        body = resp.get_json()
+        assert body["error"] == _UNWRITABLE["detail"]
+        assert body["hint"] == _UNWRITABLE["hint"]
 
     def test_non_readonly_error_still_returns_500(self, client):
         with patch("media_preview_generator.web.routes.api_schedules.get_schedule_manager") as mock_gsm:
