@@ -2428,7 +2428,10 @@ class TestLaterJobNamesCountTheirOwnFiles:
 
 
 class TestRetryChain:
-    """A job with files still waiting heads a retry chain like a preview job: its hidden retry runs, its row shows it."""
+    """A job with files still waiting heads a retry chain like a preview job.
+
+    Its hidden retry runs, and its row shows it.
+    """
 
     @pytest.fixture
     def chain_env(self, env, monkeypatch):

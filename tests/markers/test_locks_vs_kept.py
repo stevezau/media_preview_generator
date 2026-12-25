@@ -181,10 +181,11 @@ class TestPlexPublisher:
         ]
 
     def test_a_lock_outranks_the_item_keeping_another_versions_agreeing_times(self, tmp_path):
-        # locked type (unless the item already shows a locked version's exact times; this sibling is unlocked). That shortcut stops two versions rewriting each other over a sub-``VERSION_AGREEMENT_MS``
-        # locked type. That shortcut stops two versions rewriting each other over a sub-``VERSION_AGREEMENT_MS``
-        # difference, and an editor nudge is smaller than that, so it would silently hand the user back the times
-        # they just changed. The user's own times win, and the lock decides whether Plex may keep its own rows.
+        # An item's one marker row keeps another version's times when they agree with this one's, which stops two
+        # versions rewriting each other over a sub-``VERSION_AGREEMENT_MS`` difference. Not for a locked type (unless
+        # the item already shows a locked version's exact times; this sibling is unlocked): an editor nudge is smaller
+        # than that, so keeping would silently hand the user back the times they just changed. The user's own times
+        # win, and the lock decides whether Plex may keep its own rows.
         other = "/data/tv/S01E01 - 2160p.mkv"
         folder = tmp_path / "Plex Media Server"
         db = _make_db(folder, parts=((PLEX_PATH, None), (other, None)), journal_mode="delete")

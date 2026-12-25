@@ -1,4 +1,6 @@
-"""Sharing this app's own markers with TheIntroDB, under the user's own key and only when TheIntroDB shows no times for that section.
+"""Share this app's own markers with TheIntroDB.
+
+Under the user's own key, and only when TheIntroDB shows no times for that section.
 
 Rules (which spans are worth sending), the queue (``theintrodb_shares``), the send step a job ends with, and the
 Inspector's per-type status. Only ids, the season and episode numbers and order, the episode's TheTVDB id, the times and
@@ -110,7 +112,10 @@ _TURN_POLL_S = 1.0
 
 @dataclass(frozen=True)
 class ShareRef:
-    """What a span is sent for: the title's ids, and for an episode TheTVDB's id for it and the order its numbers follow."""
+    """What a span is sent for.
+
+    The title's ids, and for an episode TheTVDB's id for it and the order its numbers follow.
+    """
 
     ids: MediaIds
     episode_tvdb: str | None
@@ -363,9 +368,9 @@ def queue_file(
 
     A locked span is ready now; any other waits 24 hours so the user can fix it first. ``ref`` (which may ask a server)
     is called only when a row is new, its times changed or it was queued without an episode id. A queued span that
-    stopped qualifying, or whose ids can no longer be had, is dropped. With ``ref_is_free`` (the server already answered,
-    and definitely) ``ref`` is also checked for every unsent row, so ids that changed on the server replace the queued
-    ones.
+    stopped qualifying, or whose ids can no longer be had, is dropped. With ``ref_is_free`` (the server already
+    answered, and definitely) ``ref`` is also checked for every unsent row, so ids that changed on the server replace
+    the queued ones.
 
     Args:
         store: The marker store.
@@ -953,8 +958,8 @@ def inspector_sharing(
         ``already_there``, ``episode_mismatch``, ``refused``) or a rule's reason (``from_source``, ``copied``,
         ``not_sure``, ``mine_only``, ``out_of_range``, ``several_spans``, ``overlaps``). ``at`` is the send time of a
         waiting span and the time of any other stored answer. ``detail`` is ``daily_limit`` on a waiting span once
-        TheIntroDB's limit is used up, and ``changed`` on a sent span whose times are no longer the file's. ``resets_at``
-        is when that limit resets (ISO 8601 UTC) when TheIntroDB said, else None.
+        TheIntroDB's limit is used up, and ``changed`` on a sent span whose times are no longer the file's.
+        ``resets_at`` is when that limit resets (ISO 8601 UTC) when TheIntroDB said, else None.
     """
     shared = sharing_key(settings)
     if shared is None:

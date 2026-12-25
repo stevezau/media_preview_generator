@@ -134,8 +134,9 @@ class GlobalMarkersSettings:
         credits answer, so decisions made on another window are made again.
 
         Locks are not part of it, and that is not an oversight. A lock is applied after the rules have run —
-        ``decide()`` takes it as a separate argument and a locked marker wins whatever the evidence says — so it changes nothing this hash is for: whether a file's *stored decision* was reached under
-        different rules and has to be reached again.
+        ``decide()`` takes it as a separate argument and a locked marker wins whatever the evidence says — so it
+        changes nothing this hash is for: whether a file's *stored decision* was reached under different rules and has
+        to be reached again.
 
         Returns:
             A stable sha1 hex digest.
@@ -212,7 +213,10 @@ def _switch(raw: dict, stored: object, key: str, default: bool, name: str) -> tu
 
 
 def _share_fields(share: bool, mode: str) -> dict[str, Any]:
-    """The sharing keys to store: none while both are at their defaults, so a stored block that never used sharing is unchanged."""
+    """The sharing keys to store.
+
+    None while both are at their defaults, so a stored block that never used sharing is unchanged.
+    """
     return {"share": share, "share_mode": mode} if share or mode != "sure" else {}
 
 
@@ -665,7 +669,8 @@ def library_allowed(
     Returns:
         True if this library should receive markers.
     """
-    # servers.base.PHOTO_LIBRARY_KIND. The Plex database node loads this module without plexapi, which `servers` imports.
+    # servers.base.PHOTO_LIBRARY_KIND. The Plex database node loads this module without plexapi, which `servers`
+    # imports.
     if kind == "photo":
         return False
     if server.library_ids is not None:

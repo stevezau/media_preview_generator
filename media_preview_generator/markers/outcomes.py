@@ -174,8 +174,8 @@ def with_sentence(message: str, sentence: str) -> str:
 def replaced_own_note(replaced_types: Iterable[MarkerType], vendor: str) -> str:
     """Row wording for a locked marker that replaced the server's own although the server keeps its own.
 
-    The Inspector writes the same sentence itself (``web/static/js/inspector.js`` ``savedMessage``) because the save route hands it
-    the replaced types, not this message — change both together.
+    The Inspector writes the same sentence itself (``web/static/js/inspector.js`` ``savedMessage``)
+    because the save route hands it the replaced types, not this message — change both together.
 
     Args:
         replaced_types: The types whose own markers the server lost (``MarkerPublisher.last_replaced_own_types``).

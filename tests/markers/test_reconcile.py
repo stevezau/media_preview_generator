@@ -1231,7 +1231,8 @@ class TestChecksAreUsedOnlyOnceTheirFileRan:
         assert world.counters() == ((0, NOW.isoformat()), (1, NOW.isoformat()))
 
     def test_a_run_the_process_died_in_leaves_the_files_that_didnt_run_due(self, world):
-        # Not revived (a running job is marked failed at the next start): the next run lists what the first didn't check.
+        # Not revived (a running job is marked failed at the next start): the next run lists what the first didn't
+        # check.
         world.listing().count_checked(world.store, world.recheck)
         store = world.reopen()
         world.clock["t"] = NOW + timedelta(hours=1)

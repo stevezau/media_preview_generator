@@ -460,8 +460,8 @@ class TestStoredAnswers:
             # A 300 s TV window: the one step starts 420 s before the end, so from a 28 min episode on.
             ("episode", (), 1_680_000, {"tv_s": 300}, True),
             ("episode", (), 1_679_000, {"tv_s": 300}, False),
-            # No season and not a movie: the movie's 900 s tail, but no 900 s cap -- the last 25 % bounds it, so a 70 min
-            # file is asked where a movie of the same length is not.
+            # No season and not a movie: the movie's 900 s tail, but no 900 s cap -- the last 25 % bounds it, so a 70
+            # min file is asked where a movie of the same length is not.
             ("unknown", (), 4_200_000, None, True),
             ("movie", (), 4_200_000, None, False),
             # A start that was found had story before it within the one step: the steps never change it.
