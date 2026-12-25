@@ -1490,7 +1490,7 @@ def _clear_manual_pause() -> list[str]:
     """
     from ...jobs.admission import prepare_admissions
     from ..settings_manager import get_settings_manager
-    from .job_runner import resume_running_and_drain_pending
+    from .job_runner import start_pending_jobs
 
     sm = get_settings_manager()
     job_manager = get_job_manager()
@@ -1501,7 +1501,7 @@ def _clear_manual_pause() -> list[str]:
     if was_manual:
         logger.info("Manual global pause cleared")
     if not sm.processing_paused:
-        resume_running_and_drain_pending()
+        start_pending_jobs()
     return sm.processing_pause_reasons
 
 

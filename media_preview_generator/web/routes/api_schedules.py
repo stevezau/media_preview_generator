@@ -420,7 +420,7 @@ def update_quiet_hours():
            "windows": [{"start": "HH:MM", "end": "HH:MM",
                         "days": ["mon","tue",...]}]}``
     """
-    from .job_runner import resume_running_and_drain_pending
+    from .job_runner import start_pending_jobs
 
     data = json_object()
     raw_windows = data.get("windows")
@@ -444,6 +444,6 @@ def update_quiet_hours():
         sm.set("quiet_hours", qh)
         schedule_manager.apply_quiet_hours(qh, drain=False)
     if paused_before and not sm.processing_paused:
-        resume_running_and_drain_pending()
+        start_pending_jobs()
 
     return jsonify(_quiet_hours_payload(qh))

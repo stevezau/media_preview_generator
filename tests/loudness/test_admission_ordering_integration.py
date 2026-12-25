@@ -189,7 +189,7 @@ def _recovery_scenario(
     if trigger == "startup":
         app_module._requeue_interrupted_on_startup(str(manager.config_dir))
     else:
-        job_runner.resume_running_and_drain_pending()
+        job_runner.start_pending_jobs()
     return old, new, calls, threads, allow_old, release_old, cancel, new_entered, admitted
 
 

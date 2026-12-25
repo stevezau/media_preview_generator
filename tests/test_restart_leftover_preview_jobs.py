@@ -17,7 +17,7 @@ import pytest
 import media_preview_generator.web.jobs as jobs_mod
 from media_preview_generator.web.app import _requeue_interrupted_on_startup
 from media_preview_generator.web.jobs import JobManager, JobStatus
-from media_preview_generator.web.routes.job_runner import resume_running_and_drain_pending
+from media_preview_generator.web.routes.job_runner import start_pending_jobs
 
 
 @pytest.fixture(autouse=True)
@@ -62,7 +62,7 @@ def _boot(auto_requeue: bool, *, paused: bool = False) -> list[str]:
 def _resume() -> list[str]:
     """Run the shared resume body; return the ids it started."""
     with patch("media_preview_generator.web.routes.job_runner._start_job_async") as resume_start:
-        resume_running_and_drain_pending()
+        start_pending_jobs()
     return [c.args[0] for c in resume_start.call_args_list]
 
 

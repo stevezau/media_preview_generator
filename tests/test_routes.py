@@ -3443,7 +3443,7 @@ class TestReprocessJob:
             patch.object(marker_runner, "threading") as markers,
             patch.object(audio_runner, "threading") as audio,
         ):
-            preview_runner.resume_running_and_drain_pending()
+            preview_runner.start_pending_jobs()
             for runner in (previews, markers, audio):
                 runner.Thread.assert_not_called()
             jm.complete_job(child.id)
@@ -3545,7 +3545,7 @@ class TestReprocessJob:
 
         sm = get_settings_manager()
         sm.processing_paused = True
-        with patch("media_preview_generator.web.routes.job_runner.resume_running_and_drain_pending") as mock_drain:
+        with patch("media_preview_generator.web.routes.job_runner.start_pending_jobs") as mock_drain:
             resp = client.post(f"/api/jobs/{job_id}/reprocess", headers=_api_headers())
         assert resp.status_code == 201
         assert sm.processing_paused is False, "reprocess clears the global pause"

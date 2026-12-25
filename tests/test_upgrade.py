@@ -3590,7 +3590,7 @@ class TestUpgradedAutoPauseBecomesCapacityWaiting:
     """A proven no-workers pause becomes capacity waiting after upgrading."""
 
     TOKEN = "test-token-12345678"
-    DRAIN = "media_preview_generator.web.routes.job_runner.resume_running_and_drain_pending"
+    DRAIN = "media_preview_generator.web.routes.job_runner.start_pending_jobs"
 
     @pytest.fixture(autouse=True)
     def _reset_singletons(self):

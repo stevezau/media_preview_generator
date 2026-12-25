@@ -958,9 +958,8 @@ def _preview_retry_deadline(config: dict, now: datetime) -> datetime:
     return now + timedelta(seconds=max(1, int(config.get("retry_delay", 30))))
 
 
-def resume_running_and_drain_pending() -> None:
+def start_pending_jobs() -> None:
     """Wake eligible pending jobs without clearing any job's own pause causes."""
-    from ..jobs import get_job_manager
     from ..settings_manager import get_settings_manager
 
     if get_settings_manager().processing_paused:
@@ -1108,7 +1107,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                 logger.debug("Could not re-read job {} before starting its thread: {}", job_id, exc)
                 # A failed lookup is unknown, unlike a successful missing-row read. Let the preview thread
                 # report the error unless the last successful read already proved the job terminal.
-                terminal = queued is not None and queued.status in (
+                terminal = queued.status in (
                     JobStatus.CANCELLED,
                     JobStatus.COMPLETED,
                     JobStatus.FAILED,

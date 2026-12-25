@@ -11,8 +11,8 @@ _VALID_LEVELS = set(_LOG_LEVELS)
 
 
 def _join_rooms_for_level(min_level: str) -> None:
-    """Join SocketIO rooms for *min_level* and every level above it."""
-    idx = _LOG_LEVELS.index(min_level) if min_level in _VALID_LEVELS else 1
+    """Join SocketIO rooms for *min_level* (one of ``_LOG_LEVELS``) and every level above it."""
+    idx = _LOG_LEVELS.index(min_level)
     for lvl in _LOG_LEVELS[idx:]:
         join_room(lvl)
 

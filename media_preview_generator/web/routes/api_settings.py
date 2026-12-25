@@ -1849,7 +1849,7 @@ def _restored_pause_applied(settings: Any, paused_before: bool) -> None:
     """
     from ..jobs import get_job_manager
     from ..scheduler import get_schedule_manager
-    from .job_runner import resume_running_and_drain_pending
+    from .job_runner import start_pending_jobs
 
     try:
         # Without draining: the pending jobs are started below, once, whichever owner's pause changed.
@@ -1866,7 +1866,7 @@ def _restored_pause_applied(settings: Any, paused_before: bool) -> None:
     logger.info("Processing {} by the restored settings", "paused" if paused else "resumed")
     get_job_manager().emit_processing_paused_changed(paused)
     if not paused:
-        resume_running_and_drain_pending()
+        start_pending_jobs()
 
 
 def _restore_refusal(name: str, path: str, settings: Any) -> str:

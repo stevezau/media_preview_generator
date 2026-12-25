@@ -83,10 +83,10 @@ class TestFollowUpsStayWithTheirPreviewJob:
         return [c.args[0] for c in boot_start.call_args_list]
 
     def _resume(self) -> list[str]:
-        from media_preview_generator.web.routes.job_runner import resume_running_and_drain_pending
+        from media_preview_generator.web.routes.job_runner import start_pending_jobs
 
         with patch("media_preview_generator.web.routes.job_runner._start_job_async") as resume_start:
-            resume_running_and_drain_pending()
+            start_pending_jobs()
         return [c.args[0] for c in resume_start.call_args_list]
 
     def test_a_follow_up_older_than_the_window_waits_with_the_preview_job_the_pause_holds(self, tmp_path):
@@ -201,11 +201,11 @@ class TestRestartWhilePausedThenResume:
         return after
 
     def _resume(self) -> None:
-        from media_preview_generator.web.routes.job_runner import resume_running_and_drain_pending
+        from media_preview_generator.web.routes.job_runner import start_pending_jobs
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         get_settings_manager().processing_paused = False
-        resume_running_and_drain_pending()
+        start_pending_jobs()
 
     def test_a_recently_added_scan_held_by_the_pause_runs_its_own_window_on_resume_not_a_full_scan(self, app):
         from media_preview_generator.web.routes.job_runner import _start_recently_added_job_async
