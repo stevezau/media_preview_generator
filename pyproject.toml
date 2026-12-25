@@ -185,6 +185,9 @@ git_describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--mat
 [tool.mypy]
 python_version = "3.11"
 files = ["media_preview_generator"]
+# `mypy .` checks the same as plain `mypy`: only the package is mypy-clean. Without this it stops at once, because it
+# finds each file in scripts/ under two module names.
+exclude = ["^(?!media_preview_generator/)"]
 ignore_missing_imports = true
 warn_unused_ignores = true
 show_error_codes = true
