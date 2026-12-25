@@ -132,7 +132,7 @@ def _reset_process_state():
     """
     from media_preview_generator import plex_client, shutdown
     from media_preview_generator.gpu import vulkan_probe
-    from media_preview_generator.inspector import previews
+    from media_preview_generator.inspector import lookups
     from media_preview_generator.jobs.gpu_fallback import get_gpu_fallback_tracker
     from media_preview_generator.markers.publishers import plex_db
     from media_preview_generator.processing.frame_cache import reset_frame_cache
@@ -143,10 +143,10 @@ def _reset_process_state():
         shutdown._shutting_down = False
         reset_frame_cache()
         plex_client._partial_scan_sent_at.clear()
-        plex_client._unreachable_plex_urls.clear()
+        plex_client._plex_outages.clear()
         plex_client._unchecked_certificate_warned.clear()
         plex_scheduled_jobs._cache.clear()
-        previews._resting_since.clear()
+        lookups._silent.clear()
         vulkan_probe._reset_vulkan_device_cache()
         jellyfin._full_refresh_sent_at.clear()
         plex_db._ready_file_checks.clear()

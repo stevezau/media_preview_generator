@@ -48,11 +48,10 @@ from ..servers import (
     WebhookEvent,
 )
 from ..servers.ownership import apply_path_mappings
-from .routes._helpers import _param_to_bool
+from .routes._helpers import ServerLabels, _param_to_bool
 from .settings_manager import get_settings_manager
 from .webhooks import (
     ArrEvent,
-    ServerLabels,
     _add_history_entry,
     _authenticate_webhook,
     _new_import_paths,

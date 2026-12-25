@@ -6253,34 +6253,20 @@ class TestPerServerPlexWebhook:
         # Flask test client request.host_url is "http://localhost/" by default.
         assert seen["url"].endswith("/api/webhooks/server/plex-b"), f"expected per-server path; got {seen['url']!r}"
 
-    @pytest.mark.parametrize(
-        ("setup_complete", "authenticated", "public_url", "expected"),
-        [
-            (False, False, "http://localhost/api/webhooks/plex", 200),
-            (False, False, "https://evil.example/api/webhooks/plex", 403),
-            (False, True, "https://other.example/api/webhooks/plex", 200),
-        ],
-    )
-    def test_register_host_check_before_setup(
-        self, client, monkeypatch, setup_complete, authenticated, public_url, expected
-    ):
+    @pytest.mark.parametrize("setup_complete", [False, True])
+    def test_register_needs_sign_in_whether_or_not_setup_is_finished(self, client, monkeypatch, setup_complete):
         self._seed_two_plex_servers()
         from media_preview_generator.web import plex_webhook_registration as pwh
-        from media_preview_generator.web.routes import api_plex_webhook
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        monkeypatch.setattr(pwh, "register", lambda token, url, auth_token=None, **kw: [url])
+        register = MagicMock()
+        monkeypatch.setattr(pwh, "register", register)
         monkeypatch.setattr(get_settings_manager(), "is_setup_complete", lambda: setup_complete)
-        monkeypatch.setattr(api_plex_webhook, "is_authenticated", lambda: authenticated)
 
-        resp = client.post(
-            "/api/settings/plex_webhook/register",
-            headers=_api_headers(),
-            json={"server_id": "plex-b", "public_url": public_url},
-        )
-        assert resp.status_code == expected
-        if expected == 403:
-            assert resp.get_json()["reason"] == "untrusted_host"
+        resp = client.post("/api/settings/plex_webhook/register", json={"server_id": "plex-b"})
+
+        assert resp.status_code == 401
+        register.assert_not_called()
 
     def test_register_rejects_unknown_server(self, client):
         resp = client.post(

@@ -6,6 +6,7 @@ import pytest
 
 from media_preview_generator.gpu import detect
 from media_preview_generator.jobs import gpu_fallback
+from media_preview_generator.markers.credits import textdet_helper
 from media_preview_generator.web import notifications as notif
 from media_preview_generator.web.routes import api_system
 
@@ -49,7 +50,7 @@ def test_the_routes_accept_every_card_id(client, auth_headers, card_id):
 def test_the_nvidia_driver_and_credits_cards_that_are_built_can_be_dismissed(client, auth_headers, monkeypatch):
     monkeypatch.setattr(detect, "nvidia_gpu_without_driver", lambda: True)
     monkeypatch.setattr(
-        notif, "_credits_on_cpu_devices", lambda: [{"key": "/dev/dri/renderD128", "reason": "it misread"}]
+        textdet_helper, "credits_on_cpu_devices", lambda: [{"key": "/dev/dri/renderD128", "reason": "it misread"}]
     )
     cards = [notif._build_nvidia_driver_missing_notification(), *notif._build_credits_on_cpu_notifications()]
 

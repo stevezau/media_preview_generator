@@ -16,7 +16,8 @@ from media_preview_generator.nodes.client import (
 )
 from media_preview_generator.web import notifications as notif
 from tests.bell import silence_bell_sources
-from tests.nodes.test_registry import GPU_BAD, GPU_OK, Harness, _info, _record, _wait_for
+from tests.markers.fakes import wait_for
+from tests.nodes.test_registry import GPU_BAD, GPU_OK, Harness, _info, _record
 
 
 def _view(state, *, node_id="abc123", name="old-laptop", reason="It went quiet."):
@@ -147,7 +148,7 @@ def _gpu_lost():
     h, node_id = _checked(_info(gpus=[GPU_OK]))
     h.client().rescans = [{"gpus": [GPU_BAD]}]
     h.registry.report_gpu_error(node_id, "cuda:0")
-    assert _wait_for(lambda: h.registry.view(node_id).state == reg.STATE_GPU_LOST)
+    assert wait_for(lambda: h.registry.view(node_id).state == reg.STATE_GPU_LOST)
     return h, node_id
 
 

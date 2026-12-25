@@ -47,7 +47,7 @@ from ._helpers import (
     read_priority,
     refuse,
     require_writable_config,
-    saved_server,
+    saved_server_labels,
     user_path_within,
 )
 from .job_runner import _start_job_async
@@ -84,14 +84,10 @@ def _requested_server(server_id: str | None) -> tuple[str | None, str | None, st
     """
     if not server_id:
         return None, None, None
-    entry = saved_server(server_id)
-    if entry is None:
+    labels = saved_server_labels(server_id)
+    if not labels:
         refuse(SERVER_NOT_FOUND)
-    return (
-        entry.get("id"),
-        entry.get("name") or entry.get("id"),
-        (entry.get("type") or "").lower() or None,
-    )
+    return labels["server_id"], labels["server_name"], labels["server_type"]
 
 
 def _infer_server_from_library_id(library_id: str) -> tuple[str | None, str | None, str | None]:

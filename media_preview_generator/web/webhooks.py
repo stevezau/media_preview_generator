@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import wraps
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import Any, cast
 
 from flask import Blueprint, g, jsonify, request
 from loguru import logger
@@ -27,6 +27,7 @@ from ..utils import sanitize_path
 from .auth import api_token_required, tokens_match, validate_token
 from .job_start import fail_unstarted_job
 from .jobs import Job, JobStatus, get_job_manager, incoming_job_priority
+from .routes._helpers import ServerLabels, saved_server_labels
 from .settings_manager import get_settings_manager
 
 webhooks_bp = Blueprint("webhooks_bp", __name__, url_prefix="/api/webhooks")
@@ -237,14 +238,6 @@ def _authenticate_webhook(f):
     return decorated_function
 
 
-class ServerLabels(TypedDict, total=False):
-    """The server columns of a webhook history entry, and of the job it creates."""
-
-    server_id: str | None
-    server_name: str | None
-    server_type: str | None
-
-
 # Max basenames to store per history entry (matches job config cap for UI consistency)
 _HISTORY_FILES_PREVIEW_CAP = 20
 
@@ -372,7 +365,7 @@ def _resolve_webhook_server_context(server_id: str | None) -> tuple[str | None, 
     Returns (None, None, None) when the id is missing or unknown — the job is
     then treated as "all owning servers" (legacy behaviour).
     """
-    labels = _server_labels(server_id)
+    labels = saved_server_labels(server_id)
     if not labels and server_id:
         # Vendor sent a ServerId we don't recognise — could be a server the
         # user just deleted, or two installs sharing a UUID (Plex VM clone
@@ -387,26 +380,9 @@ def _resolve_webhook_server_context(server_id: str | None) -> tuple[str | None, 
     return labels.get("server_id"), labels.get("server_name"), labels.get("server_type")
 
 
-def _server_labels(server_id: str | None) -> ServerLabels:
-    """The server columns of a history entry or job for a configured server id; empty when it names none."""
-    if not server_id:
-        return {}
-    raw = get_settings_manager().get("media_servers") or []
-    if not isinstance(raw, list):
-        return {}
-    entry = next((e for e in raw if isinstance(e, dict) and e.get("id") == server_id), None)
-    if entry is None:
-        return {}
-    return {
-        "server_id": entry.get("id"),
-        "server_name": entry.get("name") or entry.get("id"),
-        "server_type": (entry.get("type") or "").lower() or None,
-    }
-
-
 def _url_server_labels() -> ServerLabels:
     """The history's server columns for the ``?server_id=`` of the request's webhook URL."""
-    return _server_labels((request.args.get("server_id") or "").strip())
+    return saved_server_labels((request.args.get("server_id") or "").strip())
 
 
 def _webhook_servers(path: str, pin: str | None) -> tuple[list, list[str]]:
@@ -1284,7 +1260,7 @@ def _schedule_webhook_job(
             logger.info(
                 "Webhook: {} duplicate of '{}' ignored (already dispatched {}s ago)", safe_source, safe_title, age_sec
             )
-            _add_history_entry(safe_source, "Download", safe_title, "deduped", **_server_labels(b_sid))
+            _add_history_entry(safe_source, "Download", safe_title, "deduped", **saved_server_labels(b_sid))
             return False
         queued: list[str] = []
         try:
@@ -1297,7 +1273,7 @@ def _schedule_webhook_job(
         if queued:
             return True
         logger.info("Webhook from {}: '{}' ignored: {}", safe_source, safe_title, _why_no_job(normalized_path, b_sid))
-        _add_history_entry(safe_source, "Download", safe_title, "ignored", **_server_labels(b_sid))
+        _add_history_entry(safe_source, "Download", safe_title, "ignored", **saved_server_labels(b_sid))
         return False
 
     # NOTE: _schedule_webhook_job uses _check_and_record_dedup ONLY as a
@@ -1467,7 +1443,7 @@ def _schedule_webhook_job(
         logger.info(
             "Webhook: {} duplicate of '{}' ignored (already dispatched {}s ago)", safe_source, safe_title, age_sec
         )
-        _add_history_entry(safe_source, "Download", safe_title, "deduped", **_server_labels(b_sid))
+        _add_history_entry(safe_source, "Download", safe_title, "deduped", **saved_server_labels(b_sid))
         return False
 
     # Fire the early scan-nudge outside the debounce lock so a slow HTTP
@@ -2433,7 +2409,7 @@ def plex_webhook():
     if not pinned and _sent_by_another_plex(data, _plex_lookup_identity(resolved_server_id)):
         title = _format_plex_title_from_metadata(metadata) or str(metadata.get("title", "")).strip() or "Plex item"
         logger.info("Webhook: Plex 'library.new' for {!r} ignored: sent by another Plex server", title)
-        _add_history_entry("plex", "library.new", title, "ignored", **_server_labels(resolved_server_id))
+        _add_history_entry("plex", "library.new", title, "ignored", **saved_server_labels(resolved_server_id))
         return jsonify({"success": True, "message": f"Ignored '{title}': sent by another Plex server"}), 200
 
     if not rating_key:
@@ -2447,7 +2423,7 @@ def plex_webhook():
             _summarize_payload(data),
         )
         _add_history_entry(
-            "plex", "library.new", fallback_display, "ignored_no_path", **_server_labels(resolved_server_id)
+            "plex", "library.new", fallback_display, "ignored_no_path", **saved_server_labels(resolved_server_id)
         )
         return jsonify({"success": False, "error": "Missing Metadata.ratingKey"}), 400
 
@@ -2467,7 +2443,7 @@ def plex_webhook():
             rating_key,
         )
         _add_history_entry(
-            "plex", "library.new", display_title, "ignored_no_path", **_server_labels(resolved_server_id)
+            "plex", "library.new", display_title, "ignored_no_path", **saved_server_labels(resolved_server_id)
         )
         return (
             jsonify(
@@ -2494,7 +2470,7 @@ def plex_webhook():
     if not queued:
         return _not_queued_response(display_title)
 
-    _add_history_entry("plex", "library.new", display_title, "queued", **_server_labels(resolved_server_id))
+    _add_history_entry("plex", "library.new", display_title, "queued", **saved_server_labels(resolved_server_id))
     return (
         jsonify({"success": True, "message": f"Job created for '{display_title}'"}),
         202,

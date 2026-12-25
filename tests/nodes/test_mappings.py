@@ -12,6 +12,7 @@ import pytest
 from media_preview_generator.nodes import mappings as nm
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes import registry as reg
+from media_preview_generator.nodes.client import NodeUnreachableError
 from media_preview_generator.nodes.protocol import PathMapping, map_app_path
 from media_preview_generator.nodes.server import app as node_app
 from media_preview_generator.nodes.settings import MAX_MAPPINGS
@@ -930,7 +931,7 @@ class TestFilesVisible:
 
         class Gone:
             def access_check(self, mappings, files):
-                raise reg.NodeUnreachableError("gone")
+                raise NodeUnreachableError("gone")
 
         if check == "files_visible":
             assert nm.files_visible(Gone(), self.ROWS, [str(path)]) is False

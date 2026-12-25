@@ -55,12 +55,6 @@ def _matches(sid: str, *library_ids: str) -> list[OwnershipMatch]:
     return [OwnershipMatch(sid, lid, f"Library {lid}", "/data/movies") for lid in library_ids]
 
 
-@pytest.fixture(autouse=True)
-def no_resting_servers(monkeypatch):
-    """A server one test timed out mustn't sit out the next test's lookups."""
-    monkeypatch.setattr(lookups, "_silent", {})
-
-
 @pytest.fixture
 def video(tmp_path):
     folder = tmp_path / "media" / "movies" / "Film (2020)"

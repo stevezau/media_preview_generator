@@ -16,7 +16,7 @@ import time
 
 from media_preview_generator import plex_client
 from media_preview_generator.gpu import vulkan_probe
-from media_preview_generator.inspector import previews
+from media_preview_generator.inspector import lookups
 from media_preview_generator.library_health import store as health_store
 from media_preview_generator.markers import store as marker_store
 from media_preview_generator.servers import plex_scheduled_jobs
@@ -25,11 +25,11 @@ from media_preview_generator.web.routes import _helpers
 
 left_behind = {}
 TABLES = [
-    plex_client._unreachable_plex_urls,
+    plex_client._plex_outages,
     plex_client._unchecked_certificate_warned,
     plex_client._partial_scan_sent_at,
     plex_scheduled_jobs._cache,
-    previews._resting_since,
+    lookups._silent,
     webhooks._pending_timers,
     webhooks._pending_batches,
     webhooks._recent_dispatches,

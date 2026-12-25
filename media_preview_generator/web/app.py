@@ -67,14 +67,16 @@ def run_scheduled_job(
     """
     from .job_start import start_new_job
     from .jobs import PRIORITY_NORMAL
-    from .routes.api_jobs import _infer_server_from_library_ids, _resolve_server_context
+    from .routes._helpers import saved_server_labels
+    from .routes.api_jobs import _infer_server_from_library_ids
 
     job_config = dict(config or {})
     library_ids = [library_id] if library_id else list(job_config.get("selected_library_ids") or [])
     if server_id:
         # A deleted server keeps its pin: the job then says no enabled server matches, where an unpinned one would
         # scan every server.
-        _, server_name, server_type = _resolve_server_context(server_id)
+        labels = saved_server_labels(server_id)
+        server_name, server_type = labels.get("server_name"), labels.get("server_type")
     else:
         server_id, server_name, server_type = _infer_server_from_library_ids(library_ids)
 
