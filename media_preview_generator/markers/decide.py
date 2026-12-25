@@ -295,6 +295,10 @@ PARTIAL_MATCH_EARLIER_START_MS = 15_000
 # The least two sources must share for that part to count as the intro, where they start or end it too far apart to
 # agree (:func:`_part_both_have`, :func:`_part_the_sides_share`): a shorter part can be a logo (the one wrong one in 67
 # shows was a 13 s logo). The same length as ``MIN_ONLINE_INTRO_AT_START_MS``, which asks whether one answer is a logo.
+# It is also the least an agreed intro is cut to where season audio hears longer titles (:func:`_compose_cluster`).
+# Three limits say how far a listing is from season audio: within ``INTRO_END_TOLERANCE_MS`` (5 s) on the end they
+# agree; further apart only the shared part counts, of this length; and an online intro of season audio's length more
+# than ``OTHER_RELEASE_MIN_SHIFT_MS`` (15 s) away is the same intro on another release's clock, so it is left out.
 MIN_SHARED_INTRO_MS = 20_000
 # Both must be at least this long: a short card matches a stretch of another length by chance (one episode,
 # a 16 s title card beside a 15 s season audio answer elsewhere). The show's name on screen in season audio's rules that
@@ -1253,6 +1257,10 @@ def _compose_cluster(
     except with ``text_start`` (a cluster weighed against a credits chapter, rule 3): a confirming credit text answer
     then supplies the start, which it reads from this file's frames. A confirming credit text answer also supplies the
     start when the source-order winner's is too far from it (:func:`_text_starts_over`).
+
+    An intro left under ``MIN_SHARED_INTRO_MS`` by another answer's late start, where season audio heard titles at
+    least that long from more than ``INTRO_END_TOLERANCE_MS`` earlier, takes season audio's start: the few seconds
+    left aren't the titles.
     """
     confirmed = [c for c in cluster if any(_group(o) != _group(c) and _agree(c, o, ctx.duration_ms) for o in cluster)]
     confirmed_non_server = [c for c in confirmed if c.source not in SERVER_SOURCES]
@@ -1270,7 +1278,20 @@ def _compose_cluster(
     other_edge, edge_suppliers = _safer_other_edge(mtype, _edge_pool(mtype, confirmed), ctx)
     agreeing_with_winner = [c for c in confirmed if _agree(winner, c, ctx.duration_ms)]
     sources = {c.source for c in [winner, *edge_suppliers, *agreeing_with_winner]}
-    return _composed_marker(mtype, _agree_value(winner, ctx.duration_ms), other_edge, sources, ctx), winner
+    marker = _composed_marker(mtype, _agree_value(winner, ctx.duration_ms), other_edge, sources, ctx)
+    short = marker.end_ms - marker.start_ms < MIN_SHARED_INTRO_MS
+    if mtype is MarkerType.INTRO and short and _marker_is_sane(marker, ctx):
+        earlier = [
+            c
+            for c in _edge_pool(mtype, confirmed)
+            if c.source is Source.SEASON_AUDIO
+            and resolve_end_ms(c, ctx.duration_ms) - c.start_ms >= MIN_SHARED_INTRO_MS
+            and c.start_ms < marker.start_ms - INTRO_END_TOLERANCE_MS
+        ]
+        if earlier:
+            start_ms = min(c.start_ms for c in earlier)
+            marker = _composed_marker(mtype, marker.end_ms, start_ms, sources | {Source.SEASON_AUDIO}, ctx)
+    return marker, winner
 
 
 def _text_starts_over(text: Candidate, winner: Candidate, ctx: DecisionContext) -> bool:

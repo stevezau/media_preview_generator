@@ -604,6 +604,21 @@ class TestAgreement:
         assert d.status is DecisionStatus.DECIDED
         assert the_marker(d).decided_by == ("theintrodb", "season_audio")
 
+    @pytest.mark.parametrize(
+        ("audio", "listing", "span"),
+        [
+            ((60_000, 100_000), (96_000, 105_000), (60_000, 100_000)),  # 4 s left of 40 s titles
+            ((76_900, 99_600), (92_250, 99_100), (76_900, 99_600)),  # Skeleton Crew S01E04
+            ((60_000, 100_000), (70_000, 101_000), (70_000, 100_000)),  # what is left is 20 s or more
+            ((60_000, 78_000), (68_000, 78_000), (68_000, 78_000)),  # season audio's titles are short themselves
+            ((81_000, 100_000), (87_000, 105_000), (87_000, 100_000)),  # a title card both give as short
+        ],
+        ids=["remnant", "skeleton-crew", "long-enough", "both-short", "under-20s-titles"],
+    )
+    def test_a_remnant_of_titles_season_audio_hears_whole_isnt_published(self, audio, listing, span):
+        d = decide([intro(S.SEASON_AUDIO, *audio), intro(S.INTRODB, *listing)], ctx(types=(T.INTRO,)), {})[T.INTRO]
+        assert (the_marker(d).start_ms, the_marker(d).end_ms) == span
+
     def test_agreeing_clusters_compose_checked_and_safer_edges(self):
         # start (unchecked) comes from SkipDB, the later of the two starts; end (checked)
         # comes from TheIntroDB, the source-order winner.
@@ -2616,6 +2631,17 @@ def _ref_compose(members, mtype, x, text_start=False):
         pool = _ref_start_pool(confirmed)
         start, end = max(c.start_ms for c in pool), _ref_end(winner, d)
         edge = [c for c in pool if c.start_ms == start]
+        # Under 20 s left of titles season audio hears as 20 s or more, starting over 5 s earlier: its start counts.
+        whole = [
+            c
+            for c in pool
+            if c.source is S.SEASON_AUDIO and _ref_end(c, d) - c.start_ms >= 20_000 and c.start_ms < start - 5_000
+        ]
+        left = Candidate(mtype, start, end, winner.source)
+        if mtype is T.INTRO and end - start < 20_000 and whole and _ref_times_sane(left, x):
+            earliest = min(c.start_ms for c in whole)
+            edge = edge + [c for c in whole if c.start_ms == earliest]
+            start = earliest
     else:
         start, end = winner.start_ms, min(_ref_end(c, d) for c in confirmed)
         edge = [c for c in confirmed if _ref_end(c, d) == end]
