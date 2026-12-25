@@ -1524,15 +1524,8 @@ class TestCrossServerBifReuse:
         assert result.status is MultiServerStatus.PUBLISHED
         statuses = {p.server_id: p.status for p in result.publishers}
         assert statuses["jelly-1"] is PublisherStatus.PUBLISHED
-        # Emby's existing output exists on disk so the publisher takes
-        # the skip path. Pre-fix this returned PUBLISHED_PENDING_REGISTRATION
-        # — but Emby's resolver hard-codes ``None`` so PENDING was
-        # unsatisfiable and the chain exhausted at attempt 5 (live
-        # regression ``retry-3d1cfc6394a78c5a`` 2026-05-10). Path-based
-        # ``/Library/Media/Updated`` IS Emby's registration mechanism
-        # and runs on every dispatch, so SKIPPED_OUTPUT_EXISTS is the
-        # correct terminal state — there's nothing useful left for a
-        # retry to do.
+        # Emby's output is already on disk and Emby is never asked for an item id, so there is nothing a retry could
+        # register: the path-based /Library/Media/Updated nudge runs on every dispatch.
         assert statuses["emby-1"] is PublisherStatus.SKIPPED_OUTPUT_EXISTS
 
     def test_single_publisher_does_not_attempt_bif_reuse(self, mock_config_for_processing, tmp_path):
@@ -2944,7 +2937,7 @@ class TestGpuHandOffAnnouncementNamesItsCause:
             logger.remove(sink)
         (announced,) = [line for line in lines if said[0] in line]
         assert all(fragment in announced for fragment in said) and str(media_file) in announced, announced
-        # The worker says where the file goes next: another GPU, or its CPU (#424).
+        # The worker says where the file goes next: another GPU, or its CPU.
         assert "CPU" not in announced.replace("the CPU run too", ""), announced
         if not_said:
             assert not_said not in announced
@@ -3444,7 +3437,7 @@ class TestPlexBundleNeedsNoNote:
 
     @pytest.mark.parametrize("existing", [False, True], ids=["new", "replaced"])
     def test_replacing_a_plex_preview_warns_that_plex_may_need_a_restart(self, tmp_path, loguru_caplog, existing):
-        """Plex keeps a viewed preview's frame layout in memory and never re-reads a rewritten file (#414)."""
+        """Plex keeps a viewed preview's frame layout in memory and never re-reads a rewritten file."""
         from media_preview_generator.output import PlexBundleAdapter
         from media_preview_generator.processing.multi_server import _publish_one
 
