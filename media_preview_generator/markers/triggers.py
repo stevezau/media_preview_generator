@@ -60,7 +60,7 @@ def markers_enabled_anywhere() -> bool:
     """
     for entry in get_settings_manager().get("media_servers") or []:
         if isinstance(entry, dict) and entry.get("enabled", True):
-            if load_server(entry.get("markers"), str(entry.get("type") or "").lower()).enabled:
+            if load_server(entry.get("markers"), str(entry.get("type") or "")).enabled:
                 return True
     return False
 

@@ -222,6 +222,12 @@ class TestValidateServer:
     def test_keeps_server_markers_follows_each_vendors_setting(self, server_type, raw, keeps):
         assert ms.load_server({"enabled": True, **raw}, server_type).keeps_server_markers is keeps
 
+    def test_load_server_reads_the_stored_server_type_in_any_case(self):
+        raw = {"enabled": True, "plex": {"db_write_confirmed_at": None}}
+        # Plex needs the database-write confirmation, however settings.json spells its type.
+        assert ms.load_server(raw, " Plex ").enabled is False
+        assert ms.load_server(raw, "Jellyfin").enabled is True
+
     def test_rejects_bad_on_plex_redetect(self):
         raw = {"plex": {"on_plex_redetect": "sometimes"}}
         block, err = ms.validate_server(raw, "plex")

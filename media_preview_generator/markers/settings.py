@@ -600,7 +600,7 @@ def load_server(raw: object, server_type: str) -> ServerMarkersSettings:
     Args:
         raw: The stored ``media_servers[].markers`` value (any shape; ``None`` for a server added
             before this field existed).
-        server_type: ``plex``, ``emby`` or ``jellyfin``.
+        server_type: ``plex``, ``emby`` or ``jellyfin``, in any case (settings.json is read as stored).
 
     Returns:
         A :class:`ServerMarkersSettings`. Falls back to :func:`default_server_markers` — i.e.
@@ -608,6 +608,7 @@ def load_server(raw: object, server_type: str) -> ServerMarkersSettings:
         Plex block with ``enabled: true`` but no confirmation) when invalid. A Plex server keeps its Plex database node
         even then: the other features that write Plex's database go through it as well.
     """
+    server_type = server_type.strip().lower()
     block, err = validate_server(raw, server_type, raw)
     if err or block is None:
         if err:
