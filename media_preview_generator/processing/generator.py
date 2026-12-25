@@ -43,7 +43,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator, Sequence
 from enum import Enum
-from typing import Any, NamedTuple, Protocol
+from typing import Any, NamedTuple
 
 from loguru import logger
 
@@ -3389,13 +3389,6 @@ def _keep_owner_and_mode(new_file: str, replaced_file: str) -> None:
             os.chown(new_file, -1, replaced.st_gid)
 
 
-class BifConfig(Protocol):
-    """The config fields ``generate_bif`` reads; a full :class:`Config` or a small shim both qualify."""
-
-    plex_bif_frame_interval: int
-    server_display_name: str | None
-
-
 @contextlib.contextmanager
 def _reading_thumbnails(path: str, images_path: str) -> Iterator[None]:
     """Say once why a thumbnail, or their folder, can't be read; the error still reaches the caller."""
@@ -3415,8 +3408,9 @@ def _reading_thumbnails(path: str, images_path: str) -> Iterator[None]:
 def generate_bif(
     bif_filename: str,
     images_path: str,
-    config: BifConfig,
     *,
+    frame_interval: int,
+    server_display_name: str | None = None,
     before_publish: Callable[[], None] | None = None,
 ) -> None:
     """Build a .bif file from thumbnail images.
@@ -3424,7 +3418,8 @@ def generate_bif(
     Args:
         bif_filename: Path to output .bif file
         images_path: Directory containing .jpg thumbnail images
-        config: Configuration object
+        frame_interval: Seconds between thumbnails.
+        server_display_name: The server the preview is for, named in the log line.
         before_publish: Optional source-stability check run after packing,
             immediately before replacement. Raising preserves the old BIF.
 
@@ -3455,7 +3450,7 @@ def generate_bif(
             array.array("B", magic).tofile(f)
             f.write(struct.pack("<I", version))
             f.write(struct.pack("<I", len(images)))
-            f.write(struct.pack("<I", 1000 * config.plex_bif_frame_interval))
+            f.write(struct.pack("<I", 1000 * frame_interval))
             array.array("B", [0x00 for x in range(20, 64)]).tofile(f)
 
             bif_table_size = 8 + (8 * len(images))
@@ -3497,5 +3492,5 @@ def generate_bif(
             os.remove(tmp_filename)
         raise
     # Server context — destination path encodes the server but the log is silent on it.
-    _bif_server_prefix = f"[{config.server_display_name}] " if getattr(config, "server_display_name", None) else ""
+    _bif_server_prefix = f"[{server_display_name}] " if server_display_name else ""
     logger.info("{}Wrote preview file {} ({} thumbnails)", _bif_server_prefix, bif_filename, len(images))

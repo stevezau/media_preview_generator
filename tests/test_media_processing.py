@@ -236,7 +236,7 @@ def generate(
 class TestBIFGeneration:
     """Test BIF file generation."""
 
-    def test_generate_bif_creates_valid_structure(self, temp_dir, mock_config):
+    def test_generate_bif_creates_valid_structure(self, temp_dir):
         """Test that BIF file has correct binary structure."""
         # Create test thumbnails
         for i in range(3):
@@ -247,7 +247,7 @@ class TestBIFGeneration:
 
         # Generate BIF
         bif_path = os.path.join(temp_dir, "test.bif")
-        generate_bif(bif_path, temp_dir, mock_config)
+        generate_bif(bif_path, temp_dir, frame_interval=5)
 
         # Verify BIF file exists
         assert os.path.exists(bif_path)
@@ -269,7 +269,7 @@ class TestBIFGeneration:
             frame_interval = struct.unpack("<I", f.read(4))[0]
             assert frame_interval == 5000
 
-    def test_generate_bif_index_table(self, temp_dir, mock_config):
+    def test_generate_bif_index_table(self, temp_dir):
         """Test that BIF index table has correct offsets."""
         # Create thumbnails with known sizes
         thumbnail_sizes = []
@@ -282,7 +282,7 @@ class TestBIFGeneration:
             thumbnail_sizes.append(len(data))
 
         bif_path = os.path.join(temp_dir, "test.bif")
-        generate_bif(bif_path, temp_dir, mock_config)
+        generate_bif(bif_path, temp_dir, frame_interval=5)
 
         # Verify index table
         with open(bif_path, "rb") as f:
@@ -304,7 +304,7 @@ class TestBIFGeneration:
             assert end_ts == 0xFFFFFFFF
             assert end_offset == expected_offset
 
-    def test_generate_bif_embedded_images(self, temp_dir, mock_config):
+    def test_generate_bif_embedded_images(self, temp_dir):
         """Test that actual image data is embedded in BIF."""
         # Create thumbnail with recognizable content
         test_data = b"\xff\xd8\xff" + b"TEST_IMAGE_DATA_12345"
@@ -313,7 +313,7 @@ class TestBIFGeneration:
             f.write(test_data)
 
         bif_path = os.path.join(temp_dir, "test.bif")
-        generate_bif(bif_path, temp_dir, mock_config)
+        generate_bif(bif_path, temp_dir, frame_interval=5)
 
         # Verify image data is embedded
         with open(bif_path, "rb") as f:
@@ -321,25 +321,22 @@ class TestBIFGeneration:
             assert b"TEST_IMAGE_DATA_12345" in content
             assert test_data in content
 
-    def test_generate_bif_empty_directory(self, temp_dir, mock_config):
+    def test_generate_bif_empty_directory(self, temp_dir):
         """No thumbnails, no BIF: Plex and Emby would take an empty one as a finished preview."""
         bif_path = os.path.join(temp_dir, "empty.bif")
         with pytest.raises(ValueError, match="no thumbnails"):
-            generate_bif(bif_path, temp_dir, mock_config)
+            generate_bif(bif_path, temp_dir, frame_interval=5)
 
         assert not os.path.exists(bif_path)
 
-    def test_generate_bif_frame_interval(self, temp_dir, mock_config):
+    def test_generate_bif_frame_interval(self, temp_dir):
         """Test that frame interval is correctly converted to milliseconds."""
-        # Test with 10 second interval
-        mock_config.plex_bif_frame_interval = 10
-
         img_path = os.path.join(temp_dir, "0000000000.jpg")
         with open(img_path, "wb") as f:
             f.write(b"\xff\xd8\xff")
 
         bif_path = os.path.join(temp_dir, "test.bif")
-        generate_bif(bif_path, temp_dir, mock_config)
+        generate_bif(bif_path, temp_dir, frame_interval=10)
 
         with open(bif_path, "rb") as f:
             f.seek(16)  # Skip magic + version + count

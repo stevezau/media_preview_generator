@@ -111,7 +111,8 @@ class PlexBundleAdapter(OutputAdapter):
             generate_bif(
                 str(index_bif),
                 str(bundle.frame_dir),
-                BifIntervalConfig(self._frame_interval, server_display_name=bundle.server_display_name),
+                frame_interval=self._frame_interval,
+                server_display_name=bundle.server_display_name,
                 before_publish=lambda: self._validate_source(bundle),
             )
         except OSError as exc:
@@ -150,18 +151,3 @@ class PlexBundleAdapter(OutputAdapter):
             get_source_fingerprint(bundle.canonical_path), bundle.source_fingerprint
         ):
             raise SourceFileChangedError(f"Media source changed before publishing: {bundle.canonical_path}")
-
-
-class BifIntervalConfig:
-    """Minimal shim exposing :attr:`plex_bif_frame_interval` for ``generate_bif``.
-
-    ``generate_bif`` consumes only ``plex_bif_frame_interval`` and (optionally)
-    ``server_display_name`` from its config parameter; rather than passing a
-    full :class:`Config` object we hand it this tiny adapter so the BIF
-    packing helper can be reused without forcing callers to materialise an
-    entire config.
-    """
-
-    def __init__(self, frame_interval: int, *, server_display_name: str | None = None) -> None:
-        self.plex_bif_frame_interval = int(frame_interval)
-        self.server_display_name = server_display_name

@@ -101,7 +101,6 @@ class EmbyBifAdapter(OutputAdapter):
             raise ValueError("EmbyBifAdapter.publish requires at least one output path")
 
         from ..processing.generator import generate_bif
-        from .plex_bundle import BifIntervalConfig
 
         sidecar = output_paths[0]
         # The media folder normally exists, so mkdir succeeds even on a
@@ -111,7 +110,8 @@ class EmbyBifAdapter(OutputAdapter):
             generate_bif(
                 str(sidecar),
                 str(bundle.frame_dir),
-                BifIntervalConfig(self._frame_interval, server_display_name=bundle.server_display_name),
+                frame_interval=self._frame_interval,
+                server_display_name=bundle.server_display_name,
             )
         except OSError as exc:
             if failed_writing(exc, sidecar):

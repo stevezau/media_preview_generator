@@ -7,7 +7,6 @@ import errno
 import os
 import time
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -305,10 +304,9 @@ def _unique_temp_name(sidecar: Path, scratch: Path) -> str:
         staged.append(source)
         raise OSError("stopped before the rename")
 
-    config = SimpleNamespace(plex_bif_frame_interval=10, server_display_name=None)
     with patch.object(os, "replace", side_effect=stop_at_the_rename), pytest.raises(OSError, match="stopped"):
         # The staged name depends on the sidecar's file name only, so a scratch folder gives the same one.
-        generate_bif(str(frames / sidecar.name), str(frames), config)
+        generate_bif(str(frames / sidecar.name), str(frames), frame_interval=10)
     return os.path.basename(staged[0])
 
 
