@@ -2529,6 +2529,31 @@ def _ref_agreeing_sets(cands, x):
     return sorted(sets, key=lambda s: min(_ref_value(c, d) for c in s))
 
 
+def _ref_start_pool(confirmed):
+    """The candidates an intro's or recap's start is picked from."""
+    # Season audio one other episode supports doesn't set the start when an agreeing non-server answer of another
+    # group starts more than 15 s before it: it may be only part of the opening.
+    partial = [
+        c
+        for c in confirmed
+        if c.source is S.SEASON_AUDIO
+        and c.origin.split("/")[0] == "1"
+        and any(
+            o.source not in _REF_SERVER and _ref_group(o) != _ref_group(c) and c.start_ms - o.start_ms > 15_000
+            for o in confirmed
+        )
+    ]
+    pool = [c for c in confirmed if c not in partial] or confirmed
+    # A start nobody else has within 5 s gives way to one somebody has. An importer's copy doesn't back its source.
+    backed = []
+    for one, other in itertools.permutations(pool, 2):
+        is_copy = S.SERVER_MARKERS_IMPORTED in (one.source, other.source) and _ref_group(one) == _ref_group(other)
+        if one.source != other.source and abs(one.start_ms - other.start_ms) <= 5_000 and not is_copy:
+            backed.append(one)
+    pool = backed or pool
+    return pool
+
+
 def _ref_compose(members, mtype, x, text_start=False):
     d = x.duration_ms
     confirmed = [c for c in members if any(_ref_group(o) != _ref_group(c) and _ref_agree(c, o, d) for o in members)]
@@ -2559,26 +2584,7 @@ def _ref_compose(members, mtype, x, text_start=False):
         ):
             winner = text
     if mtype in _REF_START_TYPES:
-        # Season audio one other episode supports doesn't set the start when an agreeing non-server answer of another
-        # group starts more than 15 s before it: it may be only part of the opening.
-        partial = [
-            c
-            for c in confirmed
-            if c.source is S.SEASON_AUDIO
-            and c.origin.split("/")[0] == "1"
-            and any(
-                o.source not in _REF_SERVER and _ref_group(o) != _ref_group(c) and c.start_ms - o.start_ms > 15_000
-                for o in confirmed
-            )
-        ]
-        pool = [c for c in confirmed if c not in partial] or confirmed
-        # A start nobody else has within 5 s gives way to one somebody has. An importer's copy doesn't back its source.
-        backed = []
-        for one, other in itertools.permutations(pool, 2):
-            is_copy = S.SERVER_MARKERS_IMPORTED in (one.source, other.source) and _ref_group(one) == _ref_group(other)
-            if one.source != other.source and abs(one.start_ms - other.start_ms) <= 5_000 and not is_copy:
-                backed.append(one)
-        pool = backed or pool
+        pool = _ref_start_pool(confirmed)
         start, end = max(c.start_ms for c in pool), _ref_end(winner, d)
         edge = [c for c in pool if c.start_ms == start]
     else:
@@ -3092,7 +3098,8 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
         if not overruled and len({_ref_group(c) for c in backing}) >= (1 if suspect else 2):
             chapter = result
             everyone = {S.CHAPTERS, *(c.source for c in backing)}
-            shorter, other = _ref_shorter(mtype, _ref_marker_value(chapter), backing, x, everyone)
+            chosen_and_backing = _ref_start_pool([chosen, *backing]) if mtype in _REF_START_TYPES else backing
+            shorter, other = _ref_shorter(mtype, _ref_marker_value(chapter), chosen_and_backing, x, everyone)
             own_other = chapter.start_ms if mtype in _REF_START_TYPES else chapter.end_ms
             if (other > own_other) if mtype in _REF_START_TYPES else (other < own_other):
                 # A safer edge that leaves too little keeps the chapter's own edges, uncredited.
@@ -5865,6 +5872,33 @@ class TestAPartialSeasonMatchDoesntSetTheStart:
         ]
         d = decide(cands, ctx(), {})[T.INTRO]
         assert the_marker(d).start_ms == 63_406  # SkipDB starts only 3.4 s earlier; the server's marker never counts
+
+
+class TestAChapterThatAgreesDoesntLoosenTheStart:
+    """The chapter is one of the answers the start is picked from, under the same two rules (rule 4)."""
+
+    CHAPTER = {(64_000, 160_000): (60_000, 160_000), (5_000, 112_000): (5_000, 112_000)}
+
+    @pytest.mark.parametrize(
+        ("cands", "span"),
+        [
+            (
+                [
+                    intro(S.INTRODB, 93_000, 161_000),
+                    intro(S.SKIPDB, 60_000, 160_000),
+                    intro(S.SEASON_AUDIO, 64_000, 159_000, "8/9"),
+                ],
+                (64_000, 160_000),
+            ),
+            ([intro(S.INTRODB, 5_000, 112_000), intro(S.SEASON_AUDIO, 63_000, 112_000, "1/2")], (5_000, 112_000)),
+        ],
+        ids=["a-start-one-source-has", "a-part-two-episodes-share"],
+    )
+    def test_an_agreeing_chapter_never_makes_the_start_later(self, cands, span):
+        chapter = intro(S.CHAPTERS, *self.CHAPTER[span])
+        d = decide([chapter, *cands], ctx(), {})[T.INTRO]
+        assert d.status is DecisionStatus.DECIDED
+        assert (the_marker(d).start_ms, the_marker(d).end_ms) == span
 
 
 class TestSupportOfASeasonAudioAnswer:

@@ -1198,6 +1198,15 @@ def _backed_starts(suppliers: list[Candidate]) -> list[Candidate]:
     return [c for c in suppliers if any(backs(o, c) for o in suppliers)] or suppliers
 
 
+def _edge_pool(mtype: MarkerType, confirmed: list[Candidate]) -> list[Candidate]:
+    """The candidates of ``confirmed`` whose unchecked edge may be taken. An intro's or recap's start comes from none
+    that may be only part of the opening (:func:`_partial_season_match`) and, where one is, from one another source
+    backs (:func:`_backed_starts`); credits and previews take any."""
+    if mtype not in _START_SEGMENTS:
+        return confirmed
+    return _backed_starts([c for c in confirmed if not _partial_season_match(c, confirmed)] or confirmed)
+
+
 def _edges(mtype: MarkerType, checked: int, other: int) -> tuple[int, int]:
     """(start_ms, end_ms) from the checked edge and the unchecked edge."""
     return (other, checked) if mtype in _START_SEGMENTS else (checked, other)
@@ -1254,10 +1263,7 @@ def _compose_cluster(
         text = min((c for c in confirmed_non_server if c.source is Source.CREDITS_TEXT), key=rank, default=None)
         if text is not None and _text_starts_over(text, winner, ctx):
             winner = text
-    edge_pool = confirmed
-    if mtype in _START_SEGMENTS:
-        edge_pool = _backed_starts([c for c in confirmed if not _partial_season_match(c, confirmed)] or confirmed)
-    other_edge, edge_suppliers = _safer_other_edge(mtype, edge_pool, ctx)
+    other_edge, edge_suppliers = _safer_other_edge(mtype, _edge_pool(mtype, confirmed), ctx)
     agreeing_with_winner = [c for c in confirmed if _agree(winner, c, ctx.duration_ms)]
     sources = {c.source for c in [winner, *edge_suppliers, *agreeing_with_winner]}
     return _composed_marker(mtype, _agree_value(winner, ctx.duration_ms), other_edge, sources, ctx), winner
@@ -1362,8 +1368,8 @@ def _decide_from_chapters(
     """Accept the first intro/recap or last credits/preview chapter unless agreeing sources contradict it.
 
     When >= 2 independent non-chapter groups agree with the chapter's checked edge, and the safer
-    unchecked edge across those agreeing candidates (server markers included: they may shorten the
-    skip) is safer than the chapter's own, it replaces the chapter's; decided_by then adds every
+    unchecked edge across the chapter and those agreeing candidates (:func:`_edge_pool`; server markers included: they
+    may shorten the skip) is safer than the chapter's own, it replaces the chapter's; decided_by then adds every
     agreeing source. A replacement that fails sanity leaves the chapter's own edges.
 
     An intro chapter longer than the season's limit (``ctx.intro_chapter_limit_ms``) needs one agreeing group instead
@@ -1421,7 +1427,7 @@ def _decide_from_chapters(
     if suspect and all(c.source in SERVER_SOURCES for c in agreeing):
         return _no_evidence(mtype, chapter_marker, LONG_INTRO_CHAPTER_REASON)
     if len({_group(c) for c in agreeing}) >= (1 if suspect else 2):
-        other_edge, _ = _safer_other_edge(mtype, agreeing, ctx)
+        other_edge, _ = _safer_other_edge(mtype, _edge_pool(mtype, [chosen, *agreeing]), ctx)
         if mtype in _START_SEGMENTS:
             safer = other_edge > chapter_marker.start_ms
         else:
