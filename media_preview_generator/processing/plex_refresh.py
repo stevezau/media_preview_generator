@@ -209,7 +209,7 @@ class PlexRefreshQueue:
             except Exception as exc:
                 answered.discard(request.server.id)
                 logger.warning(
-                    "Previews saved for {}, but {} could not be notified: {}. Plex can activate them on a later analyze.",
+                    "Previews saved for {}, but {} could not be notified: {}. Plex can activate them on a later Analyze.",
                     request.canonical_path,
                     request.server.name,
                     exc,

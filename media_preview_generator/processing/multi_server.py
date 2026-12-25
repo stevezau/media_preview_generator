@@ -1206,7 +1206,7 @@ def _summarise_results(results: list[PublisherResult], status: MultiServerStatus
         return f"Already up to date on {n} {word}"
     if status is MultiServerStatus.SKIPPED_NOT_INDEXED:
         # The server may list the file without having scanned it yet, so "indexing" would mislead.
-        return f"Waiting for {n} {word} to scan and analyze the file"
+        return f"Waiting for {n} {word} to scan and analyse the file"
     if status is MultiServerStatus.FAILED:
         return f"Failed on {n} {word}"
     return ""
@@ -2632,7 +2632,7 @@ def process_canonical_path(
                 if not refreshed:
                     outcome = ChapterOutcome(
                         "waiting",
-                        message="Waiting for Plex to analyze the file before adding chapter thumbnails",
+                        message="Waiting for Plex to analyse the file before adding chapter thumbnails",
                         retryable=True,
                     )
                 else:
