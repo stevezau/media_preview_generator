@@ -2432,16 +2432,14 @@
         const actionsObj = check.actions || {};
         const hasFixAction = !!(actionsObj.enable || actionsObj.disable);
         const vendorLabel = serverTypeName(serverType) || 'server admin';
-        // check.fix_where is an explicit hint from the backend (readiness.py) for rows whose fix happens
-        // somewhere other than the vendor's own admin UI — today only the Plex database node's rows: 'agent' on
-        // the node's machine, 'app' in this app (the Nodes page or Edit → Connection). Reading this off the row id
-        // would drift the moment a new node-fixed row shipped without updating this list.
+        // check.fix_where is the backend's hint for a row that is fixed somewhere other than the server's own settings:
+        // 'agent' on the Plex database node's machine, 'app' in this app.
         const manualBadgeText = check.fix_where === 'agent' ? 'Fix on the node'
             : check.fix_where === 'app' ? 'Fix in this app' : `Change in ${vendorLabel}`;
         const manualBadgeTitle = check.fix_where === 'agent'
             ? "This app can't change this. Fix it on the machine running the Plex database node."
             : check.fix_where === 'app'
-                ? 'Nothing is sent to the Plex database node until this is fixed here. Follow the instructions below.'
+                ? `This isn't changed in ${vendorLabel}. Follow the instructions below.`
                 : `This app can't change this. Open ${vendorLabel} and follow the instructions below.`;
         let tone = '';
         let tierBadge;
@@ -2466,11 +2464,11 @@
         const row = health.checkRow(check, { tone, badge: tierBadge });
         const main = row.querySelector('.rd-main');
         const acts = row.querySelector('.rd-acts');
-        if (check.help_url === '/settings#section-workers') {
+        if (typeof check.help_url === 'string' && check.help_url.startsWith('/')) {
             const help = document.createElement('a');
             help.href = check.help_url;
             help.className = 'd-inline-block mt-1';
-            help.textContent = check.help_label || 'Configure CPU workers';
+            help.textContent = check.help_label || 'Open';
             main.appendChild(help);
         }
 
@@ -2480,17 +2478,7 @@
         // The fix is the filled button; the opposite is a low-emphasis outline; passing rows hide the fix (no-op)
         // and keep only the opt-out as a quiet outline.
         const actions = check.actions || {};
-        // ``check.fix_action`` is an explicit hint from the backend
-        // (string: "enable" or "disable") that names which action key
-        // is the recommended fix. Required for rows whose ``recommended``
-        // is a descriptive string (e.g. the scheduled-trickplay row's
-        // "disabled (Bridge plugin handles registration)") because the
-        // boolean fallback below treats any truthy ``recommended`` as
-        // "enable" and would pick the wrong action — silently doing the
-        // OPPOSITE of what the row recommends.
-        const fixDir = (typeof check.fix_action === 'string' && (check.fix_action === 'enable' || check.fix_action === 'disable'))
-            ? check.fix_action
-            : (check.recommended ? 'enable' : 'disable');
+        const fixDir = _fixDirection(check);
         const breakDir = fixDir === 'enable' ? 'disable' : 'enable';
         const fixAction = actions[fixDir];
         const breakAction = actions[breakDir];
@@ -2936,62 +2924,27 @@
         return null;
     }
 
-    // Pick which of (enable | disable) is the "fix" for this check —
-    // i.e. the action whose post-condition matches check.recommended.
-    // Falls back to whichever single action exists when there's no
-    // boolean target (install_plugin / sync_trickplay_options).
-    //
-    // The fix-direction matters: getting it backwards on Plex's BIF
-    // generation rows would TURN ON Plex's own preview generation
-    // (the opposite of what the user clicked "Fix" for) and silently
-    // burn duplicate CPU on every library scan.
-    function _pickFixAction(check) {
-        const a = check.actions || {};
-        // Explicit backend hint wins. Required for rows where
-        // ``recommended`` is a descriptive string (e.g. the
-        // scheduled-trickplay row) and the boolean fallback would
-        // pick the wrong direction. Same hint that ``_renderCheckRow``
-        // reads so the per-row "Apply recommended" button and the
-        // bulk "Apply all" button always agree.
-        if (typeof check.fix_action === 'string' && a[check.fix_action]) {
-            return a[check.fix_action];
-        }
-        // Boolean-recommended fallback for legacy rows (apply_flag,
-        // set_vendor_extraction). args.value covers apply_flag;
-        // args.scan_extraction covers set_vendor_extraction.
-        const direction = check.recommended ? 'enable' : 'disable';
-        const matched = a[direction];
-        if (matched) {
-            const args = matched.args || {};
-            if (args.value !== undefined && args.value === check.recommended) return matched;
-            if (args.scan_extraction !== undefined && args.scan_extraction === check.recommended) return matched;
-            // No discriminating arg — assume convention holds (enable
-            // moves toward "more on / installed", disable the opposite).
-            return matched;
-        }
-        // Single-direction actions (install_plugin etc.) have no opposite.
-        return a.enable || a.disable || null;
+    // 'enable' or 'disable': the action that puts a check right. `fix_action` names it where `recommended` is a
+    // description; otherwise a truthy `recommended` means enable. Getting it backwards would turn on the very thing
+    // the row asks to turn off.
+    function _fixDirection(check) {
+        if (check.fix_action === 'enable' || check.fix_action === 'disable') return check.fix_action;
+        return check.recommended ? 'enable' : 'disable';
     }
 
-    // Walk every section's checks and assemble a fix plan ordered for
-    // execution. Items are scoped to:
-    //   'critical' — only severity=critical failing checks
-    //   'all'      — every failing check that has an automatic fix
-    //
-    // Manual rows (no enable/disable action — version upgrades,
-    // skipped custom-agent libraries) are excluded — they need user
-    // intervention outside this app.
+    // The changes the bulk buttons make, in section order: what Must fix and Recommended list ('all') or Must fix only
+    // ('critical'). Rows without a fix need the user to act outside this app.
     function _buildFixPlan(sections, scope) {
+        const { mustFix, recommended } = health.splitChecks(sections);
+        const listed = scope === 'critical' ? mustFix : [...mustFix, ...recommended];
+        const wanted = new Set(listed.map((item) => item.check));
         const plan = [];
         for (const section of sections || []) {
             for (const check of (section.checks || [])) {
-                if (check.ok !== false) continue;
-                if (scope === 'critical' && check.severity !== 'critical') continue;
-                // ``bulk: false``: a fix whose reach goes beyond its row
-                // (Plex's server-wide Never) is only applied from its own
-                // button, after its own confirmation.
-                if (check.bulk === false) continue;
-                const fixAction = _pickFixAction(check);
+                // ``bulk: false``: a fix whose reach goes beyond its row (Plex's server-wide Never) is only applied
+                // from its own button, after its own confirmation.
+                if (!wanted.has(check) || check.bulk === false) continue;
+                const fixAction = (check.actions || {})[_fixDirection(check)];
                 if (!fixAction) continue;
                 plan.push({
                     check,
@@ -3046,6 +2999,10 @@
         }
         applyBtn.disabled = false;
         applyBtn.innerHTML = `<i class="bi bi-magic me-1"></i>Apply ${plan.length}`;
+        if (cancelBtn) {
+            cancelBtn.disabled = false;
+            cancelBtn.textContent = 'Cancel';
+        }
 
         const modal = window.bootstrap && window.bootstrap.Modal
             ? window.bootstrap.Modal.getOrCreateInstance(modalEl)
