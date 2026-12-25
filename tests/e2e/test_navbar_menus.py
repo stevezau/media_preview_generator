@@ -329,12 +329,14 @@ class TestDesktopHover:
         _expect_open(nav_page, name)
         assert nav_page.url == url
 
-    def test_the_settings_list_is_in_two_named_groups(self, nav_page: Page, app_url: str) -> None:
+    def test_the_settings_list_is_in_the_sidebars_named_groups(self, nav_page: Page, app_url: str) -> None:
         _open(nav_page, app_url)
 
         nav_page.locator(MENUS["settings"]["toggle"]).hover()
 
-        expect(nav_page.locator(f"{MENUS['settings']['list']} .dropdown-header")).to_have_text(["Processing", "System"])
+        expect(nav_page.locator(f"{MENUS['settings']['list']} .dropdown-header")).to_have_text(
+            ["Run", "System", "Info"]
+        )
 
 
 @pytest.mark.e2e
