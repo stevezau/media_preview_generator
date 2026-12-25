@@ -188,6 +188,11 @@ ignore_missing_imports = true
 warn_unused_ignores = false
 show_error_codes = true
 
+[[tool.mypy.overrides]]
+# Fully annotated, so held there: mypy skips the body of a function with no annotations.
+module = "media_preview_generator.jobs.*"
+disallow_untyped_defs = true
+
 [tool.ruff]
 line-length = 120
 target-version = "py311"
