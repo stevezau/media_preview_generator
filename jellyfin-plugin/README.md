@@ -12,7 +12,7 @@ Needs Jellyfin 10.11 or 12.0.
 
 ## Why it exists
 
-Jellyfin registers new trickplay only through the per-library "Extract trickplay images during library scan" setting. If you turn that off because an external tool makes the tiles, Jellyfin doesn't see the tiles on disk and the player can't show them. This plugin gives the tool an HTTP endpoint that registers the tiles with Jellyfin directly.
+Jellyfin registers new trickplay only through the per-library "Extract trickplay images during the library scan" setting. If you turn that off because an external tool makes the tiles, Jellyfin doesn't see the tiles on disk and the player can't show them. This plugin gives the tool an HTTP endpoint that registers the tiles with Jellyfin directly.
 
 Jellyfin's `/MediaSegments` endpoint is read-only, and it serves only segments from a registered segment provider. This plugin stores the markers you push and registers a segment provider named **Media Preview Bridge** that hands them to Jellyfin. The markers show up straight away and survive library scans, metadata refreshes, restarts and the Media Segment Scan task.
 
