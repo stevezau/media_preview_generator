@@ -823,6 +823,11 @@ def create_app(config_dir: str | None = None) -> Flask:
 
     run_migrations(sm)
 
+    # An install set up by environment variables or by hand has no flag. Saved here, so deleting its last server or
+    # running setup again can't open the app to anyone.
+    if not sm.load_failed and not sm.get("setup_complete") and sm.is_setup_complete():
+        sm.set("setup_complete", True)
+
     try:
         from ..results_versions.state import sync_versions
 
