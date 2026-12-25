@@ -8,12 +8,9 @@ import hmac
 import json
 import logging  # stdlib logging only — required to mute werkzeug's own logger; app code must use loguru
 import os
-import re
 import secrets
-from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import Flask, abort, jsonify, redirect, render_template, request, url_for
@@ -107,50 +104,28 @@ def run_scheduled_job(
     start_new_job(job.id, job_config)
 
 
-def get_cors_origins() -> str | list[str] | None:
-    """The other web addresses ``CORS_ORIGINS`` lets read this app and receive its live updates.
+def get_cors_origins() -> tuple[str | list[str], bool]:
+    """Get CORS allowed origins from environment.
 
-    The web UI is served by this app itself, so it needs none.
+    Defaults to ``"*"`` (allow all) because this tool is typically accessed
+    over a LAN via IP address, Docker bridge, or hostname — not just
+    ``localhost``. Restricting to ``localhost`` breaks WebSocket upgrades
+    from any other origin and causes SocketIO 400 errors.
+
+    Set ``CORS_ORIGINS`` to a comma-separated list to lock it down, e.g.
+    ``CORS_ORIGINS=http://192.168.1.10:8080,http://mynas:8080``.
 
     Returns:
-        ``"*"`` for any address, the list of origins (Socket.IO and flask-cors each read a plain string as one
-        origin, so a comma-separated string would match nothing), or None when the variable is unset or blank.
+        Tuple of ``(origins, is_default_wildcard)``. ``origins`` is ``"*"`` or
+        the list of origins; Socket.IO and flask-cors each read a plain string
+        as one origin, so a comma-separated string would match nothing. The
+        second field is ``True`` when the wide-open default is in use; callers
+        should warn.
     """
     explicit = [origin.strip() for origin in os.environ.get("CORS_ORIGINS", "").split(",") if origin.strip()]
-    if not explicit:
-        return None
-    return "*" if "*" in explicit else explicit
-
-
-def _host_without_default_port(netloc: str) -> str:
-    """A ``Host`` header or an origin's host part, comparable whichever way its default port was written."""
-    return re.sub(r":(80|443)$", "", netloc.strip().lower())
-
-
-def socket_origin_check(cors_origins: str | list[str] | None) -> Callable[[str | None, dict], bool]:
-    """The check Socket.IO runs on a connection's ``Origin``: this app's own address, or one ``CORS_ORIGINS`` lists.
-
-    "This app's own address" is the ``Host`` or ``X-Forwarded-Host`` of the request. Schemes aren't compared: behind a
-    proxy that doesn't send ``X-Forwarded-Proto`` the page's https would never match the http this app sees. Socket.IO
-    runs before ProxyFix, so both headers are read as sent.
-
-    Args:
-        cors_origins: :func:`get_cors_origins`.
-
-    Returns:
-        ``allowed(origin, environ)``, the form python-engineio calls.
-    """
-
-    def allowed(origin: str | None, environ: dict) -> bool:
-        if not origin:
-            return False
-        if cors_origins == "*" or (cors_origins and origin in cors_origins):
-            return True
-        sent = [environ.get("HTTP_HOST", ""), *environ.get("HTTP_X_FORWARDED_HOST", "").split(",")]
-        host = _host_without_default_port(urlsplit(origin).netloc)
-        return bool(host) and host in {_host_without_default_port(value) for value in sent}
-
-    return allowed
+    if explicit:
+        return ("*" if "*" in explicit else explicit), False
+    return "*", True
 
 
 class TimezoneSettingError(RuntimeError):
@@ -819,16 +794,19 @@ def create_app(config_dir: str | None = None) -> Flask:
     # so request.scheme and request.remote_addr are correct behind nginx/traefik/etc.
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)  # type: ignore[method-assign]  # Werkzeug-documented WSGI wrapping idiom
 
-    # No CORS headers unless asked for: without them a browser lets no other site's page read an answer, including
-    # the ones that need no sign-in (the API before setup is finished, and all of it with AUTH_METHOD=external).
-    cors_origins = get_cors_origins()
-    if cors_origins:
-        CORS(app, origins=cors_origins)
-    if cors_origins == "*":
+    # Get CORS configuration
+    cors_origins, cors_is_default_wildcard = get_cors_origins()
+    if cors_is_default_wildcard:
         logger.warning(
-            "CORS_ORIGINS=* lets a page of any website read this app's live updates and whatever it answers without "
-            "a sign-in. Remove the variable, or list only the addresses that need it."
+            "CORS is allowing all origins ('*'): fine for LAN-only deployments, "
+            "but set CORS_ORIGINS=http://your-host:8080 (comma-separated for "
+            "multiple) when the web UI is reachable from the public internet."
         )
+
+    # Without CORS_ORIGINS a page of any site may read what this app answers without a sign-in: the API before setup is
+    # finished, and all of it with AUTH_METHOD=external. An answer to a request with cookies stays unreadable, because
+    # credentials aren't allowed here, and changes need the CSRF token.
+    CORS(app, origins=cors_origins)
 
     csrf.init_app(app)
 
@@ -848,7 +826,7 @@ def create_app(config_dir: str | None = None) -> Flask:
     socketio.init_app(
         app,
         async_mode="threading",
-        cors_allowed_origins=socket_origin_check(cors_origins),
+        cors_allowed_origins=cors_origins,
         ping_timeout=20,
         ping_interval=10,
         allow_upgrades=False,

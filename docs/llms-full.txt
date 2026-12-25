@@ -4042,7 +4042,7 @@ These are not copied to settings.json and stay in effect:
 | `PUID` | `1000` | User ID (Unraid: `99`). |
 | `PGID` | `1000` | Group ID (Unraid: `100`). |
 | `TZ` | Host | Timezone, for example `America/New_York`. |
-| `CORS_ORIGINS` | empty | Other web addresses allowed to read this app and get its live updates, comma-separated (`*` for any). The web UI needs none. Set it if your reverse proxy passes neither `Host` nor `X-Forwarded-Host` on. |
+| `CORS_ORIGINS` | `*` | Allowed CORS origins, comma-separated. |
 | `HTTPS` | `false` | Marks session cookies secure. Set `true` when the app is served over HTTPS. |
 | `WEB_AUTH_TOKEN` | Auto-generated | A fixed access token. Overrides the token set in the wizard. |
 | `AUTH_METHOD` | `internal` | `proxy` lets your reverse proxy sign users in. `external` turns built-in sign-in off. See [Reverse proxy sign-in](https://mediapreviewgenerator.dev/reference/#reverse-proxy-sign-in-auth_methodproxy) and [External authentication](https://mediapreviewgenerator.dev/reference/#external-authentication-auth_methodexternal). |
