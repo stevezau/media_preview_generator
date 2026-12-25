@@ -27,7 +27,7 @@
 
 .lh-when {
     color: var(--muted);
-    font-size: 0.85rem;
+    font-size: 0.8125rem;
 }
 
 .lh-when b { color: var(--bs-body-color); font-weight: 600; }
@@ -56,7 +56,7 @@
 }
 
 .lh-attn + .lh-attn { margin-top: 0.5rem; }
-.lh-attn-detail { display: block; color: var(--muted); font-size: 0.85rem; margin-top: 0.15rem; max-width: 80ch; }
+.lh-attn-detail { display: block; color: var(--muted); font-size: 0.8125rem; margin-top: 0.15rem; max-width: 80ch; }
 .lh-attn-server { color: var(--muted); }
 
 .lh-legend {
@@ -64,7 +64,7 @@
     flex-wrap: wrap;
     gap: 0.5rem 1.25rem;
     color: var(--muted);
-    font-size: 0.8rem;
+    font-size: 0.8125rem;
 }
 
 .lh-sw {
@@ -93,7 +93,7 @@
 }
 
 .lh-empty { padding: 2rem; text-align: center; }
-.lh-empty h2 { font-size: 1.15rem; }
+.lh-empty h2 { font-size: 1.125rem; }
 .lh-empty p { color: var(--muted); }
 
 .lh-server-h {
@@ -105,8 +105,8 @@
     border-bottom: 1px solid var(--line);
 }
 
-.lh-server-h h2 { font-size: 1.05rem; font-weight: 600; margin: 0; }
-.lh-meta { color: var(--muted); font-size: 0.85rem; }
+.lh-server-h h2 { font-size: 1.0625rem; font-weight: 600; margin: 0; }
+.lh-meta { color: var(--muted); font-size: 0.8125rem; }
 .lh-server-chips { margin-left: auto; display: flex; gap: 0.4rem; flex-wrap: wrap; }
 
 .lh-logo {
@@ -116,7 +116,7 @@
     height: 1.6rem;
     border-radius: var(--radius-xs);
     font-weight: 800;
-    font-size: 0.8rem;
+    font-size: 0.8125rem;
     color: #111;
     background: var(--accent);
 }
@@ -161,7 +161,7 @@
 .lh-table tbody tr:last-child > * { border-bottom: 0; }
 .lh-table td { min-width: 11rem; }
 .lh-lib b { font-weight: 600; }
-.lh-sub { color: var(--muted); font-size: 0.8rem; }
+.lh-sub { color: var(--muted); font-size: 0.8125rem; }
 
 .lh-cell { display: grid; gap: 0.3rem; justify-items: start; }
 .lh-todo {
@@ -173,7 +173,7 @@
 }
 
 .lh-todo .lh-num {
-    font-size: 1.05rem;
+    font-size: 1.0625rem;
     font-weight: 700;
     text-decoration: underline;
     text-decoration-color: var(--line-strong);
@@ -181,23 +181,23 @@
 }
 
 .lh-todo:hover .lh-num { text-decoration-color: currentColor; }
-.lh-todo small { color: var(--muted); font-size: 0.8rem; }
+.lh-todo small { color: var(--muted); font-size: 0.8125rem; }
 .lh-done { color: var(--ok); font-weight: 600; }
-.lh-na { color: var(--faint); font-size: 0.85rem; }
-.lh-err { color: var(--bad); font-size: 0.85rem; }
-.lh-note { color: var(--muted); font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+.lh-na { color: var(--faint); font-size: 0.8125rem; }
+.lh-err { color: var(--bad); font-size: 0.8125rem; }
+.lh-note { color: var(--muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
 
 .lh-warn-note {
     background: none;
     border: 0;
     padding: 0;
     color: var(--warn);
-    font-size: 0.8rem;
+    font-size: 0.8125rem;
     text-decoration: underline;
     text-underline-offset: 3px;
 }
 
-.lh-link { font-size: 0.85rem; }
+.lh-link { font-size: 0.8125rem; }
 
 .lh-bar {
     display: flex;
@@ -222,7 +222,7 @@
 .lh-bar-credits .lh-hatch { background: var(--lh-hatch-intro); }
 .lh-bar-run .lh-fill { background: var(--run); transition: width 0.4s ease; }
 
-.lh-foot { color: var(--muted); font-size: 0.8rem; margin: 0; }
+.lh-foot { color: var(--muted); font-size: 0.8125rem; margin: 0; }
 
 /* File list modal */
 .lh-files { display: grid; }
@@ -238,7 +238,7 @@
 
 .lh-file-text { display: grid; min-width: 0; }
 .lh-file-name { overflow-wrap: anywhere; }
-.lh-file-folder { color: var(--muted); font-size: 0.78rem; overflow-wrap: anywhere; }
+.lh-file-folder { color: var(--muted); font-size: 0.75rem; overflow-wrap: anywhere; }
 .lh-file .lh-link { white-space: nowrap; }
 .lh-confirm-text { margin-right: auto; font-weight: 600; }
 
@@ -267,7 +267,7 @@
         content: attr(data-label);
         display: block;
         color: var(--muted);
-        font-size: 0.7rem;
+        font-size: 0.6875rem;
         text-transform: uppercase;
         letter-spacing: 0.04em;
     }

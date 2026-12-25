@@ -8,7 +8,7 @@
 .nodes-page .pill:is(.ok, .bad, .warn, .role), .nd-modal .pill:is(.ok, .bad, .warn, .role) { border-color: transparent; }
 .nodes-page .pill.role, .nd-modal .pill.role { background: var(--run-soft); color: var(--run); }
 .nodes-page .pill.mono, .nd-modal .pill.mono { font: 600 12px var(--mono); }
-.nd-faint { color: var(--faint); font-size: 12.5px; min-width: 0; }
+.nd-faint { color: var(--faint); font-size: 12px; min-width: 0; }
 .nd-mono { font-family: var(--mono); }
 
 /* ---------- list ------------------------------------------------------------------------------------------- */
@@ -72,7 +72,7 @@
 .nd-health-sum { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .nd-log { margin: 0; min-height: 280px; max-height: 52vh; overflow: auto; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--inset); font: 12px/1.5 var(--mono); color: var(--bs-body-color); white-space: pre-wrap; overflow-wrap: anywhere; }
 .nd-gpus { display: grid; gap: 8px; }
-.nd-gpu { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-ctl); background: var(--inset); font-size: 13.5px; }
+.nd-gpu { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-ctl); background: var(--inset); font-size: 13px; }
 .nd-gpu b { min-width: 0; }
 
 /* ---------- path mappings + Test access ---------------------------------------------------------------------- */
@@ -104,7 +104,7 @@ details.nd-note { display: block; }
 details.nd-note summary { display: flex; align-items: baseline; gap: 8px; cursor: pointer; }
 details.nd-note ul { margin: 8px 0; padding-left: 22px; display: grid; gap: 4px; }
 #nodeHealthBody .nd-note { margin-bottom: 12px; }
-.nd-diff { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font: 12.5px var(--mono); }
+.nd-diff { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font: 12px var(--mono); }
 .nd-diff s { color: var(--bad); }
 .nd-diff b { color: var(--ok); }
 

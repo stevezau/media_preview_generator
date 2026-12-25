@@ -51,7 +51,7 @@ html[data-bs-theme="light"] { --ov-panel: #fbfcfd; }
 .ov-narrow { max-width: 220px; }
 .ov-interval { display: grid; grid-template-columns: 110px 160px; gap: 8px; }
 .ov-modal .form-control, .ov-modal .form-select { min-height: 40px; border-radius: 9px; }
-.ov-modal textarea.form-control { min-height: 0; font-size: 12.5px; }
+.ov-modal textarea.form-control { min-height: 0; font-size: 12px; }
 .ov-empty { padding: 16px; border: 1px dashed var(--line-strong); border-radius: 10px; text-align: center; color: var(--faint); font-size: 13px; }
 .ov-empty.d-none { display: none; }
 .ov-link { background: none; border: 0; padding: 0; color: var(--accent-text); font-weight: 600; font-size: 13px; cursor: pointer; text-decoration: none; }
@@ -219,7 +219,7 @@ html[data-bs-theme="light"] .ov-vtag-jellyfin { color: #1c55bd; }
 .ov-info-ic { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 10px; background: var(--run-soft); color: var(--run); font-size: 18px; }
 #globalInfoModal .modal-body { padding: 18px 20px; color: var(--muted); line-height: 1.55; }
 #globalInfoModal .modal-body strong { color: var(--bs-body-color); }
-#globalInfoModal .modal-body code { padding: 1px 6px; border-radius: 5px; background: var(--inset); color: var(--bs-body-color); font-family: var(--mono); font-size: 12.5px; }
+#globalInfoModal .modal-body code { padding: 1px 6px; border-radius: 5px; background: var(--inset); color: var(--bs-body-color); font-family: var(--mono); font-size: 12px; }
 #globalInfoModal .modal-footer, #whatsNewModal .modal-footer { padding: 12px 20px; border-top: 1px solid var(--line); background: transparent; }
 #whatsNewModal .modal-body { padding: 18px 20px; }
 @media (max-width: 639.98px) {
@@ -307,7 +307,7 @@ body.modal-open .toast-container { top: calc(var(--navbar-h) + 8px); bottom: aut
 #logsModal .tab-pane.active { display: grid; }
 .ov-tbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ov-tbar-search { width: 260px; max-width: 100%; flex: 0 1 260px; }
-#logsModal .log-viewer { border: 1px solid var(--line); border-radius: 12px; font-family: var(--mono); font-size: 12.5px !important; line-height: 1.65; }
+#logsModal .log-viewer { border: 1px solid var(--line); border-radius: 12px; font-family: var(--mono); font-size: 12px !important; line-height: 1.65; }
 #logsModal .table-responsive { border: 1px solid var(--line); border-radius: 12px; }
 #logsModal .modal-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 20px; }
 .ov-live { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }

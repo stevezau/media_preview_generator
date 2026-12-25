@@ -112,7 +112,7 @@ body:has(.setup-container) > .navbar { display: none; }
 .progress-step.completed .step-number::before {
     content: "\f633";
     font-family: "bootstrap-icons";
-    font-size: 0.9rem;
+    font-size: 0.875rem;
     line-height: 1;
 }
 

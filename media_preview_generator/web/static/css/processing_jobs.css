@@ -7,7 +7,7 @@
 }
 .processing-feature:first-of-type { padding-top: .5rem; border-top: 0; }
 .processing-feature h3 { scroll-margin-top: 1rem; margin-bottom: .75rem; }
-.processing-feature h3 .small { display: inline-block; font-size: .8rem; font-weight: 400; }
+.processing-feature h3 .small { display: inline-block; font-size: .8125rem; font-weight: 400; }
 #editServerModal .processing-feature p { max-width: 75ch; }
 #editServerModal .nav-link,
 #editServerModal .modal-footer .btn,

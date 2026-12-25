@@ -285,6 +285,25 @@ SHELL_PAGES = sorted(
 )
 
 
+# font-size, the size in a font shorthand, and a script's style.fontSize. A line height after "/" is not a size.
+FONT_DECLARATION = re.compile(r"(?:(?<![\w-])font(?:-size)?\s*:\s*|fontSize\s*=\s*['\"])([^;}\"'<>/]+)")
+FONT_LENGTH = re.compile(r"(?<![\w.#-])(\d*\.?\d+)(px|rem)\b")
+
+
+class TestTypeSizes:
+    def test_every_font_size_is_a_whole_number_of_pixels(self) -> None:
+        # At the browser's 16px root; em and percentages depend on the parent and are not checked.
+        files = [*CSS.rglob("*.css"), *WEB.glob("templates/*.html"), *WEB.glob("static/js/*.js")]
+        fractional = [
+            f"{path.name}: {number}{unit}"
+            for path in files
+            for value in FONT_DECLARATION.findall(path.read_text())
+            for number, unit in FONT_LENGTH.findall(value)
+            if not (float(number) * (16 if unit == "rem" else 1)).is_integer()
+        ]
+        assert not fractional, fractional
+
+
 class TestPageShell:
     def test_navbar_main_and_banner_share_the_one_page_shell_when_rendered(self) -> None:
         base = (WEB / "templates" / "base.html").read_text()

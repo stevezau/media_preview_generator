@@ -213,7 +213,7 @@ html[data-bs-theme="light"] .card-header > .bi {
 .dashboard-list-scope {
     margin-left: 0.4rem;
     color: var(--bs-secondary-color);
-    font-size: 0.72rem;
+    font-size: 0.75rem;
     font-weight: 400;
     text-transform: none;
     letter-spacing: normal;
@@ -307,7 +307,7 @@ a:focus-visible {
 
 .page-header .page-subtitle {
     color: var(--bs-secondary-color);
-    font-size: 0.95rem;
+    font-size: 0.9375rem;
     margin-top: 0.25rem;
 }
 
@@ -435,7 +435,7 @@ html[data-bs-theme="dark"] .card-header {
 
 .card-header .bi {
     color: var(--accent-text);
-    font-size: 0.95rem;
+    font-size: 0.9375rem;
 }
 
 .card-body { padding: 1.1rem; }
@@ -565,7 +565,7 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
 }
 .modal-header .modal-title {
     font-weight: 600;
-    font-size: 1.05rem;
+    font-size: 1.0625rem;
     letter-spacing: -0.005em;
 }
 .modal-body { padding: 1.25rem 1.5rem 0.5rem; }
@@ -577,12 +577,11 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
 
 .modal-body .form-label {
     font-weight: 500;
-    font-size: 0.85rem;
+    font-size: 0.8125rem;
     margin-bottom: 0.35rem;
     color: var(--bs-body-color);
 }
 .modal-body .form-text {
-    font-size: 0.78rem;
     margin-top: 0.3rem;
     line-height: 1.35;
 }
@@ -659,7 +658,7 @@ html[data-bs-theme="light"] .navbar-brand {
         color: var(--bs-body-color) !important;
     }
     .navbar .nav-item > .nav-ibtn .bi {
-        font-size: 1.05rem;
+        font-size: 1.0625rem;
     }
     /* Hairline dividers: primary nav | {bell, help} | {coffee, Star, theme} | Logout. */
     .navbar-nav-utility > .nav-item:nth-child(2),
@@ -717,7 +716,7 @@ a:focus-visible > .sponsor-cup {
         gap: 0.35rem;
         border: 1px solid var(--line);
         border-radius: var(--radius-ctl);
-        font-size: 0.85rem;
+        font-size: 0.8125rem;
         color: var(--bs-body-color) !important;
     }
     .navbar .nav-item > #navStarBtn:hover,
@@ -792,7 +791,7 @@ a:focus-visible > .sponsor-cup {
         margin-right: 0.5rem;
     }
     .navbar-brand-group .navbar-brand {
-        font-size: min(1.05rem, 4.9vw);
+        font-size: min(1.0625rem, 4.9vw);
     }
 }
 .navbar-version {
@@ -802,7 +801,7 @@ a:focus-visible > .sponsor-cup {
     max-width: 100%;
     /* Under the wordmark, past the 26px mark and its .me-2 gap. */
     margin-left: calc(26px + 0.5rem);
-    font-size: 0.72rem;
+    font-size: 0.75rem;
     line-height: 1.2;
     color: var(--bs-secondary-color);
     text-decoration: none;
@@ -945,7 +944,7 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
         min-width: 44px;
     }
     .navbar-toggler .navbar-toggler-glyph {
-        font-size: 1.4rem;
+        font-size: 1.375rem;
         display: inline-block;
         line-height: 1;
     }
@@ -1033,7 +1032,7 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
     .card-body { padding: 0.85rem; }
 
     .page-header { gap: 0.75rem; }
-    .page-header h1, .page-header .page-title { font-size: 1.4rem; }
+    .page-header h1, .page-header .page-title { font-size: 1.375rem; }
     .page-header .page-subtitle { font-size: 0.875rem; }
 }
 
@@ -1061,7 +1060,7 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
 .log-viewer .text-danger { color: var(--log-bad) !important; }
 .log-highlight { background-color: rgba(229, 160, 13, 0.3); border-radius: 2px; }
 .log-line-hidden { display: none; }
-.log-nav-btn { padding: 0.15rem 0.35rem; line-height: 1; font-size: 0.8rem; }
+.log-nav-btn { padding: 0.15rem 0.35rem; line-height: 1; font-size: 0.8125rem; }
 .log-nav-btn:hover { opacity: 1 !important; }
 
 /* The flash on a queue row the pending-webhooks chip scrolled to. */
@@ -1334,7 +1333,7 @@ nav.navbar > .page-shell {
 }
 .navbar .nav-link { font-size: 14px; }
 
-/* Typography scale 11 / 12 / 13 / 14 / 16 / 20 / 26: Bootstrap's fractional sizes (11.5, 12.5, 13.6 px) are retired. */
+/* Text sizes are whole pixels at a 16px root (tests/test_design_tokens.py checks every stylesheet). */
 small, .small, .form-text { font-size: 12px; }
 .badge { font-size: 11px; font-weight: 600; }
 .table { font-size: 13px; --bs-table-color: var(--bs-body-color); }

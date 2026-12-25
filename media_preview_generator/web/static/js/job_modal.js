@@ -1674,7 +1674,7 @@ function _compactWorkerBadge(worker) {
     var prefix = match[1].toUpperCase() === 'GPU' ? 'G' : 'C';
     var idx = match[2];
     return '<span class="badge bg-light text-dark border font-monospace"'
-        + ' title="' + escapeHtml(worker) + '" aria-label="' + escapeHtml(worker) + '" style="font-size: 0.7rem;">'
+        + ' title="' + escapeHtml(worker) + '" aria-label="' + escapeHtml(worker) + '" style="font-size: 0.6875rem;">'
         + prefix + idx + '</span>';
 }
 

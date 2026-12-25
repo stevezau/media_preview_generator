@@ -66,7 +66,7 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
     border-radius: var(--radius-card);
     color: var(--log-text);
     font-family: var(--bs-font-monospace);
-    font-size: 12.5px;
+    font-size: 12px;
     line-height: 1.55;
     font-variant-numeric: tabular-nums;
 }
