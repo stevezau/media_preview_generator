@@ -1,4 +1,6 @@
 import sqlite3
+import subprocess
+import sys
 import threading
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
@@ -7,8 +9,8 @@ import pytest
 
 from media_preview_generator.markers import store as store_mod
 from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
+from media_preview_generator.markers.importers import imported_detail
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
-from media_preview_generator.markers.sources.server_markers import imported_detail
 from media_preview_generator.markers.store import MarkerStore, get_marker_store, reset_marker_store
 
 T = MarkerType
@@ -534,6 +536,17 @@ def test_evidence_version_is_stored_per_lookup_and_goes_with_its_rows(store):
     store.replace_evidence(rec.id, Source.CHAPTERS, [chapter])
     assert store.evidence_version(rec.id, Source.CHAPTERS) is None
     assert store.evidence_version(other.id, Source.CHAPTERS) == 3
+
+
+def test_opening_the_store_does_not_load_the_server_clients():
+    # markers.db is the lowest layer: its imports must not pull in the servers package or the publishers.
+    code = (
+        "import sys, media_preview_generator.markers.store; "
+        "loaded = [m for m in sys.modules if m.startswith('media_preview_generator.servers') or '.publishers' in m]; "
+        "sys.exit(', '.join(loaded) or 0)"
+    )
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert run.returncode == 0, run.stderr
 
 
 @pytest.mark.parametrize(

@@ -100,6 +100,7 @@ from .decide import (
 )
 from .external_ids import ServerIdentity, ids_from_path, is_extra, merge_ids, server_identity, show_folder
 from .fs import disk_identity
+from .importers import imported_detail, importer_plugin
 from .job_log import (
     ALREADY_DECIDED,
     EPISODE_ONLY_SOURCES,
@@ -218,8 +219,6 @@ from .sources.ratelimit import PRIORITY_LOW, Acquire, after_reset, capped_waits,
 from .sources.server_markers import (
     PLEX_CHECKED_SINCE,
     READER_VERSION,
-    imported_detail,
-    importer_plugin,
     read_server_markers,
 )
 from .sources.skipdb import SkipDbClient

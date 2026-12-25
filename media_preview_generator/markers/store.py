@@ -33,6 +33,7 @@ from .decide import (
     story_chapter_ms,
 )
 from .fs import disk_identity
+from .importers import importer_database
 from .models import (
     CREDITS_ROLL_DETAIL,
     NAME_SHOWN_DETAILS,
@@ -48,7 +49,6 @@ from .models import (
     spans_problem,
 )
 from .outcomes import VERSIONS_WAITING, is_kept_own
-from .sources.server_markers import importer_database
 
 SCHEMA_VERSION = 4
 # The lookup key of the version row that marks a file whose stored length was measured again.
