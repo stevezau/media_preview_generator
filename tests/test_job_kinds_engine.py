@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
-from media_preview_generator.jobs.dispatcher import JobDispatcher
+from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.markers.credits.textdet_helper import CREDITS_ON_CPU_PREFIX
 from media_preview_generator.processing.generator import (
@@ -221,6 +221,26 @@ def test_malformed_check_outcome_counts_as_failed_and_job_completes(bad):
     assert tracker.failed == 1 and tracker.successful == 0
     assert notify.call_args.args[1].value == "failed"
     dispatcher.shutdown()
+
+
+def test_a_job_cancelled_while_an_unsettled_file_is_queued_keeps_it_out():
+    """The cancel drains the queue between the check's last look at the job and its append."""
+    handlers = KindHandlers(check_fn=lambda item, *, cancel_check: None, process_fn=MagicMock(), outcome_keys=KEYS)
+    tracker = JobTracker("j1", _items(), _config(), MagicMock(), kind="intro_credits", handlers=handlers)
+    (item,) = _items("/m/a.mkv")
+
+    class CancelAfterTheGuard(threading.Event):
+        def is_set(self) -> bool:
+            seen = super().is_set()
+            if not seen and not tracker.cancelled:
+                tracker.cancel()
+            return seen
+
+    tracker.done_event = CancelAfterTheGuard()
+    JobDispatcher(WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))._run_custom_check(tracker, item)
+
+    assert tracker.cancelled
+    assert list(tracker.item_queue) == []
 
 
 def test_recording_error_still_completes_the_item():

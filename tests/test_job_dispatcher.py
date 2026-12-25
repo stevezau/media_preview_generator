@@ -1167,6 +1167,31 @@ class TestDispatcherProgressLogSkipsRepeats:
         assert "clockjob-job" not in dispatcher._trackers
 
 
+def test_a_job_id_is_refused_while_its_tracker_is_live_and_accepted_once_it_is_done():
+    pool = MagicMock()
+    pool._snapshot_workers.return_value = []
+    dispatcher = JobDispatcher(pool)
+    with patch.object(dispatcher, "_ensure_dispatch_running"):
+        first = dispatcher.submit_items(
+            "twice-job",
+            _pi_list_or_passthrough([("/key/1", "Movie 1"), ("/key/2", "Movie 2")]),
+            _make_config(),
+            MagicMock(),
+        )
+
+        with pytest.raises(RuntimeError, match="already has an attached"):
+            dispatcher.submit_items(
+                "twice-job", _pi_list_or_passthrough([("/key/1", "Movie 1")]), _make_config(), MagicMock()
+            )
+
+        assert dispatcher._trackers["twice-job"] is first
+        first.cancel()
+        second = dispatcher.submit_items(
+            "twice-job", _pi_list_or_passthrough([("/key/1", "Movie 1")]), _make_config(), MagicMock()
+        )
+    assert dispatcher._trackers["twice-job"] is second
+
+
 def test_concurrent_first_submits_start_one_dispatch_loop():
     """Job threads submitting at once must not each start their own dispatch loop."""
     real_thread = threading.Thread

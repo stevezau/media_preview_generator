@@ -132,6 +132,24 @@ def test_gpu_only_never_assigns_loudness_and_skips_incompatible_head():
     assert dispatcher._trackers["second"].successful == 1
 
 
+def test_a_parked_job_starts_no_new_check_when_a_group_for_it_is_open():
+    """A group can open again while the parked job's running files drain; it must still hand over its queue."""
+    pool = WorkerPool(0, 0, [])
+    pool.reconcile_groups([group("video", kinds=["previews"])], [])
+    dispatcher = JobDispatcher(pool)
+    tracker = JobTracker("job", [], SimpleNamespace(), None)
+    tracker.check_queue.extend([item("a"), item("b")])
+    dispatcher._trackers["job"] = tracker
+
+    assert dispatcher.request_park("job")
+
+    assert pool.has_capacity_for(tracker.kind)
+    assert dispatcher._get_next_check_item() is None
+    assert list(tracker.check_queue) == [item("a"), item("b")]
+    assert tracker.active_checks == 0
+    assert dispatcher.park_snapshot("job")["items"] == [item_descriptor(item("a")), item_descriptor(item("b"))]
+
+
 def test_park_waits_for_check_callback_and_does_not_count_unfinished_as_failed(tmp_path):
     pool = WorkerPool(0, 0, [])
     dispatcher = JobDispatcher(pool)
