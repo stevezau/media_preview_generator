@@ -20,6 +20,7 @@ from media_preview_generator.servers import (
     Library,
     MediaItem,
     PlexServer,
+    ServerConfig,
     ServerType,
     WebhookEvent,
 )
@@ -3810,3 +3811,50 @@ class TestEmptyLibrarySelection:
 
         assert results == {}
         section.editAdvanced.assert_not_called()
+
+
+def _saved_server(**overrides):
+    """A :class:`PlexServer` built the way production builds one, from a saved :class:`ServerConfig`."""
+    values = {
+        "id": "plex-saved",
+        "type": ServerType.PLEX,
+        "name": "Saved Plex",
+        "enabled": True,
+        "url": "http://plex:32400",
+        "auth": {"token": "t"},
+        "libraries": [],
+        "output": {},
+    }
+    values.update(overrides)
+    return PlexServer(ServerConfig(**values))
+
+
+class TestSavedServerWithoutAConfigFolderKey:
+    def test_setup_health_says_the_folder_is_not_configured(self):
+        """The publisher writes nothing without the key, so Setup Health must not assume ``/plex``."""
+        with patch.object(PlexServer, "_connect", side_effect=ConnectionError("offline")):
+            with patch("media_preview_generator.servers.plex.requests.get", side_effect=requests.ConnectionError("x")):
+                payload = _saved_server().previews_readiness()
+
+        row = next(s for s in payload["sections"] if s["id"] == "plex_config_folder")["checks"][0]
+        assert row["ok"] is False
+        assert row["current"] == "unset"
+        assert row["meta"] == {"path": ""}
+
+
+class TestEmptyTreeAnswer:
+    def test_an_empty_answer_is_a_failed_lookup(self, plex_server_under_test):
+        """plexapi gives None for a 200 with no body."""
+        plex_server_under_test._connect.return_value.query.return_value = None
+
+        assert plex_server_under_test.get_bundle_parts("7") == []
+
+
+class TestSingularPathIsTheFirstOfThePlural:
+    def test_the_api_path_form_of_an_item_id_is_accepted(self, plex_server_under_test):
+        conn = plex_server_under_test._connect.return_value
+        part = MagicMock(file="/m/a.mkv")
+        conn.fetchItem.return_value = MagicMock(media=[MagicMock(parts=[part])])
+
+        assert plex_server_under_test.resolve_item_to_remote_path("/library/metadata/7") == "/m/a.mkv"
+        conn.fetchItem.assert_called_once_with(7)

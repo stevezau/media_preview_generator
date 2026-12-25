@@ -263,7 +263,7 @@ def _synthesize_legacy_config(cfg: ServerConfig) -> SimpleNamespace:
         exclude_paths=list(cfg.exclude_paths or []),
         plex_library_ids=enabled_lib_ids,
         plex_libraries=[],  # legacy name-based selector — superseded by ids
-        plex_config_folder=(cfg.output or {}).get("plex_config_folder", "/plex"),
+        plex_config_folder=str((cfg.output or {}).get("plex_config_folder") or ""),
         plex_bif_frame_interval=resolve_frame_interval(cfg.output),
     )
 
@@ -308,7 +308,7 @@ class PlexServer(MediaServer):
                 server_id=server_id or "plex",
                 name=name or "Plex",
             )
-        self._plex = None  # type: ignore[assignment]
+        self._plex: Any = None
         # Double-checked-locking guard for ``_connect``. Without this,
         # N parallel workers cold-hitting the same PlexServer instance
         # all see ``self._plex is None`` simultaneously, all open a
@@ -1925,31 +1925,9 @@ class PlexServer(MediaServer):
         return suggestions
 
     def resolve_item_to_remote_path(self, item_id: str) -> str | None:
-        """Return ``item.media[0].parts[0].file`` for ``item_id``, else ``None``.
-
-        Mirrors the lookup in ``web/webhooks.py:_resolve_plex_paths_from_rating_key``
-        but returns a single path (the first usable one) for the abstract
-        interface. Returns ``None`` for any failure, by design — the
-        dispatcher routes that into the slow-backoff retry queue.
-        """
-        from ..plex_client import retry_plex_call
-
-        try:
-            plex = self._connect()
-            item = retry_plex_call(plex.fetchItem, int(item_id))
-        except (ValueError, TypeError) as exc:
-            logger.debug("Plex item id {!r} is not numeric: {}", item_id, exc)
-            return None
-        except Exception as exc:
-            logger.debug("Plex fetchItem({}) failed: {}", item_id, exc)
-            return None
-
-        for media in getattr(item, "media", None) or []:
-            for part in getattr(media, "parts", None) or []:
-                file_path = getattr(part, "file", None)
-                if file_path:
-                    return str(file_path)
-        return None
+        """The first file of ``item_id`` (see :meth:`resolve_item_to_remote_paths`), else None."""
+        versions = self.resolve_item_to_remote_paths(item_id)
+        return versions[0][1] if versions else None
 
     def resolve_item_to_remote_paths(self, item_id: str) -> list[tuple[str, str]]:
         """Return ``[(ratingKey, file)]`` for EVERY version (MediaPart) of ``item_id``.
@@ -1957,14 +1935,10 @@ class PlexServer(MediaServer):
         A Plex item can hold several versions (1080p + 4K); a native webhook
         that resolves only the parent ratingKey would otherwise preview just the
         first. This walks every ``media[*].parts[*].file`` so the webhook fans
-        out one dispatch per version — the per-item analog of #268's
-        ``list_items`` per-``locations`` emission. All versions share the bare
-        ratingKey as their id; :class:`PlexBundleAdapter` selects each version's
-        bundle hash by matching the per-version canonical path.
-
-        (The ``/webhook`` Plex endpoint already fans out via
-        ``web/webhooks.py``; this brings the universal ``/incoming`` router to
-        parity.)
+        out one dispatch per version. All versions share the bare ratingKey as
+        their id; :class:`PlexBundleAdapter` selects each version's bundle hash
+        by matching the per-version canonical path. Any failure returns an empty
+        list, which the dispatcher routes into the slow-backoff retry queue.
         """
         from ..plex_client import retry_plex_call
 
@@ -2352,6 +2326,8 @@ class PlexServer(MediaServer):
             data = retry_plex_call(
                 self._connect().query, f"/library/metadata/{bare_id}/tree", max_retries=0 if quiet else 3
             )
+            if data is None:
+                raise ValueError("Plex sent an empty answer")
         except Exception as exc:
             (logger.debug if quiet else logger.warning)(
                 "Plex /tree query failed for item {!r} ({}: {}). Bundle metadata is unavailable.",
