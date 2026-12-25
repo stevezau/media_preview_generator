@@ -6,6 +6,7 @@ import pathlib
 import re as _re
 import threading
 import time
+from collections.abc import Iterator
 from typing import Any
 
 from flask import current_app, jsonify, request
@@ -706,52 +707,53 @@ _MAX_HISTORY_LINES = 2000
 _READ_CHUNK = 64 * 1024  # 64 KB chunks for reverse reading
 
 
-def _read_tail_lines(path: str, max_lines: int) -> list[str]:
-    """Read the last *max_lines* lines from *path* efficiently.
-
-    Reads backwards in fixed-size chunks to avoid loading the entire file.
-    Returns lines in chronological (oldest-first) order.
-    """
+def _iter_lines_newest_first(path: str) -> Iterator[str]:
+    """Yield the lines of *path* from last to first, reading it backwards in chunks. Nothing when it can't be read."""
     try:
-        size = os.path.getsize(path)
+        f = open(path, "rb")
     except OSError:
-        return []
+        return
 
-    lines: list[str] = []
-    with open(path, "rb") as f:
-        offset = size
+    with f:
+        offset = f.seek(0, os.SEEK_END)
         partial = b""
-        while offset > 0 and len(lines) < max_lines:
+        while offset > 0:
             read_size = min(_READ_CHUNK, offset)
             offset -= read_size
             f.seek(offset)
-            chunk = f.read(read_size) + partial
-            chunk_lines = chunk.split(b"\n")
+            chunk_lines = (f.read(read_size) + partial).split(b"\n")
             partial = chunk_lines[0]
             for raw in reversed(chunk_lines[1:]):
                 if raw:
-                    lines.append(raw.decode("utf-8", errors="replace"))
-                if len(lines) >= max_lines:
-                    break
-        if partial and len(lines) < max_lines:
-            lines.append(partial.decode("utf-8", errors="replace"))
+                    yield raw.decode("utf-8", errors="replace")
+        if partial:
+            yield partial.decode("utf-8", errors="replace")
 
-    lines.reverse()
-    return lines
+
+def _parse_log_entry(raw: str) -> dict | None:
+    """The log entry on one line of app.log, or None for a traceback line or anything else that isn't an entry."""
+    try:
+        entry = _json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(entry, dict) or not isinstance(entry.get("ts"), str) or not isinstance(entry.get("level"), str):
+        return None
+    return entry
 
 
 @api.route("/logs/history")
 @setup_or_auth_required
 def get_log_history() -> Any:
-    """Return recent log entries from the persistent app.log file.
+    """Return log entries from the persistent app.log file, newest page first.
 
     Query params:
-        limit: Max lines to return (default 500, max 2000).
-        level: Minimum log level filter (default: configured log_level).
-        before: ISO timestamp cursor — only return entries older than this.
+        limit: Entries to return (default 500, max 2000). A page also takes every further entry that shares its
+            oldest timestamp, because the next page's cursor would skip them.
+        level: Minimum log level filter (default: no filter).
+        before: ISO timestamp cursor: only return entries older than this.
     """
     try:
-        limit = min(int(request.args.get("limit", 500)), _MAX_HISTORY_LINES)
+        limit = max(1, min(int(request.args.get("limit", 500)), _MAX_HISTORY_LINES))
     except (ValueError, TypeError):
         limit = 500
     min_level = (request.args.get("level") or "").upper()
@@ -762,47 +764,48 @@ def get_log_history() -> Any:
     # typo'd the URL. Reject with 400 so the bug is visible.
     if before and not _re.match(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}", before):
         return jsonify({"error": f"Invalid 'before' cursor: {before!r}: expected ISO 8601 timestamp"}), 400
+    # app.log separates date and time with a space, which sorts before "T".
+    before = before.replace("T", " ", 1)
 
-    if min_level not in LEVEL_ORDER:
-        min_level = ""
     min_level_val = LEVEL_ORDER.get(min_level, 0)
 
-    log_path = get_app_log_path()
-    raw_lines = _read_tail_lines(log_path, max_lines=limit * 3)
-
-    result: list[dict] = []
-    for raw in raw_lines:
-        try:
-            entry = _json.loads(raw)
-        except (ValueError, TypeError):
+    newest_first: list[dict] = []
+    has_more = False
+    for raw in _iter_lines_newest_first(get_app_log_path()):
+        entry = _parse_log_entry(raw)
+        if entry is None:
             continue
-        entry_level = entry.get("level", "")
-        if min_level_val and LEVEL_ORDER.get(entry_level, 0) < min_level_val:
+        if min_level_val and LEVEL_ORDER.get(entry["level"], 0) < min_level_val:
             continue
-        if before and entry.get("ts", "") >= before:
+        if before and entry["ts"] >= before:
             continue
-        result.append(entry)
+        if len(newest_first) >= limit and entry["ts"] != newest_first[-1]["ts"]:
+            has_more = True
+            break
+        newest_first.append(entry)
 
-    # Trim to the requested limit (keep the newest entries)
-    if len(result) > limit:
-        result = result[-limit:]
-
-    oldest_ts = result[0]["ts"] if result else ""
+    result = newest_first[::-1]
     return jsonify(
         {
             "lines": result,
-            "has_more": len(raw_lines) >= limit * 3,
-            "oldest_ts": oldest_ts,
+            "has_more": has_more,
+            "oldest_ts": result[0]["ts"] if result else "",
         }
     )
 
 
 _GITHUB_RELEASES_URL = "https://api.github.com/repos/stevezau/media_preview_generator/releases"
-_RELEASES_CACHE: dict = {"result": None, "fetched_at": 0.0}
+_RELEASES_CACHE: dict = {"result": None, "fetched_at": 0.0, "ttl": 0}
 _RELEASES_CACHE_TTL = 3600
-# gthread worker → N concurrent dashboard loads can race the cache populate;
-# the lock keeps two threads from both parsing the 50KB bundle (or worse,
-# both firing the 5s GH request) on a cold start.
+# Long enough that an unreachable GitHub costs one Dashboard load its 5 s timeout, short enough to recover soon.
+_RELEASES_FAILURE_TTL = 300
+# GitHub's largest page, and how many of the app's own releases are kept from it: plugin and node releases share the
+# list, so asking for only as many as are kept would return fewer.
+_RELEASES_PAGE_SIZE = 100
+_RELEASES_KEPT = 30
+# App releases are bare version tags; plugin and node releases have their own prefixes.
+_APP_TAG_RE = _re.compile(r"^v?\d+\.\d+\.\d+$")
+# gthread worker: concurrent dashboard loads race to fill the cache.
 _RELEASES_CACHE_LOCK = threading.Lock()
 _RELEASE_NOTES_BUNDLE = pathlib.Path(__file__).resolve().parents[2] / "release_notes.json"
 
