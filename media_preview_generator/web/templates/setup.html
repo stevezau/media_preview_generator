@@ -655,10 +655,7 @@ document.addEventListener('DOMContentLoaded', function() {
         } else if (step === 3) {
             document.getElementById('step3Next').disabled = true;
             if (chosenEjServerId) {
-                fetch(`/api/servers/${encodeURIComponent(chosenEjServerId)}`).then(response => {
-                    if (!response.ok) throw new Error();
-                    return response.json();
-                }).then(server => {
+                apiGet(`/api/servers/${encodeURIComponent(chosenEjServerId)}`).then(server => {
                     if (sequence !== navigationSequence) return;
                     setupRenderPathMappingRows(server.path_mappings || []);
                     setupRenderExcludePathRows(server.exclude_paths || []);
@@ -874,19 +871,7 @@ document.addEventListener('DOMContentLoaded', function() {
         this.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Checking…';
 
         try {
-            const resp = await fetch('/api/plex/libraries', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ url, token, verify_ssl: verifySsl })
-            });
-            const data = await resp.json().catch(() => ({}));
-
-            if (!resp.ok) {
-                const msg = data && data.error ? data.error : 'Couldn\'t reach Plex at that URL. Check the URL and the token.';
-                resultEl.className = 'small mt-2 text-danger';
-                resultEl.textContent = msg;
-                return;
-            }
+            const data = await apiPost('/api/plex/libraries', { url, token, verify_ssl: verifySsl });
 
             selectedServer = { manual: true, name: 'Plex Server', uri: url, verifySsl };
             plexToken = token;
@@ -1320,14 +1305,10 @@ document.addEventListener('DOMContentLoaded', function() {
         previewResult.className = 'small mt-2 text-muted';
         previewResult.textContent = 'Checking the mapped file…';
         try {
-            const response = await fetch('/api/setup/preview-file-path', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ path: samplePathInput.value, path_mappings: setupCollectPathMappingRows(true) })
+            const result = await apiPost('/api/setup/preview-file-path', {
+                path: samplePathInput.value, path_mappings: setupCollectPathMappingRows(true)
             });
-            const result = await response.json();
             if (sequence !== filePreviewSequence) return;
-            if (!response.ok) throw new Error(result.error || 'Could not check the file.');
             previewResult.replaceChildren();
             const path = document.createElement('code');
             path.textContent = result.local_path;
@@ -1507,8 +1488,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
     async function loadTokenInfo() {
         try {
-            const response = await fetch('/api/setup/token-info');
-            const data = await response.json();
+            const data = await apiGet('/api/setup/token-info');
             if (data.env_controlled) {
                 document.getElementById('tokenEnvNotice').classList.remove('d-none');
                 document.getElementById('customTokenSection').classList.add('d-none');
@@ -1526,38 +1506,20 @@ document.addEventListener('DOMContentLoaded', function() {
     // "Skip setup — I'll add my server later" lets Emby/Jellyfin
     // (and Plex-on-LAN) users bypass the Plex-first wizard and jump to the
     // dashboard. The Servers page handles all three vendors first-class.
-    const skipBtn = document.getElementById('skipSetupBtn');
-    if (skipBtn) {
-        skipBtn.addEventListener('click', async function() {
-            const skipConfirm = (typeof window.appConfirm === 'function')
-                ? await window.appConfirm("Skip setup? You'll need to add a server on the Servers page before anything is generated.", { title: 'Skip setup wizard', confirmText: 'Skip', variant: 'warning' })
-                : window.confirm("Skip setup? You'll need to add a server on the Servers page before anything is generated.");
-            if (!skipConfirm) {
-                return;
-            }
-            this.disabled = true;
-            try {
-                const resp = await fetch('/api/setup/skip', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                });
-                const data = await resp.json();
-                if (data.success) {
-                    window.location.href = '/servers';
-                } else {
-                    if (typeof showToast === 'function') {
-                        showFailure('skip setup', data.error);
-                    }
-                    this.disabled = false;
-                }
-            } catch (err) {
-                if (typeof showToast === 'function') {
-                    showFailure('skip setup', err);
-                }
-                this.disabled = false;
-            }
-        });
-    }
+    document.getElementById('skipSetupBtn').addEventListener('click', async function() {
+        const skipConfirm = await window.appConfirm("Skip setup? You'll need to add a server on the Servers page before anything is generated.", { title: 'Skip setup wizard', confirmText: 'Skip', variant: 'warning' });
+        if (!skipConfirm) {
+            return;
+        }
+        this.disabled = true;
+        try {
+            await apiPost('/api/setup/skip');
+            window.location.href = '/servers';
+        } catch (error) {
+            showFailure('skip setup', error);
+            this.disabled = false;
+        }
+    });
 
     document.getElementById('finishSetup').addEventListener('click', async function() {
         this.disabled = true;
@@ -1599,17 +1561,11 @@ document.addEventListener('DOMContentLoaded', function() {
                     return;
                 }
 
-                const tokenResponse = await fetch('/api/setup/set-token', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ token: newToken, confirm_token: confirmToken })
-                });
-
-                const tokenData = await tokenResponse.json();
-                if (!tokenData.success) {
-                    // Surfaces the server's "token must be different from
-                    // the current one" rejection so the user knows what to fix.
-                    tokenError.textContent = tokenData.error || 'Couldn\'t set the access token. Try again.';
+                try {
+                    await apiPost('/api/setup/set-token', { token: newToken, confirm_token: confirmToken });
+                } catch (error) {
+                    // The app's own reason, such as a token that is already in use.
+                    tokenError.textContent = error.message;
                     tokenError.classList.remove('d-none');
                     restoreBtn();
                     return;

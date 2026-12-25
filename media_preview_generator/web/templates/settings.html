@@ -1698,12 +1698,7 @@ async function setCustomToken() {
         return;
     }
     try {
-        const response = await fetch('/api/token/set', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ token: tok, confirm_token: conf }),
-        });
-        const data = await response.json();
+        const data = await apiPost('/api/token/set', { token: tok, confirm_token: conf });
         if (data.success) {
             // No popup — they entered the new token themselves and the
             // login screen confirms it worked. Just redirect.
