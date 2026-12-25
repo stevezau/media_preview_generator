@@ -22,10 +22,10 @@ from media_preview_generator.processing.multi_server import (
 )
 from media_preview_generator.web.jobs import JobManager, JobStorage
 from tests.conftest import _ms, _pi
+from tests.helpers.keyframe_probe import make_integration_config, wire_integration_mocks
 from tests.helpers.multi_server import emby_registry as _registry
 from tests.helpers.multi_server import populate_frames as _populate_frames
 from tests.helpers.multi_server import seed_canonical_file as _seed_canonical_file
-from tests.test_processing_keyframe_probe import _make_integration_config, _wire_integration_mocks
 
 GENERATOR = "media_preview_generator.processing.generator"
 
@@ -58,9 +58,9 @@ def _generate(
         ]:
             mocks[key] = stack.enter_context(patch(target, **kwargs))
         mocks["dupes"].return_value = has_duplicates
-        config = _make_integration_config(tmp_path)
+        config = make_integration_config(tmp_path)
         config.plex_bif_frame_interval = interval
-        _wire_integration_mocks(
+        wire_integration_mocks(
             mock_run=mocks["run"],
             mock_popen=mocks["popen"],
             mock_mediainfo=mocks["mediainfo"],
