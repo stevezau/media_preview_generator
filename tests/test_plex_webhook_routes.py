@@ -130,6 +130,15 @@ def test_registering_uses_the_webhook_secret_already_saved(client, auth_headers,
     assert get_settings_manager().get("webhook_secret") == "my-secret"
 
 
+def test_registering_uses_a_webhook_secret_saved_as_a_number(client, auth_headers, plex_tv):
+    _seed(_server("plex-a", "TOKEN-A"))
+    get_settings_manager().set("webhook_secret", 12345)
+
+    assert client.post(REGISTER, headers=auth_headers, json={"server_id": "plex-a"}).status_code == 200
+
+    assert plex_tv["TOKEN-A"].urls == ["http://localhost/api/webhooks/server/plex-a?token=12345"]
+
+
 def test_a_second_server_without_a_token_does_not_borrow_the_first_servers_account(client, auth_headers, plex_tv):
     _seed(_server("plex-a", "TOKEN-A"), _server("plex-b"))
 

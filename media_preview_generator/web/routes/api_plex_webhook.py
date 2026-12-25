@@ -163,7 +163,7 @@ def plex_webhook_auth_token() -> str:
 
     settings = get_settings_manager()
     with settings.locked():
-        secret = (settings.get("webhook_secret") or "").strip()
+        secret = str(settings.get("webhook_secret") or "").strip()
         if not secret:
             secret = secrets.token_urlsafe(32)
             settings.set("webhook_secret", secret)
@@ -192,9 +192,9 @@ def plex_webhook_status() -> Any:
         return jsonify({"error": err, "error_reason": "server_not_found"}), status
 
     token = server_token(server_entry)
-    # The input field pre-fills with the address Register would use. The badge probe also accepts
-    # the stored URL and legacy entries, so the UI never claims "Not
-    # registered" while an older webhook of this server is still firing.
+    # The input field pre-fills with the address Register would use. The badge probe also accepts the stored URL
+    # and legacy entries, so the UI doesn't claim "Not registered" while one of those still fires. An every-server
+    # (/incoming) entry counts only at the stored URL (``listed_in_plex``).
     stored_url = stored_webhook_url(server_entry)
     own_id = server_entry.get("id") if server_entry else None
     public_url = _address_to_register("", stored_url, own_id)

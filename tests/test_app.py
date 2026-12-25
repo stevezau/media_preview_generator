@@ -934,6 +934,13 @@ class TestPlexWebhooksMoveToTheSecret:
         assert done is True
         assert account.added == []
 
+    def test_a_secret_saved_as_a_number_is_compared_as_text(self, settings):
+        settings.set("webhook_secret", 12345)
+
+        done, account = self._check(settings, listed=[f"{self.URL}?token=12345"])
+
+        assert done is True
+
     def test_a_webhook_plex_no_longer_lists_is_not_brought_back(self, settings):
         done, account = self._check(settings, listed=["https://elsewhere.example.test/hook?token=x"])
 

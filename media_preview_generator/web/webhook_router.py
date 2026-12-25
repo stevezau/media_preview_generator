@@ -572,6 +572,7 @@ def webhook_per_server(server_id: str):
             parse_error or "unrecognised",
             http_status=400,
             server_cfg=server_cfg,
+            unknown_server_id="" if server_cfg else server_id,
             advice=_UNREADABLE_ADVICE,
         )
 
@@ -586,6 +587,7 @@ def webhook_per_server(server_id: str):
             event=event,
             history_status="disabled",
             server_cfg=server_cfg,
+            unknown_server_id="" if server_cfg else server_id,
             listed=_would_queue(kind, payload, live_server),
         )
 

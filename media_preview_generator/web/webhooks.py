@@ -2010,10 +2010,7 @@ def _extract_plex_payload(req) -> tuple[dict | None, str | None]:
         return None, f"could not read payload part: {exc}"
 
     if raw is None:
-        try:
-            data = req.get_json(force=True, silent=True)
-        except Exception:
-            data = None
+        data = req.get_json(force=True, silent=True)
         if isinstance(data, dict):
             return data, None
         return None, "missing 'payload' field"
