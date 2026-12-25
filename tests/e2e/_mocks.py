@@ -73,6 +73,15 @@ def mock_plex_libraries(page: Page, libs: list[dict] | None = None, status: int 
     page.route("**/api/plex/libraries**", handler)
 
 
+def mock_plex_test(page: Page, server_name: str = "Attic Plex") -> None:
+    """POST /api/plex/test: the connected server's own name."""
+
+    def handler(route: Route) -> None:
+        _fulfill_json(route, {"success": True, "server_name": server_name, "error": None})
+
+    page.route("**/api/plex/test", handler)
+
+
 # ---------------------------------------------------------------------------
 # Servers (CRUD + auth + test-connection)
 # ---------------------------------------------------------------------------
@@ -989,6 +998,7 @@ def mock_wizard(
     A mock registered afterwards takes over its own URL.
     """
     mock_plex_libraries(page, libs)
+    mock_plex_test(page)
     settings_saved = capture_settings_save(page)
     mock_settings_get(page)
     mock_setup_status(page, complete=False)

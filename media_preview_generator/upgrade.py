@@ -1073,7 +1073,7 @@ def _legacy_plex_to_media_server(sm, *, id_override: str | None = None) -> dict[
     return {
         "id": id_override or uuid.uuid4().hex,
         "type": "plex",
-        "name": "Plex",
+        "name": _text(sm.get("plex_name")) or "Plex",
         "enabled": True,
         "url": plex_url,
         "auth": auth,

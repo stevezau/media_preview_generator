@@ -632,7 +632,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 select.innerHTML = '';
                 const option = document.createElement('option');
                 option.value = JSON.stringify(selectedServer);
-                option.textContent = `${selectedServer.name} (${selectedServer.uri})`;
+                option.textContent = `${selectedServer.name || 'Plex Server'} (${selectedServer.uri})`;
                 option.selected = true;
                 select.appendChild(option);
                 select.classList.remove('d-none');
@@ -854,7 +854,8 @@ document.addEventListener('DOMContentLoaded', function() {
         try {
             const data = await apiPost('/api/plex/libraries', { url, token, verify_ssl: verifySsl });
 
-            selectedServer = { manual: true, name: 'Plex Server', uri: url, verifySsl };
+            const name = await readPlexName(url, token, verifySsl);
+            selectedServer = { manual: true, name, uri: url, verifySsl };
             plexToken = token;
 
             isAuthenticated = true;
@@ -877,6 +878,18 @@ document.addEventListener('DOMContentLoaded', function() {
             this.innerHTML = '<i class="bi bi-plug me-1"></i>Test connection';
         }
     });
+
+    // The name the server gives itself, or '' so that saving leaves the default one. It never fails the connection:
+    // the libraries have already been read.
+    async function readPlexName(url, token, verifySsl) {
+        try {
+            const data = await apiPost('/api/plex/test', { url, token, verify_ssl: verifySsl });
+            return data.success && data.server_name !== 'Unknown Server' ? data.server_name : '';
+        } catch (error) {
+            console.warn("Couldn't read the Plex server's name", error);
+            return '';
+        }
+    }
 
     // =========================================================================
     // Step 2: Server & Libraries

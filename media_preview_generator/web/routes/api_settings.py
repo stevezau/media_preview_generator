@@ -209,11 +209,14 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
         plex_index = len(media_servers) - 1
     plex_entry = dict(media_servers[plex_index])  # shallow copy so we don't mutate input
 
+    previous_url = str(plex_entry.get("url") or "").rstrip("/")
     if "plex_url" in payload:
         plex_entry["url"] = str(payload["plex_url"] or "").strip()
-    # The wizard names the server it picked; a blank name leaves the one the server has.
+    # The wizard names the server it picked; a blank name leaves the one the server has. So does picking the address
+    # the server already has: that is the same server, which keeps a name the user gave it.
     name = str(payload.get("plex_name") or "").strip()
-    if name:
+    same_address = "plex_url" in payload and previous_url and previous_url == str(plex_entry["url"]).rstrip("/")
+    if name and not same_address:
         plex_entry["name"] = name
     if "plex_verify_ssl" in payload:
         plex_entry["verify_ssl"] = bool(payload["plex_verify_ssl"])
@@ -348,7 +351,7 @@ def get_settings():
         {
             "plex_url": _from_view("plex_url", settings.plex_url or ""),
             "plex_token": "****" if (plex_view.get("plex_token") or settings.plex_token) else "",
-            "plex_name": _plex_server_name(settings.get("media_servers")) or settings.plex_name or "",
+            "plex_name": _plex_server_name(settings.get("media_servers")),
             "plex_verify_ssl": plex_view.get("plex_verify_ssl", settings.plex_verify_ssl),
             "plex_config_folder": _from_view("plex_config_folder", settings.plex_config_folder or "/plex"),
             "selected_libraries": _from_view("selected_libraries", settings.selected_libraries),

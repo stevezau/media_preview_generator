@@ -1741,6 +1741,14 @@ class TestLegacyPlexToMediaServer:
         assert entry["auth"]["token"] == "t"
         assert entry["url"] == ""
 
+    @pytest.mark.parametrize(("stored", "name"), [("Home Plex", "Home Plex"), ("  ", "Plex"), (None, "Plex")])
+    def test_the_server_takes_the_name_3_x_stored(self, settings_manager, stored, name):
+        from media_preview_generator.upgrade import _legacy_plex_to_media_server
+
+        settings_manager.apply_changes(updates={"plex_url": "http://x:32400", "plex_name": stored})
+
+        assert _legacy_plex_to_media_server(settings_manager)["name"] == name
+
     def test_falls_back_to_selected_libraries_key(self, settings_manager):
         """The env-migration helper writes to ``selected_libraries``; v7 must read it too."""
         from media_preview_generator.upgrade import _legacy_plex_to_media_server
