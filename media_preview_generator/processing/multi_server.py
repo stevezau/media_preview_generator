@@ -43,7 +43,6 @@ import requests
 from loguru import logger
 
 from ..bif_reader import read_bif_metadata, unpack_bif_to_jpegs
-from ..config import resolve_frame_interval, resolve_preview_width
 from ..config.paths import expand_path_mapping_candidates
 from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
@@ -205,17 +204,6 @@ _NON_MEDIA_EXTS: frozenset[str] = frozenset(
 
 # Library kinds that hold movies: Plex's section METADATA_TYPE and Emby/Jellyfin's CollectionType.
 MOVIE_LIBRARY_KINDS: frozenset[str] = frozenset({"movie", "movies"})
-
-
-def _emby_sidecar_sizes(registry: ServerRegistry) -> frozenset[tuple[int, int]]:
-    """``(width, interval)`` of every configured server writing Emby sidecars, enabled or not: no publish may delete
-    a sidecar another of them writes."""
-    sizes: set[tuple[int, int]] = set()
-    for cfg in registry.configs():
-        if adapter_name(cfg) != "emby_sidecar":
-            continue
-        sizes.add((resolve_preview_width(cfg.output), resolve_frame_interval()))
-    return frozenset(sizes)
 
 
 def _is_bulk_scan(source: str | None, config) -> bool:
@@ -499,7 +487,6 @@ def _resolve_publishers(
     from ..config import is_path_excluded
 
     publishers: list[tuple[MediaServer, OutputAdapter, str | None]] = []
-    emby_sizes: frozenset[tuple[int, int]] | None = None
     item_id_hints = item_id_by_server or {}
 
     matched_ids = {match.server_id for match in registry.find_owning_servers(canonical_path)}
@@ -547,9 +534,7 @@ def _resolve_publishers(
             )
             continue
 
-        if emby_sizes is None:
-            emby_sizes = _emby_sidecar_sizes(registry)
-        adapter = adapter_for_server(cfg, emby_sizes)
+        adapter = adapter_for_server(cfg)
         if adapter is None:
             continue
 

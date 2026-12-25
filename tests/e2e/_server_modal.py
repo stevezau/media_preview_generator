@@ -35,7 +35,7 @@ def _server(vendor: str, server_id: str | None = None, **overrides) -> dict:
         "output": {
             "plex": {"adapter": "plex_bundle", "plex_config_folder": "/tmp", "frame_interval": 10},
             "emby": {},
-            "jellyfin": {"save_with_media": True, "width": 320},
+            "jellyfin": {"save_with_media": True},
         }[vendor],
         "markers": {
             "plex": {

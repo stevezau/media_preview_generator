@@ -158,7 +158,7 @@ def test_plex_never_asks_the_server_to_analyse(video, plex_folder):
 
 
 def _emby_owner(**output):
-    return _cfg(ServerType.EMBY, "emby", **{"width": 320, "frame_interval": 10, **output}), MagicMock(), []
+    return _cfg(ServerType.EMBY, "emby", **{"frame_interval": 10, **output}), MagicMock(), []
 
 
 def test_emby_sidecar_with_meta_is_deleted_with_the_meta(video):
@@ -221,7 +221,7 @@ def _sheet(sheet: Path, *, meta: bool = True) -> None:
 
 
 def _jf_owner(**output):
-    return _cfg(ServerType.JELLYFIN, "jf", **{"width": 320, **output}), MagicMock(), []
+    return _cfg(ServerType.JELLYFIN, "jf", **output), MagicMock(), []
 
 
 def test_jellyfin_default_sheet_folder_with_meta_is_deleted_and_empty_trickplay_folder_goes(video):
@@ -327,7 +327,7 @@ def test_jellyfin_without_a_preview_says_none(video):
 def _offmedia(tmp_path, video, *, with_guid: bool = True):
     config = tmp_path / "jf-config"
     config.mkdir()
-    cfg = _cfg(ServerType.JELLYFIN, "jf", width=320, save_with_media=False, jellyfin_config_folder=str(config))
+    cfg = _cfg(ServerType.JELLYFIN, "jf", save_with_media=False, jellyfin_config_folder=str(config))
     server = MagicMock()
     server.find_item_id.return_value = GUID if with_guid else None
     return config, (cfg, server, [])
@@ -335,9 +335,9 @@ def _offmedia(tmp_path, video, *, with_guid: bool = True):
 
 def test_jellyfin_off_media_sheet_folder_with_meta_is_deleted_and_guid_folder_goes(tmp_path, video):
     config, owner = _offmedia(tmp_path, video)
-    sheet = JellyfinTrickplayAdapter(
-        width=320, save_with_media=False, jellyfin_config_folder=str(config)
-    ).offmedia_sheet_dir(GUID, width=320)
+    sheet = JellyfinTrickplayAdapter(save_with_media=False, jellyfin_config_folder=str(config)).offmedia_sheet_dir(
+        GUID, width=320
+    )
     _sheet(sheet)
 
     rows = _run(video, [owner])
@@ -377,9 +377,9 @@ def test_jellyfin_off_media_without_a_config_folder_says_how_to_set_it(video):
 
 def test_jellyfin_off_media_without_meta_is_left(tmp_path, video):
     config, owner = _offmedia(tmp_path, video)
-    sheet = JellyfinTrickplayAdapter(
-        width=320, save_with_media=False, jellyfin_config_folder=str(config)
-    ).offmedia_sheet_dir(GUID, width=320)
+    sheet = JellyfinTrickplayAdapter(save_with_media=False, jellyfin_config_folder=str(config)).offmedia_sheet_dir(
+        GUID, width=320
+    )
     _sheet(sheet, meta=False)
 
     rows = _run(video, [owner])

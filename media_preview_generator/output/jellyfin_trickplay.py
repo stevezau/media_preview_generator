@@ -62,7 +62,7 @@ from pathlib import Path, PureWindowsPath
 from loguru import logger
 from PIL import Image
 
-from ..config import DEFAULT_PREVIEW_WIDTH
+from ..config import PREVIEW_WIDTH
 from ..servers.base import MediaServer
 from .base import BifBundle, OutputAdapter, log_write_denied
 from .journal import meta_path_for
@@ -176,9 +176,6 @@ class JellyfinTrickplayAdapter(OutputAdapter):
     """Publish Jellyfin's native saved-with-media tile layout next to the media file.
 
     Args:
-        width: Pixel width of each thumbnail. Encoded in the sheet
-            sub-directory name (Jellyfin's tile-picker reads it from
-            there), so every tile is made exactly this wide.
         jpeg_quality: Output JPEG quality for the assembled sheets
             (Jellyfin's own default is 90; we mirror it).
         save_with_media: ``True`` (default) writes the media-adjacent
@@ -199,13 +196,11 @@ class JellyfinTrickplayAdapter(OutputAdapter):
     def __init__(
         self,
         *,
-        width: int = DEFAULT_PREVIEW_WIDTH,
         jpeg_quality: int = 90,
         save_with_media: bool = True,
         jellyfin_config_folder: str | None = None,
         trickplay_root: str = _DEFAULT_TRICKPLAY_ROOT,
     ) -> None:
-        self._width = int(width)
         self._jpeg_quality = int(jpeg_quality)
         self._save_with_media = bool(save_with_media)
         self._jellyfin_config_folder = jellyfin_config_folder or None
@@ -276,9 +271,9 @@ class JellyfinTrickplayAdapter(OutputAdapter):
             ValueError: As :meth:`offmedia_sheet_dir`.
         """
         if self._save_with_media:
-            return self.sheet_dir(canonical_path, width=self._width)
+            return self.sheet_dir(canonical_path, width=PREVIEW_WIDTH)
         trickplay_root = self._resolve_trickplay_root(server)
-        return self.offmedia_sheet_dir(item_id, trickplay_root=trickplay_root, width=self._width)
+        return self.offmedia_sheet_dir(item_id, trickplay_root=trickplay_root, width=PREVIEW_WIDTH)
 
     def _resolve_trickplay_root(self, server: MediaServer | None) -> str:
         """Prefer the server's plugin-reported trickplay root over the default.
@@ -511,7 +506,7 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         except OSError as exc:
             self._log_write_denied(staged_sheets_dir, exc)
             raise
-        thumb_w, thumb_h = _tile_size(frame_dir / frames[0], self._width)
+        thumb_w, thumb_h = _tile_size(frame_dir / frames[0], PREVIEW_WIDTH)
         sheets_written = _pack_sheets_into_dir(
             frames=frames,
             frame_dir=frame_dir,

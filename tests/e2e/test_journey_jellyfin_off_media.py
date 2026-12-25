@@ -29,7 +29,7 @@ from ._backend import api
 
 def _jellyfin_server(*, off_media: bool) -> dict:
     """A Jellyfin server entry in the on-disk shape (settings.json schema)."""
-    output: dict = {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 5}
+    output: dict = {"adapter": "jellyfin_trickplay", "frame_interval": 5}
     if off_media:
         output["save_with_media"] = False
         # /tmp always exists in CI; keep it valid so no save-time path error.

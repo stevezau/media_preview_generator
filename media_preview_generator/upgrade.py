@@ -28,6 +28,7 @@ from dotenv import load_dotenv
 from loguru import logger
 
 from . import utils
+from .config import PREVIEW_WIDTH
 from .config.limits import SETTING_INT_RANGES, VALID_LOG_LEVELS
 from .config.paths import legacy_settings_to_path_mappings, path_mapping_counts_differ
 from .config.validation import VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
@@ -40,7 +41,7 @@ from .setting_values import text_setting as _text
 # -------------------------------------------------------------------------
 # Schema version — bump when adding new migrations
 # -------------------------------------------------------------------------
-CURRENT_SCHEMA_VERSION = 27
+CURRENT_SCHEMA_VERSION = 28
 
 #: A flag earlier dev builds of v16, v17, v18 and v20 wrote and nothing reads; v23 deletes it.
 DECIDE_AGAIN_KEY = "_markers_decide_again"
@@ -585,6 +586,7 @@ def _migrate_schema(
         v26 -- Switches off Plex photo libraries: their Previews switch was saved on but did nothing, and an update
                must not start on thousands of videos.
         v27 -- Gives the Plex server the flat ``plex_token`` when Setup's sign-in saved the server without one.
+        v28 -- Drops ``output.width`` from every server: previews are always ``PREVIEW_WIDTH`` pixels wide.
 
     A step that raises :class:`_StepUnfinished` is run again on a later start.
     """
@@ -673,6 +675,7 @@ def _migrate_schema(
         (25, _migrate_to_v25),
         (26, _migrate_to_v26),
         (27, _migrate_to_v27),
+        (28, _migrate_to_v28),
     )
     for version, step in steps:
         if version <= current and version not in retries:
@@ -2197,3 +2200,32 @@ def _migrate_to_v27(sm) -> list[str]:
         return []
     sm.apply_changes(updates={"media_servers": servers})
     return ["v27: saved the Plex sign-in token on the Plex server"]
+
+
+def _migrate_to_v28(sm) -> list[str]:
+    """Drop every server's ``output.width``: previews are always ``PREVIEW_WIDTH`` pixels wide.
+
+    Returns a note only when a dropped value had named files and folders for another width.
+    """
+    servers = copy.deepcopy(sm.get("media_servers"))
+    if not isinstance(servers, list):
+        return []
+    found = False
+    other_widths: set[str] = set()
+    for server in servers:
+        output = server.get("output") if isinstance(server, dict) else None
+        if not isinstance(output, dict) or "width" not in output:
+            continue
+        found = True
+        width = output.pop("width")
+        if width and str(width).strip() != str(PREVIEW_WIDTH):
+            other_widths.add(str(width))
+    if not found:
+        return []
+    sm.apply_changes(updates={"media_servers": servers})
+    if not other_widths:
+        return []
+    return [
+        f"v28: removed the preview width setting (was {', '.join(sorted(other_widths))}); previews are "
+        f"{PREVIEW_WIDTH} pixels wide"
+    ]

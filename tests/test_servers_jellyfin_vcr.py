@@ -45,10 +45,7 @@ def jellyfin_under_test(set_frame_interval):
         libraries=[
             Library(id="f137a2dd21bbc1b99aa5c0f6bf02a805", name="Movies", remote_paths=("/data/Movies",), enabled=True),
         ],
-        # Use non-default output settings so the L1 contract test
-        # asserts the params reflect adapter config, not hardcoded
-        # defaults.
-        output={"adapter": "jellyfin_trickplay", "width": 480},
+        output={"adapter": "jellyfin_trickplay"},
     )
     set_frame_interval(5)
     return JellyfinServer(cfg)

@@ -491,7 +491,7 @@ class TestCleanupOnAllFreshFastPath:
                         }
                     ],
                     "exclude_paths": [],
-                    "output": {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 10},
+                    "output": {"adapter": "jellyfin_trickplay", "frame_interval": 10},
                 }
             ],
         )

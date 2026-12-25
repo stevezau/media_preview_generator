@@ -471,7 +471,7 @@ class TestAllFreshFastPathRegistrationRetry:
                         }
                     ],
                     "exclude_paths": [],
-                    "output": {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 10},
+                    "output": {"adapter": "jellyfin_trickplay", "frame_interval": 10},
                 }
             ],
         )
@@ -548,7 +548,7 @@ class TestAllFreshFastPathRegistrationRetry:
                         }
                     ],
                     "exclude_paths": [],
-                    "output": {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 10},
+                    "output": {"adapter": "jellyfin_trickplay", "frame_interval": 10},
                 }
             ],
         )
@@ -774,7 +774,7 @@ def _jellyfins(folders: list[str], *ids: str, path_mappings: list[dict] | None =
                 "auth": {"method": "api_key", "api_key": "k"},
                 "libraries": [{"id": "1", "name": "Movies", "remote_paths": folders, "enabled": True}],
                 "path_mappings": path_mappings or [],
-                "output": {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 10},
+                "output": {"adapter": "jellyfin_trickplay", "frame_interval": 10},
             }
             for server_id in ids
         ]

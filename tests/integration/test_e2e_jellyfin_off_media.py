@@ -85,7 +85,6 @@ def _offmedia_registry(
         libraries=[{"id": lib_id, "name": "Movies", "remote_paths": [remote_media.rsplit("/", 2)[0]], "enabled": True}],
         output={
             "adapter": "jellyfin_trickplay",
-            "width": 320,
             "save_with_media": False,
             "jellyfin_config_folder": config_dir,
         },

@@ -130,7 +130,7 @@ def emby_server(
             "user_id": credentials["EMBY_USER_ID"],
         },
         identity=credentials["EMBY_SERVER_ID"],
-        output={"adapter": "emby_sidecar", "width": 320},
+        output={"adapter": "emby_sidecar"},
     )
 
 
@@ -148,7 +148,7 @@ def jellyfin_server(
         url=credentials["JELLYFIN_URL"],
         auth={"method": "api_key", "api_key": credentials["JELLYFIN_ACCESS_TOKEN"]},
         identity=credentials["JELLYFIN_SERVER_ID"],
-        output={"adapter": "jellyfin_trickplay", "width": 320},
+        output={"adapter": "jellyfin_trickplay"},
     )
 
 

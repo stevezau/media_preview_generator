@@ -28,7 +28,7 @@ from typing import Any
 import requests
 from loguru import logger
 
-from ..config import resolve_frame_interval, resolve_preview_width
+from ..config import PREVIEW_WIDTH, resolve_frame_interval
 from ..utils import redact_secrets
 from ._embyish_health import EmbyishHealthClient, LibraryRead, RecommendedSetting, library_options
 from ._readiness import has_no_critical_failure, unread_scheduled_task_section
@@ -1198,14 +1198,13 @@ class JellyfinServer(EmbyishHealthClient):
     def _adapter_geometry(self) -> dict[str, int]:
         """The trickplay geometry the adapter writes for this server.
 
-        Width and interval come from the server's ``output`` settings, the tile grid from the adapter.
+        The width is fixed, the interval is the global one and the tile grid comes from the adapter.
         """
         # Imported here: output.base imports servers.base, and the servers package imports this module.
         from ..output.jellyfin_trickplay import TILE_H, TILE_W
 
-        output = self._config.output or {}
         return {
-            "width": resolve_preview_width(output),
+            "width": PREVIEW_WIDTH,
             "tile_w": TILE_W,
             "tile_h": TILE_H,
             "interval_ms": resolve_frame_interval() * 1000,

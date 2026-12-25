@@ -253,18 +253,18 @@ def _emby_media(tmp_path: Path) -> list[dict]:
 
 def test_emby_previews_from_sidecar_files(tmp_path):
     server = _Server(_emby_media(tmp_path))
-    result = _run(_cfg(ServerType.EMBY, kind="movies", markers={"enabled": False}, output={"width": 320}), server)
+    result = _run(_cfg(ServerType.EMBY, kind="movies", markers={"enabled": False}, output={}), server)
     cell = _cells(result)[Feature.PREVIEWS]
     assert (cell.total, cell.done, cell.todo) == (3, 1, 2)
     assert {t.item_id for t in result.todo} == {"i1", "i2"}
 
 
-def test_emby_sidecars_are_looked_for_at_the_servers_width_and_the_global_interval(tmp_path, set_frame_interval):
+def test_emby_sidecars_are_looked_for_at_the_preview_width_and_the_global_interval(tmp_path, set_frame_interval):
     set_frame_interval(5)
-    for name in ("Film-480-5.bif", "Other-320-10.bif", "Other-480-10.bif", "Other-320-5.bif"):
+    for name in ("Film-320-5.bif", "Other-320-10.bif", "Other-480-10.bif", "Other-480-5.bif"):
         (tmp_path / name).write_bytes(b"bif")
     server = _Server([_item(1, str(tmp_path / "Film.mkv")), _item(2, str(tmp_path / "Other.mkv"))])
-    cfg = _cfg(ServerType.EMBY, kind="movies", markers={"enabled": False}, output={"width": 480})
+    cfg = _cfg(ServerType.EMBY, kind="movies", markers={"enabled": False}, output={})
 
     result = _run(cfg, server)
 

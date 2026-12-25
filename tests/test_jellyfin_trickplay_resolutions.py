@@ -36,7 +36,7 @@ class TestJellyfinPublishKeepsOtherResolutions:
         stale.mkdir()
         (stale / "7.jpg").write_bytes(b"stale")
 
-        adapter = JellyfinTrickplayAdapter(width=320)
+        adapter = JellyfinTrickplayAdapter()
         bundle = _bundle(media, tmp_path / "frames", 3)
         sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id="x")[0]
         adapter.publish(bundle, [sheet0])
@@ -47,7 +47,7 @@ class TestJellyfinPublishKeepsOtherResolutions:
 
     def test_failed_pack_removes_staging_dir(self, tmp_path):
         media = _touch(tmp_path / "Foo.mkv")
-        adapter = JellyfinTrickplayAdapter(width=320)
+        adapter = JellyfinTrickplayAdapter()
         bundle = _bundle(media, tmp_path / "frames", 3)
         sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id="x")[0]
 

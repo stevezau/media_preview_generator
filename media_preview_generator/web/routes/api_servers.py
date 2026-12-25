@@ -359,10 +359,6 @@ def _validate_output(output: object, stored: dict, type_value: str) -> str:
     for key in ("chapter_thumbnails", "save_with_media"):
         if key in changed and not isinstance(changed[key], bool):
             return f"output.{key} must be a boolean"
-    # type() rather than isinstance(): true is an int too.
-    width = changed.get("width", 1)
-    if type(width) is not int or width < 1:
-        return "output.width must be a whole number of pixels, 1 or more"
     # Off-media trickplay is written into Jellyfin's config folder: check it when this save turns that on or moves it.
     if type_value == "jellyfin" and output.get("save_with_media") is False:
         jellyfin_folder = str(output.get("jellyfin_config_folder") or "").strip()

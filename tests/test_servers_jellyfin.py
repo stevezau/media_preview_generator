@@ -803,7 +803,7 @@ class TestTriggerRefresh:
         )
         # Inject non-default output settings on the wrapped config so
         # the plugin call has to read them, not fall back to defaults.
-        custom_jelly._config.output = {"adapter": "jellyfin_trickplay", "width": 480}
+        custom_jelly._config.output = {"adapter": "jellyfin_trickplay"}
         set_frame_interval(5)
 
         plugin_resp = MagicMock(status_code=204, text="")
@@ -812,11 +812,11 @@ class TestTriggerRefresh:
             custom_jelly.register_preview("42")
 
         # The plugin call's params must reflect the adapter's actual
-        # configured values (width=480, interval=5s → 5000 ms), not the defaults.
+        # configured values (width=320, interval=5s → 5000 ms), not the defaults.
         plugin_call = req.call_args_list[0]
         params = plugin_call.kwargs.get("params") or {}
-        assert params.get("width") == 480, (
-            f"Plugin width must mirror server_config.output.width (480); got {params!r}. "
+        assert params.get("width") == 320, (
+            f"Plugin width must be the width the adapter writes (320); got {params!r}. "
             "Any other width is a silent 404, and registration waits for the next 3 AM scan."
         )
         assert params.get("intervalMs") == 5000, (
@@ -832,7 +832,7 @@ class TestTriggerRefresh:
         video where off-media never writes, answers 404, and the previews wait for the next scheduled scan.
         """
         off_jelly = JellyfinServer(_jelly_config())
-        off_jelly._config.output = {"adapter": "jellyfin_trickplay", "save_with_media": False, "width": 320}
+        off_jelly._config.output = {"adapter": "jellyfin_trickplay", "save_with_media": False}
 
         plugin_resp = MagicMock(status_code=204, text="")
 
@@ -853,7 +853,7 @@ class TestTriggerRefresh:
         keeps working unchanged.
         """
         bare_jelly = JellyfinServer(_jelly_config())
-        bare_jelly._config.output = {}  # no width / frame_interval
+        bare_jelly._config.output = {}
 
         plugin_resp = MagicMock(status_code=204, text="")
 

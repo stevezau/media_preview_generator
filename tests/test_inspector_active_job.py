@@ -33,7 +33,7 @@ def film(tmp_path, monkeypatch) -> str:
                 "url": "http://emby",
                 "auth": {"api_key": "key"},
                 "libraries": [{"id": "1", "name": "Films", "remote_paths": [str(media)], "enabled": True}],
-                "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
+                "output": {"adapter": "emby_sidecar", "frame_interval": 10},
             }
         ],
     )

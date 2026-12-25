@@ -249,7 +249,7 @@ def _configure_jellyfin_server(local_prefix: Path, *, output: dict | None = None
         "jellyfin",
         url="http://x:8096",
         path_mappings=[{"remote_prefix": "/jf", "local_prefix": str(local_prefix)}],
-        output={"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 5, **(output or {})},
+        output={"adapter": "jellyfin_trickplay", "frame_interval": 5, **(output or {})},
     )
 
 
@@ -422,7 +422,7 @@ class TestBifInfoEndpoint:
                         {"id": "movies", "name": "Movies", "remote_paths": ["/em-media/Movies"], "enabled": True}
                     ],
                     "path_mappings": [{"plex_prefix": "/em-media", "local_prefix": str(media_dir)}],
-                    "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 5},
+                    "output": {"adapter": "emby_sidecar", "frame_interval": 5},
                 }
             ],
         )
@@ -1265,7 +1265,7 @@ class TestJellyfinOffMediaViewer:
         sheet_dir.mkdir(parents=True)
         (sheet_dir / "0.jpg").write_bytes(b"\xff\xd8\xff")
 
-        cfg = self._cfg({"save_with_media": False, "jellyfin_config_folder": str(cfg_dir), "width": 320})
+        cfg = self._cfg({"save_with_media": False, "jellyfin_config_folder": str(cfg_dir)})
         item = MediaItem(id=guid, library_id="lib", title="Foo (2024)", remote_path="/media/Foo (2024).mkv")
 
         rows = _resolve_previews_for_item(item, cfg)
@@ -1279,7 +1279,7 @@ class TestJellyfinOffMediaViewer:
         from media_preview_generator.web.routes.api_bif import _resolve_previews_for_item
 
         guid = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
-        cfg = self._cfg({"save_with_media": False, "jellyfin_config_folder": str(tmp_path), "width": 320})
+        cfg = self._cfg({"save_with_media": False, "jellyfin_config_folder": str(tmp_path)})
         item = MediaItem(id=guid, library_id="lib", title="Foo (2024)", remote_path="/media/Foo (2024).mkv")
 
         rows = _resolve_previews_for_item(item, cfg, MagicMock(offmedia_trickplay_root="moved/trickplay"))
@@ -1317,14 +1317,14 @@ class TestJellyfinOffMediaViewer:
         from media_preview_generator.web.routes.api_bif import _resolve_previews_for_item
 
         item = MediaItem(id="x", library_id="lib", title="Show S2024E13", remote_path="/media/Show.mkv")
-        rows = _resolve_previews_for_item(item, self._cfg({"width": 320}))
+        rows = _resolve_previews_for_item(item, self._cfg({}))
         assert rows[0]["type"] == "episode"
 
     def test_resolve_previews_media_adjacent_unchanged(self, tmp_path):
         from media_preview_generator.servers.base import MediaItem
         from media_preview_generator.web.routes.api_bif import _resolve_previews_for_item
 
-        cfg = self._cfg({"width": 320})  # media-adjacent default
+        cfg = self._cfg({})  # media-adjacent default
         item = MediaItem(id="x", library_id="lib", title="Foo", remote_path="/media/Foo.mkv")
         rows = _resolve_previews_for_item(item, cfg)
         assert rows[0]["preview_kind"] == "trickplay"
