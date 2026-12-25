@@ -3168,7 +3168,6 @@
         const b = button(`Add ${TYPE_WORDS[type]}`, 'btn insp-btn', function () {
             const dur = duration();
             // Round starting times, never something a source would answer, so they can't be read as a finding
-            // (tests/markers/test_api_markers_edit.py keeps a copy of them: change both together).
             if (type === 'intro') state.adjust.model.intro = { start: 0, end: ADD_HEAD_MS, toEnd: false, changed: true };
             else state.adjust.model.credits = { sections: [{ start: Math.max(0, dur - ADD_TAIL_MS), end: dur, toEnd: true }], sel: 0, changed: true };
             render();

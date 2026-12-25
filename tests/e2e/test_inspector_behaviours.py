@@ -277,6 +277,23 @@ class TestAdjustEditing:
             }
         ]
 
+    def test_adding_credits_to_a_file_shorter_than_a_minute_starts_at_zero(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        file, item = fx.checked_episode()
+        file["duration_ms"] = item["duration_ms"] = 40_000
+        item["decisions"]["intro"] = fx.decision("no_evidence")
+        item["decisions"]["credits"] = fx.decision("no_evidence")
+        api = fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
+        authed_page.locator("#inspAdjust").click()
+
+        authed_page.locator("#inspAdd-credits").click()
+        with authed_page.expect_response(fx.is_save):
+            authed_page.locator("#inspAdjustSave").click()
+
+        assert api.saves == [{"path": fx.EPISODE, "markers": [{"type": "credits", "start_ms": 0, "end_ms": None}]}]
+
     def test_a_film_is_never_offered_an_intro(self, authed_page: Page, app_url: str) -> None:
         file, item = fx.undecided_film()
         item["decisions"]["credits"] = fx.decision(
