@@ -232,6 +232,16 @@ class TestStartFailures:
         assert job.status == JobStatus.FAILED
         no_worker.assert_not_called()
 
+    def test_a_job_pinned_to_a_healthy_server_runs_when_the_first_plex_entry_is_invalid(self, app):
+        servers = get_settings_manager().get("media_servers")
+        broken = {**servers[0], "id": "plex-broken", "auth": {}}
+        get_settings_manager().set("media_servers", [broken, *servers])
+
+        job, configs = _start({"server_id": "plex-1"}, server_id="plex-1")
+
+        assert job.status == JobStatus.COMPLETED, job.error
+        assert len(configs) == 1
+
     def test_an_unhealthy_temp_folder_fails_the_job_logs_why_and_leaves_no_folder(self, app, tmp_path):
         with patch(
             "media_preview_generator.processing.generator.verify_tmp_folder_health",
@@ -440,3 +450,28 @@ class TestResumeMissedWhileStarting:
 )
 def test_a_jobs_own_retry_values_have_the_same_limits_as_the_global_ones(job_config, settings, expected):
     assert job_runner._job_retry_budget(job_config, settings) == expected
+
+
+def test_a_redo_whose_scan_couldnt_list_a_library_stays_unfinished_after_a_clean_retry(app, monkeypatch):
+    from media_preview_generator.results_versions import actions
+
+    marked: list[str] = []
+    monkeypatch.setattr(actions.state, "mark_redone", marked.append)
+    monkeypatch.setattr(actions.registry, "record_store", MagicMock())
+    runs = iter(
+        [
+            {
+                "outcome": {"generated": 1},
+                "warning": "Couldn't list Movies",
+                "webhook_resolution": {"unresolved_paths": ["/m/a.mkv"]},
+            },
+            {"outcome": {"generated": 1}, "webhook_resolution": {"unresolved_paths": []}},
+        ]
+    )
+    head, configs = _start(
+        {actions.REDO_MARKER: "previews", "webhook_paths": ["/m/a.mkv"]}, run=lambda *a, **k: next(runs)
+    )
+
+    assert len(configs) == 2
+    assert get_job_manager().get_job(head.id).status == JobStatus.COMPLETED
+    assert marked == []

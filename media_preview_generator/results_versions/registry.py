@@ -43,6 +43,9 @@ def record_store(key: str) -> ModuleType:
 #: Config key a redo job (and each of its retries) carries so the end of the chain can mark the feature redone and a
 #: second Redo finds the job.
 REDO_MARKER = "results_versions_redo"
+#: Config key for a warning of a job's first run that no file's outcome holds (a library that couldn't be listed). The
+#: retry chain writes its own error over the job's, so the warning is kept here.
+HEAD_WARNING_KEY = "head_warning"
 
 #: The features whose job option ``redo_older`` is a list of feature keys (the others have their own option).
 REDO_SCOPE_KEYS = ("previews", "chapter_thumbnails")

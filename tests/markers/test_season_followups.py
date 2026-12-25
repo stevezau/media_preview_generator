@@ -448,3 +448,20 @@ class TestExplicitSeasonRefreshThroughTheRealEngine:
 
         finally:
             store.close()
+
+
+@pytest.mark.parametrize("unzoned", ["created_at", "retry_not_before"])
+def test_a_waiting_job_saved_without_a_time_zone_can_still_be_joined(unzoned):
+    times = {"created_at": "2026-01-01T00:00:00+00:00", "retry_not_before": "2026-01-01T00:01:00+00:00"}
+    times[unzoned] = times[unzoned].removesuffix("+00:00")
+    job = SimpleNamespace(created_at=times["created_at"])
+
+    changed = triggers._start_after_join(job, {"retry_not_before": times["retry_not_before"]}, 60)
+
+    assert set(changed) <= {"retry_not_before"}
+
+
+def test_a_waiting_job_with_an_unreadable_time_is_left_alone():
+    job = SimpleNamespace(created_at="not a time")
+
+    assert triggers._start_after_join(job, {"retry_not_before": "2026-01-01T00:01:00+00:00"}, 60) == {}
