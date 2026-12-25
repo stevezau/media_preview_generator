@@ -172,6 +172,44 @@ class TestReadersShare:
         assert "held by another program" in str(error)
 
 
+class TestBusyStretch:
+    """How long another program has kept the database locked, counted across writes that gave up on it."""
+
+    @pytest.fixture
+    def clock(self, monkeypatch):
+        now = [1000.0]
+        monkeypatch.setattr(plex_db.time, "monotonic", lambda: now[0])
+        return now
+
+    def test_a_write_starting_soon_after_one_gave_up_counts_from_the_first(self, clock):
+        lock = plex_db._DatabaseLock()
+        assert lock.start_waiting_for_plex() == 1000.0
+        clock[0] += 1.0
+        lock.stop_waiting_for_plex(gave_up=True)
+        assert str(plex_db.plex_busy_error(lock.plex_busy_for(clock[0]))) == (
+            "Plex's database was busy (held by another program) for 1 s; trying again on the next job"
+        )
+        clock[0] += plex_db.BUSY_STRETCH_GAP_S
+        assert lock.start_waiting_for_plex() == 1000.0
+        clock[0] += 1.0
+        assert lock.plex_busy_for(clock[0]) == 2.0 + plex_db.BUSY_STRETCH_GAP_S
+
+    def test_a_write_starting_later_than_that_begins_a_new_stretch(self, clock):
+        lock = plex_db._DatabaseLock()
+        lock.start_waiting_for_plex()
+        lock.stop_waiting_for_plex(gave_up=True)
+        clock[0] += plex_db.BUSY_STRETCH_GAP_S + 0.1
+        assert lock.plex_busy_for(clock[0]) is None
+        assert lock.start_waiting_for_plex() == clock[0]
+
+    def test_getting_the_write_lock_ends_the_stretch(self, clock):
+        lock = plex_db._DatabaseLock()
+        lock.start_waiting_for_plex()
+        clock[0] += 1.0
+        lock.stop_waiting_for_plex(gave_up=False)
+        assert lock.plex_busy_for(clock[0]) is None
+
+
 class TestLocalCheckTrust:
     def _pub(self, tmp_path, provider=None):
         pub = _publisher(tmp_path, tmp_path / "plex", settings_provider=provider)
