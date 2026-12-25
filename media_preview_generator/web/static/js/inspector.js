@@ -32,7 +32,6 @@
     const TYPE_PLURALS = { intro: 'intros', credits: 'credits', recap: 'recaps', preview: 'previews' };
     const TYPE_NOUNS = { intro: 'an intro', credits: 'credits', recap: 'a recap', preview: 'a preview' };
     const VENDOR_TILES = { plex: 'P', jellyfin: 'J', emby: 'E' };
-    const VENDOR_NAMES = { plex: 'Plex', jellyfin: 'Jellyfin', emby: 'Emby' };
     const SOURCE_ORDER = ['season_audio', 'season_audio_previous', 'chapters', 'credits_text', 'theintrodb', 'introdb',
         'skipdb', 'server_markers', 'server_markers_imported', 'user'];
     const SEARCH_DEBOUNCE_MS = 300;
@@ -234,7 +233,7 @@
     }
 
     function serverName(server) {
-        return server.server_name || VENDOR_NAMES[String(server.server_type || '').toLowerCase()] || 'Server';
+        return server.server_name || window.MPGShared.serverTypeName(server.server_type) || 'Server';
     }
 
     function segmentEnd(seg, duration) {
@@ -325,7 +324,7 @@
         state.servers = (res.data.servers || []).filter(function (s) { return s.enabled !== false; });
         const scope = $('inspScope');
         state.servers.forEach(function (s) {
-            const opt = el('option', '', s.name || VENDOR_NAMES[s.type] || s.id);
+            const opt = el('option', '', s.name || window.MPGShared.serverTypeName(s.type) || s.id);
             opt.value = s.id;
             scope.appendChild(opt);
         });
@@ -406,7 +405,7 @@
     }
 
     function serverNames(r) {
-        return (r.servers || []).map(function (s) { return s.name || VENDOR_NAMES[s.type] || s.id; });
+        return (r.servers || []).map(function (s) { return s.name || window.MPGShared.serverTypeName(s.type) || s.id; });
     }
 
     function kindWord(kind) {
@@ -3222,7 +3221,7 @@
         if (took.length) parts.push(`${joinWith(took, 'and')} ${took.length === 1 ? 'has' : 'have'} them now.`);
         if (later.length) parts.push(`Your times are saved. ${capitalise(joinWith(later, 'and'))} ${later.length === 1 ? 'gets' : 'get'} them on the next job.`);
         rows.forEach(function (r) {
-            const vendor = VENDOR_NAMES[String(r.server_type || '').toLowerCase()] || r.server_type;
+            const vendor = window.MPGShared.serverTypeName(r.server_type);
             if ((r.replaced_own || []).length) {
                 parts.push(`Replaced ${vendor}'s own marker. This server is set to keep ${vendor}'s, but a marker you adjust always wins.`);
             }
@@ -3605,7 +3604,7 @@
         }
         parts.push(`Checking the ${fileWord()} decides this app's markers.`);
         keep.forEach(function (s) {
-            const vendor = VENDOR_NAMES[s.server_type] || serverName(s);
+            const vendor = window.MPGShared.serverTypeName(s.server_type) || serverName(s);
             const others = servers().filter(function (o) { return o !== s && o.markers_enabled; }).map(serverName);
             parts.push(`With “Keep ${vendor}'s markers” on, ${serverName(s)} keeps its own either way${others.length ? `; ${joinWith(others, 'and')} ${others.length === 1 ? 'gets' : 'get'} this app's markers` : ''}.`);
         });

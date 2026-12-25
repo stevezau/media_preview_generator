@@ -865,7 +865,7 @@ async function updateMediaServersStatus() {
     const rows = servers.map(s => {
         const badge = _MEDIA_SERVER_STATUS_BADGES[s.status]
             || { label: s.status || 'Unknown', cls: 'bg-secondary' };
-        const typeLabel = (s.type || '').toUpperCase();
+        const typeLabel = window.MPGShared.serverTypeName(s.type);
         const dotClass = _MEDIA_SERVER_DOT_CLASS[s.status] ?? 'warn';
         const stateText = s.error || badge.label;
         // URL is reference info, not the primary anchor — mono and faint under the name.
@@ -1444,8 +1444,8 @@ function _serverBadge(item) {
     if (stype || sname) {
         const palette = { plex: 'bg-warning text-dark', emby: 'bg-success', jellyfin: 'bg-info text-dark' };
         const cls = palette[stype] || 'bg-secondary';
-        const label = sname || stype.toUpperCase() || 'Server';
-        const tooltip = stype ? `${stype.toUpperCase()}` : '';
+        const label = sname || window.MPGShared.serverTypeName(stype) || 'Server';
+        const tooltip = window.MPGShared.serverTypeName(stype);
         // Prepend a tiny vendor logo when we have a known type (12px, fits a badge);
         // colour palette stays as the colour-blind-friendly fallback.
         const logoTag = _vendorLogo(stype, 12);
@@ -1964,7 +1964,7 @@ function _renderPublishersBlock(job, options) {
     const lines = rows.map(function (entry) {
         const stype = (entry.server_type || '').toLowerCase();
         const logo = _vendorLogo(stype, 18) || '';
-        const sname = entry.server_name || stype.toUpperCase() || 'Server';
+        const sname = entry.server_name || window.MPGShared.serverTypeName(stype) || 'Server';
         const counts = (entry && typeof entry.counts === 'object' && entry.counts) ? entry.counts : {};
         const fs = (entry && typeof entry.frame_sources === 'object' && entry.frame_sources) ? entry.frame_sources : null;
         const chapters = !isMarkers && entry.chapter_counts && typeof entry.chapter_counts === 'object'
@@ -3166,7 +3166,7 @@ function _renderJobLibraryList(libs, prefix = 'job') {
     for (const [_, grp] of groups) {
         const stype = (grp.server_type || '').toLowerCase();
         const logo = _vendorLogo(stype, 14) || '';
-        const head = `<div class="ov-lg-h">${logo}<strong>${escapeHtml(grp.server_name || stype.toUpperCase() || 'Server')}</strong>`
+        const head = `<div class="ov-lg-h">${logo}<strong>${escapeHtml(grp.server_name || window.MPGShared.serverTypeName(stype) || 'Server')}</strong>`
             + `<span class="ov-lg-count">${grp.libs.length}</span>`
             + `<button type="button" class="ov-link ${prefix}-select-server">Select server</button></div>`;
         const rows = grp.libs.map(lib => `

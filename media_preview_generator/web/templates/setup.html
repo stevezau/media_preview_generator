@@ -815,7 +815,7 @@ document.addEventListener('DOMContentLoaded', function() {
         const added = event.detail && event.detail.server;
         if (added && added.id) {
             chosenEjServerId = added.id;
-            chosenEjServerName = added.name || (t === 'emby' ? 'Emby' : 'Jellyfin');
+            chosenEjServerName = added.name || window.MPGShared.serverTypeName(t);
         }
         // Hide the Plex-specific config folder block on Step 3; the rest
         // (path mappings + exclude paths) is vendor-neutral.

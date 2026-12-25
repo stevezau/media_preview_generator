@@ -361,11 +361,11 @@ class TestServerDropdownVendorBadges:
         authed_page.wait_for_load_state("domcontentloaded")
         authed_page.get_by_role("button", name="Process a file or folder").click()
         expect(authed_page.locator("#manualServerScope")).to_be_visible(timeout=2000)
-        expect(authed_page.locator("#manualServerScope")).to_contain_text("(JELLYFIN)")
+        expect(authed_page.locator("#manualServerScope")).to_contain_text("(Jellyfin)")
 
         option_texts = authed_page.locator("#manualServerScope option").all_text_contents()
         joined = " | ".join(option_texts)
-        assert "(PLEX)" in joined and "(JELLYFIN)" in joined, option_texts
+        assert "(Plex)" in joined and "(Jellyfin)" in joined, option_texts
 
 
 @pytest.mark.e2e

@@ -398,7 +398,7 @@ async function _populateWebhookServerPicker() {
         servers.forEach(function(s) {
             var opt = document.createElement('option');
             opt.value = s.id;
-            opt.textContent = s.name + ' (' + ((s.type || '') + '').toUpperCase() + ')';
+            opt.textContent = s.name + ' (' + window.MPGShared.serverTypeName(s.type) + ')';
             sel.appendChild(opt);
         });
         sel.addEventListener('change', function() {

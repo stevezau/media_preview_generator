@@ -1688,7 +1688,7 @@ function _renderFileServerPills(servers, showStatus) {
         var s = servers[i] || {};
         var t = String(s.type || '').toLowerCase();
         var cls = _FILE_SERVER_PALETTE[t] || 'bg-secondary';
-        var label = s.name || (t ? t.charAt(0).toUpperCase() + t.slice(1) : 'Server');
+        var label = s.name || window.MPGShared.serverTypeName(t) || 'Server';
         var status = String(s.status || '').toLowerCase();
         // A server that didn't get the file published is dimmed.
         var dim = (status && status !== 'published' && status !== 'markers_written') ? ' style="opacity:.55;"' : '';
