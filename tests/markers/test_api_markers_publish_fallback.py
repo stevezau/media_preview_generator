@@ -1,10 +1,9 @@
 """An Inspector save that a server didn't take queues the job that delivers it.
 
-The save publishes inside the request (``publish_now``), bounded so the page answers quickly; a server it couldn't
-write (the file busy in a running job, the deadline, a busy Plex database, a server down or not indexed yet) was left
-for "the next run", and nothing queued one: only a scheduled Check servers ever delivered it. Now any row not written
-queues one single-file HIGH Intro & Credits job (not forced: it publishes the saved markers and asks no source again),
-whose retry chain delivers what can't be written yet. A job for the file that hasn't started yet is reused.
+The save publishes inside the request (``publish_now``), bounded so the page answers quickly. A server it can't write
+then (the file busy in a running job, the deadline, a busy Plex database, a server down or not indexed yet) gets one
+single-file HIGH Intro & Credits job (not forced: it publishes the saved markers and asks no source again), whose retry
+chain delivers what can't be written yet. A job for the file that hasn't started yet is reused.
 """
 
 from __future__ import annotations
