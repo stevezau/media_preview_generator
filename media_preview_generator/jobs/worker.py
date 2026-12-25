@@ -1319,9 +1319,6 @@ def _group_display_name(group_name: str, worker: Worker) -> str:
 class WorkerPool:
     """Manages a pool of workers for processing media items."""
 
-    # Set by group_runtime / dispatcher to force the next refresh; read with a getattr default.
-    _group_refresh_at: float
-
     def __init__(
         self,
         gpu_workers: int,
@@ -1352,6 +1349,8 @@ class WorkerPool:
         self._policies: dict[str, dict] | None = None
         self._policy_targets: dict[str, int] = {}
         self._group_revision: int | None = None
+        # When the saved groups were last applied (monotonic); long past, so the first refresh applies them.
+        self._group_refresh_at = -10.0
         self._resource_targets: dict[str, int] = {}
         # The node registry as read at the last reconcile; capacity and snapshots use it until the next one.
         self._node_hardware: NodeHardware = EMPTY_NODE_HARDWARE

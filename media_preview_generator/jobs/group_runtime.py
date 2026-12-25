@@ -21,18 +21,14 @@ _capacity_changed = threading.Event()
 
 def current_group_policy(config: Config | None = None) -> tuple[list[dict] | None, int | None]:
     """Read saved groups and their revision together; legacy callers return None."""
-    from contextlib import nullcontext
-
     from ..web.settings_manager import peek_settings_manager
 
     settings = peek_settings_manager()
     if settings is not None:
-        locked = getattr(settings, "locked", None)
-        with locked() if callable(locked) else nullcontext():
+        with settings.locked():
             groups = settings.get("worker_groups")
             if isinstance(groups, list):
-                revision = getattr(settings, "worker_groups_revision", 0)
-                return groups, revision if type(revision) is int else 0
+                return groups, settings.worker_groups_revision
     groups = getattr(config, "worker_groups", None)
     return (groups, None) if isinstance(groups, list) else (None, None)
 
@@ -167,24 +163,19 @@ def refresh_worker_groups(
     dispatch loop only reevaluates cached hardware and current policy, at most
     once per second, unless the node registry changed since the last refresh
     (a node going offline or coming back) while a member uses a node. Returns
-    False for a legacy, ungrouped harness.
+    False for a pool without worker groups.
     """
     from .node_members import registry_revision
 
     now = time.monotonic()
     if not force and config is None and selected_gpus is None and pool._policies is None:
         return False
-    uses_nodes = any(policy.get("node") for policy in (getattr(pool, "_policies", None) or {}).values())
+    uses_nodes = any(policy.get("node") for policy in (pool._policies or {}).values())
     # Only read the registry when a member uses a node: its revision syncs from settings, and this runs on every
     # dispatch pass.
     node_revision = registry_revision() if uses_nodes else None
-    nodes_changed = uses_nodes and node_revision != getattr(pool, "_node_revision", None)
-    if (
-        not force
-        and selected_gpus is None
-        and not nodes_changed
-        and now - getattr(pool, "_group_refresh_at", -10.0) < 1
-    ):
+    nodes_changed = uses_nodes and node_revision != pool._node_revision
+    if not force and selected_gpus is None and not nodes_changed and now - pool._group_refresh_at < 1:
         return pool._policies is not None
     groups, revision = current_group_policy(config)
     if groups is None:
@@ -193,7 +184,7 @@ def refresh_worker_groups(
     pool._group_refresh_at = now
     if node_revision is None:
         # Policies that just gained a node member: the revision the reconcile read the registry at.
-        node_revision = getattr(getattr(pool, "_node_hardware", None), "revision", None)
+        node_revision = pool._node_hardware.revision
     pool._node_revision = node_revision
     return True
 

@@ -24,8 +24,6 @@ from ..nodes.executor import REQUEUE_NODE_NOT_STARTED, REQUEUE_NODE_UNAVAILABLE,
 from ..processing.generator import CodecNotSupportedError, ProcessingResult
 from ..web.jobs import PRIORITY_NORMAL
 from .node_members import (
-    EMPTY_NODE_HARDWARE,
-    NodeHardware,
     checked_ready_since_drop,
     note_waiting_for_nodes,
     worker_node_id,
@@ -1228,12 +1226,8 @@ class JobDispatcher:
             with self._trackers_lock:
                 tracker = self._trackers.get(job_id) if job_id else None
 
-            requeue = getattr(worker, "last_task_requeue", None)
-            if (
-                tracker
-                and not tracker.done_event.is_set()
-                and isinstance(getattr(worker, "last_task_handed_off", None), CodecNotSupportedError)
-            ):
+            requeue = worker.last_task_requeue
+            if tracker and not tracker.done_event.is_set() and worker.last_task_handed_off is not None:
                 self._requeue_for_another_gpu(worker, tracker, worker.current_item)
             elif tracker and not tracker.done_event.is_set() and isinstance(requeue, NodeRequeue):
                 self._requeue_or_fail(worker, tracker, worker.current_item, requeue)
@@ -2347,8 +2341,7 @@ class JobDispatcher:
         for excluded_ids, dropped_on in dict.fromkeys(waits):
             if dropped_on is not None and not checked_ready_since_drop(dropped_on):
                 note_waiting_for_nodes({dropped_on})
-                nodes = getattr(self.worker_pool, "_node_hardware", None)
-                name = nodes.node_name(dropped_on) if isinstance(nodes, NodeHardware) else dropped_on
+                name = self.worker_pool._node_hardware.node_name(dropped_on)
                 messages.append(f"Waiting for a node: {name}: checking it again")
                 continue
             if not excluded_ids:
@@ -2389,9 +2382,7 @@ class JobDispatcher:
         for this app) and ``node_state`` (the node's registry state).
         """
         all_workers = self.worker_pool._snapshot_workers()
-        nodes = getattr(self.worker_pool, "_node_hardware", None)
-        if not isinstance(nodes, NodeHardware):
-            nodes = EMPTY_NODE_HARDWARE
+        nodes = self.worker_pool._node_hardware
 
         type_counters: dict[tuple[str | None, str], int] = {}
         worker_type_index: dict[int, int] = {}
@@ -2419,13 +2410,13 @@ class JobDispatcher:
                 current_file = worker.current_task if has_task else ""
                 current_title = worker.media_title if has_task else ""
                 library_name = worker.library_name if has_task else ""
-                ffmpeg_started = bool(getattr(worker, "ffmpeg_started", False)) if has_task else False
-                current_phase = (getattr(worker, "current_phase", "") or "") if has_task else ""
+                ffmpeg_started = worker.ffmpeg_started if has_task else False
+                current_phase = worker.current_phase if has_task else ""
                 group_id, group_name, group_resource = worker.group_id, worker.group_name, worker.group_resource
-                fallback_active = bool(getattr(worker, "fallback_active", False))
-                task_ended_at = getattr(worker, "task_ended_at", 0.0)
+                fallback_active = worker.fallback_active
+                task_ended_at = worker.task_ended_at
                 fallback_title = worker.media_title or ""
-                fallback_reason = getattr(worker, "fallback_reason", None)
+                fallback_reason = worker.fallback_reason
                 member_id = worker.member_id
                 retiring = worker._pending_removal
                 node_id = worker_node_id(worker)
@@ -2444,7 +2435,7 @@ class JobDispatcher:
             node = None
             if node_id:
                 # The pool's latest registry read, not the name the worker was created with, so a rename shows.
-                node_name = nodes.node_name(node_id) if node_id in nodes.views else getattr(worker, "node_name", None)
+                node_name = nodes.node_name(node_id) if node_id in nodes.views else worker.node_name
                 node = {"id": node_id, "name": node_name or node_id}
                 display_name = node_worker_label(node["name"], display_name)
 

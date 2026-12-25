@@ -47,7 +47,7 @@ def park_if_unavailable(
     capacity = dispatcher.worker_pool.capacity_for(kind)
     # Once drain begins finish it even if hours reopen. Re-registering from the
     # committed checkpoint is the only way to clear that completion fence.
-    if capacity["open"] and not getattr(tracker, "park_requested", False):
+    if capacity["open"] and not tracker.park_requested:
         return
     dispatcher.request_park(job_id)
     snapshot = dispatcher.park_snapshot(job_id)

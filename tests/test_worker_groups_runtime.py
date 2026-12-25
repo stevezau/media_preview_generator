@@ -5,6 +5,7 @@ import os
 import stat
 import threading
 import time
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -245,6 +246,8 @@ def test_current_settings_override_stale_group_config(monkeypatch):
 
     settings = SimpleNamespace(worker_groups=[group("saved", kinds=["loudness"])])
     settings.get = lambda key: settings.worker_groups if key == "worker_groups" else None
+    settings.locked = nullcontext
+    settings.worker_groups_revision = 0
     monkeypatch.setattr("media_preview_generator.web.settings_manager.peek_settings_manager", lambda: settings)
     pool = WorkerPool(0, 0, [])
     stale = SimpleNamespace(worker_groups=[group("old", 4)])
