@@ -194,3 +194,36 @@ def test_a_job_that_becomes_ready_during_a_refresh_is_not_passed_over(make_gate)
         stop.set()
         gate.release()
         thread.join(3)
+
+
+def test_a_policy_that_raises_keeps_the_job_waiting_and_warns_once_per_failure_spell(make_gate, loguru_caplog):
+    gate = make_gate(1)
+    broken = {"raise": True}
+
+    def policy(_done):
+        if broken["raise"]:
+            raise AttributeError("no such field")
+        return 3, False
+
+    gate.register_request("stuck", created_at="2026-01-01", priority=3, kind="loudness", policy=policy)
+
+    def warnings():
+        return [line for line in loguru_caplog.text.splitlines() if "can start" in line]
+
+    def refresh():
+        gate._refresh_at = 0.0  # past the 0.1 s during which waiters share one reading
+        gate._refresh_requests()
+
+    for _ in range(3):
+        refresh()
+    assert len(warnings()) == 1
+    assert "stuck" in warnings()[0]
+    assert "AttributeError: no such field" in warnings()[0]
+    assert gate.has_request("stuck")
+    assert gate.snapshot()[0] == 0
+
+    broken["raise"] = False
+    refresh()
+    broken["raise"] = True
+    refresh()
+    assert len(warnings()) == 2
