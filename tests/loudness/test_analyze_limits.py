@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.audio_jobs import supervise
 from media_preview_generator.loudness import analyze
 
 
@@ -30,7 +31,7 @@ def test_each_run_is_limited_by_the_length_of_the_tracks_it_reads(monkeypatch):
 def test_no_ffmpeg_starts_while_earlier_ones_are_stuck_on_a_stalled_mount(monkeypatch, stuck, started):
     popen = MagicMock(side_effect=OSError("stop here"))
     monkeypatch.setattr(analyze.subprocess, "Popen", popen)
-    monkeypatch.setattr(analyze, "stuck_processes", lambda name: stuck if name == analyze.REAPER else 0)
+    monkeypatch.setattr(supervise, "stuck_processes", lambda name: stuck if name == analyze.REAPER else 0)
 
     with pytest.raises(analyze.LoudnessError) as raised:
         analyze.run("ffmpeg", "/m/a.mkv", 1, duration_ms=1000)
