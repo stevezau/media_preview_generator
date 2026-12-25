@@ -1196,6 +1196,31 @@ class TestNodeDialog:
         expect(gpus).not_to_contain_text("Working")
         expect(authed_page.locator("#nodeRescanGpus")).to_be_disabled()
 
+    @pytest.mark.parametrize(
+        ("vulkan_ok", "shown"), [(True, True), (False, False)], ids=["vulkan-fine", "vulkan-already-says"]
+    )
+    def test_a_saved_nodes_gpu_says_when_credits_text_runs_on_the_cpu(
+        self, authed_page: Page, app_url: str, vulkan_ok: bool, shown: bool
+    ) -> None:
+        nodes = _four_nodes()
+        nodes[3].update(state="ready", reason="", last_seen=time.time() - 2)
+        nodes[3]["gpus"] = [
+            {
+                **nodes[3]["gpus"][0],
+                "vulkan": {"ok": vulkan_ok, "title": "", "why": "", "fix": ""},
+                "credit_text": {"on_gpu": False, "reason": "Text read on this GPU was not accurate"},
+            }
+        ]
+        _open_nodes(authed_page, app_url, nodes)
+        _open_node(authed_page, "n-old")
+
+        gpus = authed_page.locator("#nodeGpuList")
+        expect(gpus).to_contain_text("GTX 1650")
+        line = gpus.get_by_text("Credits text: CPU")
+        expect(line).to_have_count(1 if shown else 0)
+        if shown:
+            expect(gpus).to_contain_text("Text read on this GPU was not accurate")
+
     def test_rescan_is_ready_again_once_the_node_answers(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
         _open_node(authed_page, "n-old")
