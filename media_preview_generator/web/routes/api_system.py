@@ -97,15 +97,21 @@ _NODE_NOTIFICATION_ID_RE = _re.compile(r"node:[0-9a-f]{1,64}:[a-z_]{1,32}")
 
 
 def _is_known_notification_id(notification_id: str) -> bool:
-    """Whether ``build_active_notifications`` can emit this id (fixed ids, a per-GPU or a per-node card id)."""
+    """Whether ``build_active_notifications`` can emit this id (fixed ids, a per-GPU or a per-node card id).
+
+    A permanently dismissed id is stored in ``settings.json``, so the open-ended ids are held to a length and a
+    character set.
+    """
     from ...jobs.gpu_fallback import is_gpu_notification_id
     from ..notifications import (
+        CREDITS_ON_CPU_ID_PREFIX,
         DEPRECATED_IMAGE_ID,
         LIBRARY_HEALTH_CHECK_FAILED_ID,
         LIBRARY_HEALTH_NOT_SHOWING_ID,
         MEDIA_MOUNT_UNHEALTHY_ID,
         NODE_CARD_KINDS,
         NODE_UNCONFIRMED,
+        NVIDIA_DRIVER_MISSING_ID,
         RESULTS_VERSIONS_ID,
         SCHEMA_MIGRATION_ID,
         TIMEZONE_MISCONFIGURED_ID,
@@ -117,6 +123,7 @@ def _is_known_notification_id(notification_id: str) -> bool:
         LIBRARY_HEALTH_CHECK_FAILED_ID,
         LIBRARY_HEALTH_NOT_SHOWING_ID,
         MEDIA_MOUNT_UNHEALTHY_ID,
+        NVIDIA_DRIVER_MISSING_ID,
         RESULTS_VERSIONS_ID,
         SCHEMA_MIGRATION_ID,
         TIMEZONE_MISCONFIGURED_ID,
@@ -126,7 +133,8 @@ def _is_known_notification_id(notification_id: str) -> bool:
         return True
     if _NODE_NOTIFICATION_ID_RE.fullmatch(notification_id):
         return notification_id.rsplit(":", 1)[1] in {*NODE_CARD_KINDS, NODE_UNCONFIRMED}
-    return is_gpu_notification_id(notification_id) and _GPU_NOTIFICATION_ID_RE.fullmatch(notification_id) is not None
+    per_gpu = is_gpu_notification_id(notification_id) or notification_id.startswith(CREDITS_ON_CPU_ID_PREFIX)
+    return per_gpu and _GPU_NOTIFICATION_ID_RE.fullmatch(notification_id) is not None
 
 
 @api.route("/system/notifications/<notification_id>/dismiss", methods=["POST"])
