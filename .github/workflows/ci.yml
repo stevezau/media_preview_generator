@@ -455,7 +455,7 @@ jobs:
         env:
           PLEX_CLAIM: ${{ secrets.PLEX_CLAIM_TOKEN }}
           # A server that isn't configured fails its tests here instead of skipping them.
-          MPG_REQUIRE_SERVERS: "1"
+          REQUIRE_LIVE_SERVERS: "1"
         # The default 30s per-test limit kills a worker outright (timeout-method=thread) when a real CPU encode
         # or the 50-file webhook flood runs on a shared 4-core runner; these tests drive real servers and FFmpeg.
         # Serial (-n 0): many tests publish for the same test films on the same three servers, and in parallel
