@@ -34,7 +34,7 @@ class PlexAuth {
      * @returns {Promise<{authenticated: boolean, auth_token: string|null}>}
      */
     async checkPin(pinId) {
-        return apiGet(`/api/plex/auth/pin/${pinId}`);
+        return apiPost(`/api/plex/auth/pin/${pinId}`);
     }
 
     /**
@@ -93,14 +93,8 @@ class PlexAuth {
 
                     if (result.authenticated) {
                         this.cleanup();
-                        // Resolve with the actual auth_token (not the
-                        // boolean) so the multi-server "Add Plex Server"
-                        // wizard can populate the per-server auth.token
-                        // field. The legacy single-Plex setup.html flow
-                        // ignores the resolve value and reads the saved
-                        // settings.plex_token, so it isn't affected.
-                        // Falls back to the boolean for back-compat with
-                        // any consumer that pre-dated the auth_token field.
+                        // The token itself: the app saves it only during setup, so the caller sends it with its
+                        // server list request and puts it on the server it saves.
                         resolve(result.auth_token || result.authenticated);
                         return;
                     }

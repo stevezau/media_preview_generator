@@ -8007,7 +8007,7 @@ class TestPlexPinCheck:
         ("method", "path", "plextv_call", "error"),
         [
             ("POST", "/api/plex/auth/pin", "requests.post", "Couldn't start Plex sign-in"),
-            ("GET", "/api/plex/auth/pin/12345", "requests.get", "Couldn't check Plex sign-in"),
+            ("POST", "/api/plex/auth/pin/12345", "requests.get", "Couldn't check Plex sign-in"),
         ],
     )
     def test_plex_tv_being_unreachable_is_reported(self, client, method, path, plextv_call, error):
@@ -8030,22 +8030,47 @@ class TestPlexPinCheck:
 
     def test_an_authenticated_pin_returns_the_token_the_wizard_saves(self, client, monkeypatch):
         """The multi-server wizard stores this token on the new server entry; without it the saved server has none."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        get_settings_manager().set("setup_complete", False)
         self._stub_plextv(monkeypatch, "secret-plex-token-from-plextv")
 
-        resp = client.get("/api/plex/auth/pin/12345", headers=_api_headers())
+        resp = client.post("/api/plex/auth/pin/12345", headers=_api_headers())
 
         assert resp.status_code == 200
         data = resp.get_json()
         assert data["authenticated"] is True
         assert data["auth_token"] == "secret-plex-token-from-plextv"
+        assert get_settings_manager().plex_token == "secret-plex-token-from-plextv"
+
+    def test_signing_in_after_setup_hands_the_token_back_without_saving_it(self, client, monkeypatch):
+        """Adding another server, or closing the dialog, must not replace the token the app already uses."""
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        assert get_settings_manager().plex_token == "secret-plex-token-from-plextv"
+        get_settings_manager().set("plex_token", "the-first-account")
+        self._stub_plextv(monkeypatch, "another-account")
+
+        resp = client.post("/api/plex/auth/pin/12345", headers=_api_headers())
+
+        assert resp.get_json()["auth_token"] == "another-account"
+        assert get_settings_manager().plex_token == "the-first-account"
+
+    def test_another_site_cannot_run_the_pin_check_in_a_signed_in_browser(self, authed_client, monkeypatch):
+        """The check can store a token, so it is a POST: the CSRF check covers it."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        get_settings_manager().set("setup_complete", False)
+        self._stub_plextv(monkeypatch, "someone-elses-token")
+        monkeypatch.setitem(authed_client.application.config, "WTF_CSRF_ENABLED", True)
+
+        assert authed_client.get("/api/plex/auth/pin/12345").status_code == 405
+        assert authed_client.post("/api/plex/auth/pin/12345", json={}).status_code == 400
+        assert get_settings_manager().plex_token != "someone-elses-token"
 
     def test_a_pin_plex_tv_has_not_authenticated_yet_returns_a_null_token(self, client, monkeypatch):
         self._stub_plextv(monkeypatch, None)
 
-        resp = client.get("/api/plex/auth/pin/12345", headers=_api_headers())
+        resp = client.post("/api/plex/auth/pin/12345", headers=_api_headers())
 
         assert resp.status_code == 200
         data = resp.get_json()

@@ -1302,7 +1302,7 @@ configured). A bad value returns `400` with `error` and saves nothing. The accep
 | Method | Endpoint | Description |
 |---|---|---|
 | POST | `/api/plex/auth/pin` | Create a Plex sign-in PIN. Returns `{"id": 12345, "code": "ABCD1234", "auth_url": "https://app.plex.tv/auth#?clientID=...&code=ABCD1234"}`. |
-| GET | `/api/plex/auth/pin/{id}` | Whether the PIN was approved: `{"authenticated": true, "auth_token": "..."}` or `{"authenticated": false, "auth_token": null}`. |
+| POST | `/api/plex/auth/pin/{id}` | Whether the PIN was approved: `{"authenticated": true, "auth_token": "..."}` or `{"authenticated": false, "auth_token": null}`. Until setup is finished, an approved token is also saved. |
 | GET | `/api/plex/servers` | The user's Plex servers (below). |
 | GET, POST | `/api/plex/libraries` | Libraries from a Plex server (below). |
 | POST | `/api/plex/test` | Test a Plex connection. Body `{"url": "...", "token": "..."}`. Returns `{"success": true, "server_name": "...", "error": null}` or `{"success": false, "error": "..."}`. |

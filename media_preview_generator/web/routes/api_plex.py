@@ -65,10 +65,14 @@ def create_plex_pin():
         return jsonify({"error": "Couldn't start Plex sign-in"}), 500
 
 
-@api.route("/plex/auth/pin/<int:pin_id>")
+@api.route("/plex/auth/pin/<int:pin_id>", methods=["POST"])
 @setup_or_auth_required
 def check_plex_pin(pin_id: int):
-    """Check if a PIN has been authenticated."""
+    """Check if a PIN has been authenticated.
+
+    A POST because it can store a token, so the CSRF check covers it. The token is saved only while the Setup Wizard
+    is unfinished; after that it goes back to the page, which puts it on the server being added.
+    """
     import requests
 
     from ..settings_manager import get_settings_manager
@@ -92,7 +96,8 @@ def check_plex_pin(pin_id: int):
 
         auth_token = pin_data.get("authToken")
 
-        if auth_token:
+        if auth_token and not settings.is_setup_complete():
+            # Kept so reloading the wizard before the server is saved doesn't lose the sign-in.
             settings.plex_token = auth_token
             logger.info("Plex authentication successful, token saved")
 
