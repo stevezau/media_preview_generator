@@ -1,8 +1,6 @@
 """Real disk recovery separates durable capacity waits from interrupted work."""
 
-import inspect
 import json
-import sys
 import threading
 from unittest.mock import patch
 
@@ -20,7 +18,6 @@ def restart(tmp_path, monkeypatch, before, enabled, global_hold):
     (tmp_path / "settings.json").write_text(
         json.dumps(
             {
-                "schema_version": 22,
                 "setup_complete": True,
                 "auto_requeue_on_restart": enabled,
                 "requeue_max_age_minutes": 5,
@@ -269,31 +266,28 @@ def test_retry_head_completion_cannot_race_boot_age_decision(tmp_path, monkeypat
         finally:
             completed.set()
 
-    reconcile = app_mod._resume_interrupted_retry_chains_on_startup
-    source, first_line = inspect.getsourcelines(reconcile)
-    boundary = first_line + next(i for i, line in enumerate(source) if "living_children = [" in line)
     worker = threading.Thread(target=finish)
     interleaved = False
 
-    def trace(frame, event, arg):
-        nonlocal interleaved
-        if event == "line" and frame.f_code is reconcile.__code__ and frame.f_lineno == boundary and not interleaved:
-            interleaved = True
-            worker.start()
-            assert attempted.wait(2)
-            # Without the shared decision lock, the actual completion runs
-            # between the earlier status read and the stale-age write.
-            completed.wait(0.2)
-        return trace
+    class JobsFinishingMidDecision(list):
+        """The job list the chain's retries are read from: it is iterated after the head's status was checked."""
 
-    previous_trace = sys.gettrace()
-    try:
-        sys.settrace(trace)
-        reconcile()
-    finally:
-        sys.settrace(previous_trace)
-        if interleaved:
-            worker.join(3)
+        def __iter__(self):
+            nonlocal interleaved
+            if not interleaved:
+                interleaved = True
+                worker.start()
+                assert attempted.wait(2)
+                # Without the shared decision lock, the completion runs between that status check and the stale-age
+                # write.
+                completed.wait(0.2)
+            return super().__iter__()
+
+    real_get_all_jobs = after.get_all_jobs
+    monkeypatch.setattr(after, "get_all_jobs", lambda: JobsFinishingMidDecision(real_get_all_jobs()))
+    app_mod._resume_interrupted_retry_chains_on_startup()
+    if interleaved:
+        worker.join(3)
     try:
         assert interleaved and completed.is_set() and not errors
         assert after.get_job(head.id).status is JobStatus.COMPLETED
