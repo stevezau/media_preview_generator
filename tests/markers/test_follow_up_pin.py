@@ -18,7 +18,7 @@ from media_preview_generator.markers import job_runner, triggers
 from media_preview_generator.markers.outcomes import FileOutcome, ServerStatus
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
-from tests.markers import pipeline_helpers, test_job_runner, test_triggers
+from tests.markers import test_job_runner, test_triggers
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import CHAPTERS_BOTH, _ctx, _probe, _registry, _run
 from tests.markers.test_job_runner import NOT_IN_LIBRARY_ROW, _row
@@ -28,7 +28,6 @@ from tests.markers.test_triggers import _server
 # Fixtures shared with the job runner, pipeline and trigger tests.
 env = test_job_runner.env
 follow_ups = test_job_runner.follow_ups
-media = pipeline_helpers.media
 settings = test_triggers.settings
 
 
@@ -84,9 +83,9 @@ class TestPipelinePublishesWhereTheJobIsPinned:
         assert not any(pub.write.called for pub in publishers.values())
         probe.assert_not_called()
 
-    @pytest.mark.parametrize("config", [None, MagicMock(), SimpleNamespace(server_id_filter="")])
+    @pytest.mark.parametrize("config", [None, SimpleNamespace(server_id_filter="")])
     def test_no_usable_pin_publishes_to_every_owner(self, store, media, config):
-        # publish_now passes no Config, and most tests pass a MagicMock: neither is a pin.
+        # publish_now passes no Config.
         ctx = _ctx(store, _registry(media, *self.SERVERS))
         ctx.config = config
         out, _ = _run(ctx, media, self._publishers(), probe=_probe(CHAPTERS_BOTH))

@@ -512,39 +512,39 @@ def test_publisher_for_raising_still_gives_a_status_payload(monkeypatch, stype):
 # --------------------------------------------------------------------------- resolve_local_path
 
 
-def test_resolve_local_path_maps_through_path_mappings(media):
+def test_resolve_local_path_maps_through_path_mappings(media_root):
     cfg = server_config("plex", ServerType.PLEX)
-    cfg.path_mappings.append({"remote_prefix": "/data/tv", "local_prefix": str(media / "tv")})
+    cfg.path_mappings.append({"remote_prefix": "/data/tv", "local_prefix": str(media_root / "tv")})
     server = MagicMock()
     server.resolve_item_to_remote_paths.return_value = [("42", "/data/tv/Show/S01E01.mkv")]
-    assert inspect.resolve_local_path(server, cfg, "42") == str(media / "tv" / "Show" / "S01E01.mkv")
+    assert inspect.resolve_local_path(server, cfg, "42") == str(media_root / "tv" / "Show" / "S01E01.mkv")
     server.resolve_item_to_remote_paths.assert_called_once_with("42")
 
 
-def test_resolve_local_path_picks_the_candidate_that_exists(media):
+def test_resolve_local_path_picks_the_candidate_that_exists(media_root):
     cfg = server_config("plex", ServerType.PLEX)
     cfg.path_mappings.extend(
         [
-            {"remote_prefix": "/data/tv", "local_prefix": str(media / "missing-disk")},
-            {"remote_prefix": "/data/tv", "local_prefix": str(media / "tv")},
+            {"remote_prefix": "/data/tv", "local_prefix": str(media_root / "missing-disk")},
+            {"remote_prefix": "/data/tv", "local_prefix": str(media_root / "tv")},
         ]
     )
     server = MagicMock()
     server.resolve_item_to_remote_paths.return_value = [("42", "/data/tv/Show/S01E01.mkv")]
-    assert inspect.resolve_local_path(server, cfg, "42") == str(media / "tv" / "Show" / "S01E01.mkv")
+    assert inspect.resolve_local_path(server, cfg, "42") == str(media_root / "tv" / "Show" / "S01E01.mkv")
 
 
-def test_resolve_local_path_without_mapping_uses_the_server_path(media):
+def test_resolve_local_path_without_mapping_uses_the_server_path(media_root):
     cfg = server_config("jf", ServerType.JELLYFIN)
     server = MagicMock()
-    server.resolve_item_to_remote_paths.return_value = [("abc", str(media / "tv" / "Show" / "S01E01.mkv"))]
-    assert inspect.resolve_local_path(server, cfg, "abc") == str(media / "tv" / "Show" / "S01E01.mkv")
+    server.resolve_item_to_remote_paths.return_value = [("abc", str(media_root / "tv" / "Show" / "S01E01.mkv"))]
+    assert inspect.resolve_local_path(server, cfg, "abc") == str(media_root / "tv" / "Show" / "S01E01.mkv")
 
 
 @pytest.mark.parametrize("remote", [[], [("42", "")], RuntimeError("down")], ids=["unknown", "no-path", "server-down"])
-def test_resolve_local_path_none_when_the_server_gives_no_file(media, remote):
+def test_resolve_local_path_none_when_the_server_gives_no_file(media_root, remote):
     cfg = server_config("plex", ServerType.PLEX)
-    cfg.path_mappings.append({"remote_prefix": "/data/tv", "local_prefix": str(media / "tv")})
+    cfg.path_mappings.append({"remote_prefix": "/data/tv", "local_prefix": str(media_root / "tv")})
     server = MagicMock()
     if isinstance(remote, Exception):
         server.resolve_item_to_remote_paths.side_effect = remote
@@ -553,27 +553,27 @@ def test_resolve_local_path_none_when_the_server_gives_no_file(media, remote):
     assert inspect.resolve_local_path(server, cfg, "42") is None
 
 
-def test_resolve_local_path_never_opens_a_folder(media):
+def test_resolve_local_path_never_opens_a_folder(media_root):
     cfg = server_config("jf", ServerType.JELLYFIN)
     server = MagicMock()
-    server.resolve_item_to_remote_paths.return_value = [("abc", str(media / "tv" / "Show"))]
+    server.resolve_item_to_remote_paths.return_value = [("abc", str(media_root / "tv" / "Show"))]
     with pytest.raises(inspect.VersionNotHereError):
         inspect.resolve_local_path(server, cfg, "abc")
 
 
-def _two_versions(media, *, on_disk):
-    (media / "tv" / "Show" / "S01E01.mkv").unlink()
+def _two_versions(media_root, *, on_disk):
+    (media_root / "tv" / "Show" / "S01E01.mkv").unlink()
     for name in on_disk:
-        (media / "tv" / "Show" / name).write_bytes(b"x")
+        (media_root / "tv" / "Show" / name).write_bytes(b"x")
     return [(v, f"/data/tv/Show/{name}") for v, name in (("v1", "S01E01 - 1080p.mkv"), ("v2", "S01E01 - 2160p.mkv"))]
 
 
 V1, V2 = "S01E01 - 1080p.mkv", "S01E01 - 2160p.mkv"
 
 
-def _version_file(media, name, *, mapped=True):
+def _version_file(media_root, name, *, mapped=True):
     """The version's file as the Inspector's search row gives it: its first mapped local path (or the server's path)."""
-    return str(media / "tv" / "Show" / name) if mapped else f"/data/tv/Show/{name}"
+    return str(media_root / "tv" / "Show" / name) if mapped else f"/data/tv/Show/{name}"
 
 
 # Version ids as each server reports them for a two-version item (V1, V2), and the item ids a search row carries.
@@ -587,13 +587,13 @@ _VERSION_IDS = {
 }
 
 
-def _two_version_server(media, stype, on_disk):
+def _two_version_server(media_root, stype, on_disk):
     cfg = server_config("srv", stype)
-    cfg.path_mappings.append({"remote_prefix": "/data/tv", "local_prefix": str(media / "tv")})
+    cfg.path_mappings.append({"remote_prefix": "/data/tv", "local_prefix": str(media_root / "tv")})
     server = MagicMock()
     ids = _VERSION_IDS[stype]
     server.resolve_item_to_remote_paths.return_value = [
-        (vid, remote) for vid, (_v, remote) in zip(ids, _two_versions(media, on_disk=on_disk), strict=True)
+        (vid, remote) for vid, (_v, remote) in zip(ids, _two_versions(media_root, on_disk=on_disk), strict=True)
     ]
     return cfg, server
 
@@ -637,15 +637,15 @@ def _two_version_server(media, stype, on_disk):
         "emby-clicked-53",
     ],
 )
-def test_resolve_local_path_opens_the_version_asked_for(media, stype, asked, version_file, on_disk, expected):
-    cfg, server = _two_version_server(media, stype, on_disk)
+def test_resolve_local_path_opens_the_version_asked_for(media_root, stype, asked, version_file, on_disk, expected):
+    cfg, server = _two_version_server(media_root, stype, on_disk)
     if version_file and version_file.startswith("remote:"):
-        version_file = _version_file(media, version_file.removeprefix("remote:"), mapped=False)
+        version_file = _version_file(media_root, version_file.removeprefix("remote:"), mapped=False)
     elif version_file:
-        version_file = _version_file(media, version_file)
+        version_file = _version_file(media_root, version_file)
 
     assert inspect.resolve_local_path(server, cfg, asked, version_file=version_file) == str(
-        media / "tv" / "Show" / expected
+        media_root / "tv" / "Show" / expected
     )
     server.resolve_item_to_remote_paths.assert_called_once_with(asked)
 
@@ -675,19 +675,19 @@ def test_resolve_local_path_opens_the_version_asked_for(media, stype, asked, ver
         "emby-55-not-here-with-file",
     ],
 )
-def test_resolve_local_path_says_the_version_asked_for_isnt_here(media, stype, asked, version_file, on_disk):
-    cfg, server = _two_version_server(media, stype, on_disk)
+def test_resolve_local_path_says_the_version_asked_for_isnt_here(media_root, stype, asked, version_file, on_disk):
+    cfg, server = _two_version_server(media_root, stype, on_disk)
 
     with pytest.raises(inspect.VersionNotHereError, match="This version's file isn't on this disk"):
         inspect.resolve_local_path(
-            server, cfg, asked, version_file=_version_file(media, version_file) if version_file else None
+            server, cfg, asked, version_file=_version_file(media_root, version_file) if version_file else None
         )
 
 
 @pytest.mark.parametrize("stype", [ServerType.PLEX, ServerType.JELLYFIN, ServerType.EMBY])
-def test_resolve_local_path_says_an_items_only_version_isnt_here(media, stype):
+def test_resolve_local_path_says_an_items_only_version_isnt_here(media_root, stype):
     cfg = server_config("srv", stype)
-    cfg.path_mappings.append({"remote_prefix": "/data/tv", "local_prefix": str(media / "tv")})
+    cfg.path_mappings.append({"remote_prefix": "/data/tv", "local_prefix": str(media_root / "tv")})
     server = MagicMock()
     server.resolve_item_to_remote_paths.return_value = [("42", "/data/tv/Show/S01E02.mkv")]
 
@@ -700,18 +700,18 @@ def test_resolve_local_path_says_an_items_only_version_isnt_here(media, stype):
     [(ServerType.PLEX, "42"), (ServerType.JELLYFIN, "fedcba9876543210fedcba9876543210")],
     ids=["plex-item", "id-naming-no-version"],
 )
-def test_resolve_local_path_none_when_no_version_was_asked_for_and_none_is_here(media, stype, asked):
-    cfg, server = _two_version_server(media, stype, on_disk=[])
+def test_resolve_local_path_none_when_no_version_was_asked_for_and_none_is_here(media_root, stype, asked):
+    cfg, server = _two_version_server(media_root, stype, on_disk=[])
 
     assert inspect.resolve_local_path(server, cfg, asked) is None
 
 
-def test_resolve_local_path_an_id_naming_no_version_opens_one_that_is_here(media):
+def test_resolve_local_path_an_id_naming_no_version_opens_one_that_is_here(media_root):
     # Not seen from a real server (a merged Jellyfin item's id is its primary version's); kept as the old behaviour.
-    cfg, server = _two_version_server(media, ServerType.JELLYFIN, on_disk=[V2])
+    cfg, server = _two_version_server(media_root, ServerType.JELLYFIN, on_disk=[V2])
 
     assert inspect.resolve_local_path(server, cfg, "fedcba9876543210fedcba9876543210") == str(
-        media / "tv" / "Show" / V2
+        media_root / "tv" / "Show" / V2
     )
 
 
@@ -1046,6 +1046,8 @@ def test_known_file_decisions_and_evidence(store, factory):
             "detail": "",
             "fetched_at": FETCHED,
             "label": "Opening",
+            "stale": False,
+            "verdict": {"kind": "used", "gap_ms": 0, "section": 0},
         },
         {
             "source": "theintrodb",
@@ -1057,8 +1059,55 @@ def test_known_file_decisions_and_evidence(store, factory):
             "detail": "no data",
             "fetched_at": FETCHED,
             "label": "",
+            "stale": False,
+            "verdict": None,
         },
     ]
+
+
+@pytest.mark.parametrize(
+    ("mtype", "source", "span", "verdict"),
+    [
+        # An intro is judged on its end: a matching start doesn't count, a different start doesn't matter.
+        (T.INTRO, Source.SKIPDB, (11_000, 67_000), {"kind": "differs", "gap_ms": 30_000, "section": 0}),
+        (T.INTRO, Source.SKIPDB, (25_000, 37_000), {"kind": "agrees", "gap_ms": 0, "section": 0}),
+        (T.INTRO, Source.SKIPDB, (11_000, 42_001), {"kind": "differs", "gap_ms": 5_001, "section": 0}),
+        (T.INTRO, Source.CHAPTERS, (11_000, 67_000), {"kind": "used", "gap_ms": 30_000, "section": 0}),
+        # Credits are judged on their start, against the nearest decided section.
+        (T.CREDITS, Source.SKIPDB, (1_010_000, DURATION), {"kind": "agrees", "gap_ms": 10_000, "section": 0}),
+        (T.CREDITS, Source.SKIPDB, (1_279_000, None), {"kind": "differs", "gap_ms": 11_000, "section": 1}),
+        (T.CREDITS, Source.CHAPTERS, (1_289_000, None), {"kind": "used", "gap_ms": 1_000, "section": 1}),
+        (T.RECAP, Source.SKIPDB, (0, 9_000), None),
+    ],
+)
+def test_an_evidence_row_says_what_the_decision_made_of_it(store, factory, mtype, source, span, verdict):
+    sections = (Marker(T.CREDITS, 1_000_000, 1_100_000, ("credits_text",)), CREDITS)
+    rec = _known_file(
+        store,
+        {
+            T.INTRO: TypeDecision(T.INTRO, DecisionStatus.DECIDED, (INTRO,), None, "agreed"),
+            T.CREDITS: TypeDecision(T.CREDITS, DecisionStatus.DECIDED, sections, None, "agreed"),
+        },
+    )
+    store.replace_evidence(rec.id, source, [Candidate(mtype, *span, source)])
+
+    row = next(
+        r
+        for r in inspect.item_payload(PATH, registry=_registry(), store=store)["evidence"]
+        if r["source"] == source.value and r["type"] == mtype.value
+    )
+
+    assert (row["verdict"], row["stale"]) == (verdict, False)
+
+
+def test_a_server_marker_made_for_an_earlier_file_is_flagged(store, factory):
+    rec = _known_file(store)
+    answer = Candidate(T.INTRO, 11_000, 37_000, Source.SERVER_MARKERS, origin="plex-1", stale=True)
+    store.replace_evidence(rec.id, Source.SERVER_MARKERS, [answer], origin="plex-1")
+
+    rows = inspect.item_payload(PATH, registry=_registry(), store=store)["evidence"]
+
+    assert [r["stale"] for r in rows if r["source"] == "server_markers"] == [True]
 
 
 def test_a_credits_chapter_on_story_shows_as_an_answer_without_times(store, factory):

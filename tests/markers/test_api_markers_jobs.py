@@ -82,9 +82,9 @@ def test_create_marker_job_for_libraries(client, created, body, expected):
 
 
 @pytest.mark.parametrize(("priority", "expected"), [(1, 1), (3, 3), ("high", 1), ("normal", 2), (None, 3)])
-def test_create_marker_job_for_files(client, created, media, priority, expected):
-    episode = media / "tv" / "a.mkv"
-    body = {"file_paths": [f"  {episode}  ", str(media / "tv")], "force": True}
+def test_create_marker_job_for_files(client, created, media_root, priority, expected):
+    episode = media_root / "tv" / "a.mkv"
+    body = {"file_paths": [f"  {episode}  ", str(media_root / "tv")], "force": True}
     if priority is not None:
         body["priority"] = priority
     resp = client.post("/api/markers/jobs", json=body, headers=_api_headers())
@@ -95,7 +95,7 @@ def test_create_marker_job_for_files(client, created, media, priority, expected)
             "priority": expected,
             "source": "manual",
             "libraries": [],
-            "file_paths": [str(episode), str(media / "tv")],
+            "file_paths": [str(episode), str(media_root / "tv")],
             "force": True,
             "redo_older": False,
             "scan_filters": {},
@@ -164,25 +164,27 @@ def test_non_object_body_is_rejected(client, created):
     assert created == []
 
 
-def test_file_outside_the_media_root_is_rejected(client, created, media, monkeypatch):
+def test_file_outside_the_media_root_is_rejected(client, created, media_root, monkeypatch):
     from media_preview_generator.web.routes import api_markers
 
-    monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(media))
+    monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(media_root))
     resp = client.post(
-        "/api/markers/jobs", json={"file_paths": [str(media / ".." / "secrets.mkv")]}, headers=_api_headers()
+        "/api/markers/jobs", json={"file_paths": [str(media_root / ".." / "secrets.mkv")]}, headers=_api_headers()
     )
     assert resp.status_code == 400
     assert "outside" in resp.get_json()["error"]
     assert created == []
 
 
-def test_file_inside_the_media_root_is_accepted(client, created, media, monkeypatch):
+def test_file_inside_the_media_root_is_accepted(client, created, media_root, monkeypatch):
     from media_preview_generator.web.routes import api_markers
 
-    monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(media))
-    resp = client.post("/api/markers/jobs", json={"file_paths": [str(media / "tv" / "a.mkv")]}, headers=_api_headers())
+    monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(media_root))
+    resp = client.post(
+        "/api/markers/jobs", json={"file_paths": [str(media_root / "tv" / "a.mkv")]}, headers=_api_headers()
+    )
     assert resp.status_code == 201
-    assert created[0]["file_paths"] == [str(media / "tv" / "a.mkv")]
+    assert created[0]["file_paths"] == [str(media_root / "tv" / "a.mkv")]
     assert created[0]["library_name"] == "Intro & Credits: 1 file"
 
 

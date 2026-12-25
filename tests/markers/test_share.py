@@ -17,9 +17,6 @@ from media_preview_generator.servers.base import ServerType
 from tests.markers import pipeline_helpers
 from tests.markers.fakes import ready_publisher
 
-# A pipeline_helpers fixture, shared by name (an import of it reads as unused to the linter).
-media = pipeline_helpers.media
-
 T = MarkerType
 NOW = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
 DURATION = 2_400_000

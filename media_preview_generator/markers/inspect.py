@@ -21,9 +21,23 @@ from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch, apply_path_mappings
 from . import share
 from .audio.season import season_group, season_size, season_videos
-from .decide import CHAPTER_OVER_STORY_DETAIL, EOF_CLAMP_MS, DecisionStatus, shortened_by
+from .decide import (
+    CHAPTER_OVER_STORY_DETAIL,
+    EOF_CLAMP_MS,
+    DecisionStatus,
+    marker_agreement,
+    shortened_by,
+)
 from .external_ids import ids_from_path, season_label, show_folder
-from .models import MAX_CREDITS_SPANS, SERVER_SOURCES, Marker, MarkerType, Source
+from .models import (
+    MAX_CREDITS_SPANS,
+    SERVER_SOURCES,
+    STALE_SERVER_MARKERS_DETAIL,
+    Candidate,
+    Marker,
+    MarkerType,
+    Source,
+)
 from .outcomes import is_kept_own, kept_note, kept_own_reason, lock_overrides_note, with_kept_note, with_sentence
 from .ownership import allowed_matches, owning_servers
 from .publishers.base import Capability, versions_agree
@@ -1113,8 +1127,8 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
         replace, not keep), ``decisions`` by type (a type of ``_left_to_servers`` reads with the kept status, not as
         decided; ``marker.locked_at`` when the user locked it, ``proposed.decided_by`` = the sources behind a proposal
         the editor would override, and ``shortened_by``: ``{"servers": [names]}`` when the servers' own markers
-        shortened a decided credits/preview start, else None), ``evidence`` rows (empty lookups have ``type`` None) and
-        one row per owning server with what it shows now (``current``, read live; None when that failed; each marker
+        shortened a decided credits/preview start, else None), ``evidence`` rows (empty lookups have ``type`` None;
+        ``stale``: a server's own marker made for an earlier file; ``verdict``: :func:`_verdict`) and one row per owning server with what it shows now (``current``, read live; None when that failed; each marker
         with ``ours``: this app sent it there, and ``stale``: a Plex marker made for an earlier file at this path, which
         only a ready Plex's database can tell; the page waits at most ``UI_STALE_WAIT_S`` for it), the item's length as
         that server has it (``duration_ms``: read only for a file with no stored length whose server shows markers, else
@@ -1156,7 +1170,8 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
             "shortened_by": _shortened_by(d, registry) if d else None,
         }
     if rec:
-        payload["evidence"] = [_evidence_dict(r) for r in store.evidence_rows(rec.id)]
+        shown = {t: markers.get(t, ()) for t, d in decisions.items() if d.status is DecisionStatus.DECIDED}
+        payload["evidence"] = [_evidence_dict(r, shown, rec.duration_ms) for r in store.evidence_rows(rec.id)]
         payload["sharing"] = _sharing(store, rec, stored_markers)
     for cfg, server, matches in owners:
         try:
@@ -1176,9 +1191,35 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
     return payload
 
 
-def _evidence_dict(row: EvidenceRow) -> dict:
+def _verdict(answer: Candidate, markers: tuple[Marker, ...], duration_ms: int | None) -> dict | None:
+    """What the decision made of one answer, against the nearest decided section by the edge the decision checks.
+
+    Args:
+        answer: One source's stored times.
+        markers: The decided sections of its type, in the order the payload lists them.
+        duration_ms: The file's length.
+
+    Returns:
+        ``kind`` (``used``: its source is behind that section; ``agrees``; ``differs``), ``gap_ms`` between the checked
+        edges and ``section`` (the index in the type's markers); None when nothing is decided for the type, or the
+        file's length isn't known.
+    """
+    if not markers or duration_ms is None:
+        return None
+    compared = [marker_agreement(answer, marker, duration_ms) for marker in markers]
+    section = min(range(len(markers)), key=lambda i: compared[i][1])
+    agrees, gap = compared[section]
+    used = answer.source.value in markers[section].decided_by
+    return {"kind": "used" if used else "agrees" if agrees else "differs", "gap_ms": gap, "section": section}
+
+
+def _evidence_dict(row: EvidenceRow, decided: dict[MarkerType, tuple[Marker, ...]], duration_ms: int | None) -> dict:
     """One evidence row for the Inspector; a credits chapter found on story is an answer without times."""
     on_story = row.type is not None and row.found_nothing
+    verdict = None
+    if row.type is not None and row.start_ms is not None and not on_story:
+        answer = Candidate(row.type, row.start_ms, row.end_ms, row.source)
+        verdict = _verdict(answer, decided.get(row.type, ()), duration_ms)
     return {
         "source": row.source.value,
         "origin": row.origin,
@@ -1189,6 +1230,8 @@ def _evidence_dict(row: EvidenceRow) -> dict:
         "detail": CHAPTER_OVER_STORY_DETAIL if on_story else row.detail,
         "fetched_at": row.fetched_at,
         "label": row.label,
+        "stale": row.detail == STALE_SERVER_MARKERS_DETAIL,
+        "verdict": verdict,
     }
 
 

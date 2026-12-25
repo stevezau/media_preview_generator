@@ -260,15 +260,6 @@ class TestWhichFilesCount:
         assert ctx.decided_by.snapshot() == {"intro": {"chapters": 1}, "credits": {"chapters": 1}}
 
 
-@pytest.fixture
-def media(tmp_path):
-    folder = tmp_path / "media" / "tv" / "Rick and Morty (2013) {tvdb-275274}" / "Season 01"
-    folder.mkdir(parents=True)
-    f = folder / "Rick and Morty (2013) - S01E01 - Pilot.mkv"
-    f.write_bytes(b"x" * 100)
-    return str(f)
-
-
 class TestJobPayload:
     def test_get_job_serves_the_counts_under_progress(self, client):
         from media_preview_generator.web.jobs import get_job_manager

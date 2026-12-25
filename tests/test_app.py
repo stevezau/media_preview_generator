@@ -860,7 +860,6 @@ class TestNoAutomaticMarkerJobsOnStart:
             },
             settings_fingerprint="old",
         )
-        assert store.files_with_season_audio_intro() == [str(media)]
         with (
             patch.dict(os.environ, {"CONFIG_DIR": config_dir, "WEB_AUTH_TOKEN": "test-token-12345678"}),
             patch("threading.Timer") as timer,

@@ -11,7 +11,6 @@ from loguru import logger
 from media_preview_generator.markers.outcomes import EXTRAS_NOT_CHECKED, FileOutcome
 from media_preview_generator.markers.probe import ProbeError, ProbeStalledError, ProbeTimeoutError
 from media_preview_generator.servers.base import ServerType
-from tests.markers import pipeline_helpers
 from tests.markers.fakes import ready_publisher
 from tests.markers.older_build_rows import unstamp
 from tests.markers.pipeline_helpers import (
@@ -24,7 +23,6 @@ from tests.markers.pipeline_helpers import (
     _run,
 )
 
-media = pipeline_helpers.media
 # Longer than any real video (a subtitle track's garbage length), so it is measured again.
 OVERLONG_MS = 4_297_767_936
 

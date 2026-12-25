@@ -61,7 +61,6 @@ from media_preview_generator.markers.job_log import (
 from media_preview_generator.markers.models import (
     STALE_SERVER_MARKERS_DETAIL,
     Candidate,
-    FileIdentity,
     Marker,
     MarkerType,
     MediaIds,
@@ -87,10 +86,9 @@ from tests.markers.pipeline_helpers import (
     _probe,
     _registry,
     _run,
+    detector_answer,
+    store_file,
 )
-
-# pipeline_helpers fixtures, shared by name (an import of them reads as unused to the linter).
-media = pipeline_helpers.media
 
 T = MarkerType
 TEXT_CREDITS = Candidate(T.CREDITS, 1_291_000, None, Source.CREDITS_TEXT)
@@ -181,7 +179,7 @@ def _credit_text(found=(TEXT_CREDITS,), *, on_worker=False):
     return LocalDetectorSpec(
         Source.CREDITS_TEXT,
         frozenset({T.CREDITS}),
-        MagicMock(return_value=list(found)),
+        MagicMock(return_value=detector_answer(*found)),
         needs_worker=None if on_worker else (lambda rec, ctx: False),
     )
 
@@ -248,13 +246,13 @@ def _accused_job(store, reg, clock):
         Source.SEASON_AUDIO,
         frozenset({T.INTRO}),
         # 8 of the episode's 9 partners share its theme: 9 of the 10 episodes compared have it.
-        MagicMock(return_value=[Candidate(T.INTRO, 41_000, 72_000, Source.SEASON_AUDIO, origin="8/9")]),
+        MagicMock(return_value=detector_answer(Candidate(T.INTRO, 41_000, 72_000, Source.SEASON_AUDIO, origin="8/9"))),
         needs_worker=lambda rec, ctx: False,
     )
 
     def read_credit_text(*args, **kwargs):
         clock.advance(13)
-        return [Candidate(T.CREDITS, 2_508_000, None, Source.CREDITS_TEXT)]
+        return detector_answer(Candidate(T.CREDITS, 2_508_000, None, Source.CREDITS_TEXT))
 
     credit_text = LocalDetectorSpec(
         Source.CREDITS_TEXT, frozenset({T.CREDITS}), MagicMock(side_effect=read_credit_text)
@@ -288,7 +286,7 @@ class TestApprovedLayouts:
         def read_credit_text(*args, **kwargs):
             clock.advance(9)
             hint = chapter_hint(7_211_000, moves=True)
-            return [Candidate(T.CREDITS, 7_172_000, None, Source.CREDITS_TEXT, origin=hint)]
+            return detector_answer(Candidate(T.CREDITS, 7_172_000, None, Source.CREDITS_TEXT, origin=hint))
 
         credit_text = LocalDetectorSpec(
             Source.CREDITS_TEXT, frozenset({T.CREDITS}), MagicMock(side_effect=read_credit_text), checks_chapters=True
@@ -653,7 +651,7 @@ class TestFileBlocks:
 
         def detect(*args, **kwargs):
             clock.advance(7)
-            return [TEXT_CREDITS]
+            return detector_answer(TEXT_CREDITS)
 
         ctx.local_detectors[0].detect.side_effect = detect
         handed_on, _ = _run(ctx, media, {"plex-1": ready_publisher()}, probe_effect=probe)
@@ -674,7 +672,7 @@ class TestFileBlocks:
             clock.advance(4 if gpu else 6)
             if gpu:
                 raise CodecNotSupportedError("hevc")
-            return [TEXT_CREDITS]
+            return detector_answer(TEXT_CREDITS)
 
         ctx.local_detectors[0].detect.side_effect = detect
         worker = "GPU Worker 1 (NVIDIA TITAN RTX)"
@@ -709,7 +707,7 @@ class TestFileBlocks:
 
         def detect(*args, gpu=None, **kwargs):
             if not gpu:
-                return [TEXT_CREDITS]
+                return detector_answer(TEXT_CREDITS)
             try:
                 raise frames.GpuDecodeError(reason, stderr_tail=self.FFMPEG_SAID)
             except frames.GpuDecodeError as exc:  # as ``detector.detect_credits_text`` raises it
@@ -770,7 +768,7 @@ class TestFileBlocks:
             fallback_callback(
                 "The GPU read no frames in the end of a.mkv, but the CPU did; its credits were read on the CPU"
             )
-            return [TEXT_CREDITS]
+            return detector_answer(TEXT_CREDITS)
 
         ctx.local_detectors[0].detect.side_effect = detect
         shown = []
@@ -790,7 +788,7 @@ class TestFileBlocks:
         def detect(*args, fallback_callback=None, **kwargs):
             fallback_callback("Credits read on the CPU: the GPU ran out of memory")
             ctx.monotonic.advance(20)
-            return [TEXT_CREDITS]
+            return detector_answer(TEXT_CREDITS)
 
         ctx.local_detectors[0].detect.side_effect = detect
         shown = []
@@ -804,7 +802,7 @@ class TestFileBlocks:
         # The worker row still hears of it.
         assert shown == ["Credits read on the CPU: the GPU ran out of memory"]
 
-    def test_a_failed_write_logs_the_block_at_warning(self, store, media, job_log):
+    def test_a_failed_writes_final_line_is_a_warning(self, store, media, job_log):
         plex = ready_publisher()
         plex.write.side_effect = PublishError("Plex refused the write")
         ctx = _job(store, media, _plex(media))
@@ -874,10 +872,7 @@ class TestFileBlocks:
         # one"). The server never learned of the wait: what it has is still that older write.
         reg = _plex(media)
         ctx = _job(store, media, reg)
-        st = os.stat(media)
-        rec = ctx.store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(ctx.store, media)
         last_sent = (Marker(T.CREDITS, 999_000, 1_000_000, ()),)
         ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=list(last_sent), status="written")
         ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=None, status="waiting")
@@ -893,10 +888,7 @@ class TestFileBlocks:
         # the server was never told to remove them, so the next write must say what changed, not "added".
         reg = _plex(media)
         ctx = _job(store, media, reg)
-        st = os.stat(media)
-        rec = ctx.store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(ctx.store, media)
         last_sent = (Marker(T.CREDITS, 999_000, 1_000_000, ()),)
         ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=list(last_sent), status="written")
         ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=None, status="failed")
@@ -912,10 +904,7 @@ class TestFileBlocks:
         # never sent to *this* item, so they aren't "our last sent" for it.
         reg = _plex(media)
         ctx = _job(store, media, reg)
-        st = os.stat(media)
-        rec = ctx.store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(ctx.store, media)
         old = (Marker(T.CREDITS, 999_000, 1_000_000, ()),)
         ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-old", markers=list(old), status="written")
         reg.get("plex-1").resolve_remote_path_to_item_id.return_value = "item-new"
@@ -1118,10 +1107,7 @@ class TestASourceOfferedAgain:
         ctx = _ctx(store, reg, clients=clients, settings_raw=raw)
         ctx.monotonic = FakeClock()
 
-        st = os.stat(media)
-        rec = ctx.store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(ctx.store, media)
         ctx.store.replace_evidence(
             rec.id, Source.THEINTRODB, [TIDB_INTRO], version=pipeline.PARSER_VERSIONS[Source.THEINTRODB]
         )
@@ -1625,7 +1611,7 @@ class TestDecidedLine:
             ),
         ],
     )  # fmt: skip
-    def test_the_2026_09_27_rules_say_what_they_did(self, decision, chapters, expected):
+    def test_the_phrase_says_which_sources_set_the_times_and_what_they_overruled(self, decision, chapters, expected):
         assert type_phrase(decision, chapters) == expected
 
     def test_a_marker_the_server_shortened_or_kept_through_a_rule_change_says_so(self):
@@ -1782,10 +1768,7 @@ class TestTitles:
     @staticmethod
     def _known_movie(store, path):
         """A film whose kind an earlier process stored: this process has no server answer for it."""
-        st = os.stat(path)
-        rec = store.upsert_file(
-            FileIdentity(path, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=True
-        )
+        rec = store_file(store, path, is_movie=True)
         store.set_server_kind(rec.id, "movie")
 
     @staticmethod

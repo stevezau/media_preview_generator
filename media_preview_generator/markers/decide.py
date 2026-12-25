@@ -355,6 +355,8 @@ LATE_INTRO_PAST_CREDITS_MS = 5_000
 LATE_NEEDS_PROOF_REASON = f"an intro after {LATEST_INTRO_START_PERCENT}% of the file needs a second proof"
 # Two answers of different groups whose starts and ends are both this close are one proof: one database copied the
 # other (Watchmen S01E09: IntroDB, SkipDB and Plex's marker are the same wrong scene).
+# The limit sits in a clear gap: in a copy of one library's markers.db, 774 pairs were under 50 ms apart and 27 from 50
+# to 100 ms.
 COPIED_TIMES_MS = 60
 # How many other episodes must play titles after a scene to outweigh a listing when neither shows the show's name: a
 # name in script letters or drawn as a logo can't be read (The Cook of Castamar, ONE PIECE).
@@ -419,6 +421,8 @@ class DecisionContext:
             last are placed like credits at the file's end (:func:`part_edges_ms`).
         season_opening_ends_ms: Where the opening of each other episode of the season ends, for the episodes something
             says it is the titles of (:func:`vouched_opening_ends_ms`).
+        confirmed_opening_ends_ms: Where season audio's openings of this file end that those episodes confirmed
+            before; they stay confirmed.
         copied_opening_unheard: Whether no other episode of the season has the sound of the file's
             :func:`copied_opening`.
         opening_plays_later: Whether at least two other episodes of the show play season audio's short opening of
@@ -444,6 +448,7 @@ class DecisionContext:
     credits_scan_window_ms: int = 0
     episode_parts: int = 1
     season_opening_ends_ms: tuple[tuple[int, ...], ...] = ()
+    confirmed_opening_ends_ms: tuple[int, ...] = ()
     copied_opening_unheard: bool = False
     opening_plays_later: bool = False
     heard_opening: Candidate | None = None
@@ -771,8 +776,13 @@ def without_audio_openings(candidates: Iterable[Candidate], duration_ms: int) ->
 
 def _season_confirms(candidate: Candidate, ctx: DecisionContext) -> bool:
     end = resolve_end_ms(candidate, ctx.duration_ms)
-    same = sum(any(abs(end - e) <= SEASON_OPENING_TOLERANCE_MS for e in ends) for ends in ctx.season_opening_ends_ms)
-    return same >= MIN_SEASON_OPENINGS
+
+    def ends_alike(ends: tuple[int, ...]) -> bool:
+        return any(abs(end - e) <= SEASON_OPENING_TOLERANCE_MS for e in ends)
+
+    if ends_alike(ctx.confirmed_opening_ends_ms):
+        return True
+    return sum(ends_alike(ends) for ends in ctx.season_opening_ends_ms) >= MIN_SEASON_OPENINGS
 
 
 def _times_problem(candidate: Candidate, ctx: DecisionContext) -> str | None:
@@ -1031,6 +1041,22 @@ def _checked_value(mtype: MarkerType, marker: Marker) -> int:
 
 def _agree(a: Candidate, b: Candidate, duration_ms: int) -> bool:
     return abs(_agree_value(a, duration_ms) - _agree_value(b, duration_ms)) <= _tolerance_ms(a.type)
+
+
+def marker_agreement(candidate: Candidate, marker: Marker, duration_ms: int) -> tuple[bool, int]:
+    """How one source's answer compares with a decided span, on the edge the decision judges its type on: the end of
+    an intro or recap, the start of credits or a preview.
+
+    Args:
+        candidate: The source's answer.
+        marker: A decided span of the same type.
+        duration_ms: The file's length.
+
+    Returns:
+        Whether they agree, and how far apart that edge is in milliseconds.
+    """
+    gap = abs(_agree_value(candidate, duration_ms) - _checked_value(candidate.type, marker))
+    return gap <= _tolerance_ms(candidate.type), gap
 
 
 def _precedence(source: Source, order: tuple[str, ...]) -> int:

@@ -30,7 +30,6 @@ from tests.markers import pipeline_helpers
 from tests.markers.credits.helpers import captioned_tail, credits_start, decode_arguments
 from tests.markers.fakes import ready_publisher
 
-media = pipeline_helpers.media
 MOVIE = FileRecord(7, "/media/movies/Movie (2020)/Movie (2020).mkv", 100, 1, 6_000_000, None, True)
 EPISODE = FileRecord(
     8, "/media/tv/Show/Season 01/Show - S01E01.mkv", 100, 1, 1_320_000, "/media/tv/Show/Season 01", False

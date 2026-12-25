@@ -52,7 +52,7 @@ from tests.markers.audio.season_helpers import (
     episode_files,
 )
 from tests.markers.fakes import ready_publisher
-from tests.markers.pipeline_helpers import _clients, _run
+from tests.markers.pipeline_helpers import _clients, _run, detector_answer
 
 
 @pytest.fixture
@@ -673,7 +673,7 @@ def _job(store, path: str, listed: tuple[int, int]):
     audio = pipeline.LocalDetectorSpec(
         Source.SEASON_AUDIO,
         frozenset({MarkerType.INTRO}),
-        lambda rec, **kwargs: [],
+        lambda rec, **kwargs: detector_answer(),
         needs_worker=lambda file, ctx: False,
         compared=lambda file, ctx: True,
         version=season.SEASON_AUDIO_ANSWER_VERSION,

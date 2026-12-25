@@ -100,7 +100,7 @@ def _marked(store: MarkerStore, paths) -> list[bool]:
 def _ctx(store, configs) -> PipelineContext:
     return PipelineContext(
         registry=FakeRegistry({"plex-1": configs[0]}),
-        config=MagicMock(),
+        config=SimpleNamespace(server_id_filter=None, ffmpeg_path="ffmpeg"),
         settings=load_global(validate_global({"sources": [{"id": "theintrodb", "enabled": True}]}, None)[0]),
         store=store,
         priority=lambda: 2,
@@ -440,6 +440,7 @@ class TestStore:
         again = store.upsert_file(FileIdentity(rec.canonical_path, rec.size, rec.mtime_ns), duration_ms=None,
                                   season_key=rec.season_key, is_movie=False)  # fmt: skip
         assert again.missing_since is None and store.get_decisions(rec.id)
+        assert again == rec
 
     def test_a_new_identity_stored_for_the_path_clears_the_mark(self, store, library):
         path = library.deleted[0]

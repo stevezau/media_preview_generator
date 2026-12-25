@@ -439,9 +439,6 @@ JOB_INTRO = Marker(T.INTRO, 126_771, 157_068, ("chapters",))
 JOB_CREDITS = Marker(T.CREDITS, 1_295_324, MEDIA_DUR, ("chapters",))
 
 
-media = pipeline_helpers.media
-
-
 def _registry(media, stype, *, setting):
     registry = pipeline_helpers._registry(media, stype)
     markers = registry.get_config(f"{stype.value}-1").markers

@@ -5,25 +5,25 @@ from __future__ import annotations
 import os
 from contextlib import nullcontext
 from datetime import UTC, datetime
-from unittest.mock import MagicMock, patch
-
-import pytest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.decide import FileLimits
-from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
-from media_preview_generator.markers.pipeline import PipelineContext, check_item, process_item
+from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
+from media_preview_generator.markers.pipeline import DetectorAnswer, PipelineContext, check_item, process_item
 from media_preview_generator.markers.probe import Chapter, MediaProbe, probe_media
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources.online import LookupResult
+from media_preview_generator.markers.store import FileRecord, MarkerStore
 from media_preview_generator.processing.types import ProcessableItem
 from tests.markers.fakes import FakeClient, FakeRegistry, server_config
 
 T = MarkerType
 DUR = 1_321_472
 # What every write for ``media`` carries as the file's limits.
-EPISODE_LIMITS = FileLimits(DUR, 100)  # the 100-byte file the media fixture writes
+EPISODE_LIMITS = FileLimits(DUR, 100)  # the 100-byte file the media fixture (conftest) writes
 # A file replaced by another cut (another length): nothing of the file it replaced carries over.
 NEW_CUT = DUR + 2_000
 NO_DATA = LookupResult("no_data")
@@ -65,25 +65,6 @@ SOURCE_ORDER = (
 )
 
 
-@pytest.fixture
-def media(tmp_path):
-    folder = tmp_path / "media" / "tv" / "Rick and Morty (2013) {tvdb-275274}" / "Season 01"
-    folder.mkdir(parents=True)
-    f = folder / "Rick and Morty (2013) - S01E01 - Pilot.mkv"
-    f.write_bytes(b"x" * 100)
-    return str(f)
-
-
-@pytest.fixture
-def ambiguous(tmp_path):
-    """A show folder with only a tmdb id and a file without SxxEyy: the path alone reads as a movie."""
-    folder = tmp_path / "media" / "tv" / "Some Show (2020) {tmdb-1234}"
-    folder.mkdir(parents=True)
-    f = folder / "Some Show - Pilot.mkv"
-    f.write_bytes(b"x" * 100)
-    return str(f)
-
-
 def _probe(chapters=(), duration=DUR):
     return MediaProbe(duration, tuple(chapters))
 
@@ -106,7 +87,33 @@ OPENING_CH = Marker(T.INTRO, 0, 30_000, ("chapters",))
 END_CREDITS_CH = Marker(T.CREDITS, 1_000_000, DUR, ("chapters",))
 TIDB_INTRO = Candidate(T.INTRO, 127_894, 156_824, Source.THEINTRODB)
 TIDB_CREDITS = Candidate(T.CREDITS, 1_296_000, 1_320_000, Source.THEINTRODB)
-INTRO_ONLY = {"sources": [{"id": "theintrodb", "enabled": True}], "detect": {"intro": True, "credits": False}}
+
+
+def intro_sources(*ids: str) -> dict:
+    """Marker settings that detect intros only, from the sources ``ids`` in that order."""
+    return {"sources": [{"id": i, "enabled": True} for i in ids], "detect": {"intro": True, "credits": False}}
+
+
+INTRO_ONLY = intro_sources("theintrodb")
+
+
+def detector_answer(*candidates: Candidate) -> DetectorAnswer:
+    """A fake detector's answer. Its signature is stored as the answer's basis, as a real detector's is."""
+    return DetectorAnswer(candidates, "fake")
+
+
+def store_file(
+    store: MarkerStore,
+    path: str,
+    *,
+    duration_ms: int | None = DUR,
+    season_key: str | None = None,
+    is_movie: bool = False,
+) -> FileRecord:
+    """Store ``path`` under the identity it has on disk."""
+    st = os.stat(path)
+    identity = FileIdentity(path, st.st_size, st.st_mtime_ns)
+    return store.upsert_file(identity, duration_ms=duration_ms, season_key=season_key, is_movie=is_movie)
 
 
 def _clients(theintrodb=NO_DATA, introdb=NO_DATA, skipdb=NO_DATA):
@@ -130,7 +137,7 @@ def _ctx(
     settings = load_global(validate_global(raw, None)[0])
     return PipelineContext(
         registry=registry,
-        config=MagicMock(),
+        config=SimpleNamespace(server_id_filter=None, ffmpeg_path="ffmpeg"),
         settings=settings,
         store=store,
         priority=lambda: 2,

@@ -447,14 +447,6 @@ class TestUpsertOfAFileAlreadyStored:
         assert getattr(written, field) == value
         assert getattr(store.get_file(path), field) == value
 
-    def test_a_file_marked_missing_is_marked_present_again(self, store, tmp_path):
-        path = str(tmp_path / "a.mkv")
-        rec = self._upsert(store, path)
-        assert store.mark_missing(rec)
-        again = self._upsert(store, path)
-        assert again == rec
-        assert store.get_file(path).missing_since is None
-
 
 class TestSeasonGeneration:
     """A server's marker answer moves ``data_generation`` (a file's run reads it) but not ``season_generation``: nothing

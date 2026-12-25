@@ -10,12 +10,12 @@ import pytest
 
 from media_preview_generator.markers import pipeline, triggers, versions
 from media_preview_generator.markers.credits import detector
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
+from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.pipeline import LocalDetectorSpec
 from media_preview_generator.servers.base import ServerType
 from tests.markers.conftest import api_headers as _api_headers
 from tests.markers.fakes import editor_server, ready_publisher
-from tests.markers.pipeline_helpers import DUR, _ctx, _registry, _run
+from tests.markers.pipeline_helpers import DUR, _ctx, _registry, _run, detector_answer, store_file
 
 T = MarkerType
 STEP = 1_000
@@ -41,7 +41,7 @@ def _text_spec(window_s: int = 0) -> LocalDetectorSpec:
     return LocalDetectorSpec(
         Source.CREDITS_TEXT,
         frozenset({T.CREDITS}),
-        MagicMock(return_value=[TEXT_CREDITS]),
+        MagicMock(return_value=detector_answer(TEXT_CREDITS)),
         version=CURRENT,
         version_of=lambda rec, ctx: CURRENT + window_s * STEP,
         version_step=STEP,
@@ -132,10 +132,7 @@ def test_cheap_rechecks_stay_automatic(store, episode):
 def _file(store, path, source, version):
     with open(path, "wb") as fh:
         fh.write(b"z" * 10)
-    st = os.stat(path)
-    rec = store.upsert_file(
-        FileIdentity(path, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=True
-    )
+    rec = store_file(store, path, is_movie=True)
     store.replace_evidence(rec.id, source, [], version=version)
     return rec
 
@@ -181,20 +178,20 @@ def _sources_without(*off: str) -> dict:
         "one-file-excluded",
     ],
 )
-def test_the_settings_line_counts_what_a_redo_reads(app, store, media, monkeypatch, markers, server, count):
+def test_the_settings_line_counts_what_a_redo_reads(app, store, media_root, monkeypatch, markers, server, count):
     from media_preview_generator.markers.audio.season import SEASON_AUDIO_ANSWER_VERSION
     from media_preview_generator.results_versions import report
     from media_preview_generator.web.settings_manager import get_settings_manager
 
-    folder = media / "tv" / "Show"
+    folder = media_root / "tv" / "Show"
     _file(store, str(folder / "a.mkv"), Source.CREDITS_TEXT, detector.CREDITS_TEXT_VERSION - 1)
     _file(store, str(folder / "b.mkv"), Source.SEASON_AUDIO, SEASON_AUDIO_ANSWER_VERSION - 1)
-    elsewhere = media / "removed library"
+    elsewhere = media_root / "removed library"
     elsewhere.mkdir()
     _file(store, str(elsewhere / "c.mkv"), Source.CREDITS_TEXT, detector.CREDITS_TEXT_VERSION - 1)
     monkeypatch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: os.path.dirname(store.db_path))
     get_settings_manager().set("markers", markers)
-    get_settings_manager().set("media_servers", [{**editor_server("jf-1", "jellyfin", media), **server}])
+    get_settings_manager().set("media_servers", [{**editor_server("jf-1", "jellyfin", media_root), **server}])
 
     assert report._count_older("intro_credits") == count
 

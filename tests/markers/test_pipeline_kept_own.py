@@ -18,7 +18,7 @@ import pytest
 
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.decide import DecisionStatus
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
+from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome, ServerStatus
 from media_preview_generator.markers.pipeline import LocalDetectorSpec
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, Shown, wait_cancelled
@@ -28,10 +28,17 @@ from media_preview_generator.markers.sources.server_markers import PLEX_CHECKED_
 from media_preview_generator.servers.base import ServerType
 from tests.markers import pipeline_helpers
 from tests.markers.fakes import ready_publisher, server_config
-from tests.markers.pipeline_helpers import DUR, EPISODE_LIMITS, _clients, _ctx, _media_root, _registry, _run
-
-# pipeline_helpers fixtures, shared by name (an import of them reads as unused to the linter).
-media = pipeline_helpers.media
+from tests.markers.pipeline_helpers import (
+    DUR,
+    EPISODE_LIMITS,
+    _clients,
+    _ctx,
+    _media_root,
+    _registry,
+    _run,
+    detector_answer,
+    store_file,
+)
 
 T = MarkerType
 PLEX_CREDITS = {"type": "credits", "start_ms": 1_290_000, "end_ms": DUR, "final": True}
@@ -74,8 +81,8 @@ class _Detectors:
     """Season audio (intros) and credit text (credits), each a mock that reads the file when called."""
 
     def __init__(self, version=1):
-        self.intro = MagicMock(return_value=[AUDIO_INTRO])
-        self.credits = MagicMock(return_value=[TEXT_CREDITS])
+        self.intro = MagicMock(return_value=detector_answer(AUDIO_INTRO))
+        self.credits = MagicMock(return_value=detector_answer(TEXT_CREDITS))
         self.specs = (
             LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), self.intro, version=version),
             LocalDetectorSpec(Source.CREDITS_TEXT, frozenset({T.CREDITS}), self.credits, version=version),
@@ -137,13 +144,7 @@ def _decision(store, path, mtype):
 
 
 def _known_file(store, path, *, episode=False):
-    st = os.stat(path)
-    return store.upsert_file(
-        FileIdentity(path, st.st_size, st.st_mtime_ns),
-        duration_ms=DUR,
-        season_key=os.path.dirname(path) if episode else None,
-        is_movie=not episode,
-    )
+    return store_file(store, path, season_key=os.path.dirname(path) if episode else None, is_movie=not episode)
 
 
 def _published_with_plexs_intro(store, media, *, reg=None, setting="restore", stale=frozenset(), others=None):
@@ -151,8 +152,8 @@ def _published_with_plexs_intro(store, media, *, reg=None, setting="restore", st
     ``others`` are further publishers, for the servers ``reg`` has beside Plex."""
     reg = reg or _plex(media, setting, rows=(PLEX_INTRO,))
     detectors = _Detectors()
-    detectors.intro.return_value = []
-    detectors.credits.return_value = []
+    detectors.intro.return_value = detector_answer()
+    detectors.credits.return_value = detector_answer()
     plex = ready_publisher()
     plex.types_not_made_for_file.return_value = stale
     _job(store, reg, media, detectors, {"plex-1": plex, **(others or {})}, introdb=True)
@@ -324,7 +325,7 @@ class TestAServersMarkerThatCantBeRight:
         detectors.credits.assert_not_called()
 
     def test_every_write_carries_the_files_limits(self, store, media):
-        # An episode: the TV credits window, and a season key.
+        # The file's length and size.
         plex = ready_publisher()
         _job(store, _plex(media, setting="restore"), media, _Detectors(), {"plex-1": plex})
         assert plex.write.call_args.kwargs["limits"] == EPISODE_LIMITS
@@ -365,7 +366,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         # Close is better than nothing: detection ran and found nothing, so Plex's marker stays, kept rather than undecided.
         reg = _plex(movie)
         detectors = _Detectors()
-        detectors.credits.return_value = []
+        detectors.credits.return_value = detector_answer()
         plex = ready_publisher()
         plex.types_not_made_for_file.return_value = frozenset({T.CREDITS})
 
@@ -392,7 +393,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         # Plex may analyse the new file any day: a stale answer is asked again like an unusable one, a fresh one isn't.
         reg = _plex(movie, "restore")
         detectors = _Detectors()
-        detectors.credits.return_value = []
+        detectors.credits.return_value = detector_answer()
         plex = ready_publisher()
         plex.types_not_made_for_file.return_value = stale
         _job(store, reg, movie, detectors, {"plex-1": plex})
@@ -515,13 +516,22 @@ class TestPlexsMarkerMadeForAnEarlierFile:
     def test_a_capability_check_held_by_another_thread_is_waited_for_briefly(self, store, movie, monkeypatch, cancel):
         # Another file's publish holds the server's capability check (it may wait minutes for a busy database) until
         # the read has given up: within STALE_READ_WAIT_S, or within a wait slice of the job's cancel, and Plex
-        # "couldn't tell". Waiting it out would hang until the test's timeout.
+        # "couldn't tell". The holder lets go after 5 s by itself, so a read that waits it out fails below, not hangs.
         monkeypatch.setattr(pipeline, "STALE_READ_WAIT_S", 30.0 if cancel else 0.3)
         reg = _plex(movie)
         plex = ready_publisher()
         ctx = _ctx(store, reg, settings_raw=_settings(), clients=_clients(), detectors=_Detectors().specs)
         held = ctx._capability_locks.setdefault("plex-1", threading.Lock())
-        held.acquire()
+        holding, let_go = threading.Event(), threading.Event()
+
+        def hold():
+            with held:
+                holding.set()
+                let_go.wait(5)
+
+        holder = threading.Thread(target=hold)
+        holder.start()
+        assert holding.wait(5)
         cancelled = [False]
         flip = threading.Timer(0.3, lambda: cancelled.__setitem__(0, cancel))
         brief = []
@@ -531,7 +541,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
             report = check(*args, **kwargs)
             if kwargs.get("wait_s") is not None:
                 brief.append(report)
-                held.release()  # the other file's publish ends, so the rest of the run can take the check
+                let_go.set()  # the other file's publish ends, so the rest of the run can take the check
             return report
 
         monkeypatch.setattr(pipeline, "_cached_capability", timed)
@@ -540,6 +550,8 @@ class TestPlexsMarkerMadeForAnEarlierFile:
             _run(ctx, movie, {"plex-1": plex}, cancel_check=lambda: cancelled[0])
         finally:
             flip.join()
+            let_go.set()
+            holder.join()
 
         assert brief == [None]
         plex.types_not_made_for_file.assert_not_called()
@@ -767,7 +779,7 @@ class TestADetectorSkippedForEvidenceALaterStepDrops:
         reg = _plex(media, setting)
         detectors = _Detectors()
         if not intro_decided:
-            detectors.intro.return_value = []
+            detectors.intro.return_value = detector_answer()
         plex = ready_publisher()
         succeed = plex.write.side_effect
 
@@ -899,7 +911,7 @@ class TestADetectorSkippedForEvidenceALaterStepDrops:
         }
         reg = _plex(media, "restore")
         detectors = _Detectors()
-        detectors.credits.return_value = []
+        detectors.credits.return_value = detector_answer()
         plex = ready_publisher()
         skipdb = _clients(skipdb=LookupResult("ok", (skipdb_credits,)))["skipdb"]
         ctx = _ctx(store, reg, settings_raw=settings, clients={"skipdb": skipdb}, detectors=detectors.specs)

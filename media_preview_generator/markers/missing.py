@@ -41,8 +41,6 @@ MISSING_LINE = "{} files are missing from disk; they're left out of Intro & Cred
 # How long one file's check may take on a job's thread. A stalled network share blocks a stat instead of failing, so a
 # check that doesn't answer in time leaves the file unmarked.
 CHECK_TIMEOUT_S = 5.0
-# How long the decide-again job checks its listed files before listing the rest as they are.
-LIST_BUDGET_S = 60.0
 # Files one sweep checks, from where the last one stopped, and the time after which it checks no further file.
 MAX_SWEEP_CHECKS = 2_000
 SWEEP_BUDGET_S = 60.0
@@ -131,22 +129,20 @@ def _log_marked(marked: int) -> None:
         logger.info(MISSING_LINE, marked)
 
 
-def _within(work: Callable[[threading.Event], None], timeout_s: float) -> None:
-    """Run ``work`` on a helper thread for at most ``timeout_s`` (a stalled share blocks a stat rather than fail); it is
-    told to stop (the event) when the time is up, and checks it between files. A failure is logged as a warning: the
-    disk checks handle their own errors, so one that gets here is a fault to see."""
-    stop = threading.Event()
+def _within(work: Callable[[], None], timeout_s: float) -> None:
+    """Run ``work`` on a helper thread, waiting at most ``timeout_s`` for it (a stalled share blocks a stat rather than
+    fail). A failure is logged as a warning: the disk checks handle their own errors, so one that gets here is a fault
+    to see."""
 
     def run() -> None:
         try:
-            work(stop)
+            work()
         except Exception as exc:
             logger.warning("Couldn't tell whether files are missing from disk: {}: {}", type(exc).__name__, exc)
 
     worker = threading.Thread(target=run, name="markers-missing-check", daemon=True)
     worker.start()
     worker.join(timeout_s)
-    stop.set()
 
 
 def mark_if_missing(store: MarkerStore, rec: FileRecord | None, configs: Sequence[ServerConfig]) -> bool:
@@ -166,7 +162,7 @@ def mark_if_missing(store: MarkerStore, rec: FileRecord | None, configs: Sequenc
     if rec is None or rec.missing_since is not None:
         return False
     answer: list[bool] = []
-    _within(lambda _stop: answer.append(_missing(rec.canonical_path, configs, {})), CHECK_TIMEOUT_S)
+    _within(lambda: answer.append(_missing(rec.canonical_path, configs, {})), CHECK_TIMEOUT_S)
     try:
         return bool(answer and answer[0]) and store.mark_missing(rec)
     except Exception as exc:
@@ -189,7 +185,7 @@ def gone_now(rec: FileRecord, configs: Sequence[ServerConfig]) -> bool | None:
     """
     answer: list[bool | None] = []
 
-    def check(_stop: threading.Event) -> None:
+    def check() -> None:
         if _on_disk(rec.canonical_path):
             answer.append(False)
         elif rec.missing_since is not None or _missing(rec.canonical_path, configs, {}):
@@ -229,7 +225,7 @@ def adopt_moved(store: MarkerStore, path: str, size: int, mtime_ns: int) -> File
         if candidates:
             found: list[FileRecord | None] = []
             _within(
-                lambda _stop: found.append(next((rec for rec in candidates if not _on_disk(rec.canonical_path)), None)),
+                lambda: found.append(next((rec for rec in candidates if not _on_disk(rec.canonical_path)), None)),
                 CHECK_TIMEOUT_S,
             )
             old = found[0] if found else None
@@ -246,34 +242,6 @@ def adopt_moved(store: MarkerStore, path: str, size: int, mtime_ns: int) -> File
     except Exception as exc:
         logger.warning("Couldn't look for where {} was moved from in markers.db: {}", path, exc)
         return None
-
-
-def mark_missing_files(store: MarkerStore, paths: Iterable[str], configs: Sequence[ServerConfig]) -> int:
-    """Mark the files among ``paths`` that are missing from disk, checking for at most ``LIST_BUDGET_S``, and log how
-    many. A file a job is running is skipped. Never raises.
-
-    Args:
-        store: The markers store.
-        paths: Local paths of files markers.db knows.
-        configs: The servers' configs (for their disk roots).
-
-    Returns:
-        How many files were marked.
-    """
-    marked: list[str] = []
-
-    def work(stop: threading.Event) -> None:
-        folders: dict[str, bool] = {}
-        for path in sorted(set(paths)):
-            if stop.is_set():
-                return
-            rec = store.get_file(path)
-            if rec is not None and _check(store, rec, configs, folders) == "marked":
-                marked.append(path)
-
-    _within(work, LIST_BUDGET_S)
-    _log_marked(len(marked))
-    return len(marked)
 
 
 def sweep_missing_files(

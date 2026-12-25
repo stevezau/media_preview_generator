@@ -287,7 +287,7 @@ def test_the_order_of_the_answers_doesnt_matter():
     assert late(list(reversed(cands))) == found
 
 
-def test_an_early_intro_untouched_by_a_stale_server_marker():
+def test_a_stale_server_marker_is_no_second_proof_for_a_late_intro():
     start, end = at(55)
     stale = intro(S.SERVER_MARKERS, start, end, stale=True)
     assert late([intro(S.INTRODB, start + 500, end + 500), stale]) is None

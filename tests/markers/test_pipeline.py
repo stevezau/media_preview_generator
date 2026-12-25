@@ -84,11 +84,10 @@ from tests.markers.pipeline_helpers import (
     _rows,
     _run,
     _state,
+    detector_answer,
+    store_file,
 )
 from tests.markers.test_external_ids import EXTRA_SUFFIXES, EXTRAS_FOLDERS
-
-# Fixtures live in pipeline_helpers; a name bound here is what pytest finds (an import reads as redefined).
-media, ambiguous = pipeline_helpers.media, pipeline_helpers.ambiguous
 
 
 @pytest.fixture
@@ -1146,7 +1145,9 @@ class TestEvidenceAndDecisions:
         plex = ready_publisher()
         clients = _clients()
         audio = Candidate(T.INTRO, 126_000, 157_000, Source.SEASON_AUDIO, 1.0, "3/3")
-        spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), MagicMock(return_value=[audio]))
+        spec = LocalDetectorSpec(
+            Source.SEASON_AUDIO, frozenset({T.INTRO}), MagicMock(return_value=detector_answer(audio))
+        )
         first = datetime.now(UTC)  # the store stamps answers with the real clock
 
         def run(when):
@@ -1318,13 +1319,7 @@ class TestEvidenceAndDecisions:
 
     def test_disabled_source_is_not_queried_and_its_stored_evidence_is_ignored(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        st = os.stat(media)
-        rec = store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns),
-            duration_ms=DUR,
-            season_key=os.path.dirname(media),
-            is_movie=False,
-        )
+        rec = store_file(store, media, season_key=os.path.dirname(media))
         store.replace_evidence(rec.id, Source.SKIPDB, [Candidate(T.INTRO, 127_000, 157_000, Source.SKIPDB)])
         clients = _clients(theintrodb=LookupResult("ok", (TIDB_INTRO,)))
         raw = {
@@ -1344,10 +1339,7 @@ class TestEvidenceAndDecisions:
     def test_a_lock_wins_whatever_an_old_settings_file_says(self, store, media, old_setting):
         reg = _registry(media, ServerType.PLEX)
         plex = ready_publisher()
-        st = os.stat(media)
-        rec = store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(store, media)
         locked = Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True)
         store.lock_marker(rec.id, (locked,))
         clients = _clients(theintrodb=LookupResult("ok", (TIDB_INTRO,)))
@@ -1730,7 +1722,7 @@ class TestJobWideRefusalsAcrossStages:
     @staticmethod
     def _job(store, media, refused, *, force):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[])
+        detector = MagicMock(return_value=detector_answer())
         spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), detector)
         if force:  # an earlier normal run stored TheIntroDB's answer, so a forced worker stage doesn't ask it again
             answered = _clients(theintrodb=LookupResult("ok", (TIDB_INTRO,)))
@@ -1769,7 +1761,10 @@ class TestJobWideRefusalsAcrossStages:
     @pytest.mark.parametrize("force", [False, True], ids=["normal", "forced"])
     def test_a_file_rerun_on_the_cpu_after_a_gpu_error(self, store, media, refused, force):
         ctx, client, detector = self._job(store, media, refused, force=force)
-        detector.side_effect = [CodecNotSupportedError("the GPU read no frames in that part of the file"), []]
+        detector.side_effect = [
+            CodecNotSupportedError("the GPU read no frames in that part of the file"),
+            detector_answer(),
+        ]
         assert _run(ctx, media, {"plex-1": ready_publisher()})[0] is None
         with pytest.raises(CodecNotSupportedError):
             _run(ctx, media, {"plex-1": ready_publisher()}, stage="process", gpu="NVIDIA", gpu_device_path="cuda:0")
@@ -1929,10 +1924,7 @@ class TestServerMarkers:
 
     def test_server_markers_after_an_empty_publish_can_be_read(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        st = os.stat(media)
-        rec = store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(store, media)
         store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=[], status="written")
         _run(_ctx(store, reg), media, {"plex-1": ready_publisher()})
         reg.get("plex-1").get_markers.assert_called_once_with("item-plex-1", unknown_if_hidden=True, part_durations=ANY)
@@ -1974,10 +1966,7 @@ class TestServerMarkers:
         reg.get("jellyfin-1").get_bridge_markers.return_value = [
             {"type": "Intro", "startTicks": _ticks(126_771), "endTicks": _ticks(157_068)}
         ]
-        st = os.stat(version_b)
-        rec_b = store.upsert_file(
-            FileIdentity(version_b, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec_b = store_file(store, version_b)
         for sid in configs:
             store.set_publish_state(rec_b.id, sid, item_id="shared-item", markers=[INTRO_CH], status="written")
             store.set_item_publish_state(sid, "shared-item", [INTRO_CH], "written")
@@ -2043,10 +2032,7 @@ class TestServerMarkers:
         server.resolve_remote_path_to_item_id.return_value = "42"
 
         def plex_markers(item_id, **_kwargs):
-            st = os.stat(version_b)  # version B's check commits to the same Plex item while A's HTTP read is out
-            rec_b = store.upsert_file(
-                FileIdentity(version_b, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=True
-            )
+            rec_b = store_file(store, version_b, is_movie=True)
             store.set_publish_state(rec_b.id, "plex-1", item_id="42", markers=[CREDITS_CH], status="written")
             store.set_item_publish_state("plex-1", "42", [CREDITS_CH], "written")
             return [{"type": "credits", "start_ms": 1_295_000, "end_ms": DUR, "final": True}]
@@ -2769,13 +2755,7 @@ class TestServerMarkersFromVendors:
             {"Type": "Intro", "StartTicks": _ticks(24_046), "EndTicks": _ticks(114_105)}
         ]
         server.get_plugin_names.return_value = ["SkipDB", "TheIntroDB"]
-        st = os.stat(media)
-        rec = store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns),
-            duration_ms=S03E05_BLURAY_MS,
-            season_key=None,
-            is_movie=False,
-        )
+        rec = store_file(store, media, duration_ms=S03E05_BLURAY_MS)
         old = Candidate(T.INTRO, 24_046, 114_105, Source.SERVER_MARKERS, origin="jellyfin-1")
         store.replace_evidence(
             rec.id,
@@ -2821,13 +2801,7 @@ class TestServerMarkersFromVendors:
             {"Type": "Intro", "StartTicks": _ticks(24_046), "EndTicks": _ticks(114_105)}
         ]
         server.get_plugin_names.return_value = None
-        st = os.stat(media)
-        rec = store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns),
-            duration_ms=S03E05_BLURAY_MS,
-            season_key=None,
-            is_movie=False,
-        )
+        rec = store_file(store, media, duration_ms=S03E05_BLURAY_MS)
         old = Candidate(T.INTRO, 24_046, 114_105, Source.SERVER_MARKERS, origin="jellyfin-1")
         store.replace_evidence(rec.id, Source.SERVER_MARKERS, [old], origin="jellyfin-1")  # no reader version yet
         plex = ready_publisher()
@@ -3097,10 +3071,7 @@ class TestRulesVersions:
         # Reader version 2 stored an Emby item's markers without checking the item was this file's own version.
         reg = _registry(media, ServerType.EMBY)
         server = reg.get("emby-1")
-        st = os.stat(media)
-        rec = store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(store, media)
         old = Candidate(T.INTRO, 24_046, 114_105, Source.SERVER_MARKERS, origin="emby-1")
         store.replace_evidence(rec.id, Source.SERVER_MARKERS, [old], origin="emby-1", version=2)
         ctx = _ctx(store, reg, settings_raw=INTRO_DEFAULTS)
@@ -3711,10 +3682,7 @@ class TestPublishFanOut:
         reg = _registry(media, ServerType.PLEX)
         plex = ready_publisher()
         raw = {"detect": {"intro": False, "credits": False}}
-        st = os.stat(media)
-        rec = store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(store, media)
         store.lock_marker(rec.id, (Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True),))
         ctx = _ctx(store, reg, settings_raw=raw)
         out, _ = _run(ctx, media, {"plex-1": plex})
@@ -4261,7 +4229,7 @@ class TestReadBackVerify:
         reg = _registry(media, ServerType.JELLYFIN)
         jf = ready_publisher("jellyfin_bridge")
         spec = pipeline.LocalDetectorSpec(
-            Source.CREDITS_TEXT, frozenset({T.CREDITS}), MagicMock(return_value=[]), checks_chapters=True
+            Source.CREDITS_TEXT, frozenset({T.CREDITS}), MagicMock(return_value=detector_answer()), checks_chapters=True
         )
         _run(
             _ctx(store, reg, detectors=(spec,)), media, {"jellyfin-1": jf}, probe=_probe(CHAPTERS_BOTH), stage="process"
@@ -4418,7 +4386,9 @@ class TestSeasonOpenings:
 
     def _decided(self, store, media, sources=None, found=16_000):
         self._store(store, media, season_audio=found)
-        audio = pipeline.LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), lambda rec, **kwargs: [])
+        audio = pipeline.LocalDetectorSpec(
+            Source.SEASON_AUDIO, frozenset({T.INTRO}), lambda rec, **kwargs: detector_answer()
+        )
         reg = _registry(media, ServerType.PLEX)
         ctx = _ctx(store, reg, settings_raw=sources or self.SOURCES, detectors=(audio,))
         return pipeline._decide(ctx, store.get_file(media), frozenset({T.INTRO}))[T.INTRO]
@@ -4583,7 +4553,7 @@ class TestShortOpeningPublishedBeforeTheyNeededConfirming:
         audio = pipeline.LocalDetectorSpec(
             Source.SEASON_AUDIO,
             frozenset({T.INTRO}),
-            lambda rec, **kwargs: [self.AUDIO],
+            lambda rec, **kwargs: detector_answer(self.AUDIO),
             stores=frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS}),
             needs_worker=lambda file, ctx: False,
             compared=lambda file, ctx: True,
@@ -4612,7 +4582,7 @@ class TestShortOpeningPublishedBeforeTheyNeededConfirming:
         store.replace_evidence(rec.id, Source.CHAPTERS, [Candidate(T.INTRO, 60_000, 90_000, Source.CHAPTERS)])
         store.replace_evidence(rec.id, Source.SEASON_AUDIO, [self.AUDIO], version=2)
         audio = pipeline.LocalDetectorSpec(
-            Source.SEASON_AUDIO, frozenset({T.INTRO}), lambda rec, **kwargs: [self.AUDIO], version=2
+            Source.SEASON_AUDIO, frozenset({T.INTRO}), lambda rec, **kwargs: detector_answer(self.AUDIO), version=2
         )
         ctx = _ctx(store, _registry(media, ServerType.PLEX), detectors=(audio,))
         store.record_version_reruns([(media, DECIDE_RULES, DECIDE_RULES_VERSION - 1)])
@@ -4736,7 +4706,7 @@ class TestDecideRulesVersion:
 
         def season_audio(file, **kwargs):
             reads.append(file.canonical_path)
-            return [Candidate(T.INTRO, s, e, Source.SEASON_AUDIO) for s, e in audio]
+            return detector_answer(*(Candidate(T.INTRO, s, e, Source.SEASON_AUDIO) for s, e in audio))
 
         spec = pipeline.LocalDetectorSpec(
             source=Source.SEASON_AUDIO,
@@ -4786,7 +4756,7 @@ class TestDecideRulesVersion:
             answer = answers.pop(0)
             if isinstance(answer, BaseException):
                 raise answer
-            return answer
+            return detector_answer(*answer)
 
         spec = pipeline.LocalDetectorSpec(
             source=Source.SEASON_AUDIO,
@@ -4991,7 +4961,7 @@ class TestDecideRulesVersion:
 class TestStages:
     def test_check_defers_to_worker_when_a_local_detector_can_help(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[])
+        detector = MagicMock(return_value=detector_answer())
         spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), detector)
         plex = ready_publisher()
         ctx = _ctx(store, reg, detectors=(spec,))
@@ -5002,7 +4972,7 @@ class TestStages:
 
     def test_check_does_not_defer_when_the_detector_types_are_decided(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), MagicMock(return_value=[]))
+        spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), MagicMock(return_value=detector_answer()))
         raw = {"sources": [{"id": "theintrodb", "enabled": True}], "detect": {"credits": False}}
         out, _ = _run(
             _ctx(store, reg, detectors=(spec,), settings_raw=raw),
@@ -5014,7 +4984,7 @@ class TestStages:
 
     def test_detector_for_a_disabled_source_is_ignored(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[])
+        detector = MagicMock(return_value=detector_answer())
         spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), detector)
         raw = {"sources": [{"id": "season_audio", "enabled": False}]}
         out, _ = _run(_ctx(store, reg, detectors=(spec,), settings_raw=raw), media, {"plex-1": ready_publisher()})
@@ -5023,7 +4993,7 @@ class TestStages:
     def test_process_forwards_worker_gpu_and_callbacks_to_detectors_and_lookups(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         detected = [Candidate(T.INTRO, 126_000, 158_000, Source.SEASON_AUDIO)]
-        detector = MagicMock(return_value=detected)
+        detector = MagicMock(return_value=detector_answer(*detected))
         spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), detector)
         clients = _clients(theintrodb=LookupResult("ok", (TIDB_INTRO,)))
         ctx = _ctx(store, reg, detectors=(spec,), clients=clients, settings_raw=INTRO_ONLY)
@@ -5062,7 +5032,7 @@ class TestStages:
 
     def test_forced_evidence_is_refreshed_once_across_check_and_worker(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), MagicMock(return_value=[]))
+        spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), MagicMock(return_value=detector_answer()))
         clients = _clients()
         ctx = _ctx(store, reg, detectors=(spec,), clients=clients, force=True)
         pubs = {"plex-1": ready_publisher()}
@@ -5177,7 +5147,7 @@ class TestStages:
         path = str(folder / "Toy Story (1995).mkv")
         open(path, "wb").close()
         reg = _registry(path, ServerType.PLEX)
-        detector = MagicMock(return_value=[])
+        detector = MagicMock(return_value=detector_answer())
         spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), detector)
         out, _ = _run(_ctx(store, reg, detectors=(spec,)), path, {"plex-1": ready_publisher()})
         assert out is not None and out.outcome_key == FileOutcome.NO_MARKERS.value
@@ -5322,7 +5292,7 @@ class TestForce:
 
     def test_forced_run_hands_detector_sources_to_the_worker_even_when_decided(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[])
+        detector = MagicMock(return_value=detector_answer())
         spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), detector)
         clients = _clients()
         ctx = _ctx(store, reg, detectors=(spec,), clients=clients, force=True)
@@ -5606,7 +5576,7 @@ class TestWorkerStageWaits:
     def test_the_worker_doesnt_ask_again_a_source_the_checking_stage_just_asked(self, store, media, check_answer):
         reg = _registry(media, ServerType.PLEX)
         client, caps = self._recording_client(check_answer)
-        detector = MagicMock(return_value=[])
+        detector = MagicMock(return_value=detector_answer())
         spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), detector)
         ctx = _ctx(store, reg, clients={"theintrodb": client}, detectors=(spec,), settings_raw=INTRO_ONLY)
         pubs = {"plex-1": ready_publisher()}
@@ -5983,10 +5953,7 @@ class TestRealPlexPublisher:
 
 def test_markers_for_path(store, media):
     assert pipeline.markers_for_path(store, media) is None
-    st = os.stat(media)
-    rec = store.upsert_file(
-        FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-    )
+    rec = store_file(store, media)
     assert pipeline.markers_for_path(store, media) is None  # known file, never decided
     reg = _registry(media, ServerType.PLEX)
     _run(_ctx(store, reg), media, {"plex-1": ready_publisher()})
@@ -6355,10 +6322,7 @@ class TestCutShortFile:
 
     @staticmethod
     def _keep_reason(store, media, readable_s):
-        st = os.stat(media)
-        rec = store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(store, media)
         if readable_s is not None:
             store.set_detector_failure(rec.id, Source.CREDITS_TEXT, cut_short_reason(readable_s, DUR))
 

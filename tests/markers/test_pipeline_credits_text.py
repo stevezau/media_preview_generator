@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 from unittest.mock import MagicMock, patch
@@ -23,10 +22,9 @@ from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.servers.base import ServerType
 from tests.markers import pipeline_helpers
 from tests.markers.fakes import ready_publisher, server_config
-from tests.markers.pipeline_helpers import DUR, _clients, _ctx, _probe, _registry, _run
+from tests.markers.pipeline_helpers import DUR, _clients, _ctx, _probe, _registry, _run, store_file
 from tests.markers.pipeline_helpers import _rows as _rows_by_server
 
-media = pipeline_helpers.media
 T = MarkerType
 START_S = 1_290.25
 
@@ -538,9 +536,6 @@ def movie(tmp_path):
     return str(f)
 
 
-ambiguous = pipeline_helpers.ambiguous
-
-
 class TestCreditsWindow:
     """The window the user chose reaches the frame extractor, per kind; Automatic is the old 450 s / 900 s."""
 
@@ -578,7 +573,7 @@ class TestCreditsWindow:
         seen = []
         monkeypatch.setattr(pipeline, "decide", lambda candidates, dctx, locked, **_kw: seen.append(dctx) or {})
         ctx = ctx_for(store, media, credits_window=window)
-        rec = store.upsert_file(_identity(media), duration_ms=DUR, season_key=season, is_movie=season is None)
+        rec = store_file(store, media, season_key=season, is_movie=season is None)
         pipeline._decide(ctx, rec, frozenset({T.CREDITS}))
         assert {dctx.credits_scan_window_ms for dctx in seen} == {scan_ms}
 
@@ -587,15 +582,15 @@ class TestCreditsWindow:
         ctx_movie = ctx_for(store, movie, credits_window={"tv_s": 600})
         spec = detector.credits_text_spec()
         ep, mv = (
-            store.upsert_file(_identity(media), duration_ms=DUR, season_key="s", is_movie=False),
-            store.upsert_file(_identity(movie), duration_ms=DUR, season_key=None, is_movie=True),
+            store_file(store, media, season_key="s"),
+            store_file(store, movie, is_movie=True),
         )
         assert spec.answer_version(ep, ctx_tv) == detector.CREDITS_TEXT_VERSION + 600_000
         assert spec.answer_version(mv, ctx_movie) == detector.CREDITS_TEXT_VERSION
 
     def test_automatic_stores_the_answer_under_the_version_it_always_had(self, store, media):
         spec = detector.credits_text_spec()
-        rec = store.upsert_file(_identity(media), duration_ms=DUR, season_key="s", is_movie=False)
+        rec = store_file(store, media, season_key="s")
         version = detector.CREDITS_TEXT_VERSION
         assert spec.answer_version(rec, ctx_for(store, media)) == version
         assert (
@@ -628,11 +623,6 @@ class TestCreditsWindow:
         _run(ctx_for(store, media), media, pubs(), stage="process")
         out, _ = _run(ctx_for(store, media, credits_window={"movie_s": 1800}), media, pubs(), stage="check")
         assert out is not None and len(find.calls) == 1
-
-
-def _identity(path):
-    st = os.stat(path)
-    return FileIdentity(path, st.st_size, st.st_mtime_ns)
 
 
 class TestMovieWindowReachesTheDecision:

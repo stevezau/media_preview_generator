@@ -41,6 +41,7 @@ from . import share
 from .audio.fingerprint import ChromaprintState, chromaprint_state
 from .audio.matcher import QUORUM
 from .audio.season import (
+    SeasonOpenings,
     SeasonReadAhead,
     copied_opening_unheard,
     frame_rate_of,
@@ -329,7 +330,7 @@ PUBLISH_BUSY_MESSAGE = "Intro & Credits is running for this file; the next job p
 SERVER_MARKERS_OFF = "Intro & Credits is off for this server"
 ITEM_WAIT_CANCELLED = "Stopped waiting to publish this item: the job was cancelled"
 
-LocalDetector = Callable[..., "list[Candidate] | DetectorAnswer"]
+LocalDetector = Callable[..., "DetectorAnswer"]
 
 
 def _no_phase(_text: str) -> None:
@@ -375,8 +376,8 @@ class LocalDetectorSpec:
         source: The source whose place in the user's order the detector runs at.
         types: Marker types it can decide.
         detect: ``detect(file, *, ctx, gpu, gpu_device_path, phase_callback, cancel_check, pause_check, ffmpeg_threads,
-            fallback_callback, gpu_worker, progress_callback)``: a list of candidates, or a ``DetectorAnswer`` whose
-            signature is stored as the answer's basis (``detector_runs``); raises ``DetectorUnavailableError`` when it
+            fallback_callback, gpu_worker, progress_callback)``: a ``DetectorAnswer``, whose signature is stored as the
+            answer's basis (``detector_runs``); raises ``DetectorUnavailableError`` when it
             can't answer this time. On a worker, ``pause_check`` is ``PipelineContext.freeze_check``, ``ffmpeg_threads``
             the GPU worker's own (None on a CPU worker), ``fallback_callback`` shows a CPU fallback inside the detector
             on the worker's row, and ``gpu_worker`` says whether a GPU worker runs it (its CPU rerun after a failed GPU
@@ -1727,7 +1728,9 @@ def _decide_by(
     file_ctx = _file_context(ctx, rec, types, order, evidence, intro_chapter_limit)
     readable_end_ms = _readable_end_ms(rec, ctx)
 
-    season_openings = season_opening_ends(ctx, rec, evidence, set(order)) if MarkerType.INTRO in types else ()
+    season_openings = (
+        season_opening_ends(ctx, rec, evidence, set(order)) if MarkerType.INTRO in types else SeasonOpenings()
+    )
     unheard = MarkerType.INTRO in types and copied_opening_unheard(ctx, rec, evidence, set(order))
     shifts = listing_shifts(ctx, rec, evidence, set(order)) if MarkerType.INTRO in types else {}
     heard: Candidate | None = None
@@ -1738,7 +1741,8 @@ def _decide_by(
         dctx = replace(
             file_ctx,
             source_order=sources,
-            season_opening_ends_ms=season_openings,
+            season_opening_ends_ms=season_openings.others,
+            confirmed_opening_ends_ms=season_openings.confirmed_before,
             copied_opening_unheard=unheard,
             opening_plays_later=later,
             heard_opening=heard,
@@ -2315,7 +2319,7 @@ def _run_detector(
             gpu_worker=gpu_worker,
             progress_callback=progress_callback,
         )
-        found = list(answer.candidates if isinstance(answer, DetectorAnswer) else answer)
+        found = list(answer.candidates)
     except DetectorUnavailableError as exc:
         logger.info(
             "{} had no answer for {} this time: {}", spec.source.value, os.path.basename(rec.canonical_path), exc
@@ -2328,7 +2332,7 @@ def _run_detector(
         rec.id,
         {source: [c for c in found if c.source is source] for source in spec.stored_sources},
         version=spec.answer_version(rec, ctx),
-        run=(spec.source, answer.signature) if isinstance(answer, DetectorAnswer) else None,
+        run=(spec.source, answer.signature),
     )
     return None
 

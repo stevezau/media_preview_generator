@@ -7,11 +7,7 @@ import pytest
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.models import Source
 from media_preview_generator.servers.base import ServerType
-from tests.markers import pipeline_helpers
 from tests.markers.pipeline_helpers import _ctx, _registry
-
-# pipeline_helpers fixtures, shared by name (an import of them reads as unused to the linter).
-media = pipeline_helpers.media
 
 KEY_HINT = "add a TheIntroDB API key"
 
