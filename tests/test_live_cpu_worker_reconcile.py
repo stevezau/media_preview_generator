@@ -1018,8 +1018,8 @@ class TestGpuListSurvivesARescan:
 
 
 def test_a_gpu_found_while_the_pool_is_being_fitted_keeps_its_workers(app, monkeypatch):
-    """The GPU list is read before the settings lock. A late check ending in between adds workers the older list, applied
-    after it, would take away again."""
+    """The GPU list is read before the settings lock. A late check ending in between adds workers the older list,
+    applied after it, would take away again."""
     from media_preview_generator.web.routes import _helpers, job_runner
 
     pool = _live_pool(app, cpu=1)

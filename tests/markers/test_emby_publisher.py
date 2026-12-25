@@ -364,7 +364,8 @@ class TestWrite:
 
 
 class TestKeepEmbys:
-    """ "When Emby has its own markers": Use ours (restore) sends ReplaceOwn; Keep Emby's leaves Emby's rows of a type."""
+    """ "When Emby has its own markers": Use ours (restore) sends ReplaceOwn; Keep Emby's leaves Emby's rows of a
+    type."""
 
     @pytest.mark.parametrize("setting", ["restore", "keep_emby"])
     def test_emby_rows_on_a_first_publish_follow_the_setting(self, emby, setting):

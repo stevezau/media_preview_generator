@@ -13,8 +13,9 @@ A run can stop part-way and leave frames on disk. The rule, per run and per tier
   instead of paying a second full decode on the CPU. With fewer, a GPU run hands the file to the CPU and a CPU run
   publishes the short preview with a warning (a truncated file fails the same way on every scan);
 * the folder refused a write: full, over its quota, read-only or not writable by this user (ENOSPC exit 228, EROFS
-  exit 226, the error's text on an output line, or the folder refusing a new file itself). On any tier and device the frames are deleted and ``WorkingFolderError`` ends the file at
-  once: whatever the run wrote stops where the folder filled up, and the next tier or the CPU writes to the same folder;
+  exit 226, the error's text on an output line, or the folder refusing a new file itself). On any tier and device the
+  frames are deleted and ``WorkingFolderError`` ends the file at once: whatever the run wrote stops where the folder
+  filled up, and the next tier or the CPU writes to the same folder;
 * exit 0: published.
 
 The Dolby Vision ladder (hardware DV5 -> software libplacebo -> DV-safe chain -> CPU) follows the same table:
@@ -288,7 +289,8 @@ def run(mock_config, tmp_path):
 
 
 def _job_logged(outcome: Outcome, *fragments: str) -> bool:
-    """Whether the job's own log got a line with all the fragments (the runner's per-run lines go there, not to app.log)."""
+    """Whether the job's own log got a line with all the fragments (the runner's per-run lines go there, not to
+    app.log)."""
     return any(line.startswith("INFO|") and all(f in line for f in fragments) for line in outcome.job_log)
 
 

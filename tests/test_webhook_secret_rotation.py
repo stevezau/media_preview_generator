@@ -72,7 +72,8 @@ def app(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def plex_tv_webhooks():
-    """The webhooks plex.tv lists per Plex token: every test URL, unless a test says otherwise. Never reaches plex.tv."""
+    """The webhooks plex.tv lists per Plex token: every test URL, unless a test says otherwise. Never reaches
+    plex.tv."""
     listed = {
         "plex-tok": [
             "http://app:8080/api/webhooks/plex?token=old",

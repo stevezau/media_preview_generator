@@ -1,4 +1,5 @@
-"""install-worker.sh keeps the running node safe while it updates: rollback leftovers, the GitHub lookup, the firewall."""
+"""install-worker.sh keeps the running node safe while it updates: rollback leftovers, the GitHub lookup, the
+firewall."""
 
 from __future__ import annotations
 

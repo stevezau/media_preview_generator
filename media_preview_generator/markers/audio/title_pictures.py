@@ -117,8 +117,8 @@ def titles_shown(own: np.ndarray, titles: np.ndarray) -> Shown | None:
 
 
 def shared_stretch(own: np.ndarray, other: np.ndarray) -> tuple[float, float] | None:
-    """The longest stretch of pictures two episodes share, in seconds from the first one's first picture; None when there
-    is none of ``MIN_STRETCH_S``."""
+    """The longest stretch of pictures two episodes share, in seconds from the first one's first picture; None when
+    there is none of ``MIN_STRETCH_S``."""
     own_at, other_at = _alike(own, other)
     if not len(own_at):
         return None

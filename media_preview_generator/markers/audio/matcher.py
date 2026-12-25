@@ -1,10 +1,10 @@
 """Season intro matcher v3: a vectorised port of tests/helpers/season_matcher_reference.py.
 
 For every pair of episodes: the 40 best alignment shifts (inverted index, values within ±2), runs of points whose
-fingerprints differ in ≤ 6 bits with gaps ≤ 3.5 s, at least 8 s long, all non-overlapping runs kept (runs over 120 s are dropped per episode). Per episode: cluster
-its runs within ±4 s, rank by (≥ 15 s, supporting episodes, length), and require support from half of the other
-episodes (at least one). Orders that break ties are the reference's; the tests compare the two run for
-run.
+fingerprints differ in ≤ 6 bits with gaps ≤ 3.5 s, at least 8 s long, all non-overlapping runs kept (runs over 120 s are
+dropped per episode). Per episode: cluster its runs within ±4 s, rank by (≥ 15 s, supporting episodes, length), and
+require support from half of the other episodes (at least one). Orders that break ties are the reference's; the tests
+compare the two run for run.
 """
 
 from __future__ import annotations

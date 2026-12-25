@@ -238,9 +238,9 @@ _FOLDER_WRITE_TEXT = {
 # A line about writing the output: FFmpeg 6.1+ prefixes them [out#N/image2] and [vost#N:M/mjpeg], older builds name
 # the call that failed.
 _OUTPUT_SIDE_RE = re.compile(r"^\[(?:out#|vost#|image2 )|av_interleaved_write_frame\(\)|Error writing trailer")
-# FFmpeg's image2 muxer couldn't create a frame file. It reports that as AVERROR(EIO), exit 251, whatever the real error:
-# a full btrfs, ZFS or XFS folder refuses the new file itself, and so do a read-only one and one this user may not write
-# to (stock FFmpeg 8.0.1 into a chmod 555 folder).
+# FFmpeg's image2 muxer couldn't create a frame file. It reports that as AVERROR(EIO), exit 251, whatever the real
+# error: a full btrfs, ZFS or XFS folder refuses the new file itself, and so do a read-only one and one this user may
+# not write to (stock FFmpeg 8.0.1 into a chmod 555 folder).
 _FRAME_FILE_NOT_CREATED_RE = re.compile(r"^\[image2 @ [^\]]*\] Could not open file")
 # What the check that asks the folder why writes: a few thumbnails' worth.
 _WRITE_CHECK_BYTES = 1 << 16
@@ -269,9 +269,9 @@ _VIDEO_STREAM_LISTED_RE = re.compile(r"^\s*Stream #\S+ Video: ")
 # The filter graph refusing the frames it was given: the GPU scaler (scale_vaapi, scale_cuda) can't take frames decoded
 # in software, nor GPU frames in a format the chain wasn't built for.
 _FRAMES_REFUSED_PHRASE = "Impossible to convert between the formats"
-# A GPU decoder's own verdict that the GPU lacks the video's codec or profile, after which FFmpeg decodes it in software:
-# NVDEC's for a profile it can't decode (VP8 on Pascal, H.264 High 10 / 4:2:2 / 4:4:4, HEVC 4:2:2) and for H.263,
-# VAAPI's for a codec or profile the driver lacks (MPEG-4 part 2, H.263, VP8 on a UHD 770; H.264 High 10 only at
+# A GPU decoder's own verdict that the GPU lacks the video's codec or profile, after which FFmpeg decodes it in
+# software: NVDEC's for a profile it can't decode (VP8 on Pascal, H.264 High 10 / 4:2:2 / 4:4:4, HEVC 4:2:2) and for
+# H.263, VAAPI's for a codec or profile the driver lacks (MPEG-4 part 2, H.263, VP8 on a UHD 770; H.264 High 10 only at
 # -loglevel debug). Lowercase, as matched.
 _GPU_LACKS_CODEC_VERDICTS = (
     "hardware is lacking required capabilities",
@@ -695,7 +695,8 @@ def working_folder_failure(exc: OSError, tmp_folder: str | None = None) -> str:
 
     Args:
         exc: The error, with the folder as its ``filename``.
-        tmp_folder: The app's working folder (``Config.tmp_folder``), where a bigger disk goes (``working_folder_hint``).
+        tmp_folder: The app's working folder (``Config.tmp_folder``), where a bigger disk goes
+            (``working_folder_hint``).
 
     Returns:
         The sentence.
@@ -817,9 +818,9 @@ def video_has_no_decoder(stderr_lines: list[str]) -> bool:
 _DAMAGED_PACKET_LINE = "Error splitting the input into NAL units"
 _DECODE_ERROR_RATE_RE = re.compile(r"Decode error rate [\d.]+ exceeds maximum")
 DAMAGED_VIDEO_SUMMARY = "The video is damaged in this part of the file, so no device can decode it"
-# A CUDA call that failed, as FFmpeg's ff_cuda_check prints it ("cuvidMapVideoFrame(...) failed -> CUDA_ERROR_LAUNCH_FAILED:
-# ..."). Its errors also count towards the error-rate stop, so a few damaged packets beside it don't make the file the
-# reason. ``_detect_hwaccel_runtime_error`` matches "cuda error" only.
+# A CUDA call that failed, as FFmpeg's ff_cuda_check prints it ("cuvidMapVideoFrame(...) failed ->
+# CUDA_ERROR_LAUNCH_FAILED: ..."). Its errors also count towards the error-rate stop, so a few damaged packets beside it
+# don't make the file the reason. ``_detect_hwaccel_runtime_error`` matches "cuda error" only.
 _CUDA_CALL_FAILED = "cuda_error_"
 
 
@@ -2221,8 +2222,8 @@ def display_turn(video_file: str, *, ffmpeg_path: str | None = None) -> str | No
         ffmpeg_path: The configured FFmpeg, whose ffprobe is used.
 
     Returns:
-        The filters (:func:`display_rotation.rotation_filter`), or None for a stream shown as stored or one ffprobe can't
-        read.
+        The filters (:func:`display_rotation.rotation_filter`), or None for a stream shown as stored or one ffprobe
+        can't read.
     """
     answer = _ffprobe_output(
         ["-select_streams", "V:0", "-show_entries", "stream_side_data=displaymatrix", "-of", "json"],
@@ -2412,7 +2413,8 @@ def generate_images(
     # segment when hardware decode is active.
     hdr10_zscale_chain = build_hdr10_zscale_chain(config.tonemap_algorithm)
 
-    # Check if we have HDR Format. Note: Sometimes it can be returned as "None" (string) hence the check for None type or "None" (String)
+    # Check if we have HDR Format. Note: Sometimes it can be returned as "None" (string) hence the check for None type
+    # or "None" (String)
     if media_info.video_tracks:
         hdr_fmt = media_info.video_tracks[0].hdr_format
         transfer = media_info.video_tracks[0].transfer_characteristics
@@ -2764,11 +2766,11 @@ def generate_images(
     _clean_output_images(output_folder)
 
     # Set once a run's frames were discarded, or a run was interrupted (stopped from outside: a SIGTERM, SIGINT, SIGHUP
-    # or SIGKILL, FFmpeg's 255, the stall watchdog, or an I/O error with no GPU error; see ``_was_interrupted``) whatever
-    # it wrote. The libplacebo tiers (NVIDIA's after tonemap_cuda, and software decode) and the DV-safe tier are for runs
-    # that ended on the file having written nothing (a filter chain the GPU or file can't take, or a crash), so they're
-    # skipped: a DV-safe rerun would turn a stalled disk into a full-length wrong-colour preview. A GPU run goes to the
-    # CPU fallback instead; a CPU run fails and is retried later.
+    # or SIGKILL, FFmpeg's 255, the stall watchdog, or an I/O error with no GPU error; see ``_was_interrupted``)
+    # whatever it wrote. The libplacebo tiers (NVIDIA's after tonemap_cuda, and software decode) and the DV-safe tier
+    # are for runs that ended on the file having written nothing (a filter chain the GPU or file can't take, or a
+    # crash), so they're skipped: a DV-safe rerun would turn a stalled disk into a full-length wrong-colour preview. A
+    # GPU run goes to the CPU fallback instead; a CPU run fails and is retried later.
     partial_discarded = False
     expected_frames = _expected_frame_count(media_info, config.plex_bif_frame_interval)
 
@@ -2978,8 +2980,8 @@ def generate_images(
 
     # The Intel OpenCL or AMD VAAPI→Vulkan run failed: retry with software decode + libplacebo, which tone-maps
     # Dolby Vision correctly at CPU decode speed, where the DV-safe chain below gives a green and purple tint. Under the
-    # NVIDIA Container Runtime an Intel GPU can be invisible to OpenCL ("No matching devices found"): NEO enumerates GPUs
-    # through /dev/dri/by-path/, which that runtime fills for NVIDIA cards only.
+    # NVIDIA Container Runtime an Intel GPU can be invisible to OpenCL ("No matching devices found"): NEO enumerates
+    # GPUs through /dev/dri/by-path/, which that runtime fills for NVIDIA cards only.
     did_sw_libplacebo_retry = False
     if (
         rc != 0
@@ -3360,8 +3362,8 @@ def _remove_leftover_temps(bif_filename: str) -> None:
 def _keep_owner_and_mode(new_file: str, replaced_file: str) -> None:
     """Give a replacement file the mode and owner of the file it replaces.
 
-    A BIF Plex made itself must stay Plex's. A renamed-in replacement is a new file, so copy them across. A new BIF (nothing
-    to replace) keeps the defaults it was created with, as before. Best-effort: a non-root process can't give a
+    A BIF Plex made itself must stay Plex's. A renamed-in replacement is a new file, so copy them across. A new BIF
+    (nothing to replace) keeps the defaults it was created with, as before. Best-effort: a non-root process can't give a
     file away, so it falls back to keeping the group, which is what lets the server read it.
 
     Args:

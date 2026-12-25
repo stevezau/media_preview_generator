@@ -5,8 +5,9 @@
 
 A process of its own so ONNX Runtime never loads into the web app and a kill (cancel, timeout) takes ffmpeg with it.
 It writes ``progress <audio seconds>`` lines to stderr and, last, one JSON line to stdout:
-``{"bits": "0101...", "audio_s": 123.4}``. With ``--start`` only the ``--seconds`` from there are read. Exit 0 on success, 2 when ffmpeg failed on the file or the audio is much shorter than the file's video and audio run,
-3 when the model can't be used, 4 when ffmpeg was killed or couldn't be run, which says nothing about the file.
+``{"bits": "0101...", "audio_s": 123.4}``. With ``--start`` only the ``--seconds`` from there are read. Exit 0 on
+success, 2 when ffmpeg failed on the file or the audio is much shorter than the file's video and audio run, 3 when the
+model can't be used, 4 when ffmpeg was killed or couldn't be run, which says nothing about the file.
 """
 
 from __future__ import annotations

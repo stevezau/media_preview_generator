@@ -1,4 +1,5 @@
-"""The app's speech map of a real clip equals Plex Media Server's own, second for second (needs the model and ffmpeg)."""
+"""The app's speech map of a real clip equals Plex Media Server's own, second for second (needs the model and
+ffmpeg)."""
 
 from __future__ import annotations
 

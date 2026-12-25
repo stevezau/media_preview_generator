@@ -137,7 +137,8 @@ class TestCheckedFilm:
             ]
         )
         expect(authed_page.locator("#inspStrip .insp-tl-frame.is-now .insp-tl-time")).to_have_text("2:09:26")
-        # Each tile is a real preview frame, from the chosen preview (Plex's, not Jellyfin's or Emby's), at its own index.
+        # Each tile is a real preview frame, from the chosen preview (Plex's, not Jellyfin's or Emby's), at its own
+        # index.
         now_img = authed_page.locator("#inspStrip .insp-tl-frame.is-now img")
         expect(now_img).to_have_attribute("src", f"/api/bif/frame?path={quote(fx.FILM_BIF, safe='')}&index=3883")
         _wait_loaded(now_img)

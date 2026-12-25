@@ -221,7 +221,8 @@ def is_node_mode() -> bool:
     return os.environ.get("MODE", "").strip().lower() == "node"
 
 
-# What each FFmpeg run's log in scratch_dir() is named from; a node removes the ones a killed process left, at its start.
+# What each FFmpeg run's log in scratch_dir() is named from; a node removes the ones a killed process left, at its
+# start.
 FFMPEG_LOG_PREFIX = "ffmpeg_output_"
 
 
@@ -351,7 +352,8 @@ def niced(args: list[str], level: int = 10) -> list[str]:
 
 
 def dies_with_caller(args: list[str]) -> tuple[list[str], Callable[[], None] | None]:
-    """The command and ``preexec_fn`` that have a child killed (SIGKILL) when the process that started it dies, on Linux.
+    """The command and ``preexec_fn`` that have a child killed (SIGKILL) when the process that started it dies, on
+    Linux.
 
     A node run outside Docker that exits or is killed left its FFmpeg decoding. In the app, the container outlives
     a web worker that gunicorn restarts (one that missed its heartbeat): its FFmpeg, and one a pause froze with

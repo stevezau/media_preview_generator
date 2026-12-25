@@ -401,7 +401,8 @@ def test_a_helper_that_dies_takes_its_ffmpeg_with_it(tmp_path, monkeypatch):
     pidfile = tmp_path / "child"
     body = (
         "import os, signal, subprocess\n"
-        # Like the real ffmpeg: its output is a pipe to the helper and its errors go to a file, never the helper's stderr.
+        # Like the real ffmpeg: its output is a pipe to the helper and its errors go to a file, never the helper's
+        # stderr.
         "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdout=subprocess.PIPE,"
         " stderr=subprocess.DEVNULL)\n"
         f"open({str(pidfile)!r}, 'w').write(str(child.pid))\n"

@@ -166,10 +166,11 @@ def fake_ffmpeg(
 
     ``pts`` entries past the frames become showinfo lines with no whole frame behind them (ffmpeg dying mid-write);
     ``child_pid_file`` spawns a grandchild in the same process group, so the group kill can be asserted;
-    ``closed_file`` is created once ``close_stdout`` has closed stdout; ``ignore_sigterm`` stands in for an ffmpeg that won't take a polite signal; ``progress_file`` records how many
-    frames have been written, so how far the decoder ran ahead of text detection can be read; ``width`` and ``height``
-    are the frames' size; ``stderr_tail`` is written to stderr after the frames (what ffmpeg says as it exits);
-    ``stderr_head`` is written before them, which then wait ``head_wait_s`` (what a decoder says before any frame).
+    ``closed_file`` is created once ``close_stdout`` has closed stdout; ``ignore_sigterm`` stands in for an ffmpeg that
+    won't take a polite signal; ``progress_file`` records how many frames have been written, so how far the decoder ran
+    ahead of text detection can be read; ``width`` and ``height`` are the frames' size; ``stderr_tail`` is written to
+    stderr after the frames (what ffmpeg says as it exits); ``stderr_head`` is written before them, which then wait
+    ``head_wait_s`` (what a decoder says before any frame).
     """
     script = textwrap.dedent(f"""
         import os, signal, subprocess, sys, time

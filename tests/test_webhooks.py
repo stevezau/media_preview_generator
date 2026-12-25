@@ -28,7 +28,8 @@ MODULE_APP_CONFIG = {"WTF_CSRF_ENABLED": False}
 @pytest.fixture()
 def app(shared_flask_app):
     """The module's app with its settings as the module started them."""
-    # The job manager starts its own timers on first use; make it now so a test that patches ``Timer`` sees only its own.
+    # The job manager starts its own timers on first use; make it now so a test that patches ``Timer`` sees only its
+    # own.
     from media_preview_generator.web.jobs import get_job_manager
 
     get_job_manager()

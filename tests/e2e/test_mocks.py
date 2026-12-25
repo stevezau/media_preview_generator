@@ -1,7 +1,7 @@
 """The shared e2e mocks answer as the real API does.
 
-Not a browser test: a stand-in for Playwright's ``Page`` runs the handlers a mock registers, and the same request goes to
-the real Flask routes. It carries no ``e2e`` marker, so the unit shards run it, and a mock that drifts fails there.
+Not a browser test: a stand-in for Playwright's ``Page`` runs the handlers a mock registers, and the same request goes
+to the real Flask routes. It carries no ``e2e`` marker, so the unit shards run it, and a mock that drifts fails there.
 """
 
 from __future__ import annotations

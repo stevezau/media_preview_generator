@@ -711,11 +711,11 @@ def sweep_fingerprint_cache(
 ) -> int:
     """Drop cached fingerprints of files gone from disk (a quality upgrade renames a file; a show is deleted).
 
-    Checks the next ``limit`` fingerprinted files, those checked longest ago first, until ``budget_s`` has passed (a slow
-    network mount); the next sweep goes on from the first file left unchecked. A file whose folder is missing is kept,
-    until it has been marked missing for ``MISSING_KEEP`` and nothing is at its path.
-    Its ``files`` row stays either way: the missing-file sweep that runs before this one on the same thread
-    (``missing.sweep_missing_files``) marks it missing once the file's disk roots show it gone.
+    Checks the next ``limit`` fingerprinted files, those checked longest ago first, until ``budget_s`` has passed (a
+    slow network mount); the next sweep goes on from the first file left unchecked. A file whose folder is missing is
+    kept, until it has been marked missing for ``MISSING_KEEP`` and nothing is at its path. Its ``files`` row stays
+    either way: the missing-file sweep that runs before this one on the same thread (``missing.sweep_missing_files``)
+    marks it missing once the file's disk roots show it gone.
 
     Args:
         store: The markers store.

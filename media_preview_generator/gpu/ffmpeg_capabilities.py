@@ -211,9 +211,9 @@ def ffmpeg_has_tonemap_cuda_dovi() -> bool:
     """Whether the FFmpeg jobs run has ``tonemap_cuda`` with the ``apply_dovi`` option (jellyfin-ffmpeg's patch).
 
     That filter reads the Dolby Vision RPU on an NVIDIA GPU, so Profile 5 can be tone-mapped from CUDA frames with no
-    Vulkan device. Probed with ``ffmpeg -h filter=tonemap_cuda``; concurrent first callers wait for the one probe. Only a
-    definite answer (FFmpeg exited 0, listing the option or not) is cached: a probe that couldn't run FFmpeg, timed out
-    or exited non-zero answers False this time and the next call probes again.
+    Vulkan device. Probed with ``ffmpeg -h filter=tonemap_cuda``; concurrent first callers wait for the one probe. Only
+    a definite answer (FFmpeg exited 0, listing the option or not) is cached: a probe that couldn't run FFmpeg, timed
+    out or exited non-zero answers False this time and the next call probes again.
 
     Returns:
         True when the filter and its option are listed; False when they aren't, or FFmpeg couldn't answer.
@@ -306,7 +306,8 @@ def dv5_uses_cuda(gpu_type: str | None) -> bool:
         gpu_type: The GPU's type (``NVIDIA``, ``INTEL``, ``AMD``...), None for the CPU.
 
     Returns:
-        True for an NVIDIA GPU when this FFmpeg has ``tonemap_cuda`` with ``apply_dovi``. The probe runs only for NVIDIA.
+        True for an NVIDIA GPU when this FFmpeg has ``tonemap_cuda`` with ``apply_dovi``. The probe runs only for
+        NVIDIA.
     """
     return gpu_type == "NVIDIA" and ffmpeg_has_tonemap_cuda_dovi()
 

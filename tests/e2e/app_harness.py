@@ -1,7 +1,7 @@
 """Start the app in a subprocess, finish its setup, sign in to it and stop it.
 
-Used by the browser-test fixtures (``conftest.py``) and the screenshot scripts (``snapshots/``), so it depends on neither
-the test runner nor Playwright.
+Used by the browser-test fixtures (``conftest.py``) and the screenshot scripts (``snapshots/``), so it depends on
+neither the test runner nor Playwright.
 """
 
 from __future__ import annotations

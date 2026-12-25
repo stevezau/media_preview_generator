@@ -112,7 +112,8 @@ def install() -> NodeLogBuffer:
 
 @contextmanager
 def capture_thread(callback: LineCallback) -> Iterator[None]:
-    """Send every loguru line the calling thread logs (INFO and up) to ``callback(level, message, per_file)`` while inside.
+    """Send every loguru line the calling thread logs (INFO and up) to ``callback(level, message, per_file)`` while
+    inside.
 
     Args:
         callback: Receives the level name, the message, and whether the line belongs to one file's step-by-step log

@@ -1,7 +1,8 @@
 """The parts of Setup Health that Emby and Jellyfin share: each library's options, checked against what this app needs.
 
-Both servers keep the options that matter as ``LibraryOptions`` on every ``/Library/VirtualFolders`` entry. Which options
-those are, and what the card says about each, is the vendor's: the hooks at the top of :class:`EmbyishHealthClient`.
+Both servers keep the options that matter as ``LibraryOptions`` on every ``/Library/VirtualFolders`` entry. Which
+options those are, and what the card says about each, is the vendor's: the hooks at the top of
+:class:`EmbyishHealthClient`.
 """
 
 from __future__ import annotations

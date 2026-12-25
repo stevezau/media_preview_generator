@@ -210,7 +210,8 @@ def _rest_played(rest_at):
 
 
 def _one_logo_in_every_season(path: str) -> np.ndarray:
-    """A network's logo at 0-14 s of every season, and after the cold open a stretch only the season's episodes share."""
+    """A network's logo at 0-14 s of every season, and after the cold open a stretch only the season's episodes
+    share."""
     number, episode = (int(n) for n in re.search(r"S(\d\d)E(\d\d)", path).groups())
     body = noise(zlib.crc32(os.path.basename(path).encode()), N_POINTS)
     Plant(LOGO, 0.0, 14.0).into(body, 0)
@@ -896,8 +897,8 @@ class TestTitlesTheShowsNameConfirms:
 
     @pytest.mark.parametrize(("frame", "intro"), [(16, (100, 109)), (40, None)], ids=["named", "not-named"])
     def test_titles_after_a_scene_are_published_when_the_name_is_on_screen(self, store, show, frame, intro):
-        """Two of the season's seven other episodes play them, too few for the usual rules. Only their own frames are read,
-        once."""
+        """Two of the season's seven other episodes play them, too few for the usual rules. Only their own frames are
+        read, once."""
         episodes = show(1, episodes=8)
 
         def points(path: str) -> np.ndarray:

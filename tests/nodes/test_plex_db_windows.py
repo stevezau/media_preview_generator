@@ -2,8 +2,8 @@
 
 Plex on Windows keeps its preferences -- its machine identifier among them -- in the registry
 (``HKCU\\Software\\Plex, Inc.\\Plex Media Server``), never in a Preferences.xml, and names its files ``D:\\Media\\...``.
-The Windows entry point (``nodes/standalone/plex_db_node.py``) has no container ``/config``. ``windows-node.yml`` runs this
-file on a real Windows machine too.
+The Windows entry point (``nodes/standalone/plex_db_node.py``) has no container ``/config``. ``windows-node.yml`` runs
+this file on a real Windows machine too.
 """
 
 from __future__ import annotations

@@ -1,4 +1,5 @@
-"""Routing rules label preview files with what they need from a worker, matched to what workers offer (``jobs.routing``).
+"""Routing rules label preview files with what they need from a worker, matched to what workers offer
+(``jobs.routing``).
 
 The checking stage asks the rules a job switches on before it queues a file (``JobDispatcher._queue_for_generation``);
 ``JobDispatcher._claim_worker`` keeps a file labelled as needing a GPU off CPU workers while a GPU worker runs previews,
@@ -70,7 +71,8 @@ def _config(*, rule_on: bool = True):
 
 
 def _job(*paths: str, labelled: tuple[str, ...] = ()) -> JobTracker:
-    """A previews job with ``paths`` queued for the workers, ``labelled`` among them needing a GPU as the check left them."""
+    """A previews job with ``paths`` queued for the workers, ``labelled`` among them needing a GPU as the check left
+    them."""
     tracker = JobTracker("j1", queued_items(), _config(), MagicMock())
     tracker.item_queue.extend(queued_items(*paths))
     tracker.requirements.update({path: _needs_gpu("AV1") for path in labelled})
@@ -748,7 +750,8 @@ class TestRules:
 
 
 class TestQueueing:
-    """A checking thread queues a file together with its requirement, under the locks the dispatch loop takes it under."""
+    """A checking thread queues a file together with its requirement, under the locks the dispatch loop takes it
+    under."""
 
     def test_a_file_never_reaches_the_queue_without_its_requirement(self):
         dispatcher = JobDispatcher(named_pool("quadro", "cpu"))
@@ -830,7 +833,8 @@ class TestSiblingMount:
 
 
 class TestNodeLimits:
-    """One file's node limits (a node that can't see it, or dropped it) don't hide a job's unlabelled files from a free CPU."""
+    """One file's node limits (a node that can't see it, or dropped it) don't hide a job's unlabelled files from a free
+    CPU."""
 
     def test_a_free_cpu_still_reaches_an_unlabelled_file_behind_many_files_that_need_a_gpu(self):
         pool = named_pool("quadro", "cpu")

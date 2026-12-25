@@ -40,9 +40,10 @@ def build_plex_db(path: str | Path, items: list[dict[str, Any]]) -> None:
         path: Where to create the database file.
         items: One dict per movie/episode with ``section`` (int), ``type`` (1 movie, 4 episode), ``title`` and
             ``parts`` (list of dicts: ``file``, ``hash``, ``extra_data`` and ``audio``, a list of stream
-            ``extra_data`` values; ``unindexed_audio`` likewise for streams without a stream index). Optional: ``show``, ``season_index``, ``index`` (episodes), ``tags``
-            (``"intro"`` / ``"credits"``), ``more_versions`` (further versions of the title: one parts list each), ``duration`` (ms) and
-            ``chapters`` (``(start_ms, thumb_url)`` pairs).
+            ``extra_data`` values; ``unindexed_audio`` likewise for streams without a stream index). Optional: ``show``,
+            ``season_index``, ``index`` (episodes), ``tags`` (``"intro"`` / ``"credits"``), ``more_versions`` (further
+            versions of the title: one parts list each), ``duration`` (ms) and ``chapters`` (``(start_ms, thumb_url)``
+            pairs).
     """
     conn = sqlite3.connect(str(path))
     conn.executescript(_SCHEMA)

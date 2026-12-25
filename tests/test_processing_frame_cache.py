@@ -177,7 +177,8 @@ class TestCacheValidity:
 
     @pytest.mark.parametrize("left", [0, 1], ids=["emptied", "partly-emptied"])
     def test_a_slot_that_lost_frames_since_they_were_stored_misses(self, tmp_path, left):
-        """A regenerate empties the slot before extracting into it; the entry mustn't send a BIF writer to what's left."""
+        """A regenerate empties the slot before extracting into it; the entry mustn't send a BIF writer to what's
+        left."""
         cache = FrameCache(tmp_path / "cache")
         media = tmp_path / "m.mkv"
         media.write_bytes(b"x")

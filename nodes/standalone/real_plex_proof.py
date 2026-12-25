@@ -8,8 +8,8 @@ Plex's own server id, and an intro marker the node writes, then removes, must sh
 own SQLite (``--plex-sqlite``), which must find the database intact each time, with Plex still answering. A claimed
 Plex with Plex Pass also serves the marker from its API, which is checked then; an unclaimed one serves no markers.
 Plex for macOS answers local requests only with the token it leaves in its folder (``--plex-token-file``,
-``.LocalAdminToken``); Plex for Linux answers them without one. Needs the app's package installed, and Plex's marker tag (``tags`` row of type 12), which Plex makes the first time its
-own intro or credits detection runs.
+``.LocalAdminToken``); Plex for Linux answers them without one. Needs the app's package installed, and Plex's marker tag
+(``tags`` row of type 12), which Plex makes the first time its own intro or credits detection runs.
 
 Usage:
     python nodes/standalone/real_plex_proof.py --node http://127.0.0.1:9497 --media-dir <TV folder> \

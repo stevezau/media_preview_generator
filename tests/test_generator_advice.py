@@ -67,7 +67,8 @@ class TestGeneratorAdvice:
         assert message.endswith(", or mount a bigger, writable disk at the container's temp folder."), message
 
     def test_a_working_folder_elsewhere_gets_its_bigger_disk_where_it_is(self, monkeypatch):
-        """TMP_FOLDER=/transcode puts the frames on /transcode: a disk at the container's temp folder changes nothing."""
+        """TMP_FOLDER=/transcode puts the frames on /transcode: a disk at the container's temp folder changes
+        nothing."""
         from media_preview_generator.processing import generator
 
         monkeypatch.delenv("MODE", raising=False)

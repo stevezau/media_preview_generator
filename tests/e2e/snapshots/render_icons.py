@@ -4,8 +4,8 @@
     python tests/e2e/snapshots/render_icons.py
 
 Chromium draws the SVGs (the engine that shows them in a browser tab), so the PNGs match what people
-see. Also writes favicon-check.png (to $FAVICON_CHECK_OUT, default: the system temp dir): both marks at 16, 32 and 64 px on dark and light,
-at 1x, for judging the favicon at the sizes it is actually shown.
+see. Also writes favicon-check.png (to $FAVICON_CHECK_OUT, default: the system temp dir): both marks at 16, 32 and 64 px
+on dark and light, at 1x, for judging the favicon at the sizes it is actually shown.
 """
 
 from __future__ import annotations

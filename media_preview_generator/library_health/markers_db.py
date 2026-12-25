@@ -40,8 +40,8 @@ def nothing_found(db_path: str) -> dict[str, set[Feature]]:
         db_path: Path to markers.db.
 
     Returns:
-        ``path_key`` of the canonical path -> the INTRO and/or CREDITS features with a no_evidence/needs_review decision.
-        Empty when there is no file: no Intro & Credits job has run yet.
+        ``path_key`` of the canonical path -> the INTRO and/or CREDITS features with a no_evidence/needs_review
+        decision. Empty when there is no file: no Intro & Credits job has run yet.
 
     Raises:
         MarkersDbError: The file is there but can't be read. Without its answers every file already searched would

@@ -242,7 +242,8 @@ class TestOtherCauses:
             ),
             (nvidia_diagnosis(libnvidia_glvkspirv_found=False), "nvidia_spirv_missing"),
             (nvidia_diagnosis(), "nvidia_loader_rejected"),
-            # Issue #460: under WSL2 no capability or mount brings NVIDIA's Vulkan driver, so no other cause's fix applies.
+            # Issue #460: under WSL2 no capability or mount brings NVIDIA's Vulkan driver, so no other cause's fix
+            # applies.
             (
                 nvidia_diagnosis(
                     wsl2=True, nvidia_icd_json_path=None, libnvidia_glvkspirv_found=False, libegl_nvidia_found=False

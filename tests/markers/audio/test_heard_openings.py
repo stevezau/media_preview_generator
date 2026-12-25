@@ -551,7 +551,8 @@ class TestKnownTitles:
     def test_a_short_opening_most_have_as_the_smaller_part_of_theirs_isnt_the_titles(
         self, store, episodes, at, length_s, longer, found
     ):
-        """FOX's promo opens The Simpsons: the intro of a few episodes, and the first seconds of the others' longer one."""
+        """FOX's promo opens The Simpsons: the intro of a few episodes, and the first seconds of the others' longer
+        one."""
         paths = episodes(*SIX)
         _show(store, paths, dict.fromkeys(range(1, 7), at), length_s=length_s)
         for episode in longer:

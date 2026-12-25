@@ -222,6 +222,10 @@ ignore = [
     "UP042",
 ]
 
+[tool.ruff.lint.pycodestyle]
+# Comments and docstrings (W505): the formatter wraps code but not prose.
+max-doc-length = 120
+
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["B011"]  # assert False is fine in tests
 # A verbatim copy whose UP007 noqa the pinned ruff needs and newer ones call unused.

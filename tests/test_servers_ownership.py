@@ -331,7 +331,8 @@ class TestFindOwningServers:
 
 
 class TestWebhookPathCandidates:
-    """The local forms of a sender (Sonarr) or server path, shared by webhook resolution and Intro & Credits triggers."""
+    """The local forms of a sender (Sonarr) or server path, shared by webhook resolution and Intro & Credits
+    triggers."""
 
     def test_raw_path_first_then_each_servers_translations_deduped_in_order(self):
         plex = _server(

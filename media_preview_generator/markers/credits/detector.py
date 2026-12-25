@@ -743,12 +743,13 @@ def _scene_under(
 ) -> _Scene | None:
     """The story the names from ``start_s`` to ``end_s`` are shown over, or None for none.
 
-    The picture is read at 1 fps for where footage gives way to cards (``final_scene.scene_end``), or to names on a panel
-    of their own beside it (``final_scene.panel_start``), then the sound up to there for people talking
-    (``final_scene.is_spoken``). With little talk, the seconds before the names tell whether the scene playing there goes
-    on (``final_scene.carries_on``) and the text whether the names are captions on it (``final_scene.shows_pages``), but
-    only when credits are left after it: at the end of a file that also fits a documentary's closing montage. Credits
-    that open on cards or a panel, and names over a backdrop or a montage with music, hold no scene.
+    The picture is read at 1 fps for where footage gives way to cards (``final_scene.scene_end``), or to names on a
+    panel of their own beside it (``final_scene.panel_start``), then the sound up to there for people talking
+    (``final_scene.is_spoken``). With little talk, the seconds before the names tell whether the scene playing there
+    goes on (``final_scene.carries_on``) and the text whether the names are captions on it
+    (``final_scene.shows_pages``), but only when credits are left after it: at the end of a file that also fits a
+    documentary's closing montage. Credits that open on cards or a panel, and names over a backdrop or a montage with
+    music, hold no scene.
     """
     length_s = min(final_scene.LOOKED_AT_S, end_s - start_s)
     if length_s < final_scene.MIN_SCENE_S:

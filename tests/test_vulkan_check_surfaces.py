@@ -105,7 +105,8 @@ def tonemap_cuda(monkeypatch):
 
 @pytest.fixture
 def no_cpu_workers(monkeypatch):
-    """No CPU worker makes previews, so only a GPU worker's CPU retry could tone-map Dolby Vision Profile 5 on the CPU."""
+    """No CPU worker makes previews, so only a GPU worker's CPU retry could tone-map Dolby Vision Profile 5 on the
+    CPU."""
     from media_preview_generator.web.routes import api_vulkan
 
     monkeypatch.setattr(api_vulkan, "_cpu_preview_workers_configured", lambda: False)

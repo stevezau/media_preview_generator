@@ -26,7 +26,8 @@ from ..servers.base import ServerConfig, different_title
 from ._shared import _MediaServerProcessor, previews_library_ids
 from .types import ProcessableItem
 
-# Items asked for per request. Smaller than the full scan's page because these requests get the client's default timeout.
+# Items asked for per request. Smaller than the full scan's page because these requests get the client's default
+# timeout.
 _RECENT_PAGE_SIZE = 500
 
 

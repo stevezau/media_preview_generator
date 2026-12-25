@@ -115,8 +115,8 @@ def _picked_libraries(raw: object) -> dict[str, dict]:
 
     Args:
         raw: The ``selected_libraries`` of a settings save. Each is an id, or an object with the ``id``, ``name`` and
-            ``type`` that ``GET /api/plex/libraries`` gives. An id alone is saved without a kind, which a Photo library needs
-            to be on (``Library.enabled_as``).
+            ``type`` that ``GET /api/plex/libraries`` gives. An id alone is saved without a kind, which a Photo library
+            needs to be on (``Library.enabled_as``).
     """
     picked: dict[str, dict] = {}
     for pick in raw if isinstance(raw, list) else []:
@@ -472,8 +472,8 @@ def _merge_sources_update(stored: list[dict], posted: list) -> list:
 def _merge_global_markers_update(stored: object, posted: object) -> object:
     """Deep-merge a posted global ``markers`` block over the stored one, like the per-server block on PUT.
 
-    Without it a partial save (``{"credits_window": {"tv_s": 600}}``) resets detection, locks and the sources (their order
-    and switches) to the defaults, which also changes the detection fingerprint, so files are decided again.
+    Without it a partial save (``{"credits_window": {"tv_s": 600}}``) resets detection, locks and the sources (their
+    order and switches) to the defaults, which also changes the detection fingerprint, so files are decided again.
 
     Args:
         stored: The stored block normalised by ``validate_global``, or None when there's none (or it's invalid).
@@ -1822,8 +1822,8 @@ def _settings_replaced(settings: Any) -> str | None:
 
 
 def _restored_pause_applied(settings: Any, paused_before: bool) -> None:
-    """Apply the restored settings.json's quiet hours and built-in jobs as a start-up does, then do what Pause or Resume does when the
-    restore pauses processing, or stops pausing it.
+    """Apply the restored settings.json's quiet hours and built-in jobs as a start-up does, then do what Pause or Resume
+    does when the restore pauses processing, or stops pausing it.
 
     Quiet hours pause and resume processing from a once-a-minute recheck that only a start-up or a quiet-hours save
     registers: without one, restored quiet hours wouldn't pause processing, and a restored quiet-hours pause wouldn't

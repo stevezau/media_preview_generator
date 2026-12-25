@@ -2034,9 +2034,9 @@ class WorkerPool:
                         self.workers.append(self._create_worker("GPU"))
                         added += 1
 
-                # A saved thread change reaches the workers already on the GPU from their next file (previews and markers
-                # alike), as a count change does; new workers got it from selected_gpus above. An entry without the key
-                # (the settings always give one) leaves their value as it was.
+                # A saved thread change reaches the workers already on the GPU from their next file (previews and
+                # markers alike), as a count change does; new workers got it from selected_gpus above. An entry without
+                # the key (the settings always give one) leaves their value as it was.
                 if "ffmpeg_threads" in info:
                     for w in self.workers:
                         if w.worker_type == "GPU" and w.gpu_device == device:

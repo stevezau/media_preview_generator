@@ -294,7 +294,8 @@ EXTRA_SHAPES = [
 
 
 class TestExtras:
-    """Trailers and other extras are never checked: no server has them as items, so they would wait and retry forever."""
+    """Trailers and other extras are never checked: no server has them as items, so they would wait and retry
+    forever."""
 
     def _extra(self, tmp_path, shape):
         path = tmp_path / "media" / "movies" / shape
@@ -3918,8 +3919,9 @@ class TestConsentBeforeEachWrite:
 class TestPlexPassUnknown:
     """A READY Plex whose Plex Pass couldn't be read isn't written: Plex serves nothing without a Pass.
 
-    The file waits with a retry code, and the answer is reused only for a few seconds: a Plex restart during a webhook follow-up must not leave the file for the next scheduled run, and
-    a backfill while Plex's HTTP is down must not run the whole capability check for every file.
+    The file waits with a retry code, and the answer is reused only for a few seconds: a Plex restart during a webhook
+    follow-up must not leave the file for the next scheduled run, and a backfill while Plex's HTTP is down must not run
+    the whole capability check for every file.
     """
 
     @pytest.mark.parametrize(
@@ -4164,8 +4166,8 @@ class TestReadBackVerify:
 
     @pytest.mark.parametrize("publisher", ["plex_db", "emby_bridge"])
     def test_nothing_decided_on_an_item_of_kept_types_only_goes_through_the_write(self, store, media, publisher):
-        # Emby's plugin still stores ours for a kept type; a Plex record left holding one is drift on every Check servers
-        # run. The real Plex publisher sends nothing to Plex's DB then (test_publisher_contract).
+        # Emby's plugin still stores ours for a kept type; a Plex record left holding one is drift on every Check
+        # servers run. The real Plex publisher sends nothing to Plex's DB then (test_publisher_contract).
         stype = ServerType.PLEX if publisher == "plex_db" else ServerType.EMBY
         sid = f"{stype.value}-1"
         reg = _registry(media, stype)
@@ -4601,8 +4603,8 @@ class TestShortOpeningPublishedBeforeTheyNeededConfirming:
         return store.get_markers(store.get_file(media).id).get(T.INTRO, ())
 
     def test_a_short_opening_found_again_takes_no_other_marker_off(self, store, media):
-        """An intro a lone chapter decided under older rules, which today's leave out: season audio reading a logo at the
-        start for the first time is no news against it."""
+        """An intro a lone chapter decided under older rules, which today's leave out: season audio reading a logo at
+        the start for the first time is no news against it."""
         chapter = Marker(T.INTRO, 60_000, 90_000, ("chapters",))
         kept = decide.TypeDecision(T.INTRO, DecisionStatus.DECIDED, (chapter,), None, "chapters")
         rec = store.upsert_file(
@@ -4773,9 +4775,9 @@ class TestDecideRulesVersion:
             assert plex.write.call_args.args == ("item-plex-1", [])
 
     def test_a_nothing_due_again_whose_read_fails_checks_nothing(self, store, media, monkeypatch):
-        # Season audio stored "nothing" with no other episode to compare (kept). A sibling fingerprinted later makes that
-        # answer due and "compared" say yes; the read again fails. The old "nothing" is no verdict on the file, so the
-        # intro stays (2026-09-28 review of the carry-over's read_by, which shares ``pipeline._read_now``).
+        # Season audio stored "nothing" with no other episode to compare (kept). A sibling fingerprinted later makes
+        # that answer due and "compared" say yes; the read again fails. The old "nothing" is no verdict on the file, so
+        # the intro stays (2026-09-28 review of the carry-over's read_by, which shares ``pipeline._read_now``).
         plex = ready_publisher()
         clients = _clients(skipdb=LookupResult("ok", (self.SKIPDB_INTRO,)))
         reg, rec = self._publish_under_older_rules(store, media, monkeypatch, plex, clients)
@@ -4883,7 +4885,8 @@ class TestDecideRulesVersion:
         self, store, media, monkeypatch
     ):
         # The older rules decided SkipDB's intro beside TheIntroDB's other one. The rule change leaves the type in
-        # review, and the intro stays; a forced run then stores both answers again, unchanged: nothing new contradicts it.
+        # review, and the intro stays; a forced run then stores both answers again, unchanged: nothing new contradicts
+        # it.
         reg = _registry(media, ServerType.PLEX)
         plex = ready_publisher()
         clients = _clients(

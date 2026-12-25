@@ -11,8 +11,8 @@ judged. A release (dev into main) runs dev's copy, which passed this gate on its
   changes.
 - `prompt`: the prompt, the diff, the file list and the answer schema for one reviewer, written into a fresh
   directory outside the checkout. A diff over SLICE_BYTES is cut into slices: `select` names one review job per
-  reviewer and slice, and `prompt --slice` writes that slice. It prints the model: the one in the agent file, except that safety-review runs on
-  opus when a changed path is in review_paths.OPUS_SAFETY_PATHS.
+  reviewer and slice, and `prompt --slice` writes that slice. It prints the model: the one in the agent file, except
+  that safety-review runs on opus when a changed path is in review_paths.OPUS_SAFETY_PATHS.
 - `verify`: after a reviewer returns, re-checks each of its first MAX_VERIFY high-severity findings with one more
   read-only model call. An answer of "not confirmed" is recorded in the result file (by this script, never by the
   model's own output); anything else, including every error, leaves the finding standing.

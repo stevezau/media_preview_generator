@@ -133,7 +133,8 @@ class _VirtualFoldersShapeError(ValueError):
 
 
 def _chapter_rows(item: dict[str, Any]) -> list[dict[str, Any]]:
-    """An item's ``Chapters`` as ``{"marker_type", "start_ms", "name"}`` rows (rows without an integer start skipped)."""
+    """An item's ``Chapters`` as ``{"marker_type", "start_ms", "name"}`` rows (rows without an integer start
+    skipped)."""
     out: list[dict[str, Any]] = []
     for chapter in item.get("Chapters") or []:
         if not isinstance(chapter, dict):

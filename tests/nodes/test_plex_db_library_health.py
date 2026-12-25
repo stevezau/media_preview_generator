@@ -547,7 +547,8 @@ class TestAnAnswerTheAppIsSlowToReadHoldsNothingOfTheNodes:
     """Sent as it was read, Library Health's answer held the node's lock on Plex's database, its read transaction and
     the request's slot until the app had read all but its last 16 MB (waitress stops the sending thread there). An
     app that read slowly, or stopped without hanging up (its machine dropped off the network), left every file check
-    and marker or loudness write on the node waiting ("Another task is still using this Plex database") and Plex's WAL unable to checkpoint, for as long as that lasted."""
+    and marker or loudness write on the node waiting ("Another task is still using this Plex database") and Plex's WAL
+    unable to checkpoint, for as long as that lasted."""
 
     BODY = {"section_ids": [1], "want_markers": True, "want_chapters": True, "deadline_s": 5}
 

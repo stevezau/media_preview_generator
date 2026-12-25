@@ -1,4 +1,5 @@
-"""The reviewer routing in .claude/hooks/review_paths.py, shared by the ai-review check and `python .claude/hooks/review_paths.py`."""
+"""The reviewer routing in .claude/hooks/review_paths.py, shared by the ai-review check and `python
+.claude/hooks/review_paths.py`."""
 
 from __future__ import annotations
 

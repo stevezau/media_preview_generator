@@ -2081,7 +2081,8 @@ def _json_resp(status, body=None, *, json_error=False):
 
 
 class TestPluginNames:
-    """``get_plugin_names``: which plugins are installed (an intro-DB importer makes the server's markers crowd copies)."""
+    """``get_plugin_names``: which plugins are installed (an intro-DB importer makes the server's markers crowd
+    copies)."""
 
     def test_lists_the_installed_plugin_names(self, make_server):
         server = make_server()

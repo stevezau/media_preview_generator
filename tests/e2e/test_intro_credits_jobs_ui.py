@@ -1349,7 +1349,8 @@ class TestFilesPanel:
         expect(details).not_to_contain_text("Chapters")
 
     def test_jellyfin_results_do_not_repeat_generated_as_previews_updated(self, dashboard) -> None:
-        """Issue #458: Jellyfin never records chapters, so every job showed its Generated count again as "Previews updated"."""
+        """Issue #458: Jellyfin never records chapters, so every job showed its Generated count again as "Previews
+        updated"."""
         preview = _preview_job()
         preview["publishers"][0].update(
             server_name="Home Jellyfin",

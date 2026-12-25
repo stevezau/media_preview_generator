@@ -28,7 +28,8 @@ def _reset_singletons():
 
 @pytest.fixture()
 def app(shared_flask_app):
-    """The module's app, with one disabled GPU and two CPU workers. Modules that import this fixture share an app too."""
+    """The module's app, with one disabled GPU and two CPU workers. Modules that import this fixture share an app
+    too."""
     with shared_flask_app.app_context():
         sm = get_settings_manager()
         sm.update({"gpu_config": NO_GPU, "cpu_threads": 2})

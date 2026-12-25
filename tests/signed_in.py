@@ -8,6 +8,7 @@ from media_preview_generator.web.auth import get_auth_token
 
 
 def sign_in(client: FlaskClient) -> FlaskClient:
-    """Give ``client`` a session cookie and return it. The app needs CSRF off, as ``SHARED_FLASK_APP = "signed_in"`` has."""
+    """Give ``client`` a session cookie and return it. The app needs CSRF off, as ``SHARED_FLASK_APP = "signed_in"``
+    has."""
     assert client.post("/login", data={"token": get_auth_token()}).status_code == 302
     return client

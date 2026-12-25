@@ -188,8 +188,8 @@ def is_cjk(text: str) -> bool:
 
 def cjk_staff_card(lines: Sequence[str]) -> bool:
     """Whether a card in Japanese, Chinese or Korean is a staff or cast card: two different roles on it, or a line
-    starting with a role on a card of ``CJK_CARD_LINES`` lines or more. These roles are everyday words too ("撮影を始めよう",
-    "ご協力ありがとう"): a subtitle holds one on a line or two."""
+    starting with a role on a card of ``CJK_CARD_LINES`` lines or more. These roles are everyday words too
+    ("撮影を始めよう", "ご協力ありがとう"): a subtitle holds one on a line or two."""
     roles = [role for role in roles_in(lines) if role in CJK_ROLE_WORDS]
     if len(roles) >= 2:
         return True

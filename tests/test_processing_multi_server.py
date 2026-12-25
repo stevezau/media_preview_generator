@@ -1075,7 +1075,8 @@ class TestSourceReplacedOnAnotherDisk:
     def test_files_own_disk_unmounted_still_retries_whatever_another_disk_holds(
         self, mock_config_for_processing, tmp_path, state
     ):
-        """The missing file may be sitting on its own disk, out of sight: a same-episode file elsewhere proves nothing."""
+        """The missing file may be sitting on its own disk, out of sight: a same-episode file elsewhere proves
+        nothing."""
         disk1, disk2 = tmp_path / "disk1", self._mounted(tmp_path / "disk2")
         if state == "empty":
             disk1.mkdir()
@@ -1729,7 +1730,8 @@ class TestCrossServerBifReuse:
 
     def test_sibling_bif_another_writer_made_is_never_reused(self, mock_config_for_processing, tmp_path):
         """A BIF with 0 in its header and seconds in its index (another writer, width and quality unknown) is read as
-        a frame every 5 s by the Inspector, but frame reuse goes by the header field this app writes, so it's skipped."""
+        a frame every 5 s by the Inspector, but frame reuse goes by the header field this app writes, so it's
+        skipped."""
         result, emby_bif, calls = self._dispatch_plex_bif_to_emby_at_5s(
             mock_config_for_processing, tmp_path, plex_bif_interval_ms=5000, header_interval_ms=0, timestamp_step=5
         )
@@ -2893,8 +2895,8 @@ class TestItemIdResolverMemoisation:
 
 class TestGpuHandOffAnnouncementNamesItsCause:
     """The INFO line announcing a CPU retry says why the GPU run was handed off: a codec, a run that stopped part-way,
-    an I/O error (the video's disk or share, or the working folder: the line names both), a stall, a signal, or the GPU's
-    decoder or filters. Only a codec is "a normal fallback for codecs your GPU doesn't support"."""
+    an I/O error (the video's disk or share, or the working folder: the line names both), a stall, a signal, or the
+    GPU's decoder or filters. Only a codec is "a normal fallback for codecs your GPU doesn't support"."""
 
     @pytest.mark.parametrize(
         ("kind", "said", "not_said"),

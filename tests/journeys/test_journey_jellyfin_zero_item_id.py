@@ -478,7 +478,8 @@ class TestTrickplayFixAll:
     """The auto-fix endpoint sequences install → apply_settings → sync_geometry."""
 
     def test_sequences_steps_in_order(self, jellyfin_server_stub):
-        """``install_plugin=True`` with the plugin absent: install, then the library settings, then the tile geometry."""
+        """``install_plugin=True`` with the plugin absent: install, then the library settings, then the tile
+        geometry."""
         sent: list[tuple[str, str, object]] = []
         library_options = {
             "EnableTrickplayImageExtraction": False,

@@ -7086,7 +7086,8 @@ class TestBackupRestore:
         self, client, monkeypatch, paused_live, paused_backup
     ):
         """A pause saves settings.json, so the newest backup is the file from just before it. Restored, processing read
-        "not paused", but the jobs the pause held stayed pending until the next Resume, and the dashboard wasn't told."""
+        "not paused", but the jobs the pause held stayed pending until the next Resume, and the dashboard wasn't
+        told."""
         from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.routes import job_runner
         from media_preview_generator.web.settings_manager import get_settings_manager

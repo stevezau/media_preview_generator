@@ -50,7 +50,8 @@ if TYPE_CHECKING:
 # How long a read-only check trusts the Plex identity and database schema it just proved. Writes always prove them
 # again.
 TRUST_S = 60.0
-# How long a node write waits after a busy slice before sending the next, so Plex can take the library lock between them.
+# How long a node write waits after a busy slice before sending the next, so Plex can take the library lock between
+# them.
 BUSY_SLICE_PAUSE_S = 0.4
 # The Plex helper build that first runs loudness on Plex's machine; named in the "update the helper" message.
 LOUDNESS_AGENT_VERSION = "1.2.0"

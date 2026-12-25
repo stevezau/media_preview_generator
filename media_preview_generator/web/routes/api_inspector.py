@@ -233,10 +233,9 @@ def inspector_file() -> Any:
         ``inspector.previews.server_preview``), ``preview`` (the one the frames come from, with ``interval_ms``
         checked against the length, or null), ``versions`` (a server item's other versions on disk, when it has
         several), ``loudness`` (each server's native audio stream measurements and availability, read from Plex
-        independently of the app's analysis opt-in), ``voice`` (each Plex server's voice activity: Plex's API facts and the
-        database facts where readable, ``inspector.voice``), and ``job`` (the queued or running job that has this file,
-        or null). 400 when the path isn't an
-        absolute path inside the media folder.
+        independently of the app's analysis opt-in), ``voice`` (each Plex server's voice activity: Plex's API facts and
+        the database facts where readable, ``inspector.voice``), and ``job`` (the queued or running job that has this
+        file, or null). 400 when the path isn't an absolute path inside the media folder.
     """
     from ...inspector.loudness import file_loudness
     from ...inspector.previews import chosen_preview, file_previews, interval_for
@@ -323,7 +322,8 @@ def inspector_delete_preview() -> Any:
 
 
 def _knows(path: str, registry: Any) -> bool:
-    """Whether the app already knows ``path``: markers.db has it, or a server holding it lists it (remembered a while)."""
+    """Whether the app already knows ``path``: markers.db has it, or a server holding it lists it (remembered a
+    while)."""
     from ...markers.ownership import owning_servers
     from ...markers.store import get_marker_store
 

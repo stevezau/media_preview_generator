@@ -467,7 +467,8 @@ def probe_node():
 
 
 def _media_setup(servers: list[dict]) -> dict[str, int]:
-    """How many media servers are on and how many libraries they list, so an empty list of rows can say which is missing.
+    """How many media servers are on and how many libraries they list, so an empty list of rows can say which is
+    missing.
 
     Args:
         servers: The stored ``media_servers`` list.

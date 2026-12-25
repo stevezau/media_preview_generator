@@ -908,9 +908,10 @@ class TestRealJobThread:
 
 
 class TestCreditTextOnTheWorkers:
-    """Worker → pipeline → credit text detector on the real runner, gate, dispatcher and worker (the text is read on the worker's own GPU, a GPU decode failure reruns the file on the CPU in the same worker,
-    and a cancel or a text detection failure gives every worker and job slot back. Only the decode (with its start-time
-    probe) and the helper pool are faked (the frame and helper boundaries)."""
+    """Worker → pipeline → credit text detector on the real runner, gate, dispatcher and worker (the text is read on the
+    worker's own GPU, a GPU decode failure reruns the file on the CPU in the same worker, and a cancel or a text
+    detection failure gives every worker and job slot back. Only the decode (with its start-time probe) and the helper
+    pool are faked (the frame and helper boundaries)."""
 
     @pytest.fixture
     def setup(self, engine, tmp_path, monkeypatch):

@@ -717,7 +717,8 @@ class TestJSONLogging:
         assert "function" in record
 
     def test_json_sink_carries_what_the_worker_binds(self, tmp_path):
-        """A log tool filters by these fields, the file's path among them; the keys are the ones jobs/worker.py binds."""
+        """A log tool filters by these fields, the file's path among them; the keys are the ones jobs/worker.py
+        binds."""
         from loguru import logger
 
         bound = {

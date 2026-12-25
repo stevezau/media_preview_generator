@@ -217,7 +217,8 @@ def get_or_create_flask_secret(config_dir: str) -> str:
 
 
 def _prewarm_caches() -> None:
-    """Fill the GPU, Vulkan, ``tonemap_cuda`` and version caches at startup, so the first page load doesn't wait for them.
+    """Fill the GPU, Vulkan, ``tonemap_cuda`` and version caches at startup, so the first page load doesn't wait for
+    them.
 
     GPU detection and the version check (GitHub's API) run in background threads. The two FFmpeg probes run here: the
     commands ``processing/ffmpeg_runner.py`` builds depend on their answers. A worker that needs one earlier, such as

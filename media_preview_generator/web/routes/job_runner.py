@@ -1589,14 +1589,16 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     set_file_result_callback(_file_result_cb, job_id=job_id)
 
                     def _on_dispatch_start():
-                        """Transition PENDING -> RUNNING when items are dispatched, and end start-up: the slot goes back."""
+                        """Transition PENDING -> RUNNING when items are dispatched, and end start-up: the slot goes
+                        back."""
                         try:
                             job_manager.start_job(job_id)
                         finally:
                             _give_back_slot()
 
                     def _on_pool_available(pool):
-                        """Register the pool and fit it to the saved settings: the job's config can be older than them."""
+                        """Register the pool and fit it to the saved settings: the job's config can be older than
+                        them."""
                         if pool is None:
                             job_manager.clear_active_worker_pool(job_id)
                             return

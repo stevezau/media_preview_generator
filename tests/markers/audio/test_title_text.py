@@ -599,7 +599,8 @@ class TestAnOpeningListedAsLonger:
         assert [(m.start_ms, m.end_ms) for m in decision[MarkerType.INTRO].markers] == [(400, 25_600)]
 
     def test_it_doesnt_move_the_end_two_listings_agree_on(self, store, named):
-        """However many episodes play a short opening, its name on screen only gives an intro where nothing else does."""
+        """However many episodes play a short opening, its name on screen only gives an intro where nothing else
+        does."""
         with Audio(points=_points(18.0)):
             _publish(store, named[0])
             opening = Candidate(MarkerType.INTRO, 0, 18_000, Source.SEASON_AUDIO, 1.0, "3/3", shows_name=True)

@@ -468,7 +468,8 @@ class TestNotIndexedMessage:
 
 
 class TestNotFoundMessage:
-    """What a job says about files that weren't on disk. Only a job where nothing succeeded says the count out of the total."""
+    """What a job says about files that weren't on disk. Only a job where nothing succeeded says the count out of the
+    total."""
 
     @pytest.mark.parametrize(
         ("nothing_succeeded", "retry_scheduled", "expected"),

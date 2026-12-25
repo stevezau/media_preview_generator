@@ -449,7 +449,8 @@ _singleton_lock = threading.Lock()
 
 
 def _number_setting(block: dict, key: str, default: int, minimum: int) -> int:
-    """``block[key]`` as a whole number of at least ``minimum``; ``default`` when it is missing, zero or not a number."""
+    """``block[key]`` as a whole number of at least ``minimum``; ``default`` when it is missing, zero or not a
+    number."""
     try:
         value = int(block.get(key) or default)
     except (TypeError, ValueError, OverflowError):

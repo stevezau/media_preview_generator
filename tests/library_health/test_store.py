@@ -175,7 +175,8 @@ def test_remove_not_showing_lowers_the_stored_count(store):
 
 
 def test_not_showing_lookups_use_an_index(store):
-    """Review & fix clears and lists rows by item; a full scan per item froze a production server's store for minutes."""
+    """Review & fix clears and lists rows by item; a full scan per item froze a production server's store for
+    minutes."""
     statements: list[str] = []
     store._conn.set_trace_callback(statements.append)
     store.remove_not_showing("s1", ["1"])

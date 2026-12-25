@@ -1,4 +1,5 @@
-"""What an audio job kind supplies to the shared runner (``runner.run_kind_job``), and what every kind's context shares."""
+"""What an audio job kind supplies to the shared runner (``runner.run_kind_job``), and what every kind's context
+shares."""
 
 from __future__ import annotations
 
@@ -94,7 +95,8 @@ class PlexAudioContext:
     # The job's pin (``job_runner.server_pin``): only this server; None = every server with the feature on.
     server_id: str | None = None
     deleted_paths: frozenset[str] = frozenset()
-    # Library scans only (``trusts_server_hash``): Plex's part hash stands in for reading the file when the size matches.
+    # Library scans only (``trusts_server_hash``): Plex's part hash stands in for reading the file when the size
+    # matches.
     trust_server_hash: bool = False
     _dbs: dict[str, Any] = field(default_factory=dict)
     # server id → (why it can't be written, "" when it can; when that was found)
@@ -183,7 +185,8 @@ def read_source(path: str) -> SourceFingerprint | None:
 
 def not_on_disk(path: str, ctx: PlexAudioContext) -> ItemOutcome:
     """The outcome of a file not on disk, by previews' rule (``source_replaced_reason``): one a newer file replaced in
-    its folder is gone for good and queues no retry; any other may still be copying in, so a webhook's job retries it."""
+    its folder is gone for good and queues no retry; any other may still be copying in, so a webhook's job retries
+    it."""
     replaced = source_replaced_reason(path, ctx.registry)
     if replaced is None:
         write_line(f"{display_name(path)}: not on disk")
@@ -199,8 +202,8 @@ def not_on_disk(path: str, ctx: PlexAudioContext) -> ItemOutcome:
 
 
 def settle(rows: list[dict], spec: AudioJobKind) -> ItemOutcome:
-    """The file's outcome from its per-server rows (``AudioJobKind.precedence``): a failure anywhere fails it, a server still to
-    try again keeps it for the retry, else written beats up to date."""
+    """The file's outcome from its per-server rows (``AudioJobKind.precedence``): a failure anywhere fails it, a server
+    still to try again keeps it for the retry, else written beats up to date."""
     statuses = {r["status"] for r in rows}
     key = next(k for k in spec.precedence if k in statuses)
     # Two servers saying the same thing ("Extras aren't analysed for loudness") say it once.

@@ -295,9 +295,9 @@ _AGGREGATE_MESSAGE_STATUSES: frozenset[str] = frozenset({"markers_skipped"})
 def _best_publisher_status(statuses: list[str]) -> str:
     """Return the most informative status from a list of attempts, oldest first.
 
-    A pending status followed by a final one is superseded by it. Unknown statuses sort to the end (rank 99) so they only win if no
-    known status was observed. The list is expected to be non-empty;
-    callers should skip empty lists before calling.
+    A pending status followed by a final one is superseded by it. Unknown statuses sort to the end (rank 99) so they
+    only win if no known status was observed. The list is expected to be non-empty; callers should skip empty lists
+    before calling.
     """
     # A later chapter failure must not be hidden by an earlier successful
     # BIF. Chapter-aware rows describe the complete enabled output set.
@@ -1037,10 +1037,9 @@ def _run_full_scan_multi_server(
         return counts
 
     if not all_items:
-        # A WARNING: the job ends green, and the user would wonder why no previews appeared. Common real causes: a stale library_id (vendor
-        # renamed/recreated the library), an auth token scoped away from the
-        # library, vendor's background indexer still catching up, or a
-        # library type that filters to no Movies/Episodes. Surface it loudly.
+        # A WARNING: the job ends green, and the user would wonder why no previews appeared. Common real causes: a stale
+        # library_id (vendor renamed/recreated the library), an auth token scoped away from the library, vendor's
+        # background indexer still catching up, or a library type that filters to no Movies/Episodes. Surface it loudly.
         logger.warning(
             "Scanned {} server(s){} and found no items. Check that the libraries still exist "
             "(use Refresh libraries on the Servers page), that the token can see them, that the "
@@ -1107,8 +1106,8 @@ def _run_recently_added_multi_server(
     Emby/Jellyfin's ``DateCreated`` sort) so the orchestrator stays
     vendor-agnostic.
 
-    ``follow_up_kinds`` limits the Intro & Credits / loudness / voice activity jobs queued for the new files (None = all);
-    ``make_previews=False`` only lists the files and queues those follow-ups, with no preview dispatch.
+    ``follow_up_kinds`` limits the Intro & Credits / loudness / voice activity jobs queued for the new files (None =
+    all); ``make_previews=False`` only lists the files and queues those follow-ups, with no preview dispatch.
 
     Returns the aggregated ProcessingResult counts. ``warnings_out``
     mirrors :func:`_run_full_scan_multi_server` — without this plumbing
@@ -1193,10 +1192,10 @@ def _remember_item_origins(job_id: str, items: list, config: "Config", registry:
     """Keep the item ids of the files an unpinned Recently Added scan publishes to their own server only, in its job.
 
     ``resolve_per_item_pin`` sends a file listed from Emby or Jellyfin to that server alone. A retry runs its files as
-    paths (``_spawn_retry_job``), which only keeps the job's ``webhook_item_id_hints`` for them: with the server the file
-    came from first, the retry's item has that server as its origin again (``_run_webhook_paths_phase``), as a vendor
-    webhook's does, instead of fanning out to every server. A pinned scan needs none: its retries keep the pin. Never
-    raises.
+    paths (``_spawn_retry_job``), which only keeps the job's ``webhook_item_id_hints`` for them: with the server the
+    file came from first, the retry's item has that server as its origin again (``_run_webhook_paths_phase``), as a
+    vendor webhook's does, instead of fanning out to every server. A pinned scan needs none: its retries keep the pin.
+    Never raises.
 
     Args:
         job_id: The Recently Added job.
@@ -1254,7 +1253,8 @@ def _queue_intro_credits_follow_ups(
         job_id: The Recently Added preview job.
         items: The files it listed, with the server each came from.
         pin: The scan's server pin (``server_id_filter``); None when unpinned.
-        kinds: Which follow-ups to queue (``JOB_KIND_INTRO_CREDITS`` / ``JOB_KIND_LOUDNESS`` / ``JOB_KIND_VOICE``); None = all.
+        kinds: Which follow-ups to queue (``JOB_KIND_INTRO_CREDITS`` / ``JOB_KIND_LOUDNESS`` / ``JOB_KIND_VOICE``); None
+            = all.
 
     Returns:
         The ids of the jobs queued or joined, by kind; a kind that queued nothing is absent.

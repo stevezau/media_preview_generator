@@ -351,7 +351,8 @@ class TestSocketIO:
 
     @NAMESPACES
     def test_another_site_cannot_connect_even_with_the_proxy_login(self, proxy_app, namespace):
-        # The proxy adds its secret to a socket another site's page opens too; the browser's Sec-Fetch-Site gives it away.
+        # The proxy adds its secret to a socket another site's page opens too; the browser's Sec-Fetch-Site gives it
+        # away.
         headers = {**PROXY_HEADERS, "Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}
         sio = self._connect(proxy_app, namespace, headers)
         assert not sio.is_connected(namespace=namespace)

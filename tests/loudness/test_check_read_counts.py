@@ -162,8 +162,8 @@ def test_checking_done_files_makes_only_the_reads_it_needs(library, monkeypatch)
 
     assert [o.outcome_key for o in outcomes] == [job.UP_TO_DATE] * FILES
     counts = reads.counts
-    # Before: share stat 6 (now 3), open 1, fstat 2; Plex db connect 1, statements 8; loudness.db connect 1, statements 2;
-    # Plex API /identity 2, metadata 1 - all per file.
+    # Before: share stat 6 (now 3), open 1, fstat 2; Plex db connect 1, statements 8; loudness.db connect 1, statements
+    # 2; Plex API /identity 2, metadata 1 - all per file.
     assert counts["share stat"] <= 3 * FILES  # the first look, and a re-stat before and after Plex's API check
     assert counts["share open"] <= FILES  # one 64 KB head read each; a library scan makes none (below)
     assert counts["share fstat"] <= 2 * FILES

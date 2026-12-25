@@ -84,7 +84,8 @@ class _Part:
 
 @dataclass
 class _Chapters:
-    """One item's chapters: how many, (index, start ms) of each one Plex has no thumbnail for, and the version rule's input."""
+    """One item's chapters: how many, (index, start ms) of each one Plex has no thumbnail for, and the version rule's
+    input."""
 
     count: int
     missing: list[tuple[int, int]]

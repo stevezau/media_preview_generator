@@ -487,7 +487,8 @@ class TestFileResultServerAttribution:
         assert jm.get_file_results(job.id)[0]["servers"] == [{**expected, "verify_later": True} if kept else expected]
 
     def test_server_message_kept_when_the_row_reason_does_not_say_it(self, jm):
-        """Each server's own words ("Keeping Plex's credits") reach the Files panel; one matching the reason is dropped."""
+        """Each server's own words ("Keeping Plex's credits") reach the Files panel; one matching the reason is
+        dropped."""
         job = jm.create_job(library_name="Intro & Credits: TV")
 
         jm.record_file_result(

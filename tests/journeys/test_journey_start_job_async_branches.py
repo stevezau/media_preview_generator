@@ -164,9 +164,9 @@ class TestStartJobAsyncHappyPath:
         )
 
     def test_multi_server_dispatch_fires_on_dispatch_start_when_items_flow(self, app, tmp_path):
-        """``_dispatch_processable_items``, the path every full scan takes, must call ``on_dispatch_start``: without it a
-        scan processed thousands of items while its job still showed ``pending``. It is driven directly with one
-        item, since going through ``run_processing`` would mean mocking three listing layers.
+        """``_dispatch_processable_items``, the path every full scan takes, must call ``on_dispatch_start``: without it
+        a scan processed thousands of items while its job still showed ``pending``. It is driven directly with one item,
+        since going through ``run_processing`` would mean mocking three listing layers.
         """
         from media_preview_generator.jobs.orchestrator import _dispatch_processable_items
         from media_preview_generator.processing.types import ProcessableItem

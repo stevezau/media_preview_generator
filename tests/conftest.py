@@ -716,9 +716,9 @@ def _neutralize_real_world_calls(request, monkeypatch):
 
     # The ``tonemap_cuda`` and ``tonemap_videotoolbox`` probes run FFmpeg; no test wants the host's answer. Every test
     # starts with both "not available", so NVIDIA Dolby Vision Profile 5 takes the libplacebo path unless the test
-    # patches ``ffmpeg_has_tonemap_cuda_dovi``, Apple's fails unless it patches ``ffmpeg_has_tonemap_videotoolbox_dovi``,
-    # and the once-only INFO line about the NVIDIA path counts as logged. Tests of the probe itself call
-    # ``_reset_tonemap_cuda_dovi_cache`` first.
+    # patches ``ffmpeg_has_tonemap_cuda_dovi``, Apple's fails unless it patches
+    # ``ffmpeg_has_tonemap_videotoolbox_dovi``, and the once-only INFO line about the NVIDIA path counts as logged.
+    # Tests of the probe itself call ``_reset_tonemap_cuda_dovi_cache`` first.
     monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", False)
     monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_VIDEOTOOLBOX_DOVI", False)
     monkeypatch.setattr(ffmpeg_capabilities, "_NVIDIA_DV5_PATH_LOGGED", True)

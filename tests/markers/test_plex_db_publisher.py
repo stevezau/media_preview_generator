@@ -223,7 +223,8 @@ CREDITS_NONFINAL_PAYLOAD = (
 
 
 class TestUrlFormExtraData:
-    """Plex's older URL-encoded extra_data (``k=v&...``, sorted keys, no ``url`` field) is read and written back as is."""
+    """Plex's older URL-encoded extra_data (``k=v&...``, sorted keys, no ``url`` field) is read and written back as
+    is."""
 
     def test_rebuilding_plex_s_url_form_is_byte_identical(self):
         fields, url_form = plex_db.decode_extra_data(URL_FORM_PART)
@@ -1458,7 +1459,8 @@ class TestKeepPlexs:
     @pytest.mark.parametrize(
         ("redetect", "native", "own_previous", "ours", "kept", "served_intro"),
         [
-            # Nothing of ours recorded: Plex's intro is kept (it may be Plex's own, or ours before markers.db was reset).
+            # Nothing of ours recorded: Plex's intro is kept (it may be Plex's own, or ours before markers.db was
+            # reset).
             ("keep_plex", (990, 29_306), None, [], {T.INTRO}, (990, 29_306)),
             ("restore", (990, 29_306), None, [INTRO], frozenset(), (11_000, 37_000)),
             # Rows that already show the decision are ours.
@@ -1671,10 +1673,10 @@ class TestKeepPlexs:
 
 
 class TestNotMadeForThisFile:
-    """Plex's markers belong to the metadata item, so they outlive a file replacement (markers detected against the old Blu-ray files stay after Sonarr replaces them). A type's
-    rows are stale when BOTH hold: no live part carries Plex's own detection record of them (``pv:intros`` /
-    ``pv:credits`` holding those times), and every row was created before every live part was last updated (the
-    file's mtime)."""
+    """Plex's markers belong to the metadata item, so they outlive a file replacement (markers detected against the old
+    Blu-ray files stay after Sonarr replaces them). A type's rows are stale when BOTH hold: no live part carries Plex's
+    own detection record of them (``pv:intros`` / ``pv:credits`` holding those times), and every row was created before
+    every live part was last updated (the file's mtime)."""
 
     BONES_DUR = 2_498_304
     MARKERS_AT = int(datetime(2025, 6, 17, 6, 46, 56, tzinfo=UTC).timestamp())
@@ -4362,7 +4364,8 @@ class TestCutShortServerLength:
 
     @pytest.mark.parametrize("plex_size", [FILE_SIZE - 1, None, 0], ids=["differs", "unknown", "zero"])
     def test_a_length_measured_for_another_file_clamps_nothing(self, tmp_path, plex_size):
-        # The cut-short file was replaced by the full copy and Plex hasn't looked at it again: its length is the old one.
+        # The cut-short file was replaced by the full copy and Plex hasn't looked at it again: its length is the old
+        # one.
         late = Marker(T.CREDITS, 3_000_000, self.FILE_MS, ("credits_text",))
 
         _db, ours = self._write(tmp_path, [late], plex_size=plex_size)

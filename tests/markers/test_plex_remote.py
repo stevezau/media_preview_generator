@@ -1078,7 +1078,8 @@ class TestWhatIsSent:
         assert len(batch.answers) == 50 and batch.unreadable is True
 
     def test_an_agent_that_answers_fewer_items_than_asked_leaves_them_unread_without_unreadable(self):
-        # Its own budget ran out: the items left are simply not read, exactly as a cancelled local read-back leaves them.
+        # Its own budget ran out: the items left are simply not read, exactly as a cancelled local read-back leaves
+        # them.
         remote, _ = _remote(
             _envelope({"batch": {"answers": [{"shown": "ours", "version_files": []}] * 3, "unreadable": False}})
         )

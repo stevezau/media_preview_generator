@@ -306,7 +306,8 @@ def test_source_usage_has_sharing_counts(client, monkeypatch):
 
 
 def test_source_usage_shows_low_priority_exhausted_from_the_merged_remaining(client, monkeypatch):
-    """The reserve check must use whichever of live/stored actually carried limit and remaining, not the live row alone."""
+    """The reserve check must use whichever of live/stored actually carried limit and remaining, not the live row
+    alone."""
     from media_preview_generator.markers.sources import ratelimit
     from media_preview_generator.markers.store import get_marker_store
 

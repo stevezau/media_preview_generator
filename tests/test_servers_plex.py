@@ -1363,7 +1363,8 @@ class TestPlexApplyFlagValues:
 
 
 class TestPlexVendorExtractionStatus:
-    """``get_vendor_extraction_status``: what the per-library "Plex's own previews" rows on Setup Health are built on."""
+    """``get_vendor_extraction_status``: what the per-library "Plex's own previews" rows on Setup Health are built
+    on."""
 
     def _make_section(self, *, key, title, bif_on, type="movie"):
         """Build a MagicMock section shaped like plexapi's LibrarySection.

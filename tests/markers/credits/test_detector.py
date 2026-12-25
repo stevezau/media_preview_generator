@@ -240,9 +240,10 @@ class TestFindCredits:
 
     @pytest.mark.parametrize("scale", [1, 2], ids=["320x180", "640x360"])
     def test_only_the_320x180_reading_keeps_a_card_on_black(self, monkeypatch, probes, scale):
-        # The card-on-black anchor reads dark keyframes after a card as its black ground. The 640x360 reading's rows leave out
-        # the text 320x180 boxed, so there the rest of an epilogue card reads the same way (Accused (2020) S05E01: kept,
-        # 27.5 s early). Every call that finds a start, the join before the tail included, reads at its decode's size.
+        # The card-on-black anchor reads dark keyframes after a card as its black ground. The 640x360 reading's rows
+        # leave out the text 320x180 boxed, so there the rest of an epilogue card reads the same way (Accused (2020)
+        # S05E01: kept, 27.5 s early). Every call that finds a start, the join before the tail included, reads at its
+        # decode's size.
         tail = [(870.0 + 2 * i, 3, 10.0, text(3)) for i in range(225)]
         before = [(750.0 + 2 * i, 0, 120.0, ()) for i in range(54)] + [
             (858.0 + 2 * i, 3, 10.0, text(3)) for i in range(7)
@@ -447,8 +448,8 @@ class TestFindCredits:
         return FileDecodes(row=row, first_s=5100, duration_s=6000)
 
     def test_a_roll_the_320x180_reading_half_boxed_after_the_answers_end_is_read_whole(self, monkeypatch, probes):
-        # I Survived a Serial Killer S01E04: the roll after the scene is a frame short of a 15 s run at 320x180, so story
-        # before it is the last run, 92 s early, and ends in a scene. Its frames at 640x360 hold its titles, lines
+        # I Survived a Serial Killer S01E04: the roll after the scene is a frame short of a 15 s run at 320x180, so
+        # story before it is the last run, 92 s early, and ends in a scene. Its frames at 640x360 hold its titles, lines
         # inside the blocks 320x180 boxed, and names only the larger frame boxes. Without the titles as seen text, two
         # names are no lit credit frame, no run, and the early answer stayed. After the answer's end a frame showing
         # text only the larger frame boxes is read whole: the roll is the answer.
@@ -817,8 +818,9 @@ class TestFindCredits:
         # at 846-848 s are 32 s from the run over lit story, so that step isn't joined and there is no answer. At
         # 640x360 the roll's names box from the tail's first keyframe, 22 s from those captions. The captions were
         # read at 320x180 all the same, so they are seen text, and the join is judged on the same own text as the
-        # start: the run starts on the tail's first keyframe, a join at the tail's edge is refused, and there is no answer. Seen only from the rows the smaller reading joined -- or the join
-        # judged on the captions -- they would start it at 846 s, on story.
+        # start: the run starts on the tail's first keyframe, a join at the tail's edge is refused, and there is no
+        # answer. Seen only from the rows the smaller reading joined -- or the join judged on the captions -- they would
+        # start it at 846 s, on story.
         caption = (100, 150, 220, 160)
         tail_320 = [(870.0 + 2 * i, 0, 10.0, ()) for i in range(5)]  # 870-878 s: dark, nothing boxed
         tail_320 += [(880.0 + 2 * i, 1, 10.0, (caption,)) for i in range(10)]  # 880-898 s: the captions
@@ -879,8 +881,8 @@ class TestFindCredits:
         result = find(gpu="NVIDIA", gpu_device_path="cuda:0", phase=phases.append)
         assert (result.start_s, result.end_s, result.end_rows) == (5690.0, 5899.0, tuple(END))
         # Both refine decodes by whole-dict equality: they stay on the worker's GPU (a refine decode quietly dropped to
-        # the CPU would raise FrameDecodeError instead of the GpuDecodeError the worker's CPU rerun needs), and all three
-        # decodes read the one start time this run probed.
+        # the CPU would raise FrameDecodeError instead of the GpuDecodeError the worker's CPU rerun needs), and all
+        # three decodes read the one start time this run probed.
         gpu_kwargs = {"path": MOVIE.canonical_path, "ffmpeg": "/ff", "keyframes_only": False, "fps": 1,
                       "gpu": "NVIDIA", "gpu_device_path": "cuda:0", "detect_boxes": count, "cancel_check": None,
                       "start_time_s": START_TIME_S, "download_format": DOWNLOAD, "scale": 1}  # fmt: skip
@@ -927,8 +929,9 @@ class TestFindCredits:
 
     def test_the_decoded_windows_cover_everything_the_refinements_read(self, monkeypatch, probes):
         # Rule J may read [coarse − REFINE_BEFORE_S, coarse + REFINE_AFTER_S] for the start and
-        # [end − REFINE_END_BEFORE_S, end + REFINE_END_AFTER_S] for the end. With 1 fps credit frames everywhere that was
-        # decoded and nowhere else, both walks reach the far edge of what rule J reads only if the decode covered it.
+        # [end − REFINE_END_BEFORE_S, end + REFINE_END_AFTER_S] for the end. With 1 fps credit frames everywhere that
+        # was decoded and nowhere else, both walks reach the far edge of what rule J reads only if the decode covered
+        # it.
         def decode(path, *, start_s, length_s, keyframes_only, **kwargs):
             if keyframes_only:
                 return STORY + ROLL + SCENE
@@ -1076,9 +1079,9 @@ class TestFindCredits:
     def test_a_bug_over_the_story_doesnt_start_the_roll_early(self, monkeypatch, probes):
         # The shape this rule is for: a channel logo boxed now and then over lit story, and on every
         # keyframe of the night scene that ends it. A dark frame needs one box, so read with the bug's boxes still in,
-        # that scene is the roll's opening and starts 30 s of story early. The logo is in the same place right across the story, so
-        # the logo isn't counted inside the run and the start lands on the roll's first card -- in the keyframes
-        # and in the 1 fps rows, which are read without it too.
+        # that scene is the roll's opening and starts 30 s of story early. The logo is in the same place right across
+        # the story, so the logo isn't counted inside the run and the start lands on the roll's first card -- in the
+        # keyframes and in the 1 fps rows, which are read without it too.
         bug = (4, 6, 46, 24)
         story = [
             (5100.0 + 2 * i, 1, 120.0, (bug,)) if i % 4 == 0 else (5100.0 + 2 * i, 0, 120.0, ()) for i in range(285)
@@ -1097,8 +1100,8 @@ class TestFindCredits:
         assert rule_j.coarse_start(rows).pts_s == 5670.0  # read with the bug's boxes still in
         assert result.start_s == 5700.0
         # The rows the result carries are the ones that were decoded, bug boxes and all; the overlays it read them
-        # without ride along, because anything reading the rows back has to be handed them (`detector.chapter_origin` drops the overlays from the rows
-        # again).
+        # without ride along, because anything reading the rows back has to be handed them (`detector.chapter_origin`
+        # drops the overlays from the rows again).
         assert (result.key_rows, result.fine_rows, result.end_rows) == (tuple(rows), tuple(fine), ())
         assert result.overlays == (bug,)
         assert [(c["start_s"], c["length_s"]) for c in decodes.calls] == [(5010.0, None), (5680.0, 21.0)]
@@ -1160,9 +1163,9 @@ class TestFindCredits:
 
     def test_the_run_is_the_one_the_decoded_rows_give_not_the_suppressed_ones(self, monkeypatch, probes):
         # A night scene under the bug after the roll. Read with the bug's boxes in, it is the answer. It stays the run
-        # the rows as decoded give, finds no credit frame of its own in it, and answers nothing. Dropping the bug's boxes
-        # *before* the runs are found would hand the answer to the earlier roll instead -- on Mayday S11E11 that moved
-        # a wrong answer 209 s earlier, onto story.
+        # the rows as decoded give, finds no credit frame of its own in it, and answers nothing. Dropping the bug's
+        # boxes *before* the runs are found would hand the answer to the earlier roll instead -- on Mayday S11E11 that
+        # moved a wrong answer 209 s earlier, onto story.
         bug = (4, 6, 46, 24)
         lit = lambda t, i: (t, 1, 120.0, (bug,)) if i % 4 == 0 else (t, 0, 120.0, ())  # noqa: E731
         rows = [lit(5100.0 + 2 * i, i) for i in range(150)]
@@ -1462,7 +1465,8 @@ class TestStepsBeforeTheTail:
         assert decodes.windows() == [(2190.0, None), (2070.0, 120.0), (1950.0, 120.0), (1970.0, 21.0)]
         assert decodes.windows(scale=2) == []  # answered at 320x180: nothing is read larger
         assert result.key_rows[0][0] == 1950.0
-        # The first step keeps the decode's own limit, exactly as before; a later one gets what is left of the shared one.
+        # The first step keeps the decode's own limit, exactly as before; a later one gets what is left of the shared
+        # one.
         assert "timeout_s" not in decodes.calls[0] and "timeout_s" not in decodes.calls[1]
         assert 0 < decodes.calls[2]["timeout_s"] <= detector.LOOK_BACK_TIMEOUT_S
         step = {k: v for k, v in decodes.calls[2].items() if k not in ("start_s", "length_s", "timeout_s")}

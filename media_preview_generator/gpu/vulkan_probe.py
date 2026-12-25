@@ -122,11 +122,12 @@ def dv5_no_vulkan_fix() -> str:
     at all (``/dev/nvidia*`` passed as devices without the NVIDIA runtime or ``--gpus all``). When the driver *was*
     mounted (nvidia-smi is there) and still brought none of its graphics files, the host either has none or doesn't
     pass them on (issue #419), so the host check is named; any other NVIDIA cause is left to the per-GPU check (on a
-    host with no other GPU, a missing ``nvidia_icd.json`` alone the probe fixes itself). The NVIDIA step is only given with an NVIDIA GPU in the container (or no GPU at all), and passing
-    /dev/dri only when it has no render node: an Intel or AMD GPU that is already there and still has no Vulkan has a
-    cause the per-GPU check names (``gpu.vulkan_check``), such as a host kernel too old (issue #408). Under WSL2 none
-    of that applies: only NVIDIA works there, its capabilities and graphics files never bring Vulkan, and /dev/dri
-    isn't a real GPU, so the one step is Mesa's Dozen driver (issue #460).
+    host with no other GPU, a missing ``nvidia_icd.json`` alone the probe fixes itself). The NVIDIA step is only given
+    with an NVIDIA GPU in the container (or no GPU at all), and passing /dev/dri only when it has no render node: an
+    Intel or AMD GPU that is already there and still has no Vulkan has a cause the per-GPU check names
+    (``gpu.vulkan_check``), such as a host kernel too old (issue #408). Under WSL2 none of that applies: only NVIDIA
+    works there, its capabilities and graphics files never bring Vulkan, and /dev/dri isn't a real GPU, so the one step
+    is Mesa's Dozen driver (issue #460).
 
     Returns:
         The steps, or "" when there are none to give.
@@ -832,7 +833,8 @@ def _note_unanswered_probe(reason: str) -> None:
 
 
 def retry_unanswered_vulkan_probe() -> None:
-    """Make a probe FFmpeg gave no answer to due now, its waits starting over (a GPU rescan). An answered one is kept."""
+    """Make a probe FFmpeg gave no answer to due now, its waits starting over (a GPU rescan). An answered one is
+    kept."""
     global _VULKAN_FAILURES, _VULKAN_RETRY_AT
     _VULKAN_FAILURES, _VULKAN_RETRY_AT = 0, 0.0
 

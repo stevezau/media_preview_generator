@@ -1,4 +1,5 @@
-"""What one bad value in an Intro & Credits block costs: a posted one is refused, a stored one never takes the rest along."""
+"""What one bad value in an Intro & Credits block costs: a posted one is refused, a stored one never takes the rest
+along."""
 
 from __future__ import annotations
 
@@ -212,7 +213,8 @@ INVALID_PLEX_BLOCKS = [
 
 @pytest.mark.parametrize("change", INVALID_PLEX_BLOCKS)
 class TestNodeOfAnInvalidPlexBlock:
-    """Intro & Credits is off then, but everything else that opens Plex's database still goes through the chosen node."""
+    """Intro & Credits is off then, but everything else that opens Plex's database still goes through the chosen
+    node."""
 
     @staticmethod
     def _config(change: dict, tmp_path) -> SimpleNamespace:

@@ -1,4 +1,5 @@
-"""A ``NodeRegistry`` over fake nodes, each with its own ``/v1/info`` answer, for tests of what the registry makes of it."""
+"""A ``NodeRegistry`` over fake nodes, each with its own ``/v1/info`` answer, for tests of what the registry makes of
+it."""
 
 from __future__ import annotations
 
