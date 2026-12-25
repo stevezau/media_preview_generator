@@ -5,12 +5,8 @@ Pure JS unit tests for the schedule cron arithmetic in
 
 Why this file exists
 --------------------
-Commit ``2d29fe9`` ("fix: correct day-of-week offset in schedule cron
-expressions") shipped a real off-by-one bug to users for an unknown
-duration: APScheduler uses ISO weekday numbers (0=Mon..6=Sun) but the
-UI checkboxes used Unix cron numbering (0=Sun..6=Sat), so every weekly
-schedule fired one day late. Pure JS day arithmetic with no
-``test_static_app_js.py`` coverage was the hindsight-flagged gap.
+APScheduler numbers weekdays 0=Mon..6=Sun; the UI checkboxes use Unix cron numbering, 0=Sun..6=Sat. A missed
+conversion fires every weekly schedule one day out.
 
 The functions involved are pure arithmetic on strings and numbers — no
 real DOM behaviour is required to exercise the bug shape — so we run
@@ -28,8 +24,8 @@ Coverage matrix (every cell is a separate test):
     describeSchedule and back through showEditScheduleModal)
   * Every-N-minutes / every-N-hours interval display (1, 2, 60, 120, 1440)
   * Hour-of-day arithmetic at boundaries (00:00, 12:00, 23:00)
-  * The exact bug shape from 2d29fe9 (Sunday-only must show "Sun")
-  * The _pendingProgress cache from 31cd4a0
+  * A Sunday-only schedule shows "Sun"
+  * The _pendingProgress cache
 """
 
 from __future__ import annotations
@@ -351,12 +347,7 @@ class TestDescribeScheduleInterval:
 
 class TestDescribeScheduleCronWeekdays:
     """Each APScheduler weekday number must format to the correct DAY_NAMES
-    label. Pins the 2d29fe9 fix: APS 0=Mon..6=Sun, mapped via (n+1)%7
-    to Unix 0=Sun..6=Sat for DAY_NAMES lookup.
-
-    The buggy pre-fix code would have shown the day one position EARLIER
-    in the week (Sunday-only schedule displayed as Saturday, Monday-only
-    as Sunday, etc.) because it indexed DAY_NAMES with the raw APS number.
+    label: APS 0=Mon..6=Sun, mapped via (n+1)%7 to Unix 0=Sun..6=Sat for the DAY_NAMES lookup.
     """
 
     # (aps_day_in_cron, expected_label) — every cell of the matrix.
@@ -369,7 +360,7 @@ class TestDescribeScheduleCronWeekdays:
             (3, "Thu"),
             (4, "Fri"),
             (5, "Sat"),
-            (6, "Sun"),  # The exact 2d29fe9 bug shape.
+            (6, "Sun"),  # Sunday is APS 6 and Unix 0.
         ],
     )
     def test_single_day_label(self, aps_dow: int, label: str) -> None:
@@ -377,7 +368,7 @@ class TestDescribeScheduleCronWeekdays:
         out = _eval_js(f"describeSchedule('cron', '{cron}')")
         # Format is "HH:MM Day"
         assert out["result"] == f"14:00 {label}", (
-            f"APS dow={aps_dow} should display {label} (the 2d29fe9 fix maps APS->Unix); got {out['result']!r}"
+            f"APS dow={aps_dow} should display {label} (APS days map to Unix days); got {out['result']!r}"
         )
 
 
@@ -571,13 +562,9 @@ def _priority_form(priority_value: str, edit_id: str = "") -> dict:
 class TestSaveSchedulePriorityPin:
     """The modal must be able to express "no pin".
 
-    Issue #285 shipped a global "Incoming job priority" setting that
-    Recently Added sweeps inherit — but only when the schedule stores
-    ``priority: null``. The first cut of that feature was inert because
-    this exact function did ``parseInt(value, 10) || 2``, so every save
-    posted an explicit Normal and the inherit branch was unreachable. The
-    Python route tests POST JSON directly and cannot catch a regression
-    here; this is the only coverage of the JS half.
+    Recently Added sweeps inherit the "Incoming job priority" setting only when the schedule stores ``priority: null``,
+    so the dialog must not turn an empty select into Normal (#285). The Python route tests POST JSON directly; this is
+    the only coverage of the JS half.
     """
 
     def test_default_option_posts_null_priority(self) -> None:
@@ -586,9 +573,8 @@ class TestSaveSchedulePriorityPin:
         assert len(posts) == 1, f"expected 1 POST, got {posts}"
         assert posts[0]["body"]["priority"] is None, (
             "An empty priority select means 'Default (from Settings)' and MUST post null. "
-            "Posting 2 here is the original #285 bug: the schedule looks unpinned in the UI "
-            f"but is pinned to Normal on disk, so it never inherits the global setting. "
-            f"Got {posts[0]['body']['priority']!r}"
+            "A number here leaves the schedule looking unpinned in the UI but pinned on disk, so it never "
+            f"inherits the global setting. Got {posts[0]['body']['priority']!r}"
         )
 
     @pytest.mark.parametrize(("selected", "expected"), [("1", 1), ("2", 2), ("3", 3)])
@@ -770,8 +756,7 @@ class TestEditModalKindPrefill:
 
 # ---------------------------------------------------------------------------
 # Round-trip: saveSchedule -> describeSchedule -> showEditScheduleModal.
-# This is the strongest pin for the 2d29fe9 bug class — a regression in
-# either direction breaks the round trip.
+# A wrong day conversion in either direction breaks the round trip.
 # ---------------------------------------------------------------------------
 
 
@@ -852,16 +837,13 @@ class TestEditModalDayPrefill:
 
 
 # ---------------------------------------------------------------------------
-# _pendingProgress (commit 31cd4a0) — same file family; assert the cache
-# behaviour pinned by the bug. The function lives in app.js, not
-# schedules.js, but the hindsight audit asked for it to be covered here.
+# The _pendingProgress cache, which lives in app.js.
 # ---------------------------------------------------------------------------
 
 
 class TestPendingProgressReplay:
-    """31cd4a0 added a frontend cache so progress events arriving before
-    the active-job DOM card existed could be replayed once loadJobs()
-    rendered the card. Pin the two contract edges:
+    """A frontend cache holds progress events that arrive before the active-job DOM card exists, so they are replayed
+    once loadJobs() renders the card. Pin the two contract edges:
 
       * updateJobProgress with a missing DOM target stashes into
         _pendingProgress instead of crashing.

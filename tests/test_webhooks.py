@@ -590,13 +590,7 @@ def test_webhook_debounce(mock_timer_cls, client):
 def test_radarr_download_missing_file_path_logs_warning(mock_warning, client):
     """Missing Radarr file path should emit a warning log.
 
-    The previous form of this assertion was an OR over two phrasings of
-    the same warning ("missing file path" / "didn't carry a file path").
-    That made the test pass regardless of which phrasing actually
-    survived — silently allowing the wording to drift apart from
-    operator runbooks. Lock the production wording to the canonical
-    phrase and add a same-test sentinel so a regression that changes
-    the message is loud, not silent.
+    One exact phrase is checked, not either of two, so a change to the wording is noticed.
     """
     payload = {"eventType": "Download", "movie": {"title": "No Path Movie"}}
     resp = client.post("/api/webhooks/radarr", json=payload, headers=_auth_headers())
@@ -1307,8 +1301,7 @@ class TestWebhookContentTypeForceParse:
             data=body,
             headers={
                 "X-Auth-Token": "test-token-12345678",
-                # Deliberately wrong — real Tdarr/Sportarr deployments
-                # have shipped this exact misconfiguration.
+                # Deliberately wrong: Tdarr and Sportarr can be configured to send this.
                 "Content-Type": "text/plain",
             },
         )
@@ -1425,7 +1418,7 @@ class TestWebhookAuthHeaderPrecedence:
         """Negative cell: both junk → 401.
 
         Without this, the matrix would accept "any header present at
-        all" — a real bug some auth refactors have shipped.
+        all".
         """
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -1687,8 +1680,7 @@ def _no_timer_threads():
 @pytest.mark.usefixtures("_no_timer_threads")
 class TestSonarrImportComplete:
     """Sonarr v4 sends a per-file event for each imported file, then one "Import Complete" event listing them all
-    under ``episodeFiles[]``. That second event used to be logged as a payload with no file path (~960 false
-    warnings in 12 h on a production server)."""
+    under ``episodeFiles[]``. That second event is not a payload with no file path."""
 
     @staticmethod
     def _batch_paths(source: str = "sonarr", server_id: str | None = None) -> set[str]:

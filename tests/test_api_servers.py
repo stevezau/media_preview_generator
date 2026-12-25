@@ -1,4 +1,4 @@
-"""Tests for the read-only multi-server API (``/api/servers``)."""
+"""Tests for the multi-server API (``/api/servers``): listing, editing, connection tests and health checks."""
 
 from __future__ import annotations
 
@@ -277,7 +277,6 @@ class TestRefreshLibraries:
         assert response.status_code == 404
 
     def test_jellyfin_refresh_succeeds(self, client, auth_headers, monkeypatch):
-        # Jellyfin now ships a real client; the refresh route accepts it.
         from media_preview_generator.servers import Library
         from media_preview_generator.servers.jellyfin import JellyfinServer
 
@@ -299,13 +298,7 @@ class TestRefreshLibraries:
 
         monkeypatch.setattr(JellyfinServer, "list_libraries", fake_list_libraries)
 
-        # The route also probes identity when the entry has no
-        # server_identity yet. Left unmocked that was a REAL outbound
-        # request to http://jellyfin:8096, retried internally — 5s of
-        # wall-clock in a unit test, and the slowest test in the suite by
-        # 25x. Under load it was the first thing to blow the 30s per-test
-        # timeout, which is how it turned into an intermittent CI failure
-        # rather than just a slow test.
+        # The route also asks the server who it is when the entry has no server_identity, so that call is mocked too.
         from media_preview_generator.servers import ConnectionResult
 
         def fake_test_connection(self):
@@ -654,16 +647,8 @@ class TestCreateServer:
 
 
 class TestCreateServerDefaultsFrameInterval:
-    """Issue #238 — creating a server without ``output.frame_interval`` must
-    default it to the user's current global ``thumbnail_interval``, not the
-    hardcoded 10.
-
-    Previously, a Jellyfin/Emby server added through the per-server modal
-    with no explicit ``frame_interval`` in the payload was persisted with
-    ``frame_interval`` missing from ``output``. The six read sites then
-    fell back to literal 10 regardless of what the user had configured
-    globally -- the exact configuration the user's settings.json exhibited
-    live (see plan write-up).
+    """A server created without ``output.frame_interval`` takes the global ``thumbnail_interval``, not the hardcoded
+    10 every read site would otherwise fall back to (#238).
     """
 
     def test_emby_server_defaults_frame_interval_from_global(self, client, auth_headers):
@@ -684,10 +669,7 @@ class TestCreateServerDefaultsFrameInterval:
         assert response.status_code == 201, response.get_data(as_text=True)
 
         body = response.get_json()
-        # The persisted entry must have frame_interval=5 (not 10, the old
-        # hardcoded default). Asserting on the persisted record rather than
-        # the API response so a "redacted response" regression can't mask
-        # the underlying storage state.
+        # The saved record, not the API response: a redacted response could hide what was stored.
         servers = get_settings_manager().get("media_servers")
         created = next(s for s in servers if s["id"] == body["id"])
         assert created["output"]["frame_interval"] == 5, (
@@ -696,16 +678,7 @@ class TestCreateServerDefaultsFrameInterval:
         )
 
     def test_jellyfin_server_defaults_frame_interval_from_global(self, client, auth_headers):
-        """Same shape as the Emby row but for Jellyfin — different ``type``
-        means the validation branch differs (no _validate_plex_output) so
-        the create-flow default still must populate from global.
-
-        Together with the Emby + Plex rows, this completes the
-        per-server-type matrix the .claude/rules/testing.md "cover the
-        matrix" rule calls out — an earlier bug showed that testing
-        one server type and not the others is exactly how a per-type
-        bug ships.
-        """
+        """Jellyfin takes a different validation branch from Emby (no _validate_plex_output)."""
         get_settings_manager().update({"thumbnail_interval": 4})
 
         response = client.post(
@@ -1029,8 +1002,7 @@ class TestUpdateServer:
             ]
         )
 
-        # Touching only a non-mapping field used to fail because the
-        # existing remote_prefix mappings would re-validate as missing.
+        # Saved remote_prefix mappings must pass validation when only another field changes.
         response = client.put(
             "/api/servers/e1",
             headers=auth_headers,
@@ -1071,23 +1043,7 @@ class TestUpdateServer:
         assert "does not exist" in response.get_json()["error"]
 
     def test_save_preserves_health_dismissals_managed_by_separate_endpoint(self, client, auth_headers):
-        """Issue #237 regression: dismissals set via
-        ``POST /previews-readiness/dismiss`` were being wiped when the
-        user hit Save in the server edit modal. Root cause:
-        ``_validate_server_payload`` enumerates known fields explicitly
-        and ``health_dismissals`` wasn't in the whitelist, so updating
-        any field would silently drop it on the next ``servers[i] =
-        updated``.
-
-        Pin: dismissals set BEFORE the update must survive the update,
-        even when the update body omits the field entirely (which is
-        the normal path — the modal save UI never sends it).
-
-        Bug-blindness guard: the assertion uses ``==`` against the
-        exact list, not just ``"health_dismissals" in servers[0]`` —
-        a regression that wrote ``[]`` would pass the membership check
-        and miss the bug.
-        """
+        """A server update keeps ``health_dismissals``, which the edit dialog never sends (#237)."""
         _seed_media_servers(
             [
                 {
@@ -1276,22 +1232,8 @@ class TestTestConnection:
         assert response.get_json()["ok"] is False
 
     def test_url_without_scheme_is_rejected_with_friendly_error(self, client, auth_headers):
-        """Issue #247 follow-up: typing a bare hostname like ``EmbyTest4``
-        into the Add-Server URL field used to bubble up the raw
-        ``requests`` error ``"Invalid URL 'EmbyTest4/System/Info': No
-        scheme supplied"`` because ``_validate_server_payload`` only
-        checked that ``url`` was non-empty.
-
-        Plex's legacy ``/api/plex/test-connection`` already rejected this
-        with a friendly hint (see ``api_plex.py``); the generic vendor-
-        agnostic ``/api/servers/test-connection`` did not, so Emby +
-        Jellyfin users got the raw exception. Pinning the hint and 400
-        so future refactors can't silently drop the validation.
-
-        Bug-blindness guard: asserts the response message names BOTH
-        the bad URL and the example scheme, not just ``response.status_code
-        == 400`` — a regression that returned 400 for a different reason
-        (e.g. missing name) would pass a status-only check.
+        """A bare hostname is refused with a hint naming the address and the scheme to add, not the raw ``requests``
+        error (#247).
         """
         for vendor, bad_url in (("emby", "EmbyTest4"), ("jellyfin", "jf-host:8096"), ("plex", "plex.local")):
             response = client.post(
@@ -1766,10 +1708,7 @@ class TestPreviewsReadinessRoute:
         ],
     )
     def test_shape_matches_across_vendors(self, client, auth_headers, monkeypatch, vendor_type, server_cls_path):
-        """Matrix test (per .claude/rules/testing.md):
-        every vendor's readiness payload flows through the route unchanged.
-        A regression where /previews-readiness silently dropped 'sections'
-        or repackaged the envelope would get caught here."""
+        """Every vendor's readiness payload passes through the route unchanged, ``sections`` included."""
         import importlib
 
         module_name, cls_name = server_cls_path.rsplit(".", 1)
