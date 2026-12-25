@@ -89,6 +89,12 @@ class TestVendorPicker:
         expect(wizard_step1.locator("#vendorPicker")).to_be_visible()
         expect(wizard_step1.locator("#plexSignInPanel")).to_be_hidden()
 
+    def test_setup_shows_its_slim_top_bar_instead_of_the_app_navbar(self, wizard_step1: Page) -> None:
+        expect(wizard_step1.locator(".setup-topbar")).to_be_visible()
+        navbar = wizard_step1.locator("body > nav.navbar")
+        expect(navbar).to_have_count(1)
+        expect(navbar).to_be_hidden()
+
 
 @pytest.mark.e2e
 class TestSkipSetup:
