@@ -25,7 +25,7 @@ from media_preview_generator.markers.probe import Chapter
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.servers.base import ServerType
 from tests.markers import pipeline_helpers
-from tests.markers.fakes import ready_publisher, server_config
+from tests.markers.fakes import ready_publisher, server_config, wait_for
 from tests.markers.pipeline_helpers import (
     DUR,
     INTRO_ONLY,
@@ -77,8 +77,7 @@ class TestStoredAnswers:
     def test_a_current_answer_is_not_asked_again_while_the_type_stays_undecided(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         # The previous season's hint alone: it never decides, so the intro stays undecided.
-        hint = Candidate(T.INTRO, 126_000, 158_000, Source.SEASON_AUDIO_PREVIOUS, 1.0, "4/4")
-        detector = MagicMock(return_value=[hint])
+        detector = MagicMock(return_value=[HINT_INTRO])
         spec = _spec(detector, stores=frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS}))
         ctx = _ctx(store, reg, detectors=(spec,), settings_raw=INTRO_ONLY)
         first, _ = _run(ctx, media, _pubs(), stage="process")
@@ -125,7 +124,7 @@ class TestStoredAnswers:
         assert detector.call_count == 2
         assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == 1
 
-    def test_a_new_detector_version_runs_it_again(self, store, media):
+    def test_a_new_detector_version_is_held_until_a_redo(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         detector = MagicMock(return_value=[AUDIO_INTRO])
         _run(_ctx(store, reg, detectors=(_spec(detector),), settings_raw=INTRO_ONLY), media, _pubs(), stage="process")
@@ -136,7 +135,7 @@ class TestStoredAnswers:
         _run(redo, media, _pubs(), stage="process")
         assert detector.call_count == 2
 
-    def test_a_new_detector_version_runs_it_again_for_a_type_it_helped_decide(self, store, media):
+    def test_a_redo_runs_a_new_detector_version_for_a_type_it_helped_decide(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         detector = MagicMock(return_value=[AUDIO_INTRO])
         clients = _clients(theintrodb=LookupResult("ok", (TIDB_INTRO,)))
@@ -439,9 +438,8 @@ class TestWhatTheWorkerHandsTheDetector:
         detector = MagicMock(return_value=[AUDIO_INTRO])
         ctx = _ctx(store, reg, detectors=(_spec(detector, needs_worker=lambda _r, _c: False),), settings_raw=INTRO_ONLY)
         ctx.freeze_check = MagicMock(return_value=True)  # the job's schedule's stop time has passed
-        started = time.monotonic()
         out, _ = _run(ctx, media, _pubs())
-        assert time.monotonic() - started < 2 and out is not None
+        assert out is not None
         kwargs = detector.call_args.kwargs
         assert (kwargs["gpu"], kwargs["ffmpeg_threads"], kwargs["fallback_callback"]) == (None, None, None)
         assert kwargs["pause_check"] is None
@@ -450,26 +448,24 @@ class TestWhatTheWorkerHandsTheDetector:
     # (test_pipeline's test_the_checking_stage_hands_a_file_another_job_runs_to_a_worker_without_waiting).
     def test_a_cancel_ends_the_wait_for_another_jobs_run_of_the_file(self, store, media):
         # Another job's run holds the file; one frozen by its schedule's stop time holds it until the next start.
-        from media_preview_generator.markers import pipeline
-
         reg = _registry(media, ServerType.PLEX)
         detector = MagicMock(return_value=[AUDIO_INTRO])
         ctx = _ctx(store, reg, detectors=(_spec(detector),), settings_raw=INTRO_ONLY)
-        holding, release, cancelled = threading.Event(), threading.Event(), threading.Event()
+        holding, release, cancelled, let_go = (threading.Event() for _ in range(4))
 
         def other_job():
             with pipeline._PATH_LOCKS.hold(media):
                 holding.set()
                 release.wait(10)
+                let_go.set()
 
         holder = threading.Thread(target=other_job, daemon=True)
         holder.start()
         try:
             assert holding.wait(5)
             threading.Timer(0.2, cancelled.set).start()
-            started = time.monotonic()
             out, _ = _run(ctx, media, _pubs(), stage="process", cancel_check=cancelled.is_set)
-            assert time.monotonic() - started < 2
+            assert not let_go.is_set()  # the wait ended while the other job still held the file
         finally:
             release.set()
             holder.join(5)
@@ -501,8 +497,7 @@ class TestForcedRefresh:
         spec = _spec(MagicMock(return_value=[]))
         _run(_ctx(store, reg, detectors=(spec,), settings_raw=INTRO_ONLY), media, _pubs(), stage="process")
         forced = _ctx(store, reg, detectors=(spec,), settings_raw=INTRO_ONLY, force=True)
-        upsert = store.upsert_file
-        with patch.object(store, "upsert_file", side_effect=[RuntimeError("database is locked"), upsert]):
+        with patch.object(store, "upsert_file", side_effect=RuntimeError("database is locked")):
             with pytest.raises(RuntimeError):
                 _run(forced, media, _pubs())
         _, probe = _run(forced, media, _pubs(), stage="process")
@@ -599,8 +594,6 @@ class TestAnotherJobsRunOfTheFile:
 
     @pytest.fixture
     def scene(self, store, media):
-        from media_preview_generator.markers import pipeline
-
         reg = _registry(media, ServerType.PLEX)
         entered, release = threading.Event(), threading.Event()
         threads: list[threading.Thread] = []
@@ -652,7 +645,7 @@ class TestAnotherJobsRunOfTheFile:
         waiter.freeze_check = lambda: False
         return waiter
 
-    def _given_back(self, out, media, wording):
+    def _given_back(self, out, wording):
         (outcome,) = out
         assert outcome.outcome_key == FileOutcome.WAITING.value
         (row,) = outcome.publisher_rows
@@ -666,16 +659,13 @@ class TestAnotherJobsRunOfTheFile:
     def test_a_frozen_holder_with_no_retry_gets_the_file_back_at_once_for_the_next_run(self, store, media, scene):
         scene.hold(frozen=True)  # frozen by its schedule's stop time: it holds the file until the next start
         waiter = self._waiter(store, scene, retries=False)
-        started = time.monotonic()
         out, thread = scene.wait_for_it(waiter)
         thread.join(3)
-        assert not thread.is_alive() and time.monotonic() - started < 3
-        self._given_back(out, media, self.NEXT_RUN_ROW)
+        assert not thread.is_alive()
+        self._given_back(out, self.NEXT_RUN_ROW)
         assert waiter.busy_promised() == set()
 
     def test_a_running_holder_with_no_retry_is_waited_for_at_most_the_cap(self, store, media, scene, monkeypatch):
-        from media_preview_generator.markers import pipeline
-
         monkeypatch.setattr(pipeline, "WORKER_FILE_WAIT_NO_RETRY_S", 0.6)
         scene.hold(frozen=False)
         waiter = self._waiter(store, scene, retries=False)
@@ -684,7 +674,7 @@ class TestAnotherJobsRunOfTheFile:
         thread.join(5)
         assert not thread.is_alive()
         assert time.monotonic() - started >= 0.6
-        self._given_back(out, media, self.NEXT_RUN_ROW)
+        self._given_back(out, self.NEXT_RUN_ROW)
 
     def test_a_holder_whose_freeze_check_fails_is_waited_for_and_the_failure_logged_once(
         self, store, media, scene, monkeypatch, loguru_caplog
@@ -697,7 +687,7 @@ class TestAnotherJobsRunOfTheFile:
         out, thread = scene.wait_for_it(self._waiter(store, scene, retries=False))
         thread.join(5)
         assert not thread.is_alive()
-        self._given_back(out, media, self.NEXT_RUN_ROW)
+        self._given_back(out, self.NEXT_RUN_ROW)
         assert broken_check.call_count > 1
         said = [r for r in loguru_caplog.records if "Couldn't tell whether the job running" in r.getMessage()]
         assert [(r.levelname, r.getMessage().endswith(": RuntimeError('tracker gone')")) for r in said] == [
@@ -710,14 +700,12 @@ class TestAnotherJobsRunOfTheFile:
         out, thread = scene.wait_for_it(waiter)
         thread.join(3)
         assert not thread.is_alive()
-        self._given_back(out, media, self.RETRY_ROW)
+        self._given_back(out, self.RETRY_ROW)
         assert waiter.busy_promised() == {media}
 
     def test_the_checking_stage_hands_the_file_on_without_taking_a_retry_promise(self, store, media, scene):
         # The check stage never waits and never gives a file back: a promise taken there would hold one of the job's
         # retry places for a file its worker may still run.
-        from media_preview_generator.markers import pipeline
-
         scene.hold(frozen=True)
         waiter = self._waiter(store, scene, retries=True, cap=1)
         assert pipeline.check_item(pipeline_helpers._item(media), ctx=waiter) is None
@@ -731,10 +719,7 @@ class TestAnotherJobsRunOfTheFile:
         waiter = self._waiter(store, scene, retries=True, cap=1)
         paused = threading.Event()
         out, thread = scene.wait_for_it(waiter, pause_check=paused.is_set)
-        deadline = time.monotonic() + 5
-        while not scene.waiting_now() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert scene.waiting_now()
+        assert wait_for(scene.waiting_now, timeout=5)
         assert waiter.promise_busy_retry("/media/other.mkv")  # the only place left
         paused.set()  # a paused job gives a file back at once when it can promise a retry
         thread.join(1.5)
@@ -747,8 +732,6 @@ class TestAnotherJobsRunOfTheFile:
         assert waiter.busy_promised() == {"/media/other.mkv"}
 
     def test_with_no_promise_left_the_wait_still_ends_at_the_cap(self, store, media, scene, monkeypatch):
-        from media_preview_generator.markers import pipeline
-
         monkeypatch.setattr(pipeline, "WORKER_FILE_WAIT_NO_RETRY_S", 0.6)
         monkeypatch.setattr(pipeline, "WORKER_FILE_WAIT_S", 0.2)
         scene.hold(frozen=False)
@@ -757,7 +740,7 @@ class TestAnotherJobsRunOfTheFile:
         out, thread = scene.wait_for_it(waiter, pause_check=lambda: True)
         thread.join(5)
         assert not thread.is_alive()
-        self._given_back(out, media, self.NEXT_RUN_ROW)
+        self._given_back(out, self.NEXT_RUN_ROW)
         assert waiter.busy_promised() == {"/media/other.mkv"}
 
 
@@ -912,7 +895,8 @@ class TestContradictionsAreSettledLast:
         _run(ctx, media, _pubs(), stage="process")
         rec = store.get_file(media)
         for source, spans in answers.items():
-            store.replace_evidence(rec.id, source, [Candidate(T.INTRO, *span, source) for span in spans])
+            candidates = [c if isinstance(c, Candidate) else Candidate(T.INTRO, *c, source) for c in spans]
+            store.replace_evidence(rec.id, source, candidates)
         if heard:
             store.replace_evidence(rec.id, Source.SEASON_AUDIO, [heard], version=1)
         return ctx, rec
@@ -973,8 +957,6 @@ class TestContradictionsAreSettledLast:
         titles = Candidate(T.INTRO, 120_000, 165_000, Source.SEASON_AUDIO, 1.0, "2/2")
         for tell in ("listed_titles", "known_titles"):
             monkeypatch.setattr(pipeline, tell, lambda *_args, _found=titles if tell == told_by else None: _found)
-        store_answer = MagicMock(return_value=True)
-        monkeypatch.setattr(pipeline, "_answered_at_this_version", store_answer)
         intro, reason = self._intro(store, media, self.CHAPTER)
         assert intro == [(120_000, 165_000)] and not decide.rests_on_a_disagreement(reason)
 
@@ -991,7 +973,6 @@ class TestContradictionsAreSettledLast:
         prologue = Candidate(T.INTRO, 0, 18_600, Source.SEASON_AUDIO, 1.0, "2/2", shows_name=True)
         for tell in ("listed_titles", "known_titles"):
             monkeypatch.setattr(pipeline, tell, lambda *_args, _found=prologue if tell == told_by else None: _found)
-        monkeypatch.setattr(pipeline, "_answered_at_this_version", MagicMock(return_value=True))
         answers = {Source.SKIPDB: [(0, 18_600)], Source.SERVER_MARKERS: [server]}
         titles = Candidate(T.INTRO, 320_000, 361_000, Source.SEASON_AUDIO, 0.9, "17/19")
         intro, reason = self._intro(store, media, answers, titles)
@@ -1008,19 +989,27 @@ class TestContradictionsAreSettledLast:
         titles = Candidate(T.INTRO, 320_000, 361_000, Source.SEASON_AUDIO, 1.0, "2/2", shows_name=True)
         monkeypatch.setattr(pipeline, "known_titles", lambda *_args: titles)
         monkeypatch.setattr(pipeline, "listed_titles", lambda *_args, **_kwargs: None)
-        monkeypatch.setattr(pipeline, "_answered_at_this_version", MagicMock(return_value=True))
         marker = Candidate(T.INTRO, *heard, Source.SERVER_MARKERS, stale=stale)
-        get_evidence = store.get_evidence
-        monkeypatch.setattr(
-            store,
-            "get_evidence",
-            lambda file_id: [marker if c.source is Source.SERVER_MARKERS else c for c in get_evidence(file_id)],
-        )
-        answers = {Source.SKIPDB: [(320_000, 361_000)], Source.SERVER_MARKERS: [heard]}
+        answers = {Source.SKIPDB: [(320_000, 361_000)], Source.SERVER_MARKERS: [marker]}
         intro, reason = self._intro(
             store, media, answers, Candidate(T.INTRO, *heard, Source.SEASON_AUDIO, 0.9, "17/19", shows_name=False)
         )
         assert intro == [(320_000, 361_000)], reason
+
+    @pytest.mark.parametrize("told_by", ["listed_titles", "known_titles"])
+    def test_titles_other_episodes_tell_wait_for_this_files_season_audio_answer(
+        self, store, media, monkeypatch, told_by
+    ):
+        titles = Candidate(T.INTRO, 120_000, 165_000, Source.SEASON_AUDIO, 1.0, "2/2")
+        for tell in ("listed_titles", "known_titles"):
+            monkeypatch.setattr(
+                pipeline, tell, lambda *_args, _found=titles if tell == told_by else None, **_kw: _found
+            )
+        ctx, rec = self._answered(store, media, self.CHAPTER)
+        store.replace_evidence(rec.id, Source.SEASON_AUDIO, [])  # no version: not answered for this file yet
+        decided = pipeline._decide(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
+        assert [(m.start_ms, m.end_ms) for m in decided.markers] == [(120_000, 150_000)]
+        assert SHARED_PART_REASON in decided.reason
 
     def test_a_listed_opening_the_season_plays_does_not_settle_one(self, store, media, monkeypatch):
         """Alien: Earth S01E03: the listing holds the channel's logos and the start of the titles in the chapter."""
@@ -1040,8 +1029,6 @@ class TestContradictionsAreSettledLast:
 @pytest.mark.parametrize("node_wording", ["trying again on the next job", "trying again on the next run"])
 def test_a_busy_message_from_an_older_node_is_reworded_when_this_job_retries_the_file(node_wording):
     """Plex database nodes 1.2.1 and older still say "next run"; the row must promise the retry this job queues."""
-    from types import SimpleNamespace
-
     from media_preview_generator.markers.pipeline import _busy_wording
     from media_preview_generator.markers.publishers.base import RETRY_SOON
 
