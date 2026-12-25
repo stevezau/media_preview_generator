@@ -71,6 +71,15 @@ def job_pause_reasons(job: "Job") -> set[str]:
     return set()
 
 
+# The config keys a running job writes about its own holds and saved progress. A start call's overrides are a snapshot
+# of the config, so every runner leaves these as they are now.
+RUNNER_STATE_CONFIG_KEYS: tuple[str, ...] = (
+    "pause_reasons",
+    "paused_by_schedule",
+    "resource_wait",
+    "parked_checkpoint",
+)
+
 # The config keys that record what a job's own run did (its retry chain, waits, holds and saved progress), as
 # opposed to what it was asked to do. ``reprocess_job`` strips them, so a Re-run starts fresh: a copied
 # ``is_retry_chain`` once left the new job RUNNING for good (issue #242). A new per-run key goes here.
@@ -95,10 +104,7 @@ RETRY_STATE_CONFIG_KEYS: tuple[str, ...] = (
     "webhook_basenames",
     "resolution_summary",
     "scheduled_at",
-    "parked_checkpoint",
-    "resource_wait",
-    "pause_reasons",
-    "paused_by_schedule",
+    *RUNNER_STATE_CONFIG_KEYS,
     "file_counts_from_retry",
     "regenerated_paths",
     "files_sealed",

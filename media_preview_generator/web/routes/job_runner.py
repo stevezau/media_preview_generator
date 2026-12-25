@@ -28,6 +28,7 @@ from ...scan_filters import FILTER_CONFIG_KEYS
 from ...shutdown import is_shutting_down
 from ..job_gate import format_wait_message, release_slot
 from ..jobs import (
+    RUNNER_STATE_CONFIG_KEYS,
     JobLogSink,
     JobStatus,
     WorkerStatus,
@@ -37,9 +38,6 @@ from ..jobs import (
     parse_priority,
 )
 
-_RUNNER_STATE_KEYS = frozenset(
-    {"pause_reasons", "paused", "paused_by_schedule", "_paused_by_schedule", "resource_wait", "parked_checkpoint"}
-)
 _recently_added_creation_lock = threading.RLock()
 
 # The source of a scheduled "Recently added" scan's job: its lookback and libraries are read only from such a job.
@@ -1061,7 +1059,9 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
     restart requeue, reprocess) runs them with the marker pipeline.
     """
     if config_overrides:
-        config_overrides = {key: value for key, value in config_overrides.items() if key not in _RUNNER_STATE_KEYS}
+        config_overrides = {
+            key: value for key, value in config_overrides.items() if key not in RUNNER_STATE_CONFIG_KEYS
+        }
     try:
         queued = get_job_manager().get_job(job_id)
     except Exception as exc:
@@ -2368,7 +2368,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                 if current is None or current.status != JobStatus.PENDING:
                     break
                 config_overrides = {
-                    key: value for key, value in (current.config or {}).items() if key not in _RUNNER_STATE_KEYS
+                    key: value for key, value in (current.config or {}).items() if key not in RUNNER_STATE_CONFIG_KEYS
                 }
         finally:
             finish_admission(job_id, admission_owner)
