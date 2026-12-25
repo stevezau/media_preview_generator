@@ -518,9 +518,9 @@ def test_preview_continuation_uses_only_unfinished_descriptors_and_exact_account
             continuation=continuation,
             progress_callback=lambda current, total, *args, **kwargs: progress.append((current, total)),
         )
-        assert result["warning"] == "Original scan warning"
-        assert result["outcome"]["generated"] == 5001
-        assert sum(result["outcome"].values()) == 5002
+        assert result.warning == "Original scan warning"
+        assert result.outcome["generated"] == 5001
+        assert sum(result.outcome.values()) == 5002
         assert observed == ["/media/remaining.mkv"]
         assert progress[0] == (5001, 5002)
         assert progress[-1] == (5002, 5002)
@@ -643,7 +643,7 @@ def test_preview_continuation_preserves_follow_up_scope_with_two_owners(tmp_path
         assert queued[0].config["follows_job_id"] == preview.id
         if existing_follow_up:
             assert {queued[0].id} == previous_ids
-        assert result["outcome"]["skipped_file_not_found"] == 1
+        assert result.outcome["skipped_file_not_found"] == 1
     finally:
         reset_dispatcher()
 

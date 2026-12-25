@@ -1604,14 +1604,14 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                     # retry or follow-up job below run without one.
                     _give_back_slot()
 
-                    if result.get("error"):
+                    if result.error:
                         # The run could not go ahead. The orchestrator has logged why, and its warning is the sentence
                         # for the user.
-                        job_manager.complete_job(job_id, error=result.get("warning") or result["error"])
+                        job_manager.complete_job(job_id, error=result.warning or result.error)
                         return
                     failures = (continuation or {}).get("bookkeeping", {}).get("failures", []) + get_failures()
 
-                    outcome = result.get("outcome")
+                    outcome = result.outcome
                     if outcome:
                         job_manager.set_job_outcome(job_id, outcome)
 
@@ -1619,7 +1619,7 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                     status_value = getattr(current_job.status, "value", current_job.status) if current_job else None
                     job_config = (current_job.config or {}) if current_job else {}
 
-                    resolution = result.get("webhook_resolution", {})
+                    resolution = result.webhook_resolution
                     unresolved_paths = resolution.get("unresolved_paths") or []
                     # Found and owned, but their processing failed or their node couldn't run them: their failed rows
                     # are already written with why, so they get no "not found" row or path-mapping hint, only a retry.
@@ -1963,7 +1963,7 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                     spawned_retry_id = None
                     # A stop kills this run's files, so no retry is queued from it and the job isn't finished:
                     # it stays RUNNING and the next start revives it, whether or not it has an error to report.
-                    if retry_paths and not (result.get("cancelled") or status_value == "cancelled"):
+                    if retry_paths and status_value != "cancelled":
                         if is_shutting_down():
                             job_manager.leave_for_revive(job_id)
                             return None
@@ -2009,8 +2009,8 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                             )
                         elif not is_retry and effective_max > 0:
                             # Kept before the retry can end: the chain's own error replaces this run's.
-                            if result.get("warning"):
-                                job_manager.merge_job_config(job_id, {HEAD_WARNING_KEY: result["warning"]})
+                            if result.warning:
+                                job_manager.merge_job_config(job_id, {HEAD_WARNING_KEY: result.warning})
                             spawned_retry_id = _spawn_retry_job(retry_paths, 1, retry_reason=retry_reason)
                             first_delay = scaled_backoff_delay(1, retry_delay_sec)
                             reason = _retry_reason_text(**reason_inputs)
@@ -2033,11 +2033,7 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                     #     chain exhausted → parent FAILED when none of the
                     #     chain's files succeeded, else COMPLETED with a warning
                     # Cancellation is handled in the next block.
-                    if (
-                        is_retry
-                        and not spawned_retry_id
-                        and not (result.get("cancelled") or status_value == "cancelled")
-                    ):
+                    if is_retry and not spawned_retry_id and status_value != "cancelled":
                         _chain_parent_id = job_config.get("parent_job_id")
                         if _chain_parent_id:
                             _chain_parent = job_manager.get_job(_chain_parent_id)
@@ -2124,7 +2120,7 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                                         exc,
                                     )
 
-                    if result.get("cancelled") or status_value == "cancelled":
+                    if status_value == "cancelled":
                         job_manager.add_log(job_id, "WARNING - Job cancelled by user")
                         job_manager.cancel_job(job_id)
                     else:
@@ -2182,7 +2178,7 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                                 error_parts.append(f"{len(unresolved_paths)} item(s) not found on any server")
 
                         # A server a scan couldn't list is worth saying whatever else the job reports.
-                        enumeration_warning = (result or {}).get("warning")
+                        enumeration_warning = result.warning
                         if error_parts and enumeration_warning:
                             error_parts.append(enumeration_warning)
 
@@ -2213,7 +2209,7 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                             # queued a retry never gets here (its error_parts
                             # name the retry), so these files get no retry
                             # from this job: say so instead of promising one.
-                            not_indexed_count = (outcome or {}).get("skipped_not_indexed", 0) if outcome else 0
+                            not_indexed_count = outcome.get("skipped_not_indexed", 0)
                             if not_indexed_count > 0:
                                 msg = _not_indexed_message(
                                     not_indexed_count,
@@ -2239,7 +2235,7 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                                 else:
                                     job_manager.complete_job(job_id)
                             else:
-                                # ``result["warning"]`` flows up from
+                                # ``result.warning`` flows up from
                                 # ``run_processing`` when the multi-server
                                 # full-scan path collected enumeration
                                 # warnings (e.g. Jellyfin /Items timed

@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.jobs.run_result import RunResult
 from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.plex import PlexServer
@@ -318,7 +319,7 @@ def test_vendor_retry_wait_is_independent_of_initial_delay(vendor_flow):
         parent_id = job.config.get("parent_job_id") or job.id
         outcome = "skipped_file_not_found" if run_count == 1 else "generated"
         manager.record_file_result(parent_id, _PATH, outcome, "", "worker")
-        return {"outcome": {outcome: 1}}
+        return RunResult(outcome={outcome: 1})
 
     flow.run.side_effect = process
     response = _post(flow, "plex", True, "?delay=3600")

@@ -30,6 +30,7 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.jobs import admission
+from media_preview_generator.jobs.run_result import RunResult
 from tests.helpers.waiting import wait_for
 
 # tests/test_preview_retry_deadline.py imports ``app`` from this file. It sits outside this folder, so ``app`` may not
@@ -159,7 +160,7 @@ class _BlockingRunProcessing:
         if self._submits:
             kwargs["on_dispatch_start"]()
         self._event_for(job_id).wait(timeout=30.0)
-        return {"outcome": {"generated": 0}}
+        return RunResult(outcome={"generated": 0})
 
 
 @pytest.mark.real_job_async
@@ -539,7 +540,7 @@ class TestStartupGate:
                 pass
             slot_while_running.append(get_job_gate().snapshot()[0])
             release.wait(timeout=10)
-            return {"outcome": {"generated": 0}}
+            return RunResult(outcome={"generated": 0})
 
         with _job_runs(app, run_processing):
             job = get_job_manager().create_job(library_name="Raises", config={})

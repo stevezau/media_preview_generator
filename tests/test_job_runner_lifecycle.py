@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from loguru import logger
 
+from media_preview_generator.jobs.run_result import RunResult
 from media_preview_generator.web.app import create_app, run_scheduled_job
 from media_preview_generator.web.job_gate import reset_job_gate
 from media_preview_generator.web.job_models import JobStatus
@@ -106,7 +107,7 @@ def _start(overrides: dict | None = None, run=None, **job_fields):
 
     def capture(config, *args, **kwargs):
         configs.append(config)
-        return run(config, *args, **kwargs) if run else {"outcome": {"generated": 1}}
+        return run(config, *args, **kwargs) if run else RunResult(outcome={"generated": 1})
 
     job = get_job_manager().create_job(library_name="x", config=dict(overrides or {}), **job_fields)
     with _processing(capture):
@@ -269,7 +270,7 @@ class TestStartFailures:
 
         def run(config, *args, **kwargs):
             seen.append(os.path.isdir(config.working_tmp_folder))
-            return {"outcome": {"generated": 1}}
+            return RunResult(outcome={"generated": 1})
 
         _start(run=run)
 
@@ -295,7 +296,7 @@ class TestStartFailures:
 
     def test_a_run_that_could_not_go_ahead_fails_with_the_reason_it_gives(self, app):
         reason = "Couldn't process this webhook: its file list was lost. Send the webhook again."
-        refused = {"outcome": {"generated": 0}, "error": "webhook_paths_missing", "warning": reason}
+        refused = RunResult(outcome={"generated": 0}, error="webhook_paths_missing", warning=reason)
 
         job, _ = _start(run=lambda *a, **k: refused)
 
@@ -342,7 +343,7 @@ class TestRetryChain:
         head, child, overrides = self._chain()
         run = {"raises": self._raise, "returns_none": lambda *a, **k: None, "invalid_config": None}[failure]
 
-        with _processing(run or (lambda *a, **k: {})), ExitStack() as stack:
+        with _processing(run or (lambda *a, **k: RunResult())), ExitStack() as stack:
             if failure == "invalid_config":
                 stack.enter_context(
                     patch("media_preview_generator.config.load_config", side_effect=ConfigValidationError(["bad"]))
@@ -358,8 +359,8 @@ class TestRetryChain:
         head, child, overrides = self._chain()
 
         def cancelled(*args, **kwargs):
-            get_job_manager().request_cancellation(child.id)
-            return {"cancelled": True}
+            get_job_manager().cancel_job(child.id)
+            return RunResult()
 
         with _processing(cancelled):
             start_job_async(child.id, overrides)
@@ -461,12 +462,12 @@ def test_a_redo_whose_scan_couldnt_list_a_library_stays_unfinished_after_a_clean
     monkeypatch.setattr(actions.registry, "record_store", MagicMock())
     runs = iter(
         [
-            {
-                "outcome": {"generated": 1},
-                "warning": "Couldn't list Movies",
-                "webhook_resolution": {"unresolved_paths": ["/m/a.mkv"]},
-            },
-            {"outcome": {"generated": 1}, "webhook_resolution": {"unresolved_paths": []}},
+            RunResult(
+                outcome={"generated": 1},
+                warning="Couldn't list Movies",
+                webhook_resolution={"unresolved_paths": ["/m/a.mkv"]},
+            ),
+            RunResult(outcome={"generated": 1}, webhook_resolution={"unresolved_paths": []}),
         ]
     )
     head, configs = _start(

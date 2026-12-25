@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.jobs.run_result import RunResult
 from media_preview_generator.web import webhook_batching
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.routes import job_runner
@@ -138,7 +139,7 @@ def delay_flow(plex_emby_app) -> Iterator[SimpleNamespace]:
         patch.object(webhook_batching, "_kick_early_scan") as scans,
         patch("media_preview_generator.web.routes.start_job_async", side_effect=job_runner.start_job_async) as start,
         patch(
-            "media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}
+            "media_preview_generator.jobs.orchestrator.run_processing", return_value=RunResult(outcome={"generated": 1})
         ) as run,
     ):
         yield SimpleNamespace(

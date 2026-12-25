@@ -75,7 +75,7 @@ class TestRunProcessingRefusesMalformedWebhook:
         mock_multi.assert_not_called()
         mock_webhook.assert_not_called()
         assert result is not None
-        assert result.get("error") == "webhook_paths_missing", result
+        assert result.error == "webhook_paths_missing", result
         # Operator-facing log: removing this line means operators see a
         # silently-failing webhook job in the UI with no explanation.
         logged = " ".join(r.msg for r in loguru_caplog.records)
@@ -113,7 +113,7 @@ class TestRunProcessingRefusesMalformedWebhook:
 
         # The full scan ran: the refusal branch did NOT fire.
         mock_multi.assert_called_once()
-        assert result.get("error") != "webhook_paths_missing"
+        assert result.error != "webhook_paths_missing"
 
 
 def test_paths_that_were_all_refused_are_not_logged_as_retried(loguru_caplog):

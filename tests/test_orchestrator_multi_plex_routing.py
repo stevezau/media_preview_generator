@@ -84,4 +84,4 @@ def test_a_full_scan_lists_the_enabled_servers_the_job_names(tmp_path, servers, 
 
     assert listed == expected
     if not expected:
-        assert result["warning"] == "No enabled server matches this job's server choice. Nothing was processed."
+        assert result.warning == "No enabled server matches this job's server choice. Nothing was processed."

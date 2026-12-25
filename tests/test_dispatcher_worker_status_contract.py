@@ -12,6 +12,7 @@ import pytest
 
 from media_preview_generator.jobs.dispatch_progress import FALLBACK_SHOWN_AFTER_S
 from media_preview_generator.jobs.dispatcher import JobDispatcher
+from media_preview_generator.jobs.run_result import RunResult
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.jobs.worker_naming import cpu_worker_label
 from media_preview_generator.web.job_models import WorkerStatus
@@ -359,7 +360,7 @@ class TestMemberIdOnStatusRows:
             kwargs["worker_callback"](rows)
             seen.extend(get_job_manager().get_worker_statuses())
             done.set()
-            return {"outcome": {}}
+            return RunResult(outcome={})
 
         config = MagicMock()
         config.tmp_folder = str(tmp_path)

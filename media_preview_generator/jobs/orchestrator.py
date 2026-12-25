@@ -24,6 +24,7 @@ from ..servers.ownership import find_owning_servers, webhook_path_candidates
 from ..utils import JOB_LOG_SKIP, redact_secrets
 from .checkpoints import checkpoint_items
 from .parking import JobParked
+from .run_result import RunResult
 from .worker import WorkerPool
 
 if TYPE_CHECKING:
@@ -1935,7 +1936,7 @@ def run_processing(
     priority: int | None = None,
     tracker_wait: Callable[..., None] | None = None,
     continuation: dict | None = None,
-) -> dict:
+) -> RunResult:
     """Run the main processing workflow.
 
     Args:
@@ -1962,7 +1963,7 @@ def run_processing(
         priority: Optional dispatch priority (1=high, 2=normal, 3=low).
 
     Returns:
-        Dict with outcome counts and optional webhook resolution info.
+        The outcome counts, any error or warning, and a webhook's path resolution.
 
     """
     work_context: dict = {}
@@ -1999,9 +2000,7 @@ def run_processing(
                 library_name=context.get("library_name", ""),
                 **hooks,
             )
-            result = {"outcome": resumed["outcome"]}
-            if context.get("warning"):
-                result["warning"] = context["warning"]
+            result = RunResult(outcome=resumed["outcome"], warning=context.get("warning") or None)
             if "webhook_resolution" in context:
                 resolution = dict(context["webhook_resolution"])
                 inputs = resolution.get("input_by_canonical", {})
@@ -2013,7 +2012,7 @@ def run_processing(
                 resolution["node_failed"] = {**resolution.get("node_failed", {}), **node_failed}
                 refused = len(resolution["unresolved_paths"]) + len(resolution.get("outside_media_root", []))
                 resolution["resolved_count"] = max(0, resolution["total_paths"] - refused)
-                result["webhook_resolution"] = resolution
+                result.webhook_resolution = resolution
             return result
         sid_filter = getattr(config, "server_id_filter", None)
         sid_filter = sid_filter if isinstance(sid_filter, str) and sid_filter else None
@@ -2030,18 +2029,18 @@ def run_processing(
                 getattr(config, "webhook_source", None),
             )
             empty_outcome = {r.value: 0 for r in ProcessingResult}
-            return {
-                "outcome": empty_outcome,
-                "error": "webhook_paths_missing",
-                "warning": "Couldn't process this webhook: its file list was lost. Send the webhook again.",
-            }
+            return RunResult(
+                outcome=empty_outcome,
+                error="webhook_paths_missing",
+                warning="Couldn't process this webhook: its file list was lost. Send the webhook again.",
+            )
 
         from ..web.settings_manager import get_settings_manager
 
         if not get_settings_manager().get("media_servers"):
             message = "No media servers are set up. Add one on the Servers page, then run the job again."
             logger.error(message)
-            return {"outcome": {r.value: 0 for r in ProcessingResult}, "error": message, "warning": message}
+            return RunResult(outcome={r.value: 0 for r in ProcessingResult}, error=message, warning=message)
 
         if mode == "webhook_paths":
             registry = build_multi_server_registry()
@@ -2086,7 +2085,7 @@ def run_processing(
             _log_run_summary(
                 aggregate_outcome, processed=totals["processed"], cancelled=bool(totals["cancelled"]), mode=mode
             )
-            return {"webhook_resolution": resolution, "outcome": aggregate_outcome}
+            return RunResult(webhook_resolution=resolution, outcome=aggregate_outcome)
 
         scan_warnings: list[str] = []
         scan_errors: list[str] = []
@@ -2124,14 +2123,13 @@ def run_processing(
             cancelled=bool(cancel_check and cancel_check()),
             mode=mode,
         )
-        result = {"outcome": outcome_counts}
-        if scan_warnings:
-            # The job runner passes this to ``complete_job(warning=...)``, so a server that couldn't be listed turns
-            # the job amber instead of looking successful.
-            result["warning"] = " | ".join(scan_warnings)
-        if scan_errors:
-            result["error"] = " | ".join(scan_errors)
-        return result
+        # The job runner passes the warning to ``complete_job(warning=...)``, so a server that couldn't be listed turns
+        # the job amber instead of looking successful.
+        return RunResult(
+            outcome=outcome_counts,
+            warning=" | ".join(scan_warnings) or None,
+            error=" | ".join(scan_errors) or None,
+        )
 
     except JobParked:
         raise

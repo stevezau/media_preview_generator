@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.jobs.run_result import RunResult
 from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.routes import job_runner
 
@@ -89,7 +90,7 @@ def test_real_preview_runner_waits_only_remaining_time_and_persists_deadline(
         job_runner_app.app_context(),
         patch("time.sleep", side_effect=sleep),
         patch(
-            "media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}
+            "media_preview_generator.jobs.orchestrator.run_processing", return_value=RunResult(outcome={"generated": 1})
         ) as run,
     ):
         job_runner.start_job_async(entry.id, entry.config)
@@ -140,7 +141,7 @@ def test_retry_countdown_preserves_cancel_fire_now_and_global_pause(job_runner_a
         job_runner_app.app_context(),
         patch("time.sleep", side_effect=sleep),
         patch(
-            "media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}
+            "media_preview_generator.jobs.orchestrator.run_processing", return_value=RunResult(outcome={"generated": 1})
         ) as run,
     ):
         job_runner.start_job_async(entry.id, entry.config)
@@ -208,7 +209,9 @@ def test_a_pause_that_moves_the_retry_moves_the_visible_jobs_countdown(job_runne
     with (
         job_runner_app.app_context(),
         patch("time.sleep", side_effect=sleep),
-        patch("media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}),
+        patch(
+            "media_preview_generator.jobs.orchestrator.run_processing", return_value=RunResult(outcome={"generated": 1})
+        ),
     ):
         job_runner.start_job_async(entry.id, entry.config)
 
@@ -244,7 +247,9 @@ def test_a_due_retry_waiting_to_start_says_so_on_the_visible_job(job_runner_app,
     monkeypatch.setattr(gate, "acquire", busy_then_free)
     with (
         job_runner_app.app_context(),
-        patch("media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}),
+        patch(
+            "media_preview_generator.jobs.orchestrator.run_processing", return_value=RunResult(outcome={"generated": 1})
+        ),
     ):
         job_runner.start_job_async(entry.id, entry.config)
 

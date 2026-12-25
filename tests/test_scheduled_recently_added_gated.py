@@ -22,6 +22,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.jobs import admission
+from media_preview_generator.jobs.run_result import RunResult
 
 SCAN = "media_preview_generator.jobs.orchestrator._run_recently_added_multi_server"
 EPISODE = "/data/tv/Show/Season 01/Show - S01E01.mkv"
@@ -318,7 +319,7 @@ class TestFilesAndRetries:
             retried.append({"paths": list(config.webhook_paths), "pin": config.server_id_filter})
             parent = _jm().get_job(kwargs["job_id"]).config["parent_job_id"]
             _jm().record_file_result(parent, EPISODE, "generated", "", "[CPU 1]")
-            return {"outcome": {"generated": 1}}
+            return RunResult(outcome={"generated": 1})
 
         with (
             patch(SCAN, side_effect=scan),
@@ -374,7 +375,7 @@ class TestFilesAndRetries:
             retried.append({"hints": config.webhook_item_id_hints, "pin": config.server_id_filter})
             parent = _jm().get_job(kwargs["job_id"]).config["parent_job_id"]
             _jm().record_file_result(parent, EPISODE, "generated", "", "[CPU 1]")
-            return {"outcome": {"generated": 1}}
+            return RunResult(outcome={"generated": 1})
 
         monkeypatch.setattr("media_preview_generator.processing.get_processor_for", processor_for)
         with (

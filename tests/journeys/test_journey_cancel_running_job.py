@@ -28,6 +28,7 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.jobs.run_result import RunResult
 from tests.helpers.waiting import wait_for
 
 pytestmark = pytest.mark.journey
@@ -106,7 +107,7 @@ class TestCancelRunningJob:
                 cancel_check_polls.append(value)
                 if value:
                     cancel_seen.set()
-                    return {"cancelled": True, "outcome": {"generated": 0}}
+                    return RunResult(outcome={"generated": 0})
                 time.sleep(0.02)
             # Should never get here in this test
             raise AssertionError("cancel_check never returned True within 5s")

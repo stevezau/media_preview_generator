@@ -14,6 +14,7 @@ import pytest
 from media_preview_generator import shutdown
 from media_preview_generator.jobs import admission
 from media_preview_generator.jobs.file_results import notify_file_result, set_file_result_callback
+from media_preview_generator.jobs.run_result import RunResult
 from media_preview_generator.jobs.worker import Worker
 from media_preview_generator.processing.failures import ProcessingResult, record_failure
 from media_preview_generator.web.app import create_app
@@ -151,7 +152,7 @@ class TestPreviewJobRunnerWhileShuttingDown:
             record_failure("/m/a.mkv", 255, "ffmpeg exited 255: received signal 15", "CPU")
             notify_file_result("/m/a.mkv", ProcessingResult.FAILED, "ffmpeg exited 255", "CPU")
             ran.append(True)
-            return {"outcome": {"failed": 1}}
+            return RunResult(outcome={"failed": 1})
 
         with (
             app.app_context(),
