@@ -39,6 +39,7 @@ from ..carry_over import is_carried_over
 from ..credits import frames
 from ..credits.credit_words import title_keys
 from ..decide import (
+    AUDIO_OR_SERVER,
     COPIED_OPENING_REASON,
     HEARD_OPENING_REASON,
     INTRO_END_TOLERANCE_MS,
@@ -74,7 +75,7 @@ from ..decide import (
 from ..external_ids import FolderNames, ids_from_path, is_extra, same_show_names, season_folder_number
 from ..freeze import Freeze
 from ..missing import adopt_moved, library_folders
-from ..models import ONLINE_SOURCES, SERVER_SOURCES, Candidate, FileIdentity, Marker, MarkerType, Source
+from ..models import ONLINE_SOURCES, Candidate, FileIdentity, Marker, MarkerType, Source
 from ..probe import MediaProbe, ProbeError, ProbeStalledError, probe_media
 from ..progress import StepProgress, WorkerProgress
 from ..season_cache import SeasonCache, SeasonResults
@@ -184,6 +185,9 @@ OPENING_HEAD_S = 75.0
 PIECE_MIN_RUN_S = 2.0
 PIECE_MAX_SHIFT_CHANGE_S = 0.3
 PIECE_END_TOLERANCE_S = 1.0
+# How near the starts of the other episodes' first moments must be to be one place (:func:`season_titles`): as tight as
+# two ends of a piece.
+PIECE_START_TOLERANCE_S = 1.0
 MAX_NAMED_START_S = 30.0
 # How long before a piece's sound starts its title card may already be up.
 PIECE_NAME_BEFORE_S = 1.0
@@ -274,6 +278,9 @@ MAX_LISTED_SPOTS = 3
 # What is read around listed titles or the season's other intros starts and ends on whole multiples of this
 # (:func:`_on_the_grid`), so that one which moves a little, or another found since, rarely makes it read again.
 READ_GRID_S = 30.0
+# How much another episode's titles may differ in length from a listing and still be those listed
+# (:func:`_ending_as_known_titles`): a listed time is some seconds off at either end.
+LISTED_LENGTH_TOLERANCE_MS = 5_000
 # Titles heard to within this of the edge of what was compared may go on past it.
 AT_THE_EDGE_MS = 2_000
 # A listing that shares no more than this with the titles season audio heard is of another part of the file
@@ -287,7 +294,7 @@ MIN_HEARD_PAST_OPENING = 3
 CARD_FADES_IN_S = 2.0
 CARD_FADES_OUT_S = 3.0
 # An intro only these decided rests on its sound alone.
-_HEARD_ONLY = frozenset(s.value for s in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS, *SERVER_SOURCES))
+_HEARD_ONLY = frozenset(s.value for s in AUDIO_OR_SERVER)
 # How much of an opening's sound another episode must share for it to be heard there, and in how many episodes it must be
 # missing to count as unheard (:func:`_opening_heard`). Of 147 short openings only the online databases gave,
 # 145 shared 5 s or more with another episode.
@@ -298,7 +305,10 @@ SAME_SHIFT_MS = 2_000
 # An opening IntroDB or TheIntroDB lists that season audio didn't find (:func:`listed_opening_heard`). People time a
 # title sequence to the second, so one just under 20 s can be listed as 20 s or a little more.
 MAX_LISTED_OPENING_MS = 25_000
-# How far into another episode an opening's sound must play to follow a scene there (:func:`opening_plays_later`).
+# How much later counts as following a scene: how much later than in this file another episode plays an opening's
+# sound (:func:`opening_plays_later`), and how far into its own file an intro (:func:`_tells_others`) or a listing
+# (:func:`_where_most_agree`) starts. Shorter than ``decide.HEARD_AFTER_A_SCENE_MS`` (30 s), which a start has to pass
+# to outweigh a listing.
 MIN_OPENING_SCENE_S = 20.0
 # Between the season's signature and what an answer made with the show's other seasons says of them
 # (:func:`_with_other_seasons`): their signature while it waits for them, or that they completed it.
@@ -1294,7 +1304,7 @@ def season_titles(
         for run in pair_runs(own, head[:moments], PIECE_START_MIN_RUN_S)
         if run.b_start_s < FILE_START_S
     ]
-    agree = [{n for other_s, n in starts if abs(other_s - at_s) <= PIECE_END_TOLERANCE_S} for at_s, _n in starts]
+    agree = [{n for other_s, n in starts if abs(other_s - at_s) <= PIECE_START_TOLERANCE_S} for at_s, _n in starts]
     places = [
         (len(alike), -max(0.0, at_s), alike)
         for (at_s, _n), alike in zip(starts, agree, strict=True)
@@ -2636,7 +2646,7 @@ def _ending_as_known_titles(ends: Sequence[tuple[float, float]], listed: tuple[i
         at_s
         for at_s, titles_s in ends
         if abs(at_s * 1000 - end_ms) <= INTRO_END_TOLERANCE_MS
-        and abs(titles_s * 1000 - (end_ms - start_ms)) <= INTRO_END_TOLERANCE_MS
+        and abs(titles_s * 1000 - (end_ms - start_ms)) <= LISTED_LENGTH_TOLERANCE_MS
     ]
     alike = max(([at for at in near if abs(at - end) <= PIECE_END_TOLERANCE_S] for end in near), key=len, default=[])
     return (start_ms, round(float(np.median(alike)) * 1000)) if len(alike) >= MIN_SEASON_OPENINGS else None

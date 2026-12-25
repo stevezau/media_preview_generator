@@ -64,6 +64,7 @@ from .credits.frames import gpu_failure_lines, tail_length_s
 from .credits.textdet_helper import TextDetState, text_detection_state
 from .decide import (
     APP_PUBLISH_WHEN,
+    AUDIO_OR_SERVER,
     DECIDE_RULES,
     DECIDE_RULES_VERSION,
     HEARD_OVER_LISTED_REASON,
@@ -271,9 +272,7 @@ _STORED_LOOKUPS = ("ok", "no_data")
 _CHAPTERS_AND_SERVERS = frozenset({Source.CHAPTERS.value, *(s.value for s in SERVER_SOURCES)})
 # An intro season audio decided alone (with the previous season's hint, or beside agreeing server markers): an online
 # answer may still disagree and send it to review, so the sources keep being asked on their schedule.
-_SEASON_AUDIO_AND_SERVERS = frozenset(
-    {Source.SEASON_AUDIO.value, Source.SEASON_AUDIO_PREVIOUS.value, *(s.value for s in SERVER_SOURCES)}
-)
+_SEASON_AUDIO_AND_SERVERS = frozenset(s.value for s in AUDIO_OR_SERVER)
 # Plex and Emby can't tell our markers from their own, and Plex shows one marker set per item across its versions, so
 # their markers are never read back from an item we published to. Jellyfin's reader leaves ours out itself.
 _ITEM_WIDE_MARKERS = frozenset({ServerType.PLEX, ServerType.EMBY})
