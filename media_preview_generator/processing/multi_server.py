@@ -155,6 +155,8 @@ class PublisherResult:
     frame_source: str = "extracted"  # one of: "extracted", "cache_hit", "output_existed"
     artifacts: dict = field(default_factory=dict)
     plex_refresh_requested: bool = False
+    # The server's preview folder can't be used; ``message`` says why.
+    folder_unusable: bool = False
 
 
 @dataclass
@@ -1215,8 +1217,9 @@ def _aggregate_status(results: list[PublisherResult]) -> MultiServerStatus:
     return MultiServerStatus.SKIPPED
 
 
-def _with_folder_reasons(message: str, unusable: list[PublisherResult]) -> str:
+def _with_folder_reasons(message: str, results: list[PublisherResult]) -> str:
     """Put why a server's folder can't be used on the file's own row, which shows no per-server messages."""
+    unusable = [r for r in results if r.folder_unusable]
     if not unusable:
         return message
     return " ".join([f"{message}.", *(f"{r.server_name}: {r.message}" for r in unusable)])
@@ -1843,7 +1846,14 @@ def _process_canonical_path_previews(
         if problem := adapter.destination_problem(server):
             logger.warning("{}: {} (file: {})", server.name, problem, canonical_path)
             unusable.append(
-                PublisherResult(server.id, server.name, adapter.name, PublisherStatus.FAILED, message=problem)
+                PublisherResult(
+                    server.id,
+                    server.name,
+                    adapter.name,
+                    PublisherStatus.FAILED,
+                    message=problem,
+                    folder_unusable=True,
+                )
             )
         else:
             usable.append((server, adapter, hint))
@@ -2739,5 +2749,7 @@ def process_canonical_path(
     elif changed:
         rewritten = "Previews and chapter thumbnails ready"
     if rewritten is not None:
-        result.message = with_cut_short_note(rewritten, result.status, result.cut_short_s)
+        result.message = _with_folder_reasons(
+            with_cut_short_note(rewritten, result.status, result.cut_short_s), result.publishers
+        )
     return result

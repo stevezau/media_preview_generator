@@ -1,5 +1,7 @@
 """Chapter details survive file persistence and retry aggregation."""
 
+from pathlib import Path
+
 import pytest
 
 from media_preview_generator.jobs.orchestrator import (
@@ -22,6 +24,7 @@ from media_preview_generator.processing.retry_queue import publisher_needs_retry
 from media_preview_generator.servers import ServerRegistry
 from media_preview_generator.web.jobs import JobManager
 from media_preview_generator.web.routes.job_runner import _chapter_completion_warning
+from tests.helpers.generate_images import generate_images_result
 
 
 @pytest.mark.parametrize(
@@ -222,6 +225,47 @@ def test_existing_bif_with_no_chapter_output_is_not_counted_as_generated(
     assert publisher_needs_retry(publisher) is (chapter_status == "waiting")
     warning = _chapter_completion_warning(merge_chain_publishers_best_per_path(stored), include_pending=True)
     assert bool(warning) is (chapter_status != "none")
+
+
+def test_the_files_message_still_names_an_unusable_folder_after_the_chapter_step(tmp_path, mock_config, monkeypatch):
+    source = tmp_path / "movie.mkv"
+    source.write_bytes(b"stable video bytes")
+    plex_folder = tmp_path / "plex"
+    servers = [
+        {
+            "id": server_id,
+            "type": "plex",
+            "name": name,
+            "enabled": True,
+            "url": "http://plex.invalid",
+            "auth": {"token": "test"},
+            "libraries": [{"id": "1", "name": "Movies", "remote_paths": [str(tmp_path)], "enabled": True}],
+            "output": {"adapter": "plex_bundle", "plex_config_folder": folder, "chapter_thumbnails": bool(folder)},
+        }
+        for server_id, name, folder in [("good", "Plex", str(plex_folder)), ("bad", "Other Plex", "")]
+    ]
+    (plex_folder / "Media" / "localhost").mkdir(parents=True)
+    plan = ChapterPlan(
+        None,
+        str(source),
+        get_source_fingerprint(source),
+        tmp_path / "Chapters",
+        {},
+        outcome=ChapterOutcome("failed", message="Chapter metadata result"),
+    )
+    monkeypatch.setattr("media_preview_generator.processing.chapters.prepare_chapters", lambda *_a, **_kw: plan)
+
+    def one_frame(_video, output_folder, *_args, **_kwargs):
+        (Path(output_folder) / "00000.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+        return generate_images_result(1)
+
+    monkeypatch.setattr("media_preview_generator.processing.multi_server.generate_images", one_frame)
+
+    result = process_canonical_path(str(source), ServerRegistry.from_settings(servers), mock_config)
+
+    unusable = next(row for row in result.publishers if row.server_id == "bad")
+    assert unusable.status is PublisherStatus.FAILED
+    assert result.message == f"Previews ready; chapter thumbnails incomplete. Other Plex: {unusable.message}"
 
 
 def test_chapter_artifacts_survive_serialization_and_jsonl(tmp_path):
