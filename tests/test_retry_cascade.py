@@ -114,7 +114,8 @@ class TestClassifyCpuFallbackReason:
         assert reason == "hardware accelerator runtime error"
 
     @pytest.mark.parametrize(
-        ("returncode", "name"), [(-9, "SIGKILL"), (-11, "SIGSEGV"), (137, "SIGKILL"), (143, "SIGTERM")]
+        ("returncode", "name"),
+        [(-9, "SIGKILL"), (-11, "SIGSEGV"), (137, "SIGKILL"), (139, "SIGSEGV"), (143, "SIGTERM")],
     )
     def test_signal_kill_names_the_signal(self, predicates, returncode, name):
         """Negative from Python, 128+n from a shell."""

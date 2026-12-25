@@ -2409,7 +2409,7 @@ def process_canonical_path(
     if not enabled:
         return _process_canonical_path_previews(canonical_path, registry, config, **options)
 
-    from ..servers.plex_chapters import ChapterError
+    from ..servers.plex_chapters import ChapterCode, ChapterError
     from .chapters import (
         ChapterOutcome,
         ChapterPlan,
@@ -2432,7 +2432,7 @@ def process_canonical_path(
         try:
             return [(item_id, read(item_id))]
         except ChapterError as exc:
-            if exc.code != "several_items" or item_id is not None:
+            if exc.code != ChapterCode.SEVERAL_ITEMS or item_id is not None:
                 raise
             item_ids = cast("PlexServer", server).items_holding_file(path)
             if not item_ids:

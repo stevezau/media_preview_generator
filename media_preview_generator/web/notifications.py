@@ -191,8 +191,7 @@ def _build_vulkan_software_fallback_notification() -> dict[str, Any] | None:
     that GPU and the cause. Otherwise (no GPU known to fail) it keeps the general Dolby Vision text from
     ``api_vulkan._get_vulkan_info``.
     """
-    # Deferred import to avoid circular import (api_vulkan imports from
-    # the gpu package, which imports loguru, which... keep it lazy).
+    # Imported here: the routes package loads every web route module, which this module doesn't otherwise need.
     from .routes.api_vulkan import _get_vulkan_info
 
     info = _get_vulkan_info()

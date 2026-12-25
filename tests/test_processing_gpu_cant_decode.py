@@ -31,18 +31,20 @@ from media_preview_generator.processing.generator import (
     gpu_lacks_the_format,
 )
 from media_preview_generator.processing.hwaccel import hwaccel_decode_args
-from tests.test_processing_partial_output import (
+from tests.helpers.ffmpeg_runs import (
     EXPECTED,
     FFMPEG_SIGNALLED,
+    LEFT_ALONE_EXIT,
     RAW_SIGSEGV,
     RAW_SIGTERM,
     STALL_KILLED,
+    _fake_ffmpeg,
     _job_logged,
+    _runner,
     _warned,
     assert_failed,
     assert_handed_to_cpu,
     assert_published,
-    run,  # noqa: F401  (fixture)
 )
 
 # What the decoder prints for one packet (production, jellyfin-ffmpeg 8.1.3 on NVIDIA; identical on FFmpeg 8.0.1).
@@ -74,7 +76,6 @@ INPUT_DUMP = [
     "Stream mapping:",
     "Stream #0:0 -> #0:0 (av1 (native) -> mjpeg (native))",
 ]
-LEFT_ALONE_EXIT = 69  # what FFmpeg ends with once it has failed every packet of the file
 
 # (worker GPU, device, the hwaccel FFmpeg names in its lines)
 GPU_DECODE = [
@@ -87,51 +88,6 @@ RUNNER_GPU_DECODE = [
     *GPU_DECODE,
     pytest.param("APPLE", None, "videotoolbox", id="APPLE"),
 ]
-
-
-def _runner(tmp_path, mock_config, gpu, device, **overrides):
-    kwargs = dict(
-        video_file=str(tmp_path / "movie.mkv"),
-        output_folder=str(tmp_path / "frames"),
-        gpu=gpu,
-        gpu_device_path=device,
-        config=mock_config,
-        progress_callback=None,
-        ffmpeg_threads_override=None,
-        cancel_check=None,
-        path_kind="sdr",
-        libplacebo_vf=None,
-        base_scale="scale=w=320:h=240:force_original_aspect_ratio=decrease",
-        fps_filter="fps=fps=0.1:round=up:start_time=0",
-        hdr10_zscale_chain="",
-    )
-    return create_ffmpeg_runner(**{**kwargs, **overrides})
-
-
-def _fake_ffmpeg(stderr_lines: list[str], procs: list, exit_code: int = LEFT_ALONE_EXIT):
-    """A ``Popen`` whose process prints ``stderr_lines``, runs for two polls, then exits ``exit_code`` unless
-    terminated."""
-
-    def popen(args, **kwargs):
-        kwargs["stderr"].write("\n".join(stderr_lines) + "\n")
-        kwargs["stderr"].flush()
-        proc = MagicMock(pid=4242, returncode=None)
-        polls_left = iter([None, None])
-
-        def poll():
-            if proc.returncode is None and next(polls_left, "exited") == "exited":
-                proc.returncode = exit_code
-            return proc.returncode
-
-        def terminate():
-            proc.returncode = FFMPEG_SIGNALLED  # FFmpeg's own exit code after a SIGTERM it handled
-
-        proc.poll.side_effect = poll
-        proc.terminate.side_effect = terminate
-        procs.append(proc)
-        return proc
-
-    return popen
 
 
 def _run_once(tmp_path, mock_config, gpu, device, stderr_lines):
@@ -224,17 +180,17 @@ class TestTheHandOff:
 
     @pytest.mark.parametrize(("gpu", "device", "hwaccel"), GPU_DECODE)
     @pytest.mark.parametrize("rc", [FFMPEG_SIGNALLED, RAW_SIGTERM, STALL_KILLED], ids=["255", "raw-sigterm", "killed"])
-    def test_hands_off_as_an_unsupported_codec(self, run, gpu, device, hwaccel, rc):  # noqa: F811
-        outcome = run([self._stopped(rc, hwaccel)], gpu=gpu)
+    def test_hands_off_as_an_unsupported_codec(self, ffmpeg_run, gpu, device, hwaccel, rc):
+        outcome = ffmpeg_run([self._stopped(rc, hwaccel)], gpu=gpu)
 
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == "codec"
         assert "GPU can't decode" in str(outcome.result)
         assert "codec" in gpu_fallback_announcement(outcome.result.kind, "movie.mkv")
 
-    def test_the_fast_pass_is_not_repeated_with_full_decode(self, run):  # noqa: F811
+    def test_the_fast_pass_is_not_repeated_with_full_decode(self, ffmpeg_run):
         """The decoder can't decode on this GPU with or without keyframe-only decode."""
-        outcome = run([self._stopped(), (0, EXPECTED)], gpu="NVIDIA", keyframe_gap=1.0)
+        outcome = ffmpeg_run([self._stopped(), (0, EXPECTED)], gpu="NVIDIA", keyframe_gap=1.0)
 
         assert_handed_to_cpu(outcome)
         assert [c["use_skip"] for c in outcome.calls] == [True]
@@ -246,20 +202,20 @@ class TestTheHandOff:
         assert _was_interrupted(rc, []) is True
 
     @pytest.mark.parametrize("gpu", ["AMD", "INTEL"])
-    def test_dolby_vision_still_gets_its_software_decode_tier(self, run, gpu):  # noqa: F811
+    def test_dolby_vision_still_gets_its_software_decode_tier(self, ffmpeg_run, gpu):
         """As after the full walk's exit 69: the software-decode libplacebo tier runs on the same worker."""
-        outcome = run([self._stopped(hwaccel="vaapi"), (0, EXPECTED)], gpu=gpu, dv5=True)
+        outcome = ffmpeg_run([self._stopped(hwaccel="vaapi"), (0, EXPECTED)], gpu=gpu, dv5=True)
 
         assert_published(outcome, EXPECTED)
         assert outcome.tiers == ["primary", "sw-libplacebo"]
 
-    def test_gpu_run_end_to_end_through_the_real_runner(self, run, tmp_path):  # noqa: F811
+    def test_gpu_run_end_to_end_through_the_real_runner(self, ffmpeg_run, tmp_path):
         procs: list[MagicMock] = []
         with patch(
             "media_preview_generator.processing.ffmpeg_runner.subprocess.Popen",
             side_effect=_fake_ffmpeg(INPUT_DUMP + _av1_block("cuda"), procs),
         ):
-            outcome = run([], gpu="NVIDIA", keyframe_gap=1.0, runner_factory=create_ffmpeg_runner)
+            outcome = ffmpeg_run([], gpu="NVIDIA", keyframe_gap=1.0, runner_factory=create_ffmpeg_runner)
 
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == "codec"
@@ -269,13 +225,13 @@ class TestTheHandOff:
         assert not any(line.startswith("ERROR|") for line in outcome.job_log), outcome.job_log
         assert not any("FFmpeg failed while extracting frames" in line for line in outcome.job_log), outcome.job_log
 
-    def test_cpu_run_end_to_end_fails_normally(self, run, tmp_path):  # noqa: F811
+    def test_cpu_run_end_to_end_fails_normally(self, ffmpeg_run, tmp_path):
         procs: list[MagicMock] = []
         with patch(
             "media_preview_generator.processing.ffmpeg_runner.subprocess.Popen",
             side_effect=_fake_ffmpeg(INPUT_DUMP + _av1_block("cuda"), procs),
         ):
-            outcome = run([], gpu=None, runner_factory=create_ffmpeg_runner)
+            outcome = ffmpeg_run([], gpu=None, runner_factory=create_ffmpeg_runner)
 
         assert_failed(outcome, LEFT_ALONE_EXIT)
         assert procs, "the CPU run happened"
@@ -310,8 +266,10 @@ class TestAGpuThatCantStartTheDecode:
     """
 
     @pytest.mark.parametrize("keyframe_gap", [2.0, None], ids=["keyframe-only", "full-decode"])
-    def test_hands_off_to_the_cpu_as_a_gpu_failure(self, run, keyframe_gap):  # noqa: F811
-        outcome = run([(EXTERNAL_LIBRARY_EXIT, 0, *GONE_GPU_STDERR)] * 2, gpu="NVIDIA", keyframe_gap=keyframe_gap)
+    def test_hands_off_to_the_cpu_as_a_gpu_failure(self, ffmpeg_run, keyframe_gap):
+        outcome = ffmpeg_run(
+            [(EXTERNAL_LIBRARY_EXIT, 0, *GONE_GPU_STDERR)] * 2, gpu="NVIDIA", keyframe_gap=keyframe_gap
+        )
 
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == "hwaccel"
@@ -344,15 +302,15 @@ class TestAProfileTheGpuLacks:
             ),
         ],
     )
-    def test_a_driver_failure_stays_a_hardware_accelerator_error(self, run, stderr):  # noqa: F811
-        outcome = run([(NVDEC_PROFILE_EXIT, 0, *stderr)], gpu="NVIDIA")
+    def test_a_driver_failure_stays_a_hardware_accelerator_error(self, ffmpeg_run, stderr):
+        outcome = ffmpeg_run([(NVDEC_PROFILE_EXIT, 0, *stderr)], gpu="NVIDIA")
 
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == "hwaccel"
 
-    def test_av1_the_gpu_cant_decode_stays_a_codec(self, run):  # noqa: F811
+    def test_av1_the_gpu_cant_decode_stays_a_codec(self, ffmpeg_run):
         # The AV1 block carries the same capabilities line ahead of its own verdict; a full walk ends in exit 69.
-        outcome = run([(LEFT_ALONE_EXIT, 0, *INPUT_DUMP, *_av1_block("cuda"))], gpu="NVIDIA")
+        outcome = ffmpeg_run([(LEFT_ALONE_EXIT, 0, *INPUT_DUMP, *_av1_block("cuda"))], gpu="NVIDIA")
 
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == "codec"
@@ -392,9 +350,9 @@ class TestACodecTheGpuHasNoDecoderFor:
     of retrying it on the CPU.
     """
 
-    def test_a_driver_failure_before_the_software_decode_stays_a_hardware_accelerator_error(self, run):  # noqa: F811
+    def test_a_driver_failure_before_the_software_decode_stays_a_hardware_accelerator_error(self, ffmpeg_run):
         # A decoder whose GPU set-up failed in the driver falls back to software too, and ends the same way.
-        outcome = run(
+        outcome = ffmpeg_run(
             [(SOFTWARE_FRAMES_EXIT, 0, *HEVC_HWACCEL_INIT_ONLY, *_frames_refused("scale_vaapi"))],
             gpu="INTEL",
         )
@@ -433,18 +391,18 @@ class TestACodecTheGpuHasNoDecoderFor:
             ),
         ],
     )
-    def test_frames_of_a_codec_the_gpu_decodes_are_refused_as_a_gpu_error(self, run, gpu, stream, scaler):  # noqa: F811
+    def test_frames_of_a_codec_the_gpu_decodes_are_refused_as_a_gpu_error(self, ffmpeg_run, gpu, stream, scaler):
         """The GPU decoded these frames, so the filter chain failed on the GPU (a 10-bit surface into an 8-bit chain):
         the hand-off says to check the GPU, and a node re-checks its GPU, rather than calling it a codec."""
-        outcome = run([(SOFTWARE_FRAMES_EXIT, 0, stream, *_frames_refused(scaler))], gpu=gpu)
+        outcome = ffmpeg_run([(SOFTWARE_FRAMES_EXIT, 0, stream, *_frames_refused(scaler))], gpu=gpu)
 
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == "hwaccel"
 
-    def test_a_driver_error_in_an_earlier_run_stays_a_hardware_accelerator_error(self, run):  # noqa: F811
+    def test_a_driver_error_in_an_earlier_run_stays_a_hardware_accelerator_error(self, ffmpeg_run):
         stream = "Stream #0:0: Video: msmpeg4v3 (msmpeg4) (MP43 / 0x3334504D), yuv420p, 640x360, 24 fps"
         driver_error = "[AVHWFramesContext @ 0x6470e4f1a2c0] Failed to create surface: 2 (resource allocation failed)."
-        outcome = run(
+        outcome = ffmpeg_run(
             [
                 (SOFTWARE_FRAMES_EXIT, 0, stream, driver_error, *_frames_refused("scale_vaapi")),
                 (SOFTWARE_FRAMES_EXIT, 0, stream, *_frames_refused("scale_vaapi")),
@@ -484,8 +442,8 @@ class TestAChromaFormatTheGpuDecoderLacks:
             pytest.param("NVIDIA", VP9_444_STREAM, "scale_cuda", id="vp9-444-on-nvdec"),
         ],
     )
-    def test_is_handed_to_the_cpu_as_a_codec_the_gpu_cant_decode(self, run, gpu, stream, scaler):  # noqa: F811
-        outcome = run([(SOFTWARE_FRAMES_EXIT, 0, stream, *_frames_refused(scaler))], gpu=gpu)
+    def test_is_handed_to_the_cpu_as_a_codec_the_gpu_cant_decode(self, ffmpeg_run, gpu, stream, scaler):
+        outcome = ffmpeg_run([(SOFTWARE_FRAMES_EXIT, 0, stream, *_frames_refused(scaler))], gpu=gpu)
 
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == "codec"
@@ -508,9 +466,9 @@ class TestAChromaFormatTheGpuDecoderLacks:
             ),
         ],
     )
-    def test_the_same_codec_in_4_2_0_is_still_refused_as_a_gpu_error(self, run, gpu, stream, scaler):  # noqa: F811
+    def test_the_same_codec_in_4_2_0_is_still_refused_as_a_gpu_error(self, ffmpeg_run, gpu, stream, scaler):
         """The GPU decodes these, so its filters failed on frames it decoded, as for H.264 above."""
-        outcome = run([(SOFTWARE_FRAMES_EXIT, 0, stream, *_frames_refused(scaler))], gpu=gpu)
+        outcome = ffmpeg_run([(SOFTWARE_FRAMES_EXIT, 0, stream, *_frames_refused(scaler))], gpu=gpu)
 
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == "hwaccel"
@@ -604,16 +562,16 @@ class TestAFormatAWorkingGpuMayLack:
         ]
         assert gpu_lacks_the_format(lines, lines) is False
 
-    def test_a_run_stopped_at_the_verdict_names_the_format_the_gpu_lacks(self, run):  # noqa: F811
+    def test_a_run_stopped_at_the_verdict_names_the_format_the_gpu_lacks(self, ffmpeg_run):
         stopped = (FFMPEG_SIGNALLED, 0, *INPUT_DUMP, *_av1_block("cuda"), ffmpeg_runner.GPU_CANT_DECODE_LINE)
-        outcome = run([stopped], gpu="NVIDIA")
+        outcome = ffmpeg_run([stopped], gpu="NVIDIA")
 
         assert_handed_to_cpu(outcome)
         assert GPU_LACKS_FORMAT in str(outcome.result), outcome.result
 
-    def test_the_simpler_chains_retry_names_the_format_the_gpu_lacks_too(self, run):  # noqa: F811
+    def test_the_simpler_chains_retry_names_the_format_the_gpu_lacks_too(self, ffmpeg_run):
         stopped = (FFMPEG_SIGNALLED, 0, *INPUT_DUMP, *_av1_block("cuda"), ffmpeg_runner.GPU_CANT_DECODE_LINE)
-        outcome = run([(RAW_SIGSEGV, 0), stopped], gpu="NVIDIA", dv5=True)
+        outcome = ffmpeg_run([(RAW_SIGSEGV, 0), stopped], gpu="NVIDIA", dv5=True)
 
         assert outcome.tiers == ["primary", "dv-safe"]
         assert_handed_to_cpu(outcome)
@@ -644,7 +602,7 @@ class TestAFormatAWorkingGpuMayLack:
         )
         assert gpu_lacks_the_format(lines, lines) is True
 
-    def test_an_8_bit_h264_the_driver_says_it_lacks_is_still_handed_off_as_the_gpus_fault(self, run):  # noqa: F811
+    def test_an_8_bit_h264_the_driver_says_it_lacks_is_still_handed_off_as_the_gpus_fault(self, ffmpeg_run):
         stderr = _verdict_then_frames_refused(
             "h264 (High), yuv420p(tv, progressive), 1920x1080, 23.98 fps",
             "h264",
@@ -655,7 +613,7 @@ class TestAFormatAWorkingGpuMayLack:
             "media_preview_generator.processing.ffmpeg_runner.subprocess.Popen",
             side_effect=_fake_ffmpeg(stderr, [], exit_code=SOFTWARE_FRAMES_EXIT),
         ):
-            outcome = run([], gpu="INTEL", keyframe_gap=1.0, runner_factory=create_ffmpeg_runner)
+            outcome = ffmpeg_run([], gpu="INTEL", keyframe_gap=1.0, runner_factory=create_ffmpeg_runner)
 
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == "codec"
@@ -673,7 +631,7 @@ class TestAGpuWithoutTheDecoderIsAQuietHandOff:
     """
 
     @staticmethod
-    def _run_real(run, stderr: list[str], gpu: str = "NVIDIA"):  # noqa: F811
+    def _run_real(run, stderr: list[str], gpu: str = "NVIDIA"):
         procs: list[MagicMock] = []
         with patch(
             "media_preview_generator.processing.ffmpeg_runner.subprocess.Popen",
@@ -697,8 +655,8 @@ class TestAGpuWithoutTheDecoderIsAQuietHandOff:
             *VERDICT_THEN_FRAMES_REFUSED,
         ],
     )
-    def test_one_gpu_run_and_no_error_before_the_cpu_takes_it(self, run, gpu, stderr):  # noqa: F811
-        outcome, procs, records = self._run_real(run, stderr, gpu)
+    def test_one_gpu_run_and_no_error_before_the_cpu_takes_it(self, ffmpeg_run, gpu, stderr):
+        outcome, procs, records = self._run_real(ffmpeg_run, stderr, gpu)
 
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == "codec"
@@ -740,8 +698,8 @@ class TestAGpuWithoutTheDecoderIsAQuietHandOff:
             ),
         ],
     )
-    def test_a_gpu_failure_still_says_so_and_gets_its_full_frame_rerun(self, run, stderr):  # noqa: F811
-        outcome, procs, records = self._run_real(run, stderr)
+    def test_a_gpu_failure_still_says_so_and_gets_its_full_frame_rerun(self, ffmpeg_run, stderr):
+        outcome, procs, records = self._run_real(ffmpeg_run, stderr)
 
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == "hwaccel"
@@ -749,7 +707,7 @@ class TestAGpuWithoutTheDecoderIsAQuietHandOff:
         assert any(line.startswith("INFO|FFmpeg failed while extracting frames") for line in records), records
         assert not any("The GPU can't decode the video of" in line for line in records), records
 
-    def test_a_driver_error_besides_the_decoders_verdict_still_says_so(self, run):  # noqa: F811
+    def test_a_driver_error_besides_the_decoders_verdict_still_says_so(self, ffmpeg_run):
         # Only FFmpeg's generic set-up line gives way to the verdict; a driver error of its own keeps the run noisy.
         stderr = [
             *VP8_ON_PASCAL[:3],
@@ -757,7 +715,7 @@ class TestAGpuWithoutTheDecoderIsAQuietHandOff:
             *VP8_ON_PASCAL[3:],
         ]
 
-        outcome, procs, records = self._run_real(run, stderr)
+        outcome, procs, records = self._run_real(ffmpeg_run, stderr)
 
         assert_handed_to_cpu(outcome)
         assert len(procs) == 2
@@ -841,13 +799,13 @@ class TestTheHandOffJudgesTheDecoderTheRunAskedFor:
     def test_frames_a_run_decoded_in_software_on_purpose_are_refused_by_the_gpu_filters(self):
         """No GPU decoder was asked for, so the GPU can't have lacked one: the hand-off says to check the GPU, not that
         it can't decode the codec."""
-        from media_preview_generator.processing.generator import _gpu_hand_off
+        from media_preview_generator.processing.generator import gpu_hand_off
 
         stderr = [
             *_stream("hevc (Main 10)", "yuv420p10le(tv, bt2020nc), 3840x2160, 23.98 fps"),
             *_frames_refused("hwupload"),
         ]
-        assert _gpu_hand_off(SOFTWARE_FRAMES_EXIT, stderr, stderr, stopped_part_way=False, hwaccel=None) == (
+        assert gpu_hand_off(SOFTWARE_FRAMES_EXIT, stderr, stderr, stopped_part_way=False, hwaccel=None) == (
             "hwaccel",
             "the GPU's filters couldn't take the decoded frames",
         )
@@ -860,8 +818,8 @@ class TestGreyscaleH264OnNvdecGoesToTheCpu:
     """NVDEC decodes H.264 greyscale (4:0:0) into coloured stripes and FFmpeg reports success (a Quadro P5000 and a
     TITAN RTX). MediaInfo reads the format before FFmpeg runs, so the file goes to the CPU without a GPU run."""
 
-    def test_the_cpu_makes_its_thumbnails_and_the_gpu_never_runs(self, run):  # noqa: F811
-        outcome = run([(0, EXPECTED)], gpu="NVIDIA", track_fields=GREY_H264)
+    def test_the_cpu_makes_its_thumbnails_and_the_gpu_never_runs(self, ffmpeg_run):
+        outcome = ffmpeg_run([(0, EXPECTED)], gpu="NVIDIA", track_fields=GREY_H264)
 
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == "codec"
@@ -879,8 +837,8 @@ class TestGreyscaleH264OnNvdecGoesToTheCpu:
             pytest.param("NVIDIA", {"format": "AVC", "color_space": "YUV"}, id="colour-h264"),
         ],
     )
-    def test_everything_else_keeps_its_run(self, run, gpu, fields):  # noqa: F811
-        outcome = run([(0, EXPECTED)], gpu=gpu, track_fields=fields)
+    def test_everything_else_keeps_its_run(self, ffmpeg_run, gpu, fields):
+        outcome = ffmpeg_run([(0, EXPECTED)], gpu=gpu, track_fields=fields)
 
         assert_published(outcome, EXPECTED)
         assert len(outcome.calls) == 1
@@ -929,8 +887,8 @@ class TestThumbnailsTheGpuDecodedWithoutColour:
             pytest.param("INTEL", SDR_LOST_COLOUR, id="any-gpu-decoder"),
         ],
     )
-    def test_green_only_thumbnails_go_to_the_cpu(self, run, gpu, picture):  # noqa: F811
-        outcome = run([], gpu=gpu, duration_s=50, runner_factory=_thumbnail_runner([picture] * 5))
+    def test_green_only_thumbnails_go_to_the_cpu(self, ffmpeg_run, gpu, picture):
+        outcome = ffmpeg_run([], gpu=gpu, duration_s=50, runner_factory=_thumbnail_runner([picture] * 5))
 
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == "codec"
@@ -949,12 +907,12 @@ class TestThumbnailsTheGpuDecodedWithoutColour:
             ),
         ],
     )
-    def test_real_green_footage_is_published(self, run, pictures):  # noqa: F811
-        outcome = run([], gpu="NVIDIA", duration_s=50, runner_factory=_thumbnail_runner(pictures))
+    def test_real_green_footage_is_published(self, ffmpeg_run, pictures):
+        outcome = ffmpeg_run([], gpu="NVIDIA", duration_s=50, runner_factory=_thumbnail_runner(pictures))
 
         assert_published(outcome, 5)
 
-    def test_the_cpu_run_publishes_what_it_decoded(self, run):  # noqa: F811
-        outcome = run([], gpu=None, duration_s=50, runner_factory=_thumbnail_runner([SDR_LOST_COLOUR] * 5))
+    def test_the_cpu_run_publishes_what_it_decoded(self, ffmpeg_run):
+        outcome = ffmpeg_run([], gpu=None, duration_s=50, runner_factory=_thumbnail_runner([SDR_LOST_COLOUR] * 5))
 
         assert_published(outcome, 5)

@@ -19,7 +19,7 @@ from media_preview_generator.processing.generator import (
     _video_details_from_ffprobe,
     display_turn,
 )
-from tests import test_processing_partial_output as cascade
+from tests.helpers import ffmpeg_runs
 
 TURNED = "\n00000000:            0      -65536           0\n00000001:        65536           0           0\n" + (
     "00000002:            0           0  1073741824\n"
@@ -124,10 +124,10 @@ def test_a_preview_passes_its_ffmpeg_to_every_probe(mock_config, tmp_path):
     """A clip whose frames stop early, so the end-of-file probe runs too."""
     out = tmp_path / "frames"
     out.mkdir()
-    mock_config.plex_bif_frame_interval = cascade.INTERVAL_S
+    mock_config.plex_bif_frame_interval = ffmpeg_runs.INTERVAL_S
     mock_config.ffmpeg_path = "/opt/its-own/ffmpeg"
-    track = MagicMock(hdr_format=None, transfer_characteristics=None, duration=cascade.DURATION_S * 1000)
-    attempts = [(0, cascade.EXPECTED // 2)] * 2
+    track = MagicMock(hdr_format=None, transfer_characteristics=None, duration=ffmpeg_runs.DURATION_S * 1000)
+    attempts = [(0, ffmpeg_runs.EXPECTED // 2)] * 2
     with (
         patch.object(generator, "read_media_info", return_value=MagicMock(video_tracks=[track])) as details,
         patch.object(generator, "display_turn", return_value=None) as turn,
@@ -135,7 +135,7 @@ def test_a_preview_passes_its_ffmpeg_to_every_probe(mock_config, tmp_path):
         patch.object(generator, "_probe_video_end_seconds", return_value=None) as end,
         patch(
             "media_preview_generator.processing.ffmpeg_runner.create_ffmpeg_runner",
-            cascade._ffmpeg_script(attempts, str(out), []),
+            ffmpeg_runs._ffmpeg_script(attempts, str(out), []),
         ),
     ):
         generator.generate_images("/m/v.mkv", str(out), "NVIDIA", "cuda:0", mock_config)

@@ -25,6 +25,7 @@ from media_preview_generator.servers import (
     ServerType,
     WebhookEvent,
 )
+from tests.helpers.skips import posix_not_root
 
 _DEFAULT_AUTH = {"method": "quick_connect", "access_token": "tok", "user_id": "u"}
 _SENTINEL = object()
@@ -323,19 +324,6 @@ class TestListItems:
         params = req.call_args.kwargs.get("params", {})
         assert params.get("Limit") == _LIST_ITEMS_PAGE_SIZE
 
-    def test_first_page_failure_swallowed_and_library_skipped(self, jelly):
-        """An exception on the FIRST request is a whole-library outage:
-        log a warning, yield nothing, return cleanly. Matches the
-        pre-pagination behaviour ``_shared.py:list_canonical_paths``
-        already handles by ``continue``-ing to the next library."""
-        with (
-            patch.object(JellyfinServer, "_request", side_effect=RuntimeError("server down")) as req,
-            patch("media_preview_generator.servers._embyish.time.sleep") as mock_sleep,
-        ):
-            items = list(jelly.list_items("lib-1"))
-        assert items == []
-        assert req.call_count == mock_sleep.call_count + 1  # every attempt but the last backs off first
-
     def test_list_items_keeps_extended_timeout_on_retries(self, jelly):
         """A cold ``/Items`` query on a very large library outlasts the default request timeout, because Jellyfin
         walks the whole library before paging. Every attempt must carry the longer timeout, or a retry gives up
@@ -434,17 +422,9 @@ class TestListItems:
         )
 
     def test_first_page_gives_up_after_max_retries(self, jelly):
-        """If every attempt fails, the existing first-page contract still
-        applies — log a warning, yield no items, return cleanly. The
-        caller in ``_shared.py:list_canonical_paths`` treats this as a
-        whole-library outage and skips to the next library; the
-        job-status propagation fix surfaces it as an amber warning
-        badge at the job level.
+        """When every attempt fails the listing raises, so the job names the library instead of passing it off as empty.
 
-        Pins the retry budget EXACTLY (not ``>= 3``) so a future
-        ``_LIST_ITEMS_MAX_ATTEMPTS = 50`` change has to update this
-        test explicitly. Bug-blind would let a silent budget
-        inflation ship.
+        The retry budget is pinned exactly, so a change to ``_LIST_ITEMS_MAX_ATTEMPTS`` has to be made here too.
         """
         import requests as _requests
 
@@ -460,9 +440,9 @@ class TestListItems:
             patch.object(JellyfinServer, "_request", side_effect=_always_fails),
             patch("media_preview_generator.servers._embyish.time.sleep"),
         ):
-            items = list(jelly.list_items("lib-1"))
+            with pytest.raises(_requests.exceptions.ReadTimeout):
+                list(jelly.list_items("lib-1"))
 
-        assert items == []
         assert len(attempts) == _LIST_ITEMS_MAX_ATTEMPTS, (
             f"Expected exactly _LIST_ITEMS_MAX_ATTEMPTS={_LIST_ITEMS_MAX_ATTEMPTS} attempts; "
             f"got {len(attempts)}. Pin the budget exactly so a silent inflation can't ship."
@@ -2416,10 +2396,7 @@ class TestOffMediaReadiness:
         _section, check = self._find_check(payload, "config_folder_writable")
         assert check is None
 
-    @pytest.mark.skipif(
-        hasattr(os, "geteuid") and os.geteuid() == 0,
-        reason="root bypasses filesystem write permission checks (os.access W_OK always True)",
-    )
+    @posix_not_root
     def test_config_folder_read_only_mount_is_critical(self, tmp_path, wire):
         """A :ro Docker mount is the most common real failure for this feature —
         the probe must catch it as read-only/critical without a test write."""

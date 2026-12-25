@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import sys
 import threading
 import time
@@ -15,6 +14,7 @@ from loguru import logger
 from media_preview_generator.markers.credits import textdet_helper
 from media_preview_generator.nodes.server import info, nodelog
 from media_preview_generator.nodes.temp_problem import TempProblem
+from tests.helpers.skips import posix_not_root
 
 # ``block()`` asks FFmpeg for its version on first use; no test here may start the host's. The fixture stubs that, and
 # the tests of the real one call it through the name bound here.
@@ -374,7 +374,7 @@ class TestTempFolderInTheNodesLog:
         monkeypatch.setattr(info, "probe_temp_folder", lambda root: next(answers))
         return info.WorkerInfo(temp_root=str(tmp_path), recheck_s=3600, detect=list)
 
-    @pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a 0500 folder")
+    @posix_not_root
     def test_a_temp_folder_the_node_cant_write_is_named_at_start(self, tmp_path, lines):
         temp_root = tmp_path / "scratch"
         temp_root.mkdir()

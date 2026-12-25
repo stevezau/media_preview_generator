@@ -2092,12 +2092,6 @@ class WorkerPool:
         total_duration: float,
         speed: str | None = None,
         remaining_time: float | None = None,
-        frame: int = 0,
-        fps: float = 0,
-        q: float = 0,
-        size: int = 0,
-        time_str: str = "00:00:00.00",
-        bitrate: float = 0,
         media_file: str | None = None,
     ) -> None:
         """Update worker progress data from callback.

@@ -23,6 +23,10 @@ from tests.helpers.ram_temp import ram_temp_root
 from tests.helpers.vcr_scrub import _scrub_request_uri, _scrub_response_body
 from tests.module_app import module_flask_app, shared_flask_app  # noqa: F401
 
+# Their bare asserts keep pytest's value output. The fixtures below import them inside their bodies: the Windows job
+# loads this file, and the FFmpeg harness names signals Windows doesn't have.
+pytest.register_assert_rewrite("tests.helpers.chapters", "tests.helpers.ffmpeg_runs")
+
 # ---------------------------------------------------------------------------
 # tmp_path and pytest's own base temp dir default to /tmp. The suite's
 # sqlite-heavy fixtures fsync a few thousand times, so a /tmp on a slow disk
@@ -542,6 +546,45 @@ def mock_config(tmp_path):
         routing_rules={"dolby_vision": False, "hdr": False},  # tests that route files switch rules on
         working_tmp_folder=str(tmp_path / "tmp"),
     )
+
+
+@pytest.fixture
+def mock_config_for_processing(mock_config, tmp_path):
+    """``mock_config`` with a working folder under ``tmp_path``."""
+    mock_config.working_tmp_folder = str(tmp_path / "tmp")
+    return mock_config
+
+
+@pytest.fixture
+def ffmpeg_run(mock_config, tmp_path):
+    """Preview one file with FFmpeg replaced by a script of attempts; see ``tests/helpers/ffmpeg_runs.py``."""
+    from tests.helpers.ffmpeg_runs import make_ffmpeg_run
+
+    return make_ffmpeg_run(mock_config, tmp_path)
+
+
+@pytest.fixture
+def chapter_config():
+    """The settings a chapter run reads."""
+    from tests.helpers.chapters import make_chapter_config
+
+    return make_chapter_config()
+
+
+@pytest.fixture
+def chapter_plan(tmp_path):
+    """A prepared two-chapter plan for a stable file."""
+    from tests.helpers.chapters import make_chapter_plan
+
+    return make_chapter_plan(tmp_path)
+
+
+@pytest.fixture
+def chapter_extraction(monkeypatch):
+    """``(extract, register)``: the mocks standing in for the frame grab and the Plex registration."""
+    from tests.helpers.chapters import make_chapter_extraction
+
+    return make_chapter_extraction(monkeypatch)
 
 
 @pytest.fixture(scope="session")

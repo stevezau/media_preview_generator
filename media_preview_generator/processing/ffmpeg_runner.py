@@ -1,25 +1,14 @@
-"""FFmpeg subprocess runner factory for the per-file thumbnail pipeline.
+"""FFmpeg subprocess runner for the per-file thumbnail pipeline and the chapter grabs.
 
-This module owns the work that ``_run_ffmpeg`` used to do inside a
-nested closure in :func:`generator.generate_images` — building
-the FFmpeg argv, selecting the vendor-specific filter chain, invoking
-the subprocess, streaming progress to the caller's callback, detecting
-stalls, and diagnosing non-zero exit codes.
-
-The public entry point is :func:`create_ffmpeg_runner`, a factory that
-captures all the configuration state for ONE media file and returns a
-callable with the same signature as the original nested
-``_run_ffmpeg``:
+:func:`create_ffmpeg_runner` captures the settings for one media file and returns a callable that runs FFmpeg
+once: it builds the command and filter chain, follows the progress lines, stops a stalled or cancelled run and
+reports why a run failed::
 
     run = create_ffmpeg_runner(video_file=..., output_folder=..., ...)
-    rc, seconds, speed, stderr_lines = run(
-        use_skip=True, init_vulkan=use_libplacebo
-    )
+    rc, seconds, speed, stderr_lines = run(use_skip=True, init_vulkan=use_libplacebo)
 
-Keeping the factory-function shape (rather than a class) means the
-call sites in ``generate_images``' retry cascade don't need to change
-— every ``_run_ffmpeg(...)`` call becomes ``run(...)``.  The
-``-hwaccel`` decode arguments come from ``processing/hwaccel.py``.
+``generator.generate_images`` calls it once per tier of its retry cascade. The ``-hwaccel`` decode arguments come
+from ``processing/hwaccel.py``.
 """
 
 from __future__ import annotations
@@ -49,6 +38,7 @@ from ..utils import (
     scratch_dir,
     working_folder_hint,
 )
+from .exit_signals import signal_name
 from .filter_chain import (
     DV5_PATH_APPLE_VIDEOTOOLBOX,
     DV5_PATH_INTEL_OPENCL,
@@ -62,7 +52,7 @@ if TYPE_CHECKING:
     from ..config import Config
 
 # Added to the stderr lines a run returns when the stall watchdog stopped it: the exit code (-9) alone reads like an OOM
-# kill, and the retry cascade words its CPU hand-off by the real cause (``generator._gpu_hand_off``).
+# kill, and the retry cascade words its CPU hand-off by the real cause (``generator.gpu_hand_off``).
 STALL_WATCHDOG_LINE = "[media_preview_generator] FFmpeg stopped making progress and was stopped by the stall watchdog"
 ACTIVE_TIMEOUT_LINE = "[media_preview_generator] FFmpeg exceeded its active attempt time limit"
 PROCESS_EXIT_PENDING_LINE = "[media_preview_generator] FFmpeg did not exit after termination; cleanup is pending"
@@ -118,7 +108,7 @@ def has_hevc_parameter_failure(lines: list[str]) -> bool:
 
 
 # Added to the stderr lines of a GPU run stopped at the decoder's own verdict that it can't decode the file on this
-# GPU; the retry cascade hands the file to the CPU as an unsupported codec (``generator._gpu_hand_off``).
+# GPU; the retry cascade hands the file to the CPU as an unsupported codec (``generator.gpu_hand_off``).
 GPU_CANT_DECODE_LINE = "[media_preview_generator] The GPU can't decode this video's codec; the GPU run was stopped"
 
 # Printed by FFmpeg decoders that have no software path (its AV1 decoder for GPUs) when the GPU can't decode the file:
@@ -127,22 +117,6 @@ GPU_CANT_DECODE_LINE = "[media_preview_generator] The GPU can't decode this vide
 GPU_CANT_DECODE_VERDICT = "Your platform doesn't support hardware accelerated"
 
 _PROGRESS_FRAME_RE = re.compile(r"^frame=\s*(\d+)")
-
-
-def _signal_name(returncode: int) -> str:
-    """The name of the signal an exit code reports, raw (-n) or as a shell's 128+n, e.g. ``SIGTERM``.
-
-    Args:
-        returncode: FFmpeg exit code of a signalled run.
-
-    Returns:
-        The signal's name, or ``signal <n>`` for a number this platform doesn't name.
-    """
-    number = -returncode if returncode < 0 else returncode - 128
-    try:
-        return signal.Signals(number).name
-    except ValueError:
-        return f"signal {number}"
 
 
 @dataclass(frozen=True)
@@ -305,7 +279,7 @@ class _ManagedFfmpeg:
 
         proc = self._proc
         assert proc is not None
-        self._last_progress = time.time()
+        self._last_progress = time.monotonic()
         self._read_bytes = _bytes_read(proc.pid)
         time.sleep(0.02)
         active_elapsed = 0.0
@@ -325,13 +299,13 @@ class _ManagedFfmpeg:
                 raise CancellationError(f"Processing cancelled for {self._video_file}")
 
             # Hard-pause via SIGSTOP/SIGCONT: freezes the FFmpeg process in place without losing work, so Pause all
-            # halts in-flight FFmpeg at once. The stall clock is frozen too.
+            # halts in-flight FFmpeg at once. No stall is looked for while paused, and the stall clock restarts on resume.
             if self._pause_check and self._pause_check():
                 if not self._paused:
                     try:
                         proc.send_signal(signal.SIGSTOP)
                         self._paused = True
-                        self._last_progress = time.time()  # freeze stall clock
+                        self._last_progress = time.monotonic()
                         logger.info(
                             "FFmpeg paused for {} (PID {}) because Pause all is active",
                             self._video_file,
@@ -342,7 +316,7 @@ class _ManagedFfmpeg:
                 time.sleep(0.2)
                 continue
             if self._paused and self._resume():
-                self._last_progress = time.time()  # restart stall clock
+                self._last_progress = time.monotonic()  # restart stall clock
                 logger.info("FFmpeg resumed for {} (PID {})", self._video_file, proc.pid)
             if self._active_timeout_s is not None and active_elapsed >= self._active_timeout_s:
                 logger.warning(
@@ -363,7 +337,7 @@ class _ManagedFfmpeg:
             if self._has_read_on():
                 progressed = True
             if progressed:
-                self._last_progress = time.time()
+                self._last_progress = time.monotonic()
             if self._stderr_limit_bytes is not None and os.path.getsize(self._log_path) > self._stderr_limit_bytes:
                 logger.warning("FFmpeg exceeded its chapter diagnostic output limit for {}", self._video_file)
                 self._stop_for("output_limit", DIAGNOSTIC_LIMIT_LINE)
@@ -373,7 +347,7 @@ class _ManagedFfmpeg:
                 self._terminate()
                 self.lines.append(verdict)
                 return
-            if time.time() - self._last_progress > self._stall_limit_s:
+            if time.monotonic() - self._last_progress > self._stall_limit_s:
                 logger.warning(
                     "FFmpeg stopped making progress for {}s on {} and was stopped. " + JOB_CONTINUES + " {}",
                     self._stall_limit_s,
@@ -516,14 +490,10 @@ def create_ffmpeg_runner(
     turn: str | None = None,
     keyframes_low_delay: bool = False,
 ) -> Callable[..., tuple[int, float, str, list[str]]]:
-    """Factory: return a configured ffmpeg-runner closure for one media item.
+    """Return a callable that runs FFmpeg for one media item.
 
-    The returned callable has the same signature as the original nested
-    ``_run_ffmpeg`` function and captures every piece of per-file state
-    (video_file, filter-chain choice, retry flags, etc.) exactly as the
-    original closure did.  Callers in :func:`generator.generate_images`
-    replace ``def _run_ffmpeg(...)`` with a single assignment and then
-    invoke the returned callable through the full retry cascade.
+    It holds the per-file state (video file, filter-chain choice, retry flags), so each retry tier passes only what
+    it changes.
 
     ``last_command``, when given, holds each run's FFmpeg command from the moment it starts: a tier can decode with
     another ``-hwaccel`` than the worker's GPU (the software Dolby Vision tier has none), and the CPU hand-off judges
@@ -545,9 +515,7 @@ def create_ffmpeg_runner(
     limit or by the stall watchdog too. All are off for previews, whose stderr the retry cascade reads whole.
     ``output_folder_info`` names the folder in the message for a refused write; the working folder when None.
     """
-    # Import at factory-call time to avoid a circular dependency at module
-    # load (orchestrator imports create_ffmpeg_runner from here). Runs
-    # once per media file, not once per FFmpeg invocation.
+    # Imported here: generator imports this module, so an import at the top would be circular.
     from .generator import (
         _FOLDER_WRITE_TEXT,
         FFMPEG_STALL_TIMEOUT_SEC,
@@ -781,10 +749,9 @@ def create_ffmpeg_runner(
 
         # Paths that can keep frames on the GPU end-to-end: scale_cuda /
         # scale_vaapi, or NVIDIA's tonemap_cuda DV5 chain.  DV5 libplacebo
-        # uses hwupload from CPU frames (NVIDIA, Apple) or hwmap from VAAPI
-        # frames (Intel/AMD), so -hwaccel_output_format is either harmful
-        # (NVIDIA — breaks hwupload) or already set (VAAPI DV5 branch
-        # below).
+        # uses hwupload from CPU frames (NVIDIA) or hwmap from VAAPI frames
+        # (AMD), so -hwaccel_output_format is either harmful (NVIDIA: it
+        # breaks hwupload) or already set (the VAAPI DV5 branch below).
         keep_on_gpu = effective_kind in {"sdr", "hdr10_zscale"} or use_nvidia_cuda_dv5
 
         hw_decode_active = False
@@ -889,7 +856,7 @@ def create_ffmpeg_runner(
         if last_command is not None:
             last_command[:] = args
 
-        start_local = time.time()
+        start_local = time.monotonic()
         hw_label = "GPU" if gpu else "CPU"
         logger.info("Encoding thumbnails for {} ({})", video_file, hw_label)
         # Full argv at DEBUG only — at INFO with 4-tier retries on a 50K-item
@@ -898,7 +865,7 @@ def create_ffmpeg_runner(
         # default log surface.
         logger.debug("FFmpeg command: {}", " ".join(args))
 
-        # When the Layer-3 probe retry in gpu/vulkan_probe succeeded only with
+        # When the Layer-3 retry of the Vulkan probe (gpu/vulkan_probe.py) succeeded only with
         # VK_DRIVER_FILES set, propagate those env overrides to the real
         # FFmpeg invocation on the libplacebo DV Profile 5 path. On every
         # other path the override dict is empty and we pass env=None so
@@ -926,12 +893,6 @@ def create_ffmpeg_runner(
             total_duration_param: float | None,
             speed_value: str | None,
             remaining_time: float | None = None,
-            frame: int = 0,
-            fps: float = 0,
-            q: float = 0,
-            size: int = 0,
-            time_str: str = "00:00:00.00",
-            bitrate: float = 0,
         ) -> None:
             nonlocal speed_local
             if speed_value and speed_value != "0.0x":
@@ -943,12 +904,6 @@ def create_ffmpeg_runner(
                     total_duration_param,
                     speed_value,
                     remaining_time,
-                    frame,
-                    fps,
-                    q,
-                    size,
-                    time_str,
-                    bitrate,
                     media_file=video_file,
                 )
 
@@ -1108,7 +1063,7 @@ def create_ffmpeg_runner(
                     crash.name,
                     returncode,
                 )
-            elif _is_signal_killed(returncode) and _signal_name(returncode) == "SIGKILL":
+            elif _is_signal_killed(returncode) and signal_name(returncode) == "SIGKILL":
                 per_file_logger.info(
                     "FFmpeg was killed with SIGKILL (exit code {}) while processing {}. This is usually the "
                     "out-of-memory killer: the system or the container ran out of memory. Check container memory "
@@ -1120,7 +1075,7 @@ def create_ffmpeg_runner(
                 per_file_logger.info(
                     "FFmpeg was stopped by {} (exit code {}) while processing {}: something outside this file "
                     "stopped it, such as the container stopping or restarting, or someone ending the process.",
-                    _signal_name(returncode),
+                    signal_name(returncode),
                     returncode,
                     video_file,
                 )
@@ -1178,7 +1133,7 @@ def create_ffmpeg_runner(
             # Save full FFmpeg stderr to a per-file log for post-mortem debugging
             _save_ffmpeg_failure_log(video_file, ffmpeg.exit_code_seen, ffmpeg_output_lines)
 
-        end_local = time.time()
+        end_local = time.monotonic()
         seconds_local = round(end_local - start_local, 1)
         # Calculate fallback speed if needed
         if speed_local == "0.0x" and total_duration and total_duration > 0 and seconds_local > 0:

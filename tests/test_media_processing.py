@@ -605,7 +605,7 @@ class TestGenerateImages:
         """When FFmpeg produces no progress for FFMPEG_STALL_TIMEOUT_SEC, process is killed."""
         # Every clock read is one stall timeout later than the last, so the first check trips the watchdog.
         clock = MagicMock(time_ns=time.time_ns)
-        clock.time.side_effect = itertools.count(step=FFMPEG_STALL_TIMEOUT_SEC + 1)
+        clock.monotonic.side_effect = itertools.count(step=FFMPEG_STALL_TIMEOUT_SEC + 1)
 
         with patch("media_preview_generator.processing.ffmpeg_runner.time", clock):
             ran = generate(mock_config, str(tmp_path), runs=(FfmpegRun(returncode=None),))

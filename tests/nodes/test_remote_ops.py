@@ -184,9 +184,8 @@ class TestGenerateImages:
         assert result == (True, 2, True, 3.25, "1.5x", "")
         assert sorted(os.listdir(slot)) == ["0000000000.jpg", "0000000005.jpg"]
         assert (slot / "0000000005.jpg").read_bytes() == b"frame 5"
-        assert progress == [
-            ((40.0, 4.0, 10.0, "1.5x", 4.0, 2, 1.0, 2.0, 10, "00:00:04.00", 9.0), {"media_file": media})
-        ]
+        # The six values an older node sends after the time left are dropped.
+        assert progress == [((40.0, 4.0, 10.0, "1.5x", 4.0), {"media_file": media})]
         assert failures == [{"file": media, "exit_code": 234, "reason": "retry on the CPU", "worker_type": "GPU"}]
         spec = client.specs[0]
         assert spec["op"] == protocol.OP_PREVIEW_FRAMES and spec["gpu"] == {"type": "NVIDIA", "device": "cuda:0"}

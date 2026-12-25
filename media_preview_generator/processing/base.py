@@ -60,6 +60,10 @@ class VendorProcessor(Protocol):
         Yields:
             One :class:`ProcessableItem` per video file found, with
             ``canonical_path`` already path-mapped to the local filesystem.
+
+        Raises:
+            Exception: The server or one of its libraries couldn't be listed. It is raised after every item that
+                could be listed has been yielded, so the job can process those and warn about the rest.
         """
         ...
 
@@ -73,8 +77,11 @@ class VendorProcessor(Protocol):
         """Yield items added within the lookback window.
 
         Used by the recently-added scheduler. Implementations query the
-        vendor's "sort by date added" query (Plex: a section search by ``addedAt``,
-        Emby/Jellyfin: ``/Users/{userId}/Items?SortBy=DateCreated``) and filter
+        vendor for the newest items (Plex: a section search by ``addedAt``,
+        Emby/Jellyfin: ``/Items?SortBy=DateCreated``) and filter
         client-side to the lookback window.
+
+        Raises:
+            Exception: As for :meth:`list_canonical_paths`.
         """
         ...

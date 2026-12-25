@@ -18,14 +18,7 @@ from media_preview_generator.processing.multi_server import (
 )
 from media_preview_generator.processing.plex_refresh import PlexRefreshQueue
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only
-from tests.test_processing_chapters import _registry
-from tests.test_processing_chapters import config as _config_fixture
-from tests.test_processing_chapters import extraction as _extraction_fixture
-from tests.test_processing_chapters import plan as _plan_fixture
-
-config = _config_fixture
-extraction = _extraction_fixture
-plan = _plan_fixture
+from tests.helpers.chapters import _registry
 
 
 @pytest.mark.parametrize("result", [True, False, "offline"])
@@ -115,37 +108,39 @@ def _pipeline(plan, monkeypatch, *, required=True, outputs=(), status=PublisherS
     return registry, previews, publisher
 
 
-def test_delayed_analyze_then_fresh_registration_reuses_all_jpegs(plan, config, extraction, monkeypatch):
-    extract, register = extraction
-    assert chapters.publish_chapters(plan, config).status == "ready"
+def test_delayed_analyze_then_fresh_registration_reuses_all_jpegs(
+    chapter_plan, chapter_config, chapter_extraction, monkeypatch
+):
+    extract, register = chapter_extraction
+    assert chapters.publish_chapters(chapter_plan, chapter_config).status == "ready"
     extract.reset_mock()
     register.reset_mock()
-    registry, previews, publisher = _pipeline(plan, monkeypatch)
-    initial = plan.target
+    registry, previews, publisher = _pipeline(chapter_plan, monkeypatch)
+    initial = chapter_plan.target
     current = [initial]
-    prepare = MagicMock(side_effect=lambda *_a, **_kw: replace(plan, target=current[0]))
+    prepare = MagicMock(side_effect=lambda *_a, **_kw: replace(chapter_plan, target=current[0]))
     monkeypatch.setattr(chapters, "prepare_chapters", prepare)
     started, release, waiting = Event(), Event(), Event()
     queue = PlexRefreshQueue(idle_seconds=0.01)
 
     def analyze(path, item_id):
-        assert (path, item_id) == (plan.canonical_path, "1")
+        assert (path, item_id) == (chapter_plan.canonical_path, "1")
         started.set()
         assert release.wait(2)
         current[0] = replace(initial, source_updated_at=101)
         return True
 
-    plan.server.refresh_preview_metadata = analyze
+    chapter_plan.server.refresh_preview_metadata = analyze
 
     def preview(*_args, **kwargs):
         assert kwargs["cancel_check"] is cancel_check
-        queue.enqueue(plan.server, plan.canonical_path, "1")
-        return MultiServerResult(plan.canonical_path, MultiServerStatus.PUBLISHED, [publisher])
+        queue.enqueue(chapter_plan.server, chapter_plan.canonical_path, "1")
+        return MultiServerResult(chapter_plan.canonical_path, MultiServerStatus.PUBLISHED, [publisher])
 
     previews.side_effect = preview
 
     def wait(server_id, path, **kwargs):
-        assert (server_id, path) == ("plex", plan.canonical_path)
+        assert (server_id, path) == ("plex", chapter_plan.canonical_path)
         assert kwargs == {"required": True, "timeout": 30.0, "cancel_check": cancel_check}
         waiting.set()
         return queue.wait(server_id, path, **{**kwargs, "timeout": 2})
@@ -158,7 +153,11 @@ def test_delayed_analyze_then_fresh_registration_reuses_all_jpegs(plan, config, 
     try:
         with ThreadPoolExecutor(max_workers=1) as executor:
             future = executor.submit(
-                multi_server.process_canonical_path, plan.canonical_path, registry, config, cancel_check=cancel_check
+                multi_server.process_canonical_path,
+                chapter_plan.canonical_path,
+                registry,
+                chapter_config,
+                cancel_check=cancel_check,
             )
             assert started.wait(2) and waiting.wait(2)
             register.assert_not_called()
@@ -173,7 +172,7 @@ def test_delayed_analyze_then_fresh_registration_reuses_all_jpegs(plan, config, 
             "regenerate": False,
         }
         extract.assert_not_called()
-        assert register.call_args.args[:2] == (plan.server, current[0])
+        assert register.call_args.args[:2] == (chapter_plan.server, current[0])
         assert set(register.call_args.args[2]) == {1, 2}
         register.call_args.kwargs["verify_source"]()
     finally:
@@ -182,34 +181,38 @@ def test_delayed_analyze_then_fresh_registration_reuses_all_jpegs(plan, config, 
 
 
 @pytest.mark.parametrize("condition", ["failed_request", "source_changed"])
-def test_unconfirmed_refresh_never_publishes_chapters(plan, config, extraction, monkeypatch, condition):
-    bif = plan.folder.parent / "index-sd.bif"
+def test_unconfirmed_refresh_never_publishes_chapters(
+    chapter_plan, chapter_config, chapter_extraction, monkeypatch, condition
+):
+    bif = chapter_plan.folder.parent / "index-sd.bif"
     bif.write_bytes(b"bif")
-    registry, _previews, publisher = _pipeline(plan, monkeypatch, outputs=[bif])
-    monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: plan)
+    registry, _previews, publisher = _pipeline(chapter_plan, monkeypatch, outputs=[bif])
+    monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: chapter_plan)
 
     def wait(*_args, **_kwargs):
         if condition == "source_changed":
             from pathlib import Path
 
-            Path(plan.canonical_path).write_bytes(b"replacement")
+            Path(chapter_plan.canonical_path).write_bytes(b"replacement")
         return condition != "failed_request"
 
     monkeypatch.setattr(multi_server, "wait_for_plex_refresh", wait)
-    result = multi_server.process_canonical_path(plan.canonical_path, registry, config)
+    result = multi_server.process_canonical_path(chapter_plan.canonical_path, registry, chapter_config)
     assert result.publishers[0] is publisher
     outcome = publisher.artifacts["chapters"]
     assert outcome["status"] == ("failed" if condition == "source_changed" else "waiting")
     assert outcome["retryable"]
     assert bif.read_bytes() == b"bif"
-    extraction[0].assert_not_called()
-    extraction[1].assert_not_called()
+    chapter_extraction[0].assert_not_called()
+    chapter_extraction[1].assert_not_called()
 
 
-def test_a_catch_up_analyze_for_a_skipped_preview_doesnt_hold_the_worker(plan, config, extraction, monkeypatch):
+def test_a_catch_up_analyze_for_a_skipped_preview_doesnt_hold_the_worker(
+    chapter_plan, chapter_config, chapter_extraction, monkeypatch
+):
     """The catch-up Analyze queues behind newly written previews, so the chapters retry on a later run."""
-    registry, _previews, publisher = _pipeline(plan, monkeypatch, status=PublisherStatus.SKIPPED_OUTPUT_EXISTS)
-    monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: plan)
+    registry, _previews, publisher = _pipeline(chapter_plan, monkeypatch, status=PublisherStatus.SKIPPED_OUTPUT_EXISTS)
+    monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: chapter_plan)
     started, release = Event(), Event()
 
     def analyze(path, item_id):
@@ -217,14 +220,14 @@ def test_a_catch_up_analyze_for_a_skipped_preview_doesnt_hold_the_worker(plan, c
         assert release.wait(2)
         return True
 
-    plan.server.refresh_preview_metadata = analyze
+    chapter_plan.server.refresh_preview_metadata = analyze
     queue = PlexRefreshQueue(idle_seconds=0.01)
     wait = MagicMock(wraps=queue.wait)
     monkeypatch.setattr(multi_server, "wait_for_plex_refresh", wait)
     try:
-        assert queue.enqueue(plan.server, plan.canonical_path, "1", quiet=True)
+        assert queue.enqueue(chapter_plan.server, chapter_plan.canonical_path, "1", quiet=True)
         assert started.wait(2)
-        result = multi_server.process_canonical_path(plan.canonical_path, registry, config)
+        result = multi_server.process_canonical_path(chapter_plan.canonical_path, registry, chapter_config)
     finally:
         release.set()
         queue.close()
@@ -233,48 +236,50 @@ def test_a_catch_up_analyze_for_a_skipped_preview_doesnt_hold_the_worker(plan, c
     outcome = result.publishers[0].artifacts["chapters"]
     assert outcome["status"] == "waiting"
     assert outcome["retryable"]
-    extraction[1].assert_not_called()
+    chapter_extraction[1].assert_not_called()
 
 
 @pytest.mark.parametrize("how", CTIME_ONLY_CHANGES)
 def test_metadata_only_change_while_waiting_for_analyze_still_publishes_chapters(
-    plan, config, extraction, monkeypatch, how
+    chapter_plan, chapter_config, chapter_extraction, monkeypatch, how
 ):
     """A hard link, chmod or *arr re-import moves the change time, not the chapter frames' source."""
-    registry, _previews, publisher = _pipeline(plan, monkeypatch)
-    monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: plan)
+    registry, _previews, publisher = _pipeline(chapter_plan, monkeypatch)
+    monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: chapter_plan)
 
     def wait(*_args, **_kwargs):
-        change_ctime_only(plan.canonical_path, how)
+        change_ctime_only(chapter_plan.canonical_path, how)
         return True
 
     monkeypatch.setattr(multi_server, "wait_for_plex_refresh", wait)
-    multi_server.process_canonical_path(plan.canonical_path, registry, config)
+    multi_server.process_canonical_path(chapter_plan.canonical_path, registry, chapter_config)
     assert publisher.artifacts["chapters"]["status"] == "ready"
-    assert extraction[1].call_count == 1
+    assert chapter_extraction[1].call_count == 1
 
 
 @pytest.mark.parametrize("requested", [False, True])
-def test_check_phase_cannot_accept_ready_images_with_analyze_pending(plan, config, extraction, monkeypatch, requested):
-    chapters.publish_chapters(plan, config)
-    images = chapters._fresh_images(plan)
-    plan.target = replace(
-        plan.target,
+def test_check_phase_cannot_accept_ready_images_with_analyze_pending(
+    chapter_plan, chapter_config, chapter_extraction, monkeypatch, requested
+):
+    chapters.publish_chapters(chapter_plan, chapter_config)
+    images = chapters._fresh_images(chapter_plan)
+    chapter_plan.target = replace(
+        chapter_plan.target,
         chapters=tuple(
             replace(
                 c, thumb_url=f"/library/media/2/chapterImages/{c.index}?mpgChapter={images[str(c.index)]['sha256']}"
             )
-            for c in plan.target.chapters
+            for c in chapter_plan.target.chapters
         ),
     )
-    assert not chapters.chapter_work_needed(plan)
-    registry, _preview, _publisher = _pipeline(plan, monkeypatch, required=requested)
-    monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: plan)
+    assert not chapters.chapter_work_needed(chapter_plan)
+    registry, _preview, _publisher = _pipeline(chapter_plan, monkeypatch, required=requested)
+    monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: chapter_plan)
     wait = MagicMock(return_value=False)
     monkeypatch.setattr(multi_server, "wait_for_plex_refresh", wait)
-    result = multi_server.process_canonical_path(plan.canonical_path, registry, config, check_only=True)
+    result = multi_server.process_canonical_path(chapter_plan.canonical_path, registry, chapter_config, check_only=True)
     assert result.status is MultiServerStatus.NEEDS_GENERATION
     if requested:
         wait.assert_not_called()
     else:
-        wait.assert_called_once_with("plex", plan.canonical_path, timeout=0)
+        wait.assert_called_once_with("plex", chapter_plan.canonical_path, timeout=0)

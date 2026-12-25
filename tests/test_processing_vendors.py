@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.processing._shared import LibrariesNotListedError
 from media_preview_generator.processing.emby import EmbyProcessor
 from media_preview_generator.processing.jellyfin import JellyfinProcessor
 from media_preview_generator.processing.plex import PlexProcessor
@@ -155,44 +156,6 @@ class TestPlexProcessor(_ProcessorContractTests):
 class TestEmbyishRecentlyAdded:
     """Both Emby and Jellyfin share the recently-added scan via the
     embyish helper; one combined test covers the path."""
-
-    def test_within_lookback_iso_with_z_suffix(self):
-        from media_preview_generator.processing._embyish import _within_lookback
-
-        now = datetime.now(UTC)
-        cutoff = now - timedelta(hours=1)
-        recent_iso = now.isoformat().replace("+00:00", "Z")
-        old_iso = (now - timedelta(hours=2)).isoformat().replace("+00:00", "Z")
-        assert _within_lookback(recent_iso, cutoff)
-        assert not _within_lookback(old_iso, cutoff)
-
-    def test_within_lookback_strips_subnano_precision(self):
-        from media_preview_generator.processing._embyish import _within_lookback
-
-        cutoff = datetime.now(UTC) - timedelta(hours=1)
-        # Jellyfin / Emby emit .NET-style 7-digit fractional seconds.
-        candidate = (datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%S.1234567+00:00")
-        assert _within_lookback(candidate, cutoff)
-
-    def test_within_lookback_rejects_garbage(self):
-        from media_preview_generator.processing._embyish import _within_lookback
-
-        cutoff = datetime.now(UTC) - timedelta(hours=1)
-        assert not _within_lookback("not a date", cutoff)
-        assert not _within_lookback("", cutoff)
-
-    def test_format_title_episode_and_movie(self):
-        from media_preview_generator.processing._embyish import _format_title
-
-        episode = {
-            "Name": "Pilot",
-            "SeriesName": "Show",
-            "ParentIndexNumber": 1,
-            "IndexNumber": 1,
-        }
-        movie = {"Name": "Cool Movie"}
-        assert _format_title(episode) == "Show - S01E01 - Pilot"
-        assert _format_title(movie) == "Cool Movie"
 
     def test_scan_recently_added_filters_window_and_path_maps(self):
         proc = EmbyProcessor()
@@ -444,7 +407,7 @@ class TestPlexRecentlyAddedPhotoLibraries:
         assert item.canonical_path == "/r/phone/IMG_0001.mp4"
         assert item.original_title is None
 
-    def test_a_failing_listing_warns_and_the_next_library_still_runs(self, monkeypatch):
+    def test_a_failing_listing_is_named_at_the_end_and_the_next_library_still_runs(self, monkeypatch):
         from loguru import logger
 
         movies = self._section("2", "movie")
@@ -457,7 +420,8 @@ class TestPlexRecentlyAddedPhotoLibraries:
                 plex_obj = klass.return_value.connect.return_value
                 plex_obj.library.sections.return_value = [self._section("5", "photo"), movies]
                 plex_obj.fetchItems.side_effect = RuntimeError("boom")
-                assert list(PlexProcessor().scan_recently_added(self._CONFIG, lookback_hours=1)) == []
+                with pytest.raises(LibrariesNotListedError, match=r"Library 5 \(RuntimeError: boom\)"):
+                    list(PlexProcessor().scan_recently_added(self._CONFIG, lookback_hours=1))
         finally:
             logger.remove(sink)
 

@@ -8,31 +8,7 @@ import pytest
 from media_preview_generator.processing import chapters, multi_server
 from media_preview_generator.processing.multi_server import process_canonical_path
 from media_preview_generator.results_versions.registry import CHAPTER_THUMBNAILS_VERSION
-from tests.helpers.chapters import (
-    PLEX_THUMB,
-    chapter_config,
-    chapter_plan,
-    existing_bif,
-    fake_extraction,
-)
-from tests.helpers.chapters import chapter_registry as _registry
-from tests.helpers.chapters import prepare_for as _prepare_for
-from tests.helpers.chapters import with_thumbs as _with_thumbs
-
-
-@pytest.fixture
-def config():
-    return chapter_config()
-
-
-@pytest.fixture
-def plan(tmp_path):
-    return chapter_plan(tmp_path)
-
-
-@pytest.fixture
-def extraction(monkeypatch):
-    return fake_extraction(monkeypatch)
+from tests.helpers.chapters import PLEX_THUMB, _prepare_for, _registry, _with_thumbs, existing_bif
 
 
 def _manifest(plan) -> dict:
@@ -49,26 +25,26 @@ def _write_version(plan, version: int | None, **changes) -> None:
 
 
 @pytest.fixture
-def made(plan, config, extraction):
+def made(chapter_plan, chapter_config, chapter_extraction):
     """A plan whose chapter images were made and registered by the current build."""
-    chapters.publish_chapters(plan, config)
-    images = chapters._fresh_images(plan)
-    plan.target = replace(
-        plan.target,
+    chapters.publish_chapters(chapter_plan, chapter_config)
+    images = chapters._fresh_images(chapter_plan)
+    chapter_plan.target = replace(
+        chapter_plan.target,
         chapters=tuple(
             replace(
                 c, thumb_url=f"/library/media/2/chapterImages/{c.index}?mpgChapter={images[str(c.index)]['sha256']}"
             )
-            for c in plan.target.chapters
+            for c in chapter_plan.target.chapters
         ),
     )
-    return plan
+    return chapter_plan
 
 
-def test_prepared_plan_carries_the_current_chapter_version(plan, config, monkeypatch):
+def test_prepared_plan_carries_the_current_chapter_version(chapter_plan, chapter_config, monkeypatch):
     monkeypatch.setattr(chapters, "CHAPTER_THUMBNAILS_VERSION", 7)
 
-    prepared = _prepare_for(plan, config, monkeypatch)
+    prepared = _prepare_for(chapter_plan, chapter_config, monkeypatch)
 
     assert prepared.profile["version"] == 7
 
@@ -106,14 +82,14 @@ def test_manifest_without_a_version_counts_as_version_1(made, monkeypatch):
     assert chapters.chapters_older(made) is True
 
 
-def test_plex_made_chapters_never_older(plan):
-    _with_thumbs(plan, PLEX_THUMB.format(1), PLEX_THUMB.format(2))
+def test_plex_made_chapters_never_older(chapter_plan):
+    _with_thumbs(chapter_plan, PLEX_THUMB.format(1), PLEX_THUMB.format(2))
 
-    assert chapters.chapters_older(plan) is False
+    assert chapters.chapters_older(chapter_plan) is False
 
 
-def test_no_manifest_is_not_older(plan):
-    assert chapters.chapters_older(plan) is False
+def test_no_manifest_is_not_older(chapter_plan):
+    assert chapters.chapters_older(chapter_plan) is False
 
 
 @pytest.mark.parametrize("flag", ["failed", "unsupported"])

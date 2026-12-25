@@ -31,313 +31,68 @@ import itertools
 import os
 import shutil
 import signal
-import subprocess
 import time
-import uuid
-from dataclasses import dataclass, field
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from loguru import logger
 
-from media_preview_generator.logging_config import _app_sink_filter
 from media_preview_generator.nodes.temp_problem import TempProblem
 from media_preview_generator.processing.ffmpeg_runner import STALL_WATCHDOG_LINE
 from media_preview_generator.processing.generator import (
     FFMPEG_STALL_TIMEOUT_SEC,
-    PUBLISH_MIN_FRAME_RATIO,
     CancellationError,
-    CodecNotSupportedError,
     WorkingFolderError,
     _diagnose_ffmpeg_exit_code,
     _folder_write_errno,
     _was_interrupted,
-    clear_failures,
-    failure_scope,
-    generate_images,
-    get_failures,
     gpu_fallback_announcement,
 )
-from media_preview_generator.processing.hwaccel import hwaccel_decode_args
-
-INTERVAL_S = 10
-DURATION_S = 1000
-EXPECTED = DURATION_S // INTERVAL_S  # 100 thumbnails for a complete run
-AT_RATIO = int(EXPECTED * PUBLISH_MIN_FRAME_RATIO)  # 95: exactly on the boundary
-BELOW_RATIO = AT_RATIO - 1
-NEARLY_ALL = EXPECTED - 1
-
-STALL_KILLED = -9  # the stall watchdog's proc.kill()
-FFMPEG_SIGNALLED = 255  # what FFmpeg itself exits with after a SIGTERM or SIGINT it handled
-RAW_SIGTERM = -15  # a SIGTERM FFmpeg didn't handle, as Popen reports it
-SHELL_SIGKILL = 137  # 128 + 9, as a wrapper shell reports it
-IO_ERROR = 251  # AVERROR(EIO)
-SELF_EXIT = 1
-RAW_SIGINT = -signal.SIGINT
-RAW_SIGSEGV = -signal.SIGSEGV  # a crash, as Popen reports it
-RAW_SIGABRT = -signal.SIGABRT
-SHELL_SIGSEGV = 128 + signal.SIGSEGV
-SHELL_SIGBUS = 128 + signal.SIGBUS
-# Exit 251 is also what a GPU decoder or an OpenCL filter's failure ends in; its stderr tells them from a disk.
-HWACCEL_LINE = "[hevc @ 0x55a5] Failed to transfer data to output frame: -5."
-OPENCL_LINE = "[Parsed_tonemap_opencl_2 @ 0x55a5] Failed to enqueue kernel: -5."
-# What FFmpeg prints about OpenCL at -loglevel debug (the app's DEBUG log level) on a run that works: none of it is an
-# error, so a plain I/O error next to it is still the disk's or the working folder's.
-OPENCL_DEBUG_CHATTER = [
-    "[OpenCL @ 0x5617a0] 1 OpenCL platforms found.",
-    '[OpenCL @ 0x5617a0] 1 OpenCL devices found on platform "Intel(R) OpenCL Graphics".',
-    "[OpenCL @ 0x5617a0] 0.0: Intel(R) OpenCL Graphics / Intel(R) Arc(TM) A380 Graphics",
-    "[OpenCL @ 0x5617a0] QSV to OpenCL mapping not usable.",
-    "[OpenCL @ 0x5617a0] Maximum supported image size 16384x16384.",
-    "[OpenCL @ 0x5617a0] Format nv12 supported.",
-    "Filter 'Parsed_tonemap_opencl_2' formats:",
-    "  out[0] 'default': opencl",
-    "[tonemap_opencl @ 0x7f3a10] Filter input: opencl, 3840x2160 (0).",
-    "[in#0/matroska @ 0x5617a0] Error during demuxing: Input/output error",
-]
-# The folder the thumbnails go to refused a write. Real FFmpeg 8.1 lines (jellyfin-ffmpeg, a full tmpfs and a read-only
-# mount); FFmpeg exits with AVERROR(errno) & 0xff.
-FOLDER_FULL = 256 - errno.ENOSPC  # 228
-FOLDER_READ_ONLY = 256 - errno.EROFS  # 226
-SHELL_SIGABRT = 128 + signal.SIGABRT  # 134: what EDQUOT exits with too
-FOLDER_FULL_STDERR = [
-    "[vost#0:0/mjpeg @ 0x5edfed19cbc0] Error submitting a packet to the muxer: No space left on device",
-    "[out#0/image2 @ 0x5edfed1ba180] Error muxing a packet",
-    "[out#0/image2 @ 0x5edfed1ba180] Task finished with error code: -28 (No space left on device)",
-    "[out#0/image2 @ 0x5edfed1ba180] Terminating thread with return code -28 (No space left on device)",
-    "frame=   22 fps=2.2 q=2.0 Lsize=N/A time=00:03:40.00 bitrate=N/A speed=21.7x elapsed=0:00:10.14",
-    "Conversion failed!",
-]
-FOLDER_READ_ONLY_STDERR = [
-    "[image2 @ 0x619ec303d300] Could not open file : /work/frames/img-000001.jpg",
-    "[vost#0:0/mjpeg @ 0x619ec3037bc0] Error submitting a packet to the muxer: Read-only file system",
-    "[out#0/image2 @ 0x619ec3055180] Task finished with error code: -30 (Read-only file system)",
-    "Conversion failed!",
-]
-# Stock FFmpeg 8.0.1 (Ubuntu) whose image2 muxer can't create a frame file: AVERROR(EIO) whatever the real error, so
-# exit 251 and no errno text. A full btrfs, ZFS or XFS folder refuses the file itself this way, as does a read-only one.
-CANT_OPEN_FRAME_STDERR = [
-    "[image2 @ 0x5bd024a95f80] Could not open file : /work/frames/img-000001.jpg",
-    "[vost#0:0/mjpeg @ 0x5bd024a96380] Error submitting a packet to the muxer: Input/output error",
-    "[out#0/image2 @ 0x5bd024a95e80] Error muxing a packet",
-    "[out#0/image2 @ 0x5bd024a95e80] Task finished with error code: -5 (Input/output error)",
-    "[out#0/image2 @ 0x5bd024a95e80] Terminating thread with return code -5 (Input/output error)",
-    "Conversion failed!",
-]
-OVER_QUOTA_LINE = (
-    f"[out#0/image2 @ 0x5edfed1ba180] Task finished with error code: -{errno.EDQUOT} (Disk quota exceeded)"
+from tests.helpers.ffmpeg_runs import (
+    AT_RATIO,
+    BELOW_RATIO,
+    CANT_OPEN_FRAME_STDERR,
+    EXPECTED,
+    FFMPEG_SIGNALLED,
+    FOLDER_FULL,
+    FOLDER_FULL_STDERR,
+    FOLDER_NOT_PERMITTED_STDERR,
+    FOLDER_PERMISSION_DENIED_STDERR,
+    FOLDER_READ_ONLY,
+    FOLDER_READ_ONLY_STDERR,
+    HWACCEL_LINE,
+    IO_ERROR,
+    MESA_SHADER_CACHE_LINE,
+    NEARLY_ALL,
+    NOT_PERMITTED,
+    OLD_FFMPEG_FULL_LINE,
+    OPENCL_DEBUG_CHATTER,
+    OPENCL_LINE,
+    OVER_QUOTA_LINE,
+    PERMISSION_DENIED,
+    RAW_SIGABRT,
+    RAW_SIGINT,
+    RAW_SIGSEGV,
+    SELF_EXIT,
+    SHELL_SIGABRT,
+    SHELL_SIGBUS,
+    SHELL_SIGKILL,
+    SHELL_SIGSEGV,
+    STALL_KILLED,
+    VIDEO_PERMISSION_DENIED_STDERR,
+    Outcome,
+    _job_logged,
+    _make_movie,
+    _tier,
+    _warned,
+    _write_frames,
+    assert_failed,
+    assert_handed_to_cpu,
+    assert_published,
+    assert_published_with_warning,
+    assert_refused,
 )
-OLD_FFMPEG_FULL_LINE = "av_interleaved_write_frame(): No space left on device"
-# The app image's FFmpeg 8.1.2, run as a user that may not write the folder (chmod 555): exit AVERROR(EACCES) & 0xff and
-# the errno's text on the output lines. A video that user may not read exits 243 too, saying so only about the input.
-PERMISSION_DENIED = 256 - errno.EACCES  # 243
-NOT_PERMITTED = 256 - errno.EPERM  # 255, also FFmpeg's own exit after a SIGTERM it handled
-FOLDER_PERMISSION_DENIED_STDERR = [
-    "[image2 @ 0x5c8427bd0480] Could not open file : /work/frames/img-000001.jpg",
-    "[vost#0:0/mjpeg @ 0x5c8427bd0700] Error submitting a packet to the muxer: Permission denied",
-    "[out#0/image2 @ 0x5c8427b9ae40] Error muxing a packet",
-    "[out#0/image2 @ 0x5c8427b9ae40] Task finished with error code: -13 (Permission denied)",
-    "[out#0/image2 @ 0x5c8427b9ae40] Terminating thread with return code -13 (Permission denied)",
-    "Conversion failed!",
-]
-FOLDER_NOT_PERMITTED_STDERR = [
-    line.replace("Permission denied", "Operation not permitted").replace("-13", "-1")
-    for line in FOLDER_PERMISSION_DENIED_STDERR
-]
-VIDEO_PERMISSION_DENIED_STDERR = [
-    "[in#0 @ 0x5f186b621c40] Error opening input: Permission denied",
-    "Error opening input file /media/movie.mkv.",
-    "Error opening input files: Permission denied",
-]
-# Mesa on a read-only root: about its shader cache, not the thumbnails; the run goes on fine.
-MESA_SHADER_CACHE_LINE = "Failed to create //.cache for shader cache (Read-only file system)---disabling."
-
-DEVICE_FOR = {None: None, "NVIDIA": "cuda:0", "AMD": "/dev/dri/renderD128", "INTEL": "/dev/dri/renderD128"}
-
-
-@dataclass
-class Outcome:
-    result: object
-    calls: list
-    frames_left: list[str]
-    failures: list[dict]
-    warnings: list[str] = field(default_factory=list)
-    # "LEVEL|message" for what the job's own log gets (INFO and up) and what app.log gets at the default INFO level.
-    job_log: list[str] = field(default_factory=list)
-    app_log: list[str] = field(default_factory=list)
-
-    @property
-    def tiers(self) -> list[str]:
-        return [_tier(c) for c in self.calls]
-
-
-def _tier(call: dict) -> str:
-    if call.get("path_kind_override") == "sdr":
-        return "dv-safe"
-    if call.get("dv5_software_decode"):
-        return "sw-libplacebo"
-    return "primary"
-
-
-def _write_frames(output_folder: str, n_frames: int) -> None:
-    for i in range(1, n_frames + 1):
-        with open(os.path.join(output_folder, f"img-{i:06d}.jpg"), "wb") as fh:
-            fh.write(b"\xff\xd8\xff\xdb" + str(i).encode())
-
-
-def _make_movie(ffmpeg: str, path: Path) -> None:
-    """A real 20-second video for the tests that run real FFmpeg."""
-    made = subprocess.run(
-        [ffmpeg, "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=d=20:s=64x36:r=5"]
-        + ["-c:v", "mpeg4", str(path)],
-        capture_output=True,
-        timeout=60,
-    )
-    assert made.returncode == 0, made.stderr
-
-
-def _ffmpeg_script(attempts: list[tuple], output_folder: str, calls: list):
-    """``create_ffmpeg_runner`` stand-in: attempt N writes ``attempts[N][1]`` distinct frames, exits ``[0]``
-    and prints the optional ``[2]`` as stderr."""
-
-    def factory(*, gpu=None, gpu_device_path=None, last_command=None, **_kwargs):
-        def _run(use_skip=False, init_vulkan=False, **kwargs):
-            rc, n_frames, *stderr = attempts[len(calls)]
-            calls.append({"use_skip": use_skip, "init_vulkan": init_vulkan, **kwargs})
-            if last_command is not None:
-                # The decoder the real runner asks for: the worker's GPU's, none on the software Dolby Vision tier.
-                software = kwargs.get("dv5_software_decode", False)
-                decode = () if software else hwaccel_decode_args(gpu, gpu_device_path, keep_on_gpu=True).args
-                last_command[:] = ["ffmpeg", *decode]
-            _write_frames(output_folder, n_frames)
-            return rc, 1.0, "10x", list(stderr)
-
-        return _run
-
-    return factory
-
-
-@pytest.fixture
-def run(mock_config, tmp_path):
-    mock_config.plex_bif_frame_interval = INTERVAL_S
-
-    def _generate(
-        attempts,
-        *,
-        gpu=None,
-        keyframe_gap=None,
-        dv5=False,
-        duration_s=DURATION_S,
-        runner_factory=None,
-        track_fields=None,
-    ):
-        calls: list = []
-        out = str(tmp_path / "frames")
-        os.makedirs(out, exist_ok=True)
-        # Dolby Vision Profile 5 declares no PQ/HLG transfer, so it takes the libplacebo path (hardware Vulkan).
-        track = MagicMock(
-            hdr_format="Dolby Vision" if dv5 else None,
-            transfer_characteristics=None,
-            duration=duration_s * 1000 if duration_s else None,
-            **(track_fields or {}),
-        )
-        warnings: list[str] = []
-        job_log: list[str] = []
-        app_log: list[str] = []
-        sinks = [
-            logger.add(lambda m: warnings.append(str(m)), level="WARNING", format="{level}|{message}"),
-            logger.add(lambda m: job_log.append(str(m)), level="INFO", format="{level}|{message}"),
-            logger.add(
-                lambda m: app_log.append(str(m)),
-                level="INFO",
-                format="{level}|{message}",
-                filter=_app_sink_filter("INFO", console=False),
-            ),
-        ]
-        job_id = f"partial-output-{uuid.uuid4()}"
-        try:
-            with (
-                failure_scope(job_id),
-                patch("media_preview_generator.processing.generator.MediaInfo") as mock_mediainfo,
-                patch(
-                    "media_preview_generator.processing.generator._probe_max_keyframe_gap", return_value=keyframe_gap
-                ),
-                patch("media_preview_generator.processing.generator.display_turn", return_value=None),
-                patch(
-                    "media_preview_generator.gpu.vulkan_probe.get_vulkan_device_info",
-                    return_value=MagicMock(device="Real GPU", is_software=False),
-                ),
-                patch(
-                    "media_preview_generator.processing.ffmpeg_runner.create_ffmpeg_runner",
-                    runner_factory or _ffmpeg_script(attempts, out, calls),
-                ),
-            ):
-                mock_mediainfo.parse.return_value = MagicMock(video_tracks=[track])
-                try:
-                    result = generate_images(str(tmp_path / "movie.mkv"), out, gpu, DEVICE_FOR[gpu], mock_config)
-                except (CodecNotSupportedError, WorkingFolderError) as exc:
-                    result = exc
-                failures = get_failures()
-                clear_failures()
-        finally:
-            for sink in sinks:
-                logger.remove(sink)
-        frames_left = sorted(p for p in os.listdir(out) if p.endswith(".jpg"))
-        return Outcome(result, calls, frames_left, failures, warnings, job_log, app_log)
-
-    return _generate
-
-
-def _job_logged(outcome: Outcome, *fragments: str) -> bool:
-    """Whether the job's own log got a line with all the fragments (the runner's per-run lines go there, not to app.log)."""
-    return any(line.startswith("INFO|") and all(f in line for f in fragments) for line in outcome.job_log)
-
-
-def _warned(outcome: Outcome, *fragments: str) -> bool:
-    return any(line.startswith("WARNING|") and all(f in line for f in fragments) for line in outcome.warnings)
-
-
-def assert_published(outcome: Outcome, n_frames: int) -> None:
-    assert not isinstance(outcome.result, Exception), f"expected a published preview, got {outcome.result!r}"
-    success, image_count, *_ = outcome.result
-    assert (success, image_count) == (True, n_frames)
-    # The publisher re-reads the folder: every frame kept is renamed onto its timestamp.
-    assert outcome.frames_left == [f"{k * INTERVAL_S:010d}.jpg" for k in range(n_frames)]
-    assert outcome.failures == []
-
-
-def assert_published_with_warning(outcome: Outcome, rc: int, n_frames: int) -> None:
-    assert_published(outcome, n_frames)
-    assert _warned(outcome, f"exited with code {rc}", f"writing {n_frames} ", "publishing them"), outcome.warnings
-
-
-def assert_handed_to_cpu(outcome: Outcome) -> None:
-    assert isinstance(outcome.result, CodecNotSupportedError), f"expected a CPU hand-off, got {outcome.result!r}"
-    assert outcome.frames_left == [], "frames left on disk would be counted by the publisher"
-    # A hand-off isn't a failed item: the same worker retries it on the CPU.
-    assert outcome.failures == []
-
-
-def assert_refused(outcome: Outcome) -> None:
-    assert isinstance(outcome.result, WorkingFolderError), f"expected the folder's failure, got {outcome.result!r}"
-    assert os.path.basename(outcome.result.filename) == "frames"
-    assert outcome.frames_left == [], "frames left on disk would be counted by the publisher"
-    # Nothing to retry on another device or tier: they write to the same folder.
-    assert len(outcome.calls) == 1
-    assert outcome.failures == []
-
-
-def assert_failed(outcome: Outcome, rc: int) -> None:
-    assert not isinstance(outcome.result, Exception), f"expected a failed item, got {outcome.result!r}"
-    success, image_count, *_ = outcome.result
-    assert (success, image_count) == (False, 0)
-    assert outcome.frames_left == [], "frames left on disk would be counted by the publisher"
-    assert [(f["exit_code"], f["worker_type"]) for f in outcome.failures] == [(rc, "CPU")]
-
-
-def test_publish_ratio_is_ninety_five_percent():
-    assert PUBLISH_MIN_FRAME_RATIO == 0.95
+from tests.helpers.skips import needs_ffmpeg, posix_not_root
 
 
 class TestInterruptedOrEndedOnTheFile:
@@ -452,9 +207,9 @@ class TestPublishOrDiscardMatrix:
         ("attempt", "verdict"),
         [pytest.param(_attempt(row), row[3], id=row[0]) for row in OUTCOMES],
     )
-    def test_gpu_run(self, run, attempt, verdict):
+    def test_gpu_run(self, ffmpeg_run, attempt, verdict):
         rc, n_frames = attempt[:2]
-        outcome = run([attempt], gpu="NVIDIA")
+        outcome = ffmpeg_run([attempt], gpu="NVIDIA")
 
         _check(outcome, verdict, rc, n_frames)
         assert len(outcome.calls) == 1, "the verdict comes from the one GPU run; nothing is re-decoded on the GPU"
@@ -465,30 +220,30 @@ class TestPublishOrDiscardMatrix:
         ("attempt", "verdict"),
         [pytest.param(_attempt(row), row[4], id=row[0]) for row in OUTCOMES],
     )
-    def test_cpu_run(self, run, attempt, verdict):
+    def test_cpu_run(self, ffmpeg_run, attempt, verdict):
         rc, n_frames = attempt[:2]
-        outcome = run([attempt])
+        outcome = ffmpeg_run([attempt])
 
         _check(outcome, verdict, rc, n_frames)
         assert len(outcome.calls) == 1
 
-    def test_gpu_self_exit_is_discarded_when_the_runtime_is_unknown(self, run):
+    def test_gpu_self_exit_is_discarded_when_the_runtime_is_unknown(self, ffmpeg_run):
         """No duration means no expected count to measure against: the GPU run can't show it's complete."""
-        outcome = run([(SELF_EXIT, NEARLY_ALL)], gpu="NVIDIA", duration_s=None)
+        outcome = ffmpeg_run([(SELF_EXIT, NEARLY_ALL)], gpu="NVIDIA", duration_s=None)
 
         assert_handed_to_cpu(outcome)
         assert _warned(outcome, f"exited with code {SELF_EXIT}", "discarding"), outcome.warnings
 
-    def test_cpu_self_exit_is_published_short_when_the_runtime_is_unknown(self, run):
-        outcome = run([(SELF_EXIT, 40)], duration_s=None)
+    def test_cpu_self_exit_is_published_short_when_the_runtime_is_unknown(self, ffmpeg_run):
+        outcome = ffmpeg_run([(SELF_EXIT, 40)], duration_s=None)
 
         assert_published_with_warning(outcome, SELF_EXIT, 40)
         assert _warned(outcome, "may be short"), outcome.warnings
 
     @pytest.mark.parametrize(("gpu", "verdict"), [("NVIDIA", "cpu"), (None, "fail")], ids=["gpu", "cpu"])
-    def test_io_error_with_no_frames(self, run, gpu, verdict):
+    def test_io_error_with_no_frames(self, ffmpeg_run, gpu, verdict):
         """An I/O error says nothing about the GPU decoder either way; the CPU still gets its turn."""
-        outcome = run([(IO_ERROR, 0)], gpu=gpu)
+        outcome = ffmpeg_run([(IO_ERROR, 0)], gpu=gpu)
 
         _check(outcome, verdict, IO_ERROR, 0)
 
@@ -503,21 +258,21 @@ class TestPublishOrDiscardMatrix:
         ],
         ids=["gpu-error-94pct", "gpu-error-no-frames", "opencl-error-no-frames", "plain-94pct", "plain-no-frames"],
     )
-    def test_exit_251_hands_off_as_a_gpu_error_only_when_its_stderr_shows_one(self, run, attempt, kind):
-        outcome = run([attempt], gpu="NVIDIA")
+    def test_exit_251_hands_off_as_a_gpu_error_only_when_its_stderr_shows_one(self, ffmpeg_run, attempt, kind):
+        outcome = ffmpeg_run([attempt], gpu="NVIDIA")
 
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == kind
 
-    def test_discarded_run_logs_why(self, run):
-        outcome = run([(STALL_KILLED, NEARLY_ALL)])
+    def test_discarded_run_logs_why(self, ffmpeg_run):
+        outcome = ffmpeg_run([(STALL_KILLED, NEARLY_ALL)])
 
         assert _warned(outcome, f"exit code {STALL_KILLED}", f"{NEARLY_ALL} thumbnails", "discarding"), outcome.warnings
 
-    def test_short_preview_does_not_also_claim_scrubbing_is_out_of_sync(self, run):
+    def test_short_preview_does_not_also_claim_scrubbing_is_out_of_sync(self, ffmpeg_run):
         """The short-preview warning already explains it; the drift backstop's "unexpected, please report" doesn't
         apply."""
-        outcome = run([(SELF_EXIT, 40)])
+        outcome = ffmpeg_run([(SELF_EXIT, 40)])
 
         assert_published(outcome, 40)
         assert not _warned(outcome, "out of sync"), outcome.warnings
@@ -536,9 +291,9 @@ class TestAFolderThatRefusesTheThumbnails:
         ],
         ids=["full", "full-stderr-cut-off", "read-only", "over-quota"],
     )
-    def test_the_error_names_the_folder_and_why(self, run, tmp_path, attempt, code):
+    def test_the_error_names_the_folder_and_why(self, ffmpeg_run, tmp_path, attempt, code):
         # A node reads errno + filename to tell its temp folder's problem from the file's (nodes/server/tasks.py).
-        outcome = run([attempt], gpu="NVIDIA")
+        outcome = ffmpeg_run([attempt], gpu="NVIDIA")
 
         assert_refused(outcome)
         assert (outcome.result.errno, outcome.result.filename) == (code, str(tmp_path / "frames"))
@@ -553,25 +308,25 @@ class TestAFolderThatRefusesTheThumbnails:
         ids=["no-permission", "not-permitted"],
     )
     def test_a_permission_error_on_the_output_is_the_folders_when_the_folder_refuses_a_new_file(
-        self, run, tmp_path, attempt, code
+        self, ffmpeg_run, tmp_path, attempt, code
     ):
         with self._refusing_new_files(tmp_path / "frames", code):
-            outcome = run([attempt], gpu="NVIDIA")
+            outcome = ffmpeg_run([attempt], gpu="NVIDIA")
 
         assert_refused(outcome)
         assert (outcome.result.errno, outcome.result.filename) == (code, str(tmp_path / "frames"))
 
-    def test_operation_not_permitted_on_the_output_of_a_folder_that_takes_files_is_not_the_folders(self, run):
+    def test_operation_not_permitted_on_the_output_of_a_folder_that_takes_files_is_not_the_folders(self, ffmpeg_run):
         # AVERROR(EPERM) is -1, FFmpeg's catch-all: an encoder's bare failure prints it on a [vost#] line.
         failed = "[vost#0:0/mjpeg @ 0x5c8427bd0700] Task finished with error code: -1 (Operation not permitted)"
-        outcome = run([(NOT_PERMITTED, 0, failed, "Conversion failed!")] * 4, gpu="NVIDIA")
+        outcome = ffmpeg_run([(NOT_PERMITTED, 0, failed, "Conversion failed!")] * 4, gpu="NVIDIA")
 
         assert not isinstance(outcome.result, WorkingFolderError), outcome.result
         assert _diagnose_ffmpeg_exit_code(NOT_PERMITTED, [failed]) != "folder_write_error"
 
     @pytest.mark.parametrize("gpu", ["NVIDIA", None], ids=["gpu", "cpu"])
-    def test_a_keyframe_pass_that_fills_the_folder_is_not_retried_with_full_decode(self, run, gpu):
-        outcome = run([(FOLDER_FULL, 12, *FOLDER_FULL_STDERR), (0, EXPECTED)], gpu=gpu, keyframe_gap=1.0)
+    def test_a_keyframe_pass_that_fills_the_folder_is_not_retried_with_full_decode(self, ffmpeg_run, gpu):
+        outcome = ffmpeg_run([(FOLDER_FULL, 12, *FOLDER_FULL_STDERR), (0, EXPECTED)], gpu=gpu, keyframe_gap=1.0)
 
         assert_refused(outcome)
         assert [c["use_skip"] for c in outcome.calls] == [True]
@@ -593,27 +348,28 @@ class TestAFolderThatRefusesTheThumbnails:
         [errno.ENOSPC, errno.EROFS, errno.EACCES, errno.EPERM],
         ids=["full", "read-only", "no-permission", "not-permitted"],
     )
-    def test_a_frame_file_ffmpeg_could_not_create_is_the_folders_when_it_takes_no_new_file(self, run, tmp_path, code):
+    def test_a_frame_file_ffmpeg_could_not_create_is_the_folders_when_it_takes_no_new_file(
+        self, ffmpeg_run, tmp_path, code
+    ):
         with self._refusing_new_files(tmp_path / "frames", code):
-            outcome = run([(IO_ERROR, 0, *CANT_OPEN_FRAME_STDERR)], gpu="NVIDIA")
+            outcome = ffmpeg_run([(IO_ERROR, 0, *CANT_OPEN_FRAME_STDERR)], gpu="NVIDIA")
 
         assert_refused(outcome)
         assert outcome.result.errno == code
 
-    def test_a_frame_file_ffmpeg_could_not_create_in_a_folder_that_takes_files_is_a_plain_io_error(self, run, tmp_path):
-        outcome = run([(IO_ERROR, 0, *CANT_OPEN_FRAME_STDERR)], gpu="NVIDIA")
+    def test_a_frame_file_ffmpeg_could_not_create_in_a_folder_that_takes_files_is_a_plain_io_error(
+        self, ffmpeg_run, tmp_path
+    ):
+        outcome = ffmpeg_run([(IO_ERROR, 0, *CANT_OPEN_FRAME_STDERR)], gpu="NVIDIA")
 
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == "io_error"
         assert os.listdir(tmp_path / "frames") == [], "the check leaves no file behind"
 
-    @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
-    @pytest.mark.skipif(
-        os.name == "nt" or os.geteuid() == 0,
-        reason="a folder without write permission stops only a POSIX non-root user",
-    )
+    @needs_ffmpeg
+    @posix_not_root
     def test_real_ffmpeg_that_could_not_create_a_frame_file_in_a_full_folder_ends_on_the_folder(
-        self, run, tmp_path, mock_config
+        self, ffmpeg_run, tmp_path, mock_config
     ):
         """Real FFmpeg, runner and cascade. A folder without write permission makes FFmpeg's image2 muxer fail to
         create its first frame file, exactly as a full btrfs folder does; the check then finds the folder full."""
@@ -627,7 +383,7 @@ class TestAFolderThatRefusesTheThumbnails:
         frames.chmod(0o555)
         try:
             with self._refusing_new_files(frames, errno.ENOSPC):
-                outcome = run([], gpu=None, duration_s=20, runner_factory=create_ffmpeg_runner)
+                outcome = ffmpeg_run([], gpu=None, duration_s=20, runner_factory=create_ffmpeg_runner)
         finally:
             frames.chmod(0o755)
 
@@ -638,12 +394,11 @@ class TestAFolderThatRefusesTheThumbnails:
         # Nor is it put down to the video's disk as well.
         assert not any("hit an I/O error" in line for line in outcome.warnings), outcome.warnings
 
-    @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
-    @pytest.mark.skipif(
-        os.name == "nt" or os.geteuid() == 0,
-        reason="a folder without write permission stops only a POSIX non-root user",
-    )
-    def test_real_ffmpeg_into_a_folder_this_user_may_not_write_ends_on_the_folder(self, run, tmp_path, mock_config):
+    @needs_ffmpeg
+    @posix_not_root
+    def test_real_ffmpeg_into_a_folder_this_user_may_not_write_ends_on_the_folder(
+        self, ffmpeg_run, tmp_path, mock_config
+    ):
         """Real FFmpeg, runner and cascade, a folder left by another user (PUID/PGID): stock 8.0.1 says only "Could not
         open file" (the check asks the folder), the app image's 8.1.2 says "Permission denied" itself."""
         from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
@@ -655,7 +410,7 @@ class TestAFolderThatRefusesTheThumbnails:
         frames.mkdir()
         frames.chmod(0o555)
         try:
-            outcome = run([], gpu=None, duration_s=20, runner_factory=create_ffmpeg_runner)
+            outcome = ffmpeg_run([], gpu=None, duration_s=20, runner_factory=create_ffmpeg_runner)
         finally:
             frames.chmod(0o755)
 
@@ -665,12 +420,9 @@ class TestAFolderThatRefusesTheThumbnails:
         assert len(refused) == 1 and "Permission denied (exit code" in refused[0], outcome.warnings
         assert "check PUID and PGID" in refused[0] and "Free up space" not in refused[0], refused[0]
 
-    @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
-    @pytest.mark.skipif(
-        os.name == "nt" or os.geteuid() == 0,
-        reason="a file without read permission stops only a POSIX non-root user",
-    )
-    def test_real_ffmpeg_on_a_video_this_user_may_not_read_is_not_the_folders(self, run, tmp_path, mock_config):
+    @needs_ffmpeg
+    @posix_not_root
+    def test_real_ffmpeg_on_a_video_this_user_may_not_read_is_not_the_folders(self, ffmpeg_run, tmp_path, mock_config):
         from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
 
         ffmpeg = shutil.which("ffmpeg")
@@ -679,15 +431,15 @@ class TestAFolderThatRefusesTheThumbnails:
         mock_config.ffmpeg_path = ffmpeg
         movie.chmod(0)
         try:
-            outcome = run([], gpu=None, duration_s=20, runner_factory=create_ffmpeg_runner)
+            outcome = ffmpeg_run([], gpu=None, duration_s=20, runner_factory=create_ffmpeg_runner)
         finally:
             movie.chmod(0o644)
 
         assert_failed(outcome, PERMISSION_DENIED)
         assert not any("couldn't write thumbnails" in line for line in outcome.warnings), outcome.warnings
 
-    def test_a_video_this_user_may_not_read_is_the_files_failure(self, run):
-        outcome = run([(PERMISSION_DENIED, 0, *VIDEO_PERMISSION_DENIED_STDERR)] * 4, gpu=None)
+    def test_a_video_this_user_may_not_read_is_the_files_failure(self, ffmpeg_run):
+        outcome = ffmpeg_run([(PERMISSION_DENIED, 0, *VIDEO_PERMISSION_DENIED_STDERR)] * 4, gpu=None)
 
         assert_failed(outcome, PERMISSION_DENIED)
         assert _folder_write_errno(PERMISSION_DENIED, VIDEO_PERMISSION_DENIED_STDERR) is None
@@ -711,7 +463,7 @@ class TestStallWatchdogThroughTheRealRunner:
     """The stall cell end to end: the real runner's watchdog kills FFmpeg after it wrote nearly every frame."""
 
     @pytest.mark.parametrize(("gpu", "verdict"), [("NVIDIA", "cpu"), (None, "fail")], ids=["gpu", "cpu"])
-    def test_stall_kill_after_nearly_all_frames_is_discarded(self, run, tmp_path, gpu, verdict):
+    def test_stall_kill_after_nearly_all_frames_is_discarded(self, ffmpeg_run, tmp_path, gpu, verdict):
         from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
 
         out = str(tmp_path / "frames")
@@ -727,12 +479,12 @@ class TestStallWatchdogThroughTheRealRunner:
 
         # Every clock read is one stall timeout later than the last, so the first check trips the watchdog.
         fake_time = MagicMock(time_ns=time.time_ns)
-        fake_time.time.side_effect = (i * (FFMPEG_STALL_TIMEOUT_SEC + 1) for i in itertools.count())
+        fake_time.monotonic.side_effect = (i * (FFMPEG_STALL_TIMEOUT_SEC + 1) for i in itertools.count())
         with (
             patch("media_preview_generator.processing.ffmpeg_runner.subprocess.Popen", side_effect=popen),
             patch("media_preview_generator.processing.ffmpeg_runner.time", fake_time),
         ):
-            outcome = run([], gpu=gpu, runner_factory=create_ffmpeg_runner)
+            outcome = ffmpeg_run([], gpu=gpu, runner_factory=create_ffmpeg_runner)
 
         _check(outcome, verdict, STALL_KILLED, 0)
         assert len(procs) == 1
@@ -762,8 +514,8 @@ class TestTheRunnersFailureLines:
         with patch("media_preview_generator.processing.ffmpeg_runner.subprocess.Popen", side_effect=popen):
             return run([], gpu=gpu, runner_factory=create_ffmpeg_runner)
 
-    def test_a_plain_251_names_the_videos_disk_and_the_working_folder(self, run, tmp_path):
-        outcome = self._run_real(run, tmp_path, IO_ERROR)
+    def test_a_plain_251_names_the_videos_disk_and_the_working_folder(self, ffmpeg_run, tmp_path):
+        outcome = self._run_real(ffmpeg_run, tmp_path, IO_ERROR)
 
         assert _warned(outcome, "I/O error", "disk or network share", "working folder"), outcome.warnings
         assert outcome.result.kind == "io_error"
@@ -783,9 +535,9 @@ class TestTheRunnersFailureLines:
         ids=["full", "read-only", "over-quota", "no-permission"],
     )
     def test_a_refused_write_names_the_folder_not_a_crash_or_the_gpu(
-        self, run, tmp_path, mock_config, rc, stderr, said
+        self, ffmpeg_run, tmp_path, mock_config, rc, stderr, said
     ):
-        outcome = self._run_real(run, tmp_path, rc, stderr)
+        outcome = self._run_real(ffmpeg_run, tmp_path, rc, stderr)
 
         assert isinstance(outcome.result, WorkingFolderError)
         refused = [line for line in outcome.warnings if "couldn't write thumbnails" in line]
@@ -818,7 +570,7 @@ class TestTheRunnersFailureLines:
         ],
     )
     def test_a_refused_write_on_a_node_is_one_warning_only_for_a_file_it_hands_back(
-        self, run, tmp_path, monkeypatch, rc, stderr, refuses_files, temp_root_refuses, handed_back, node
+        self, ffmpeg_run, tmp_path, monkeypatch, rc, stderr, refuses_files, temp_root_refuses, handed_back, node
     ):
         """Lab: a node whose temp folder filled up logged an ERROR and five stderr WARNING lines for a file it only
         handed back to the queue, so a job that completed with every preview made read as having a failed file. A
@@ -847,7 +599,7 @@ class TestTheRunnersFailureLines:
             if refuses_files
             else contextlib.nullcontext()
         ):
-            outcome = self._run_real(run, tmp_path, rc, "\n".join(stderr))
+            outcome = self._run_real(ffmpeg_run, tmp_path, rc, "\n".join(stderr))
 
         assert isinstance(outcome.result, WorkingFolderError)
         said = [line.split("|", 1)[0] for line in outcome.warnings if "couldn't write thumbnails" in line]
@@ -860,15 +612,15 @@ class TestTheRunnersFailureLines:
         else:
             assert (said, len(stderr_dumps)) == (["ERROR"], 1), outcome.warnings
 
-    def test_a_251_with_a_gpu_error_blames_neither(self, run, tmp_path):
-        outcome = self._run_real(run, tmp_path, IO_ERROR, HWACCEL_LINE)
+    def test_a_251_with_a_gpu_error_blames_neither(self, ffmpeg_run, tmp_path):
+        outcome = self._run_real(ffmpeg_run, tmp_path, IO_ERROR, HWACCEL_LINE)
 
         assert not any("working folder" in line for line in outcome.warnings), outcome.warnings
         assert outcome.result.kind == "hwaccel"
 
     @pytest.mark.parametrize("rc", [-signal.SIGKILL, 128 + signal.SIGKILL], ids=["raw-sigkill", "137"])
-    def test_a_sigkill_is_put_down_to_the_out_of_memory_killer(self, run, tmp_path, rc):
-        outcome = self._run_real(run, tmp_path, rc, gpu=None)
+    def test_a_sigkill_is_put_down_to_the_out_of_memory_killer(self, ffmpeg_run, tmp_path, rc):
+        outcome = self._run_real(ffmpeg_run, tmp_path, rc, gpu=None)
 
         assert _job_logged(outcome, "SIGKILL", "out of memory"), outcome.job_log
         assert not any("crashed" in line for line in outcome.job_log), outcome.job_log
@@ -878,8 +630,8 @@ class TestTheRunnersFailureLines:
         [-signal.SIGSEGV, -signal.SIGABRT, -signal.SIGBUS, -signal.SIGFPE, -signal.SIGILL, 128 + signal.SIGSEGV],
         ids=["raw-sigsegv", "raw-sigabrt", "raw-sigbus", "raw-sigfpe", "raw-sigill", "139"],
     )
-    def test_a_crash_signal_is_ffmpeg_crashing_on_the_file(self, run, tmp_path, rc):
-        outcome = self._run_real(run, tmp_path, rc, gpu=None)
+    def test_a_crash_signal_is_ffmpeg_crashing_on_the_file(self, ffmpeg_run, tmp_path, rc):
+        outcome = self._run_real(ffmpeg_run, tmp_path, rc, gpu=None)
 
         assert _job_logged(outcome, "FFmpeg crashed on", "movie.mkv"), outcome.job_log
         assert not any("memory" in line.lower() for line in outcome.job_log), outcome.job_log
@@ -889,8 +641,8 @@ class TestTheRunnersFailureLines:
         [-signal.SIGTERM, -signal.SIGINT, -signal.SIGHUP, 128 + signal.SIGTERM, 128 + signal.SIGHUP],
         ids=["raw-sigterm", "raw-sigint", "raw-sighup", "143", "129"],
     )
-    def test_another_signal_says_it_was_stopped_from_outside(self, run, tmp_path, rc):
-        outcome = self._run_real(run, tmp_path, rc, gpu=None)
+    def test_another_signal_says_it_was_stopped_from_outside(self, ffmpeg_run, tmp_path, rc):
+        outcome = self._run_real(ffmpeg_run, tmp_path, rc, gpu=None)
 
         assert _job_logged(outcome, "FFmpeg was stopped by"), outcome.job_log
         assert not any("memory" in line.lower() or "crashed" in line for line in outcome.job_log), outcome.job_log
@@ -1019,8 +771,8 @@ class TestDolbyVisionLadder:
         ("gpu", "attempts", "verdict", "tiers"),
         [pytest.param(gpu, a, v, t, id=i) for i, gpu, a, v, t in DV_LADDER],
     )
-    def test_ladder(self, run, gpu, attempts, verdict, tiers):
-        outcome = run(attempts, gpu=gpu, dv5=True)
+    def test_ladder(self, ffmpeg_run, gpu, attempts, verdict, tiers):
+        outcome = ffmpeg_run(attempts, gpu=gpu, dv5=True)
 
         rc, n_frames = attempts[len(outcome.calls) - 1][:2]  # the last run that happened
         _check(outcome, verdict, rc, n_frames)
@@ -1047,8 +799,8 @@ class TestFallbackNamesItsCause:
         ],
         ids=["codec", "stopped-part-way", "io-error", "stall", "signal"],
     )
-    def test_the_gpu_hand_off_carries_its_cause(self, run, attempts, kind, said):
-        outcome = run(attempts, gpu="NVIDIA")
+    def test_the_gpu_hand_off_carries_its_cause(self, ffmpeg_run, attempts, kind, said):
+        outcome = ffmpeg_run(attempts, gpu="NVIDIA")
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == kind
         assert said in str(outcome.result)
@@ -1059,9 +811,9 @@ class TestFallbackNamesItsCause:
         [(STALL_KILLED, STALL_WATCHDOG_LINE, "stopped making progress"), (IO_ERROR, None, "I/O error")],
         ids=["stall", "io-error"],
     )
-    def test_a_dv_safe_cpu_run_a_disk_stopped_never_says_remux(self, run, rc, stderr, said):
+    def test_a_dv_safe_cpu_run_a_disk_stopped_never_says_remux(self, ffmpeg_run, rc, stderr, said):
         final = (rc, NEARLY_ALL, stderr) if stderr else (rc, NEARLY_ALL)
-        outcome = run([(SELF_EXIT, 0, "Error parsing Dolby Vision RPU"), final], dv5=True)
+        outcome = ffmpeg_run([(SELF_EXIT, 0, "Error parsing Dolby Vision RPU"), final], dv5=True)
         assert_failed(outcome, rc)
         assert not any("remux" in line for line in outcome.warnings), outcome.warnings
         assert any(said in line for line in outcome.warnings), outcome.warnings
@@ -1077,15 +829,15 @@ class TestFallbackNamesItsCause:
         ],
         ids=["filter-chain", "io-error", "stall", "signal", "codec"],
     )
-    def test_a_failed_dv_safe_gpu_run_hands_off_with_its_real_cause(self, run, final, kind):
-        outcome = run([(SELF_EXIT, 0, "Error parsing Dolby Vision RPU"), final], gpu="NVIDIA", dv5=True)
+    def test_a_failed_dv_safe_gpu_run_hands_off_with_its_real_cause(self, ffmpeg_run, final, kind):
+        outcome = ffmpeg_run([(SELF_EXIT, 0, "Error parsing Dolby Vision RPU"), final], gpu="NVIDIA", dv5=True)
 
         assert_handed_to_cpu(outcome)
         assert outcome.tiers == ["primary", "dv-safe"]
         assert outcome.result.kind == kind
 
-    def test_a_failed_dv_safe_gpu_run_is_announced_as_the_gpus_decoder_or_filters(self, run):
-        outcome = run([(SELF_EXIT, 0, "Error parsing Dolby Vision RPU"), (SELF_EXIT, 0)], gpu="NVIDIA", dv5=True)
+    def test_a_failed_dv_safe_gpu_run_is_announced_as_the_gpus_decoder_or_filters(self, ffmpeg_run):
+        outcome = ffmpeg_run([(SELF_EXIT, 0, "Error parsing Dolby Vision RPU"), (SELF_EXIT, 0)], gpu="NVIDIA", dv5=True)
 
         announced = gpu_fallback_announcement(outcome.result.kind, "movie.mkv")
         assert "decoder or filters" in announced and "movie.mkv" in announced
@@ -1093,7 +845,7 @@ class TestFallbackNamesItsCause:
 
 
 class TestUnchangedPaths:
-    def test_a_cancel_mid_run_passes_through_after_one_run(self, run):
+    def test_a_cancel_mid_run_passes_through_after_one_run(self, ffmpeg_run):
         """The dispatcher's half, that nothing is published, is in test_processing_frame_cache.py."""
         runs: list[str] = []
 
@@ -1106,24 +858,24 @@ class TestUnchangedPaths:
 
         with patch("media_preview_generator.processing.generator.record_failure") as record_failure:
             with pytest.raises(CancellationError):
-                run([], runner_factory=factory, keyframe_gap=1.0)
+                ffmpeg_run([], runner_factory=factory, keyframe_gap=1.0)
 
         assert runs == ["run"]
         record_failure.assert_not_called()
 
     @pytest.mark.parametrize("gpu", ["NVIDIA", None], ids=["gpu", "cpu"])
-    def test_skip_frame_retry_still_runs_and_its_complete_result_is_published(self, run, gpu):
+    def test_skip_frame_retry_still_runs_and_its_complete_result_is_published(self, ffmpeg_run, gpu):
         """A fast keyframe-only pass that fails is retried with full decode on the same worker, as before."""
-        outcome = run([(SELF_EXIT, 12), (0, EXPECTED)], gpu=gpu, keyframe_gap=1.0)
+        outcome = ffmpeg_run([(SELF_EXIT, 12), (0, EXPECTED)], gpu=gpu, keyframe_gap=1.0)
 
         assert_published(outcome, EXPECTED)
         assert [c["use_skip"] for c in outcome.calls] == [True, False]
         assert _warned(outcome, "Retrying with a full decode"), outcome.warnings
 
     @pytest.mark.parametrize("gpu", ["NVIDIA", None], ids=["gpu", "cpu"])
-    def test_a_stalled_fast_pass_is_not_rerun_with_a_full_decode(self, run, gpu):
+    def test_a_stalled_fast_pass_is_not_rerun_with_a_full_decode(self, ffmpeg_run, gpu):
         """The mount is stuck: a rerun would wait out another full stall timeout."""
-        outcome = run([(STALL_KILLED, 0, STALL_WATCHDOG_LINE), (0, EXPECTED)], gpu=gpu, keyframe_gap=1.0)
+        outcome = ffmpeg_run([(STALL_KILLED, 0, STALL_WATCHDOG_LINE), (0, EXPECTED)], gpu=gpu, keyframe_gap=1.0)
 
         assert [c["use_skip"] for c in outcome.calls] == [True]
         if gpu:
@@ -1131,16 +883,16 @@ class TestUnchangedPaths:
         else:
             assert_failed(outcome, STALL_KILLED)
 
-    def test_a_gpu_error_only_the_first_run_printed_still_hands_off(self, run):
-        outcome = run([(SELF_EXIT, 0, HWACCEL_LINE), (SELF_EXIT, 0)], gpu="NVIDIA", dv5=True)
+    def test_a_gpu_error_only_the_first_run_printed_still_hands_off(self, ffmpeg_run):
+        outcome = ffmpeg_run([(SELF_EXIT, 0, HWACCEL_LINE), (SELF_EXIT, 0)], gpu="NVIDIA", dv5=True)
 
         assert outcome.tiers == ["primary", "dv-safe"]
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == "hwaccel"
 
-    def test_gpu_partial_failure_with_unrecognised_error_hands_off_to_cpu(self, run):
+    def test_gpu_partial_failure_with_unrecognised_error_hands_off_to_cpu(self, ffmpeg_run):
         """Below the ratio the CPU gets its turn even when the error isn't a known GPU one."""
-        outcome = run([(SELF_EXIT, 40, "Error reinitializing filters!")], gpu="NVIDIA")
+        outcome = ffmpeg_run([(SELF_EXIT, 40, "Error reinitializing filters!")], gpu="NVIDIA")
 
         assert_handed_to_cpu(outcome)
         assert "GPU run stopped part-way" in str(outcome.result)

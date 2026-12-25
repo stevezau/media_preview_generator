@@ -20,7 +20,7 @@ from media_preview_generator.loudness import undecodable
 from media_preview_generator.loudness.analyze import ANALYSIS_VERSION, ln_fields
 from media_preview_generator.loudness.plex_db import VERSION_FIELD
 from media_preview_generator.markers.publishers.base import PublishError
-from media_preview_generator.markers.publishers.plex_chapters import CHAPTER_MANIFEST_NAME, chapter_images_folder
+from media_preview_generator.markers.publishers.plex_chapters import chapter_images_folder, chapter_manifest_path
 from media_preview_generator.markers.publishers.plex_db import LocalPlexDb, encode_extra_data
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.output.plex_bundle import PlexBundleAdapter
@@ -603,7 +603,7 @@ def _write_manifest(tmp_path, bundle_hash, media_path, **fields):
     folder = chapter_images_folder(str(tmp_path / "plex"), bundle_hash)
     folder.mkdir(parents=True, exist_ok=True)
     source = fields.pop("source", None) or list(get_source_fingerprint(media_path))
-    (folder / CHAPTER_MANIFEST_NAME).write_text(json.dumps({"source": source, **fields}))
+    chapter_manifest_path(folder).write_text(json.dumps({"source": source, **fields}))
 
 
 def test_chapters_count_done_none_todo_and_cant_do(monkeypatch, tmp_path):
@@ -626,6 +626,10 @@ def test_chapters_count_done_none_todo_and_cant_do(monkeypatch, tmp_path):
     # A and D done (D's only bare chapter starts after the end); B none; E all past the end and F split: can't do.
     assert (cell.total, cell.done, cell.nothing_found, cell.cant_do, cell.todo) == (7, 2, 1, 3, 1)
     assert [t.path for t in result.todo if t.feature == Feature.CHAPTERS] == ["/m/c.mkv"]
+
+
+# Plex names a bundle after a 40 hex digit hash.
+_FAILED, _PAST, _OPEN, _NEW = ("f" * 40, "a" * 40, "b" * 40, "c" * 40)
 
 
 def test_chapter_manifest_marks_failed_files_and_real_past_end(monkeypatch, tmp_path):

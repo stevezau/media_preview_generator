@@ -1637,6 +1637,8 @@ class TestAFirstFrameTheGpuDecodedWrong:
 
     def test_greyscale_h264_on_nvdec_is_stopped_at_the_first_frame(self, monkeypatch, tmp_path):
         mediainfo = _mediainfo(monkeypatch, ("AVC", "Y"))
+        read = MagicMock(wraps=frames.read_media_info)
+        monkeypatch.setattr(frames, "read_media_info", read)
         pid_file = tmp_path / "ffmpeg.pid"
         with pytest.raises(GpuDecodeError) as excinfo:
             frames.run_decode(
@@ -1650,6 +1652,8 @@ class TestAFirstFrameTheGpuDecodedWrong:
         assert excinfo.value.fallback_kind == "codec"
         assert str(excinfo.value) == "the GPU decodes grayscale H.264 into the wrong colors"
         mediainfo.parse.assert_called_once_with(MOVIE, parse_speed=0)
+        # The ffprobe beside the ffmpeg that is decoding, for a file MediaInfo can't read.
+        assert read.call_args.kwargs["ffmpeg_path"] == sys.executable
         _assert_gone(pid_file)
 
     def test_cover_art_listed_before_the_video_does_not_hide_greyscale_h264(self, monkeypatch):

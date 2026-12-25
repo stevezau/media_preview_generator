@@ -711,6 +711,16 @@ class TestRules:
             mediainfo.parse.return_value = _media_info("HEVC")
             assert file_requirement("/m/Film (2020).mkv", config) == _prefers_gpu("VC-1")
 
+    def test_the_file_is_read_with_the_configured_ffmpegs_ffprobe_to_hand(self, monkeypatch):
+        monkeypatch.setattr(routing, "RULES", (AV1_RULE,))
+        read = MagicMock(return_value=_media_info("AV1"))
+        monkeypatch.setattr(routing, "read_media_info", read)
+        config = _config()
+
+        file_requirement("/m/Film (2020).mkv", config)
+
+        read.assert_called_once_with("/m/Film (2020).mkv", ffmpeg_path=config.ffmpeg_path, parse_speed=0)
+
     def test_a_rule_whose_switch_is_off_isnt_asked_and_nothing_is_read(self, monkeypatch):
         asked: list[str] = []
         monkeypatch.setattr(routing, "RULES", (self._vc1_rule(lambda media_info: asked.append(media_info) or "VC-1"),))

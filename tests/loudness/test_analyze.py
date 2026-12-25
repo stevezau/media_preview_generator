@@ -12,6 +12,7 @@ import pytest
 
 from media_preview_generator import utils
 from media_preview_generator.loudness import analyze
+from tests.helpers.skips import needs_ffmpeg
 
 from .fake_ffmpeg import fake_ffmpeg, fake_proc
 
@@ -194,7 +195,7 @@ def test_timeout_scales_with_length_within_bounds():
     assert analyze.timeout_for(10 * 3_600_000) == analyze.MAX_TIMEOUT_S
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg with the loudnorm filter")
+@needs_ffmpeg
 def test_run_measures_a_real_tone(tmp_path):
     tone = tmp_path / "tone.mka"
     subprocess.run(

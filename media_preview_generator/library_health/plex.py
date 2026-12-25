@@ -25,8 +25,6 @@ from ..loudness.undecodable import ffmpeg_identity, skipped_count_by_part_hash
 from ..markers.fs import filesystem_type, is_network_filesystem
 from ..markers.publishers.base import PublishError
 from ..markers.publishers.plex_chapters import (
-    CHAPTER_MANIFEST_NAME,
-    chapter_images_folder,
     other_version_refusal,
     own_chapter_starts,
 )
@@ -38,6 +36,7 @@ from ..processing import plex_held_rereads
 from ..processing.plex_refresh import queued_plex_refresh_paths
 from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig
 from ..servers.plex import PlexServer, photo_videos_key, preview_flag_shown
+from ..servers.plex_chapters import chapter_images_folder, chapter_manifest_path
 from ..voice.guard import create_voice_db
 from ..voice.plex_db import mark_done, mark_of
 from .disk import DiskLook, unseen_previews
@@ -357,8 +356,8 @@ def _chapter_manifest_state(folder: str, part: _Part, missing: set[int]) -> str:
     if not part.bundle_hash:
         return "todo"
     try:
-        # ValueError from the folder: Plex's row holds no bundle hash, so there is no bundle to look in.
-        manifest_path = chapter_images_folder(folder, part.bundle_hash) / CHAPTER_MANIFEST_NAME
+        # A hash Plex can't have stored raises ValueError too: no manifest to read.
+        manifest_path = chapter_manifest_path(chapter_images_folder(folder, part.bundle_hash))
         manifest = json.loads(manifest_path.read_text())
         if not isinstance(manifest, dict):
             return "todo"

@@ -27,18 +27,18 @@ from media_preview_generator.processing.filter_chain import (
     build_fps_filter,
 )
 from media_preview_generator.processing.generator import STRIP_H264_SEI_BSF, h264_side_data_twice
-from tests.test_processing_gpu_cant_decode import _fake_ffmpeg, _runner
-from tests.test_processing_partial_output import (
+from tests.helpers.ffmpeg_runs import (
     EXPECTED,
     INTERVAL_S,
+    _fake_ffmpeg,
+    _runner,
     _write_frames,
     assert_failed,
     assert_published,
-    run,  # noqa: F401  (fixture)
 )
+from tests.helpers.skips import needs_ffmpeg
 
 FFMPEG = shutil.which("ffmpeg")
-needs_ffmpeg = pytest.mark.skipif(FFMPEG is None or shutil.which("ffprobe") is None, reason="needs ffmpeg and ffprobe")
 
 # FFmpeg 8.1.2 (the app image) on a 3D side-by-side H.264 MKV with a frame-packing SEI, CPU decode.
 H264_3D_STREAM = (
@@ -81,7 +81,7 @@ def _brightness(path: Path) -> float:
         return ImageStat.Stat(image.convert("L")).mean[0]
 
 
-def _real_run(run, mock_config, duration_s: float):  # noqa: F811
+def _real_run(run, mock_config, duration_s: float):
     from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
 
     mock_config.ffmpeg_path = FFMPEG
@@ -101,13 +101,13 @@ class TestThumbnailsStartAtZero:
     @needs_ffmpeg
     def test_each_thumbnail_shows_its_own_time_when_the_video_starts_after_the_audio(
         self,
-        run,  # noqa: F811
+        ffmpeg_run,
         tmp_path,
         mock_config,
     ):
         _make_video_after_audio(tmp_path / "movie.mkv", duration_s=25)
 
-        outcome = _real_run(run, mock_config, duration_s=25)
+        outcome = _real_run(ffmpeg_run, mock_config, duration_s=25)
 
         assert_published(outcome, 3)
         # Brightness is 8 × seconds: 0 s, 10 s and 20 s read about 0, 80 and 160. Before, thumbnail 0 read about 80.
@@ -118,13 +118,13 @@ class TestThumbnailsStartAtZero:
     @needs_ffmpeg
     def test_a_clip_shorter_than_the_interval_gets_its_one_thumbnail(
         self,
-        run,  # noqa: F811
+        ffmpeg_run,
         tmp_path,
         mock_config,
     ):
         _make_video_after_audio(tmp_path / "movie.mkv", duration_s=9.75)
 
-        outcome = _real_run(run, mock_config, duration_s=9.75)
+        outcome = _real_run(ffmpeg_run, mock_config, duration_s=9.75)
 
         assert_published(outcome, 1)
         assert _brightness(tmp_path / "frames" / outcome.frames_left[0]) < 12
@@ -186,7 +186,7 @@ def _scripted_ffmpeg(calls: list[list[str]], *, stripped_exits: list[int], codec
     return popen
 
 
-def _run_scripted(run, gpu, **script):  # noqa: F811
+def _run_scripted(run, gpu, **script):
     from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
 
     calls: list[list[str]] = []
@@ -215,8 +215,8 @@ class TestA3dVideoIsReadAgainWithoutItsSei:
         ("gpu", "hwaccel"),
         [pytest.param(None, None, id="cpu"), pytest.param("INTEL", "vaapi", id="vaapi"), ("NVIDIA", "cuda")],
     )
-    def test_the_refused_run_is_read_again_without_the_sei_decoding_every_frame(self, run, gpu, hwaccel):  # noqa: F811
-        outcome, calls, records = _run_scripted(run, gpu, stripped_exits=[0])
+    def test_the_refused_run_is_read_again_without_the_sei_decoding_every_frame(self, ffmpeg_run, gpu, hwaccel):
+        outcome, calls, records = _run_scripted(ffmpeg_run, gpu, stripped_exits=[0])
 
         assert_published(outcome, EXPECTED)
         assert len(calls) == 2
@@ -229,23 +229,23 @@ class TestA3dVideoIsReadAgainWithoutItsSei:
         assert not [line for line in records if line.startswith("ERROR|")], records
         assert any(line.startswith("INFO|") and "3D layout is stored twice" in line for line in records), records
 
-    def test_every_later_run_keeps_reading_without_the_sei(self, run):  # noqa: F811
-        outcome, calls, _records = _run_scripted(run, "INTEL", stripped_exits=[1, 0])
+    def test_every_later_run_keeps_reading_without_the_sei(self, ffmpeg_run):
+        outcome, calls, _records = _run_scripted(ffmpeg_run, "INTEL", stripped_exits=[1, 0])
 
         assert len(calls) >= 3
         assert all(_reads_without_sei(c) and "-skip_frame:v" not in c for c in calls[1:])
         assert_published(outcome, EXPECTED)
 
-    def test_a_run_without_the_sei_still_refused_fails_with_its_error(self, run):  # noqa: F811
-        outcome, calls, records = _run_scripted(run, None, stripped_exits=[SIDE_DATA_TWICE_EXIT])
+    def test_a_run_without_the_sei_still_refused_fails_with_its_error(self, ffmpeg_run):
+        outcome, calls, records = _run_scripted(ffmpeg_run, None, stripped_exits=[SIDE_DATA_TWICE_EXIT])
 
         assert_failed(outcome, SIDE_DATA_TWICE_EXIT)
         assert all(_reads_without_sei(c) for c in calls[1:])
         assert any(line.startswith("INFO|FFmpeg failed while extracting frames") for line in records), records
 
-    def test_other_codecs_are_not_read_again(self, run):  # noqa: F811
+    def test_other_codecs_are_not_read_again(self, ffmpeg_run):
         hevc = H264_3D_STREAM.replace("h264 (High)", "hevc (Main)")
-        outcome, calls, records = _run_scripted(run, None, stripped_exits=[0], codec_line=hevc)
+        outcome, calls, records = _run_scripted(ffmpeg_run, None, stripped_exits=[0], codec_line=hevc)
 
         assert not any(_reads_without_sei(c) for c in calls)
         assert_failed(outcome, SIDE_DATA_TWICE_EXIT)
@@ -285,7 +285,7 @@ class TestA3dVideoIsReadAgainWithoutItsSei:
     @pytest.mark.skipif(FFMPEG is None, reason="needs ffmpeg")
     def test_a_real_open_gop_3d_h264_mkv_gets_every_thumbnail_without_a_full_decode_rerun(
         self,
-        run,  # noqa: F811
+        ffmpeg_run,
         tmp_path,
         mock_config,
     ):
@@ -311,7 +311,7 @@ class TestA3dVideoIsReadAgainWithoutItsSei:
             return real_popen(args, **kwargs)
 
         with patch("media_preview_generator.processing.ffmpeg_runner.subprocess.Popen", side_effect=recording_popen):
-            outcome = run([], gpu=None, duration_s=60, keyframe_gap=2.0, runner_factory=create_ffmpeg_runner)
+            outcome = ffmpeg_run([], gpu=None, duration_s=60, keyframe_gap=2.0, runner_factory=create_ffmpeg_runner)
 
         assert_published(outcome, 6)
         assert not [w for w in outcome.warnings if "Retrying with a full decode" in w or "Re-running" in w]

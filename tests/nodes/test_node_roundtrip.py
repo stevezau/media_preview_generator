@@ -30,6 +30,7 @@ from media_preview_generator.nodes.protocol import PathMapping
 from media_preview_generator.nodes.registry import NodeRegistry, set_registry
 from media_preview_generator.nodes.server import app as node_app
 from media_preview_generator.nodes.server import tasks
+from tests.helpers.skips import posix_not_root
 from tests.markers.fakes import wait_for
 
 from .executor_fakes import NODE_ID, NODE_NAME, identity_registry, write_file
@@ -268,7 +269,7 @@ class TestAppStop:
         assert executor.cancel_running_tasks() == 0
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a 0500 folder")
+@posix_not_root
 class TestATempFolderTheNodeCantWrite:
     """A read-only mount (or a disk remounted read-only) under NODE_TEMP_DIR: the node refuses every start."""
 

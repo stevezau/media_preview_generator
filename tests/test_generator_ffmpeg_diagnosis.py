@@ -6,15 +6,15 @@ import signal
 
 import pytest
 
+from media_preview_generator.processing.exit_signals import exit_signal
 from media_preview_generator.processing.generator import (
     FALLBACK_SIGNAL,
     InputVideoStream,
     _crash_signal,
     _diagnose_ffmpeg_exit_code,
-    _gpu_hand_off,
     _is_signal_killed,
     _was_interrupted,
-    exit_signal,
+    gpu_hand_off,
     input_video_stream,
 )
 
@@ -109,6 +109,6 @@ class TestExitSignal:
 
     @pytest.mark.parametrize("rc", [-11, 139], ids=["raw", "128+n"])
     def test_a_gpu_crash_without_frames_goes_to_the_cpu_and_shows_the_signals_number(self, rc):
-        handed = _gpu_hand_off(rc, [], [], stopped_part_way=False, hwaccel="cuda")
+        handed = gpu_hand_off(rc, [], [], stopped_part_way=False, hwaccel="cuda")
 
         assert handed == (FALLBACK_SIGNAL, "signal kill (signal 11)")

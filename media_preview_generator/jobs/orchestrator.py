@@ -15,6 +15,7 @@ from loguru import logger
 
 from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LABELS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE
 from ..markers.models import utcnow as _utcnow
+from ..processing._shared import LibrariesNotListedError
 from ..processing.generator import ProcessingResult, clear_failures, log_failure_summary
 from ..processing.retry_queue import CHAPTER_PUBLISHER_STATUSES, PENDING_PUBLISHER_STATUSES, publisher_needs_retry
 from ..scan_filters import ScanFilters
@@ -769,6 +770,9 @@ def _enumerate_items_for_servers(
                     return _one_entry_per_file(all_items), enumeration_errors
 
                 all_items.append((server_cfg, item))
+        except LibrariesNotListedError as exc:
+            # Each library was already warned about as it failed, and what was listed is kept.
+            enumeration_errors.append((_server_label, str(exc)))
         except Exception as exc:
             logger.warning(
                 "Couldn't list items on {} server {!r} ({}: {}). Continuing with the next server in scope.",
@@ -862,7 +866,7 @@ def _listing_warning(errors: list[tuple[str, str]], *, any_items: bool) -> str:
     """
     names = ", ".join(name for name, _err in errors)
     detail = "; ".join(f"{name}: {msg}" for name, msg in errors)
-    consequence = "Their libraries were skipped; other servers added items" if any_items else "No items were processed"
+    consequence = "Files that weren't listed were skipped" if any_items else "No items were processed"
     return (
         f"Couldn't list items on {len(errors)} server(s) ({names}). {consequence}. {detail}. "
         "Run the job again once the server is healthy."

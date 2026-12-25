@@ -38,7 +38,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Callable[[ServerType, dict[str, l
     """Give a vendor's processor a client whose libraries list these items; an exception in a list is raised there."""
 
     def install(server_type: ServerType, listings: dict[str, list]) -> MagicMock:
-        def list_items(library_id: str, *, sort_by: str | None = None) -> Iterator[MediaItem]:
+        def list_items(library_id: str, **_options: object) -> Iterator[MediaItem]:
             for entry in listings[library_id]:
                 if isinstance(entry, Exception):
                     raise entry
@@ -108,6 +108,19 @@ class TestFullScan:
         assert result == ([], None)
         assert [call.args[0] for call in fake.list_items.call_args_list] == ["films"]
 
+    def test_a_cancel_that_cuts_a_retry_short_is_not_a_failed_library(self, server_type, client):
+        """The client raises its last error when a cancel ends the wait for the next try."""
+        fake = client(server_type, {"films": [requests.ReadTimeout("too slow")]})
+        answers = iter([False, True])
+
+        def cancelled() -> bool:
+            return next(answers)
+
+        assert _drain(
+            get_processor_for(server_type).list_canonical_paths(_config(server_type), cancel_check=cancelled)
+        ) == ([], None)
+        assert fake.list_items.call_args.kwargs["cancel_check"] is cancelled
+
     @pytest.mark.parametrize(
         ("saved", "asked_for", "walked"),
         [
@@ -152,6 +165,50 @@ def test_a_recently_added_scan_goes_on_after_a_library_that_cant_be_listed(serve
     assert str(error) == "Films (ReadTimeout: too slow)"
 
 
+def _plex_section(key: str, title: str, *items: MagicMock, error: Exception | None = None) -> MagicMock:
+    section = MagicMock()
+    section.key = key
+    section.title = title
+    section.METADATA_TYPE = "movie"
+    section.search.return_value = list(items)
+    section.search.side_effect = error
+    return section
+
+
+class TestPlexRecentlyAdded:
+    @staticmethod
+    def _client(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+        client = MagicMock()
+        monkeypatch.setattr("media_preview_generator.processing.plex.PlexServer", lambda _config: client)
+        return client
+
+    def test_goes_on_after_a_library_that_cant_be_searched(self, monkeypatch):
+        clip = MagicMock(ratingKey=1, title="film-1", addedAt=None, locations=["/m/film.mkv"])
+        clip.originalTitle = None
+        self._client(monkeypatch)._connect.return_value.library.sections.return_value = [
+            _plex_section("1", "Broken", error=ValueError("bad answer")),
+            _plex_section("2", "Films", clip),
+        ]
+
+        titles, error = _drain(
+            get_processor_for(ServerType.PLEX).scan_recently_added(_config(ServerType.PLEX), lookback_hours=24)
+        )
+
+        assert titles == ["film-1"]
+        assert str(error) == "Broken (ValueError: bad answer)"
+
+    @pytest.mark.parametrize("failing", ["connect", "sections"])
+    def test_a_plex_that_cant_be_read_is_not_an_empty_result(self, failing, monkeypatch):
+        client = self._client(monkeypatch)
+        if failing == "connect":
+            client._connect.side_effect = ValueError("refused")
+        else:
+            client._connect.return_value.library.sections.side_effect = ValueError("refused")
+
+        with pytest.raises(ValueError, match="refused"):
+            list(get_processor_for(ServerType.PLEX).scan_recently_added(_config(ServerType.PLEX), lookback_hours=24))
+
+
 class TestWhatTheJobHears:
     """Real processors and clients behind the job's own collector, failing at the network call."""
 
@@ -178,6 +235,37 @@ class TestWhatTheJobHears:
         assert len(errors) == 1
         assert errors[0][0] == "Home"
         assert "connection refused" in errors[0][1]
+
+    @pytest.mark.parametrize("server_type", [ServerType.EMBY, ServerType.JELLYFIN])
+    def test_a_first_page_that_fails_is_reported(self, server_type, monkeypatch):
+        config = _config(server_type, _library("Films"))
+        client = _CLIENTS[server_type](config)
+        monkeypatch.setattr("media_preview_generator.servers._embyish.time.sleep", lambda _seconds: None)
+        monkeypatch.setattr(client, "list_libraries", lambda: config.libraries)
+        monkeypatch.setattr(client, "_request", MagicMock(side_effect=requests.ReadTimeout("too slow")))
+
+        items, errors = self._collect(monkeypatch, config, client)
+
+        assert items == []
+        assert "Films (ReadTimeout: too slow)" in errors[0][1]
+
+    @pytest.mark.parametrize("failing", ["sections", "page"])
+    def test_a_plex_listing_that_fails_is_reported(self, failing, monkeypatch):
+        config = _config(ServerType.PLEX, _library("Films"))
+        client = PlexServer(config)
+        section = _plex_section("films", "Films", error=requests.ConnectionError("Plex went away"))
+        plex = MagicMock()
+        plex.library.sections.return_value = [section]
+        if failing == "sections":
+            plex.library.sections.side_effect = requests.ConnectionError("Plex went away")
+        monkeypatch.setattr(client, "_connect", lambda: plex)
+        monkeypatch.setattr(client, "list_libraries", lambda: config.libraries)
+        monkeypatch.setattr("media_preview_generator.plex_client.time.sleep", lambda _seconds: None)
+
+        items, errors = self._collect(monkeypatch, config, client)
+
+        assert items == []
+        assert "Films (ConnectionError: Plex went away)" in errors[0][1]
 
     @pytest.mark.parametrize("server_type", [ServerType.EMBY, ServerType.JELLYFIN])
     def test_a_later_page_that_fails_is_reported_and_the_next_library_is_listed(self, server_type, monkeypatch):

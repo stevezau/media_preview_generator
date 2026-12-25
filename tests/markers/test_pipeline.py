@@ -55,6 +55,7 @@ from media_preview_generator.markers.sources.online import LookupResult, Refusal
 from media_preview_generator.markers.store import EvidenceRow
 from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.servers.base import PHOTO_LIBRARY_KIND, Library, ServerType
+from tests.helpers.skips import posix_not_root
 from tests.markers import pipeline_helpers
 from tests.markers.fakes import FakeClient, FakeRegistry, ready_publisher, server_config
 from tests.markers.older_build_rows import forget_frame_rates, forget_item_state, probed_at, stamp_v1, unstamp
@@ -358,7 +359,7 @@ class TestIdentityAndProbe:
         assert out.outcome_key == FileOutcome.FILE_NOT_FOUND.value
         probe.assert_not_called()
 
-    @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+    @posix_not_root
     def test_unreadable_folder_fails_instead_of_not_found(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         folder = os.path.dirname(media)

@@ -424,7 +424,7 @@ class FrameCache:
                 break
             self._remove_slot_if_idle(key)
 
-        # Disk-size cap. Walk insertion order (oldest first) and drop until under the limit.
+        # Disk-size cap.
         if self._max_disk_bytes <= 0 or not self._entries:
             return
 
@@ -493,8 +493,8 @@ def get_frame_cache(
     """Return the process-wide :class:`FrameCache` (lazily constructed).
 
     The TTL and disk-cap are re-read from the user's ``frame_reuse``
-    settings block on *every* call so toggling Settings → Performance →
-    Frame Reuse takes effect immediately, with no restart. Explicit
+    settings block on *every* call so a change under Settings → Processing options →
+    Frame cache across servers takes effect immediately, with no restart. Explicit
     ``ttl_seconds`` / ``max_disk_mb`` arguments override the setting
     (used by tests that need a known value).
 

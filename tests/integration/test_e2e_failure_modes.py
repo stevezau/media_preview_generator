@@ -7,7 +7,6 @@ underlying I/O; these do the real chmod.
 
 from __future__ import annotations
 
-import os
 import shutil
 from pathlib import Path
 
@@ -19,11 +18,12 @@ from media_preview_generator.processing.multi_server import (
     process_canonical_path,
 )
 from media_preview_generator.servers import ServerRegistry
+from tests.helpers.skips import posix_not_root
 from tests.integration.conftest import emby_server, movie_path
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(os.geteuid() == 0, reason="root reads and writes whatever the mode bits say"),
+    posix_not_root,
 ]
 
 

@@ -13,6 +13,7 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.nodes.server import identity, nodelog
+from tests.helpers.skips import posix_not_root
 
 pytestmark = pytest.mark.usefixtures("clean_node_env")
 
@@ -69,7 +70,7 @@ class TestNodeJson:
         with pytest.raises(SystemExit, match="isn't a node identity file; restore it from a backup"):
             identity.load_identity(str(tmp_path))
 
-    @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads any file")
+    @posix_not_root
     def test_a_node_json_made_under_another_puid_names_both_users_and_doesnt_suggest_deleting_it(
         self, tmp_path, monkeypatch
     ):
@@ -118,7 +119,7 @@ class TestNodeJson:
         assert f"make the config folder writable for {says} and restart." in message
         assert never not in message
 
-    @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads any file")
+    @posix_not_root
     def test_an_unreadable_node_json_on_the_plex_database_image_doesnt_name_puid(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sys, "platform", "linux")  # the container's wording; a Mac or Windows node names its user
         identity.load_identity(str(tmp_path))

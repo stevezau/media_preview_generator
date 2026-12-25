@@ -130,7 +130,7 @@ class _MediaServerProcessor:
             if progress_callback is not None:
                 progress_callback(position, len(targets), f"Querying {library.name} ({position}/{len(targets)})…")
 
-            media_items = client.list_items(library.id, sort_by=sort_by)
+            media_items = client.list_items(library.id, sort_by=sort_by, cancel_check=cancel_check)
             excluded: Counter[str] = Counter()
             if filters is not None and filters.active:
                 media_items = filters.select(
@@ -193,6 +193,10 @@ class _MediaServerProcessor:
             try:
                 yield from items
             except Exception as exc:
+                # A cancel ends the wait for a retry by raising what that try raised: nothing was missed.
+                if cancel_check is not None and cancel_check():
+                    logger.info("Cancelled. Stopping the {} scan.", self.vendor_name)
+                    return
                 reason = redact_secrets(f"{type(exc).__name__}: {exc}")
                 logger.warning(
                     "Couldn't list all of library {!r} on {} server {!r}: {}. "
@@ -215,7 +219,7 @@ class _MediaServerProcessor:
     ) -> Iterator[ProcessableItem]:
         """Vendor-specific recently-added query — subclasses must override.
 
-        Plex searches each section by ``addedAt``, newest first; Emby/Jellyfin both use
+        Plex searches each section by ``addedAt``; Emby/Jellyfin both use
         ``/Items?SortBy=DateCreated``. Implementations must filter to the
         ``lookback_hours`` window themselves and yield ProcessableItems
         with canonical_path already path-mapped.

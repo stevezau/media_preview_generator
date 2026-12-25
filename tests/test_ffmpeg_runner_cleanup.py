@@ -19,7 +19,11 @@ class TestFfmpegRunnerCleanup:
         def boom(*_a, **_kw):
             raise RuntimeError("callback failed")
 
-        with patch("subprocess.Popen", return_value=proc):
+        with (
+            patch("subprocess.Popen", return_value=proc),
+            # Asked once per process through the same Popen: the first test of a worker would meet the fake here.
+            patch("media_preview_generator.utils._setpriv_checked", return_value=None),
+        ):
             runner = create_ffmpeg_runner(**{**_runner_kwargs(tmp_path), "progress_callback": boom})
             with pytest.raises(RuntimeError, match="callback failed"):
                 runner(use_skip=False, init_vulkan=False)

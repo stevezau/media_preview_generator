@@ -40,7 +40,7 @@ from ...processing.generator import (
     GPU_LOST_COLORS,
     GPU_MISDECODES_GRAYSCALE,
     NO_DECODER_SUMMARY,
-    _gpu_hand_off,
+    gpu_hand_off,
     gpu_lacks_the_format,
     hwaccel_in,
     input_video_stream,
@@ -622,7 +622,8 @@ def _input_is_greyscale_h264(command: list[str]) -> bool:
     Parse speed 0 reads only the file's start, which ffmpeg has just read: 11 ms warm on a 1080p H.264 movie's mkv.
     """
     try:
-        return is_greyscale_h264(read_media_info(command[command.index("-i") + 1], parse_speed=0))
+        source = command[command.index("-i") + 1]
+        return is_greyscale_h264(read_media_info(source, ffmpeg_path=command[0], parse_speed=0))
     except (ValueError, IndexError, OSError, RuntimeError):
         return False
 
@@ -967,19 +968,19 @@ def run_decode(
 
 
 def _gpu_failure_kind(returncode: int, stderr_lines: list[str], hwaccel: str | None) -> str | None:
-    """Previews' name for a failed GPU decode (``FALLBACK_*`` of ``_gpu_hand_off``), or None when it names none.
+    """Previews' name for a failed GPU decode (``FALLBACK_*`` of ``gpu_hand_off``), or None when it names none.
 
     The decoder's own "can't decode" verdict is a codec the GPU lacks, whatever else ffmpeg printed after it.
     ``hwaccel`` is the command's GPU decoder (``-hwaccel``), which decides the codecs it decodes.
     """
     if any(GPU_CANT_DECODE_VERDICT in line for line in stderr_lines):
         return FALLBACK_CODEC
-    hand_off = _gpu_hand_off(returncode, stderr_lines, stderr_lines, stopped_part_way=False, hwaccel=hwaccel)
+    hand_off = gpu_hand_off(returncode, stderr_lines, stderr_lines, stopped_part_way=False, hwaccel=hwaccel)
     return hand_off[0] if hand_off else None
 
 
 def _gpu_failure(returncode: int, stderr_lines: list[str], name: str, kind: str | None) -> str:
-    """Why a GPU decode failed, as previews names the same failure before its CPU rerun (``_gpu_hand_off``).
+    """Why a GPU decode failed, as previews names the same failure before its CPU rerun (``gpu_hand_off``).
 
     Every GPU failure is rerun on the CPU; this only words it. Previews' classifier judges the exit code and stderr
     (``kind``, from :func:`_gpu_failure_kind`: an unsupported codec, a hardware accelerator error, an I/O error, a

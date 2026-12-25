@@ -15,6 +15,7 @@ import pytest
 from shapely.geometry import Polygon
 
 from media_preview_generator.markers.credits import textdet
+from tests.helpers.skips import posix_not_root
 from tests.markers.credits import rapidocr_reference as ref
 from tests.markers.credits.helpers import FakeOptions, ep_device
 
@@ -334,7 +335,7 @@ class TestModel:
             with pytest.raises(textdet.ModelError, match=error):
                 textdet.verify_model(str(model))
 
-    @pytest.mark.skipif(os.geteuid() == 0, reason="root can read a chmod 000 file")
+    @posix_not_root
     def test_an_unreadable_model_is_a_model_error(self, tmp_path, monkeypatch):
         model = tmp_path / "m.onnx"
         model.write_bytes(MODEL_BYTES)

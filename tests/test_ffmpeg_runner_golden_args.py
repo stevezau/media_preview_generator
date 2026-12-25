@@ -2,21 +2,18 @@
 
 The exceptions are the on-purpose changes listed below.
 
-The golden file was written from the runner at 7f86d3d, before the move. It covers the first run's matrix (vendor ×
-device path × path kind × Vulkan/DV5 flags × keyframe skip, plus thread caps and the DEBUG log level) and the retries
-``generator.py`` runs on top of it: the DV-safe retry (``path_kind_override="sdr"``) and the software libplacebo retry
-(``vf_override``). The thread override gets one cell.
+The golden file was written from the runner at 7f86d3d, before the move. It covers the runs ``generator.py`` makes:
+SDR and HDR10 on every device with keyframe skip on and off, each device's own Dolby Vision Profile 5 chain, thread
+caps, the DEBUG log level and the retries on top (the DV-safe retry, ``path_kind_override="sdr"``, and the software
+libplacebo retry, ``vf_override``). The GPU, device path and thread overrides get one cell per call site.
 
 NVIDIA's tonemap_cuda Dolby Vision Profile 5 path came later: its cells (first run, DV-safe retry, and the libplacebo
 retry after it fails) were added to the fixture without changing any older entry.
 
 Apple's tonemap_videotoolbox Dolby Vision Profile 5 cell came later too, added the same way. Apple has no other
-Profile 5 path, so its ``vulkan=True`` cells for the other kinds, and its software libplacebo retry, are gone: the
-generator never runs them.
+Profile 5 path.
 
-Every ``NVIDIA|...|vulkan=True|...|no_vaapi_dv5=True`` cell changed on purpose too: ``dv5_software_decode`` now means no
-hardware decode for any vendor. Production sets it only on the AMD and Intel software retry, so these cells are
-synthetic.
+``no_vaapi_dv5`` in a key is ``dv5_software_decode``, which only the software libplacebo retry sets.
 """
 
 from __future__ import annotations
@@ -52,7 +49,6 @@ DEVICES = (
     ("APPLE", None),
     ("OTHER", "/dev/dri/renderD130"),
 )
-KINDS = ("sdr", "hdr10_zscale", DV5_PATH_LIBPLACEBO, DV5_PATH_VAAPI_VULKAN, DV5_PATH_INTEL_OPENCL)
 DV_SAFE_RETRY_DEVICES = (
     (None, None),
     ("NVIDIA", "cuda:0"),
@@ -87,15 +83,24 @@ def _case(gpu: str | None, device: str | None, kind: str, **changes: object) -> 
     return case
 
 
+def _profile_5_kind(gpu: str | None, device: str | None) -> str:
+    """The Profile 5 chain generator.py picks for a device when FFmpeg has no tonemap_cuda (Apple and CUDA apart)."""
+    if gpu is None or gpu == "NVIDIA" or device is None:
+        return DV5_PATH_LIBPLACEBO
+    return DV5_PATH_INTEL_OPENCL if gpu == "INTEL" else DV5_PATH_VAAPI_VULKAN
+
+
 def _cases() -> dict[str, dict]:
     cases: dict[str, dict] = {}
-    for (gpu, device), kind, init_vulkan, use_skip, no_dv5 in itertools.product(
-        DEVICES, KINDS, (False, True), (False, True), (False, True)
-    ):
-        if gpu == "APPLE" and init_vulkan:
-            continue  # Apple's only Vulkan-flag run is the VideoToolbox cell below
-        cases[f"{gpu}|{device}|{kind}|vulkan={init_vulkan}|skip={use_skip}|no_vaapi_dv5={no_dv5}"] = _case(
-            gpu, device, kind, init_vulkan=init_vulkan, use_skip=use_skip, no_dv5=no_dv5
+    runs = [
+        (gpu, device, kind, False, use_skip)
+        for (gpu, device), kind, use_skip in itertools.product(DEVICES, ("sdr", "hdr10_zscale"), (False, True))
+    ]
+    # Profile 5 runs never skip frames. Apple's only chain is the VideoToolbox cell below.
+    runs += [(gpu, device, _profile_5_kind(gpu, device), True, False) for gpu, device in DEVICES if gpu != "APPLE"]
+    for gpu, device, kind, init_vulkan, use_skip in runs:
+        cases[f"{gpu}|{device}|{kind}|vulkan={init_vulkan}|skip={use_skip}|no_vaapi_dv5=False"] = _case(
+            gpu, device, kind, init_vulkan=init_vulkan, use_skip=use_skip
         )
     for gpu, device in DEVICES:
         for threads, level in ((0, "INFO"), (2, "DEBUG")):
@@ -263,10 +268,10 @@ def test_low_delay_is_left_off_when_no_keyframe_only_run_happens() -> None:
 
 @pytest.mark.parametrize(
     ("gpu", "device"),
-    [("NVIDIA", "cuda:0"), ("INTEL", "/dev/dri/renderD128"), ("AMD", "/dev/dri/renderD129")],
+    [("INTEL", "/dev/dri/renderD128"), ("AMD", "/dev/dri/renderD129")],
 )
-def test_dv5_software_decode_adds_no_hardware_decode_for_any_vendor(gpu: str, device: str | None) -> None:
-    """The flag is one check ahead of every vendor's decode, so each vendor ends up with no ``-hwaccel``."""
+def test_dv5_software_decode_adds_no_hardware_decode_on_the_retry_vendors(gpu: str, device: str | None) -> None:
+    """The software retry of either vendor that makes it ends up with no ``-hwaccel``."""
     case = _case(gpu, device, DV5_PATH_LIBPLACEBO, init_vulkan=True, use_skip=False, no_dv5=True)
     args = _argv(case)["args"]
     assert "-hwaccel" not in args

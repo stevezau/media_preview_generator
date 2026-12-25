@@ -255,10 +255,6 @@ def is_our_chapter_url(url: str, media_id: int) -> bool:
     return url.startswith(f"/library/media/{media_id}/chapterImages/") and _OUR_URL_MARK in url
 
 
-# The app's record, beside the images, of what it made and gave up on (``processing/chapters.py`` writes it).
-CHAPTER_MANIFEST_NAME = "chapter-thumbnails.mpg.json"
-
-
 def chapter_images_folder(plex_config_folder: str | Path, bundle_hash: str) -> Path:
     """Where Plex reads the chapter images of one bundle.
 
@@ -276,6 +272,16 @@ def chapter_images_folder(plex_config_folder: str | Path, bundle_hash: str) -> P
         raise ValueError("Not a Plex bundle hash")
     bundle = Path(plex_config_folder) / "Media" / "localhost" / bundle_hash[0] / f"{bundle_hash[1:]}.bundle"
     return bundle / "Contents" / "Chapters"
+
+
+def chapter_image_path(folder: Path, index: int | str) -> Path:
+    """One chapter's image in a bundle's ``Chapters`` folder (:func:`chapter_images_folder`)."""
+    return folder / f"chapter{index}.jpg"
+
+
+def chapter_manifest_path(folder: Path) -> Path:
+    """This app's record of what it made and gave up on, beside the images (``processing/chapters.py`` writes it)."""
+    return folder / "chapter-thumbnails.mpg.json"
 
 
 def own_chapter_starts(extra_data: Any) -> list[int] | None:
@@ -539,7 +545,7 @@ class LocalChapters:
             raise ChapterError("Timed out validating chapter registration; no references changed")
 
     def _image_path(self, target: ChapterTarget, index: int) -> Path:
-        return chapter_images_folder(self.folder, target.bundle_hash) / f"chapter{index}.jpg"
+        return chapter_image_path(chapter_images_folder(self.folder, target.bundle_hash), index)
 
     def _images(
         self, target: ChapterTarget, revisions: dict[int, str], *, deadline: float

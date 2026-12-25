@@ -24,7 +24,7 @@ The tiers (from first to last):
 
 from __future__ import annotations
 
-from .ffmpeg_runner import _signal_name
+from .exit_signals import signal_name
 from .hdr_detection import (
     detect_dolby_vision_rpu_error,
     detect_zscale_colorspace_error,
@@ -124,7 +124,7 @@ def classify_cpu_fallback_reason(
     if detect_hwaccel_runtime_error(stderr_lines_all):
         return True, "hardware accelerator runtime error"
     if is_signal_killed(returncode):
-        return True, f"signal kill ({_signal_name(returncode)})"
+        return True, f"signal kill ({signal_name(returncode)})"
     return False, None
 
 

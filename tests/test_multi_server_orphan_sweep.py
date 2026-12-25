@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.processing.multi_server import cleanup_orphaned_outputs
-from media_preview_generator.servers.base import ServerConfig, ServerType
+from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
 
 def _touch(path: Path) -> Path:
@@ -17,7 +17,9 @@ def _touch(path: Path) -> Path:
     return path
 
 
-def _registry(types: list[ServerType], path_mappings: list[dict] | None = None) -> MagicMock:
+def _registry(
+    types: list[ServerType], path_mappings: list[dict] | None = None, *, library: str | None = None
+) -> MagicMock:
     configs = [
         ServerConfig(
             id=f"srv-{i}",
@@ -28,6 +30,7 @@ def _registry(types: list[ServerType], path_mappings: list[dict] | None = None) 
             auth={},
             output={},
             path_mappings=path_mappings or [],
+            libraries=[Library(id="1", name="Library", remote_paths=(library,), enabled=True)] if library else [],
         )
         for i, t in enumerate(types)
     ]
@@ -70,15 +73,16 @@ class TestSweepKeepsUnlistedVideoFormats:
 class TestTargetedCleanupMapsArrPaths:
     def test_arr_path_is_mapped_to_local_folder(self, tmp_path):
         local = tmp_path / "local"
-        old_trickplay = local / "Movie-OLD.trickplay"
+        # Another folder than the new file's, so only the targeted pass can reach it.
+        old_trickplay = local / "old" / "Movie-OLD.trickplay"
         old_trickplay.mkdir(parents=True)
-        _touch(local / "Movie-NEW.mkv")
+        new_file = _touch(local / "new" / "Movie-NEW.mkv")
         mappings = [{"remote_prefix": "/arr/media", "local_prefix": str(local)}]
 
         removed = cleanup_orphaned_outputs(
-            str(local / "Movie-NEW.mkv"),
-            deleted_paths=["/arr/media/Movie-OLD.mkv"],
-            registry=_registry([ServerType.JELLYFIN], mappings),
+            str(new_file),
+            deleted_paths=["/arr/media/old/Movie-OLD.mkv"],
+            registry=_registry([ServerType.JELLYFIN], mappings, library="/arr/media"),
         )
 
         assert old_trickplay in removed

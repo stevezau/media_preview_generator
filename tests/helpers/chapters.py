@@ -16,19 +16,26 @@ from media_preview_generator.processing import chapters
 from media_preview_generator.servers import ServerRegistry
 from media_preview_generator.servers.plex_chapters import Chapter, ChapterTarget
 
-# A chapter thumbnail Plex made itself, by chapter number.
-PLEX_THUMB = "media://8/abc.bundle/Contents/Chapters/chapter{}.jpg"
+
+def existing_bif(plan, registry) -> Path:
+    """Put a preview file where the ``plex`` server of ``registry`` keeps it, so only chapter work is left."""
+    bif = PlexBundleAdapter.bundle_bif_path(
+        registry.get_config("plex").output["plex_config_folder"], plan.target.bundle_hash
+    )
+    bif.parent.mkdir(parents=True)
+    bif.write_bytes(b"existing BIF")
+    return bif
 
 
-def chapter_config() -> SimpleNamespace:
-    """The settings chapter extraction reads."""
+def make_chapter_config():
+    """The ``chapter_config`` fixture."""
     return SimpleNamespace(
         tonemap_algorithm="hable", ffmpeg_threads=2, thumbnail_quality=2, ffmpeg_path="ffmpeg", log_level="INFO"
     )
 
 
-def chapter_plan(tmp_path: Path) -> chapters.ChapterPlan:
-    """A queued plan of two chapters for a small file under ``tmp_path``."""
+def make_chapter_plan(tmp_path):
+    """The ``chapter_plan`` fixture: two chapters of one stable file."""
     source = tmp_path / "movie.mkv"
     source.write_bytes(b"stable video bytes")
     target = ChapterTarget(
@@ -60,46 +67,30 @@ def _jpeg_bytes(color: str) -> bytes:
     return buffer.getvalue()
 
 
-def write_chapter_image(path, color: str = "red") -> None:
-    """Write a full-size JPEG of one colour, as an extracted chapter frame is."""
+def _image(path, color="red"):
     Path(path).write_bytes(_jpeg_bytes(color))
 
 
-def fake_extraction(monkeypatch) -> tuple[MagicMock, MagicMock]:
-    """Stand in for MediaInfo, the frame extraction and Plex's registration; returns ``(run, register)``."""
+def make_chapter_extraction(monkeypatch):
+    """The ``chapter_extraction`` fixture: the frame grab and the registration replaced, each a mock to assert."""
     monkeypatch.setattr(MediaInfo, "parse", lambda _path: object())
-    run = MagicMock(side_effect=lambda _source, _start, path, *_args, **_kw: write_chapter_image(path))
+    run = MagicMock(side_effect=lambda _source, _start, path, *_args, **_kw: _image(path))
     monkeypatch.setattr(chapters, "extract_chapter_frame", run)
     register = MagicMock()
     monkeypatch.setattr("media_preview_generator.servers.plex_chapters.register_chapters", register)
     return run, register
 
 
-def with_thumbs(plan, *thumbs) -> None:
-    """Give the plan's chapters the thumbnail addresses ``thumbs``, one each."""
+def _with_thumbs(plan, *thumbs):
     plan.target = replace(
         plan.target, chapters=tuple(replace(c, thumb_url=t) for c, t in zip(plan.target.chapters, thumbs, strict=True))
     )
 
 
-def prepare_for(plan, config, monkeypatch, **kwargs) -> chapters.ChapterPlan:
-    """Run ``prepare_chapters`` with Plex answering ``plan.target``."""
-    plan.server.path_mappings = []
-    monkeypatch.setattr(
-        "media_preview_generator.servers.plex_chapters.resolve_chapter_target", lambda *_a, **_k: plan.target
-    )
-    plex_config = Path(plan.canonical_path).parent / "plex"
-    return chapters.prepare_chapters(
-        plan.server,
-        SimpleNamespace(output={"plex_config_folder": str(plex_config)}),
-        plan.canonical_path,
-        config,
-        **kwargs,
-    )
+PLEX_THUMB = "media://8/abc.bundle/Contents/Chapters/chapter{}.jpg"
 
 
-def chapter_registry(plan, enabled: bool = True) -> ServerRegistry:
-    """A registry with one Plex server, id ``plex``, that holds the plan's file."""
+def _registry(plan, enabled=True):
     return ServerRegistry.from_settings(
         [
             {
@@ -127,11 +118,16 @@ def chapter_registry(plan, enabled: bool = True) -> ServerRegistry:
     )
 
 
-def existing_bif(plan, registry) -> Path:
-    """Put a preview file where the ``plex`` server of ``registry`` keeps it, so only chapter work is left."""
-    bif = PlexBundleAdapter.bundle_bif_path(
-        registry.get_config("plex").output["plex_config_folder"], plan.target.bundle_hash
+def _prepare_for(plan, config, monkeypatch, **kwargs):
+    plan.server.path_mappings = []
+    monkeypatch.setattr(
+        "media_preview_generator.servers.plex_chapters.resolve_chapter_target", lambda *_a, **_k: plan.target
     )
-    bif.parent.mkdir(parents=True)
-    bif.write_bytes(b"existing BIF")
-    return bif
+    plex_config = Path(plan.canonical_path).parent / "plex"
+    return chapters.prepare_chapters(
+        plan.server,
+        SimpleNamespace(output={"plex_config_folder": str(plex_config)}),
+        plan.canonical_path,
+        config,
+        **kwargs,
+    )

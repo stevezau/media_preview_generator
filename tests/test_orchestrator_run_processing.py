@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.jobs.orchestrator import _build_path_mapping_mismatch_hints, run_processing
+from media_preview_generator.processing._shared import LibrariesNotListedError
 from media_preview_generator.processing.generator import ProcessingResult
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.web.settings_manager import reset_settings_manager
@@ -731,6 +732,26 @@ class TestLibraryScanFlow:
 
         assert result == {"outcome": {r.value: 0 for r in ProcessingResult}}
         MockPool.return_value.dispatch_items.assert_not_called()
+
+    def test_a_library_that_cant_be_listed_still_processes_the_rest_and_warns(self, tmp_path):
+        config = _make_config(tmp_path)
+        items = _processables([("k1", "Movie A", "movie")])
+
+        def listing():
+            yield from items
+            raise LibrariesNotListedError([("Shows", "ReadTimeout: too slow")])
+
+        with (
+            _plex_listing(return_value=listing()),
+            fake_dispatch() as MockPool,
+        ):
+            MockPool.return_value.dispatch_items.return_value = _pool_result(completed=1)
+            result = run_processing(config, selected_gpus=[])
+
+        assert MockPool.return_value.dispatch_items.call_args[0][0] == items
+        warning = result["warning"]
+        assert warning.startswith("Couldn't list items on 1 server(s) (Plex). Files that weren't listed were skipped.")
+        assert "Shows (ReadTimeout: too slow)" in warning
 
     def test_sort_by_random_shuffles_combined_items(self, tmp_path):
         """sort_by='random' reorders the combined cross-library list before dispatch."""

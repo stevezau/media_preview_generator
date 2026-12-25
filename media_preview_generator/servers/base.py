@@ -9,7 +9,7 @@ specifics live in concrete subclasses under this package.
 import os
 import threading
 from abc import ABC, abstractmethod
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -320,12 +320,18 @@ class MediaServer(ABC):
         """
 
     @abstractmethod
-    def list_items(self, library_id: str, *, sort_by: str | None = None) -> Iterator[MediaItem]:
+    def list_items(
+        self, library_id: str, *, sort_by: str | None = None, cancel_check: Callable[[], bool] | None = None
+    ) -> Iterator[MediaItem]:
         """Yield every item in the named library.
 
         Newest/oldest order by when items were added to this library. Other
         values retain server order; callers shuffle combined lists for random.
         Implementations may stream results; callers are expected to iterate.
+        ``cancel_check`` returns True once the job is cancelled, which ends a wait for a retry.
+
+        Raises:
+            Exception: The library couldn't be listed in full. An iteration that ends without one saw all of it.
         """
 
     @abstractmethod

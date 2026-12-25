@@ -173,7 +173,7 @@ def test_proven_index_damage_bypasses_ffmpeg_even_when_it_would_return_success(b
     monkeypatch.setattr(chapters, "create_ffmpeg_runner", runner)
     register = MagicMock()
     monkeypatch.setattr("media_preview_generator.servers.plex_chapters.register_chapters", register)
-    result = chapters.publish_chapters(plan, SimpleNamespace())
+    result = chapters.publish_chapters(plan, SimpleNamespace(ffmpeg_path=None))
     assert result.status == "ready" and result.completed == 1
     assert "lower-resolution" in result.message
     runner.assert_not_called()
@@ -267,7 +267,7 @@ def test_one_failed_seek_switches_remaining_chapters_to_safe_recovery(bound_bif,
     monkeypatch.setattr(chapters, "create_ffmpeg_runner", runner)
     register = MagicMock()
     monkeypatch.setattr("media_preview_generator.servers.plex_chapters.register_chapters", register)
-    config = SimpleNamespace(ffmpeg_threads=2, tonemap_algorithm="hable")
+    config = SimpleNamespace(ffmpeg_path=None, ffmpeg_threads=2, tonemap_algorithm="hable")
     result = chapters.publish_chapters(plan, config)
     assert (result.status, result.completed, result.total) == ("ready", 3, 3)
     assert runner.call_args.kwargs["chapter_start_ms"] == 0
@@ -289,7 +289,7 @@ def test_known_bad_index_without_a_bif_matching_the_content_hash_stops_without_a
     )
     runner = MagicMock()
     monkeypatch.setattr(chapters, "create_ffmpeg_runner", runner)
-    result = chapters.publish_chapters(plan, SimpleNamespace())
+    result = chapters.publish_chapters(plan, SimpleNamespace(ffmpeg_path=None))
     assert (result.status, result.completed, result.total, result.retryable) == ("failed", 0, 1, False)
     assert "no source-verified preview frame" in result.message
     runner.assert_not_called()
@@ -368,7 +368,7 @@ class TestTheAttemptAfterARecovery:
                 return run
 
             monkeypatch.setattr(chapters, "create_ffmpeg_runner", factory)
-            config = SimpleNamespace(ffmpeg_threads=2, tonemap_algorithm="hable")
+            config = SimpleNamespace(ffmpeg_path=None, ffmpeg_threads=2, tonemap_algorithm="hable")
             return chapters.publish_chapters(plan, config), seeks
 
         publish.plan = plan
@@ -485,7 +485,9 @@ def test_a_refused_plex_folder_ends_the_file_at_once_and_is_tried_again(bound_bi
     write_manifest = MagicMock(wraps=chapters._write_manifest)
     monkeypatch.setattr(chapters, "_write_manifest", write_manifest)
 
-    result = chapters.publish_chapters(plan, SimpleNamespace(ffmpeg_threads=2, tonemap_algorithm="hable"))
+    result = chapters.publish_chapters(
+        plan, SimpleNamespace(ffmpeg_path=None, ffmpeg_threads=2, tonemap_algorithm="hable")
+    )
 
     assert (result.status, result.total, result.retryable) == ("failed", 3, False)
     assert "Couldn't write chapter thumbnails to the Plex config folder" in result.message
