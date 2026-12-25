@@ -60,6 +60,10 @@ _DEFAULT_TTL_SECONDS = 3600  # 1 hour — covers cross-vendor webhook arrivals (
 # both servers configured). Tunable via the ``frame_reuse`` block in settings.json.
 _DEFAULT_MAX_ENTRIES = 1024  # generous; the disk cap below is the real backstop
 _DEFAULT_MAX_DISK_MB = 2048  # 2 GB ceiling on the on-disk cache
+_MIN_DISK_MB = 64  # a smaller cap would drop every entry as soon as the next one is stored
+# With frame reuse off, frames are still kept this long, so retries and webhooks that arrive together share one FFmpeg
+# run (the per-file lock and the reuse of another server's preview go through the cache too).
+_REUSE_OFF_TTL_SECONDS = 600
 
 # A cache slot's directory name (``FrameCache.frame_dir_for``); the sweep removes nothing else.
 _SLOT_DIR_RE = re.compile(r"frames-([0-9a-f]{16})")
@@ -72,7 +76,6 @@ class CacheEntry:
     canonical_path: str
     frame_dir: Path
     frame_count: int
-    source_mtime: float
     cached_at: float
     extraction_key: tuple
     source_fingerprint: SourceFingerprint | None = None
@@ -268,7 +271,6 @@ class FrameCache:
         frame_dir: Path,
         frame_count: int,
         extraction_key: tuple,
-        source_mtime: float | None = None,
         source_fingerprint: SourceFingerprint | None = None,
     ) -> CacheEntry:
         """Record a freshly-generated frame directory in the cache.
@@ -285,7 +287,6 @@ class FrameCache:
             frame_dir: Directory holding the JPG frames.
             frame_count: Number of frames in ``frame_dir``.
             extraction_key: Settings the frames were made with; lookups must match.
-            source_mtime: Source mtime at extraction; read from disk when omitted.
             source_fingerprint: Source identity captured before extracting frames.
 
         Returns:
@@ -296,14 +297,11 @@ class FrameCache:
                 source_fingerprint = get_source_fingerprint(canonical_path)
             except OSError:
                 source_fingerprint = None
-        if source_mtime is None:
-            source_mtime = source_fingerprint[3] / 1_000_000_000 if source_fingerprint is not None else 0.0
 
         entry = CacheEntry(
             canonical_path=canonical_path,
             frame_dir=Path(frame_dir),
             frame_count=int(frame_count),
-            source_mtime=float(source_mtime),
             cached_at=time.time(),
             extraction_key=extraction_key,
             source_fingerprint=source_fingerprint,
@@ -450,14 +448,22 @@ _singleton: FrameCache | None = None
 _singleton_lock = threading.Lock()
 
 
+def _number_setting(block: dict, key: str, default: int, minimum: int) -> int:
+    """``block[key]`` as a whole number of at least ``minimum``; ``default`` when it is missing, zero or not a number."""
+    try:
+        value = int(block.get(key) or default)
+    except (TypeError, ValueError, OverflowError):
+        value = default
+    return max(minimum, value)
+
+
 def _read_frame_reuse_setting() -> tuple[int, int]:
     """Return ``(ttl_seconds, max_disk_mb)`` from the user's ``frame_reuse`` block.
 
-    Defaults: 1 hour TTL, 2 GB disk cap. When ``enabled`` is False the TTL
-    falls back to a 600s TTL for
-    users who explicitly opt out of cross-server reuse. Settings access is
-    best-effort — if the manager isn't reachable (e.g. early-boot test
-    contexts), we return defaults rather than crashing the cache.
+    Defaults: 1 hour TTL, 2 GB disk cap. When ``enabled`` is False the TTL is ``_REUSE_OFF_TTL_SECONDS``. A value
+    that is missing, zero or not a number counts as the default; the disk cap is at least ``_MIN_DISK_MB``. Settings
+    access is best-effort: if the manager isn't reachable (e.g. early-boot test contexts), the defaults are returned
+    rather than crashing the cache.
     """
     try:
         from ..web.settings_manager import get_settings_manager
@@ -469,18 +475,11 @@ def _read_frame_reuse_setting() -> tuple[int, int]:
     if not isinstance(block, dict):
         return _DEFAULT_TTL_SECONDS, _DEFAULT_MAX_DISK_MB
 
-    enabled = bool(block.get("enabled", True))
-    if not enabled:
-        # Legacy short-window behaviour for users who opt out of
-        # cross-vendor reuse. Same disk cap regardless so unbounded
-        # disk consumption can't slip through.
-        return 600, int(block.get("max_cache_disk_mb", _DEFAULT_MAX_DISK_MB) or _DEFAULT_MAX_DISK_MB)
-
-    ttl_min = int(block.get("ttl_minutes", 60) or 60)
-    ttl_min = max(1, ttl_min)  # clamp pathological 0
-    max_disk = int(block.get("max_cache_disk_mb", _DEFAULT_MAX_DISK_MB) or _DEFAULT_MAX_DISK_MB)
-    max_disk = max(64, max_disk)  # don't let users shoot themselves in the foot
-    return ttl_min * 60, max_disk
+    max_disk = _number_setting(block, "max_cache_disk_mb", _DEFAULT_MAX_DISK_MB, _MIN_DISK_MB)
+    if not block.get("enabled", True):
+        return _REUSE_OFF_TTL_SECONDS, max_disk
+    ttl_minutes = _number_setting(block, "ttl_minutes", _DEFAULT_TTL_SECONDS // 60, 1)
+    return ttl_minutes * 60, max_disk
 
 
 def get_frame_cache(
@@ -498,10 +497,12 @@ def get_frame_cache(
     ``ttl_seconds`` / ``max_disk_mb`` arguments override the setting
     (used by tests that need a known value).
 
-    First call with a non-default ``base_dir`` decides that arg.
-    Subsequent calls with a *different* non-default value raise so the
-    caller notices instead of silently writing into a stale location.
-    Tests reset via :func:`reset_frame_cache` to bypass this guard.
+    The first call decides ``base_dir`` and must give it: a folder made up here would be the wrong one for the job
+    that runs next. Later calls pass it again, or leave it out to use the cache there is.
+    Tests reset via :func:`reset_frame_cache`.
+
+    Raises:
+        RuntimeError: There is no cache yet and no ``base_dir`` was given, or ``base_dir`` differs from the cache's.
     """
     global _singleton
     with _singleton_lock:
@@ -511,11 +512,7 @@ def get_frame_cache(
 
         if _singleton is None:
             if base_dir is None:
-                # Fallback: a tempdir under /tmp keeps tests isolated when no
-                # caller supplied a working_tmp_folder.
-                import tempfile
-
-                base_dir = os.path.join(tempfile.gettempdir(), "plex-previews-frame-cache")
+                raise RuntimeError("No frame cache has been created yet; the first call must give base_dir")
             _singleton = FrameCache(
                 base_dir=base_dir,
                 max_entries=max_entries,

@@ -595,6 +595,19 @@ class TestSingletonAccessor:
         b = get_frame_cache()
         assert a is b  # ``base_dir=None`` means "use existing"
 
+    def test_no_cache_is_created_without_a_folder(self, tmp_path):
+        with pytest.raises(RuntimeError, match="base_dir"):
+            get_frame_cache()
+        get_frame_cache(base_dir=tmp_path / "cache")
+
+    def test_deleting_a_preview_before_any_job_leaves_the_cache_to_the_first_job(self, tmp_path):
+        from media_preview_generator.output.delete_preview import delete_file_previews
+
+        delete_file_previews(str(tmp_path / "movie.mkv"), [], plex_config_folder=str(tmp_path))
+
+        cache = get_frame_cache(base_dir=tmp_path / "frame_cache")
+        assert cache.frame_dir_for("x").parent == tmp_path / "frame_cache"
+
     def test_reconfigure_with_different_base_dir_raises(self, tmp_path):
         get_frame_cache(base_dir=tmp_path / "cache")
         with pytest.raises(RuntimeError, match="already initialised"):
@@ -1015,7 +1028,6 @@ class TestConfigurableFrameReuse:
             canonical_path=old_entry.canonical_path,
             frame_dir=old_entry.frame_dir,
             frame_count=old_entry.frame_count,
-            source_mtime=old_entry.source_mtime,
             cached_at=time.time() - (45 * 60),
             extraction_key=old_entry.extraction_key,
             source_fingerprint=old_entry.source_fingerprint,
@@ -1052,23 +1064,7 @@ class TestConfigurableFrameReuse:
         assert disk == 4096
 
     def test_settings_treats_zero_ttl_as_missing_and_uses_default(self):
-        """ttl_minutes=0 in settings is treated as "use default" (60 min),
-        NOT as a literal 0 that would make every cache lookup an instant
-        miss.
-
-        The defence is implicit in ``int(block.get("ttl_minutes", 60) or 60)``
-        — the ``or 60`` short-circuit eats any falsy value (0, None, "")
-        BEFORE the ``max(1, ttl_min)`` clamp on the next line ever sees
-        it. Net effect: 0 → 60 minutes (the default), never 0 → 1 minute
-        (the clamp floor). The comment on the next line is misleading —
-        the clamp is unreachable for 0.
-
-        Why this matters: a user typing 0 in settings.json would otherwise
-        turn the entire cache into a no-op, silently doubling FFmpeg load.
-        Either defence (default fallback OR clamp) prevents that; this
-        test pins which one production actually uses so a future
-        refactor doesn't accidentally collapse 0 to 0.
-        """
+        """0, like a missing value, means the default. Taken literally it would make every lookup a miss."""
         from unittest.mock import patch as _patch
 
         from media_preview_generator.processing.frame_cache import (
@@ -1109,6 +1105,25 @@ class TestConfigurableFrameReuse:
             }
             _, disk = _read_frame_reuse_setting()
         assert disk == 64, f"max_cache_disk_mb=1 must be clamped to floor of 64, got {disk}"
+
+    @pytest.mark.parametrize(
+        ("block", "expected"),
+        [
+            ({"ttl_minutes": "soon", "max_cache_disk_mb": "lots"}, (3600, 2048)),
+            ({"ttl_minutes": [5], "max_cache_disk_mb": float("inf")}, (3600, 2048)),
+            ({"ttl_minutes": -5, "max_cache_disk_mb": -1}, (60, 64)),
+            ({"enabled": False, "max_cache_disk_mb": 1}, (600, 64)),
+            ({"enabled": False, "max_cache_disk_mb": "lots"}, (600, 2048)),
+        ],
+        ids=["text", "wrong-type", "negative", "off-with-tiny-cap", "off-with-text-cap"],
+    )
+    def test_settings_a_bad_number_falls_back_and_the_disk_floor_holds(self, block, expected):
+        """A hand-edited settings.json never fails a file, and never lifts the disk cap."""
+        from media_preview_generator.processing.frame_cache import _read_frame_reuse_setting
+
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+            mock_sm.return_value.get.return_value = block
+            assert _read_frame_reuse_setting() == expected
 
     def test_settings_returns_defaults_when_block_not_a_dict(self):
         """Garbage in settings (e.g. ``frame_reuse: "yes"``) falls back to
