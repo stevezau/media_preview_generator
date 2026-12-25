@@ -12,6 +12,7 @@ adds (``NODE_UID_HEADER``).
 from __future__ import annotations
 
 import base64
+import math
 import os
 import re
 from collections.abc import Callable
@@ -191,6 +192,59 @@ def relayed_text(raw: object, limit: int = RELAY_LINE_MAX) -> str:
     text = raw[:limit] if isinstance(raw, str) else ""
     # repr() spells "\n" as the two characters \n and "\x1b" as \x1b.
     return _LINE_BREAKING_CHARS.sub(lambda match: repr(match.group())[1:-1], text)
+
+
+def finite_number(value: object) -> int | float | None:
+    """A number a node sent, or None when it isn't one a float can hold.
+
+    JSON's ``1e400`` parses to infinity (and ``NaN`` to itself), which ``int()`` refuses and no JSON answer can carry,
+    and a 400-digit whole number is too big for a float.
+    """
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    try:
+        return value if math.isfinite(value) else None
+    except OverflowError:  # isfinite turns a whole number into a float first
+        return None
+
+
+def relayed_json(value: object, *, text_max: int, entries_max: int, depth_max: int, _depth: int = 0) -> Any:
+    """A JSON value a node sent, made safe to keep, log and pass on.
+
+    Every text and object name is one line of at most ``text_max`` characters (:func:`relayed_text`), lists and objects
+    keep ``entries_max`` entries, and what is nested deeper than ``depth_max`` (a deep answer breaks ``deepcopy``), a
+    number :func:`finite_number` refuses and anything JSON can't hold become null.
+
+    Args:
+        value: What the node sent.
+        text_max: The most characters of one text.
+        entries_max: The most entries of one list or object.
+        depth_max: The most levels of lists and objects.
+
+    Returns:
+        A new value.
+    """
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return relayed_text(value, text_max)
+    if isinstance(value, int | float):
+        return finite_number(value)
+    if _depth >= depth_max or not isinstance(value, dict | list | tuple):
+        return None
+
+    def inner(item: object) -> Any:
+        return relayed_json(item, text_max=text_max, entries_max=entries_max, depth_max=depth_max, _depth=_depth + 1)
+
+    if isinstance(value, dict):
+        return {relayed_text(str(k), text_max): inner(v) for k, v in list(value.items())[:entries_max]}
+    return [inner(v) for v in value[:entries_max]]
+
+
+def only_older(spoken: object, needed: int) -> bool:
+    """Whether a node's list of protocol numbers holds only ones older than ``needed``, so the node is the side to
+    update; anything else has moved past this app."""
+    return isinstance(spoken, list) and bool(spoken) and all(type(p) is int and p < needed for p in spoken)
 
 
 def not_visible_text(reason: str) -> str:
