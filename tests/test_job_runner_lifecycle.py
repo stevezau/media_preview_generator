@@ -9,7 +9,7 @@ import json
 import os
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from loguru import logger
@@ -229,6 +229,19 @@ class TestStartFailures:
         assert configs == []
         assert job.status == JobStatus.FAILED
         assert job.error == "Configuration validation failed: a; b"
+
+    def test_an_invalid_config_fails_the_job_without_waiting_for_a_worker(self, app):
+        from media_preview_generator.config import ConfigValidationError
+
+        no_worker = MagicMock(return_value=False)
+        with (
+            patch("media_preview_generator.config.load_config", side_effect=ConfigValidationError(["a"])),
+            patch("media_preview_generator.jobs.group_runtime.wait_for_capacity", no_worker),
+        ):
+            job, _ = _start()
+
+        assert job.status == JobStatus.FAILED
+        no_worker.assert_not_called()
 
     def test_an_unhealthy_temp_folder_fails_the_job_logs_why_and_leaves_no_folder(self, app, tmp_path):
         with patch(
