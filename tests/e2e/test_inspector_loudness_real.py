@@ -1,7 +1,5 @@
 """Browser-to-Flask loudness contract; only external media-server calls are mocked."""
 
-# ruff: noqa: F811 - imported pytest fixtures are used as test parameters.
-
 from __future__ import annotations
 
 from urllib.parse import quote
@@ -9,7 +7,7 @@ from urllib.parse import quote
 import pytest
 from playwright.sync_api import Page, expect
 
-from tests.test_inspector_loudness import film, media, native  # noqa: F401 - use the native XML fixture
+from tests.inspector_fixtures import film_fixture, media_fixture, native_fixture  # noqa: F401
 
 from ._helpers import serve_flask, sign_in
 

@@ -12,7 +12,13 @@ from media_preview_generator.web.job_details import (
     scope_library_names,
 )
 from media_preview_generator.web.routes.api_inspector import active_job_for
-from tests.test_job_details import app  # noqa: F401
+
+SHARED_FLASK_APP = "api_token"
+
+
+@pytest.fixture
+def app(shared_flask_app):
+    return shared_flask_app
 
 
 @pytest.fixture
@@ -67,25 +73,24 @@ def test_missing_manifest_does_not_break_job_details_or_match_unselected_files(s
     assert active_job_for(paths[-1]) is None
 
 
-def test_requested_paths_api_pages_searches_and_requires_auth(app, selected, monkeypatch):  # noqa: F811
+def test_requested_paths_api_pages_searches_and_requires_auth(app, auth_headers, selected, monkeypatch):
     from media_preview_generator.web.routes import api_jobs
-    from tests.test_job_details import _HEADERS
 
     manager, entry, paths, _configs = selected
     monkeypatch.setattr(api_jobs, "get_job_manager", lambda: manager)
     endpoint = f"/api/jobs/{entry.id}/files?view=requested"
     client = app.test_client()
     assert client.get(endpoint).status_code == 401
-    response = client.get(endpoint + "&page=3&per_page=500", headers=_HEADERS)
+    response = client.get(endpoint + "&page=3&per_page=500", headers=auth_headers)
     assert response.status_code == 200
     assert response.json["total"] == len(paths)
     assert response.json["files"] == [{"file": paths[-1]}]
     assert response.json["page"] == 3
-    response = client.get(endpoint + "&search=LAST.MKV", headers=_HEADERS)
+    response = client.get(endpoint + "&search=LAST.MKV", headers=auth_headers)
     assert response.json["filtered_count"] == 1
     assert response.json["files"] == [{"file": paths[-1]}]
     (Path(manager.config_dir) / "loudness_inputs" / entry.config["file_paths_ref"]).unlink()
-    response = client.get(endpoint, headers=_HEADERS)
+    response = client.get(endpoint, headers=auth_headers)
     assert response.status_code == 503
     assert "requested paths" in response.json["error"]
 

@@ -1,7 +1,5 @@
 """Native loudness control through real Flask routes; only the remote Plex API is faked."""
 
-# ruff: noqa: F811 - imported pytest fixtures are used as test parameters.
-
 from __future__ import annotations
 
 import subprocess
@@ -15,7 +13,7 @@ from playwright.sync_api import Page, expect
 
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web.settings_manager import get_settings_manager
-from tests.loudness.test_guard import guarded  # noqa: F401
+from tests.loudness.guard_fixtures import guarded_fixture  # noqa: F401
 from tests.markers.test_plex_detection_route import _plex
 
 from ._helpers import serve_flask, sign_in

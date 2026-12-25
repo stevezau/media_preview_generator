@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import json
 import os
 import threading
 from urllib.parse import parse_qs, urlsplit
@@ -12,13 +11,23 @@ import pytest
 
 from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType
-from media_preview_generator.web.app import create_app
-from media_preview_generator.web.routes._helpers import limiter
-from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
+from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.conftest import write_bif as _write_bif
+from tests.inspector_fixtures import (  # noqa: F401 - fixtures and the shared app's settings
+    EMBY_KEY,
+    MODULE_APP_AUTH_TOKEN,
+    MODULE_APP_SETTINGS,
+    SHARED_FLASK_APP,
+    TOKEN,
+    _forget_known_paths,
+    app_fixture,
+    authed_client_fixture,
+    client_fixture,
+    emby_entry,
+    film_fixture,
+    media_fixture,
+)
 
-TOKEN = "test-token-12345678"
-EMBY_KEY = "emby-key-SECRET-4242"
 FFMPEG = "/opt/ffmpeg/bin/ffmpeg"
 
 
@@ -29,136 +38,15 @@ def _headers() -> dict:
 # --------------------------------------------------------------------------- fixtures
 
 
-SHARED_FLASK_APP = "api_token"
-MODULE_APP_SETTINGS = {"setup_complete": True}
-MODULE_APP_AUTH_TOKEN = TOKEN
-
-
-@pytest.fixture(autouse=True)
-def _reset_singletons(request):
-    """Start and end each test with no singletons. The e2e suite imports this fixture and builds an app per test."""
-    import media_preview_generator.web.jobs as jobs_mod
-    import media_preview_generator.web.scheduler as sched_mod
-    from media_preview_generator.markers.store import reset_marker_store
-    from media_preview_generator.web.routes import api_inspector, clear_gpu_cache
-
-    def reset():
-        reset_settings_manager()
-        reset_marker_store()
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
-        with sched_mod._schedule_lock:
-            if sched_mod._schedule_manager is not None:
-                try:
-                    sched_mod._schedule_manager.stop()
-                except Exception:
-                    pass
-                sched_mod._schedule_manager = None
-        clear_gpu_cache()
-        with api_inspector._known_lock:
-            api_inspector._known_paths.clear()
-
-    if getattr(request.module, "SHARED_FLASK_APP", False):
-        # The shared app owns the other singletons and puts them back itself.
-        with api_inspector._known_lock:
-            api_inspector._known_paths.clear()
-        yield
-        with api_inspector._known_lock:
-            api_inspector._known_paths.clear()
-        return
-    reset()
-    yield
-    reset()
-
-
-@pytest.fixture
-def app(request, tmp_path, monkeypatch):
-    if getattr(request.module, "SHARED_FLASK_APP", False):
-        shared = request.getfixturevalue("shared_flask_app")
-        get_settings_manager().set("plex_config_folder", str(tmp_path / "plex"))
-        yield shared
-        return
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    (config_dir / "auth.json").write_text(json.dumps({"token": TOKEN}))
-    (config_dir / "settings.json").write_text(
-        json.dumps({"setup_complete": True, "plex_config_folder": str(tmp_path / "plex")})
-    )
-    monkeypatch.setenv("CONFIG_DIR", str(config_dir))
-    monkeypatch.setenv("WEB_AUTH_TOKEN", TOKEN)
-    monkeypatch.setenv("WEB_PORT", "8099")
-    flask_app = create_app(config_dir=str(config_dir))
-    flask_app.config["TESTING"] = True
-    flask_app.config["WTF_CSRF_ENABLED"] = False
-    # The rate limits count across apps in one process; each test starts with none used.
-    limiter.reset()
-    yield flask_app
-
-
-@pytest.fixture
-def client(app):
-    return app.test_client()
-
-
-@pytest.fixture
-def authed_client(client):
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
-    return client
-
-
-@pytest.fixture
-def media(tmp_path, monkeypatch):
-    """A media folder (the media root) with a film, a show and a folder no library holds; a file outside the root."""
-    from media_preview_generator.web.routes import api_inspector, api_markers
-
-    root = tmp_path.resolve() / "media"
-    film_dir = root / "movies" / "Film (2020) {tmdb-1}"
-    film_dir.mkdir(parents=True)
-    (film_dir / "Film (2020) {tmdb-1} [Bluray-2160p][DV].mkv").write_bytes(b"film")
-    (film_dir / "notes.txt").write_text("not a video")
-    show = root / "tv" / "Show (2021)"
-    for rel in ("Season 01/Show - S01E02.mkv", "Season 01/Show - S01E01.mkv", "Specials/Show - S00E01.mkv"):
-        (show / rel).parent.mkdir(parents=True, exist_ok=True)
-        (show / rel).write_bytes(b"ep")
-    (root / "other").mkdir()
-    (root / "other" / "loose.mkv").write_bytes(b"x")
-    (tmp_path / "secret.mkv").write_bytes(b"x")
-    monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(root))
-    monkeypatch.setattr(api_inspector, "MEDIA_ROOT", str(root))
-    return root
-
-
-@pytest.fixture
-def film(media) -> str:
-    return str(media / "movies" / "Film (2020) {tmdb-1}" / "Film (2020) {tmdb-1} [Bluray-2160p][DV].mkv")
-
-
 @pytest.fixture
 def sidecar(film) -> str:
     """Where the Emby server keeps the film's preview (width 320, interval 10)."""
     return os.path.join(os.path.dirname(film), "Film (2020) {tmdb-1} [Bluray-2160p][DV]-320-10.bif")
 
 
-def _emby_entry(media) -> dict:
-    return {
-        "id": "emby-1",
-        "type": "emby",
-        "name": "Emby",
-        "enabled": True,
-        "url": "http://127.0.0.1:9",
-        "auth": {"method": "api_key", "api_key": EMBY_KEY},
-        "libraries": [
-            {"id": "m", "name": "Movies", "remote_paths": [str(media / "movies")]},
-            {"id": "t", "name": "TV", "remote_paths": [str(media / "tv")]},
-        ],
-        "output": {"width": 320, "frame_interval": 10},
-    }
-
-
 @pytest.fixture
 def servers(app, media):
-    entries = [_emby_entry(media)]
+    entries = [emby_entry(media)]
     get_settings_manager().set("media_servers", entries)
     return entries
 
@@ -319,7 +207,7 @@ def test_status_is_unknown_when_a_server_cannot_be_asked(authed_client, app, med
         "libraries": [{"id": "1", "name": "Movies", "remote_paths": [str(media / "movies")]}],
         "output": {"plex_config_folder": str(tmp_path / "plexcfg")},
     }
-    get_settings_manager().set("media_servers", [plex, _emby_entry(media)])
+    get_settings_manager().set("media_servers", [plex, emby_entry(media)])
 
     resp = authed_client.post("/api/inspector/status", json={"paths": [film]})
 
@@ -543,7 +431,7 @@ def test_file_without_a_preview_has_none_chosen(authed_client, servers, film):
 
 @pytest.mark.parametrize(("kinds", "kind"), [(["photo"], "clip"), (["movie"], "movie"), (["photo", "movie"], "movie")])
 def test_file_is_a_clip_only_when_a_photo_library_alone_holds_it(authed_client, app, media, film, kinds, kind):
-    entry = _emby_entry(media)
+    entry = emby_entry(media)
     entry["libraries"] = [
         {"id": k, "name": k, "kind": k, "remote_paths": [str(media / "movies")], "enabled": True} for k in kinds
     ]

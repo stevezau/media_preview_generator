@@ -10,7 +10,8 @@ import pytest
 from media_preview_generator.loudness import guard
 from media_preview_generator.markers.publishers.base import Capability, PublishError
 
-from .test_guard import _remote_loudness_db, guarded, served  # noqa: F401 - fixtures
+from .guard_fixtures import guarded_fixture  # noqa: F401
+from .test_guard import _remote_loudness_db, served  # noqa: F401 - fixtures
 
 
 def _cleared_by_another_thread(monkeypatch, db, stamp: str) -> None:

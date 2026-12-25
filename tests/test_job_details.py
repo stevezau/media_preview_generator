@@ -3,7 +3,6 @@ and the files its expanded row lists (``GET /api/jobs/<id>/file-list``)."""
 
 from __future__ import annotations
 
-import os
 from unittest.mock import patch
 
 import pytest
@@ -20,6 +19,8 @@ from media_preview_generator.web.job_details import (
     scope_library_names,
 )
 from media_preview_generator.web.jobs import Job, JobManager, JobProgress
+
+SHARED_FLASK_APP = "api_token"
 
 
 def _server(sid: str, stype: str, libraries: list[dict], enabled: bool = True) -> dict:
@@ -320,25 +321,12 @@ class TestJobFileList:
 
 
 @pytest.fixture()
-def app(tmp_path, monkeypatch):
-    from media_preview_generator.web.app import create_app
-
-    config_dir = str(tmp_path / "cfg")
-    os.makedirs(config_dir, exist_ok=True)
-    env = {"CONFIG_DIR": config_dir, "WEB_AUTH_TOKEN": "test-token-12345678", "WEB_PORT": "8099"}
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
-    flask_app = create_app(config_dir=config_dir)
-    flask_app.config["TESTING"] = True
-    flask_app.config["WTF_CSRF_ENABLED"] = False
-    yield flask_app
-
-
-_HEADERS = {"Authorization": "Bearer test-token-12345678"}
+def app(shared_flask_app):
+    return shared_flask_app
 
 
 class TestJobsApi:
-    def test_all_filters_intersect_before_pagination_and_keep_chain_heads(self, app):
+    def test_all_filters_intersect_before_pagination_and_keep_chain_heads(self, app, auth_headers):
         from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -371,7 +359,7 @@ class TestJobsApi:
             "page": 2,
             "per_page": 2,
         }
-        response = app.test_client().get("/api/jobs", query_string=params, headers=_HEADERS)
+        response = app.test_client().get("/api/jobs", query_string=params, headers=auth_headers)
         assert response.status_code == 200
         body = response.get_json()
         assert body["total"] == 3
@@ -382,9 +370,9 @@ class TestJobsApi:
             ("emby-1", "9"),
         }
         params["include_retry_attempts"] = "1"
-        assert app.test_client().get("/api/jobs", query_string=params, headers=_HEADERS).get_json()["total"] == 4
+        assert app.test_client().get("/api/jobs", query_string=params, headers=auth_headers).get_json()["total"] == 4
 
-    def test_same_named_libraries_use_server_and_library_ids(self, app):
+    def test_same_named_libraries_use_server_and_library_ids(self, app, auth_headers):
         from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -399,7 +387,9 @@ class TestJobsApi:
         for server_id, expected in (("plex-1", plex), ("jf-1", jellyfin)):
             body = (
                 app.test_client()
-                .get("/api/jobs", query_string={"library_server_id": server_id, "library_id": "1"}, headers=_HEADERS)
+                .get(
+                    "/api/jobs", query_string={"library_server_id": server_id, "library_id": "1"}, headers=auth_headers
+                )
                 .get_json()
             )
             assert [row["id"] for row in body["jobs"]] == [expected.id]
@@ -407,12 +397,12 @@ class TestJobsApi:
             assert len([lib for lib in body["filter_options"]["libraries"] if lib["name"] == "Movies"]) == 2
 
     @pytest.mark.parametrize("params", [{"kind": "chapters"}, {"library_id": "1"}, {"library_server_id": "plex-1"}])
-    def test_invalid_filter_contract_returns_a_clear_error(self, app, params):
-        response = app.test_client().get("/api/jobs", query_string=params, headers=_HEADERS)
+    def test_invalid_filter_contract_returns_a_clear_error(self, app, auth_headers, params):
+        response = app.test_client().get("/api/jobs", query_string=params, headers=auth_headers)
         assert response.status_code == 400
         assert response.get_json()["error"]
 
-    def test_server_filter_accepts_origin_even_when_another_server_is_pinned(self, app):
+    def test_server_filter_accepts_origin_even_when_another_server_is_pinned(self, app, auth_headers):
         from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -422,7 +412,9 @@ class TestJobsApi:
         )
         for server_id in ("plex-1", "emby-1"):
             body = (
-                app.test_client().get("/api/jobs", query_string={"server_id": server_id}, headers=_HEADERS).get_json()
+                app.test_client()
+                .get("/api/jobs", query_string={"server_id": server_id}, headers=auth_headers)
+                .get_json()
             )
             assert [row["id"] for row in body["jobs"]] == [job.id]
         body = (
@@ -430,22 +422,22 @@ class TestJobsApi:
             .get(
                 "/api/jobs",
                 query_string={"server_id": "plex-1", "library_server_id": "emby-1", "library_id": "9"},
-                headers=_HEADERS,
+                headers=auth_headers,
             )
             .get_json()
         )
         assert [row["id"] for row in body["jobs"]] == [job.id]
 
-    def test_search_finds_visible_associated_owner_without_publisher_results(self, app):
+    def test_search_finds_visible_associated_owner_without_publisher_results(self, app, auth_headers):
         from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         get_settings_manager().set("media_servers", SERVERS)
         job = get_job_manager().create_job(server_id="plex-1", config={"file_paths": ["/data/tv/a.mkv"]})
-        body = app.test_client().get("/api/jobs", query_string={"q": "EMBY-1"}, headers=_HEADERS).get_json()
+        body = app.test_client().get("/api/jobs", query_string={"q": "EMBY-1"}, headers=auth_headers).get_json()
         assert [row["id"] for row in body["jobs"]] == [job.id]
 
-    def test_the_jobs_list_carries_each_jobs_library_names(self, app):
+    def test_the_jobs_list_carries_each_jobs_library_names(self, app, auth_headers):
         from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -458,21 +450,21 @@ class TestJobsApi:
         )
         whole_server = jm.create_job(library_name="All Libraries", config={})
 
-        rows = {r["id"]: r for r in app.test_client().get("/api/jobs", headers=_HEADERS).get_json()["jobs"]}
+        rows = {r["id"]: r for r in app.test_client().get("/api/jobs", headers=auth_headers).get_json()["jobs"]}
 
         assert rows[follow_up.id]["library_names"] == ["Anime"]
         assert rows[whole_server.id]["library_names"] == []
 
-    def test_an_unreadable_server_config_leaves_the_tags_empty_not_the_queue(self, app):
+    def test_an_unreadable_server_config_leaves_the_tags_empty_not_the_queue(self, app, auth_headers):
         from media_preview_generator.web.jobs import get_job_manager
 
         job = get_job_manager().create_job(library_name="Show", config={"webhook_paths": ["/data/tv/x.mkv"]})
         with patch("media_preview_generator.web.job_details._library_matches", side_effect=RuntimeError("bad")):
-            body = app.test_client().get("/api/jobs", headers=_HEADERS).get_json()
+            body = app.test_client().get("/api/jobs", headers=auth_headers).get_json()
 
         assert [(r["id"], r["library_names"]) for r in body["jobs"]] == [(job.id, [])]
 
-    def test_the_file_list_gives_the_first_files_and_the_total(self, app):
+    def test_the_file_list_gives_the_first_files_and_the_total(self, app, auth_headers):
         from media_preview_generator.web.jobs import get_job_manager
 
         jm = get_job_manager()
@@ -483,7 +475,7 @@ class TestJobsApi:
             kind=JOB_KIND_INTRO_CREDITS,
         )
 
-        body = app.test_client().get(f"/api/jobs/{job.id}/file-list?limit=2", headers=_HEADERS).get_json()
+        body = app.test_client().get(f"/api/jobs/{job.id}/file-list?limit=2", headers=auth_headers).get_json()
 
         assert body == {
             "files": [
@@ -493,8 +485,8 @@ class TestJobsApi:
             "total": 12,
         }
 
-    def test_the_file_list_of_a_missing_job_is_not_found(self, app):
-        response = app.test_client().get("/api/jobs/nope/file-list", headers=_HEADERS)
+    def test_the_file_list_of_a_missing_job_is_not_found(self, app, auth_headers):
+        response = app.test_client().get("/api/jobs/nope/file-list", headers=auth_headers)
         assert response.status_code == 404
 
     def test_the_file_list_needs_the_token(self, app):
@@ -569,7 +561,7 @@ class TestCompiledLibraryScope:
 
 
 class TestActiveJobsFilter:
-    def test_active_preserves_running_paused_and_retry_heads_with_history_accessible(self, app):
+    def test_active_preserves_running_paused_and_retry_heads_with_history_accessible(self, app, auth_headers):
         from media_preview_generator.web.jobs import JobStatus, get_job_manager
 
         manager = get_job_manager()
@@ -588,22 +580,22 @@ class TestActiveJobsFilter:
             entry.status = status
             terminal[status.value] = entry
         client = app.test_client()
-        response = client.get("/api/jobs?status=active", headers=_HEADERS)
+        response = client.get("/api/jobs?status=active", headers=auth_headers)
         assert response.status_code == 200
         assert response.json["total"] == len(active)
         assert {row["id"] for row in response.json["jobs"]} == {entry.id for entry in active}
         assert sum(row["paused"] for row in response.json["jobs"]) == 2
         for query in ("", "?status=all"):
-            body = client.get("/api/jobs" + query, headers=_HEADERS).json
+            body = client.get("/api/jobs" + query, headers=auth_headers).json
             assert body["total"] == len(active) + len(terminal)
             assert {row["id"] for row in body["jobs"]} == {entry.id for entry in [*active, *terminal.values()]}
         for status, entry in terminal.items():
-            body = client.get(f"/api/jobs?status={status}", headers=_HEADERS).json
+            body = client.get(f"/api/jobs?status={status}", headers=auth_headers).json
             assert [row["id"] for row in body["jobs"]] == [entry.id]
-        body = client.get("/api/jobs?status=active&include_retry_attempts=1", headers=_HEADERS).json
+        body = client.get("/api/jobs?status=active&include_retry_attempts=1", headers=auth_headers).json
         assert {row["id"] for row in body["jobs"]} == {entry.id for entry in [*active, child]}
 
-    def test_active_filter_precedes_pagination_and_combines_with_kind(self, app):
+    def test_active_filter_precedes_pagination_and_combines_with_kind(self, app, auth_headers):
         from media_preview_generator.web.jobs import JobStatus, get_job_manager
 
         manager = get_job_manager()
@@ -611,7 +603,9 @@ class TestActiveJobsFilter:
             manager.create_job(kind="loudness", config={}).status = JobStatus.CANCELLED
         selected = [manager.create_job(kind="loudness", config={}) for _ in range(3)]
         manager.create_job(kind="intro_credits", config={})
-        response = app.test_client().get("/api/jobs?status=active&kind=loudness&page=2&per_page=2", headers=_HEADERS)
+        response = app.test_client().get(
+            "/api/jobs?status=active&kind=loudness&page=2&per_page=2", headers=auth_headers
+        )
         assert response.status_code == 200
         assert response.json["total"] == 3
         assert response.json["pages"] == 2
