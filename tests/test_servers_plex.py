@@ -119,7 +119,7 @@ class TestConstruction:
 
 class TestTestConnection:
     def test_success_carries_identity(self, plex_wrapper):
-        with patch("media_preview_generator.servers.plex.requests.get") as get:
+        with patch("media_preview_generator.servers.plex_connection.requests.get") as get:
             response = MagicMock()
             response.json.return_value = {
                 "MediaContainer": {
@@ -148,7 +148,7 @@ class TestTestConnection:
         wrapper = PlexServer(plex_server_config(mock_config))
 
         # Patch requests.get to prove the short-circuit avoided a wasted call.
-        with patch("media_preview_generator.servers.plex.requests.get") as get:
+        with patch("media_preview_generator.servers.plex_connection.requests.get") as get:
             result = wrapper.test_connection()
 
         assert result.ok is False
@@ -156,7 +156,7 @@ class TestTestConnection:
         assert result.message == "The Plex URL and token are required."
 
     def test_a_refused_connection_says_it_couldnt_connect(self, plex_wrapper):
-        with patch("media_preview_generator.servers.plex.requests.get") as get:
+        with patch("media_preview_generator.servers.plex_connection.requests.get") as get:
             get.side_effect = requests.exceptions.ConnectionError("Connection refused")
 
             result = plex_wrapper.test_connection()
@@ -166,7 +166,7 @@ class TestTestConnection:
         assert result.message.startswith(f"Couldn't connect to Plex at {url}: Connection refused. ")
 
     def test_timeout_returns_failure(self, plex_wrapper):
-        with patch("media_preview_generator.servers.plex.requests.get") as get:
+        with patch("media_preview_generator.servers.plex_connection.requests.get") as get:
             get.side_effect = requests.exceptions.Timeout()
 
             result = plex_wrapper.test_connection()
@@ -178,7 +178,7 @@ class TestTestConnection:
         )
 
     def test_unauthorized_returns_specific_message(self, plex_wrapper):
-        with patch("media_preview_generator.servers.plex.requests.get") as get:
+        with patch("media_preview_generator.servers.plex_connection.requests.get") as get:
             err_response = MagicMock(status_code=401)
             err = requests.exceptions.HTTPError(response=err_response)
             response = MagicMock()
@@ -194,7 +194,7 @@ class TestTestConnection:
         assert result.auth_rejected is True
 
     def test_ssl_error_returns_specific_message(self, plex_wrapper):
-        with patch("media_preview_generator.servers.plex.requests.get") as get:
+        with patch("media_preview_generator.servers.plex_connection.requests.get") as get:
             get.side_effect = tls_error("certificate verify failed", verify_message="self-signed certificate")
 
             result = plex_wrapper.test_connection()
@@ -1106,7 +1106,7 @@ class TestPlexSettingsHealth:
     """Plex's settings health check audits server-wide preferences via /:/prefs."""
 
     def test_no_issues_when_all_recommended(self, plex_wrapper):
-        with patch("media_preview_generator.servers.plex.requests.get") as get:
+        with patch("media_preview_generator.servers.plex_connection.requests.get") as get:
             get.return_value = _prefs_response(
                 FSEventLibraryUpdatesEnabled=True,
                 FSEventLibraryPartialScanEnabled=True,
@@ -1115,7 +1115,7 @@ class TestPlexSettingsHealth:
             assert plex_wrapper.check_settings_health() == []
 
     def test_reports_each_misset_pref_as_server_wide(self, plex_wrapper):
-        with patch("media_preview_generator.servers.plex.requests.get") as get:
+        with patch("media_preview_generator.servers.plex_connection.requests.get") as get:
             get.return_value = _prefs_response(
                 FSEventLibraryUpdatesEnabled=False,  # recommended
                 FSEventLibraryPartialScanEnabled=False,  # recommended
@@ -1136,13 +1136,14 @@ class TestPlexSettingsHealth:
 
     def test_a_failed_read_raises_instead_of_answering_all_good(self, plex_wrapper):
         with patch(
-            "media_preview_generator.servers.plex.requests.get", side_effect=requests.ConnectionError("offline")
+            "media_preview_generator.servers.plex_connection.requests.get",
+            side_effect=requests.ConnectionError("offline"),
         ):
             with pytest.raises(requests.ConnectionError):
                 plex_wrapper.check_settings_health()
 
     def test_text_values_count_as_the_booleans_they_spell(self, plex_wrapper):
-        with patch("media_preview_generator.servers.plex.requests.get") as get:
+        with patch("media_preview_generator.servers.plex_connection.requests.get") as get:
             get.return_value = _prefs_response(
                 FSEventLibraryUpdatesEnabled="1",
                 FSEventLibraryPartialScanEnabled="true",
@@ -1160,8 +1161,8 @@ class TestPlexApplyRecommended:
         # Two prefs are wrong; one is already correct. Apply must skip
         # the correct one (no PUT for it, no entry in results).
         with (
-            patch("media_preview_generator.servers.plex.requests.get") as get,
-            patch("media_preview_generator.servers.plex.requests.put") as put,
+            patch("media_preview_generator.servers.plex_connection.requests.get") as get,
+            patch("media_preview_generator.servers.plex_connection.requests.put") as put,
         ):
             get.return_value = _prefs_response(
                 FSEventLibraryUpdatesEnabled=False,  # wrong
@@ -1191,8 +1192,8 @@ class TestPlexApplyRecommended:
         # Caller asks for FSEvent only — even though Scheduled is also
         # wrong, leave it alone (no PUT for it).
         with (
-            patch("media_preview_generator.servers.plex.requests.get") as get,
-            patch("media_preview_generator.servers.plex.requests.put") as put,
+            patch("media_preview_generator.servers.plex_connection.requests.get") as get,
+            patch("media_preview_generator.servers.plex_connection.requests.put") as put,
         ):
             get.return_value = _prefs_response(
                 FSEventLibraryUpdatesEnabled=False,
@@ -1225,7 +1226,7 @@ class TestPlexApplyFailures:
 
     def test_a_failed_settings_read_is_reported_without_the_token(self, plex_wrapper):
         with patch(
-            "media_preview_generator.servers.plex.requests.get",
+            "media_preview_generator.servers.plex_connection.requests.get",
             side_effect=requests.ConnectionError(_TOKEN_IN_ERROR),
         ):
             results = plex_wrapper.apply_recommended_settings()
@@ -1241,14 +1242,14 @@ class TestPlexApplyFailures:
 
         with (
             patch(
-                "media_preview_generator.servers.plex.requests.get",
+                "media_preview_generator.servers.plex_connection.requests.get",
                 return_value=_prefs_response(
                     FSEventLibraryUpdatesEnabled=False,
                     FSEventLibraryPartialScanEnabled=True,
                     ScheduledLibraryUpdatesEnabled=False,
                 ),
             ),
-            patch("media_preview_generator.servers.plex.requests.put", side_effect=put),
+            patch("media_preview_generator.servers.plex_connection.requests.put", side_effect=put),
         ):
             results = apply(plex_wrapper)
 
@@ -1262,8 +1263,8 @@ class TestPlexApplyFailures:
         mock_config.plex_token = ""
         server = PlexServer(plex_server_config(mock_config))
         with (
-            patch("media_preview_generator.servers.plex.requests.get") as get,
-            patch("media_preview_generator.servers.plex.requests.put") as put,
+            patch("media_preview_generator.servers.plex_connection.requests.get") as get,
+            patch("media_preview_generator.servers.plex_connection.requests.put") as put,
         ):
             results = apply(server)
 
@@ -1278,7 +1279,7 @@ class TestPlexApplyFlagValues:
     def test_flips_flag_to_explicit_false(self, plex_wrapper):
         """Disable toggle on the Previews readiness card must flip to False
         literal — not just 'toward recommended'."""
-        with patch("media_preview_generator.servers.plex.requests.put") as put:
+        with patch("media_preview_generator.servers.plex_connection.requests.put") as put:
             put.return_value = MagicMock(raise_for_status=MagicMock())
             targets = [{"flag": "FSEventLibraryUpdatesEnabled", "value": False, "library_ids": None}]
             results = plex_wrapper.apply_flag_values(targets)
@@ -1481,7 +1482,7 @@ class TestPlexPreviewsReadiness:
         """
         with (
             patch.object(PlexServer, "test_connection") as tc,
-            patch("media_preview_generator.servers.plex.requests.get") as prefs_get,
+            patch("media_preview_generator.servers.plex_connection.requests.get") as prefs_get,
             patch.object(PlexServer, "get_vendor_extraction_status") as vs,
         ):
             tc.return_value = connection or ConnectionResult(ok=True, message="Connected")
@@ -1498,7 +1499,7 @@ class TestPlexPreviewsReadiness:
 
         with (
             patch.object(PlexServer, "test_connection", return_value=ConnectionResult(ok=True, message="Connected")),
-            patch("media_preview_generator.servers.plex.requests.get", side_effect=failure),
+            patch("media_preview_generator.servers.plex_connection.requests.get", side_effect=failure),
             patch.object(PlexServer, "get_vendor_extraction_status", return_value=self._NO_EXTRACTION),
         ):
             payload = plex_wrapper.previews_readiness()
@@ -1574,7 +1575,7 @@ class TestPlexPreviewsReadiness:
     def test_loudness_health_gets_plexs_prefs(self, plex_wrapper):
         with (
             patch.object(PlexServer, "test_connection") as tc,
-            patch("media_preview_generator.servers.plex.requests.get") as prefs_get,
+            patch("media_preview_generator.servers.plex_connection.requests.get") as prefs_get,
             patch.object(PlexServer, "get_vendor_extraction_status", return_value={}),
             patch("media_preview_generator.servers.loudness_readiness.loudness_readiness_section") as loudness,
         ):
@@ -1598,7 +1599,7 @@ class TestPlexPreviewsReadiness:
             patch("tempfile.mkstemp", side_effect=AssertionError("probe must not use mkstemp")),
             patch("os.chmod", side_effect=AssertionError("probe must not chmod")),
             patch.object(PlexServer, "test_connection") as tc,
-            patch("media_preview_generator.servers.plex.requests.get") as prefs_get,
+            patch("media_preview_generator.servers.plex_connection.requests.get") as prefs_get,
             patch.object(PlexServer, "get_vendor_extraction_status") as vs,
         ):
             tc.return_value = ConnectionResult(ok=True, message="Connected")
@@ -1761,7 +1762,7 @@ class TestPlexPreviewsReadiness:
 
         with (
             patch.object(PlexServer, "test_connection", return_value=ConnectionResult(ok=True, message="Connected")),
-            patch("media_preview_generator.servers.plex.requests.get") as get,
+            patch("media_preview_generator.servers.plex_connection.requests.get") as get,
             patch("media_preview_generator.plex_client.retry_plex_call", side_effect=lambda f, *a, **k: f(*a, **k)),
         ):
             get.return_value = _prefs_response(**self._FSEVENTS_ON)
@@ -2921,7 +2922,10 @@ class TestSavedServerWithoutAConfigFolderKey:
     def test_setup_health_says_the_folder_is_not_configured(self):
         """The publisher writes nothing without the key, so Setup Health must not assume ``/plex``."""
         with patch.object(PlexServer, "connect", side_effect=ConnectionError("offline")):
-            with patch("media_preview_generator.servers.plex.requests.get", side_effect=requests.ConnectionError("x")):
+            with patch(
+                "media_preview_generator.servers.plex_connection.requests.get",
+                side_effect=requests.ConnectionError("x"),
+            ):
                 payload = _saved_server().previews_readiness()
 
         row = next(s for s in payload["sections"] if s["id"] == "plex_config_folder")["checks"][0]
@@ -3055,7 +3059,7 @@ class TestPreferenceWrites:
         mock_config.plex_timeout, mock_config.plex_verify_ssl = 17, False
         server = PlexServer(plex_server_config(mock_config))
 
-        with patch("media_preview_generator.servers.plex.requests.put") as put:
+        with patch("media_preview_generator.servers.plex_connection.requests.put") as put:
             assert server.set_loudness_analysis_never() is None
 
         put.assert_called_once_with(
@@ -3103,7 +3107,9 @@ class TestConnectionFailureTexts:
             response.raise_for_status.side_effect = requests.HTTPError(response=MagicMock(status_code=status))
         if body_error is not None:
             response.json.side_effect = body_error
-        with patch("media_preview_generator.servers.plex.requests.get", return_value=response, side_effect=raises):
+        with patch(
+            "media_preview_generator.servers.plex_connection.requests.get", return_value=response, side_effect=raises
+        ):
             return server.test_connection()
 
     @pytest.mark.parametrize(
@@ -3134,7 +3140,7 @@ class TestConnectionFailureTexts:
         response = MagicMock()
         response.json.return_value = answer
 
-        with patch("media_preview_generator.servers.plex.requests.get", return_value=response):
+        with patch("media_preview_generator.servers.plex_connection.requests.get", return_value=response):
             result = _saved_server().test_connection()
 
         assert result.ok is False

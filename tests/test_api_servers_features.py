@@ -434,7 +434,7 @@ class TestUnreadableServerSettings:
         connection.library.sections.side_effect = refused
         with (
             patch.object(PlexServer, "connect", return_value=connection),
-            patch("media_preview_generator.servers.plex.requests.get", side_effect=refused),
+            patch("media_preview_generator.servers.plex_connection.requests.get", side_effect=refused),
             patch("time.sleep"),
         ):
             response = client.get("/api/servers/plex-1/health-check", headers=auth_headers)

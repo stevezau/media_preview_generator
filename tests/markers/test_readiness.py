@@ -74,7 +74,7 @@ class _MarkerReadinessHarness:
         )
         with (
             patch.object(PlexServer, "test_connection") as tc,
-            patch("media_preview_generator.servers.plex.requests.get", return_value=prefs),
+            patch("media_preview_generator.servers.plex_connection.requests.get", return_value=prefs),
             patch.object(PlexServer, "get_vendor_extraction_status") as vs,
             patch.object(PlexServer, "get_library_marker_detection", side_effect=read_library_detection),
             patch("media_preview_generator.markers.inspect.server_status_payload", status_payload),
