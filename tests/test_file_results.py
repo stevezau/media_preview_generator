@@ -894,6 +894,18 @@ class TestFileResultsCap:
         assert [r["file"] for r in rows if r["file"]][4:] == ["/g2.mkv", "/f2.mkv"]
         assert [r["outcome"] for r in rows if not r["file"]] == ["truncated:generated"]
 
+    def test_rows_that_cannot_be_written_are_one_warning_per_job(self, jm, loguru_caplog):
+        jobs = [jm.create_job(library_name=name) for name in ("A", "B")]
+        for job in jobs:
+            os.makedirs(jm._file_results_path(job.id))  # a folder where the file goes: every append fails
+
+        for job in jobs:
+            for name in ("one", "two"):
+                jm.record_file_result(job.id, f"/media/{name}.mkv", "generated")
+
+        warnings = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
+        assert [job.id for line in warnings for job in jobs if job.id in line] == [job.id for job in jobs], warnings
+
 
 class TestFileResultsAPI:
     """GET /api/jobs/{id}/files API endpoint."""

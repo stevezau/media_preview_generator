@@ -15,6 +15,7 @@ from media_preview_generator.jobs import dispatcher as dispatcher_mod
 from media_preview_generator.jobs import worker as worker_module
 from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker, StartWait
 from media_preview_generator.jobs.worker import WorkerPool
+from media_preview_generator.processing.generator import failure_scope, set_file_result_callback
 from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
 from media_preview_generator.processing.types import ProcessableItem
 
@@ -312,15 +313,23 @@ def _warnings(caplog):
 def test_a_file_row_that_cannot_be_written_is_a_warning_and_the_file_still_counts(stage, loguru_caplog):
     tracker = _tracker("/m/a.mkv", kind=KIND, handlers=_handlers())
 
-    with patch(NOTIFY, side_effect=OSError("disk full")), patch(JOB_MANAGER):
-        if stage == "check":
-            tracker.record_check_result(
-                _items("/m/a.mkv")[0], MultiServerResult(canonical_path="/m/a.mkv", status=MultiServerStatus.SKIPPED)
-            )
-        else:
-            tracker.record_custom_check_result(_items("/m/a.mkv")[0], ItemOutcome("markers_published"))
+    def disk_full(*_args):
+        raise OSError("disk full")
 
-    assert any("Could not record the file result of /m/a.mkv: disk full" in line for line in _warnings(loguru_caplog))
+    set_file_result_callback(disk_full, job_id=tracker.job_id)
+    try:
+        with patch(JOB_MANAGER), failure_scope(tracker.job_id):
+            if stage == "check":
+                tracker.record_check_result(
+                    _items("/m/a.mkv")[0],
+                    MultiServerResult(canonical_path="/m/a.mkv", status=MultiServerStatus.SKIPPED),
+                )
+            else:
+                tracker.record_custom_check_result(_items("/m/a.mkv")[0], ItemOutcome("markers_published"))
+    finally:
+        set_file_result_callback(None, job_id=tracker.job_id)
+
+    assert any("/m/a.mkv to the job's Files panel: disk full" in line for line in _warnings(loguru_caplog))
     assert tracker.successful == 1
 
 

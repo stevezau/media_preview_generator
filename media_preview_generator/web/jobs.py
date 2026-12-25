@@ -850,6 +850,8 @@ class JobManager:
         # failures — every failure row had been dropped past the cap.
         self._file_result_counts: dict[str, dict[str, int]] = {}
         self._file_result_counts_lock = threading.Lock()
+        # Jobs already warned that a row couldn't be written: a full config disk loses every row of a job.
+        self._file_results_warned_jobs: set[str] = set()
 
         # Worker status tracking
         self._worker_statuses: dict[str, WorkerStatus] = {}
@@ -3016,7 +3018,7 @@ class JobManager:
                             f.write(json.dumps(marker, separators=(",", ":")) + "\n")
                         counts[marker_key] = 1
                     except OSError as e:
-                        logger.debug("Could not append truncation marker to {}: {}", path, e)
+                        self._warn_file_results_unwritable(job_id, path, e)
                 return
 
         # when no explicit reason was supplied (the worker's
@@ -3105,7 +3107,21 @@ class JobManager:
                 counts = self._file_result_counts.setdefault(job_id, {})
                 counts[bucket] = counts.get(bucket, 0) + 1
         except OSError as e:
-            logger.debug("Could not append file result to {}: {}", path, e)
+            self._warn_file_results_unwritable(job_id, path, e)
+
+    def _warn_file_results_unwritable(self, job_id: str, path: str, error: OSError) -> None:
+        """Say that a job's Files panel is losing rows: a WARNING the first time for the job, DEBUG after that."""
+        with self._file_result_counts_lock:
+            first_of_the_job = job_id not in self._file_results_warned_jobs
+            self._file_results_warned_jobs.add(job_id)
+        if first_of_the_job:
+            logger.warning(
+                "Couldn't write to the Files panel of job {}: {}. The panel may miss files of this job. "
+                "Check that the config folder is writable and has free space.",
+                job_id,
+                error,
+            )
+        logger.debug("Could not append to {}: {}", path, error)
 
     def get_file_results(self, job_id: str, dedup_by_path: bool = True) -> list[dict]:
         """Read per-file results for a job from its JSONL file.
@@ -3180,6 +3196,7 @@ class JobManager:
         # (or a fresh fixture) doesn't inherit a stale "saturated" state.
         with self._file_result_counts_lock:
             self._file_result_counts.pop(job_id, None)
+            self._file_results_warned_jobs.discard(job_id)
 
     # ========================================================================
     # Worker Status Management

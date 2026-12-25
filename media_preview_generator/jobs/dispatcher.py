@@ -596,10 +596,7 @@ class JobTracker:
         from ..processing.generator import _notify_file_result
 
         self.fold_publishers(rows)
-        try:
-            _notify_file_result(path, outcome, reason, worker_name, servers=rows)
-        except Exception as exc:
-            logger.warning("Could not record the file result of {}: {}", path, exc)
+        _notify_file_result(path, outcome, reason, worker_name, servers=rows)
 
     def record_check_result(self, item: "ProcessableItem", result: "MultiServerResult") -> None:
         """Record an item decided by the checking stage (no processing worker).
@@ -1853,19 +1850,15 @@ class JobDispatcher:
             _forget_file_limits(tracker, item.canonical_path)
         with tracker._counts_lock:
             tracker.outcome_counts[failed] = tracker.outcome_counts.get(failed, 0) + 1
-        try:
-            with failure_scope(tracker.job_id):
-                _notify_file_result(item.canonical_path, ProcessingResult.FAILED, reason, worker_display_name)
-        except Exception as notify_exc:
-            logger.warning("Could not record the failure of {}: {}", item.canonical_path, notify_exc)
-        finally:
-            tracker.record_completion(
-                False,
-                worker_display_name,
-                getattr(item, "title", "") or item.canonical_path,
-                canonical_path=item.canonical_path,
-                node_failure=reason if node_failure else "",
-            )
+        with failure_scope(tracker.job_id):
+            _notify_file_result(item.canonical_path, ProcessingResult.FAILED, reason, worker_display_name)
+        tracker.record_completion(
+            False,
+            worker_display_name,
+            getattr(item, "title", "") or item.canonical_path,
+            canonical_path=item.canonical_path,
+            node_failure=reason if node_failure else "",
+        )
 
     def _get_next_check_item(self) -> "tuple[JobTracker, ProcessableItem] | None":
         """Pick the next item to CHECK, priority-aware, skipping paused jobs.
@@ -2044,7 +2037,7 @@ class JobDispatcher:
         # ``_notify_file_result`` rows + ``record_failure`` to this job — the
         # processing worker wraps process_canonical_path the same way
         # (worker.py). Without it, a checked item's Files-panel row + any
-        # failure land in the anonymous "" bucket and are dropped.
+        # failure belong to no job and are dropped.
         with failure_scope(tracker.job_id):
             try:
                 result = process_canonical_path(

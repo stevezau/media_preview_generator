@@ -655,28 +655,13 @@ class Worker:
 
             def _persist(outcome: ProcessingResult, reason: str = "") -> None:
                 effective_reason = reason or self.last_ms_message or ""
-                # Defensive: _notify_file_result writes a JSONL row + emits
-                # SocketIO. A disk-full or emit-state hiccup must not bubble
-                # out of the per-item try/except (which is scoped to FFmpeg
-                # failures) and drop the worker out of the dispatch loop.
-                # Swallow with a WARNING so the operator sees the persist
-                # failure even though this file's row is lost.
-                try:
-                    _notify_file_result(
-                        item.canonical_path,
-                        outcome,
-                        effective_reason,
-                        self.display_name,
-                        servers=list(self.last_publishers or []),
-                    )
-                except Exception as persist_exc:
-                    logger.warning(
-                        "Failed to persist {} result for {}: {}: {}",
-                        outcome.value,
-                        item.canonical_path,
-                        type(persist_exc).__name__,
-                        persist_exc,
-                    )
+                _notify_file_result(
+                    item.canonical_path,
+                    outcome,
+                    effective_reason,
+                    self.display_name,
+                    servers=list(self.last_publishers or []),
+                )
 
             # Capture this task's publisher fan-out for the dispatcher to
             # merge into JobTracker.publishers_by_server. Each entry
@@ -1099,16 +1084,13 @@ class Worker:
                 )
             self.last_publishers = rows
             self.last_ms_message = outcome.message or ""
-            try:
-                _notify_file_result(
-                    item.canonical_path,
-                    outcome.outcome_key,
-                    outcome.message,
-                    self.display_name,
-                    servers=rows,
-                )
-            except Exception as persist_exc:
-                logger.warning("Failed to persist result for {}: {}", item.canonical_path, persist_exc)
+            _notify_file_result(
+                item.canonical_path,
+                outcome.outcome_key,
+                outcome.message,
+                self.display_name,
+                servers=rows,
+            )
 
     def check_completion(self) -> bool:
         """Check if this worker has completed its current task.
