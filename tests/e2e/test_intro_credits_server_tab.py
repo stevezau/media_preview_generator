@@ -33,7 +33,6 @@ from ._helpers import (
     expect_modal_shown,
     settle,
     touch_edit_form,
-    wait_until,
     watch_modal_shown,
 )
 from ._mocks import _fulfill_json, mock_servers_refresh_libraries
@@ -836,7 +835,7 @@ class TestEmbyTab:
 
     @pytest.mark.parametrize("vendor", ["emby", "jellyfin"])
     @pytest.mark.parametrize("reopened", [False, True], ids=["dialog-left-open", "dialog-reopened"])
-    def test_the_status_is_checked_again_once_after_a_plugin_install(
+    def test_the_status_is_checked_after_a_plugin_install_until_the_server_answers(
         self, authed_page: Page, app_url: str, vendor: str, reopened: bool
     ) -> None:
         server = _vendor_server(vendor, f"{vendor}-1")
@@ -846,23 +845,25 @@ class TestEmbyTab:
         _open_tab(authed_page, app_url, server)
         block = authed_page.locator("#markersStatusBlock")
         authed_page.locator("#markersInstallPluginBtn").click()
-        expect(block).to_contain_text("is restarting. Checking again in 20 s", timeout=5000)
-        captured["state"]["status"] = _status(server, "ready", "", {"plugin_version": "9.9.0.0"})
+        expect(block).to_contain_text("is restarting. Checking until it answers", timeout=5000)
         if reopened:
-            # The new dialog reads the status itself; the old one's timer must not read it too.
+            # Closed while the server is still away: this dialog's wait must end with it.
             authed_page.locator("#editServerModal .btn-close").first.click()
             expect(authed_page.locator("#editServerModal")).to_be_hidden()
+        captured["state"]["status"] = _status(server, "ready", "", {"plugin_version": "9.9.0.0"})
+        if reopened:
             authed_page.locator(f".edit-server-btn[data-id='{server['id']}']").click()
             expect(authed_page.locator("#editServerModal")).to_be_visible()
-            wait_until(authed_page, lambda: captured["status_calls"] == 2)
-        calls_before = captured["status_calls"]
-
-        authed_page.clock.run_for(20_500)
-        settle(authed_page)
+        else:
+            authed_page.clock.run_for(3_500)
 
         expect(block).to_contain_text("9.9.0.0")
         expect(authed_page.locator("#markersInstallPluginBtn")).to_have_count(0)
-        assert captured["status_calls"] == calls_before + (0 if reopened else 1)
+        settle(authed_page)
+        calls_once_answered = captured["status_calls"]
+        authed_page.clock.run_for(60_000)
+        settle(authed_page)
+        assert captured["status_calls"] == calls_once_answered
 
     def test_needs_plugin_not_in_the_catalog_links_the_manual_install_guide(
         self, authed_page: Page, app_url: str
