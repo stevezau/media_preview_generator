@@ -266,6 +266,13 @@ class TestPathOwners:
         response = client.get("/api/servers/owners", headers=auth_headers)
         assert response.status_code == 400
 
+    @pytest.mark.parametrize("url", ["/api/servers/owners", "/api/servers/any/output-status"])
+    def test_400_when_path_is_relative(self, client, auth_headers, url):
+        response = client.get(url, headers=auth_headers, query_string={"path": "data/movies/Foo.mkv"})
+
+        assert response.status_code == 400
+        assert response.get_json() == {"error": "path must be an absolute path"}
+
 
 class TestRefreshLibraries:
     def test_404_when_server_missing(self, client, auth_headers):

@@ -29,6 +29,7 @@ from ._helpers import (
     require_writable_config,
     user_path_within,
 )
+from ._paths import library_roots
 from .api_bif import _validate_path_under_any_server
 from .api_jobs import _check_servers_answer
 
@@ -224,26 +225,11 @@ def _without_secrets(value: Any, registry: Any) -> Any:
     return scrub(value) if secrets else value
 
 
-def _library_roots(registry: Any) -> list[str]:
-    """Local folders of every library on every enabled server, whatever the library's preview opt-in."""
-    from ...servers.ownership import apply_path_mappings
-
-    roots: list[str] = []
-    for cfg in registry.configs():
-        if not cfg.enabled:
-            continue
-        for lib in cfg.libraries:
-            for remote in lib.remote_paths:
-                if (remote or "").strip():
-                    roots.extend(r for r in apply_path_mappings(remote, cfg.path_mappings or []) if (r or "").strip())
-    return roots
-
-
 def _library_file(path: object, registry: Any) -> str | None:
     """A file inside a server library (and the media root), normalised; None for anything else."""
     if not isinstance(path, str) or not path.strip():
         return None
-    safe = _validate_path_under_any_server(path, _library_roots(registry))
+    safe = _validate_path_under_any_server(path, library_roots(registry))
     if safe is None or not os.path.isfile(safe) or _safe_resolve_within(safe, MEDIA_ROOT) is None:
         return None
     return safe

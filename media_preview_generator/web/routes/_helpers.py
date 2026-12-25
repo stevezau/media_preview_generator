@@ -21,6 +21,7 @@ from ...gpu.ffmpeg_capabilities import FFmpegNoAnswerError, no_answer_wait_s
 from ...utils import redact_secrets, redacted_traceback
 from ..auth import held_back_response, note_wrong_token, token_wait_s
 from ..jobs import PRIORITY_FROM_LABEL, PRIORITY_LABELS
+from ._paths import clean_absolute_path
 
 # One wording per failure, reused by every route that can hit it.
 SERVER_NOT_FOUND = "Server not found. Check the Servers page."
@@ -275,15 +276,16 @@ def _safe_resolve_within(user_path: str, allowed_root: str) -> str | None:
 
 
 def user_path_within(user_path: str, allowed_root: str) -> str | None:
-    """A user's path to work on, made absolute, with its symlinks kept; None when it leaves *allowed_root*.
+    """A user's absolute path to work on, normalised, with its symlinks kept; None when it leaves *allowed_root*.
 
+    A relative path is refused: it would name something under the app's own working folder.
     ``_safe_resolve_within`` makes the check, on the path the links lead to. The path itself is returned as it was
     given because libraries are matched by folder: a show folder that links to another disk is in its library, and
     the place it links to is in none.
     """
-    if _safe_resolve_within(user_path, allowed_root) is None:
+    absolute = clean_absolute_path(user_path)
+    if absolute is None or _safe_resolve_within(absolute, allowed_root) is None:
         return None
-    absolute = os.path.abspath(user_path)
     # POSIX keeps two leading slashes, and "//media/TV" is in no library either.
     return absolute[1:] if absolute.startswith("//") else absolute
 

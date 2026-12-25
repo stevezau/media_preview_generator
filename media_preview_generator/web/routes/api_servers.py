@@ -43,6 +43,9 @@ from ._helpers import (
     read_json_object,
     redacted,
 )
+from ._paths import clean_absolute_path
+
+_PATH_NOT_ABSOLUTE = "path must be an absolute path"
 
 LOUDNESS_NO_LIBRARIES = "Choose at least one movie or TV library for loudness analysis first."
 LOUDNESS_NO_CPU_GROUP = "Add a CPU worker group for loudness analysis with hours outside the Pause schedule first."
@@ -752,12 +755,12 @@ def get_path_owners():
     Query params:
         path: Absolute local file path to test ownership for. Required.
     """
-    from ...utils import sanitize_path
-
     raw_path = (request.args.get("path") or "").strip()
     if not raw_path:
         return jsonify({"error": "path query parameter required"}), 400
-    path = sanitize_path(raw_path)
+    path = clean_absolute_path(raw_path)
+    if path is None:
+        return jsonify({"error": _PATH_NOT_ABSOLUTE}), 400
 
     # Build a registry without instantiating live clients — we only need
     # the ownership resolver, which works off ServerConfig dataclasses.
@@ -2068,12 +2071,13 @@ def get_output_status(server_id: str):
     from pathlib import Path as _Path
 
     from ...processing.multi_server import _adapter_for_server
-    from ...utils import sanitize_path
 
     raw_path = (request.args.get("path") or "").strip()
     if not raw_path:
         return jsonify({"error": "path query parameter required"}), 400
-    canonical_path = sanitize_path(raw_path)
+    canonical_path = clean_absolute_path(raw_path)
+    if canonical_path is None:
+        return jsonify({"error": _PATH_NOT_ABSOLUTE}), 400
 
     target, cfg, refused = _enabled_target(server_id)
     if refused is not None:

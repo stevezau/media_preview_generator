@@ -203,6 +203,14 @@ class TestAFileBehindASymlinkedFolder:
         assert self._owned(job.config["file_paths"][0], episode)
 
     @pytest.mark.parametrize("path", ["/api/jobs/manual", "/api/markers/jobs", "/api/loudness/jobs", "/api/voice/jobs"])
+    def test_a_relative_path_is_refused(self, client, started, path):
+        response = client.post(path, json={"file_paths": ["TV/ep.mkv"]})
+
+        assert response.status_code == 400
+        assert response.get_json()["error"] == f"{PATH_OUTSIDE_MEDIA_ROOT} (TV/ep.mkv)"
+        assert get_job_manager().get_all_jobs() == []
+
+    @pytest.mark.parametrize("path", ["/api/jobs/manual", "/api/markers/jobs", "/api/loudness/jobs", "/api/voice/jobs"])
     def test_a_link_out_of_the_media_folder_is_refused(self, client, started, episode, monkeypatch, path):
         media = str(episode.parent.parent.parent)
         monkeypatch.setattr(api_jobs, "MEDIA_ROOT", media)
