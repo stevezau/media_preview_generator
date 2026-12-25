@@ -974,7 +974,7 @@ class TestLoadConfig:
             ({"ffmpeg_threads": 50}, "FFmpeg threads must be between 0 and 32 (it is 50)."),
             ({"plex_bif_frame_interval": 100}, "The preview interval must be between 1 and 60 seconds (it is 100)."),
             ({"sort_by": "bogus"},
-             "SORT_BY must be one of ['default', 'newest', 'oldest', 'random'] or empty (got: bogus)"),
+             "The processing order must be one of default, newest, oldest, random (it is bogus)."),
         ],
         ids=["cpu-workers", "gpu-workers", "ffmpeg-threads", "interval", "sort-by"],
     )  # fmt: skip
