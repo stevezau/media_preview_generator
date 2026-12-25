@@ -103,7 +103,7 @@ MAX_NICE_LEVEL = 19
 class LoudnessContext(PlexAudioContext):
     """What every item of one loudness job shares."""
 
-    # What this ffmpeg can't decode, read from loudness.db on first use and kept current as this job records more.
+    # What this ffmpeg can't measure, read from loudness.db on first use and kept current as this job records more.
     _undecodable: frozenset[tuple[str, int, str]] | None = None
     _undecodable_lock: threading.Lock = field(default_factory=threading.Lock)
     # Streams already measured silent over their whole length (``silent``), read and kept current the same way.
@@ -117,12 +117,12 @@ class LoudnessContext(PlexAudioContext):
     _measured_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def undecodable_keys(self) -> frozenset[tuple[str, int, str]]:
-        """The ``(part hash, stream index, codec)`` keys this job's ffmpeg can't decode, read once per job."""
+        """The ``(part hash, stream index, codec)`` keys this job's ffmpeg can't measure, read once per job."""
         with self._undecodable_lock:
             return self._load_undecodable()
 
     def note_undecodable(self, streams: list[AudioStream]) -> None:
-        """Add streams this job just recorded as undecodable."""
+        """Add streams this job just recorded as ones it can't measure."""
         with self._undecodable_lock:
             if self._undecodable is not None:  # not loaded yet: the first read gets these from loudness.db
                 self._undecodable = self._undecodable | {
@@ -290,7 +290,7 @@ def _lookup(
         and isinstance(db, GuardedLoudnessDb | RemoteLoudnessDb)
     ):
         try:
-            # verify_streams requires complete loudness on every stream it is given, which undecodable ones never have.
+            # verify_streams requires complete loudness on every stream it is given, which ones this ffmpeg can't measure never have.
             db.verify_streams(present)
             cast(SourceFingerprint, source).verify()
         except (DatabaseBusyError, SourceChangedError, OSError) as exc:
@@ -721,7 +721,7 @@ class _ServerRun:
 
     def _mark_items(self, source: SourceFingerprint, snapshots: dict[int, tuple]) -> None:
         # Plex analyses an item again unless it's marked; marked once all its streams (all versions) are measured or
-        # recorded undecodable.
+        # recorded as ones this ffmpeg can't measure.
         for item_id in sorted({s.metadata_item_id for s in self.streams if not s.item_marked}):
             try:
                 with cancellable_waits(self.cancel_check):
