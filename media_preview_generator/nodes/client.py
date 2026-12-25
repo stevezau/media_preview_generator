@@ -35,7 +35,7 @@ READ_TIMEOUT_S = 10.0
 # The read timeout is the longest wait for the next byte, so an answer sent a byte at a time never ran out of it. Each
 # answer must arrive whole within the connect and read timeouts together, counted from when its headers arrive (a slow
 # start doesn't take the body's time): what a node that sends nothing gets. Its largest real answer (a poll's 1.3 MB) takes 0.1 s on a 100 Mbit link.
-# /v1/info never waits on GPU detection, so a node that doesn't answer it this fast is stuck; three tries of it then
+# /v1/info waits at most a few seconds for the first GPU detection and never for a re-check, so a node that doesn't answer it this fast is stuck; three tries of it then
 # call a hung node offline within a minute, however slowly it sends, while the files it dropped are held back from it.
 INFO_TIMEOUT_S = 10.0
 # A rescan runs GPU detection and the Vulkan probe while the request waits (measured 0.7-1.3 s). FFmpeg's own time limits
