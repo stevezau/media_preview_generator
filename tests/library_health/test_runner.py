@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.library_health import runner as runner_module
+from media_preview_generator.library_health.markers_db import path_key
 from media_preview_generator.library_health.models import (
     Cell,
     CellState,
@@ -155,7 +156,17 @@ def test_disabled_server_skipped_and_removed_servers_dropped(store, monkeypatch,
     ("server_type", "plex_calls", "embyish_calls"),
     [(ServerType.PLEX, 1, 0), (ServerType.EMBY, 0, 1), (ServerType.JELLYFIN, 0, 1)],
 )
-def test_counter_chosen_by_server_type(store, monkeypatch, plex_server, server_type, plex_calls, embyish_calls):
+def test_counter_chosen_by_server_type(
+    store, monkeypatch, plex_server, tmp_path, server_type, plex_calls, embyish_calls
+):
+    """Without these arguments, files already searched or that no job can do come back as to-dos."""
+    broken = tmp_path / "broken.mkv"
+    broken.write_bytes(b"x")
+    info = broken.stat()
+    store.record_failure(Feature.PREVIEWS, str(broken), info.st_size, info.st_mtime_ns, "no video stream")
+    found = {path_key("/m/searched.mkv"): {Feature.CREDITS}}
+    asked = []
+    monkeypatch.setattr(runner_module, "nothing_found", lambda db: asked.append(db) or found)
     plex_mock = MagicMock(return_value=_result("a"))
     embyish_mock = MagicMock(return_value=_result("a"))
     monkeypatch.setattr(runner_module.plex_counter, "count_plex", plex_mock)
@@ -167,6 +178,11 @@ def test_counter_chosen_by_server_type(store, monkeypatch, plex_server, server_t
 
     assert plex_mock.call_count == plex_calls
     assert embyish_mock.call_count == embyish_calls
+    assert asked == ["/nope"]
+    counter = plex_mock if server_type is ServerType.PLEX else embyish_mock
+    assert counter.call_args.kwargs["nothing_found"] == found
+    if server_type is ServerType.PLEX:
+        assert counter.call_args.kwargs["unreadable"] == {Feature.PREVIEWS: frozenset({path_key(str(broken))})}
 
 
 def test_cancel_stops_and_clears_progress(store, monkeypatch, plex_server):
@@ -265,7 +281,6 @@ def test_reread_dedups_paces_and_rechecks(store, monkeypatch):
     for call in plex_api.query.call_args_list:
         assert call.kwargs["method"] is plex_api._session.put
     assert sleeps == [REREAD_INTERVAL_S]
-    assert REREAD_INTERVAL_S == 0.5
     assert count_mock.call_count == 1
     assert count_mock.call_args.args[0].id == "p"
     assert runner.progress() is None
@@ -455,7 +470,10 @@ def _failing_library(library_id, name, message="db locked"):
 
 
 def test_whole_server_failure_keeps_old_numbers_and_todo_rows(store, monkeypatch, plex_server):
-    store.replace_server(_good_two_libraries())
+    good = _good_two_libraries()
+    good.libraries[0].cells[Feature.PREVIEWS].nothing_found = 1
+    good.libraries[0].cells[Feature.PREVIEWS].cant_do = 1
+    store.replace_server(good)
 
     def fake_count(cfg, server, **_kw):
         libs = [_failing_library("1", "Movies"), _failing_library("2", "Shows")]
@@ -474,7 +492,7 @@ def test_whole_server_failure_keeps_old_numbers_and_todo_rows(store, monkeypatch
         2,
         "db locked",
     )
-    assert movies.todo == 3
+    assert (movies.nothing_found, movies.cant_do, movies.todo) == (1, 1, 1)
     assert store.list_todo("a", "1", Feature.PREVIEWS)[0] == 1
     assert store.list_todo("a", "1", Feature.PREVIEWS, not_showing=True)[0] == 2
     assert store.reread_items("a") == [("12", "1"), ("13", "1")]
@@ -961,6 +979,8 @@ def test_catch_up_is_for_plex_servers_only(store, monkeypatch):
 
 def test_catch_up_skips_a_server_whose_check_failed(store, monkeypatch):
     runner, started = _catch_up_runner(store, monkeypatch, _catch_up_result("a"))
+    # Last night's rows, which this check must not act on.
+    store.replace_server(_catch_up_result("a"))
     monkeypatch.setattr(runner_module.plex_counter, "count_plex", MagicMock(side_effect=RuntimeError("down")))
 
     _check(runner, "nightly")
