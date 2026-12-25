@@ -325,7 +325,7 @@ class TestAServersMarkerThatCantBeRight:
         detectors.credits.assert_not_called()
 
     def test_every_write_carries_the_files_limits(self, store, media):
-        # An episode: the TV credits window, and a season key.
+        # The file's length and size.
         plex = ready_publisher()
         _job(store, _plex(media, setting="restore"), media, _Detectors(), {"plex-1": plex})
         assert plex.write.call_args.kwargs["limits"] == EPISODE_LIMITS
@@ -516,13 +516,22 @@ class TestPlexsMarkerMadeForAnEarlierFile:
     def test_a_capability_check_held_by_another_thread_is_waited_for_briefly(self, store, movie, monkeypatch, cancel):
         # Another file's publish holds the server's capability check (it may wait minutes for a busy database) until
         # the read has given up: within STALE_READ_WAIT_S, or within a wait slice of the job's cancel, and Plex
-        # "couldn't tell". Waiting it out would hang until the test's timeout.
+        # "couldn't tell". The holder lets go after 5 s by itself, so a read that waits it out fails below, not hangs.
         monkeypatch.setattr(pipeline, "STALE_READ_WAIT_S", 30.0 if cancel else 0.3)
         reg = _plex(movie)
         plex = ready_publisher()
         ctx = _ctx(store, reg, settings_raw=_settings(), clients=_clients(), detectors=_Detectors().specs)
         held = ctx._capability_locks.setdefault("plex-1", threading.Lock())
-        held.acquire()
+        holding, let_go = threading.Event(), threading.Event()
+
+        def hold():
+            with held:
+                holding.set()
+                let_go.wait(5)
+
+        holder = threading.Thread(target=hold)
+        holder.start()
+        assert holding.wait(5)
         cancelled = [False]
         flip = threading.Timer(0.3, lambda: cancelled.__setitem__(0, cancel))
         brief = []
@@ -532,7 +541,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
             report = check(*args, **kwargs)
             if kwargs.get("wait_s") is not None:
                 brief.append(report)
-                held.release()  # the other file's publish ends, so the rest of the run can take the check
+                let_go.set()  # the other file's publish ends, so the rest of the run can take the check
             return report
 
         monkeypatch.setattr(pipeline, "_cached_capability", timed)
@@ -541,6 +550,8 @@ class TestPlexsMarkerMadeForAnEarlierFile:
             _run(ctx, movie, {"plex-1": plex}, cancel_check=lambda: cancelled[0])
         finally:
             flip.join()
+            let_go.set()
+            holder.join()
 
         assert brief == [None]
         plex.types_not_made_for_file.assert_not_called()
