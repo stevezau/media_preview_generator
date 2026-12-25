@@ -20,6 +20,7 @@ from loguru import logger
 
 from ..servers.base import ServerConfig
 from ..servers.ownership import OwnershipMatch, apply_path_mappings
+from ..utils import log_failure
 
 Owner = tuple[ServerConfig, Any, list[OwnershipMatch]]
 
@@ -131,7 +132,7 @@ def ask_each(
         try:
             row = lookup.result() if lookup is not None else ask(cfg, server, matches)
         except Exception as exc:
-            logger.debug("Inspector: {} lookup on {} failed: {}", what, cfg.name, type(exc).__name__)
+            log_failure("DEBUG", f"Inspector: {what} lookup on {cfg.name} failed", exc)
             rows.append(no_answer(cfg, NoAnswer.FAILED))
             continue
         if lookup is not None:

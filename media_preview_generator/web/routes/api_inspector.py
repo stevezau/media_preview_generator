@@ -15,9 +15,9 @@ from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import Any, cast
 
 from flask import jsonify, request
-from loguru import logger
 
 from ...config import VALID_TONEMAP_ALGORITHMS
+from ...utils import log_failure
 from ..auth import api_token_required
 from . import api
 from ._helpers import MEDIA_ROOT, PATH_NOT_IN_LIBRARY, _safe_resolve_within, limiter
@@ -123,7 +123,7 @@ def inspector_status() -> Any:
             future.cancel()
             items[path] = {"in_library": True, "error": "Took too long to check"}
         except Exception as exc:
-            logger.warning("Inspector status for a search row failed: {}", type(exc).__name__)
+            log_failure("WARNING", "Inspector status for a search row failed", exc)
             items[path] = {"in_library": True, "error": "Couldn't check this file"}
     return jsonify({"items": _without_secrets(items, registry)})
 
@@ -276,7 +276,7 @@ def inspector_file() -> Any:
     try:
         payload["job"] = active_job_for(path)
     except Exception as exc:
-        logger.debug("Inspector: couldn't list the jobs for a file: {}", type(exc).__name__)
+        log_failure("DEBUG", "Inspector: couldn't list the jobs for a file", exc)
     owners = owning_servers(path, registry)
     if only_in_photo_libraries([m for _cfg, _server, matches in owners for m in matches], [o[0] for o in owners]):
         payload["kind"] = "clip"
@@ -342,7 +342,7 @@ def _knows(path: str, registry: Any) -> bool:
                 try:
                     item_id = server.resolve_remote_path_to_item_id(path, library_ids=[m.library_id for m in matches])
                 except Exception as exc:
-                    logger.debug("Inspector frames: item lookup failed: {}", type(exc).__name__)
+                    log_failure("DEBUG", "Inspector frames: item lookup failed", exc)
                     continue
                 if item_id:
                     with _known_lock:

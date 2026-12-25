@@ -20,6 +20,7 @@ from ..bif_reader import BIF_MAGIC, read_bif_metadata
 from ..config import resolve_frame_interval
 from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch, apply_path_mappings
+from ..utils import log_failure
 from .lookups import LOOKUP_TIMEOUT_S, Owner, ask_each, find_item_id
 
 _KINDS = {ServerType.PLEX: "bif", ServerType.EMBY: "bif", ServerType.JELLYFIN: "trickplay"}
@@ -72,7 +73,7 @@ def bif_facts(path: str) -> dict:
     try:
         meta = read_bif_metadata(path)
     except (OSError, ValueError, struct.error) as exc:
-        logger.debug("Inspector: couldn't read the BIF at {}: {}", path, type(exc).__name__)
+        log_failure("DEBUG", f"Inspector: couldn't read the BIF at {path}", exc)
         return {"error": "This preview file couldn't be read"}
     return {
         "frame_count": meta.frame_count,

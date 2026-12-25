@@ -36,7 +36,7 @@ from ..processing.generator import (
 )
 from ..processing.types import ProcessableItem
 from ..shutdown import is_shutting_down
-from ..utils import JOB_CONTINUES, format_display_title, redact_secrets, redacted_traceback
+from ..utils import JOB_CONTINUES, format_display_title, log_failure, redact_secrets, redacted_traceback
 from .gpu_fallback import get_gpu_fallback_tracker
 from .node_members import (
     EMPTY_NODE_HARDWARE,
@@ -1066,7 +1066,7 @@ class Worker:
                 self.pickup_fn(item, self.display_name)
                 return
             except Exception as exc:  # a line describing the item mustn't stop the item
-                logger.debug("{}: the kind's pickup line failed: {}", self.display_name, type(exc).__name__)
+                log_failure("DEBUG", f"{self.display_name}: the kind's pickup line failed", exc)
         logger.info("{} picked up: {}", self.display_name, display_name)
 
     def _process_custom_item(self, item: ProcessableItem, progress_callback: Callable[..., None] | None) -> None:

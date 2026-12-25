@@ -85,6 +85,16 @@ class TestAskEach:
         broken.error = None
         assert _ask(("a", broken)) == [{"id": "a", "answered": True}]
 
+    def test_a_server_that_raises_is_logged_with_its_message_and_traceback_but_no_token(self, loguru_caplog):
+        broken = _Server()
+        broken.error = KeyError("token=SECRET-1234")
+
+        _ask(("Attic", broken))
+
+        assert "Inspector: test lookup on Attic failed: KeyError" in loguru_caplog.text
+        assert "Traceback" in loguru_caplog.text and "in ask" in loguru_caplog.text
+        assert "SECRET-1234" not in loguru_caplog.text
+
     def test_a_server_that_hangs_rests_for_as_long_as_its_lookup_runs(self, hung, pool, monkeypatch):
         monkeypatch.setattr(lookups, "REST_S", 0.0)
 

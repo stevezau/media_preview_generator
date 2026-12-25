@@ -18,7 +18,8 @@ from flask_limiter.util import get_remote_address
 from loguru import logger
 
 from ...gpu.ffmpeg_capabilities import FFmpegNoAnswerError, no_answer_wait_s
-from ...utils import redact_secrets, redacted_traceback
+from ...utils import log_failure as log_failure  # the route modules import it from here
+from ...utils import redact_secrets
 from ..jobs import PRIORITY_FROM_LABEL, PRIORITY_LABELS
 
 # One wording per failure, reused by every route that can hit it.
@@ -114,19 +115,6 @@ def config_unwritable_response() -> tuple[Response, int] | None:
         return None
     logger.error("Refusing to start a job: {} {}", health["detail"], health["hint"])
     return jsonify({"error": health["detail"], "hint": health["hint"], "config_health": health}), 503
-
-
-def log_failure(level: str, what: str, exc: BaseException) -> None:
-    """Log an unexpected error with its type, message and traceback, secrets masked.
-
-    Args:
-        level: The loguru level name.
-        what: What failed.
-        exc: The error.
-    """
-    logger.opt(depth=1).log(
-        level, "{}: {}: {}\n{}", what, type(exc).__name__, redact_secrets(str(exc)), redacted_traceback(exc)
-    )
 
 
 def redacted(value):

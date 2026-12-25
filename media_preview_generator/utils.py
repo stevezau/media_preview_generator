@@ -86,6 +86,19 @@ def redacted_traceback(exc: BaseException) -> str:
     return redact_secrets("".join(traceback.format_exception(exc))).rstrip()
 
 
+def log_failure(level: str, what: str, exc: BaseException) -> None:
+    """Log an unexpected error with its type, message and traceback, secrets masked.
+
+    Args:
+        level: The loguru level name.
+        what: What failed.
+        exc: The error.
+    """
+    logger.opt(depth=1).log(
+        level, "{}: {}: {}\n{}", what, type(exc).__name__, redact_secrets(str(exc)), redacted_traceback(exc)
+    )
+
+
 def to_utc_naive(value: datetime) -> datetime:
     """Convert a datetime to a UTC-naive value safe for comparison.
 
