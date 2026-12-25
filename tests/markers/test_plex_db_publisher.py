@@ -3793,6 +3793,17 @@ class TestMultiEpisodeFile:
     """One file, several episodes: Plex gives each episode its own item and its own copy of the file's part, and
     serves each item only its own marker rows, so each one is written the file's markers and keeps its own record."""
 
+    def test_the_publisher_names_the_other_episodes_a_write_covers(self, tmp_path, monkeypatch):
+        folder = tmp_path / "Plex Media Server"
+        _multi_episode_db(folder)
+        pub = _publisher(tmp_path, folder)
+        assert pub.items_sharing_files("7") == ("8",)
+        assert pub.items_sharing_files("8") == ("7",)
+        assert pub.items_sharing_files("not-a-rating-key") == ()
+        monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: False)  # Plex is stopped
+        plex_db._ready_file_checks.clear()  # as after the trusted minute
+        assert _publisher(tmp_path, folder).items_sharing_files("7") == ()
+
     def test_every_episode_holding_the_file_is_written_in_the_one_transaction(self, tmp_path, sql_log):
         folder = tmp_path / "Plex Media Server"
         db, parts = _multi_episode_db(folder, episodes=(8, 9))

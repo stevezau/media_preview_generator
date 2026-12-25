@@ -18,7 +18,7 @@ import stat
 import threading
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import Enum
@@ -3439,7 +3439,8 @@ class _ServerPublish:
 
     def _under_item_lock(self) -> dict:
         """Hold the item's lock from reading what is ours on it until the result is recorded (lock order: see
-        ``KeyedLocks``)."""
+        ``KeyedLocks``). Items one write covers together (``items_sharing_files``) are all held, taken in sorted order
+        so two publishes can't each wait for the other's."""
         ctx, cfg = self.ctx, self.cfg
         # The holder writes under this lock and may sit out its own database wait there, so waiting for it is bounded
         # like that wait. A worker's brief wait ends it for Plex only: just a busy Plex write is retried by the job.
@@ -3453,7 +3454,9 @@ class _ServerPublish:
         # Nothing ends the wait of a run that can't be cancelled and has no database bound.
         while_waiting = _stop_waiting if self.cancellable or give_up_at is not None else None
         try:
-            with _ITEM_LOCKS.hold((cfg.id, self.item_id), while_waiting=while_waiting):
+            with ExitStack() as held:
+                for item_id in sorted({self.item_id, *self.publisher.items_sharing_files(self.item_id)}):
+                    held.enter_context(_ITEM_LOCKS.hold((cfg.id, item_id), while_waiting=while_waiting))
                 return self._publish_item()
         except _ItemBusyError:
             if wait_cancelled():

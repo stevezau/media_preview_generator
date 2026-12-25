@@ -125,6 +125,7 @@ def ready_publisher(name="plex_db", types=("intro", "credits"), *, atomic_writes
     # None of the server's markers were made for an earlier file (tests of "can't tell" set None).
     pub.types_not_made_for_file.return_value = frozenset()
     pub.sibling_kept_types.return_value = frozenset()  # no other item holds the file
+    pub.items_sharing_files.return_value = ()
 
     def answer(ours, **fields):
         return PublishResult(**{"ours": ours, "changed": True, "item_files": item_files, **pub.write_fields, **fields})

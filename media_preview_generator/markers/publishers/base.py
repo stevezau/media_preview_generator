@@ -396,6 +396,19 @@ class MarkerPublisher(ABC):
         """
         return frozenset()
 
+    def items_sharing_files(self, item_id: str) -> tuple[str, ...]:
+        """The other server items a ``write`` to ``item_id`` also writes (Plex: the other episodes of a multi-episode
+        file), so the caller can hold their item locks with this one's.
+
+        Args:
+            item_id: The server's item id.
+
+        Returns:
+            Their item ids; empty when they couldn't be read or where a write covers one item (this default: Jellyfin
+            and Emby).
+        """
+        return ()
+
     def shows_many(
         self, items: list[ReadBackItem], *, cancel_check: Callable[[], bool] | None = None
     ) -> dict[str, Shown | None]:

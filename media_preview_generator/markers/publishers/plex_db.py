@@ -2885,18 +2885,37 @@ class PlexMarkerPublisher(MarkerPublisher):
             Those types; None when the database can't be read here; ``StaleAnswer.NEVER_KNOWN`` from a node older than
             this answer.
         """
+        item = self._glance(item_id, "which of its markers are stale")
+        if item is None:
+            return None
+        # Only a node older than the answer reads the item without it.
+        return StaleAnswer.NEVER_KNOWN if item.stale_types is None else item.stale_types
+
+    def items_sharing_files(self, item_id: str) -> tuple[str, ...]:
+        """The other items holding exactly this item's files (``LocalPlexDb._sibling_items``): one write covers them.
+
+        Args:
+            item_id: Plex rating key.
+
+        Returns:
+            Their rating keys; empty when the database can't be read now or a node older than this answer can't tell
+            (the write itself then reports what is wrong).
+        """
+        item = self._glance(item_id, "which other items hold its files")
+        return tuple(str(key) for key in (item.siblings or ())) if item is not None else ()
+
+    def _glance(self, item_id: str, asking: str) -> ItemRead | None:
+        """One item for a question asked ahead of the work: the same lock proof and read-only connection as a write,
+        waiting at most :data:`STALE_READ_WAIT_S` (or this publisher's shorter ``db_timeout_s``). None when the
+        database can't be read in that time (logged with ``asking``)."""
         try:
             rating_key = _rating_key(item_id)
             deadline = time.monotonic() + min(STALE_READ_WAIT_S, self._db_timeout())
             if not self._local_checks(deadline=deadline, trust_recent=True).ready:
                 return None
-            stale = self._db.read_item(rating_key, deadline=deadline).stale_types
-            # Only a node older than the answer reads the item without it.
-            return StaleAnswer.NEVER_KNOWN if stale is None else stale
+            return self._db.read_item(rating_key, deadline=deadline)
         except PublishError as exc:
-            logger.debug(
-                "Plex {}: couldn't tell whether item {}'s markers are stale: {}", self._config.name, item_id, exc
-            )
+            logger.debug("Plex {}: couldn't tell {} for item {}: {}", self._config.name, asking, item_id, exc)
             return None
 
     def shows(
