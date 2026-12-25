@@ -36,6 +36,7 @@ from loguru import logger
 
 from ...media_length import is_cut_short
 from ...nodes.protocol import relayed_text
+from ...rating_key import bare_rating_key
 from ..decide import FileLimits, fit_markers_to_end, unusable_server_marker
 from ..fs import filesystem_type, is_local_filesystem, is_network_filesystem
 from ..models import Candidate, Marker, MarkerType, Source
@@ -1109,8 +1110,8 @@ def merge_part_extra_data(
 
 
 def _rating_key(item_id: str) -> int:
-    bare = str(item_id or "").strip().rsplit("/", 1)[-1]
-    if not bare.isdigit():
+    bare = bare_rating_key(item_id)
+    if bare is None:
         raise ItemNotFoundError(f"{item_id!r} is not a Plex item id")
     return int(bare)
 

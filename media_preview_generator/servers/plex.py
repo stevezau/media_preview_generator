@@ -18,6 +18,7 @@ import urllib3
 from loguru import logger
 
 from ..config import resolve_frame_interval
+from ..rating_key import bare_rating_key
 from ..scan_filters import metadata_id, metadata_integer, parse_added_at
 from ..utils import redact_secrets
 from ._flag_targets import flag_refusal
@@ -39,7 +40,6 @@ from .base import (
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
 from .path_match import ends_in, folder_and_name, path_key
 from .plex_scheduled_jobs import MOVIE_TV_SECTION_TYPES, PLEX_JOBS_BY_KEY
-from .rating_key import bare_rating_key
 
 if TYPE_CHECKING:
     import xml.etree.ElementTree as ET

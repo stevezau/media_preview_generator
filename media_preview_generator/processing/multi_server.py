@@ -66,6 +66,7 @@ from ..output.journal import (
 )
 from ..output.plex_hash import SourceFileChangedError, SourceFingerprint, get_source_fingerprint, same_source
 from ..plex_client import VIDEO_EXTENSIONS
+from ..rating_key import bare_rating_key
 from ..results_versions.registry import PREVIEWS_VERSION
 from ..servers.base import MediaServer, ServerConfig, ServerType
 from ..servers.ownership import find_library_matches, only_in_photo_libraries
@@ -2676,7 +2677,8 @@ def process_canonical_path(
             if server.id not in enabled:
                 continue
             try:
-                bare_hint = int(str(hint).rsplit("/", 1)[-1]) if hint else None
+                bare = bare_rating_key(hint)
+                bare_hint = int(bare) if bare else None
                 plans[server.id] = each_item(server, path, bare_hint, partial(plan_item, server))
             except CancellationError:
                 raise

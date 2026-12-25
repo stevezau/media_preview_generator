@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from ..rating_key import bare_rating_key
 from ..servers.plex_scheduled_jobs import read_settings, should_hold, window_text
 from . import plex_held_rereads
 
@@ -220,7 +221,7 @@ class PlexRefreshQueue:
                 with self._condition:
                     self._inflight.discard(key)
                     if notified is True:
-                        done = (*key, str(request.item_id).rsplit("/", 1)[-1] if request.item_id else None)
+                        done = (*key, bare_rating_key(request.item_id) or request.item_id or None)
                         self._analyzed[done] = None
                         self._analyzed.move_to_end(done)
                         while len(self._analyzed) > _ANALYZED_MEMORY:

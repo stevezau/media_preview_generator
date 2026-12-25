@@ -18,6 +18,7 @@ from typing import Any
 
 from loguru import logger
 
+from ..rating_key import bare_rating_key
 from ..servers.base import ServerConfig
 from ..servers.ownership import OwnershipMatch, apply_path_mappings
 from ..utils import log_failure
@@ -181,8 +182,8 @@ def plex_file(
         PlexFileError: Plex doesn't list the file, or no part of the item is exactly this file.
     """
     # Only a rating key can form the metadata URL, including when the lookup gave the item's API path.
-    key = str(item_id or find_item_id(server, path, matches)).rstrip("/").rsplit("/", 1)[-1]
-    if not (key.isascii() and key.isdigit()):
+    key = bare_rating_key(str(item_id or find_item_id(server, path, matches)).rstrip("/"))
+    if key is None:
         raise PlexFileError("Plex doesn't list this file yet.")
     metadata = server.connect().query(f"/library/metadata/{key}")
     items = [item for item in metadata.findall("Video") if item.get("ratingKey") == key]

@@ -3071,11 +3071,12 @@ class TestPathLookupPicksTheRightFile:
         ("", None),
         (None, None),
         ("abc", None),
+        ("١٢", None),
         ("/library/metadata/", None),
     ],
 )
 def test_bare_rating_key(value, key):
-    from media_preview_generator.servers.rating_key import bare_rating_key
+    from media_preview_generator.rating_key import bare_rating_key
 
     assert bare_rating_key(value) == key
 
