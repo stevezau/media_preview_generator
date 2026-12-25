@@ -59,11 +59,12 @@ _PING_TIMEOUT_S = 10
 # and one that comes back is seen within seconds.
 _PING_UNANSWERED_TTL_S = 10.0
 _SCAN_EXTRACTION_FLAG = "ExtractTrickplayImagesDuringLibraryScan"
-# How Jellyfin finds previews without the Bridge plugin; every Setup Health text about it follows this. From
-# Jellyfin's source: a scan runs trickplay only for a new or changed video and only with scan-time extraction on
-# (TrickplayProvider), while the daily task runs it for every video (TrickplayImagesTask).
+# How Jellyfin finds previews without the Bridge plugin; every Setup Health text about it follows this. Seen on
+# Jellyfin 10.11: a scan adopts them only for a new video and only with scan-time extraction on (TrickplayProvider),
+# while the daily task runs for every video (TrickplayImagesTask). For a video replaced under the same name, the scan
+# first deletes the previews beside it ("File changed, pruning extracted data"), then makes Jellyfin's own.
 _NO_PLUGIN_PICKUP = (
-    "Without the plugin, a library scan picks up a new or changed video's previews if scan-time extraction is on. "
+    "Without the plugin, a library scan picks up a new video's previews if scan-time extraction is on. "
     "All other previews wait for Jellyfin's daily Generate Trickplay Images task (3 AM by default), and never "
     "appear if that task has no schedule."
 )
@@ -910,7 +911,7 @@ class JellyfinServer(EmbyishHealthClient):
             "CPU. Turn it off."
             if plugin_installed
             else "Without the plugin, Jellyfin needs this on for a library scan to pick up "
-            "a new or changed video's previews. With it off, they wait for Jellyfin's daily "
+            "a new video's previews. With it off, they wait for Jellyfin's daily "
             "3 AM task. Turn it on."
         )
 
@@ -1835,14 +1836,14 @@ class JellyfinServer(EmbyishHealthClient):
             vendor_tooltip = "Keep on: without the plugin, a library scan needs it to pick up previews"
             vendor_why = (
                 "<p>Keep it on. The Media Preview Bridge plugin isn't installed, so a library scan picks "
-                "up a new or changed video's previews only with this setting on. With it off they wait "
+                "up a new video's previews only with this setting on. With it off they wait "
                 "for Jellyfin's 3 AM task. To stop Jellyfin's own extraction, install the plugin "
                 "first.</p>"
             )
             enable_body = (
                 "Turns Jellyfin's scan-time trickplay extraction on for every library. Without the "
-                "Media Preview Bridge plugin, this is how a library scan picks up the previews of new and "
-                "changed videos."
+                "Media Preview Bridge plugin, this is how a library scan picks up the previews of new "
+                "videos."
             )
         else:
             # Which value is right depends on the plugin, so nothing is recommended or offered.

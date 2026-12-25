@@ -84,9 +84,10 @@ The row shows when something needs the plugin: a library with scan-time extracti
 
 ### How Jellyfin finds previews without the plugin  <a id="jellyfin-without-plugin"></a>
 
-- With scan-time extraction on, a library scan picks up the previews of a new or changed video.
+- With scan-time extraction on, a library scan picks up the previews of a new video.
 - All other previews wait for Jellyfin's daily **Generate Trickplay Images** task (3 AM by default). That includes previews made after Jellyfin had already scanned the video.
 - If that task has no schedule, those previews never appear.
+- When a file is replaced under the same name, Jellyfin deletes the previews beside it at its next scan. With scan-time extraction on it makes its own.
 
 ---
 
@@ -134,7 +135,7 @@ The check reports **writable** (good), **missing** (the path isn't mounted in th
 This is the server's own preview generation during a library scan. Jellyfin calls the setting **Extract trickplay images during the library scan**. The right value depends on the server:
 
 - **Jellyfin with the plugin:** turn it **off**. The plugin registers previews itself, so scanning again wastes CPU.
-- **Jellyfin without the plugin:** keep it **on**, so a library scan picks up the previews of a new or changed video. See [how Jellyfin finds previews without the plugin](#jellyfin-without-plugin).
+- **Jellyfin without the plugin:** keep it **on**, so a library scan picks up the previews of a new video. See [how Jellyfin finds previews without the plugin](#jellyfin-without-plugin).
 - **Emby:** turn it **off**. Emby would repeat this app's work.
 
 Turning it off without the plugin on Jellyfin asks you to confirm.

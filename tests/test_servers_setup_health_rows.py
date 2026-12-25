@@ -87,7 +87,7 @@ class TestOverallOk:
 
 
 class TestPickupWithoutThePlugin:
-    RULE = "a library scan picks up a new or changed video's previews if scan-time extraction is on"
+    RULE = "a library scan picks up a new video's previews if scan-time extraction is on"
 
     @pytest.mark.parametrize("triggers", [0, 1])
     def test_the_plugin_row_and_the_task_row_state_the_same_rule(self, triggers):
