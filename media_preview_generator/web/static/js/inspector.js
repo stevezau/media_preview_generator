@@ -60,11 +60,9 @@
     const ADJUST_BEFORE = 3;
     const ADD_HEAD_MS = 30000;
     const ADD_TAIL_MS = 60000;
-    // A new credits section starts this long after the last one ends and runs this long. MAX_CREDITS_SECTIONS is the
-    // server's cap (markers.models.MAX_CREDITS_SPANS): change both together.
+    // A new credits section starts this long after the last one ends and runs this long.
     const NEW_SECTION_GAP_MS = 10000;
     const NEW_SECTION_MS = 30000;
-    const MAX_CREDITS_SECTIONS = 8;
     const ATTENTION_PLANS = ['unknown', 'will_add', 'will_replace', 'will_remove'];
 
     // Timeline geometry, in pixels: a tile every PITCH, lanes under the frames on the same scale.
@@ -2481,9 +2479,6 @@
         ok: 'shows this app\'s markers', waiting: 'waiting', failed: 'failed', skipped: 'skipped', none: 'nothing sent yet',
         off: 'Intro & Credits is off',
     };
-    // Matches markers.audio.season.MAX_GROUP_EPISODES: a folder with more episodes is capped to the nearest this many.
-    const MAX_GROUP_EPISODES = 40;
-
     function scopeToggle() {
         const row = el('div', 'insp-scope');
         const seg = el('div', 'insp-seg');
@@ -2648,8 +2643,8 @@
         const head = el('div', 'insp-season-headrow');
         const titles = el('div', 'insp-season-titles');
         const total = counts.total_episodes || counts.episodes || 0;
-        const title = el('div', 'insp-season-title', `${payload.season || ''} · ${total > MAX_GROUP_EPISODES
-            ? `${total} episodes (showing the ${MAX_GROUP_EPISODES} nearest)` : `${total} episode${total === 1 ? '' : 's'}`}`);
+        const title = el('div', 'insp-season-title', `${payload.season || ''} · ${total > counts.episodes
+            ? `${total} episodes (showing the ${counts.episodes} nearest)` : `${total} episode${total === 1 ? '' : 's'}`}`);
         titles.append(title, seasonSummary(episodes, list));
         const acts = el('div', 'insp-season-acts');
         const legend = el('div', 'insp-legend');
@@ -3131,7 +3126,7 @@
         const add = button('Add a credits section', 'btn insp-btn btn-sm insp-sec-add', addSection);
         add.prepend(el('i', 'bi bi-plus-lg'));
         add.id = 'inspAddSection';
-        add.disabled = m.sections.length >= MAX_CREDITS_SECTIONS || last.toEnd || last.end + NEW_SECTION_GAP_MS >= dur;
+        add.disabled = m.sections.length >= state.item?.max_credits_sections || last.toEnd || last.end + NEW_SECTION_GAP_MS >= dur;
         sec.appendChild(add);
     }
 
@@ -3518,8 +3513,6 @@
         return row;
     }
 
-    const SHARE_MAX = { intro: '5 min', recap: '20 min', credits: '30 min', preview: '30 min' };
-
     function shareText(type, share) {
         const word = TYPE_WORDS[type] || type;
         const article = word === 'intro' ? 'an' : 'a';
@@ -3558,7 +3551,7 @@
             case 'overlaps': return `Not sent: it overlaps the ${TYPE_WORDS[detail] || detail}, and TheIntroDB takes no overlapping sections.`;
             case 'out_of_range':
                 if (detail === 'start') return `Not sent: TheIntroDB reads ${word} that start at 0:00 as none.`;
-                return `Not sent: TheIntroDB takes ${TYPE_NOUNS[type] || word} of 5 s to ${SHARE_MAX[type] || '30 min'}.`;
+                return `Not sent: TheIntroDB takes ${TYPE_NOUNS[type] || word} of 5 s to ${state.item.share_max_ms[type] / 60000} min.`;
             case 'several_spans': return 'Not sent: this app sends one section of each type.';
             default: return '';
         }

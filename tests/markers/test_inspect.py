@@ -2150,6 +2150,13 @@ def test_use_ours_is_in_the_payload_and_stops_the_kept_reading(store, factory, u
     assert row["plan_reason"] == ("" if use_ours else "Keeping Plex's credits")
 
 
+def test_the_payload_carries_the_limits_the_page_enforces_and_names(store, factory):
+    payload = inspect.item_payload(PATH, registry=_keeping_plex("keep_plex"), store=store)
+
+    assert payload["max_credits_sections"] == 8
+    assert payload["share_max_ms"] == {"intro": 300_000, "recap": 1_200_000, "credits": 1_800_000, "preview": 1_800_000}
+
+
 def test_a_file_markers_db_doesnt_know_has_no_use_ours(store, factory):
     payload = inspect.item_payload(PATH, registry=_keeping_plex("keep_plex"), store=store)
     assert payload["use_ours"] is False

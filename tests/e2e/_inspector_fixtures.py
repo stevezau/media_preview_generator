@@ -212,6 +212,7 @@ def checked_episode() -> tuple[dict, dict]:
         "canonical_path": EPISODE,
         "duration_ms": EPISODE_MS,
         "is_movie": False,
+        **ITEM_LIMITS,
         "decisions": {
             "intro": decision("decided", intro),
             "credits": decision("decided", credits),
@@ -289,6 +290,7 @@ def unchecked_film() -> tuple[dict, dict]:
         "canonical_path": FILM,
         "duration_ms": None,
         "is_movie": None,
+        **ITEM_LIMITS,
         "decisions": {t: decision(None) for t in ("intro", "credits", "recap", "preview")},
         "evidence": [],
         "servers": [
@@ -340,6 +342,7 @@ def undecided_film() -> tuple[dict, dict]:
         "canonical_path": UNDECIDED,
         "duration_ms": UNDECIDED_MS,
         "is_movie": True,
+        **ITEM_LIMITS,
         "decisions": {
             "intro": decision("disabled", reason="detection off"),
             "credits": decision("no_evidence", reason="sources disagree"),
@@ -467,6 +470,7 @@ def long_film() -> tuple[dict, dict]:
         "canonical_path": LONG_FILM,
         "duration_ms": LONG_FILM_MS,
         "is_movie": True,
+        **ITEM_LIMITS,
         "decisions": {
             "intro": decision("disabled"),
             "credits": decision("decided", credits),
@@ -593,6 +597,13 @@ def show_seasons() -> list[dict]:
         return {"season": n, "label": f"Season {n}", "episodes": eps}
 
     return [season(1, 10), season(2, 8)]
+
+
+# The limits ``GET /api/markers/item`` carries (``markers.inspect.item_payload``'s shape).
+ITEM_LIMITS = {
+    "max_credits_sections": 8,
+    "share_max_ms": {"intro": 300_000, "recap": 1_200_000, "credits": 1_800_000, "preview": 1_800_000},
+}
 
 
 def season_payload(*, ready: int | None = None, total: int | None = None, markers_on: bool = True) -> dict:

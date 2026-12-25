@@ -740,6 +740,8 @@ item with several versions, asked for without `version_file`, opens the first ve
 | `known`, `canonical_path`, `duration_ms`, `is_movie` | The file. |
 | `use_ours` | `true` when this app's markers are sent to every server for this file. |
 | `decisions` | By marker type. |
+| `max_credits_sections` | How many credits sections one file can hold. |
+| `share_max_ms` | `{type: ms}`: the longest section of each type TheIntroDB takes. |
 | `evidence` | Rows, each with a `label`: a chapter's title, season audio's `"10/10"`, or `""`. |
 | `servers` | One row per owning server (below). |
 | `sharing` | `null` when sharing is off, else `{type: {status, at, detail, resets_at}}`: what happened or will happen to each type's times with TheIntroDB. |
