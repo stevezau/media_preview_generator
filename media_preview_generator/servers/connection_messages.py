@@ -2,6 +2,30 @@
 
 import ssl
 
+import requests
+
+NOT_PLEX_DATA = "Server responded but did not return valid Plex data. The URL may not be pointing at a Plex server."
+
+
+class NotPlexDataError(ValueError):
+    """The address answered with something that isn't Plex's JSON, such as a web page."""
+
+
+def plex_media_container(response: requests.Response) -> dict:
+    """The ``MediaContainer`` of a Plex answer; ``{}`` when the JSON object has none.
+
+    Raises:
+        NotPlexDataError: The body isn't a JSON object holding one.
+    """
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise NotPlexDataError(str(exc)) from exc
+    container = data.get("MediaContainer", {}) if isinstance(data, dict) else None
+    if not isinstance(container, dict):
+        raise NotPlexDataError("the answer isn't a Plex MediaContainer")
+    return container
+
 
 def _handshake_error(error: object) -> ssl.SSLError | None:
     """The TLS handshake's own error from under requests' and urllib3's wrappers, if there is one."""

@@ -13,7 +13,14 @@ from loguru import logger
 
 from ...servers import ServerRegistry
 from ...servers.base import PLEX_SECTION_KINDS
-from ...servers.connection_messages import ssl_failed_message, timed_out_message, unreachable_message
+from ...servers.connection_messages import (
+    NOT_PLEX_DATA,
+    NotPlexDataError,
+    plex_media_container,
+    ssl_failed_message,
+    timed_out_message,
+    unreachable_message,
+)
 from ...utils import redact_secrets
 from ..auth import api_token_required
 from ..settings_manager import saved_server
@@ -27,8 +34,6 @@ _VIDEO_SECTION_TYPES = tuple(PLEX_SECTION_KINDS)
 
 # The library type each vendor reports, as the pickers' labels name it (Plex says "episode" for a TV library).
 _DISPLAY_TYPES = {"episode": "show", "tvshows": "show", "movies": "movie"}
-
-NOT_PLEX_DATA = "Server responded but did not return valid Plex data. The URL may not be pointing at a Plex server."
 
 
 def classify_library_type(section_type: str, agent: str) -> str:
@@ -52,26 +57,6 @@ def classify_library_type(section_type: str, agent: str) -> str:
             return "other_videos"
         return "movie"
     return section_type
-
-
-class NotPlexDataError(ValueError):
-    """The address answered with something that isn't Plex's JSON, such as a web page."""
-
-
-def plex_media_container(response: requests.Response) -> dict:
-    """The ``MediaContainer`` of a Plex answer; ``{}`` when the JSON object has none.
-
-    Raises:
-        NotPlexDataError: The body isn't a JSON object holding one.
-    """
-    try:
-        data = response.json()
-    except ValueError as exc:
-        raise NotPlexDataError(str(exc)) from exc
-    container = data.get("MediaContainer", {}) if isinstance(data, dict) else None
-    if not isinstance(container, dict):
-        raise NotPlexDataError("the answer isn't a Plex MediaContainer")
-    return container
 
 
 def _fetch_libraries_via_http(

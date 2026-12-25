@@ -36,7 +36,14 @@ from .base import (
     WebhookEvent,
     different_title,
 )
-from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
+from .connection_messages import (
+    NOT_PLEX_DATA,
+    NotPlexDataError,
+    plex_media_container,
+    ssl_failed_message,
+    timed_out_message,
+    unreachable_message,
+)
 from .path_match import ends_in, folder_and_name, path_key
 from .plex_scheduled_jobs import MOVIE_TV_SECTION_TYPES, PLEX_JOBS_BY_KEY
 from .rating_key import bare_rating_key
@@ -482,7 +489,7 @@ class PlexServer(MediaServer):
         if not self._has_credentials():
             return ConnectionResult(ok=False, message="The Plex URL and token are required.")
         try:
-            container = self._plex_http("get", "/").json().get("MediaContainer", {})
+            container = plex_media_container(self._plex_http("get", "/"))
         except (ValueError, requests.RequestException) as exc:
             return ConnectionResult(ok=False, message=redact_secrets(self._connection_failure(exc)))
         return ConnectionResult(
@@ -496,8 +503,8 @@ class PlexServer(MediaServer):
     def _connection_failure(self, exc: Exception) -> str:
         """What a failed :meth:`test_connection` tells the user to do."""
         url = (self._config.plex_url or "").rstrip("/")
-        # The order matters: SSLError is a ConnectionError, and MissingSchema, InvalidURL and requests' own
-        # JSONDecodeError are all ValueErrors and RequestExceptions.
+        # The order matters: SSLError is a ConnectionError, and MissingSchema and InvalidURL are both ValueErrors
+        # and RequestExceptions.
         if isinstance(exc, requests.exceptions.SSLError):
             return ssl_failed_message(exc)
         if isinstance(exc, requests.exceptions.Timeout):
@@ -517,11 +524,12 @@ class PlexServer(MediaServer):
             return f"Plex returned HTTP {status}."
         if isinstance(exc, requests.exceptions.MissingSchema):
             return f"Invalid URL '{url}'. Include the scheme, e.g. http://plex:32400."
-        if isinstance(exc, requests.exceptions.InvalidURL):
-            return f"Invalid URL '{url}': {exc}"
-        if isinstance(exc, ValueError):
-            return "Server responded but did not return valid Plex data. The URL may not be pointing at a Plex server."
-        return f"Couldn't test the connection: {exc}"
+        if isinstance(exc, NotPlexDataError):
+            return NOT_PLEX_DATA
+        if isinstance(exc, requests.RequestException) and not isinstance(exc, requests.exceptions.InvalidURL):
+            return f"Couldn't test the connection: {exc}"
+        # InvalidURL, or urllib3's own ValueError for some mistyped hosts (nas..lan) that requests doesn't wrap.
+        return f"Invalid URL '{url}': {exc}"
 
     def list_libraries(self) -> list[Library]:
         """Enumerate libraries from Plex, applying the user's enabled-list filter.

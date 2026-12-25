@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 import requests
+from urllib3.exceptions import LocationParseError
 
 from media_preview_generator.servers import (
     ConnectionResult,
@@ -3146,6 +3147,23 @@ class TestConnectionFailureTexts:
         result = self._answer(_saved_server(), body_error=error)
 
         assert result.message.startswith("Server responded but did not return valid Plex data.")
+
+    @pytest.mark.parametrize("answer", [[1], {"MediaContainer": 5}])
+    def test_json_that_is_not_a_media_container_is_not_a_plex_server(self, answer):
+        response = MagicMock()
+        response.json.return_value = answer
+
+        with patch("media_preview_generator.servers.plex.requests.get", return_value=response):
+            result = _saved_server().test_connection()
+
+        assert result.ok is False
+        assert result.message.startswith("Server responded but did not return valid Plex data.")
+
+    def test_a_mistyped_host_is_an_invalid_url(self):
+        """urllib3 refuses hosts like nas..lan with a ValueError that isn't a requests one."""
+        result = self._answer(_saved_server(), raises=LocationParseError("nas..lan"))
+
+        assert result.message.startswith("Invalid URL")
 
     def test_a_url_without_a_scheme(self):
         result = self._answer(_saved_server(url="plex:32400"), raises=requests.exceptions.MissingSchema("x"))

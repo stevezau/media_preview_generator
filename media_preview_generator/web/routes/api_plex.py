@@ -1,10 +1,10 @@
 """Plex OAuth, server discovery, and connection test API routes."""
 
-import urllib3
 from flask import jsonify, request
 from loguru import logger
 
-from ...servers.connection_messages import ssl_failed_message, timed_out_message, unreachable_message
+from ...servers.base import ServerConfig, ServerType
+from ...servers.plex import PlexServer
 from ...utils import redact_secrets
 from ..auth import setup_or_auth_required
 from . import api
@@ -240,10 +240,7 @@ def get_plex_libraries():
 @setup_or_auth_required
 def test_plex_connection():
     """Test connection to a Plex server."""
-    import requests
-
     from ..settings_manager import get_settings_manager
-    from .api_libraries import NOT_PLEX_DATA, NotPlexDataError, plex_media_container
 
     settings = get_settings_manager()
     data = read_json_object()
@@ -254,133 +251,20 @@ def test_plex_connection():
     if not plex_url or not plex_token:
         return jsonify({"success": False, "error": "Enter the Plex URL and token."}), 400
 
-    try:
-        if not verify_ssl:
-            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        response = requests.get(
-            f"{plex_url.rstrip('/')}/",
-            headers={"X-Plex-Token": plex_token, "Accept": "application/json"},
+    result = PlexServer(
+        ServerConfig(
+            id="plex-connection-test",
+            type=ServerType.PLEX,
+            name="Plex",
+            enabled=True,
+            url=plex_url,
+            auth={"token": plex_token},
+            verify_ssl=verify_ssl,
             timeout=10,
-            verify=verify_ssl,
         )
-        response.raise_for_status()
+    ).test_connection()
 
-        server_name = plex_media_container(response).get("friendlyName", "Unknown Server")
-
-        return jsonify(
-            {
-                "success": True,
-                "server_name": server_name,
-                "error": None,
-            }
-        )
-    except requests.exceptions.SSLError as e:
-        logger.error(
-            "Plex connection test: SSL certificate verification failed for {} ({}: {}). "
-            "If you're using a self-signed certificate or an internal CA, turn off 'Verify SSL certificate' "
-            "in Edit server, Connection tab; otherwise check that Plex's certificate is valid and trusted.",
-            plex_url,
-            type(e).__name__,
-            e,
-        )
-        return jsonify(
-            {
-                "success": False,
-                "server_name": None,
-                "error": ssl_failed_message(e),
-            }
-        )
-    except requests.exceptions.Timeout:
-        logger.error(
-            "Plex connection test: timed out contacting {} after 10 seconds. "
-            "The Test connection button will report failure. "
-            "Plex may be unreachable, overloaded, or behind a firewall: "
-            "verify the URL and try opening it in a browser from inside the container's network.",
-            plex_url,
-        )
-        return jsonify(
-            {
-                "success": False,
-                "server_name": None,
-                "error": timed_out_message("Plex", plex_url, 10),
-            }
-        )
-    except requests.exceptions.ConnectionError as e:
-        logger.error(
-            "Plex connection test: could not connect to {} ({}: {}). "
-            "The Test connection button will report failure. "
-            "Check the URL is correct and that Plex is running and reachable from this app's container/host.",
-            plex_url,
-            type(e).__name__,
-            e,
-        )
-        return jsonify(
-            {
-                "success": False,
-                "server_name": None,
-                "error": unreachable_message("Plex", plex_url, e),
-            }
-        )
-    except requests.exceptions.HTTPError as e:
-        status = e.response.status_code if e.response is not None else None
-        if status == 401:
-            detail = "Plex rejected the authentication token (401). Re-authenticate with Plex or check your token."
-        elif status == 403:
-            detail = "Access denied by Plex server (403). Ensure your account has access."
-        elif status == 404:
-            detail = f"URL reachable but did not return Plex server identity (404). Check '{plex_url}' is your Plex base URL."
-        else:
-            detail = f"Plex returned HTTP {status}."
-        logger.error(
-            "Plex connection test: Plex at {} returned HTTP {}. The Test connection button will report failure. {}",
-            plex_url,
-            status,
-            detail,
-        )
-        return jsonify({"success": False, "server_name": None, "error": detail})
-    except requests.exceptions.MissingSchema:
-        return jsonify(
-            {
-                "success": False,
-                "server_name": None,
-                "error": f"Invalid URL '{plex_url}'. Include the scheme, e.g. http://plex:32400.",
-            }
-        )
-    except NotPlexDataError as e:
-        logger.error(
-            "Plex connection test: {} responded but didn't return valid Plex data ({}). "
-            "The Test connection button will report failure. "
-            "The URL may not be pointing at a Plex server: check the URL ends at the Plex root, "
-            "e.g. http://plex:32400 (no trailing path).",
-            plex_url,
-            e,
-        )
-        return jsonify({"success": False, "server_name": None, "error": NOT_PLEX_DATA})
-    except requests.exceptions.InvalidURL as e:
-        return jsonify(
-            {
-                "success": False,
-                "server_name": None,
-                "error": redact_secrets(f"Invalid URL '{plex_url}': {e}"),
-            }
-        )
-    except requests.RequestException as e:
-        logger.error(
-            "Plex connection test: request to {} failed ({}: {}). "
-            "The Test connection button will report failure. "
-            "Verify the URL is correct and Plex is reachable from this app.",
-            plex_url,
-            type(e).__name__,
-            e,
-        )
-        return jsonify(
-            {
-                "success": False,
-                "server_name": None,
-                "error": f"Couldn't test the connection: {redact_secrets(str(e))}",
-            }
-        )
-    except ValueError as e:
-        # urllib3 refuses some mistyped hosts (nas..lan) with an error that isn't a requests one.
-        error = redact_secrets(f"Invalid URL '{plex_url}': {e}")
-        return jsonify({"success": False, "server_name": None, "error": error})
+    if not result.ok:
+        logger.error("Plex connection test failed for {}: {}", redact_secrets(plex_url), result.message)
+        return jsonify({"success": False, "server_name": None, "error": result.message})
+    return jsonify({"success": True, "server_name": result.server_name or "Unknown Server", "error": None})

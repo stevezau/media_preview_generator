@@ -4425,9 +4425,11 @@ class TestPlexTestConnection:
 
     @patch("requests.get")
     def test_plex_test_invalid_json_returns_not_plex_message(self, mock_get, client):
+        import requests
+
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()
-        mock_response.json.side_effect = ValueError("not json")
+        mock_response.json.side_effect = requests.exceptions.JSONDecodeError("Expecting value", "<html>", 0)
         mock_get.return_value = mock_response
 
         from media_preview_generator.web.settings_manager import get_settings_manager
