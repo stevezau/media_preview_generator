@@ -1380,10 +1380,13 @@ def fire_webhook_now(job_id):
             404,
         )
 
-    if not _fire_pending_batch_now(debounce_key, job_id=job_id):
+    started = _fire_pending_batch_now(debounce_key, job_id=job_id)
+    if started is None:
         # Race: another caller fired between the lookup and the
         # cancel. Return 404 so the frontend re-fetches.
         return jsonify({"error": "Batch already fired"}), 404
+    if not started:
+        return jsonify({"error": "Couldn't start the job. Its log on the Dashboard says why."}), 500
 
     job_manager.add_log(job_id, "INFO - Webhook batch started by you (Fire now)")
     return jsonify({"fired": True, "job_id": job_id, "debounce_key": debounce_key}), 202
