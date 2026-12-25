@@ -1296,6 +1296,12 @@ class TestPlexFolderLayout:
         access.assert_called_once_with(folder, os.W_OK)
 
 
+class TestGetSettingNumbers:
+    @pytest.mark.parametrize("value", [True, False, float("inf"), "lots", [2]])
+    def test_a_value_that_isnt_a_number_reads_as_the_default(self, value):
+        assert get_setting({"count": value}, "count", 4, int) == 4
+
+
 class TestGetSettingBooleans:
     """bool("false") is True, so on/off text is read, not cast."""
 

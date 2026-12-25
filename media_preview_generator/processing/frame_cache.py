@@ -54,6 +54,7 @@ from pathlib import Path
 from loguru import logger
 
 from ..output.plex_hash import SourceFingerprint, get_source_fingerprint, same_source
+from ..setting_values import int_setting
 
 _DEFAULT_TTL_SECONDS = 3600  # 1 hour — covers cross-vendor webhook arrivals (e.g. Plex
 # fires immediately, Jellyfin fires 15-30 min later for the same file once the user has
@@ -459,16 +460,6 @@ _singleton: FrameCache | None = None
 _singleton_lock = threading.Lock()
 
 
-def _number_setting(block: dict, key: str, default: int, minimum: int) -> int:
-    """``block[key]`` as a whole number of at least ``minimum``; ``default`` when it is missing, zero or not a
-    number."""
-    try:
-        value = int(block.get(key) or default)
-    except (TypeError, ValueError, OverflowError):
-        value = default
-    return max(minimum, value)
-
-
 def _read_frame_reuse_setting() -> tuple[int, int]:
     """Return ``(ttl_seconds, max_disk_mb)`` from the user's ``frame_reuse`` block.
 
@@ -488,10 +479,12 @@ def _read_frame_reuse_setting() -> tuple[int, int]:
     if not isinstance(block, dict):
         return _DEFAULT_TTL_SECONDS, _DEFAULT_MAX_DISK_MB
 
-    max_disk = _number_setting(block, "max_cache_disk_mb", _DEFAULT_MAX_DISK_MB, _MIN_DISK_MB)
+    # A zero counts as not set.
+    max_disk = int_setting(block.get("max_cache_disk_mb") or _DEFAULT_MAX_DISK_MB, _DEFAULT_MAX_DISK_MB, _MIN_DISK_MB)
     if not block.get("enabled", True):
         return _REUSE_OFF_TTL_SECONDS, max_disk
-    ttl_minutes = _number_setting(block, "ttl_minutes", _DEFAULT_TTL_SECONDS // 60, 1)
+    default_minutes = _DEFAULT_TTL_SECONDS // 60
+    ttl_minutes = int_setting(block.get("ttl_minutes") or default_minutes, default_minutes, 1)
     return ttl_minutes * 60, max_disk
 
 

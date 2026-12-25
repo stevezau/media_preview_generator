@@ -20,6 +20,7 @@ on:
       - "media_preview_generator/job_kinds.py"
       - "media_preview_generator/media_length.py"
       - "media_preview_generator/rating_key.py"
+      - "media_preview_generator/setting_values.py"
       - "media_preview_generator/time_of_day.py"
       - "media_preview_generator/utils.py"
       - "media_preview_generator/worker_groups.py"

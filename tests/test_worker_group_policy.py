@@ -534,6 +534,14 @@ def test_groups_from_legacy_holds_a_saved_cpu_count_to_what_a_group_accepts(save
     assert [g["members"][0]["count"] for g in groups] == [expected]
 
 
+@pytest.mark.parametrize(("saved", "said"), [("lots", "not a number"), (False, "not a number"), (80, "outside 0-64")])
+def test_groups_from_legacy_says_when_it_doesnt_keep_the_saved_cpu_count(loguru_caplog, saved, said):
+    groups = groups_from_legacy({"cpu_threads": saved, "gpu_config": []})
+
+    assert [g["members"][0]["count"] for g in groups] == [64 if saved == 80 else 1]
+    assert said in loguru_caplog.text
+
+
 @pytest.mark.parametrize("saved", [0, -3])
 def test_groups_from_legacy_makes_no_cpu_group_for_no_cpu_workers(saved):
     assert groups_from_legacy({"cpu_threads": saved, "gpu_config": []}) == []

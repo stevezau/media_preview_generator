@@ -23,6 +23,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..config.limits import SETTING_INT_RANGES
+from ..setting_values import int_setting
 
 #: Backoff schedule in seconds for each attempt (1-indexed:
 #: ``BACKOFF_SCHEDULE[0]`` is the delay before attempt #2). Five entries;
@@ -120,12 +121,7 @@ def publisher_retry_count(publisher: dict) -> int:
 
 
 def _clamped_int(settings: Any, key: str, default: int) -> int:
-    low, high = SETTING_INT_RANGES[key]
-    try:
-        value = int(settings.get(key, default))
-    except (TypeError, ValueError):
-        return default
-    return max(low, min(high, value))
+    return int_setting(settings.get(key, default), default, *SETTING_INT_RANGES[key])
 
 
 def retry_policy(settings: Any) -> tuple[int, int]:
