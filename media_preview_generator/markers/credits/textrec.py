@@ -190,13 +190,6 @@ class TextReader:
         self._chars = characters(session)
         self._scripts = [(script, script.get_inputs()[0].name, characters(script)) for script in scripts]
 
-    def read_line(self, image: np.ndarray) -> tuple[str, float]:
-        """One cropped line's text and mean confidence (image (h, w, 3) uint8), by the Latin model."""
-        tensor = preprocess(image)
-        if tensor is None:
-            return "", 0.0
-        return ctc_decode(self._session.run(None, {self._input: tensor})[0][0], self._chars)
-
     def _read(self, image: np.ndarray) -> str | None:
         """One cropped line's text: the Latin model's when it is sure, else the surest script model's reading at
         ``SCRIPT_MIN_CONFIDENCE`` or more that holds a Han, kana or Hangul character, else None."""

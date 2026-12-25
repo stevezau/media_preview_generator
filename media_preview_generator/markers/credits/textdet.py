@@ -353,15 +353,8 @@ class TextDetector:
 
     def detect(self, planes: np.ndarray) -> list[tuple[Box, ...]]:
         """Each frame's text boxes for (n, H, W) uint8 luma planes, fed as three equal channels (as rule J was
-        measured). The same model run as :meth:`count`, keeping where the boxes are as well as how many."""
+        measured)."""
         return [bounds(self.boxes(np.stack([plane] * 3, axis=-1))) for plane in planes]
-
-    def count(self, planes: np.ndarray) -> list[int]:
-        """How many text boxes each of (n, H, W) uint8 luma planes holds.
-
-        The GPU self-test compares the boxes themselves, not this (``textdet_helper.self_test``).
-        """
-        return [len(found) for found in self.detect(planes)]
 
 
 def synthetic_frames(count: int = 20, scale: int = 1) -> np.ndarray:

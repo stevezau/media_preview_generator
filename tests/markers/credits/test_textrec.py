@@ -102,6 +102,24 @@ def test_boxes_are_read_top_to_bottom_then_left_to_right():
     assert textrec.reading_order(quads) == [1, 2, 0]
 
 
+@pytest.mark.parametrize(
+    ("box", "expected"),
+    [
+        # A wide line is cut out as it is.
+        ((2, 1, 8, 3), lambda image: image[1:3, 2:8]),
+        # A box 1.5 times as tall as wide or more is turned on its side, counter-clockwise: its right column becomes the
+        # top row, so its top edge ends up on the left.
+        ((2, 1, 4, 7), lambda image: np.rot90(image[1:7, 2:4])),
+    ],
+    ids=["wide", "tall"],
+)
+def test_a_box_is_cut_out_and_a_tall_one_turned_on_its_side(box, expected):
+    image = np.random.default_rng(7).integers(0, 256, (10, 10, 3), dtype=np.uint8)
+    out = textrec.crop(image, quad(*box))
+    assert out.shape == expected(image).shape
+    assert np.abs(out.astype(int) - expected(image).astype(int)).max() <= 1
+
+
 class FakeDetector:
     def __init__(self, quads):
         self.quads, self.images = quads, []
