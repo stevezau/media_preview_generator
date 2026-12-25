@@ -18,6 +18,7 @@ from typing import Any, TypedDict
 import requests
 from loguru import logger
 
+from ..config.limits import DEFAULT_SERVER_TIMEOUT
 from ..config.paths import expand_path_mapping_candidates
 from ..utils import redact_secrets
 
@@ -941,7 +942,7 @@ class ServerConfig:
     url: str
     auth: dict[str, Any]
     verify_ssl: bool = True
-    timeout: int = 30
+    timeout: int = DEFAULT_SERVER_TIMEOUT
     libraries: list[Library] = field(default_factory=list)
     path_mappings: list[dict[str, Any]] = field(default_factory=list)
     # Per-server exclusion rules — same shape as the legacy global

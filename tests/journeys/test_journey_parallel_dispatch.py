@@ -36,7 +36,7 @@ def test_two_files_are_in_ffmpeg_at_the_same_time(tmp_path, mock_config):
                 "url": "http://emby.invalid:8096",
                 "auth": {"method": "api_key", "api_key": "k"},
                 "libraries": [{"id": "1", "name": "Movies", "remote_paths": [str(movies)], "enabled": True}],
-                "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
+                "output": {"adapter": "emby_sidecar", "frame_interval": 10},
             }
         ]
     )

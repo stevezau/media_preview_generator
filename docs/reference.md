@@ -91,7 +91,6 @@ Add servers on the **Servers** page or with the REST API below. Every Plex, Emby
 |---|---|---|---|
 | `plex_config_folder` | Plex | none | Plex config folder as this container sees it. Must be an absolute path that exists, or the save is refused. |
 | `chapter_thumbnails` | Plex | `false` | JSON boolean (strings such as `"false"` and numbers are rejected). See below. |
-| `width` | Emby, Jellyfin | `320` | Preview image width in pixels. |
 | `adapter` | all | by server type | `plex_bundle`, `emby_sidecar` or `jellyfin_trickplay`. |
 | `save_with_media` | Jellyfin | `true` | `false` writes trickplay into Jellyfin's config folder instead of next to the video. |
 | `jellyfin_config_folder` | Jellyfin | none | Jellyfin's config folder as this container sees it. Used when `save_with_media` is `false`. |

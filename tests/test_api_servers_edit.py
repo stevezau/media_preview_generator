@@ -202,7 +202,7 @@ class TestDeleteAndSwitch:
 
 class TestSaveValues:
     def test_output_keys_the_caller_leaves_out_are_kept(self, client, auth_headers, tmp_path):
-        _seed(_entry("plex", output={"webhook_public_url": "http://app/hook", "width": 320}))
+        _seed(_entry("plex", output={"webhook_public_url": "http://app/hook", "chapter_thumbnails": True}))
 
         response = client.put(
             "/api/servers/s1", headers=auth_headers, json={"output": {"plex_config_folder": str(tmp_path)}}
@@ -211,39 +211,40 @@ class TestSaveValues:
         assert response.status_code == 200, response.get_json()
         assert _saved()["output"] == {
             "webhook_public_url": "http://app/hook",
-            "width": 320,
+            "chapter_thumbnails": True,
             "plex_config_folder": str(tmp_path),
         }
 
     @pytest.mark.parametrize("server_type", TYPES)
     @pytest.mark.parametrize(
         "output",
-        ["abc", [1], {"width": "wide"}, {"width": 0}] + [{"save_with_media": "false"}],
+        ["abc", [1], {"save_with_media": "false"}],
     )
     def test_output_of_the_wrong_type_is_refused(self, client, auth_headers, server_type, output):
-        _seed(_entry(server_type, output={"width": 320}))
+        _seed(_entry(server_type, output={"adapter": "saved"}))
 
         response = client.put("/api/servers/s1", headers=auth_headers, json={"output": output})
 
         assert response.status_code == 400
         assert response.get_json()["error"].startswith("output")
-        assert _saved()["output"] == {"width": 320}
+        assert _saved()["output"] == {"adapter": "saved"}
 
     def test_a_bad_value_already_saved_does_not_block_a_save(self, client, auth_headers):
-        _seed(_entry("emby", output={"width": "wide"}))
+        _seed(_entry("emby", output={"save_with_media": "yes"}))
 
-        response = client.put("/api/servers/s1", headers=auth_headers, json={"name": "N", "output": {"width": "wide"}})
+        body = {"name": "N", "output": {"save_with_media": "yes"}}
+        response = client.put("/api/servers/s1", headers=auth_headers, json=body)
 
         assert response.status_code == 200, response.get_json()
 
     def test_a_saved_frame_interval_is_dropped_by_the_next_save(self, client, auth_headers):
         """Older versions stored one per server; nothing reads it, so a save doesn't carry it on."""
-        _seed(_entry("emby", output={"width": 320, "frame_interval": 5}))
+        _seed(_entry("emby", output={"adapter": "emby_sidecar", "frame_interval": 5}))
 
         response = client.put("/api/servers/s1", headers=auth_headers, json={"name": "N"})
 
         assert response.status_code == 200, response.get_json()
-        assert _saved()["output"] == {"width": 320}
+        assert _saved()["output"] == {"adapter": "emby_sidecar"}
 
     @pytest.mark.parametrize(
         "body",
@@ -401,7 +402,7 @@ class TestJellyfinOutputStatus:
     DASHED = "01234567-89ab-cdef-0123-456789abcdef"
 
     def _ask(self, client, auth_headers, output: dict, **query) -> dict:
-        _seed(_entry("jellyfin", output={"width": 320, **output}))
+        _seed(_entry("jellyfin", output=output))
         response = client.get("/api/servers/s1/output-status", headers=auth_headers, query_string=query)
         assert response.status_code == 200, response.get_json()
         return response.get_json()

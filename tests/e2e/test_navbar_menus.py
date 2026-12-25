@@ -74,12 +74,11 @@ TOOLS = {
         ("Library Health", "/library-health", None),
         ("Logs", "/logs", None),
         ("Webhook activity", "/webhook-activity", None),
-        ("Run setup again", "/setup?rerun=1", None),
     ],
 }
 HOVER_MENUS = {**MENUS, "tools": TOOLS}
-# Opened for real below; not the setup wizard, which the session's shared, already set-up app should stay out of.
-TOOLS_PAGES = [(text, href) for text, href, _ in TOOLS["items"] if not href.startswith("/setup")]
+# Opened for real below.
+TOOLS_PAGES = [(text, href) for text, href, _ in TOOLS["items"]]
 
 
 @pytest.fixture

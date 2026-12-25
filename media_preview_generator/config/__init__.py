@@ -13,8 +13,8 @@ from typing import Any
 from loguru import logger
 
 from ..utils import get_config_dir, is_docker_environment, parse_bool
+from .limits import DEFAULT_SERVER_TIMEOUT, VALID_LOG_LEVELS
 from .limits import MAX_CPU_THREADS as MAX_CPU_THREADS
-from .limits import VALID_LOG_LEVELS
 from .paths import (  # noqa: F401
     detect_unhealthy_media_mounts,
     expand_path_mapping_candidates,
@@ -45,8 +45,8 @@ JELLYFIN_FFMPEG_PATH = "/usr/lib/jellyfin-ffmpeg/ffmpeg"
 
 # Seconds between frames when none is saved: the interval most BIF files use (Emby's ``<name>-320-10.bif``).
 DEFAULT_FRAME_INTERVAL = 10
-# Thumbnail width in pixels when a server saves none: Emby's default, the 320 in the same file name.
-DEFAULT_PREVIEW_WIDTH = 320
+# Width in pixels of every preview thumbnail: Emby's default, the 320 in the same file name.
+PREVIEW_WIDTH = 320
 
 # The processing orders a job can ask for ("default" keeps the order the server lists files in).
 SORT_ORDERS = ("default", "newest", "oldest", "random")
@@ -272,23 +272,6 @@ def resolve_frame_interval() -> int:
     return interval if interval > 0 else DEFAULT_FRAME_INTERVAL
 
 
-def resolve_preview_width(server_output: dict | None) -> int:
-    """Resolve a server entry's thumbnail width in pixels.
-
-    The writer and every reader of a preview use this, since the width is part of its path.
-
-    Args:
-        server_output: The server's ``output`` settings.
-
-    Returns:
-        The saved ``width`` (a number or a numeric string), else 320 when it is missing, zero or unreadable.
-    """
-    try:
-        return int((server_output or {}).get("width") or DEFAULT_PREVIEW_WIDTH)
-    except (TypeError, ValueError, OverflowError):
-        return DEFAULT_PREVIEW_WIDTH
-
-
 def show_docker_help():
     """Show help message pointing users to the web UI for configuration."""
     logger.info("Docker environment detected")
@@ -302,7 +285,7 @@ def show_docker_help():
     logger.info("  PLEX_URL                    Plex server URL (e.g., http://localhost:32400)")
     logger.info("  PLEX_TOKEN                  Plex authentication token")
     logger.info("  PLEX_CONFIG_FOLDER          Path to Plex config folder")
-    logger.info("  PLEX_TIMEOUT                Plex API timeout in seconds (default: 60)")
+    logger.info("  PLEX_TIMEOUT                Plex API timeout in seconds (default: {})", DEFAULT_SERVER_TIMEOUT)
     logger.info("  PLEX_LIBRARIES              Comma-separated library names")
     logger.info("  LOG_LEVEL                   Logging level: DEBUG, INFO, WARNING, ERROR")
     logger.info("")
@@ -522,7 +505,7 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
 
     plex_url = get_value("plex_url", "")
     plex_token = get_value("plex_token", "")
-    plex_timeout = get_value("plex_timeout", 60, int)
+    plex_timeout = get_value("plex_timeout", DEFAULT_SERVER_TIMEOUT, int)
     plex_verify_ssl = get_value("plex_verify_ssl", True, bool)
 
     # Handle plex_libraries (comma-separated string OR list from settings.json)

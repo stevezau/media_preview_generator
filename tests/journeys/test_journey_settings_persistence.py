@@ -92,7 +92,7 @@ class TestSettingsPersistsAcrossRestart:
                 "server_identity": "emby-srv-xyz",
                 "libraries": [{"id": "100", "name": "Movies", "remote_paths": ["/em-media/Movies"], "enabled": True}],
                 "path_mappings": [{"remote_prefix": "/em-media", "local_prefix": "/data"}],
-                "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
+                "output": {"adapter": "emby_sidecar", "frame_interval": 10},
             },
             {
                 "id": "uuid-jelly",
@@ -106,7 +106,7 @@ class TestSettingsPersistsAcrossRestart:
                 "server_identity": "jf-srv-pqr",
                 "libraries": [{"id": "200", "name": "Movies", "remote_paths": ["/jf-media/Movies"], "enabled": True}],
                 "path_mappings": [{"remote_prefix": "/jf-media", "local_prefix": "/data"}],
-                "output": {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 10},
+                "output": {"adapter": "jellyfin_trickplay", "frame_interval": 10},
             },
         ]
 

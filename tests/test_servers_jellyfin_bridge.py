@@ -213,11 +213,11 @@ class TestRegistration:
 
     def test_registration_uses_the_geometry_the_adapter_writes(self, set_frame_interval):
         set_frame_interval(5)
-        server = _server(output={"width": 480, "save_with_media": False})
+        server = _server(output={"save_with_media": False})
         with patch.object(JellyfinServer, "_request", return_value=_response(204)) as request:
             server.register_preview("abc")
         assert request.call_args_list[0].kwargs["params"] == {
-            "width": 480,
+            "width": 320,
             "intervalMs": 5000,
             "saveWithMedia": "false",
         }

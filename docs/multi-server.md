@@ -50,8 +50,8 @@ The webhook URL for Sonarr, Radarr and the media servers is in **Automation → 
 | Server | What is written | Where |
 |---|---|---|
 | Plex | BIF bundle | In the Plex config folder: `Media/localhost/{hash}/.../index-sd.bif` |
-| Emby | BIF file | Next to the video: `{basename}-{width}-{interval}.bif` |
-| Jellyfin | Trickplay images (JPG sheets of 10×10 thumbnails) | Next to the video: `{basename}.trickplay/{width} - 10x10/{0,1,…}.jpg`, or, in off-media mode, in Jellyfin's data folder at `<config>/data/trickplay/<first two characters of the item id>/<item id>/<width> - 10x10/` |
+| Emby | BIF file | Next to the video: `{basename}-320-{interval}.bif` |
+| Jellyfin | Trickplay images (JPG sheets of 10×10 thumbnails) | Next to the video: `{basename}.trickplay/320 - 10x10/{0,1,…}.jpg`, or, in off-media mode, in Jellyfin's data folder at `<config>/data/trickplay/<first two characters of the item id>/<item id>/320 - 10x10/` |
 
 Emby and default-layout Jellyfin write next to the video, so this container needs the media mounted `:rw` for them. A `:ro` mount makes each write fail with "Read-only file system". Plex writes only into its config folder. See [Volume mounts](getting-started.md#volume-mounts).
 

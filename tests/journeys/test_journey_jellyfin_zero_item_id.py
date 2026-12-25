@@ -51,7 +51,7 @@ def jellyfin_server_stub():
     cfg.name = "JellyTest"
     cfg.id = "jelly-test"
     cfg.auth = {"method": "api_key", "api_key": "k"}
-    cfg.output = {"width": 320, "frame_interval": 10}
+    cfg.output = {"frame_interval": 10}
     cfg.libraries = []
     return JellyfinServer(cfg)
 
@@ -90,7 +90,7 @@ class TestAtomicPublishSemantics:
             "media_preview_generator.output.jellyfin_trickplay.os.rename",
             side_effect=spying_rename,
         ):
-            adapter = JellyfinTrickplayAdapter(width=320)
+            adapter = JellyfinTrickplayAdapter()
             bundle = make_bif_bundle(str(media_file), frame_dir)
             sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)[0]
             adapter.publish(bundle, [sheet0])

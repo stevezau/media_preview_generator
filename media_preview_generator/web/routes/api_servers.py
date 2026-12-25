@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 from flask import jsonify, request
 from loguru import logger
 
+from ...config.limits import DEFAULT_SERVER_TIMEOUT
 from ...markers.settings import chosen_node_error, mask_server
 from ...servers import (
     ServerConfig,
@@ -359,10 +360,6 @@ def _validate_output(output: object, stored: dict, type_value: str) -> str:
     for key in ("chapter_thumbnails", "save_with_media"):
         if key in changed and not isinstance(changed[key], bool):
             return f"output.{key} must be a boolean"
-    # type() rather than isinstance(): true is an int too.
-    width = changed.get("width", 1)
-    if type(width) is not int or width < 1:
-        return "output.width must be a whole number of pixels, 1 or more"
     # Off-media trickplay is written into Jellyfin's config folder: check it when this save turns that on or moves it.
     if type_value == "jellyfin" and output.get("save_with_media") is False:
         jellyfin_folder = str(output.get("jellyfin_config_folder") or "").strip()
@@ -544,7 +541,7 @@ def _connection_flags(data: dict, base: dict) -> tuple[bool, bool, int]:
     if posted == "":
         posted = None
     try:
-        timeout = int(posted if posted is not None else base.get("timeout") or 30)
+        timeout = int(posted if posted is not None else base.get("timeout") or DEFAULT_SERVER_TIMEOUT)
     except (TypeError, ValueError, OverflowError):
         raise InvalidPayload("timeout must be a whole number of seconds") from None
     if posted is not None and (isinstance(posted, bool) or timeout < 1):

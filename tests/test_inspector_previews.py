@@ -67,7 +67,7 @@ def video(tmp_path):
 
 class TestEmby:
     def test_sidecar_next_to_the_video_with_facts_from_the_bif(self, video):
-        cfg = _config("emby-1", ServerType.EMBY, output={"width": 320, "frame_interval": 10})
+        cfg = _config("emby-1", ServerType.EMBY, output={"frame_interval": 10})
         sidecar = os.path.join(os.path.dirname(video), "Film (2020)-320-10.bif")
         _write_bif(sidecar, frames=12, multiplier_ms=10_000)
 
@@ -83,13 +83,13 @@ class TestEmby:
         assert (row["server_id"], row["server_name"], row["server_type"]) == ("emby-1", "Emby-1", "emby")
         assert row["error"] == "" and row["note"] == ""
 
-    def test_sidecar_name_follows_the_servers_width_and_the_global_interval(self, video, set_frame_interval):
+    def test_sidecar_name_follows_the_global_interval(self, video, set_frame_interval):
         set_frame_interval(5)
-        cfg = _config("emby-1", ServerType.EMBY, output={"width": 480})
+        cfg = _config("emby-1", ServerType.EMBY, output={})
 
         row = server_preview(cfg, None, video, _matches("emby-1", "1"))
 
-        assert row["path"] == os.path.join(os.path.dirname(video), "Film (2020)-480-5.bif")
+        assert row["path"] == os.path.join(os.path.dirname(video), "Film (2020)-320-5.bif")
         assert row["exists"] is False
         assert "frame_count" not in row
 
@@ -125,7 +125,7 @@ def _write_sheet(path, *, tiles_filled: int, tile_px: int = 16, grid: int = 10) 
 
 class TestJellyfin:
     def test_save_with_media_is_the_trickplay_folder_next_to_the_video(self, video):
-        cfg = _config("jf-1", ServerType.JELLYFIN, output={"width": 320, "frame_interval": 10})
+        cfg = _config("jf-1", ServerType.JELLYFIN, output={"frame_interval": 10})
         server = MagicMock()
 
         row = server_preview(cfg, server, video, _matches("jf-1", "1"))
@@ -136,7 +136,7 @@ class TestJellyfin:
         server.find_item_id.assert_not_called()
 
     def test_trickplay_sheets_give_the_frame_count_and_the_servers_interval(self, video):
-        cfg = _config("jf-1", ServerType.JELLYFIN, output={"width": 320, "frame_interval": 10})
+        cfg = _config("jf-1", ServerType.JELLYFIN, output={"frame_interval": 10})
         sheets = os.path.join(os.path.dirname(video), "Film (2020).trickplay", "320 - 10x10")
         os.makedirs(sheets)
         _write_sheet(os.path.join(sheets, "0.jpg"), tiles_filled=100)
@@ -203,7 +203,7 @@ class TestJellyfin:
     def test_a_sheet_folder_that_cannot_be_listed_says_so_and_not_that_jellyfin_is_down(self, video, monkeypatch):
         from media_preview_generator.inspector import previews
 
-        cfg = _config("jf-1", ServerType.JELLYFIN, name="Jelly", output={"width": 320, "frame_interval": 10})
+        cfg = _config("jf-1", ServerType.JELLYFIN, name="Jelly", output={"frame_interval": 10})
 
         def denied(path):
             raise PermissionError(13, "Permission denied", path)
@@ -283,23 +283,6 @@ class TestJellyfin:
 
         assert row["note"] == "Jelly doesn't list this file yet"
         assert row["path"] == ""
-
-
-@pytest.mark.parametrize(
-    ("saved", "width"),
-    [(480, 480), ("480", 480), (None, 320), (0, 320), ("wide", 320), ([], 320)],
-    ids=["number", "numeric-string", "missing", "zero", "text", "list"],
-)
-def test_the_viewer_looks_for_a_sidecar_under_the_width_the_publisher_writes(video, saved, width):
-    from media_preview_generator.output import adapter_for_server
-
-    cfg = _config("emby-1", ServerType.EMBY, output={"width": saved, "frame_interval": 10})
-    written = adapter_for_server(cfg).compute_output_paths(MagicMock(canonical_path=video), None, None)
-
-    row = server_preview(cfg, None, video, _matches("emby-1", "1"))
-
-    assert row["path"] == str(written[0])
-    assert row["path"].endswith(f"-{width}-10.bif")
 
 
 def test_off_media_is_under_the_trickplay_folder_the_server_reports(video, tmp_path):

@@ -105,13 +105,13 @@ def test_reuse_falls_back_to_ffmpeg_when_the_other_servers_bif_is_cut_short(mock
                 server_id="emby-1",
                 server_type=ServerType.EMBY,
                 libraries=[library],
-                output={"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
+                output={"adapter": "emby_sidecar", "frame_interval": 10},
             ),
             server_config(
                 server_id="jelly-1",
                 server_type=ServerType.JELLYFIN,
                 libraries=[library],
-                output={"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 10},
+                output={"adapter": "jellyfin_trickplay", "frame_interval": 10},
             ),
         ]
     )

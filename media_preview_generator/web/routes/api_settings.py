@@ -15,7 +15,7 @@ from flask import jsonify, request, send_file
 from loguru import logger
 
 from ...config import VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
-from ...config.limits import SETTING_INT_RANGES, VALID_LOG_LEVELS
+from ...config.limits import DEFAULT_SERVER_TIMEOUT, SETTING_INT_RANGES, VALID_LOG_LEVELS
 from ...config.validation import PlexFolderLayout, plex_folder_layout
 from ...jobs import routing
 from ...markers.settings import mask_global
@@ -195,7 +195,7 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
             "url": "",
             "auth": {},
             "verify_ssl": True,
-            "timeout": 60,
+            "timeout": DEFAULT_SERVER_TIMEOUT,
             "libraries": [],
             "path_mappings": [],
             "exclude_paths": [],

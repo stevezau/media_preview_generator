@@ -6,6 +6,7 @@ Tests env var migration, schema migrations, and GPU config building.
 import json
 import re
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1196,6 +1197,18 @@ class TestMigrateToV7:
         assert plex["output"]["webhook_enabled"] is True
         assert plex["output"]["webhook_public_url"] == "https://previews.example.com"
         assert sm.get("plex_webhook_enabled") is None and sm.get("plex_webhook_public_url") is None
+
+    @pytest.mark.parametrize(("saved", "timeout"), [({}, 30), ({"plex_timeout": 90}, 90)], ids=["none", "saved"])
+    def test_the_plex_server_keeps_a_saved_timeout_and_otherwise_gets_the_default(
+        self, settings_manager, saved, timeout
+    ):
+        from media_preview_generator.upgrade import _migrate_to_v7
+
+        settings_manager.apply_changes(updates={"plex_url": "http://p:32400", "plex_token": "t", **saved})
+
+        _migrate_to_v7(settings_manager)
+
+        assert [s["timeout"] for s in settings_manager.get("media_servers")] == [timeout]
 
     def test_a_plex_server_id_given_to_the_migrations_is_the_one_v7_gives_the_plex_server(self, tmp_path):
         """A restore passes the live Plex server's id, so a restored 3.x file's server keeps the id it has."""
@@ -4333,3 +4346,70 @@ class TestCpuFallbackFold:
         assert _migrate_to_v5(settings_manager) == ["v5: removed obsolete cpu_fallback_threads key"]
         assert settings_manager.get("cpu_threads") == 8
         assert settings_manager.get("cpu_fallback_threads") is None
+
+
+class TestMigrateToV28:
+    """The preview width setting is gone: every server's ``output`` loses its ``width``."""
+
+    @staticmethod
+    def _server(server_id: str, output: Any) -> dict:
+        return {"id": server_id, "type": "emby", "output": output}
+
+    def test_every_servers_width_is_dropped_and_the_rest_of_output_kept(self, settings_manager):
+        from media_preview_generator.upgrade import _migrate_to_v28
+
+        settings_manager.apply_changes(
+            updates={
+                "media_servers": [
+                    self._server("a", {"adapter": "emby_sidecar", "width": 480}),
+                    self._server("b", {"width": 320, "save_with_media": False}),
+                    self._server("c", {}),
+                ]
+            }
+        )
+
+        notes = _migrate_to_v28(settings_manager)
+
+        assert [s["output"] for s in settings_manager.get("media_servers")] == [
+            {"adapter": "emby_sidecar"},
+            {"save_with_media": False},
+            {},
+        ]
+        assert len(notes) == 1 and notes[0].startswith("v28:") and "480" in notes[0] and "320" in notes[0]
+        assert _migrate_to_v28(settings_manager) == []
+
+    @pytest.mark.parametrize("width", [320, "320", None, 0, ""], ids=["int", "text", "null", "zero", "blank"])
+    def test_dropping_a_width_that_named_320_wide_files_says_nothing(self, settings_manager, width):
+        from media_preview_generator.upgrade import _migrate_to_v28
+
+        settings_manager.apply_changes(updates={"media_servers": [self._server("a", {"width": width})]})
+
+        assert _migrate_to_v28(settings_manager) == []
+        assert settings_manager.get("media_servers")[0]["output"] == {}
+
+    @pytest.mark.parametrize(
+        "servers",
+        [None, "nope", [None, "x", {"id": "a"}, {"id": "b", "output": "x"}]],
+        ids=["missing", "not-a-list", "hand-edited-entries"],
+    )
+    def test_settings_without_a_width_are_left_alone(self, settings_manager, servers):
+        from media_preview_generator.upgrade import _migrate_to_v28
+
+        if servers is not None:
+            settings_manager.apply_changes(updates={"media_servers": servers})
+        before = settings_manager.get("media_servers")
+
+        assert _migrate_to_v28(settings_manager) == []
+        assert settings_manager.get("media_servers") == before
+
+    def test_an_install_at_27_runs_it(self, settings_manager):
+        from media_preview_generator.upgrade import _migrate_schema
+
+        settings_manager.apply_changes(
+            updates={"_schema_version": 27, "media_servers": [self._server("a", {"width": 640})]}
+        )
+
+        _migrate_schema(settings_manager)
+
+        assert settings_manager.get("_schema_version") == CURRENT_SCHEMA_VERSION == 28
+        assert settings_manager.get("media_servers")[0]["output"] == {}

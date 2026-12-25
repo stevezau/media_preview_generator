@@ -67,7 +67,6 @@ def test_one_publisher_unreachable_others_succeed_aggregate_is_published(mock_co
                 output={
                     "adapter": "plex_bundle",
                     "plex_config_folder": plex_config,
-                    "width": 320,
                     "frame_interval": 10,
                 },
             ),

@@ -329,7 +329,7 @@ class TestASetUpAppNeverOpensAgain:
     def test_an_install_that_starts_without_a_working_server_is_closed(self, make_app, settings):
         self._assert_closed(make_app(settings))
 
-    def test_running_setup_again_keeps_sign_in_on(self, make_app):
+    def test_saving_wizard_progress_on_a_set_up_app_keeps_sign_in_on(self, make_app):
         app = make_app({"media_servers": [_emby_server()]})
 
         saved = app.test_client().post(
@@ -339,7 +339,7 @@ class TestASetUpAppNeverOpensAgain:
         assert saved.status_code == 200
         self._assert_closed(app)
 
-    def test_run_setup_again_left_open_before_the_upgrade_is_closed(self, make_app):
+    def test_a_wizard_left_open_over_flat_plex_keys_is_closed(self, make_app):
         app = make_app(_flat_plex(), setup_state={"step": 2, "data": {}})
 
         self._assert_closed(app)

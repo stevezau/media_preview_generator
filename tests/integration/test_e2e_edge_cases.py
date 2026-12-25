@@ -49,7 +49,7 @@ class TestPartialFailure:
             "auth": {"method": "api_key", "api_key": "doesntmatter"},
             "libraries": [{"id": "movies", "name": "Movies", "remote_paths": ["/jf-media/Movies"], "enabled": True}],
             "path_mappings": [{"remote_prefix": "/jf-media", "local_prefix": str(media_root)}],
-            "output": {"adapter": "jellyfin_trickplay", "width": 320},
+            "output": {"adapter": "jellyfin_trickplay"},
         }
         registry = ServerRegistry.from_settings([emby_server(emby_credentials, media_root), dead_jellyfin])
 

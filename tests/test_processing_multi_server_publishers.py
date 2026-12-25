@@ -31,7 +31,7 @@ class TestResolvePublishersWithHints:
                         }
                     ],
                     "exclude_paths": [],
-                    "output": {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 10},
+                    "output": {"adapter": "jellyfin_trickplay", "frame_interval": 10},
                 }
             ],
         )
@@ -82,7 +82,7 @@ class TestResolvePublishersWithHints:
                     "url": "http://jelly:8096",
                     "auth": {"method": "api_key", "api_key": "k"},
                     "libraries": [{"id": "1", "name": "4K", "remote_paths": ["/data/movies-4k"], "enabled": True}],
-                    "output": {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 5},
+                    "output": {"adapter": "jellyfin_trickplay", "frame_interval": 5},
                 },
             ],
         )

@@ -10,7 +10,7 @@ app's output is left in place and reported as ``left``:
   ``index-sd.bif`` is removed, never the bundle folder, and Plex is never asked to analyse the file again (it would
   make its own preview).
 - Emby: the sidecar for the server's current width and interval, with this app's ``.bif.meta`` beside it.
-- Jellyfin: the sheet folder for the server's current width, with this app's ``0.jpg.meta`` inside it.
+- Jellyfin: the sheet folder of the preview width, with this app's ``0.jpg.meta`` inside it.
 """
 
 from __future__ import annotations

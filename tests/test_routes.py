@@ -4110,12 +4110,13 @@ class TestPageRoutesAdditional:
         assert b'id="logSearch"' in body, "logs page must include the live filter input"
         assert b"log-level-btn" in body, "logs page must include the level toggle row"
 
-    def test_setup_wizard_page_redirects_when_configured(self, authed_client):
+    @pytest.mark.parametrize("url", ["/setup", "/setup?rerun=1"])
+    def test_setup_wizard_page_redirects_when_configured(self, authed_client, url):
         # Authed + setup_complete (set by the `app` fixture) -> /setup must
         # redirect to / (302). Accepting 200 lets a regression that drops
         # the redirect slip past — that's exactly the bounce-loop bug
         # users hit after relogin.
-        resp = authed_client.get("/setup", follow_redirects=False)
+        resp = authed_client.get(url, follow_redirects=False)
         assert resp.status_code == 302
         assert resp.headers.get("Location", "").endswith("/")
 

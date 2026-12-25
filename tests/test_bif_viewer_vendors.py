@@ -70,8 +70,8 @@ def search(get, monkeypatch):
 @pytest.mark.parametrize("made", [True, False])
 def test_an_emby_row_names_the_bif_beside_the_video(configure, search, films, made, set_frame_interval):
     set_frame_interval(5)
-    configure("emby", {"width": 480})
-    bif = films / "Film-480-5.bif"
+    configure("emby", {})
+    bif = films / "Film-320-5.bif"
     if made:
         write_bif(bif, frames=1)
 

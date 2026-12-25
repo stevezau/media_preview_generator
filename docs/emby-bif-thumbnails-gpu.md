@@ -25,7 +25,7 @@ Before a full library, use **Process a file or folder** on the Dashboard to proc
 
 1. A trigger arrives: a webhook, a schedule, a Recently added poll or a manual pick.
 2. FFmpeg decodes the file on a GPU worker, then scales it and tone-maps HDR there. If the GPU can't decode the file, your other GPUs try it, then the CPU.
-3. The frames are packed into `<video name>-<width>-<interval>.bif` next to the video. Width defaults to 320 and the interval to 10 seconds.
+3. The frames are packed into `<video name>-320-<interval>.bif` next to the video. The images are 320 pixels wide and the interval defaults to 10 seconds.
 4. The app tells Emby the file changed.
 
 A small `.bif.meta` file next to it records the source file's size and modification time. Later triggers skip files whose BIF is current and redo files that were replaced ([smart dedup](multi-server.md#smart-dedup-skipping-work-thats-already-done)). When Sonarr or Radarr upgrades a file, the old file's BIF is removed. If the same file is also in Plex or Jellyfin, it is decoded once and each server gets its own output ([multi-server guide](multi-server.md)).

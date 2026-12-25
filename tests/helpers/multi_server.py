@@ -88,7 +88,6 @@ def server_config(
                 ServerType.JELLYFIN: "jellyfin_trickplay",
             }[server_type],
             "plex_config_folder": "/cfg",
-            "width": 320,
             "frame_interval": 10,
         },
     }
@@ -112,7 +111,7 @@ def emby_registry(
             server_id="emby-1",
             server_type=ServerType.EMBY,
             libraries=libraries,
-            output={"adapter": "emby_sidecar", "width": 320, "frame_interval": frame_interval},
+            output={"adapter": "emby_sidecar", "frame_interval": frame_interval},
         )
     ]
     if with_plex:

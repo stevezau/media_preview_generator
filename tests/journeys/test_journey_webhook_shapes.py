@@ -54,7 +54,7 @@ def webhook_app(media_root, make_journey_app):
             }
         ],
         "path_mappings": [{"remote_prefix": "/em-media", "local_prefix": str(media_root)}],
-        "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 5},
+        "output": {"adapter": "emby_sidecar", "frame_interval": 5},
     }
     return make_journey_app({"setup_complete": True, "webhook_secret": WEBHOOK_SECRET, "media_servers": [emby]})
 

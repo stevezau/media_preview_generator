@@ -707,7 +707,7 @@ class TestUpdateServer:
                     "enabled": True,
                     "url": "http://jellyfin",
                     "auth": {"api_key": "k"},
-                    "output": {"width": 320},
+                    "output": {},
                 }
             ]
         )
@@ -717,7 +717,6 @@ class TestUpdateServer:
             headers=auth_headers,
             json={
                 "output": {
-                    "width": 320,
                     "save_with_media": False,
                     "jellyfin_config_folder": str(tmp_path),
                 }
@@ -727,7 +726,6 @@ class TestUpdateServer:
         servers = get_settings_manager().get("media_servers")
         assert servers[0]["output"]["save_with_media"] is False
         assert servers[0]["output"]["jellyfin_config_folder"] == str(tmp_path)
-        assert servers[0]["output"]["width"] == 320
 
     @pytest.mark.parametrize(
         ("folder", "expected"),
@@ -739,7 +737,7 @@ class TestUpdateServer:
     )
     def test_a_wrong_off_media_folder_is_refused_and_not_saved(self, client, auth_headers, tmp_path, folder, expected):
         (tmp_path / "empty").mkdir()
-        stored = {"width": 320}
+        stored = {"adapter": "jellyfin_trickplay"}
         _seed_media_servers([_off_media_entry(stored)])
         value = folder if "/" in folder else str(tmp_path / folder)
 
@@ -756,7 +754,7 @@ class TestUpdateServer:
     def test_an_edit_that_leaves_the_off_media_folder_alone_saves_while_its_mount_is_missing(
         self, client, auth_headers
     ):
-        stored = {"width": 320, "save_with_media": False, "jellyfin_config_folder": "/not-mounted"}
+        stored = {"save_with_media": False, "jellyfin_config_folder": "/not-mounted"}
         _seed_media_servers([_off_media_entry(stored)])
 
         response = client.put("/api/servers/j1", headers=auth_headers, json={"name": "Renamed", "output": stored})
@@ -1291,7 +1289,7 @@ class TestOutputStatus:
                     "url": "http://emby:8096",
                     "auth": {"method": "api_key", "api_key": "k"},
                     "libraries": libraries or [],
-                    "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
+                    "output": {"adapter": "emby_sidecar", "frame_interval": 10},
                 }
             ]
         )
@@ -1395,7 +1393,7 @@ class TestOutputStatus:
                     "enabled": True,
                     "url": "http://jellyfin:8096",
                     "auth": {"method": "api_key", "api_key": "k"},
-                    "output": {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 10},
+                    "output": {"adapter": "jellyfin_trickplay", "frame_interval": 10},
                 }
             ]
         )
@@ -1417,7 +1415,7 @@ class TestOutputStatus:
         media_file.parent.mkdir(parents=True)
         media_file.write_bytes(b"")
         item_id = "01234567-89ab-cdef-0123-456789abcdef"
-        output = {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 10}
+        output = {"adapter": "jellyfin_trickplay", "frame_interval": 10}
         if layout == "next-to-media":
             sheet = media_file.parent / "S01E01.trickplay" / "320 - 10x10" / "0.jpg"
         else:

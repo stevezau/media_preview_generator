@@ -19,7 +19,7 @@ from pathlib import Path
 
 from loguru import logger
 
-from ..config import DEFAULT_PREVIEW_WIDTH
+from ..config import PREVIEW_WIDTH
 from ..servers.base import MediaServer
 from .base import BifBundle, OutputAdapter, failed_writing, log_write_denied
 from .journal import META_TEMP_SUFFIX, meta_path_for
@@ -47,24 +47,12 @@ class EmbyBifAdapter(OutputAdapter):
     """Publish Emby-style sidecar BIF files alongside the media file.
 
     Args:
-        width: BIF thumbnail width in pixels (Emby's default is 320).
-            Encoded into the filename so multiple resolutions can coexist.
         frame_interval: Seconds between frames. Encoded into the filename
             (Emby uses this on its own generation runs too).
-        keep_sizes: ``(width, interval)`` pairs other configured Emby servers
-            write, whose sidecars a publish must leave alone.
     """
 
-    def __init__(
-        self,
-        *,
-        width: int = DEFAULT_PREVIEW_WIDTH,
-        frame_interval: int = 10,
-        keep_sizes: frozenset[tuple[int, int]] = frozenset(),
-    ) -> None:
-        self._width = int(width)
+    def __init__(self, *, frame_interval: int = 10) -> None:
         self._frame_interval = int(frame_interval)
-        self._keep_sizes = frozenset(keep_sizes) | {(self._width, self._frame_interval)}
 
     @property
     def name(self) -> str:
@@ -82,7 +70,7 @@ class EmbyBifAdapter(OutputAdapter):
         item_id: str | None,
     ) -> list[Path]:
         """Return ``[<media_dir>/<basename>-<width>-<interval>.bif]``."""
-        return [self.sidecar_path(bundle.canonical_path, width=self._width, frame_interval=self._frame_interval)]
+        return [self.sidecar_path(bundle.canonical_path, width=PREVIEW_WIDTH, frame_interval=self._frame_interval)]
 
     def publish(self, bundle: BifBundle, output_paths: list[Path]) -> None:
         """Pack ``bundle.frame_dir`` into a BIF at the sidecar path.
@@ -131,7 +119,7 @@ class EmbyBifAdapter(OutputAdapter):
         # If a future caller misuses compute_output_paths and passes a
         # custom path, Emby won't pick it up — log a warning so it's
         # diagnosable in the field.
-        if not sidecar.name.endswith(f"-{self._width}-{self._frame_interval}.bif"):
+        if not sidecar.name.endswith(f"-{PREVIEW_WIDTH}-{self._frame_interval}.bif"):
             logger.warning(
                 "Saved {}, but Emby only reads previews named '<video-name>-<width>-<interval>.bif', "
                 "so it will probably ignore this one. Previews on other servers are fine. Please report it.",
@@ -142,11 +130,12 @@ class EmbyBifAdapter(OutputAdapter):
         self._remove_superseded_sidecars(sidecar, Path(bundle.canonical_path).stem)
 
     def _remove_superseded_sidecars(self, sidecar: Path, basename: str) -> None:
-        """Remove this video's sidecars from an earlier width or interval setting, now that ``sidecar`` replaces them.
+        """Remove this video's sidecars from an earlier interval setting, now that ``sidecar`` replaces them.
 
-        The width and interval are part of the name, so changing the thumbnail interval writes a new file and would
-        leave the old one beside the video for Emby to pick from (issue #419). Only a sidecar with our ``.meta``
-        journal is removed: one without it is Emby's own, or from before the journal, and isn't ours to delete.
+        The interval is part of the name, so changing the thumbnail interval writes a new file and would leave the old
+        one beside the video for Emby to pick from (issue #419). A sidecar of another width stays. Only a sidecar with
+        our ``.meta`` journal is removed: one without it is Emby's own, or from before the journal, and isn't ours to
+        delete.
         Only on publish: the folder is being written anyway, while listing it for every already-current file during
         a scan would cost a network round trip each.
         """
@@ -159,7 +148,7 @@ class EmbyBifAdapter(OutputAdapter):
             if parsed is None:
                 continue
             stem, width, interval = parsed
-            if stem != basename or (width, interval) in self._keep_sizes:
+            if stem != basename or width != PREVIEW_WIDTH or interval == self._frame_interval:
                 continue
             meta = meta_path_for(path)
             if not meta.is_file():
@@ -171,7 +160,7 @@ class EmbyBifAdapter(OutputAdapter):
                 logger.warning("Couldn't remove the superseded Emby preview file {}: {}", path, exc)
                 continue
             logger.info(
-                "Removed {}: an Emby preview file made with an earlier thumbnail interval or width, replaced by {}",
+                "Removed {}: an Emby preview file made with an earlier thumbnail interval, replaced by {}",
                 path.name,
                 sidecar.name,
             )

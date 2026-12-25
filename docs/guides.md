@@ -52,7 +52,7 @@ The version you're running shows under the app's name in the top bar. A dot besi
 the version for the release notes.
 
 The top bar has **Dashboard**, **Servers**, **Automation**, **Settings** and **Tools**. **Tools** opens the Inspector and
-also holds **Library Health**, **Logs**, **Webhook activity** and **Run setup again**. On a phone, tap an entry in the
+also holds **Library Health**, **Logs** and **Webhook activity**. On a phone, tap an entry in the
 menu to list what's inside.
 
 ### Dashboard

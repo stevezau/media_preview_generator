@@ -54,6 +54,13 @@ class TestSignInTokenReachesThePlexServer:
         assert [entry["auth"]["token"] for entry in _plex_servers()] == ["its-own"]
 
 
+class TestNewPlexServer:
+    def test_the_server_setup_creates_gets_the_default_timeout(self, save):
+        assert save(plex_url="http://a:32400", plex_token="t").status_code == 200
+
+        assert [entry["timeout"] for entry in _plex_servers()] == [30]
+
+
 class TestPlexServerName:
     def test_the_posted_name_names_the_server_and_follows_a_second_pick(self, save, read):
         assert save(plex_url="http://a:32400", plex_name="Living room", plex_token="t").status_code == 200

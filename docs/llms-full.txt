@@ -245,7 +245,7 @@ To choose your own token instead, set `WEB_AUTH_TOKEN` on the container. See [Ac
    - **Options:** **GPU device tuning** lists detected GPUs (**Rescan GPUs** detects them again). Below it, set up your worker groups, then the preview interval and quality under **Thumbnails**. These apply to every server.
    - **Security:** choose a new access token (at least 8 characters, different from the current one) and click **Finish setup**. If you already chose one, you can leave both fields blank to keep it. If `WEB_AUTH_TOKEN` is set, the token is fixed and this step says so.
 
-Add more servers at any time with **Servers → Add server**. To go through the wizard again, use **Tools → Run setup again**.
+Add more servers at any time with **Servers → Add server**. Change a server's connection, libraries and paths under **Servers**, and everything else under **Settings**.
 
 ---
 
@@ -877,7 +877,7 @@ Before a full library, use **Process a file or folder** on the Dashboard to proc
 
 1. A trigger arrives: a webhook, a schedule, a Recently added poll or a manual pick.
 2. FFmpeg decodes the file on a GPU worker, then scales it and tone-maps HDR there. If the GPU can't decode the file, your other GPUs try it, then the CPU.
-3. The frames are packed into `<video name>-<width>-<interval>.bif` next to the video. Width defaults to 320 and the interval to 10 seconds.
+3. The frames are packed into `<video name>-320-<interval>.bif` next to the video. The images are 320 pixels wide and the interval defaults to 10 seconds.
 4. The app tells Emby the file changed.
 
 A small `.bif.meta` file next to it records the source file's size and modification time. Later triggers skip files whose BIF is current and redo files that were replaced ([smart dedup](https://mediapreviewgenerator.dev/multi-server/#smart-dedup-skipping-work-thats-already-done)). When Sonarr or Radarr upgrades a file, the old file's BIF is removed. If the same file is also in Plex or Jellyfin, it is decoded once and each server gets its own output ([multi-server guide](https://mediapreviewgenerator.dev/multi-server/)).
@@ -1442,7 +1442,7 @@ The version you're running shows under the app's name in the top bar. A dot besi
 the version for the release notes.
 
 The top bar has **Dashboard**, **Servers**, **Automation**, **Settings** and **Tools**. **Tools** opens the Inspector and
-also holds **Library Health**, **Logs**, **Webhook activity** and **Run setup again**. On a phone, tap an entry in the
+also holds **Library Health**, **Logs** and **Webhook activity**. On a phone, tap an entry in the
 menu to list what's inside.
 
 ### Dashboard
@@ -3611,8 +3611,8 @@ The webhook URL for Sonarr, Radarr and the media servers is in **Automation → 
 | Server | What is written | Where |
 |---|---|---|
 | Plex | BIF bundle | In the Plex config folder: `Media/localhost/{hash}/.../index-sd.bif` |
-| Emby | BIF file | Next to the video: `{basename}-{width}-{interval}.bif` |
-| Jellyfin | Trickplay images (JPG sheets of 10×10 thumbnails) | Next to the video: `{basename}.trickplay/{width} - 10x10/{0,1,…}.jpg`, or, in off-media mode, in Jellyfin's data folder at `<config>/data/trickplay/<first two characters of the item id>/<item id>/<width> - 10x10/` |
+| Emby | BIF file | Next to the video: `{basename}-320-{interval}.bif` |
+| Jellyfin | Trickplay images (JPG sheets of 10×10 thumbnails) | Next to the video: `{basename}.trickplay/320 - 10x10/{0,1,…}.jpg`, or, in off-media mode, in Jellyfin's data folder at `<config>/data/trickplay/<first two characters of the item id>/<item id>/320 - 10x10/` |
 
 Emby and default-layout Jellyfin write next to the video, so this container needs the media mounted `:rw` for them. A `:ro` mount makes each write fail with "Read-only file system". Plex writes only into its config folder. See [Volume mounts](https://mediapreviewgenerator.dev/getting-started/#volume-mounts).
 
@@ -3830,7 +3830,6 @@ Add servers on the **Servers** page or with the REST API below. Every Plex, Emby
 |---|---|---|---|
 | `plex_config_folder` | Plex | none | Plex config folder as this container sees it. Must be an absolute path that exists, or the save is refused. |
 | `chapter_thumbnails` | Plex | `false` | JSON boolean (strings such as `"false"` and numbers are rejected). See below. |
-| `width` | Emby, Jellyfin | `320` | Preview image width in pixels. |
 | `adapter` | all | by server type | `plex_bundle`, `emby_sidecar` or `jellyfin_trickplay`. |
 | `save_with_media` | Jellyfin | `true` | `false` writes trickplay into Jellyfin's config folder instead of next to the video. |
 | `jellyfin_config_folder` | Jellyfin | none | Jellyfin's config folder as this container sees it. Used when `save_with_media` is `false`. |

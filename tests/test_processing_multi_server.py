@@ -1125,7 +1125,7 @@ class TestSinglePublisher:
                             enabled=True,
                         )
                     ],
-                    output={"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
+                    output={"adapter": "emby_sidecar", "frame_interval": 10},
                 )
             ],
         )
@@ -1165,7 +1165,7 @@ class TestSinglePublisher:
                     libraries=[
                         Library(id="1", name="Movies", remote_paths=(str(tmp_path / "data" / "movies"),), enabled=True)
                     ],
-                    output={"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
+                    output={"adapter": "emby_sidecar", "frame_interval": 10},
                 )
             ],
         )
@@ -1212,13 +1212,13 @@ class TestMultiPublisherFanOut:
                     server_id="emby-1",
                     server_type=ServerType.EMBY,
                     libraries=[Library(id="1", name="Movies", remote_paths=(media_root,), enabled=True)],
-                    output={"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
+                    output={"adapter": "emby_sidecar", "frame_interval": 10},
                 ),
                 _server_config(
                     server_id="jelly-1",
                     server_type=ServerType.JELLYFIN,
                     libraries=[Library(id="9", name="Movies", remote_paths=(media_root,), enabled=True)],
-                    output={"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 10},
+                    output={"adapter": "jellyfin_trickplay", "frame_interval": 10},
                 ),
             ],
         )
@@ -1451,13 +1451,13 @@ class TestCrossServerBifReuse:
                     server_id="emby-1",
                     server_type=ServerType.EMBY,
                     libraries=[Library(id="1", name="Movies", remote_paths=(media_root,), enabled=True)],
-                    output={"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
+                    output={"adapter": "emby_sidecar", "frame_interval": 10},
                 ),
                 _server_config(
                     server_id="jelly-1",
                     server_type=ServerType.JELLYFIN,
                     libraries=[Library(id="9", name="Movies", remote_paths=(media_root,), enabled=True)],
-                    output={"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 10},
+                    output={"adapter": "jellyfin_trickplay", "frame_interval": 10},
                 ),
             ],
         )
@@ -1498,7 +1498,7 @@ class TestCrossServerBifReuse:
                     server_id="emby-1",
                     server_type=ServerType.EMBY,
                     libraries=[Library(id="1", name="Movies", remote_paths=(str(media_dir),), enabled=True)],
-                    output={"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
+                    output={"adapter": "emby_sidecar", "frame_interval": 10},
                 ),
             ],
         )
@@ -1583,7 +1583,7 @@ class TestCrossServerBifReuse:
                     server_id="emby-1",
                     server_type=ServerType.EMBY,
                     libraries=[library],
-                    output={"adapter": "emby_sidecar", "width": 320},
+                    output={"adapter": "emby_sidecar"},
                 ),
             ],
         )
@@ -1806,7 +1806,7 @@ class TestJellyfinWithoutItemLookup:
                             enabled=True,
                         )
                     ],
-                    output={"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 10},
+                    output={"adapter": "jellyfin_trickplay", "frame_interval": 10},
                 )
             ],
         )
@@ -1861,7 +1861,7 @@ class TestJellyfinWithoutItemLookup:
                     server_id="jelly-1",
                     server_type=ServerType.JELLYFIN,
                     libraries=[Library(id="9", name="Movies", remote_paths=(media_root,), enabled=True)],
-                    output={"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 10},
+                    output={"adapter": "jellyfin_trickplay", "frame_interval": 10},
                 ),
             ],
         )
@@ -1950,33 +1950,36 @@ class TestSkipIfExists:
         assert existing_sidecar.read_bytes() != b"placeholder"
 
     def test_regenerate_can_be_limited_to_one_server(self, mock_config, tmp_path):
-        folders, configs, sidecars = [], [], []
-        for server_id in ("emby-1", "emby-2"):
-            folders.append(tmp_path / server_id / "movies")
-            media_file = _seed_canonical_file(folders[-1])
-            sidecars.append(folders[-1] / "Test (2024)-320-10.bif")
-            sidecars[-1].write_bytes(b"placeholder")
-        for server_id, width in (("emby-1", 320), ("emby-2", 480)):
-            config = _server_config(
+        from media_preview_generator.servers.jellyfin import JellyfinServer
+
+        folder = tmp_path / "movies"
+        media_file = _seed_canonical_file(folder)
+        configs = [
+            _server_config(
                 server_id=server_id,
-                server_type=ServerType.EMBY,
-                libraries=[Library(id="1", name="Movies", remote_paths=(str(folders[0]),), enabled=True)],
+                server_type=server_type,
+                libraries=[Library(id="1", name="Movies", remote_paths=(str(folder),), enabled=True)],
             )
-            config["output"]["width"] = width
-            configs.append(config)
-        media_file = folders[0] / media_file.name
-        kept, redone = folders[0] / "Test (2024)-320-10.bif", folders[0] / "Test (2024)-480-10.bif"
+            for server_id, server_type in (("emby-1", ServerType.EMBY), ("jf-2", ServerType.JELLYFIN))
+        ]
+        kept = folder / "Test (2024)-320-10.bif"
+        kept.write_bytes(b"placeholder")
+        redone = folder / "Test (2024).trickplay" / "320 - 10x10" / "0.jpg"
+        redone.parent.mkdir(parents=True)
         redone.write_bytes(b"placeholder")
 
-        with patch(
-            "media_preview_generator.processing.multi_server.generate_images",
-            side_effect=_fake_extract(3),
+        with (
+            patch(
+                "media_preview_generator.processing.multi_server.generate_images",
+                side_effect=_fake_extract(3),
+            ),
+            patch.object(JellyfinServer, "_request", return_value=MagicMock(status_code=204, text="")),
         ):
             process_canonical_path(
                 canonical_path=str(media_file),
                 registry=ServerRegistry.from_settings(configs),
                 config=mock_config,
-                regenerate=frozenset({"emby-2"}),
+                regenerate=frozenset({"jf-2"}),
             )
 
         assert kept.read_bytes() == b"placeholder"
@@ -2079,13 +2082,13 @@ class TestPartialSuccessRetryIdempotency:
                     server_id="emby-1",
                     server_type=ServerType.EMBY,
                     libraries=[Library(id="1", name="Movies", remote_paths=(media_root,), enabled=True)],
-                    output={"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
+                    output={"adapter": "emby_sidecar", "frame_interval": 10},
                 ),
                 _server_config(
                     server_id="jelly-1",
                     server_type=ServerType.JELLYFIN,
                     libraries=[Library(id="2", name="Movies", remote_paths=(media_root,), enabled=True)],
-                    output={"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 10},
+                    output={"adapter": "jellyfin_trickplay", "frame_interval": 10},
                 ),
             ],
         )
@@ -2687,7 +2690,6 @@ class TestAdapterFactory:
             output={
                 "save_with_media": False,
                 "jellyfin_config_folder": "/jellyfin-config",
-                "width": 320,
             },
         )
         adapter = adapter_for_server(cfg)
@@ -3290,7 +3292,7 @@ class TestOnARemoteNode:
                     server_id="emby-1",
                     server_type=ServerType.EMBY,
                     libraries=[Library(id="1", name="Movies", remote_paths=(movies,), enabled=True)],
-                    output={"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
+                    output={"adapter": "emby_sidecar", "frame_interval": 10},
                 )
             ],
         )
@@ -3590,7 +3592,7 @@ class TestAServersUnusableFolderFailsOnlyThatServer:
         registry = self._registry(
             tmp_path,
             (ServerType.PLEX, {"adapter": "plex_bundle", "plex_config_folder": str(empty_mount)}),
-            (ServerType.EMBY, {"adapter": "emby_sidecar", "width": 320}),
+            (ServerType.EMBY, {"adapter": "emby_sidecar"}),
         )
         mock_config.tmp_folder = str(tmp_path / "tmp")
 
@@ -3613,7 +3615,7 @@ class TestAServersUnusableFolderFailsOnlyThatServer:
         registry = self._registry(
             tmp_path,
             (ServerType.PLEX, {"adapter": "plex_bundle", "plex_config_folder": ""}),
-            (ServerType.EMBY, {"adapter": "emby_sidecar", "width": 320}),
+            (ServerType.EMBY, {"adapter": "emby_sidecar"}),
         )
         mock_config.tmp_folder = str(tmp_path / "tmp")
 

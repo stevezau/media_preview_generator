@@ -11,7 +11,7 @@ from pathlib import Path
 
 from loguru import logger
 
-from ..config import resolve_frame_interval, resolve_preview_width
+from ..config import resolve_frame_interval
 from ..servers.base import MediaServer, ServerConfig, ServerType
 from .base import BifBundle, OutputAdapter
 from .emby_sidecar import EmbyBifAdapter
@@ -29,14 +29,11 @@ def adapter_name(server_config: ServerConfig) -> str:
     }.get(server_config.type, "")
 
 
-def adapter_for_server(
-    server_config: ServerConfig, emby_sizes: frozenset[tuple[int, int]] = frozenset()
-) -> OutputAdapter | None:
+def adapter_for_server(server_config: ServerConfig) -> OutputAdapter | None:
     """Construct the right :class:`OutputAdapter` for a server's settings.
 
     Args:
         server_config: The server's settings.
-        emby_sizes: ``(width, interval)`` of every Emby sidecar server, for an Emby adapter that publishes.
 
     Returns:
         The adapter, or ``None`` (with a warning) when the format is unknown, so the caller can skip that server
@@ -44,7 +41,6 @@ def adapter_for_server(
     """
     output = server_config.output or {}
     name = adapter_name(server_config)
-    width = resolve_preview_width(output)
     frame_interval = resolve_frame_interval()
 
     if name == "plex_bundle":
@@ -53,13 +49,12 @@ def adapter_for_server(
             plex_config_folder=str(output.get("plex_config_folder") or ""), frame_interval=frame_interval
         )
     if name == "emby_sidecar":
-        return EmbyBifAdapter(width=width, frame_interval=frame_interval, keep_sizes=emby_sizes)
+        return EmbyBifAdapter(frame_interval=frame_interval)
     if name == "jellyfin_trickplay":
         # ``save_with_media`` defaults true (the media-adjacent layout). When false, ``jellyfin_config_folder`` is
         # this container's RW mount of the Jellyfin config dir; the adapter then publishes into the off-media data
         # folder and needs the item GUID first.
         return JellyfinTrickplayAdapter(
-            width=width,
             save_with_media=bool(output.get("save_with_media", True)),
             jellyfin_config_folder=(str(output.get("jellyfin_config_folder") or "") or None),
         )
