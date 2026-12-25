@@ -96,9 +96,15 @@ Plex has no way to send a header, so the `token` query parameter is required the
 | Source | Where to add the webhook |
 |---|---|
 | Plex | Server settings → Webhooks → Add webhook (needs Plex Pass) |
-| Emby | Server settings → Notifications → Webhooks (needs Emby Premiere) |
+| Emby | [Your user's preferences → Notifications](#emby-webhook) (needs Emby Premiere) |
 | Jellyfin | Install the Jellyfin Webhook plugin, then Plugins → Webhook |
 | Sonarr / Radarr | Settings → Connect → +Webhook |
+
+### Add the webhook in Emby <a id="emby-webhook"></a>
+
+In Emby's settings, under your user's **Preferences**, open **Notifications**, click **Add Notification** and choose **Webhooks**. In Emby 4.7 and older, open the server dashboard's **Webhooks** page and click **Add Webhook**.
+
+Paste the URL above and tick **New Media Added** under **Events**. Webhooks are built into Emby, so there is no plugin to install.
 
 To check an Emby or Jellyfin webhook, open **Servers → Edit → Webhook & Scanner**. The card says **Working** once a webhook from that server arrives (Emby's **Test** button counts), or **Rejected** with the reason, such as a wrong secret.
 

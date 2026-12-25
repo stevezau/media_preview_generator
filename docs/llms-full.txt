@@ -884,7 +884,7 @@ A small `.bif.meta` file next to it records the source file's size and modificat
 
 ## Triggers for Emby
 
-- Emby webhooks (needs Emby Premiere). Go to **Dashboard → Webhooks → Add Webhook**, point it at `https://<this-app>/api/webhooks/incoming?token=<webhook secret>` and tick **Library → New Media Added**.
+- Emby webhooks (needs Emby Premiere). Follow [Add the webhook in Emby](https://mediapreviewgenerator.dev/multi-server/#emby-webhook).
 - Sonarr and Radarr. No Premiere needed. See [Previews as soon as Sonarr or Radarr imports a file](https://mediapreviewgenerator.dev/sonarr-radarr-preview-thumbnails/).
 - A Recently added schedule (**Automation → Schedules**). No Premiere needed. It polls Emby for items added within a lookback window ([details](https://mediapreviewgenerator.dev/guides/#option-b--recently-added-scanner-universal)).
 - **Start new job** or **Process a file or folder** on the Dashboard, for a full library or one-off regeneration.
@@ -3643,9 +3643,15 @@ Plex has no way to send a header, so the `token` query parameter is required the
 | Source | Where to add the webhook |
 |---|---|
 | Plex | Server settings → Webhooks → Add webhook (needs Plex Pass) |
-| Emby | Server settings → Notifications → Webhooks (needs Emby Premiere) |
+| Emby | [Your user's preferences → Notifications](https://mediapreviewgenerator.dev/multi-server/#emby-webhook) (needs Emby Premiere) |
 | Jellyfin | Install the Jellyfin Webhook plugin, then Plugins → Webhook |
 | Sonarr / Radarr | Settings → Connect → +Webhook |
+
+### Add the webhook in Emby
+
+In Emby's settings, under your user's **Preferences**, open **Notifications**, click **Add Notification** and choose **Webhooks**. In Emby 4.7 and older, open the server dashboard's **Webhooks** page and click **Add Webhook**.
+
+Paste the URL above and tick **New Media Added** under **Events**. Webhooks are built into Emby, so there is no plugin to install.
 
 To check an Emby or Jellyfin webhook, open **Servers → Edit → Webhook & Scanner**. The card says **Working** once a webhook from that server arrives (Emby's **Test** button counts), or **Rejected** with the reason, such as a wrong secret.
 

@@ -32,7 +32,7 @@ A small `.bif.meta` file next to it records the source file's size and modificat
 
 ## Triggers for Emby
 
-- Emby webhooks (needs Emby Premiere). Go to **Dashboard → Webhooks → Add Webhook**, point it at `https://<this-app>/api/webhooks/incoming?token=<webhook secret>` and tick **Library → New Media Added**.
+- Emby webhooks (needs Emby Premiere). Follow [Add the webhook in Emby](multi-server.md#emby-webhook).
 - Sonarr and Radarr. No Premiere needed. See [Previews as soon as Sonarr or Radarr imports a file](sonarr-radarr-preview-thumbnails.md).
 - A Recently added schedule (**Automation → Schedules**). No Premiere needed. It polls Emby for items added within a lookback window ([details](guides.md#option-b--recently-added-scanner-universal)).
 - **Start new job** or **Process a file or folder** on the Dashboard, for a full library or one-off regeneration.
