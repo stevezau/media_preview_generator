@@ -241,12 +241,12 @@ html[data-bs-theme="light"] .ov-vtag-jellyfin { color: #1c55bd; }
 .toast-container .toast-body { padding: 2px 12px 12px 12px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .toast-container .toast.hide { display: none; }
 /* Errors stay until closed, so while a dialog is open the stack moves to the top, clear of its footer buttons. */
-body.modal-open .toast-container { top: 64px; bottom: auto !important; }
+body.modal-open .toast-container { top: calc(var(--navbar-h) + 8px); bottom: auto !important; }
 @media (max-width: 639.98px) {
     .toast-container { width: 100%; padding: 8px !important; bottom: env(safe-area-inset-bottom) !important; }
     body.modal-open .toast-container { top: 0; }
 }
-@media (prefers-reduced-motion: reduce) { .ov-modal .modal-dialog, .toast { transition: none; } .ov-skel { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .ov-modal .modal-dialog, .toast { transition: none; } }
 
 /* ---- job details ---- */
 #logsModal .modal-dialog { max-width: 1120px; }

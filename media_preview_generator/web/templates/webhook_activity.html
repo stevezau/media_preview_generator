@@ -30,11 +30,11 @@
                 <input type="search" id="historySearch" placeholder="Search title or file" aria-label="Title or file">
             </div>
             <div class="dropdown">
-                <button type="button" class="wh-fbtn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Filter by source">Source: <b id="historySourceLabel">All</b> <i class="bi bi-chevron-down"></i></button>
+                <button type="button" class="wh-fbtn" data-bs-toggle="dropdown" aria-expanded="false">Source: <b id="historySourceLabel">All</b> <i class="bi bi-chevron-down" aria-hidden="true"></i><span class="visually-hidden">, filter by source</span></button>
                 <div class="dropdown-menu wh-menu" id="historySourceMenu"></div>
             </div>
             <div class="dropdown">
-                <button type="button" class="wh-fbtn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Filter by server">Server: <b id="historyServerLabel">All</b> <i class="bi bi-chevron-down"></i></button>
+                <button type="button" class="wh-fbtn" data-bs-toggle="dropdown" aria-expanded="false">Server: <b id="historyServerLabel">All</b> <i class="bi bi-chevron-down" aria-hidden="true"></i><span class="visually-hidden">, filter by server</span></button>
                 <div class="dropdown-menu wh-menu" id="historyServerMenu"></div>
             </div>
             <button type="reset" class="wh-reset d-none" id="historyReset">Reset filters</button>
@@ -99,8 +99,6 @@
 // Webhook activity history viewer. Relocated verbatim from the Automation
 // page's Triggers tab; relies on the global helpers from app.js (apiGet,
 // apiDelete, escapeHtml, showToast, appConfirm).
-// Events before this date predate per-event server attribution.
-const HISTORY_SERVER_FIELD_SINCE = new Date('2026-04-29').getTime();
 let allHistoryEvents = [];
 let filteredHistoryEvents = [];
 let historyPage = 1;
@@ -128,14 +126,13 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 
 function historyServerKey(evt) {
-    return evt.server_id || evt.server_name || (evt.server_type ? evt.server_type :
-        (new Date(evt.timestamp).getTime() < HISTORY_SERVER_FIELD_SINCE ? '__unknown' : '__all'));
+    return evt.server_id || evt.server_name || evt.server_type || '__unknown';
 }
 
 function populateHistoryFilters() {
-    [['historySource', evt => evt.source, evt => evt.source],
+    [['historySource', evt => evt.source, evt => historySourceInfo(evt.source)[0]],
      ['historyStatus', evt => evt.status, evt => evt.status.replaceAll('_', ' ')],
-     ['historyServer', historyServerKey, evt => evt.server_name || evt.server_type || (historyServerKey(evt) === '__unknown' ? 'Server not recorded' : 'All servers')]
+     ['historyServer', historyServerKey, evt => historyServerName(evt) || 'Not recorded']
     ].forEach(([id, key, label]) => {
         const select = document.getElementById(id);
         const value = select.value;
@@ -145,6 +142,27 @@ function populateHistoryFilters() {
         Array.from(choices).sort((a, b) => a[1].localeCompare(b[1])).forEach(([value, label]) => select.add(new Option(label, value)));
         if (choices.has(value)) select.value = value;
     });
+}
+
+// Name and icon of every source a webhook is recorded under, for the table, the menus and their buttons.
+const HISTORY_SOURCES = {
+    radarr: ['Radarr', 'film'],
+    sonarr: ['Sonarr', 'tv'],
+    sportarr: ['Sportarr', 'trophy'],
+    plex: ['Plex', 'play-btn'],
+    emby: ['Emby', 'play-btn'],
+    jellyfin: ['Jellyfin', 'play-btn'],
+    custom: ['Custom', 'code-slash'],
+    path: ['File path', 'file-earmark-play']
+};
+
+function historySourceInfo(source) {
+    return HISTORY_SOURCES[source] || [source || 'Unknown', 'code-slash'];
+}
+
+// The server's own name, or its type when the event has only that. '' for an event without a server.
+function historyServerName(evt) {
+    return evt.server_name || (evt.server_type ? historySourceInfo(evt.server_type)[0] : '');
 }
 
 const HISTORY_STATUS_LABELS = {
@@ -265,14 +283,10 @@ function renderHistoryPage() {
         const idx = start + localIdx;
         const tr = document.createElement('tr');
         tr.id = 'history-row-' + idx;
-        const time = new Date(evt.timestamp);
-        const relative = timeAgo(time);
 
-        const sourceBadgeMap = {radarr: 'Radarr', sonarr: 'Sonarr', sportarr: 'Sportarr', tdarr: 'Tdarr', custom: 'Custom', plex: 'Plex', emby: 'Emby', jellyfin: 'Jellyfin', recently_added: 'Recently Added'};
-        const sourceIcons = {radarr: 'film', sonarr: 'tv', sportarr: 'trophy', tdarr: 'arrow-repeat', plex: 'play-btn', emby: 'play-btn', jellyfin: 'play-btn', recently_added: 'clock-history'};
-        const sourceBadgeClass = sourceBadgeMap[evt.source] ? evt.source : 'custom';
-        const sourceBadgeLabel = sourceBadgeMap[evt.source] || evt.source;
-        const sourceBadge = '<span class="source-badge ' + sourceBadgeClass + '"><i class="bi bi-' + (sourceIcons[evt.source] || 'code-slash') + '"></i>' + escapeHtml(sourceBadgeLabel || 'Unknown') + '</span>';
+        const [sourceName, sourceIcon] = historySourceInfo(evt.source);
+        const sourceClass = HISTORY_SOURCES[evt.source] ? evt.source : 'custom';
+        const sourceBadge = '<span class="source-badge ' + sourceClass + '"><i class="bi bi-' + sourceIcon + '"></i>' + escapeHtml(sourceName) + '</span>';
 
         const statusClass = evt.status || 'ignored';
         const statusLabel = HISTORY_STATUS_LABELS[evt.status] || evt.status;
@@ -287,32 +301,16 @@ function renderHistoryPage() {
         const titleCell = '<div class="wh-title' + (hasFiles ? ' has-files' : '') + '"' + (hasFiles ? ' onclick="toggleHistoryFiles(' + idx + ')"' : '') + '>' +
             '<span class="wh-exp-slot">' + expander + '</span><span class="wh-name">' + escapeHtml(evt.title || '-') + '</span></div>';
 
-        // Per-server cell. Three states:
-        //   * server_name/server_type set → neutral pill with the name
-        //   * pre-existing entry from before the column existed → "—"
-        //     with a tooltip explaining
-        //   * deliberately fan-out webhook (no server_id query param) →
-        //     "All" with a tooltip
-        const hasServerData = !!(evt.server_name || evt.server_type);
-        let serverCell;
-        if (hasServerData) {
-            const stype = (evt.server_type || '').toLowerCase();
-            const label = evt.server_name || stype.toUpperCase() || 'Server';
-            // A server named after its own source ("Plex" on a Plex event) repeats the source chip.
-            serverCell = label.toLowerCase() === String(sourceBadgeLabel).toLowerCase() ? '' : '<span class="pill">' + escapeHtml(label) + '</span>';
-        } else if (evt.timestamp && new Date(evt.timestamp).getTime() < HISTORY_SERVER_FIELD_SINCE) {
-            // Entries from before per-server attribution existed: em-dash rather than the misleading "All".
-            serverCell = '<span class="wh-faint" title="Older webhook: the server was not recorded.">—</span>';
-        } else {
-            // Fan-out webhook (no ?server_id=): "All" is the default, so the cell stays empty.
-            serverCell = '';
-        }
+        // A server named after its own source ("Plex" on a Plex event) repeats the source chip.
+        const serverName = historyServerName(evt);
+        const serverCell = serverName && serverName.toLowerCase() !== sourceName.toLowerCase()
+            ? '<span class="pill">' + escapeHtml(serverName) + '</span>' : '';
 
-        // Each file logs a Queued row and then a Triggered row; fading the Queued one stops the pair reading as
-        // a duplicate.
+        // A file in a debounce batch logs a queued row and later a triggered one; fading the first stops the pair
+        // reading as a duplicate.
         tr.className = 'wh-row' + (evt.status === 'queued' ? ' faded' : '');
         tr.innerHTML =
-            '<td class="wh-time" title="' + escapeHtml(time.toLocaleString()) + '">' + escapeHtml(relative) + '</td>' +
+            '<td class="wh-time">' + formatRelativeTime(evt.timestamp) + '</td>' +
             '<td class="wh-src">' + sourceBadge + '</td>' +
             '<td class="wh-srv">' + serverCell + '</td>' +
             '<td class="wh-title-cell">' + titleCell + '</td>' +
@@ -429,17 +427,6 @@ async function clearHistory() {
     } catch (e) {
         showFailure('clear webhook activity', e);
     }
-}
-
-function timeAgo(date) {
-    const seconds = Math.floor((new Date() - date) / 1000);
-    if (seconds < 60) return 'just now';
-    const minutes = Math.floor(seconds / 60);
-    if (minutes < 60) return minutes + 'm ago';
-    const hours = Math.floor(minutes / 60);
-    if (hours < 24) return hours + 'h ago';
-    const days = Math.floor(hours / 24);
-    return days + 'd ago';
 }
 </script>
 {% endblock %}

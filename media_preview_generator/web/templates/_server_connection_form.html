@@ -119,11 +119,11 @@
             <label class="sm-lab" for="authApiKey">API key
                 <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Create one in the Emby or Jellyfin admin dashboard under API Keys, then paste it here."><i class="bi bi-info-circle"></i></button>
             </label>
-            <div class="input-group">
+            <div class="input-group has-validation">
                 <input type="password" id="authApiKey" class="form-control font-monospace" autocomplete="off">
                 <button type="button" class="btn btn-outline-secondary" id="authApiKeyShow" title="Show or hide" aria-label="Show or hide API key"><i class="bi bi-eye"></i></button>
+                <div class="invalid-feedback">Enter the API key.</div>
             </div>
-            <div class="invalid-feedback">Enter the API key.</div>
         </div>
     </div>
     <div id="auth-fields-quick-connect" class="d-none">
@@ -195,6 +195,7 @@
 <!-- Test result -->
 <div id="step-result" class="server-step sm-step d-none">
     <div id="connectResult" class="sm-res" role="status"></div>
+    <div id="saveFormError" class="sm-warnline bad d-none" role="alert"></div>
     <div class="sm-actions">
         <button type="button" class="btn btn-outline-secondary" id="step-result-back"><i class="bi bi-arrow-left me-1"></i>Edit</button>
         <button type="button" class="btn btn-primary" id="step-result-save">

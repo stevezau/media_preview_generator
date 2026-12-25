@@ -46,9 +46,7 @@
                     </div>
                 </div>
 
-                {# step-connect + step-result extracted to a shared partial so
-                   the setup wizard can render the exact same form inline (no
-                   modal overlay) when the user picks Emby/Jellyfin. #}
+                {# A shared partial: the setup wizard renders the same form inline for Emby and Jellyfin. #}
                 {% include "_server_connection_form.html" %}
             </div>
         </div>

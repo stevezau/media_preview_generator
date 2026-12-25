@@ -8,7 +8,7 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
     display: flex;
     flex-direction: column;
     gap: 14px;
-    height: calc(100vh - 56px); /* below navbar */
+    height: calc(100vh - var(--navbar-h));
     min-height: 560px;
     padding: 24px 0 16px;
     overflow: hidden;
@@ -123,6 +123,7 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
 .log-source-heading { margin: 1rem 0 .25rem; padding: 6px 16px 2px; color: var(--log-faint); font: 600 11px var(--bs-font-sans-serif); letter-spacing: .06em; text-transform: uppercase; }
 
 #loadOlderBtn { display: none; margin: 6px auto; color: var(--log-muted); }
+.log-oldest { margin: 6px 0; text-align: center; color: var(--log-faint); font-family: var(--bs-font-sans-serif); }
 #logContainer .log-state { display: grid; justify-items: center; gap: 6px; padding: 48px 20px; text-align: center; color: var(--log-faint); font-family: var(--bs-font-sans-serif); }
 #logContainer .log-state[hidden] { display: none; }
 #logContainer .log-state b { color: var(--log-text); font-size: 15px; }
@@ -143,7 +144,7 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
 .log-nav-btn:hover { color: #fff; }
 
 @media (max-width: 767.98px) {
-    .log-page { height: calc(100dvh - 56px); padding: 16px 0 12px; }
+    .log-page { height: calc(100dvh - var(--navbar-h)); padding: 16px 0 12px; }
     .log-heading .page-subtitle { font-size: .875rem; }
     .log-seg { width: 100%; }
     .log-seg button { flex: 1; }
@@ -157,7 +158,6 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
 }
 /* A near-black slab on the light page is the harshest jump in the app; use a softened slate terminal instead. */
 html[data-bs-theme="light"] #logContainer { --log-bg: #1e293b; --log-text: #cbd5e1; --log-faint: #94a3b8; --log-muted: #cbd5e1; }
-@media (prefers-reduced-motion: reduce) { #liveIndicator .live-dot { animation: none; } }
 
 @media (pointer: coarse) {
     .log-search input { height: 44px; padding-right: 100px; }

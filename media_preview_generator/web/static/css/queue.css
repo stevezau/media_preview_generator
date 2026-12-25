@@ -1,6 +1,5 @@
 /* Dashboard job queue: header, status tabs + filters, table, row expander, footer. */
 .dashboard-layout .dash-queue-head { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; min-height: 52px; }
-.dashboard-layout .dash-queue-head .flex-fill { flex: 1 1 0; }
 .dashboard-layout .dash-queue-head small { text-transform: none; letter-spacing: normal; font-weight: 400; font-size: 12px; color: var(--faint); margin-left: .5rem; }
 .dashboard-layout .dash-queue-head small:empty { display: none; }
 .dashboard-layout .dash-queue-head .dropdown-toggle::after { margin-left: .125rem; }
@@ -65,9 +64,16 @@
 .dashboard-layout .jobs-table th:nth-child(6) { width: 14%; }
 .dashboard-layout .jobs-table th:nth-child(7) { width: 100px; }
 .dashboard-layout .jobs-table th:nth-child(8) { width: 124px; }
-.dashboard-layout .jobs-table tbody .job-row > td { padding: 11px 14px; vertical-align: middle; border-bottom: 1px solid var(--line); background: transparent; overflow-wrap: anywhere; }
+.dashboard-layout .jobs-table tbody .job-row > td { padding: 11px 14px; vertical-align: middle; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+/* The tint is on the row, so it also fills the gaps between the areas of a stacked row. */
 .dashboard-layout .jobs-table tbody .job-row { transition: background-color .14s ease-out; }
-.dashboard-layout .jobs-table tbody .job-row:hover > td { background: var(--inset); }
+.dashboard-layout .jobs-table tbody .job-row:hover { background: var(--inset); }
+/* Shows which row the "webhooks waiting" chip scrolled to. */
+.queue-row-flash { animation: queueRowFlash 1.4s ease-out; }
+@keyframes queueRowFlash {
+    0% { background-color: rgba(255, 193, 7, 0.35); }
+    100% { background-color: transparent; }
+}
 /* Cells hug the ID so the row expander sits next to it; the freed width goes to the Job column. */
 @media (min-width: 1200px) {
     .dashboard-layout .jobs-table thead th:nth-child(1), .dashboard-layout .jobs-table tbody .job-row > td.queue-select { padding-right: 0; }
@@ -107,22 +113,16 @@
 .dashboard-layout .queue-fail-note::before { content: '·'; margin-right: 6px; color: var(--faint); font-weight: 400; }
 
 /* Status pill (icon + word; Running pulses) */
-.dashboard-layout #jobQueue .status-dot { gap: 6px; padding: 0 10px; height: 24px; max-width: 100%; overflow: hidden; white-space: nowrap; font-size: 12px; font-weight: 600; }
-.dashboard-layout #jobQueue .status-dot .status-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.dashboard-layout #jobQueue .status-dot > .bi, .dashboard-layout #jobQueue .status-dot > .dot { flex: none; }
+.dashboard-layout .queue-status .status-dot { overflow: hidden; }
+.dashboard-layout .queue-status .status-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dashboard-layout .queue-status .status-dot > .bi { flex: none; font-size: 12px; }
 .dashboard-layout .queue-status > * { max-width: 100%; }
-.dashboard-layout #jobQueue .status-dot::before { content: none; }
-.dashboard-layout #jobQueue .status-dot .bi { font-size: 12px; }
-.dashboard-layout .queue-status .status-dot.pill { color: var(--muted); }
-.dashboard-layout .queue-status .status-dot.pill.ok { color: var(--ok); }
-.dashboard-layout .queue-status .status-dot.pill.bad { color: var(--bad); }
-.dashboard-layout .queue-status .status-dot.pill.run { color: var(--run); }
-.dashboard-layout .queue-status .status-dot.pill.warn { color: var(--warn); }
 
 /* Priority: borderless; a tint appears only on hover, focus or while the menu is open */
 .dashboard-layout .priority-btn, .dashboard-layout .priority-readonly { display: inline-flex; max-width: 100%; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border: 0; border-radius: var(--radius-ctl); background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; box-shadow: none; white-space: nowrap; }
 .dashboard-layout .priority-readonly { padding-left: 0; }
-.dashboard-layout .priority-btn { cursor: pointer; transition: background-color .16s ease-out; }
+/* One width for High, Normal and Low, so changing a priority moves nothing. */
+.dashboard-layout .priority-btn { min-width: 76px; cursor: pointer; transition: background-color .16s ease-out; }
 .dashboard-layout .priority-btn:hover, .dashboard-layout .priority-btn:focus-visible, .dashboard-layout .priority-btn.show, .dashboard-layout .priority-btn[aria-expanded="true"] { background: var(--inset); }
 .dashboard-layout .priority-btn .caret { font-size: 10px; opacity: .7; }
 .dashboard-layout .priority-2 { color: var(--accent-text); }
@@ -220,7 +220,6 @@
 /* Footer: per-page select, range, pagination with an amber active page */
 .dashboard-layout .queue-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px 18px; background: transparent; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
 .dashboard-layout .queue-foot.d-none { display: none !important; }
-.dashboard-layout .queue-foot .flex-fill { flex: 1 1 0; }
 .dashboard-layout .queue-foot .form-select { width: auto; height: 32px; padding-top: 0; padding-bottom: 0; border-radius: var(--radius-ctl); }
 .dashboard-layout .pagination { gap: 4px; --bs-pagination-bg: transparent; --bs-pagination-border-color: var(--line); --bs-pagination-color: var(--muted); --bs-pagination-hover-bg: var(--inset); --bs-pagination-hover-color: var(--bs-body-color); --bs-pagination-hover-border-color: var(--line-strong); --bs-pagination-active-bg: var(--accent); --bs-pagination-active-border-color: var(--accent); --bs-pagination-active-color: var(--accent-ink); --bs-pagination-disabled-bg: transparent; --bs-pagination-disabled-border-color: var(--line); --bs-pagination-focus-box-shadow: none; }
 .dashboard-layout .pagination .page-link { min-width: 32px; height: 32px; display: grid; place-items: center; padding: 0 8px; border-radius: var(--radius-ctl) !important; font-weight: 600; }
@@ -231,17 +230,15 @@
     .dashboard-layout .job-expanded-content { padding-left: 18px; }
 }
 /* Below 1200px (where the navbar also folds) each job becomes a stacked card (title / status + priority / progress + actions / id + created) so no
- * column is ever cut off; the table keeps its columns above that. style.css only stacks below 576px and hides ID,
- * Priority and terminal progress there, so every cell is re-placed here with higher specificity. A collapsed detail
- * row keeps d-none. Every area is its own grid cell, so nothing can overlap whatever the content. */
+ * column is ever cut off; the table keeps its columns above that. A collapsed detail row keeps d-none. Every area is
+ * its own grid cell, so nothing can overlap whatever the content. */
 @media (max-width: 1199.98px) {
     .dashboard-layout .queue-table-wrap { overflow-x: visible; }
     .dashboard-layout .jobs-table { display: block; min-width: 0; table-layout: auto; }
     .dashboard-layout .jobs-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .dashboard-layout .jobs-table tbody { display: block; }
-    .dashboard-layout .jobs-table tbody tr.job-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "job job" "status priority" "progress actions" "id created"; gap: 8px 12px; align-items: center; margin: 0; padding: 12px; border: 0; border-bottom: 1px solid var(--line); }
-    .dashboard-layout .jobs-table tbody tr.job-row > td { display: block !important; min-width: 0; padding: 0; border: 0 !important; line-height: 1.45; }
-    .dashboard-layout .jobs-table tbody tr.job-row { position: relative; }
+    .dashboard-layout .jobs-table tbody tr.job-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "job job" "status priority" "progress actions" "id created"; gap: 8px 12px; align-items: center; padding: 12px; border: 0; border-bottom: 1px solid var(--line); }
+    .dashboard-layout .jobs-table tbody tr.job-row > td { display: block; min-width: 0; padding: 0; border: 0; line-height: 1.45; }
     .dashboard-layout .jobs-table tbody tr.job-row > td.queue-select { position: absolute; top: 14px; right: 12px; z-index: 1; }
     .dashboard-layout .jobs-table tbody tr.job-row > td.queue-job { grid-area: job; padding-right: 32px; }
     .dashboard-layout .jobs-table tbody tr.job-row > td.queue-status { grid-area: status; }

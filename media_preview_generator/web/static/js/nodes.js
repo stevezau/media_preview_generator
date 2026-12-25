@@ -18,28 +18,14 @@
     const $$ = (sel, el) => Array.from((el || document).querySelectorAll(sel));
     const esc = (value) => escapeHtml(value == null ? '' : String(value));
 
-    async function api(method, url, body) {
-        const opts = { method };
-        if (body !== undefined) {
-            opts.headers = { 'Content-Type': 'application/json' };
-            opts.body = JSON.stringify(body);
-        }
-        let r;
-        try {
-            r = await fetch(url, opts);
-        } catch (_) {
-            return { ok: false, status: 0, data: { error: 'Network error' } };
-        }
-        let data = null;
-        try { data = await r.json(); } catch (_) { /* non-JSON */ }
-        return { ok: r.ok, status: r.status, data };
-    }
+    const api = window.MPGShared.requestJson;
+    const { infoIcon, health } = window.MPGShared;
 
     function errorText(r, fallback) {
         const error = r.data && r.data.error;
         if (typeof error === 'string' && error) return error;
         if (error && typeof error === 'object' && error.message) return error.message;
-        return r.status ? `${fallback} (HTTP ${r.status})` : `${fallback} (no answer from this app)`;
+        return `${fallback} (HTTP ${r.status})`;
     }
 
     // Disabling the focused button drops focus to <body>, outside the dialog, where Esc and Tab no longer reach it;
@@ -55,16 +41,12 @@
     }
 
     function initTooltips(scope) {
-        if (typeof window._initBootstrapTooltips === 'function') window._initBootstrapTooltips(scope);
+        window._initBootstrapTooltips(scope);
     }
 
     // A tooltip open on an element that is about to be replaced would otherwise stay on screen.
     function disposeTooltips(scope) {
-        if (scope && typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(scope);
-    }
-
-    function infoIcon(title) {
-        return `<button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${esc(title)}"><i class="bi bi-info-circle"></i></button>`;
+        if (scope) _disposeBootstrapTooltips(scope);
     }
 
     function pill(tone, text, extra) {
@@ -221,7 +203,7 @@
 
     // ---------- list ---------------------------------------------------------------------------------------------
 
-    const page = { nodes: [], thisApp: null, appVersion: '', loaded: false, timer: null, loading: false, checking: false, openId: null };
+    const page = { nodes: [], thisApp: null, appVersion: '', loaded: false, timer: null, loading: false, checking: false, openId: null, writes: 0 };
 
     function nodeIcon(node) {
         if (isWindows(node)) return 'bi-windows';
@@ -366,7 +348,13 @@
     async function loadNodes() {
         if (page.loading) return null;
         page.loading = true;
-        const r = await api('GET', '/api/nodes');
+        let r;
+        let writes;
+        // An answer asked for before a save or removal here is the old list: it is read again.
+        do {
+            writes = page.writes;
+            r = await api('GET', '/api/nodes');
+        } while (r.ok && writes !== page.writes);
         page.loading = false;
         if (!r.ok) {
             // A failed poll keeps the list already on screen; only the first load shows the error.
@@ -395,6 +383,13 @@
         const at = page.nodes.findIndex((n) => String(n.id) === String(row.id));
         if (at >= 0) page.nodes[at] = row;
         else page.nodes.push(row);
+        page.writes++;
+        renderList();
+    }
+
+    function dropNode(id) {
+        page.nodes = page.nodes.filter((n) => String(n.id) !== String(id));
+        page.writes++;
         renderList();
     }
 
@@ -404,6 +399,7 @@
         btn.disabled = true;
         btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Checking…';
         const r = await api('POST', '/api/nodes/check');
+        if (!r.ok) showFailure('check the nodes', errorText(r, 'The check did not start'));
         // Only reads begun after the request say whether its checks are done (a poll already under way doesn't).
         let rows = r.ok && r.data && Array.isArray(r.data.nodes) ? r.data.nodes : [];
         const until = Date.now() + CHECK_WAIT_MS;
@@ -490,6 +486,9 @@
         const results = $('.nd-map-results', root);
         const errorLine = $('.nd-map-error', root);
         let lastLibraries = [];
+        // Bumped whenever the rows are replaced (another node, or another opening): a test still under way then
+        // answers about rows that are gone.
+        let generation = 0;
 
         function changed() {
             if (typeof onChange === 'function') onChange();
@@ -529,7 +528,17 @@
             });
         }
 
+        function testButton(testing) {
+            const btn = $('.nd-test', root);
+            btn.disabled = testing;
+            btn.innerHTML = testing
+                ? '<span class="spinner-border spinner-border-sm me-1"></span>Testing…'
+                : '<i class="bi bi-play-fill me-1"></i>Test access';
+        }
+
         function set(mappings) {
+            generation++;
+            testButton(false);
             rows.innerHTML = '';
             results.innerHTML = '';
             errorLine.classList.add('d-none');
@@ -711,25 +720,24 @@
         async function test() {
             const mappings = read();
             if (mappings === null) return;
-            const btn = $('.nd-test', root);
-            btn.disabled = true;
-            btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Testing…';
+            const asked = generation;
+            testButton(true);
             results.innerHTML = '';
-            try {
-                const id = await getNodeId();
-                if (!id) return;
-                const r = await api('POST', `/api/nodes/${encodeURIComponent(id)}/test-access`, { path_mappings: mappings });
-                if (!r.ok) {
-                    showError(errorText(r, "Couldn't test access"));
-                    return;
-                }
-                showError('');
-                renderResults(Array.isArray(r.data && r.data.libraries) ? r.data.libraries : [], r.data && r.data.media_setup);
-                if (onTested) onTested();
-            } finally {
-                enable(btn);
-                btn.innerHTML = '<i class="bi bi-play-fill me-1"></i>Test access';
+            const id = await getNodeId();
+            const r = id
+                ? await api('POST', `/api/nodes/${encodeURIComponent(id)}/test-access`, { path_mappings: mappings })
+                : null;
+            if (asked !== generation) return;
+            testButton(false);
+            enable($('.nd-test', root));
+            if (!r) return;
+            if (!r.ok) {
+                showError(errorText(r, "Couldn't test access"));
+                return;
             }
+            showError('');
+            renderResults(Array.isArray(r.data && r.data.libraries) ? r.data.libraries : [], r.data && r.data.media_setup);
+            if (onTested) onTested();
         }
 
         $('.nd-add-row', root).addEventListener('click', () => { addRow(); changed(); });
@@ -758,8 +766,10 @@
 
     // ---------- Add node -----------------------------------------------------------------------------------------
 
-    // finished: step 2 was saved with Finish; closing it any other way still keeps its rows.
-    const add = { probe: null, node: null, editor: null, finished: false };
+    // finished: step 2 was saved with Finish; closing it any other way still keeps its rows. opening / probing: bumped
+    // when the dialog opens or closes / when the address or key changes, so a late answer knows it is out of date.
+    // finishing: Finish's save is under way, so closing the dialog must not send the same rows a second time.
+    const add = { probe: null, node: null, editor: null, finished: false, finishing: false, opening: 0, probing: 0 };
 
     const CONNECT_FAILED = "Couldn't connect to the node.";
 
@@ -862,10 +872,20 @@
         $('#addNodeFootMsg').textContent = step === 2 ? 'The node is saved. You can set this later on its Media tab.' : '';
     }
 
+    function endProbe() {
+        add.probing++;
+        const btn = $('#addNodeConnect');
+        btn.disabled = false;
+        btn.innerHTML = '<i class="bi bi-plug me-1"></i>Connect';
+    }
+
     function openAdd() {
+        add.opening++;
+        endProbe();
+        ['#addNodeNext', '#addNodeFinish'].forEach((sel) => { $(sel).disabled = false; });
         add.probe = null;
         add.node = null;
-        add.finished = false;
+        add.finished = add.finishing = false;
         ['#addNodeName', '#addNodeUrl', '#addNodeKey'].forEach((sel) => {
             const el = $(sel);
             el.value = '';
@@ -881,6 +901,7 @@
 
     // Editing the address or key after connecting means the result shown is no longer about these values.
     function forgetProbe() {
+        endProbe();
         if (!add.probe) return;
         add.probe = null;
         $('#addNodeProbe').classList.add('d-none');
@@ -903,7 +924,9 @@
         const btn = $('#addNodeConnect');
         btn.disabled = true;
         btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Connecting…';
+        const probing = add.probing;
         const r = await api('POST', '/api/nodes/probe', { url, key });
+        if (probing !== add.probing) return;
         enable(btn);
         btn.innerHTML = '<i class="bi bi-plug me-1"></i>Connect';
         if (!r.ok || !r.data || r.data.ok === false || !r.data.info) {
@@ -951,23 +974,25 @@
         const body = { name, url, key: $('#addNodeKey').value.trim(), path_mappings: [] };
         const btn = $('#addNodeNext');
         btn.disabled = true;
+        const opening = add.opening;
+        const probe = add.probe;
         const r = await api('POST', '/api/nodes', body);
-        enable(btn);
+        const current = opening === add.opening;
+        if (current) enable(btn);
         if (!r.ok) {
-            if (r.status === 409) {
-                addError(alreadyAddedText(r.data && r.data.name));
-            } else {
-                addError(errorText(r, "Couldn't save the node"));
-            }
+            const reason = r.status === 409 ? alreadyAddedText(r.data && r.data.name) : errorText(r, "Couldn't save the node");
+            if (current) addError(reason);
+            else showFailure(`add the node ${name}`, reason);
+            return;
+        }
+        replaceNode(r.data);
+        // With the dialog closed there is no step 2: the node's Media tab suggests the folders.
+        if (!current || !infoRoles(probe).includes(ROLE_WORKER)) {
+            if (current) bootstrap.Modal.getOrCreateInstance($('#addNodeModal')).hide();
+            showToast('Node added', `${r.data.name || name} is set up.`, 'success');
             return;
         }
         add.node = r.data;
-        replaceNode(add.node);
-        if (!infoRoles(add.probe).includes(ROLE_WORKER)) {
-            bootstrap.Modal.getOrCreateInstance($('#addNodeModal')).hide();
-            if (typeof showToast === 'function') showToast('Node added', `${add.node.name || name} is set up.`, 'success');
-            return;
-        }
         const suggested = Array.isArray(add.node.path_mappings) && add.node.path_mappings.length
             ? add.node.path_mappings
             : (Array.isArray(add.probe.suggested_path_mappings) ? add.probe.suggested_path_mappings : []);
@@ -985,28 +1010,47 @@
         if (mappings === null) return;
         const btn = $('#addNodeFinish');
         btn.disabled = true;
-        const r = await api('PUT', `/api/nodes/${encodeURIComponent(add.node.id)}`, { path_mappings: mappings, edit_tag: add.node.edit_tag });
-        enable(btn);
+        const node = add.node;
+        const opening = add.opening;
+        add.finishing = true;
+        const r = await api('PUT', `/api/nodes/${encodeURIComponent(node.id)}`, { path_mappings: mappings, edit_tag: node.edit_tag });
+        const current = opening === add.opening;
+        if (current) {
+            add.finishing = false;
+            enable(btn);
+        }
         const errorEl = $('#addNodeSaveError');
         if (!r.ok) {
-            errorEl.textContent = errorText(r, "Couldn't save the mappings");
-            errorEl.classList.remove('d-none');
+            const reason = errorText(r, "Couldn't save the mappings");
+            if (current) {
+                errorEl.textContent = reason;
+                errorEl.classList.remove('d-none');
+            } else {
+                showFailure(`save the folder mappings for ${node.name || node.id}`, reason);
+            }
             return;
         }
+        replaceNode(r.data);
+        if (!current) return;
         errorEl.classList.add('d-none');
         add.finished = true;
-        replaceNode(r.data);
         bootstrap.Modal.getOrCreateInstance($('#addNodeModal')).hide();
-        if (typeof showToast === 'function') showToast('Node added', `${(r.data && r.data.name) || add.node.name} is set up.`, 'success');
+        showToast('Node added', `${(r.data && r.data.name) || node.name} is set up.`, 'success');
     }
 
     // Finish later (or Esc) in step 2: the rows shown there, suggested or typed, are saved so the Media tab has them.
     async function keepStep2Rows() {
-        if (add.finished || $('#addNodeStep2').classList.contains('d-none')) return;
+        if (add.finished || add.finishing || $('#addNodeStep2').classList.contains('d-none')) return;
         const rows = add.editor.read();
         if (!rows || !rows.length) return;
-        const r = await api('PUT', `/api/nodes/${encodeURIComponent(add.node.id)}`, { path_mappings: rows, edit_tag: add.node.edit_tag });
-        if (r.ok) replaceNode(r.data);
+        const node = add.node;
+        const r = await api('PUT', `/api/nodes/${encodeURIComponent(node.id)}`, { path_mappings: rows, edit_tag: node.edit_tag });
+        if (r.ok) {
+            replaceNode(r.data);
+            return;
+        }
+        showFailure(`save the folder mappings for ${node.name || node.id}`,
+            `${errorText(r, 'The save was refused').replace(/\.$/, '')}. The node is saved: add the folders on its Media tab.`);
     }
 
     // ---------- node dialog --------------------------------------------------------------------------------------
@@ -1016,8 +1060,9 @@
     // save left it); polls don't move it, so a save over another tab's change is refused, not applied on top.
     // rescanning: a Rescan GPUs is under way, so a poll leaves its button off. healthState: the node's state when
     // Setup Health was last read. editedField: the field last typed in, where Keep editing puts the cursor back.
+    // opening: bumped each time the dialog opens a node.
     const detail = {
-        editor: null, healthSeq: 0, healthStartedAt: 0, mapDirty: false, setDirty: false, discardOk: false, editTag: undefined,
+        editor: null, opening: 0, healthSeq: 0, healthStartedAt: 0, mapDirty: false, setDirty: false, discardOk: false, editTag: undefined,
         rescanning: false, healthState: undefined, editedField: null,
     };
 
@@ -1072,6 +1117,13 @@
 
     function openNodeObj() {
         return page.openId ? nodeById(page.openId) : null;
+    }
+
+    // Taken before a request, asked after it: whether the dialog is still the one the user started it from. When it
+    // isn't, the answer changes only the list, and a failure is a toast.
+    function thisOpening() {
+        const opening = detail.opening;
+        return () => opening === detail.opening && page.openId !== null;
     }
 
     function renderHeader(node) {
@@ -1173,8 +1225,14 @@
         // The stored key comes back masked; posting the mask back keeps it.
         $('#nodeSetKey').value = '****';
         $('#nodeSetEnabled').checked = node.enabled !== false;
-        $('#nodeSettingsResult').textContent = '';
+    }
+
+    // Result lines and busy buttons left by the node opened before.
+    function resetDialog() {
+        ['#nodeMediaResult', '#nodeSettingsResult', '#nodeRescanResult'].forEach((sel) => { $(sel).textContent = ''; });
         $('#nodeRemoveResult').classList.add('d-none');
+        ['#nodeSaveMappings', '#nodeSettingsSave', '#nodeRescanGpus'].forEach((sel) => { $(sel).disabled = false; });
+        detail.rescanning = false;
     }
 
     function showTab(tab) {
@@ -1186,6 +1244,8 @@
         const node = nodeById(id);
         if (!node) return;
         page.openId = String(node.id);
+        detail.opening++;
+        resetDialog();
         detail.editTag = node.edit_tag;
         detail.mapDirty = detail.setDirty = detail.discardOk = false;
         detail.editedField = null;
@@ -1196,7 +1256,6 @@
         $('#nodeTabMediaLi').classList.toggle('d-none', !isWorker(node));
         detail.editor.setName(node.name || node.id);
         detail.editor.set(node.path_mappings);
-        $('#nodeMediaResult').textContent = '';
         if (isWorker(node) && !(Array.isArray(node.path_mappings) && node.path_mappings.length)) suggestMappings(node.id);
         $('#nodeLog').textContent = '';
         $('#nodeHealthBody').innerHTML = '';
@@ -1213,8 +1272,9 @@
 
     // Not marked as an edit: closing without saving loses nothing, the same rows come back next time.
     async function suggestMappings(id) {
+        const current = thisOpening();
         const r = await api('GET', `/api/nodes/${encodeURIComponent(id)}/suggested-mappings`);
-        if (!r.ok || !r.data || page.openId !== String(id) || detail.mapDirty) return;
+        if (!r.ok || !r.data || !current() || detail.mapDirty) return;
         const rows = Array.isArray(r.data.path_mappings) ? r.data.path_mappings : [];
         if (rows.length) {
             detail.editor.set(rows);
@@ -1240,17 +1300,21 @@
         if (health || node.state !== detail.healthState) loadHealth();
     }
 
-    // The open node was removed in another tab: nothing in the dialog can be saved any more, so it closes and says why.
+    // A request found the node removed in another tab. If its dialog is open nothing in it can be saved any more,
+    // so it closes.
+    function nodeRemoved(id, name) {
+        if (page.openId === String(id)) {
+            page.openId = null;
+            detail.discardOk = true;
+            bootstrap.Modal.getOrCreateInstance($('#nodeModal')).hide();
+        }
+        dropNode(id);
+        showToast('Node removed', `${name} was removed in another tab.`, 'warning');
+    }
+
     function closeRemovedNode() {
         const id = page.openId;
-        if (!id) return;
-        const name = $('#nodeModalName').textContent || id;
-        page.openId = null;
-        page.nodes = page.nodes.filter((n) => String(n.id) !== String(id));
-        renderList();
-        detail.discardOk = true;
-        bootstrap.Modal.getOrCreateInstance($('#nodeModal')).hide();
-        if (typeof showToast === 'function') showToast('Node removed', `${name} was removed in another tab.`, 'warning');
+        if (id) nodeRemoved(id, $('#nodeModalName').textContent || id);
     }
 
     async function rescanGpus() {
@@ -1258,25 +1322,35 @@
         if (!node) return;
         const btn = $('#nodeRescanGpus');
         const result = $('#nodeRescanResult');
+        const current = thisOpening();
         detail.rescanning = true;
         btn.disabled = true;
         result.className = 'sm-tres';
         result.innerHTML = '<span class="sm-spin"></span>Checking the GPUs…';
         const r = await api('POST', `/api/nodes/${encodeURIComponent(node.id)}/rescan-gpus`);
-        detail.rescanning = false;
-        enable(btn);
+        const here = current();
+        if (here) {
+            detail.rescanning = false;
+            enable(btn);
+        }
         if (r.status === 404) {
-            closeRemovedNode();
+            nodeRemoved(node.id, node.name || node.id);
             return;
         }
         if (!r.ok) {
+            const reason = errorText(r, "Couldn't rescan the GPUs");
+            if (!here) {
+                showFailure(`rescan the GPUs of ${node.name || node.id}`, reason);
+                return;
+            }
             result.className = 'sm-tres bad';
-            result.textContent = errorText(r, "Couldn't rescan the GPUs");
+            result.textContent = reason;
             // A poll during the rescan may have found the node gone: its button goes off again.
             refreshOpenNode();
             return;
         }
         replaceNode(r.data);
+        if (!here) return;
         refreshOpenNode();
         // A GPU that failed its test can't take work, so it isn't counted as found.
         const all = gpus(r.data);
@@ -1295,19 +1369,27 @@
         const result = $('#nodeMediaResult');
         const btn = $('#nodeSaveMappings');
         btn.disabled = true;
+        const current = thisOpening();
         const r = await api('PUT', `/api/nodes/${encodeURIComponent(node.id)}`, { path_mappings: mappings, edit_tag: detail.editTag });
-        enable(btn);
+        const here = current();
+        if (here) enable(btn);
         if (r.status === 404) {
-            closeRemovedNode();
+            nodeRemoved(node.id, node.name || node.id);
             return;
         }
         if (!r.ok) {
+            const reason = errorText(r, "Couldn't save the mappings");
+            if (!here) {
+                showFailure(`save the folder mappings for ${node.name || node.id}`, reason);
+                return;
+            }
             result.className = 'sm-tres bad';
-            result.textContent = errorText(r, "Couldn't save the mappings");
+            result.textContent = reason;
             return;
         }
-        detail.editTag = r.data.edit_tag;
         replaceNode(r.data);
+        if (!here) return;
+        detail.editTag = r.data.edit_tag;
         refreshOpenNode();
         setMapDirty(false);
         result.className = 'sm-tres ok';
@@ -1339,6 +1421,19 @@
         };
         const btn = $('#nodeSettingsSave');
         btn.disabled = true;
+        // Both taken now: the dialog may show another node by the time the node has answered.
+        const current = thisOpening();
+        const editTag = detail.editTag;
+        const finish = () => { if (current()) enable(btn); };
+        const refuse = (reason) => {
+            finish();
+            if (!current()) {
+                showFailure(`save the settings for ${node.name || node.id}`, reason);
+                return;
+            }
+            result.className = 'sm-tres bad';
+            result.textContent = reason;
+        };
         // A new key or address is tried first: a key the node refuses is never saved (it used to show "Saved", then
         // "Key refused" on the next check). A node that doesn't answer may just be down, so that still saves.
         let unanswered = '';
@@ -1348,33 +1443,33 @@
             const probe = await api('POST', '/api/nodes/probe', { id: node.id, url: body.url, key: body.key });
             const error = probe.data && typeof probe.data.error === 'object' ? probe.data.error : null;
             if (probe.ok && probe.data && probe.data.ok === false && error && error.kind === 'auth') {
-                enable(btn);
-                keyEl.classList.add('is-invalid');
-                result.className = 'sm-tres bad';
-                result.textContent = `${probeErrorText(error)} Nothing was saved.`;
+                if (current()) keyEl.classList.add('is-invalid');
+                refuse(`${probeErrorText(error)} Nothing was saved.`);
                 return;
             }
             if (!probe.ok) {
-                enable(btn);
-                result.className = 'sm-tres bad';
-                result.textContent = errorText(probe, "Couldn't check the key");
+                refuse(errorText(probe, "Couldn't check the key"));
                 return;
             }
             if (probe.data && probe.data.ok === false) unanswered = probeErrorText(error || {});
         }
-        const r = await api('PUT', `/api/nodes/${encodeURIComponent(node.id)}`, { ...body, edit_tag: detail.editTag });
-        enable(btn);
+        const r = await api('PUT', `/api/nodes/${encodeURIComponent(node.id)}`, { ...body, edit_tag: editTag });
         if (r.status === 404) {
-            closeRemovedNode();
+            finish();
+            nodeRemoved(node.id, node.name || node.id);
             return;
         }
         if (!r.ok) {
-            result.className = 'sm-tres bad';
-            result.textContent = errorText(r, "Couldn't save the settings");
+            refuse(errorText(r, "Couldn't save the settings"));
+            return;
+        }
+        finish();
+        replaceNode(r.data);
+        if (!current()) {
+            if (unanswered) showToast('Node saved', `${r.data.name || r.data.id}: ${unanswered}`, 'warning');
             return;
         }
         detail.editTag = r.data.edit_tag;
-        replaceNode(r.data);
         // A new key or address ends or starts a Must fix.
         refreshOpenNode(true);
         detail.editor.setName(r.data.name || r.data.id);
@@ -1405,28 +1500,31 @@
             { title: 'Remove node', confirmText: 'Remove' },
         );
         if (!ok) return;
+        const current = thisOpening();
         const r = await api('DELETE', `/api/nodes/${encodeURIComponent(node.id)}`);
         if (r.status === 404) {
-            closeRemovedNode();
-            return;
-        }
-        if (r.status === 409) {
-            const parts = usedByParts(r.data && r.data.used_by);
-            out.textContent = parts.length ? inUseText(parts) : errorText(r, 'Still in use');
-            out.classList.remove('d-none');
+            nodeRemoved(node.id, node.name || node.id);
             return;
         }
         if (!r.ok) {
-            out.textContent = errorText(r, "Couldn't remove the node");
+            const parts = r.status === 409 ? usedByParts(r.data && r.data.used_by) : [];
+            const reason = parts.length ? inUseText(parts)
+                : errorText(r, r.status === 409 ? 'Still in use' : "Couldn't remove the node");
+            if (!current()) {
+                showFailure(`remove the node ${node.name || node.id}`, reason);
+                return;
+            }
+            out.textContent = reason;
             out.classList.remove('d-none');
             return;
         }
-        // Cleared first: a poll landing while the dialog fades out would read this as removed in another tab.
-        page.openId = null;
-        page.nodes = page.nodes.filter((n) => String(n.id) !== String(node.id));
-        renderList();
-        bootstrap.Modal.getOrCreateInstance($('#nodeModal')).hide();
-        if (typeof showToast === 'function') showToast('Node removed', `${node.name || node.id} was removed.`, 'success');
+        if (current()) {
+            // Cleared first: a poll landing while the dialog fades out would read this as removed in another tab.
+            page.openId = null;
+            bootstrap.Modal.getOrCreateInstance($('#nodeModal')).hide();
+        }
+        dropNode(node.id);
+        showToast('Node removed', `${node.name || node.id} was removed.`, 'success');
     }
 
     async function loadLog() {
@@ -1434,7 +1532,9 @@
         if (!node) return;
         const pre = $('#nodeLog');
         pre.textContent = 'Loading…';
+        const current = thisOpening();
         const r = await api('GET', `/api/nodes/${encodeURIComponent(node.id)}/log?lines=${LOG_LINES}`);
+        if (!current()) return;
         if (!r.ok) {
             pre.textContent = errorText(r, "Couldn't read the node's log");
             return;
@@ -1462,26 +1562,16 @@
         badge.textContent = String(bad ? partition.mustFix.length : partition.recommended.length);
     }
 
-    // Same buckets as server Setup Health: critical + failing must be fixed, recommended + failing is recommended,
-    // everything passing is all good; informational rows only show when they say they're meant to be seen.
-    // A failing informational row is a note about something other than the node (libraries this app can't open):
-    // one neutral line above the buckets.
+    // The buckets are shared with server Setup Health. A failing informational row is a note about something other
+    // than the node (libraries this app can't open): one neutral line above the buckets.
     function partitionChecks(sections) {
-        const mustFix = [];
-        const recommended = [];
-        const allGood = [];
-        const notes = [];
-        (sections || []).forEach((section) => {
-            (section.checks || []).forEach((check) => {
-                if ((check.severity || 'info') === 'info' && check.informational !== true) return;
-                const item = { check, sectionId: section.id || '', sectionTitle: section.title || section.id || '' };
-                if (check.ok === false && (check.severity || 'info') === 'info') notes.push(item);
-                else if (check.ok === false && check.severity === 'critical') mustFix.push(item);
-                else if (check.ok === false && check.severity === 'recommended' && check.dismissed !== true) recommended.push(item);
-                else allGood.push(item);
-            });
-        });
-        return { mustFix, recommended, allGood, notes };
+        const partition = health.splitChecks(sections);
+        const isNote = (item) => item.check.ok === false && (item.check.severity || 'info') === 'info';
+        return {
+            ...partition,
+            allGood: partition.allGood.filter((item) => !isNote(item)),
+            notes: partition.allGood.filter(isNote),
+        };
     }
 
     function noteLine(check) {
@@ -1491,55 +1581,16 @@
         return `<div class="nd-note"${title}><i class="bi bi-info-circle" aria-hidden="true"></i><span>${esc(check.label)}.${link}</span></div>`;
     }
 
-    function healthValue(value) {
-        if (value === true) return 'On';
-        if (value === false) return 'Off';
-        if (value && typeof value === 'object') return JSON.stringify(value);
-        return String(value);
-    }
-
-    function valueDiff(check, ok) {
-        const has = (v) => v !== null && v !== undefined;
-        const { current, recommended } = check;
-        if (!has(current) && !has(recommended)) return '';
-        if (has(current) && has(recommended) && !ok) {
-            return '<div class="readiness-values d-flex flex-wrap gap-2 mt-1">'
-                + `<div class="readiness-current px-2 py-1 rounded"><span class="readiness-label">Currently</span> <code>${esc(healthValue(current))}</code></div>`
-                + '<div class="readiness-arrow text-body-tertiary align-self-center">→</div>'
-                + `<div class="readiness-recommended px-2 py-1 rounded"><span class="readiness-label">Recommended</span> <code>${esc(healthValue(recommended))}</code></div></div>`;
-        }
-        if (has(current)) {
-            return `<div class="readiness-currently text-muted mt-1">${ok ? '<i class="bi bi-check2 me-1"></i>' : ''}Currently <code>${esc(healthValue(current))}</code></div>`;
-        }
-        return `<div class="readiness-currently text-muted mt-1">Recommended <code>${esc(healthValue(recommended))}</code></div>`;
-    }
-
     function checkRow(check) {
         const ok = check.ok !== false;
         const sev = check.severity || 'info';
-        const tone = ok ? 'ok' : (sev === 'critical' ? 'bad' : 'warn');
-        const row = document.createElement('div');
-        row.className = `rd-row ${tone}`;
         let badge = '';
         if (!ok && check.fix_where === 'node') {
             badge = '<span class="badge bg-danger-subtle text-danger-emphasis border border-danger-subtle" title="This app can\'t change this for you: fix it on the node\'s machine.">Fix on the node</span>';
         } else if (ok && sev === 'critical') {
             badge = '<span class="badge bg-success-subtle text-success-emphasis border border-success-subtle" title="Required check, passing.">Required</span>';
         }
-        const tooltip = check.tooltip || check.reason || '';
-        const explanation = (check.reason ? `<p>${esc(check.reason)}</p>` : '') + (check.explanation || '');
-        const info = tooltip
-            ? `<button type="button" class="info-icon" data-bs-toggle="tooltip" data-bs-placement="top" title="${esc(tooltip)}" data-explain-title="${esc(check.label || 'About this check')}" aria-label="Explain ${esc(check.label || '')}"><i class="bi bi-info-circle"></i></button>`
-            : '';
-        const reason = check.reason ? `<div class="rd-reason" title="${esc(check.reason)}">${esc(check.reason)}</div>` : '';
-        row.innerHTML = '<span class="rd-sev" aria-hidden="true"></span>'
-            + `<div class="rd-main"><div class="rd-title"><span>${esc(check.label || check.id || '')}</span>${badge}${info}</div>${reason}${valueDiff(check, ok)}</div>`
-            + '<div class="rd-acts"></div>';
-        // Backend explanations are authored text (the same contract as server Setup Health), set as a DOM property.
-        if (check.explanation) {
-            const infoBtn = $('.info-icon', row);
-            if (infoBtn) infoBtn._explanationHtml = explanation;
-        }
+        const row = health.checkRow(check, { tone: ok ? 'ok' : (sev === 'critical' ? 'bad' : 'warn'), badge });
         const acts = $('.rd-acts', row);
         if (!ok && ['media', 'settings', 'overview'].includes(check.fix_tab)) {
             const fix = document.createElement('button');
@@ -1577,35 +1628,6 @@
         return row;
     }
 
-    function bucket(tier, title, items, expanded, iconHtml) {
-        const det = document.createElement('details');
-        det.className = 'readiness-bucket';
-        det.dataset.tier = tier;
-        // Bootstrap's focus trap counts <details> as focusable but focusing one does nothing: as the dialog's last
-        // such element, a Shift+Tab out of the dialog stayed on the page behind it. Its <summary> stays tabbable.
-        det.tabIndex = -1;
-        if (expanded) det.open = true;
-        const sum = document.createElement('summary');
-        sum.className = 'd-flex align-items-center gap-2 user-select-none';
-        sum.innerHTML = `${iconHtml}<span class="fw-semibold">${esc(title)}</span><span class="badge ms-1">${items.length}</span>`;
-        det.appendChild(sum);
-        const inner = document.createElement('div');
-        inner.className = 'readiness-bucket-body';
-        let lastSection = null;
-        items.forEach((item) => {
-            if (item.sectionId !== lastSection && item.sectionTitle) {
-                lastSection = item.sectionId;
-                const head = document.createElement('div');
-                head.className = 'rd-cat';
-                head.textContent = item.sectionTitle;
-                inner.appendChild(head);
-            }
-            inner.appendChild(checkRow(item.check));
-        });
-        det.appendChild(inner);
-        return det;
-    }
-
     function renderHealth(node, data) {
         const body = $('#nodeHealthBody');
         disposeTooltips(body);
@@ -1619,15 +1641,7 @@
         // Only notes (a turned-off node): no verdict, the note says it.
         if (!summary.length && partition.allGood.length) summary.push(pill('ok', '✓ All good'));
         $('#nodeHealthSummary').innerHTML = summary.join('');
-        if (partition.mustFix.length) {
-            body.appendChild(bucket('critical', 'Must fix', partition.mustFix, true, '<i class="bi bi-x-octagon-fill text-danger me-2"></i>'));
-        }
-        if (partition.recommended.length) {
-            body.appendChild(bucket('recommended', 'Recommended', partition.recommended, !partition.mustFix.length, '<i class="bi bi-exclamation-triangle-fill text-warning me-2"></i>'));
-        }
-        if (partition.allGood.length) {
-            body.appendChild(bucket('ok', 'All good', partition.allGood, !partition.mustFix.length && !partition.recommended.length, '<i class="bi bi-check-circle-fill text-success me-2"></i>'));
-        }
+        health.appendBuckets(body, partition, checkRow);
         if (partition.notes.length) body.insertAdjacentHTML('afterbegin', partition.notes.map((item) => noteLine(item.check)).join(''));
         if (!body.children.length) body.innerHTML = '<div class="sm-hint">No checks to show yet.</div>';
         const firstFix = $('.nd-health-fix', body);
@@ -1642,13 +1656,13 @@
         detail.healthStartedAt = Date.now();
         detail.healthState = node.state;
         const body = $('#nodeHealthBody');
-        // Its rows are about to be replaced: a focused Fix or Retry would drop focus to the page.
+        // Its rows are about to be replaced: a focused Fix or Check again would drop focus to the page.
         if (body.contains(document.activeElement)) $('#nodeModal').focus();
         body.innerHTML = '<div class="text-muted small"><span class="spinner-border spinner-border-sm me-1"></span>Checking…</div>';
         const r = await api('GET', `/api/nodes/${encodeURIComponent(node.id)}/health`);
         if (seq !== detail.healthSeq || page.openId !== String(node.id)) return;
         if (!r.ok || !r.data) {
-            body.innerHTML = `<div class="small text-muted"><i class="bi bi-exclamation-circle me-1"></i>${esc(errorText(r, "Couldn't check this node"))} · <a href="#" class="nd-health-retry">Retry</a></div>`;
+            body.innerHTML = `<div class="small text-muted"><i class="bi bi-exclamation-circle me-1"></i>${esc(errorText(r, "Couldn't check this node"))} · <a href="#" class="nd-health-retry">Check again</a></div>`;
             return;
         }
         renderHealth(node, r.data);
@@ -1711,6 +1725,7 @@
             if (add.editor.read() === null) event.preventDefault();
         });
         $('#addNodeModal').addEventListener('hidden.bs.modal', async () => {
+            add.opening++;
             if (window.location.hash === '#add') history.replaceState(null, '', window.location.pathname);
             // Opened from code, the dialog gives focus back to nothing: the page's Add node button takes it.
             $('#nodesAddBtn').focus();

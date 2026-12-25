@@ -75,7 +75,13 @@
     /* One page gutter and content width: .page-shell (base.html main + navbar) is the only horizontal inset a page gets. */
     --page-gutter: 24px;
     --page-max: 1440px;
+    /* Height of the pinned navbar, for anything that sits below it or scrolls to a spot under it. */
+    --navbar-h: 57px;
     --mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, monospace;
+}
+/* The bar holds a 44px control here: the menu button below 1200px, finger-sized icon buttons on touch. */
+@media (max-width: 1199.98px), (pointer: coarse) {
+    :root { --navbar-h: 61px; }
 }
 
 html[data-bs-theme="dark"] {
@@ -253,22 +259,6 @@ html[data-bs-theme="light"] .card-header > .bi {
     .server-edit-mobile-nav .form-label { margin-bottom: 0.25rem; font-weight: 600; }
     #editServerModal .nav-tabs { display: none; }
 }
-@media (min-width: 992px) {
-    .dashboard-system-card .system-card-body {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-        gap: 0.6rem 1.25rem;
-    }
-    .dashboard-system-card .system-card-body > :nth-child(1) { grid-column: 1; grid-row: 1 / span 2; }
-    .dashboard-system-card .system-card-body > :nth-child(2) { grid-column: 1; grid-row: 3; }
-    .dashboard-system-card .system-card-body > :nth-child(3) { grid-column: 2; grid-row: 1 / span 2; }
-    .dashboard-system-card .system-card-body > :nth-child(4) { grid-column: 2; grid-row: 3; }
-}
-@media (max-width: 991.98px) {
-    #dashboard-workers,
-    #dashboard-all-jobs { scroll-margin-top: 8rem; }
-}
-
 /* ──────────────────────────────────────────────────────────────────────
  * Light mode badge overhaul — Bootstrap's `.bg-success` etc default
  * to solid saturated bg with white text. That reads "alert! warning!"
@@ -537,52 +527,6 @@ html[data-bs-theme="light"] .card-header {
 
 .card-body { padding: 1.1rem; }
 .card-body.p-0 { padding: 0; } /* keep for tables */
-
-/* Light theme status-dot colours: muted Tailwind hues, matching --bs-success / --bs-danger. */
-html[data-bs-theme="light"] .status-dot.status-running   { color: #475569; }
-html[data-bs-theme="light"] .status-dot.status-completed { color: #059669; }
-html[data-bs-theme="light"] .status-dot.status-failed    { color: #b91c1c; }
-html[data-bs-theme="light"] .status-dot.status-cancelled { color: #d97706; }
-html[data-bs-theme="light"] .status-dot.status-warning   { color: #d97706; }
-
-/* ──────────────────────────────────────────────────────────────────────
- * Status indicator dots — replaces full-fill status pills in dense
- * tables. A coloured ●  before a neutral label reads cleaner than
- * stacked pill badges and works at any column width.
- * ────────────────────────────────────────────────────────────────────── */
-.status-dot {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45rem;
-    font-size: 0.82rem;
-    font-weight: 500;
-    color: var(--bs-body-color);
-    line-height: 1;
-}
-.status-dot::before {
-    content: "";
-    width: 0.55rem;
-    height: 0.55rem;
-    border-radius: 50%;
-    background-color: currentColor;
-    opacity: 0.85;
-    flex-shrink: 0;
-}
-.status-dot.status-pending   { color: #adb5bd; }
-.status-dot.status-running   { color: #4a9eff; }
-.status-dot.status-completed { color: #2ecc71; }
-.status-dot.status-failed    { color: #e74c3c; }
-.status-dot.status-cancelled { color: var(--plex-orange); }
-.status-dot.status-warning   { color: var(--plex-orange); }
-
-/* Pulse the running dot so a live job is unmistakable at a glance. */
-.status-dot.status-running::before {
-    animation: status-dot-pulse 1.6s ease-in-out infinite;
-}
-@keyframes status-dot-pulse {
-    0%, 100% { box-shadow: 0 0 0 0 rgba(74, 158, 255, 0.4); }
-    50% { box-shadow: 0 0 0 4px rgba(74, 158, 255, 0); }
-}
 
 /* Smooth out the default Bootstrap btn transition feel — primary
  * actions are the same, but icon-only secondary buttons get a more
@@ -943,7 +887,7 @@ a:focus-visible > .sponsor-cup {
 }
 
 /* The running version, stacked under the wordmark (see base.html). The wordmark's line box is
- * tightened so wordmark + version fit the height the brand had alone, keeping the bar 57px. */
+ * tightened so wordmark + version fit --navbar-h. */
 .navbar-brand-group {
     display: flex;
     flex-direction: column;
@@ -995,6 +939,21 @@ a:focus-visible > .sponsor-cup {
 #navVersionText {
     overflow: hidden;
     text-overflow: ellipsis;
+}
+/* Two links share the one-row bar, so neither can be 44px tall without making it grow over the page. A finger gets the
+ * bar's own padding as extra tap area instead: above and beside the home link, below and beside the version. The
+ * negative margins cancel the padding, so nothing moves. */
+@media (pointer: coarse) {
+    .navbar-brand-group .navbar-brand {
+        max-width: calc(100% + 1rem);
+        margin: calc(var(--bs-navbar-padding-y) * -1) -0.5rem 0;
+        padding: var(--bs-navbar-padding-y) 0.5rem 0;
+    }
+    .navbar-version {
+        margin-right: -0.5rem;
+        margin-bottom: calc(var(--bs-navbar-padding-y) * -1);
+        padding: 0 0.5rem var(--bs-navbar-padding-y) 0;
+    }
 }
 .navbar-version-dot {
     flex: none;
@@ -1302,7 +1261,7 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
      * for the frosted-glass look on desktop, but ``backdrop-filter``
      * establishes a fixed-positioning containing block — meaning any
      * ``position: fixed`` child (like our offcanvas drawer) gets
-     * clipped to the navbar's 56px height instead of spanning the
+     * clipped to the navbar's height instead of spanning the
      * full viewport. Strip the filter on mobile so the offcanvas
      * slides over the whole screen as it should. The visual loss is
      * minimal because the drawer covers the navbar anyway. Without the
@@ -1665,223 +1624,6 @@ html[data-bs-theme="dark"] .dropdown-menu .form-check-label {
     100% { background-color: transparent; }
 }
 
-.jobs-table thead th {
-    border-top: 0;
-    letter-spacing: 0.04em;
-    font-weight: 600;
-    font-size: 0.72rem;
-    padding-top: 0.65rem;
-    padding-bottom: 0.65rem;
-    background-color: transparent;
-}
-
-.jobs-table tbody td {
-    padding-top: 0.55rem;
-    padding-bottom: 0.55rem;
-}
-
-/* Sticky-feel left padding on first/last columns so action icons don't
-   touch the card edge. */
-.jobs-table thead th:first-child,
-.jobs-table tbody td:first-child { padding-left: 1rem; }
-.jobs-table thead th:last-child,
-.jobs-table tbody td:last-child { padding-right: 1rem; }
-
-html[data-bs-theme="dark"] .jobs-table tbody tr:hover { background-color: rgba(255,255,255,0.04); }
-html[data-bs-theme="light"] .jobs-table tbody tr:hover { background-color: rgba(0,0,0,0.03); }
-
-/* ──────────────────────────────────────────────────────────────────────
- * Mobile job-queue layout: convert each table row into a stacked
- * card-style block so the dashboard isn't a 600px-wide horizontal
- * scroller on a phone. The table header collapses to ARIA-only and
- * each cell renders as a labelled key/value strip. Detail row
- * (publishers, file lists) expands inline below.
- *
- * Triggers below the .table-responsive scroll's normal threshold so
- * tablets that comfortably fit the table keep the table view; phones
- * (sm and down) get the stacked layout.
- * ────────────────────────────────────────────────────────────────────── */
-@media (max-width: 575.98px) {
-    .jobs-table thead { display: none; }
-    .jobs-table,
-    .jobs-table tbody {
-        display: block;
-        width: 100%;
-    }
-    /* Each row becomes a card. CSS-grid gives us a deliberate two-row
-     * layout instead of 4-5 stacked flex rows:
-     *
-     *   ┌─────────────────────────┬──────────┐
-     *   │ TITLE  + Origin pill    │ chevron  │   row 1  (.title)
-     *   │ Status · Created        │ Actions  │   row 2  (.meta / .actions)
-     *   │ ███████ progress bar  100%         │   row 3  (.progress, full)
-     *   └─────────────────────────┴──────────┘
-     *
-     * The title cell already contains the origin pill + chevron on
-     * the desktop layout — we just let it span the full grid row on
-     * mobile. Status and Created are merged on a single horizontal row
-     * via inline-flex inside the status td (see below). Actions sits
-     * to the right of meta. Progress takes the full bottom row.
-     */
-    /* Mobile rows render as flat list items inside the parent JOB QUEUE
-     * card. Pre-fix each row had its OWN ``var(--surface-1)`` bg + 1px
-     * border + radius — stacked inside the parent card's identical
-     * surface, this produced the "card-in-card" + double-shading look
-     * the user flagged. We drop the per-row bg/border/radius and use a
-     * single thin divider between rows so the parent card defines the
-     * surface and rows read as flat list items. */
-    .jobs-table tbody tr {
-        display: grid;
-        grid-template-columns: auto 1fr auto;
-        grid-template-areas:
-            "title    title    title"
-            "status   created  actions"
-            "progress progress progress";
-        gap: 0.45rem 0.55rem;
-        align-items: center;
-        margin: 0;
-        background: transparent;
-        border: 0;
-        border-bottom: 1px solid var(--surface-border);
-        border-radius: 0;
-        padding: 0.85rem 0.25rem;
-        position: relative;
-    }
-    .jobs-table tbody tr:last-child {
-        border-bottom: 0;
-    }
-    .jobs-table tbody tr:hover {
-        background-color: transparent;
-    }
-    .jobs-table tbody tr > td {
-        display: block;
-        border: none !important;
-        padding: 0;
-        line-height: 1.3;
-    }
-
-    /* Cell → grid-area assignment by DOM position (hidden cells still
-     * occupy nth-child slots). Status (3) and Created (6) sit on the
-     * middle row in their own columns so they read as a single
-     * inline meta line. Actions cluster pins to the right. */
-    .jobs-table tbody tr > td:nth-child(2) {
-        grid-area: title;
-        font-weight: 500;
-        /* Long release-style titles like
-         * "Peacemaker (2022) - S01E02 - Best Friends for Never [HMAX
-         * MULTi WEBDL-2160p][DV HDR10][EAC3 5.1][FR+EN][h265]-BONOBO.mkv"
-         * used to break mid-word and steal 6+ rows of vertical space.
-         * Clamp to 2 lines + word-wrap so they ellipsize cleanly and
-         * the badge row (Sonarr / Retry N/M) gets breathing room. */
-        overflow: hidden;
-        overflow-wrap: anywhere;
-        word-break: normal;
-    }
-    .jobs-table tbody tr > td:nth-child(2) > a:first-child {
-        display: -webkit-box;
-        -webkit-line-clamp: 2;
-        -webkit-box-orient: vertical;
-        overflow: hidden;
-        line-height: 1.3;
-    }
-    .jobs-table tbody tr > td:nth-child(3) { grid-area: status; }
-    .jobs-table tbody tr > td:nth-child(5) { grid-area: progress; }
-    .jobs-table tbody tr > td:nth-child(7) {
-        grid-area: actions;
-        justify-self: end;
-        align-self: center;
-    }
-
-    /* Hide the progress bar on mobile for terminal job states — the
-     * coloured status dot ("● Completed", "● Cancelled", "● Failed")
-     * already conveys the outcome, so a 100% bar adds nothing but
-     * vertical noise. Keep it for running/pending where the live %
-     * is the point. */
-    .jobs-table tbody tr > td:nth-child(5):has(.progress[data-status="completed"]),
-    .jobs-table tbody tr > td:nth-child(5):has(.progress[data-status="cancelled"]),
-    .jobs-table tbody tr > td:nth-child(5):has(.progress[data-status="failed"]) {
-        display: none;
-    }
-
-    /* Force-show "Created" on mobile (it's d-none d-lg-table-cell on
-     * desktop) so users get the row metadata they were missing. */
-    .jobs-table tbody tr > td:nth-child(6) {
-        display: block !important;
-        grid-area: created;
-        font-size: 0.78rem;
-        color: var(--bs-secondary-color);
-    }
-
-    /* Detail (expanded files / publishers) row: full-width block
-     * spanning the whole grid. */
-    .jobs-table tbody tr.job-files-detail {
-        display: block;
-        margin-top: -0.4rem;
-        padding-top: 0.4rem;
-    }
-    .jobs-table tbody tr.job-files-detail > td {
-        display: block;
-        padding: 0;
-    }
-
-    /* Action cluster aligned to the right of the meta row. */
-    .jobs-table tbody tr > td.text-end {
-        text-align: right;
-    }
-
-    /* Progress bar fills the bottom row. */
-    .jobs-table tbody tr > td > .progress {
-        width: 100%;
-    }
-
-
-    /* Trigger Activity Log table on /automation. Use display:inline on
-     * the meta cells (Time, Source, Server) so they flow as a single
-     * line below the Title; Title gets display:block on top, Status
-     * pill floats to the right of the title row. */
-    #historyTable thead { display: none; }
-    #historyTable,
-    #historyTable tbody { display: block; width: 100%; }
-    #historyTable tbody tr {
-        display: block;
-        margin-bottom: 0.55rem;
-        background: var(--surface-1);
-        border: 1px solid var(--surface-border);
-        border-radius: var(--radius);
-        padding: 0.6rem 0.8rem;
-        position: relative;
-    }
-    #historyTable tbody tr > td {
-        display: inline;
-        border: none !important;
-        padding: 0;
-        font-size: 0.78rem;
-        color: var(--bs-secondary-color);
-    }
-    /* Title: own row, prominent. */
-    #historyTable tbody tr > td:nth-child(4) {
-        display: block;
-        font-weight: 500;
-        font-size: 0.9rem;
-        color: var(--bs-body-color);
-        margin-bottom: 0.3rem;
-        padding-right: 5rem;  /* leave room for the absolutely-positioned status pill */
-    }
-    /* Status pill: pinned top-right. */
-    #historyTable tbody tr > td:nth-child(5) {
-        position: absolute;
-        top: 0.6rem;
-        right: 0.8rem;
-    }
-    /* Meta cells (Time, Source, Server) flow inline with " · " separators. */
-    #historyTable tbody tr > td:nth-child(2)::after,
-    #historyTable tbody tr > td:nth-child(3)::after {
-        content: " · ";
-        margin: 0 0.3rem;
-        opacity: 0.5;
-    }
-}
-
 /* Numeric inputs that pair a stepper-wrapped input with a unit addon
  * (e.g. Settings → Logging → "Rotation Size [10] MB") wrap onto two
  * lines on mobile because the inner stepper-input-group claims the
@@ -1944,22 +1686,10 @@ html[data-bs-theme="light"] .system-version-row { border-color: rgba(0, 0, 0, 0.
 .qh-window-days .btn-check + .btn:hover { background-color: var(--surface-1); }
 
 /* Priority buttons & badges — fixed width so High/Normal/Low don't shift layout */
-.priority-btn,
 .priority-badge {
     min-width: 76px;
     text-align: center;
 }
-
-/* Make the dropdown toggle match badge sizing so rows don't shift height */
-.priority-btn {
-    padding: 0.25em 0.5em;
-    font-size: 0.75em;
-    font-weight: 700;
-    line-height: 1;
-    vertical-align: middle;
-}
-
-/* Color dot in priority dropdown items */
 
 /* ──────────────────────────────────────────────────────────────
  * Unified info-icon (ⓘ) affordance
@@ -2075,14 +1805,6 @@ html[data-bs-theme="light"] .nav-item .btn-link:focus,
 html[data-bs-theme="light"] .nav-item .nav-link:hover {
     background-color: rgba(15, 23, 42, 0.06);
     border-radius: 6px;
-}
-
-html[data-bs-theme="light"] .status-dot.status-running::before {
-    /* The dark-mode neon-blue pulse halo (rgba(74,158,255,…) in the
-     * status-dot-pulse keyframe) sits awkwardly on the slate-grey
-     * light-mode dot. Drop the animation in light — the dot's filled
-     * state is enough state indication on a light canvas. */
-    animation: none;
 }
 
 html[data-bs-theme="light"] .attempts-pill:hover {
@@ -2214,58 +1936,6 @@ html[data-bs-theme="light"] .form-range::-moz-range-thumb:active {
     background-color: var(--plex-orange);
 }
 
-/* ──────────────────────────────────────────────────────────────────────
- * Job queue table — bg-color inheritance fix. Bootstrap's .table sets
- * --bs-table-bg: var(--bs-body-bg), and every cell paints that body bg.
- * Inside the JOB QUEUE card (which is white-ish via --bs-secondary-bg),
- * cells render slate-200 (body bg) instead of the card surface — every
- * row reads as if it's sitting on a different background than the card
- * it's inside. Force the table-bg variable to transparent so cells let
- * the card bg show through. Affects desktop table view + the mobile
- * card-stack derived from the same table. The user flagged this as
- * banded title-row-vs-body-row appearance.
- *
- * Also: tighten the mobile card-stack row so the title-row /
- * status-row / progress-row group reads as ONE card instead of three
- * loose bands. Add slight vertical separator between consecutive job
- * cards (previously a 1px border on the tr which painted under the
- * inherited cell bg and disappeared).
- * ────────────────────────────────────────────────────────────────────── */
-
-.jobs-table > tbody > tr,
-.jobs-table > tbody > tr > td {
-    background-color: transparent;
-}
-
-@media (max-width: 575.98px) {
-    /* Stronger card separation between consecutive job rows; the
-     * 1px hairline got lost over the inherited body-bg. */
-    .jobs-table tbody tr {
-        border-bottom: 1px solid var(--bs-border-color);
-        padding: 0.9rem 0.5rem;
-    }
-    /* Action-button group on the status row — give it a slight surface
-     * so the 2-3 small buttons read as a contained cluster, not as three
-     * floating chips sitting next to the status text. */
-    .jobs-table tbody tr > td:nth-child(7) .btn-group {
-        background-color: var(--bs-tertiary-bg);
-        border-radius: 0.375rem;
-        padding: 2px;
-    }
-    .jobs-table tbody tr > td:nth-child(7) .btn-group .btn {
-        border-color: transparent;
-        background-color: transparent;
-    }
-    .jobs-table tbody tr > td:nth-child(7) .btn-group .btn:hover {
-        background-color: var(--bs-secondary-bg);
-    }
-    /* Faint "Pending" status text — bump from text-muted to body-color
-     * so the operator can scan job state without leaning in. */
-    .jobs-table tbody tr .status-dot.status-pending {
-        color: var(--bs-body-color);
-    }
-}
-
 /* Path-mapping + exclude-path tables on mobile. At < 576px the three
  * narrow input fields (Path on Server / Local path / Path in webhook)
  * + remove button squeeze to ~70px each, making the input visibly
@@ -2317,22 +1987,6 @@ html[data-bs-theme="light"] .form-range::-moz-range-thumb:active {
  *    slate-900 dark terminal in light mode for the modal's log
  *    panel so the colors stay legible.
  */
-
-.jobs-table {
-    --bs-table-bg: transparent;
-    --bs-table-bg-type: transparent;
-    --bs-table-hover-bg: transparent;
-    --bs-table-color-state: inherit;
-}
-.jobs-table > tbody > tr:hover {
-    background-color: rgba(15, 23, 42, 0.04);
-}
-html[data-bs-theme="dark"] .jobs-table > tbody > tr:hover {
-    background-color: rgba(255, 255, 255, 0.04);
-}
-.jobs-table > tbody > tr:hover > * {
-    background-color: transparent !important;
-}
 
 html[data-bs-theme="light"] #logsContent {
     background-color: #0f172a !important;
@@ -2444,6 +2098,13 @@ html[data-bs-theme="light"] #notificationBellBadge {
 
 main {
     padding-bottom: 2rem;
+}
+
+/* Reduced motion, for every page: nothing pulses, slides or scrolls smoothly. Progress spinners keep turning, because a
+ * still one looks like a hang. !important because the page stylesheets that start the motion load after this one. */
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { scroll-behavior: auto !important; }
+    *:not(.spinner-border, .spinner-grow, .sm-spin, .autosave-spin), *::before, *::after { animation: none !important; }
 }
 
 /* Phone menu: the Account & help rows, notifications and the pinned Logout / version foot are in overlays.css. */
@@ -2574,11 +2235,7 @@ html[data-bs-theme="light"] .card-header { border-bottom-color: var(--surface-bo
 
 /* Numbers that change are tabular so a ticking count does not shimmer. */
 .stat, .queue-progress, .queue-created, .wh-time, .occ-chip, input[type="number"] { font-variant-numeric: tabular-nums; }
-@media (pointer: coarse) {
-    .navbar-brand, .navbar-version { display: inline-flex; align-items: center; min-height: 44px; }
-}
-/* The bar is a fixed 57px whatever the wordmark size: the logo mark, not the text, sets its line box. */
-nav.navbar { min-height: 57px; }
+nav.navbar { min-height: var(--navbar-h); }
 
 /* Status pill shared by the dashboard and the Automation page (other pages restate their own variant). */
 .dashboard-layout .pill,

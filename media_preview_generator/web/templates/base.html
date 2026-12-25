@@ -42,6 +42,7 @@
     <!-- CSRF token: csrf_fetch.js adds it to every state-changing fetch to this app -->
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <script src="{{ url_for('static', filename='js/csrf_fetch.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/shared_ui.js') }}"></script>
 
     {% block head %}{% endblock %}
     <link rel="stylesheet" href="{{ url_for('static', filename='css/worker_groups.css') }}">
@@ -454,6 +455,8 @@
     <script src="{{ url_for('static', filename='js/job_modal.js') }}"></script>
     <script src="{{ url_for('static', filename='js/schedule_modal.js') }}"></script>
     <script src="{{ url_for('static', filename='js/schedules.js') }}"></script>
+    <!-- week_graph.js before worker_groups.js, which takes its days and device colours from it. -->
+    <script src="{{ url_for('static', filename='js/week_graph.js') }}"></script>
     <script src="{{ url_for('static', filename='js/worker_groups.js') }}"></script>
     <script src="{{ url_for('static', filename='js/autosave.js') }}"></script>
     <script src="{{ url_for('static', filename='js/folder_picker.js') }}"></script>
