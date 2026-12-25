@@ -312,7 +312,7 @@
                 <template id="infoSmartCachingTpl">
                     <p>When this app extracts frames from a file, it caches them. If another server sends a webhook for the same file, this app reuses the cached frames instead of running FFmpeg again. This matters when Plex, Jellyfin and Emby all see the same media.</p>
 
-                    <p>The same file is recognised by its file ID (inode) and size, not its path, so bind mounts and hard links match. Network mounts may not match, because file IDs vary by filesystem. Then each server processes the file again.</p>
+                    <p>Frames are reused when the same path comes in again and the file hasn't changed.</p>
 
                     <ul>
                         <li><strong>Cache window</strong>: how long cached frames stay valid. Default 1 hour.</li>
