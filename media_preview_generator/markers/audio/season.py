@@ -3093,10 +3093,10 @@ def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:
         return True
     except end_picture.CheckUnavailableError:
         return False  # this episode's own file couldn't be read lately: the detector gives up without decoding
+    segment, _of_the_others = _completed_opening(ctx, rec, view, matching, points[target], segment)
     before = _names_read_before(ctx, rec)
     contradicted = None
     if segment is not None:
-        # The show's other seasons may complete it, and then it isn't read; comparing with them is the worker's job too.
         found = _with_stored_times(ctx, rec, _candidate(segment, 1, matching.source))
         if (longer := _listed_longer(ctx, rec, segment, found)) is not None:
             read = _read_of(longer, before)
@@ -3691,6 +3691,42 @@ def _listed_to_read(ctx: PipelineContext, rec: FileRecord, *, late: bool) -> lis
     for c in sorted(listings, key=lambda c: c.source is not Source.CHAPTERS):
         found.setdefault((c.start_ms, c.end_ms), c)
     return list(found.values())
+
+
+def _completed_opening(
+    ctx: PipelineContext,
+    rec: FileRecord,
+    view: _SeasonView,
+    matching: _Matching | None,
+    points: np.ndarray,
+    segment: IntroSegment | None,
+) -> tuple[IntroSegment | None, str | None]:
+    """What the season's own match becomes with the show's other seasons (:func:`_whole_opening`): they complete a short
+    opening, or one the season turned down (:func:`turned_down_opening`). Reads stored fingerprints only, so
+    ``season_audio_needs_worker`` asks it too.
+
+    Args:
+        ctx: The job's context.
+        rec: The episode.
+        view: Its season.
+        matching: What it was matched with.
+        points: Its fingerprint as it plays.
+        segment: What the season's episodes agree on, in the episode's own seconds.
+
+    Returns:
+        The segment to answer with, if any, and what its signature says of the other seasons; None when they weren't
+        asked.
+    """
+    if matching is None or matching.source is not Source.SEASON_AUDIO:
+        return segment, None
+    opening = segment
+    if opening is None:
+        turned_down = turned_down_opening(rec.canonical_path, matching.files, matching.points)
+        factor = matching.clock.factors.get(rec.canonical_path)
+        opening = None if turned_down is None else in_own_time(turned_down, factor)
+    if opening is None or not _may_be_a_first_part(opening):
+        return segment, None
+    return _whole_opening(ctx, rec, view, points, opening, turned_down=segment is None)
 
 
 def _looked_for_with(ctx: PipelineContext, rec: FileRecord, view: _SeasonView) -> str:
@@ -4367,18 +4403,8 @@ def detect_season_audio(
         segment = None if matching is None else _intro(ctx, rec.canonical_path, matching, records, end_pictures)
     except end_picture.CheckUnavailableError as exc:
         raise DetectorUnavailableError(str(exc)) from exc
-    of_the_others: str | None = None
+    segment, of_the_others = _completed_opening(ctx, rec, view, matching, points[rec.canonical_path], segment)
     opening_unread = False
-    if matching is not None and matching.source is Source.SEASON_AUDIO:
-        opening = segment
-        if opening is None:
-            turned_down = turned_down_opening(rec.canonical_path, matching.files, matching.points)
-            factor = matching.clock.factors.get(rec.canonical_path)
-            opening = None if turned_down is None else in_own_time(turned_down, factor)
-        if opening is not None and _may_be_a_first_part(opening):
-            segment, of_the_others = _whole_opening(
-                ctx, rec, view, points[rec.canonical_path], opening, turned_down=segment is None
-            )
 
     def read_for_name(end_s: float, start_s: float = 0.0) -> title_text.NameShown | None:
         phase("Reading the opening's text…")
