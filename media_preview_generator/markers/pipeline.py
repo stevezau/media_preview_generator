@@ -2654,10 +2654,13 @@ def _read_server_markers(
                     also_replaces=SERVER_SOURCES - {Source.SERVER_MARKERS},
                 )
                 asked.add(cfg.id)  # servers.markers() above did contact it -- it just had nothing usable to give
-            elif ctx.recheck_empty_server_markers:
-                # The stored answer stays, but the re-read counts: a read that always fails (another cut on a Plex
-                # item, a server that can't serve markers) stops being asked after the last backoff step too.
-                ctx.store.count_failed_server_reread(rec.id, cfg.id)
+            else:
+                if notes is not None:
+                    notes.kept_saved_answer(cfg.id)
+                if ctx.recheck_empty_server_markers:
+                    # The stored answer stays, but the re-read counts: a read that always fails (another cut on a Plex
+                    # item, a server that can't serve markers) stops being asked after the last backoff step too.
+                    ctx.store.count_failed_server_reread(rec.id, cfg.id)
             continue
         if item_wide and ctx.store.published_to_item(cfg.id, item_id):
             # Another version of this item was published while the read was out: it may show ours.

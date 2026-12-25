@@ -1463,6 +1463,16 @@ class TestSourceLines:
             f"Checking Plex's own markers… not read ({reason})"
         ]
 
+    def test_a_server_read_again_with_nothing_usable_says_the_saved_answer_counts(self):
+        notes = RunNotes()
+        notes.logged_sources.add((Source.SERVER_MARKERS, "plex-1"))
+        notes.kept_saved_answer("plex-1")
+        assert notes.logged_sources == set()  # its line is due again
+        rows = [_row(Source.SERVER_MARKERS, T.INTRO, 41_000, 72_000, origin="plex-1")]
+        assert _lines_for(["server_markers"], rows, notes, servers=[("plex-1", "Plex")]) == [
+            "Checking Plex's own markers… intro 0:41–1:12 (couldn't be used now, using the answer saved 2026-09-27)"
+        ]
+
     def test_a_film_leaves_out_the_sources_that_describe_episodes_only(self):
         notes = _asked(Source.CHAPTERS, Source.SKIPDB)
         notes.unanswered[Source.INTRODB] = "not asked (needs a TV episode with an imdb id)"

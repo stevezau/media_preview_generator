@@ -1957,6 +1957,21 @@ class TestServerMarkers:
         _run(_ctx(store, reg), media, {"plex-1": ready_publisher()})
         assert server.get_markers.call_count == 2
 
+    def test_a_forced_read_that_gets_nothing_usable_says_the_saved_answer_counts(
+        self, store, media, loguru_caplog, every_file_logged
+    ):
+        reg = _registry(media, ServerType.PLEX)
+        server = reg.get("plex-1")
+        server.get_markers.return_value = []
+        _run(_ctx(store, reg), media, {"plex-1": ready_publisher()})
+        server.get_markers.return_value = None
+        loguru_caplog.clear()
+
+        _run(_ctx(store, reg, force=True), media, {"plex-1": ready_publisher()})
+
+        (line,) = [r.getMessage() for r in loguru_caplog.records if "'s own markers" in r.getMessage()]
+        assert "couldn't be used now, using the answer saved " in line
+
     def test_versions_sharing_an_item_never_read_our_own_plex_or_emby_markers_back(self, store, tmp_path):
         # Plex (and Emby) can't tell our rows from their own and show one set per item, so once version B is
         # published, version A must not count those markers as a second source. Jellyfin's reader skips ours itself.

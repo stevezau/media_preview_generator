@@ -133,6 +133,8 @@ class RunNotes:
         not_asked: Why a source wasn't asked (``ALREADY_DECIDED``, "not read (every server keeps its own credits)").
         server_not_read: Why a server's own markers were never read for this file at all ("this server shows our
             markers"), keyed by server id; consulted only when the file has no evidence row for that server.
+        server_unreadable: The servers (ids) read during this job that gave nothing usable while an answer from the
+            current reader is stored: their line says the saved answer is what counts.
         title: How the log names the file (``file_title``); "" until a stage needs it.
         types: The types the file is checked for, once a stage knew them (the pickup line names them).
         is_episode: Whether the file was checked as a TV episode, once a stage knew it.
@@ -171,6 +173,7 @@ class RunNotes:
     read_failed: dict[Source, str] = field(default_factory=dict)
     not_asked: dict[Source, str] = field(default_factory=dict)
     server_not_read: dict[str, str] = field(default_factory=dict)
+    server_unreadable: set[str] = field(default_factory=set)
     title: str = ""
     types: frozenset[MarkerType] | None = None
     is_episode: bool | None = None
@@ -203,6 +206,15 @@ class RunNotes:
         # A fresh answer, even to a key an earlier stage of this run already logged a line for (``logged_sources``):
         # the line that answer earns isn't held back as a repeat of one that no longer describes it.
         self.logged_sources.discard((source, origin))
+
+    def kept_saved_answer(self, server_id: str) -> None:
+        """Record that a server was read during this job and gave nothing usable, so its saved answer stays.
+
+        Args:
+            server_id: The server.
+        """
+        self.server_unreadable.add(server_id)
+        self.logged_sources.discard((Source.SERVER_MARKERS, server_id))
 
     def dropped_evidence(self, source: Source, origin: str = "") -> None:
         """Record that ``source``'s stored evidence was cleared this job without asking it (``origin``'s server was
@@ -1071,7 +1083,8 @@ def server_source_line(server_id: str, name: str, view: _SourceView, server_deta
 
     Returns:
         E.g. ``Checking Plex's own markers… none (asked now)``, ``Checking Plex's own markers… not read (this server
-        shows our markers)`` or ``Checking Plex's imported markers… intro 0:41–1:12 (saved 2026-09-25)``.
+        shows our markers)``, ``Checking Plex's imported markers… intro 0:41–1:12 (saved 2026-09-25)`` or ``… (couldn't
+        be used now, using the answer saved 2026-09-25)``.
     """
     own = [r for r in view.rows if r.source in SERVER_SOURCES and r.origin == server_id]
     if not own:
@@ -1084,6 +1097,9 @@ def server_source_line(server_id: str, name: str, view: _SourceView, server_deta
         extras = [ASKED_NOW]
     elif key in view.notes.dropped:
         extras = [DROPPED_NOW]
+    elif server_id in view.notes.server_unreadable:
+        # Not only a read error: the markers can also be another cut's.
+        extras = [f"couldn't be used now, using the answer {_saved_note(own)}"]
     else:
         extras = [_saved_note(own)]
     unusable = next((server_details[r.detail] for r in own if r.detail in server_details), None)
