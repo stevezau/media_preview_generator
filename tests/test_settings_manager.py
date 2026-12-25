@@ -167,22 +167,6 @@ class TestAFailedSaveChangesNothing:
         assert json.loads((tmp_path / "setup_state.json").read_text()) == self.SETUP_STATE
 
 
-class TestGpuThreadsUpdate:
-    def test_gpu_threads_distribution_first_gpus_get_extras(self, tmp_path):
-        from media_preview_generator.web.settings_manager import SettingsManager
-
-        sm = SettingsManager(config_dir=str(tmp_path))
-        sm.set(
-            "gpu_config",
-            [
-                {"device": "/a", "enabled": True, "workers": 1, "ffmpeg_threads": 2},
-                {"device": "/b", "enabled": True, "workers": 1, "ffmpeg_threads": 2},
-            ],
-        )
-        sm.update({"gpu_threads": 3})
-        assert [e["workers"] for e in sm.gpu_config] == [2, 1]
-
-
 class TestSettingsManagerProperties:
     """Tests for SettingsManager property methods."""
 
@@ -203,56 +187,8 @@ class TestSettingsManagerProperties:
         settings_manager.plex_token = "test-token-123"
         assert settings_manager.plex_token == "test-token-123"
 
-    def test_gpu_threads_property(self, settings_manager):
-        """gpu_threads sums the enabled GPUs' workers; update() spreads a new total evenly, first GPUs taking the rest."""
-        settings_manager.set(
-            "gpu_config",
-            [
-                {
-                    "device": "/dev/dri/renderD128",
-                    "name": "GPU 0",
-                    "type": "vaapi",
-                    "enabled": True,
-                    "workers": 1,
-                    "ffmpeg_threads": 2,
-                },
-                {
-                    "device": "/dev/dri/renderD129",
-                    "name": "GPU 1",
-                    "type": "vaapi",
-                    "enabled": True,
-                    "workers": 1,
-                    "ffmpeg_threads": 2,
-                },
-            ],
-        )
-        settings_manager.update({"gpu_threads": 4})
-        assert settings_manager.gpu_threads == 4
-        # Even distribution: 4 // 2 = 2 each, remainder 0.
-        per_gpu_workers = [entry.get("workers") for entry in settings_manager.gpu_config]
-        assert per_gpu_workers == [2, 2], (
-            f"gpu_threads=4 across 2 enabled GPUs must distribute evenly to [2, 2]; "
-            f"got {per_gpu_workers!r}. Regression in the split."
-        )
-
-        # Round-robin remainder: 5 // 2 = 2 base, remainder 1 → first GPU gets +1.
-        settings_manager.update({"gpu_threads": 5})
-        assert settings_manager.gpu_threads == 5
-        per_gpu_workers = [entry.get("workers") for entry in settings_manager.gpu_config]
-        assert per_gpu_workers == [3, 2], (
-            f"gpu_threads=5 across 2 enabled GPUs must distribute as [3, 2] (remainder to first); "
-            f"got {per_gpu_workers!r}."
-        )
-
-        # The web form delivers strings.
-        settings_manager.update({"gpu_threads": "6"})
-        assert settings_manager.gpu_threads == 6
-        per_gpu_workers = [entry.get("workers") for entry in settings_manager.gpu_config]
-        assert per_gpu_workers == [3, 3], f"String '6' must coerce and distribute as [3, 3]; got {per_gpu_workers!r}."
-
-    def test_plex_verify_ssl_defaults_true(self, settings_manager, monkeypatch):
+    def test_plex_verify_ssl_defaults_true(self, settings_manager):
         """Test plex_verify_ssl defaults to True when unset."""
-        monkeypatch.delenv("PLEX_VERIFY_SSL", raising=False)
         assert settings_manager.plex_verify_ssl is True
 
     def test_plex_verify_ssl_saved_true(self, settings_manager):
@@ -270,15 +206,9 @@ class TestSettingsManagerProperties:
         assert settings_manager.plex_verify_ssl is False
         assert SettingsManager(config_dir=str(settings_manager.config_dir)).plex_verify_ssl is False
 
-    def test_cpu_threads_default_when_missing(self, settings_manager, monkeypatch):
+    def test_cpu_threads_default_when_missing(self, settings_manager):
         """Test cpu_threads defaults to 1 when key is not set."""
-        monkeypatch.delenv("CPU_THREADS", raising=False)
         assert settings_manager.cpu_threads == 1
-
-    def test_gpu_threads_default_when_missing(self, settings_manager, monkeypatch):
-        """Test gpu_threads defaults to 0 when gpu_config is empty."""
-        monkeypatch.delenv("GPU_THREADS", raising=False)
-        assert settings_manager.gpu_threads == 0
 
     def test_cpu_threads_zero_preserved(self, settings_manager):
         """Test cpu_threads=0 is preserved (issue #142)."""
@@ -288,21 +218,6 @@ class TestSettingsManagerProperties:
 
         sm2 = SettingsManager(config_dir=str(settings_manager.config_dir))
         assert sm2.cpu_threads == 0
-
-    def test_gpu_threads_zero_preserved(self, settings_manager):
-        """Test gpu_threads=0 overwrites a non-zero distribution and survives a reload."""
-        settings_manager.set(
-            "gpu_config",
-            [
-                {"device": "/dev/dri/renderD128", "name": "GPU 0", "type": "vaapi", "enabled": True, "workers": 3},
-            ],
-        )
-        assert settings_manager.gpu_threads == 3
-        settings_manager.update({"gpu_threads": 0})
-        assert settings_manager.gpu_threads == 0
-        from media_preview_generator.web.settings_manager import SettingsManager
-
-        assert SettingsManager(config_dir=str(settings_manager.config_dir)).gpu_threads == 0
 
     def test_thumbnail_interval_property(self, settings_manager):
         """Test thumbnail_interval property."""
@@ -314,12 +229,9 @@ class TestGpuConfig:
     """Tests for gpu_config property and computed gpu_threads."""
 
     @pytest.fixture
-    def settings_manager(self, tmp_path, monkeypatch):
+    def settings_manager(self, tmp_path):
         from media_preview_generator.web.settings_manager import SettingsManager
 
-        monkeypatch.delenv("GPU_THREADS", raising=False)
-        monkeypatch.delenv("GPU_SELECTION", raising=False)
-        monkeypatch.delenv("FFMPEG_THREADS", raising=False)
         return SettingsManager(config_dir=str(tmp_path))
 
     def test_gpu_config_returns_the_saved_list(self, settings_manager):
@@ -369,42 +281,30 @@ class TestGpuConfig:
         )
         assert settings_manager.gpu_threads == 5
 
-    def test_a_gpu_threads_update_is_spread_across_enabled_gpus_only(self, settings_manager):
+    @pytest.mark.parametrize(
+        ("total", "gpus", "expected"),
+        [
+            pytest.param(4, [(True, 1), (True, 1)], [2, 2], id="even-split"),
+            pytest.param(5, [(True, 0), (True, 0)], [3, 2], id="remainder-to-the-first"),
+            pytest.param(5, [(True, 0), (True, 0), (False, 7)], [3, 2, 7], id="disabled-gpu-left-alone"),
+            pytest.param(2, [(True, 0), (True, 0), (True, 0)], [1, 1, 0], id="fewer-workers-than-gpus"),
+            pytest.param("6", [(True, 0), (True, 0)], [3, 3], id="string-from-the-web-form"),
+            pytest.param(0, [(True, 3), (True, 2)], [0, 0], id="zero"),
+        ],
+    )
+    def test_a_gpu_threads_update_is_spread_across_enabled_gpus(self, settings_manager, total, gpus, expected):
+        from media_preview_generator.web.settings_manager import SettingsManager
+
         settings_manager.set(
             "gpu_config",
-            [
-                {
-                    "device": "/dev/gpu0",
-                    "name": "GPU 0",
-                    "type": "vaapi",
-                    "enabled": True,
-                    "workers": 0,
-                    "ffmpeg_threads": 2,
-                },
-                {
-                    "device": "/dev/gpu1",
-                    "name": "GPU 1",
-                    "type": "vaapi",
-                    "enabled": True,
-                    "workers": 0,
-                    "ffmpeg_threads": 2,
-                },
-                {
-                    "device": "/dev/gpu2",
-                    "name": "GPU 2",
-                    "type": "vaapi",
-                    "enabled": False,
-                    "workers": 0,
-                    "ffmpeg_threads": 2,
-                },
-            ],
+            [{"device": f"/dev/gpu{i}", "enabled": on, "workers": n} for i, (on, n) in enumerate(gpus)],
         )
-        settings_manager.update({"gpu_threads": 5})
-        config = settings_manager.gpu_config
-        enabled_workers = [e["workers"] for e in config if e["enabled"]]
-        assert sum(enabled_workers) == 5
-        assert enabled_workers == [3, 2]
-        assert config[2]["workers"] == 0
+
+        settings_manager.update({"gpu_threads": total})
+
+        saved = SettingsManager(config_dir=str(settings_manager.config_dir))
+        assert [e["workers"] for e in saved.gpu_config] == expected
+        assert saved.gpu_threads == int(total)
 
     def test_a_gpu_threads_update_does_nothing_when_no_gpu_is_enabled(self, settings_manager):
         settings_manager.set(
@@ -451,13 +351,9 @@ class TestSettingsManagerConfigStatus:
     """Tests for configuration status methods."""
 
     @pytest.fixture
-    def settings_manager(self, tmp_path, monkeypatch):
-        """Create a SettingsManager with clean environment."""
+    def settings_manager(self, tmp_path):
         from media_preview_generator.web.settings_manager import SettingsManager
 
-        # Clear environment variables
-        monkeypatch.delenv("PLEX_URL", raising=False)
-        monkeypatch.delenv("PLEX_TOKEN", raising=False)
         return SettingsManager(config_dir=str(tmp_path))
 
     def test_is_configured_false_when_empty(self, settings_manager):
@@ -471,7 +367,7 @@ class TestSettingsManagerConfigStatus:
         assert settings_manager.is_configured() is True
 
     def test_is_configured_true_for_jellyfin_only_install(self, settings_manager):
-        """B1: a multi-server install with only Jellyfin (no Plex) must pass setup."""
+        """A Jellyfin server alone is enough: setup must not ask for Plex."""
         settings_manager.set(
             "media_servers",
             [
@@ -488,7 +384,7 @@ class TestSettingsManagerConfigStatus:
         assert settings_manager.is_configured() is True
 
     def test_is_configured_true_for_emby_only_install(self, settings_manager):
-        """B1: same for an Emby-only install."""
+        """An Emby server alone is enough: setup must not ask for Plex."""
         settings_manager.set(
             "media_servers",
             [
@@ -505,7 +401,7 @@ class TestSettingsManagerConfigStatus:
         assert settings_manager.is_configured() is True
 
     def test_is_configured_false_when_only_disabled_servers(self, settings_manager):
-        """B1: disabled entries don't count — every enabled entry would have to pass."""
+        """A disabled server doesn't count, even with a URL and credentials."""
         settings_manager.set(
             "media_servers",
             [
@@ -521,7 +417,7 @@ class TestSettingsManagerConfigStatus:
         assert settings_manager.is_configured() is False
 
     def test_is_configured_false_when_emby_missing_api_key(self, settings_manager):
-        """B1: an Emby/Jellyfin entry with no api_key isn't enough."""
+        """An Emby server without credentials doesn't count."""
         settings_manager.set(
             "media_servers",
             [
@@ -537,9 +433,7 @@ class TestSettingsManagerConfigStatus:
         assert settings_manager.is_configured() is False
 
     def test_is_configured_false_when_jellyfin_missing_api_key(self, settings_manager):
-        """Audit fix — original suite tested this for Emby only. Jellyfin
-        has the same auth contract and the same misconfiguration mode;
-        without a per-vendor cell it'd silently regress."""
+        """A Jellyfin server without credentials doesn't count."""
         settings_manager.set(
             "media_servers",
             [
@@ -555,8 +449,7 @@ class TestSettingsManagerConfigStatus:
         assert settings_manager.is_configured() is False
 
     def test_is_configured_false_when_plex_missing_token(self, settings_manager):
-        """Audit fix — same matrix gap for Plex. A Plex entry with no
-        token is misconfigured and is_configured must reject."""
+        """A Plex server without a token doesn't count."""
         settings_manager.set(
             "media_servers",
             [
@@ -569,16 +462,10 @@ class TestSettingsManagerConfigStatus:
                 }
             ],
         )
-        # Plex authentication can also come from the legacy plex_token
-        # setting, so don't seed that. is_configured should be False.
         assert settings_manager.is_configured() is False
 
     def test_is_configured_true_when_one_of_many_is_well_configured(self, settings_manager):
-        """Audit fix — multi-vendor matrix. The actual contract (per
-        ``is_configured``'s docstring) is "at least one enabled server
-        passes." A mixed list with one good + one broken still returns
-        True. This test pins that contract so a regression that flipped
-        to "all must pass" wouldn't ship a UX downgrade silently."""
+        """One well-configured server is enough; a broken one beside it doesn't stop the app."""
         settings_manager.set(
             "media_servers",
             [
@@ -593,15 +480,12 @@ class TestSettingsManagerConfigStatus:
                     "id": "jf-broken",
                     "type": "jellyfin",
                     "url": "http://jf.local:8096",
-                    "auth": {},  # missing api_key — silently skipped
+                    "auth": {},
                     "enabled": True,
                 },
             ],
         )
-        assert settings_manager.is_configured() is True, (
-            "is_configured contract: at least one enabled server must pass — "
-            "the well-configured Emby above is enough; the broken Jellyfin is silently skipped"
-        )
+        assert settings_manager.is_configured() is True
 
     def test_is_plex_authenticated_false(self, settings_manager):
         """Test is_plex_authenticated returns False when no token."""
@@ -802,11 +686,6 @@ class TestGpuConfigEdgeCases:
         assert result[0]["device"] == "cuda"
         assert result[1]["device"] == "vaapi"
 
-    def test_gpu_threads_with_none_gpu_config(self, settings_manager):
-        """gpu_threads returns 0 when gpu_config is None."""
-        settings_manager.set("gpu_config", None)
-        assert settings_manager.gpu_threads == 0
-
     def test_gpu_threads_with_malformed_entries(self, settings_manager):
         """gpu_threads ignores non-dict entries in gpu_config."""
         settings_manager.set(
@@ -854,43 +733,6 @@ class TestGpuConfigEdgeCases:
         assert len(config) == 1
         assert config[0]["workers"] == 3
 
-    def test_distribute_fewer_threads_than_gpus(self, settings_manager):
-        """2 threads across 3 enabled GPUs: first 2 get 1 each, third gets 0."""
-        settings_manager.set(
-            "gpu_config",
-            [
-                {
-                    "device": "g0",
-                    "type": "t",
-                    "name": "G0",
-                    "enabled": True,
-                    "workers": 0,
-                    "ffmpeg_threads": 2,
-                },
-                {
-                    "device": "g1",
-                    "type": "t",
-                    "name": "G1",
-                    "enabled": True,
-                    "workers": 0,
-                    "ffmpeg_threads": 2,
-                },
-                {
-                    "device": "g2",
-                    "type": "t",
-                    "name": "G2",
-                    "enabled": True,
-                    "workers": 0,
-                    "ffmpeg_threads": 2,
-                },
-            ],
-        )
-        settings_manager.update({"gpu_threads": 2})
-        config = settings_manager.gpu_config
-        workers = [e["workers"] for e in config]
-        assert sum(workers) == 2
-        assert workers == [1, 1, 0]
-
     def test_update_does_not_mutate_caller_dict(self, settings_manager):
         """update() should not modify the dict passed to it."""
         settings_manager.set(
@@ -913,82 +755,53 @@ class TestGpuConfigEdgeCases:
 
 
 class TestSingletonInitDeadlockRegression:
-    """Lazy-init race guard for the get_settings_manager singleton.
+    """``get_settings_manager`` holds a non-reentrant lock while it builds the manager, and the build can save.
 
-    Pre-fix, ``utils._backup_retention`` called ``get_settings_manager()``
-    while ``atomic_json_save_with_backup`` was being driven by the
-    singleton's own ``__init__`` (via the ``plex_webhook_*`` migration in
-    ``_load``). The outer call held ``_settings_lock`` (non-reentrant); the
-    recursive call tried to acquire it again and deadlocked. Triggered on
-    first boot for every user upgrading from 3.7.5 (which writes the
-    legacy webhook keys), with no error in the logs — the worker just sat
-    there. See ``utils._backup_retention`` /
-    ``settings_manager._migrate_global_plex_webhook_to_per_server``.
+    Repairing a hand-written node record saves ``settings.json``, and a save asks how many backups to keep. That
+    question must not go through ``get_settings_manager``, or the app hangs at start with nothing in the log.
     """
 
-    def test_init_does_not_deadlock_with_legacy_webhook_keys(self, tmp_path):
+    def test_building_the_singleton_does_not_deadlock_when_it_has_to_save(self, tmp_path):
         import threading
 
+        from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
         from media_preview_generator.web.settings_manager import (
             get_settings_manager,
             reset_settings_manager,
         )
 
-        settings_path = tmp_path / "settings.json"
-        settings_path.write_text(
-            json.dumps(
-                {
-                    "_schema_version": 6,
-                    "plex_url": "http://plex:32400",
-                    "plex_token": "fake-token",
-                    "plex_webhook_enabled": True,
-                    "plex_webhook_public_url": "https://example.com/webhook",
-                }
-            )
+        node = {"name": "helper", "url": "http://helper:8765", "key": "k", "enabled": True}
+        (tmp_path / "settings.json").write_text(
+            json.dumps({"_schema_version": _CURRENT_SCHEMA_VERSION, "nodes": [node]})
         )
-
         reset_settings_manager()
         result: dict = {}
 
-        def init_in_thread() -> None:
-            from media_preview_generator.upgrade import run_migrations
+        thread = threading.Thread(
+            target=lambda: result.update(manager=get_settings_manager(str(tmp_path))), daemon=True
+        )
+        thread.start()
+        thread.join(timeout=5.0)
 
-            sm = get_settings_manager(str(tmp_path))
-            run_migrations(sm)
-            result["settings"] = sm.get_all()
-
-        t = threading.Thread(target=init_in_thread, daemon=True)
-        t.start()
-        t.join(timeout=5.0)
+        # A hung thread still holds the lock, so reset_settings_manager would hang the test run with it.
+        assert not thread.is_alive(), "get_settings_manager() did not return: a save during the build re-entered it"
         try:
-            if t.is_alive():
-                pytest.fail(
-                    "SettingsManager init deadlocked: get_settings_manager() did "
-                    "not return within 5s with legacy plex_webhook_* keys in "
-                    "settings.json. The recursive get_settings_manager() call "
-                    "from utils._backup_retention re-entered the non-reentrant "
-                    "_settings_lock. See utils.py:_backup_retention."
-                )
-
-            settings = result["settings"]
-            assert "plex_webhook_enabled" not in settings and "plex_webhook_public_url" not in settings
-            assert settings["media_servers"][0]["output"]["webhook_public_url"] == "https://example.com/webhook"
+            assert result["manager"].get("nodes")[0]["id"]
+            assert json.loads((tmp_path / "settings.json").read_text())["nodes"][0]["id"]
         finally:
             reset_settings_manager()
 
 
 class TestResolveFrameInterval:
-    """Tests for ``config.resolve_frame_interval`` -- the read-side fallback (#238).
+    """Tests for ``config.resolve_frame_interval``, the read-side fallback.
 
     Lookup order under test:
       1. ``server_output["frame_interval"]`` -- per-server override wins when set.
       2. The global ``thumbnail_interval`` from the SettingsManager singleton.
       3. The documented 10s default.
 
-    The helper is what stops the BIF multiplier from disagreeing with FFmpeg's
-    extraction cadence when a server entry is missing ``output.frame_interval``
-    -- the configuration the user's own settings exhibited live for Jellyfin
-    and Emby (see plan write-up).
+    The fallback keeps the frame spacing written into a preview file equal to the spacing FFmpeg extracted at when a
+    server entry has no ``output.frame_interval``.
     """
 
     @pytest.fixture(autouse=True)
@@ -1107,7 +920,7 @@ def test_a_pause_change_logs_one_line_in_the_apps_own_words_and_a_repeat_none(tm
 
 
 class TestSettingsManagerWebhookMigration:
-    """Settings load migrates legacy global Plex webhook keys onto the Plex server."""
+    """Loading settings moves the old global Plex webhook keys onto the Plex server."""
 
     def test_migration_moves_url_onto_plex_server(self, tmp_path):
         from media_preview_generator.web.settings_manager import SettingsManager

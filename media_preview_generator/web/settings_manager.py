@@ -947,10 +947,10 @@ def peek_settings_manager() -> "SettingsManager | None":
     Returns ``None`` if the singleton hasn't been constructed yet. Callers
     invoked from inside ``SettingsManager.__init__`` (most importantly
     :func:`media_preview_generator.utils._backup_retention`, reached via
-    ``_load`` → migrate → ``_save`` → ``atomic_json_save_with_backup``)
+    ``_load`` → ``_repair_hand_written_nodes`` → ``_save``)
     cannot use :func:`get_settings_manager`: the outer caller holds the
     non-reentrant ``_settings_lock`` and re-acquiring would deadlock the
-    worker on first boot for every 3.7.5 upgrader.
+    app at start.
 
     Lock-free by design. CPython's GIL makes the pointer load atomic, so
     the caller observes either ``None`` or a fully-constructed instance —
