@@ -17,6 +17,9 @@ from loguru import logger
 
 from .base import NATIVE_MODES, PHOTO_LIBRARY_KIND, Library, ServerConfig, chapter_thumbnails_on
 
+# This module's clock, so a test can move it without moving every thread's.
+_monotonic = time.monotonic
+
 if TYPE_CHECKING:
     from .plex import PlexServer
 
@@ -176,7 +179,7 @@ def read_settings(server: PlexServer, *, fresh: bool = False) -> PlexJobSettings
         logger.debug("Plex job settings unavailable for {}: {}", server.name, exc)
         return None
     with _cache_lock:
-        _cache[server.id] = (time.monotonic(), settings)
+        _cache[server.id] = (_monotonic(), settings)
     return settings
 
 
@@ -184,7 +187,7 @@ def cached_settings(server_id: str) -> PlexJobSettings | None:
     """The settings read within the last fifteen minutes, without contacting Plex; None when there are none."""
     with _cache_lock:
         cached = _cache.get(server_id)
-    return cached[1] if cached is not None and time.monotonic() - cached[0] < _SETTINGS_TTL_S else None
+    return cached[1] if cached is not None and _monotonic() - cached[0] < _SETTINGS_TTL_S else None
 
 
 def invalidate(server_id: str) -> None:

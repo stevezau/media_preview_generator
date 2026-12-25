@@ -632,7 +632,7 @@ curl -H "X-Auth-Token: YOUR_TOKEN" http://localhost:8080/api/jobs
 ```
 
 With a proxy that has its own sign-in, set `AUTH_METHOD=proxy` so people who come through the proxy skip the token page. See
-[Reverse proxy sign-in](reference.md#reverse-proxy-sign-in-auth_methodproxy). Sign-in attempts and API calls are rate limited.
+[Reverse proxy sign-in](reference.md#reverse-proxy-sign-in-auth_methodproxy). Wrong access tokens and webhook secrets are rate limited, and so are some API calls.
 [Authentication](reference.md#authentication) and [Rate limiting](reference.md#rate-limiting) in the reference have the
 details.
 

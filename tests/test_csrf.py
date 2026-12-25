@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.conftest import page_token
 from tests.sign_in import sign_in
 
 API_TOKEN = "csrf-test-token-123"
@@ -72,14 +73,6 @@ def signed_in(app):
     return client
 
 
-def _page_token(client, path: str = "/logs") -> str:
-    """The token a page of this app hands its scripts (base.html's meta tag)."""
-    html = client.get(path).get_data(as_text=True)
-    match = re.search(r'<meta name="csrf-token" content="([^"]+)"', html)
-    assert match, f"{path} has no csrf-token meta tag"
-    return match.group(1)
-
-
 def _send(client, method: str, url: str, body: dict | None, headers: dict | None = None):
     return client.open(url, method=method, json=body, headers=headers or {})
 
@@ -94,13 +87,13 @@ class TestSignedInBrowserSession:
 
     @pytest.mark.parametrize(("method", "url", "body", "ran_status"), MUTATING_ROUTES)
     def test_runs_when_the_request_sends_the_page_token(self, signed_in, method, url, body, ran_status):
-        resp = _send(signed_in, method, url, body, {"X-CSRFToken": _page_token(signed_in)})
+        resp = _send(signed_in, method, url, body, {"X-CSRFToken": page_token(signed_in)})
 
         assert resp.status_code == ran_status, resp.get_data(as_text=True)[:200]
 
     @pytest.mark.parametrize(("method", "url", "body", "ran_status"), MUTATING_ROUTES)
     def test_refused_when_the_token_is_wrong(self, signed_in, method, url, body, ran_status):
-        _page_token(signed_in)  # the session has a real token; the request sends another
+        page_token(signed_in)  # the session has a real token; the request sends another
         resp = _send(signed_in, method, url, body, {"X-CSRFToken": "not-the-token"})
 
         assert resp.status_code == 400
@@ -110,7 +103,7 @@ class TestSignedInBrowserSession:
         other = app.test_client()
         sign_in(other)
 
-        resp = signed_in.post("/api/processing/pause", headers={"X-CSRFToken": _page_token(other)})
+        resp = signed_in.post("/api/processing/pause", headers={"X-CSRFToken": page_token(other)})
 
         assert resp.status_code == 400
 
@@ -127,7 +120,7 @@ class TestSignedInBrowserSession:
 
         from itsdangerous.timed import TimestampSigner
 
-        token = _page_token(signed_in)
+        token = page_token(signed_in)
         later = int(time.time()) + 3 * 3600
         monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: later)
 
@@ -137,7 +130,7 @@ class TestSignedInBrowserSession:
 
     def test_https_behind_a_proxy_needs_no_matching_referer(self, signed_in):
         # A proxy that doesn't pass the original Host on would otherwise refuse every button.
-        token = _page_token(signed_in)
+        token = page_token(signed_in)
 
         resp = signed_in.post(
             "/api/processing/pause",
@@ -233,7 +226,7 @@ class TestSignInStartsAFreshSession:
         client.post("/login", data={"token": API_TOKEN, "csrf_token": planted})
 
         stale = client.post("/api/processing/pause", headers={"X-CSRFToken": planted})
-        fresh = client.post("/api/processing/pause", headers={"X-CSRFToken": _page_token(client)})
+        fresh = client.post("/api/processing/pause", headers={"X-CSRFToken": page_token(client)})
 
         assert stale.status_code == 400
         assert fresh.status_code == 200
@@ -274,7 +267,7 @@ class TestSecFetchSite:
         ],
     )
     def test_signed_in_request_by_origin(self, signed_in, fetch_site, status):
-        headers = {"X-CSRFToken": _page_token(signed_in)}
+        headers = {"X-CSRFToken": page_token(signed_in)}
         if fetch_site is not None:
             headers["Sec-Fetch-Site"] = fetch_site
 
@@ -309,12 +302,12 @@ class TestLogout:
     def test_built_in_sign_in_ignores_the_proxy_logout_url(self, signed_in, monkeypatch):
         monkeypatch.setenv("AUTH_PROXY_LOGOUT_URL", "https://auth.example.com/logout")
 
-        resp = signed_in.post("/logout", data={"csrf_token": _page_token(signed_in, "/")})
+        resp = signed_in.post("/logout", data={"csrf_token": page_token(signed_in, "/")})
 
         assert resp.status_code == 302 and resp.headers["Location"].endswith("/login")
 
     def test_the_nav_button_signs_out(self, signed_in):
-        resp = signed_in.post("/logout", data={"csrf_token": _page_token(signed_in, "/")})
+        resp = signed_in.post("/logout", data={"csrf_token": page_token(signed_in, "/")})
 
         assert resp.status_code == 302 and resp.headers["Location"].endswith("/login")
         with signed_in.session_transaction() as sess:
@@ -330,7 +323,7 @@ class TestLogout:
     @pytest.mark.parametrize("headers", [{}, {"Sec-Fetch-Site": "same-site"}], ids=["no-token", "other-origin"])
     def test_a_forged_sign_out_leaves_the_user_signed_in(self, signed_in, headers):
         if headers:
-            headers = {**headers, "X-CSRFToken": _page_token(signed_in)}
+            headers = {**headers, "X-CSRFToken": page_token(signed_in)}
 
         resp = signed_in.post("/logout", headers=headers)
 
@@ -381,7 +374,7 @@ class TestSetupWizard:
 
     def test_wizard_step_saves_with_the_page_token(self, fresh_app):
         client = fresh_app.test_client()
-        token = _page_token(client, "/setup")
+        token = page_token(client, "/setup")
 
         resp = client.post("/api/setup/state", json={"current_step": 2}, headers={"X-CSRFToken": token})
 
@@ -421,7 +414,7 @@ class TestExternalAuth:
 
         sign_in(client)
 
-        resp = client.post("/logout", data={"csrf_token": _page_token(client)})
+        resp = client.post("/logout", data={"csrf_token": page_token(client)})
 
         assert resp.status_code == 302
         assert resp.headers["Location"] == "https://auth.example.com/logout"
@@ -432,7 +425,7 @@ class TestExternalAuth:
         monkeypatch.delenv("AUTH_PROXY_LOGOUT_URL", raising=False)
         client = external_app.test_client()
 
-        resp = client.post("/logout", data={"csrf_token": _page_token(client)})
+        resp = client.post("/logout", data={"csrf_token": page_token(client)})
 
         assert resp.status_code == 200
         assert "Sign out at your proxy" in resp.get_data(as_text=True)
@@ -442,7 +435,7 @@ class TestExternalAuth:
         client = external_app.test_client()
 
         refused = client.post("/api/processing/pause")
-        allowed = client.post("/api/processing/pause", headers={"X-CSRFToken": _page_token(client)})
+        allowed = client.post("/api/processing/pause", headers={"X-CSRFToken": page_token(client)})
 
         assert refused.status_code == 400
         assert allowed.status_code == 200

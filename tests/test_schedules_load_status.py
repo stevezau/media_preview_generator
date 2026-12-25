@@ -1,13 +1,6 @@
 """Tests for ScheduleManager's load_status + recover_from_backup flow.
 
-Pre-fix the loader logged the PermissionError and recovery hint to stderr,
-but the Schedules page rendered an empty list with no hint that schedules
-existed but failed to load. Live regression 2026-05-10: the user's
-``/config/schedules.json`` shipped as ``root:root 0600`` while gunicorn
-ran as ``abc:abc`` (linuxserver.io PUID/PGID). Empty list, no banner,
-user thought their schedules were gone.
-
-Fix surfaces the load failure in two places:
+A file that can't be read must not look like no schedules: the load failure is shown in two places.
   * ``ScheduleManager.load_status`` carries a structured block the API
     can return alongside the (empty) schedules list.
   * ``recover_schedules_from_backup`` atomically restores from the newest
@@ -63,6 +56,19 @@ def _write_schedules_file(tmp_path, payload, mode=0o600):
     path.write_text(json.dumps(payload))
     os.chmod(path, mode)
     return path
+
+
+def _unreadable(*paths):
+    """``open`` refuses these files, as for files another user owns."""
+    real_open = open
+    refused = {str(path) for path in paths}
+
+    def selective_open(path, *args, **kwargs):
+        if str(path) in refused:
+            raise PermissionError(13, "Permission denied")
+        return real_open(path, *args, **kwargs)
+
+    return patch("builtins.open", side_effect=selective_open)
 
 
 class TestLoadStatusOk:
@@ -121,13 +127,27 @@ class TestLoadStatusPermissionDenied:
         _write_schedules_file(tmp_path, {"schedules": {}})
         bak = tmp_path / "schedules.json.bak"
         bak.write_text(json.dumps({"schedules": {"a": {"name": "Old", "enabled": True}}}))
-        with patch("builtins.open", side_effect=PermissionError(13, "Permission denied")):
+        with _unreadable(tmp_path / "schedules.json"):
             manager = _make_manager(tmp_path)
         try:
             assert manager.load_status["backup_path"] == str(bak)
             assert "Recover from backup" in manager.load_status["recovery_hint"], (
                 "When a .bak exists, the hint MUST mention the recovery action."
             )
+        finally:
+            manager.stop()
+
+    def test_the_hint_names_the_newest_backup_that_can_be_read(self, tmp_path):
+        _write_schedules_file(tmp_path, {"schedules": {}})
+        older = tmp_path / "schedules.json.20260101-000000.bak"
+        older.write_text(json.dumps({"schedules": {}}))
+        newest = tmp_path / "schedules.json.20260510-000000.bak"
+        newest.write_text(json.dumps({"schedules": {}}))
+        with _unreadable(tmp_path / "schedules.json", newest):
+            manager = _make_manager(tmp_path)
+        try:
+            assert manager.load_status["backup_path"] == str(older)
+            assert str(older) in manager.load_status["recovery_hint"]
         finally:
             manager.stop()
 
@@ -262,17 +282,11 @@ class TestRecoverFromBackup:
             manager.stop()
 
     def test_recover_falls_through_to_next_readable_backup(self, tmp_path):
-        """Live regression 2026-05-10: the user's NEWEST .bak was also
-        owned root:root 0600 (same chown event broke both). The
-        recovery MUST iterate newest-first, skip unreadable candidates,
-        and restore from the next-readable one.
-        """
+        """One change of owner can break the newest backup along with the live file: the next readable one is used."""
         live = tmp_path / "schedules.json"
         live.write_text("{not valid json")
 
-        # NEWEST .bak — simulated unreadable. We patch builtins.open to
-        # raise PermissionError when this specific path is opened, while
-        # still allowing the older (readable) .bak through.
+        # NEWEST .bak: ``open`` refuses it below, and lets the older one through.
         bad_newest = tmp_path / "schedules.json.20260510-070000.bak"
         bad_newest.write_text(json.dumps({"schedules": {"x": {"name": "Bad", "enabled": True}}}))
         # Set its mtime so it sorts as newest.

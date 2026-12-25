@@ -269,12 +269,8 @@ class TestScheduleCRUD:
 
     def test_update_schedule_null_priority_clears_the_pin(self, scheduler_manager):
         """Explicit ``None`` unpins, so the job falls back to the global
-        default — for Recently Added sweeps that is
+        default: for Recently Added scans that is
         ``incoming_job_priority`` (issue #285).
-
-        Before the sentinel, ``if priority is not None`` made this a no-op:
-        a user switching a schedule back to "Default (from Settings)" saw
-        the modal accept the change and the old pin silently survive.
         """
         schedule = scheduler_manager.create_schedule(
             name="Pinned",
@@ -1103,8 +1099,7 @@ class TestSchedulePersistence:
     def test_schedules_re_register_with_apscheduler_into_an_empty_jobstore(self, start_scheduler_manager):
         """schedules.json is the source of truth; the job store is derived from it.
 
-        A new manager with an empty job store must register every enabled schedule. Without this the canary showed
-        3 schedules in JSON, 0 jobs in apscheduler_jobs, and crons that silently never fired.
+        A new manager with an empty job store must register every enabled schedule, or its cron never fires.
         """
         manager1 = start_scheduler_manager()
         s1 = manager1.create_schedule(
@@ -1143,10 +1138,7 @@ class TestSchedulePersistence:
             if j.id in (s1["id"], s2["id"]):
                 assert j.next_run_time is not None, f"Schedule {j.id} has no next_run_time"
 
-        # The persisted next_run in schedules.json must also be refreshed
-        # so the UI shows future fire times instead of the stale snapshot
-        # (the canary observed "Next: 3 days ago" because next_run wasn't
-        # re-computed on load, only when the cron actually fired).
+        # The saved next_run is worked out again at load, or the page shows a time in the past until the cron fires.
         from datetime import datetime as _dt
 
         s1_after = manager2.get_schedule(s1["id"])
@@ -2956,3 +2948,23 @@ class TestQuietHoursRecomputeDrainsPending:
         assert sm.processing_paused is True, "window start sets the pause"
         jm.emit_processing_paused_changed.assert_called_once_with(True)
         mock_drain.assert_not_called()
+
+
+class TestStopTimeSavedWithoutItsZero:
+    """A stop time on disk such as "6:00" keeps working, and is shown so the edit window can hold it."""
+
+    def test_it_is_padded_at_load_and_keeps_its_stop_cron(self, tmp_path):
+        from media_preview_generator.web.scheduler import ScheduleManager
+
+        record = {"name": "n", "enabled": True, "trigger_type": "cron", "trigger_value": "0 1 * * *"}
+        (tmp_path / "schedules.json").write_text(json.dumps({"schedules": {"s1": {**record, "stop_time": "6:00"}}}))
+
+        manager = ScheduleManager(config_dir=str(tmp_path))
+        try:
+            manager.start()
+
+            assert manager.get_schedule("s1")["stop_time"] == "06:00"
+            assert manager.scheduler.get_job("s1__stop") is not None
+            assert json.loads((tmp_path / "schedules.json").read_text())["schedules"]["s1"]["stop_time"] == "06:00"
+        finally:
+            manager.stop()

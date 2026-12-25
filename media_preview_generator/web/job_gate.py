@@ -31,6 +31,9 @@ from dataclasses import dataclass
 
 from loguru import logger
 
+# This module's clock, so a test can move it without moving every thread's.
+_monotonic = time.monotonic
+
 #: How many jobs may be starting up at once. Fixed, not a setting: it only protects the media servers from a burst
 #: of simultaneous enumerations, and a job gives its slot back as soon as its files are submitted.
 STARTUP_SLOTS = 3
@@ -200,7 +203,7 @@ class JobGate:
     def _refresh_requests_once(self) -> None:
         with self._cond:
             epoch = self._policy_epoch
-            if time.monotonic() < self._refresh_at and self._refreshed_epoch == epoch:
+            if _monotonic() < self._refresh_at and self._refreshed_epoch == epoch:
                 return
             queued = {entry[2] for entry in self._heap}
             snapshots = [(request, request.revision) for request in self._requests.values() if request.token in queued]
@@ -248,7 +251,7 @@ class JobGate:
             }
             heapq.heapify(self._heap)
             self._refreshed_epoch = epoch
-            self._refresh_at = time.monotonic() + 0.1
+            self._refresh_at = _monotonic() + 0.1
 
     def _kind_limit(self, kind: str | None) -> int | None:
         """Read live policy outside the gate lock; unavailable policy admits no work."""

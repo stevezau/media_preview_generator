@@ -2288,12 +2288,15 @@ What an upgrade can redo ([After an upgrade, will files be redone?](faq.md#after
 
 ## Rate limiting
 
-Only these endpoints are limited, per client address:
+Wrong access tokens and webhook secrets are limited: 10 a minute per client address in the `Authorization` and
+`X-Auth-Token` headers and on webhooks, 5 a minute on the sign-in page, 10 a minute on `POST /api/auth/login`,
+and 60 a minute from one network connection, such as a reverse proxy. Over a limit, the answer is `429` until the
+minute is up, also for the right one. A right token or secret never counts.
+
+These endpoints are also limited on every call, per client address:
 
 | Endpoint | Limit |
 |----------|-------|
-| `POST /login` | 5 per minute |
-| `POST /api/auth/login` | 10 per minute |
 | `POST /api/inspector/status`, `GET /api/inspector/frames` | 120 per minute |
 | `POST /api/inspector/show` | 60 per minute |
 | `POST /api/inspector/delete-preview` | 30 per minute |

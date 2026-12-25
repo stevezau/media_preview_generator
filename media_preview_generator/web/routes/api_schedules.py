@@ -20,6 +20,7 @@ from ..builtin_jobs import (
     save_builtin_job,
     validate_builtin_update,
 )
+from ..config_health import probe_config_health
 from ..scheduler import (
     _resume_orphaned_check_servers_jobs,
     get_schedule_manager,
@@ -29,6 +30,7 @@ from ..scheduler import (
 )
 from ..settings_manager import get_settings_manager
 from . import api
+from ._helpers import config_unwritable_response
 from ._request import json_object
 from .api_jobs import _requested_server
 
@@ -67,14 +69,8 @@ def _writes_schedules(view: Callable) -> Callable:
 
     @wraps(view)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
-        from ..config_health import probe_config_health
-
-        config_dir = current_app.config.get("CONFIG_DIR", "/config")
-        health = probe_config_health(config_dir)
-        if not health["writable"]:
-            return _unwritable_answer(health)
         try:
-            return view(*args, **kwargs)
+            return config_unwritable_response() or view(*args, **kwargs)
         except HTTPException:
             raise
         except ValueError as exc:
@@ -83,7 +79,7 @@ def _writes_schedules(view: Callable) -> Callable:
         except Exception as exc:
             # scheduler.db can refuse a write while the folder probe passes (the file itself is read-only).
             if "readonly database" in str(exc).lower() or "unable to open database" in str(exc).lower():
-                return _unwritable_answer(probe_config_health(config_dir))
+                return _unwritable_answer(probe_config_health(current_app.config.get("CONFIG_DIR", "/config")))
             logger.exception("Could not save the schedule change ({}: {}).", type(exc).__name__, exc)
             return jsonify({"error": f"Couldn't save the schedule: {exc}"}), 500
 
@@ -95,11 +91,9 @@ def _writes_schedules(view: Callable) -> Callable:
 def get_schedules():
     """Get all schedules.
 
-    Includes a ``load_status`` block so the UI can surface a recovery
+    Includes a ``load_status`` block so the UI can show a recovery
     banner when ``schedules.json`` failed to load (the typical cause
-    is wrong file ownership in the user's container — pre-fix the
-    user just saw an empty list with no hint that their schedules
-    existed but were unreadable).
+    is wrong file ownership in the user's container).
     """
     schedule_manager = get_schedule_manager()
     return jsonify(

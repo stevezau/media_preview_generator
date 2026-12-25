@@ -622,9 +622,10 @@ def _install_csrf_protection(app: Flask) -> None:
             request.max_content_length = MAX_UPLOAD_BYTES
         if not app.config["WTF_CSRF_ENABLED"] or request.method not in app.config["WTF_CSRF_METHODS"]:
             return
-        if _check_token_headers():
-            return
+        # First: a receiver's token header holds its webhook secret, which isn't a wrong access token.
         if getattr(app.view_functions.get(request.endpoint), "is_webhook_receiver", False):
+            return
+        if _check_token_headers():
             return
         if is_cross_site_request():
             raise CSRFError(

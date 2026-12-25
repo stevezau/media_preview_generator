@@ -382,7 +382,7 @@ def write_bif(
     timestamps: list[int] | None = None,
     jpegs: list[bytes] | None = None,
 ) -> str:
-    """Write a minimal BIF with one tiny JPEG per index entry.
+    """Write a minimal BIF with one JPEG per index entry.
 
     Args:
         path: Destination file; parent directories are created.
@@ -413,6 +413,16 @@ def write_bif(
     with open(path, "wb") as f:
         f.write(header + index + b"".join(jpegs))
     return str(path)
+
+
+def page_token(client, path: str = "/logs", headers: dict | None = None) -> str:
+    """The CSRF token a page of the app hands its scripts (base.html's meta tag)."""
+    import re
+
+    html = client.get(path, headers=headers).get_data(as_text=True)
+    match = re.search(r'<meta name="csrf-token" content="([^"]+)"', html)
+    assert match, f"{path} has no csrf-token meta tag"
+    return match.group(1)
 
 
 # Metadata-only changes: an *arr re-import that re-hardlinks the file, a chmod, a touch that keeps its times.

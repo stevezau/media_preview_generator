@@ -1,6 +1,5 @@
 """Tests for BIF reader module and BIF viewer API endpoints."""
 
-import array
 import os
 import struct
 from pathlib import Path
@@ -13,6 +12,7 @@ from media_preview_generator.bif_reader import (
     read_bif_metadata,
     unpack_bif_to_jpegs,
 )
+from tests.conftest import write_bif
 from tests.sign_in import sign_in
 
 # ---------------------------------------------------------------------------
@@ -23,33 +23,8 @@ _FRAME_DATA = [b"\xff\xd8\xff" + bytes([i] * 50) for i in range(5)]
 
 
 def _write_test_bif(path: str, frames: list[bytes] = _FRAME_DATA, interval_ms: int = 2000) -> str:
-    """Write a minimal valid BIF file and return its path."""
-    magic = [0x89, 0x42, 0x49, 0x46, 0x0D, 0x0A, 0x1A, 0x0A]
-    version = 0
-    count = len(frames)
-
-    with open(path, "wb") as f:
-        array.array("B", magic).tofile(f)
-        f.write(struct.pack("<I", version))
-        f.write(struct.pack("<I", count))
-        f.write(struct.pack("<I", interval_ms))
-        array.array("B", [0x00] * 44).tofile(f)
-
-        table_size = 8 + (8 * count)
-        image_offset = 64 + table_size
-
-        for i, frame in enumerate(frames):
-            f.write(struct.pack("<I", i))
-            f.write(struct.pack("<I", image_offset))
-            image_offset += len(frame)
-
-        f.write(struct.pack("<I", 0xFFFFFFFF))
-        f.write(struct.pack("<I", image_offset))
-
-        for frame in frames:
-            f.write(frame)
-
-    return path
+    """``write_bif`` with this module's frames and interval."""
+    return write_bif(path, jpegs=frames, multiplier_ms=interval_ms)
 
 
 # ---------------------------------------------------------------------------

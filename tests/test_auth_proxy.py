@@ -2,7 +2,6 @@
 
 import json
 import os
-import re
 import subprocess
 import sys
 from unittest.mock import patch
@@ -15,6 +14,7 @@ from media_preview_generator.web.auth import (
     get_auth_method,
     validate_proxy_auth_config,
 )
+from tests.conftest import page_token
 from tests.sign_in import sign_in
 
 API_TOKEN = "proxy-test-api-token-123"
@@ -59,13 +59,6 @@ MODULE_APP_SETTINGS = {"setup_complete": True}
 @pytest.fixture
 def proxy_app(shared_flask_app, proxy_env):
     return shared_flask_app
-
-
-def _page_token(client, headers: dict) -> str:
-    html = client.get("/logs", headers=headers).get_data(as_text=True)
-    match = re.search(r'<meta name="csrf-token" content="([^"]+)"', html)
-    assert match, "/logs has no csrf-token meta tag"
-    return match.group(1)
 
 
 class TestAuthMethodParsing:
@@ -238,7 +231,7 @@ class TestCsrfStillApplies:
 
         refused = client.post("/api/processing/pause", headers=PROXY_HEADERS)
         allowed = client.post(
-            "/api/processing/pause", headers={**PROXY_HEADERS, "X-CSRFToken": _page_token(client, PROXY_HEADERS)}
+            "/api/processing/pause", headers={**PROXY_HEADERS, "X-CSRFToken": page_token(client, headers=PROXY_HEADERS)}
         )
 
         assert refused.status_code == 400
@@ -272,7 +265,9 @@ class TestSignOutPage:
         client = proxy_app.test_client()
         sign_in(client)
 
-        resp = client.post("/logout", data={"csrf_token": _page_token(client, PROXY_HEADERS)}, headers=PROXY_HEADERS)
+        resp = client.post(
+            "/logout", data={"csrf_token": page_token(client, headers=PROXY_HEADERS)}, headers=PROXY_HEADERS
+        )
 
         assert resp.status_code == 302
         assert resp.headers["Location"] == "https://auth.example.com/logout"
@@ -284,7 +279,9 @@ class TestSignOutPage:
         client = proxy_app.test_client()
         sign_in(client)
 
-        resp = client.post("/logout", data={"csrf_token": _page_token(client, PROXY_HEADERS)}, headers=PROXY_HEADERS)
+        resp = client.post(
+            "/logout", data={"csrf_token": page_token(client, headers=PROXY_HEADERS)}, headers=PROXY_HEADERS
+        )
 
         assert resp.status_code == 200
         assert "Sign out at your proxy" in resp.get_data(as_text=True)
@@ -303,7 +300,7 @@ class TestSignOutPage:
         client = proxy_app.test_client()
         sign_in(client)
 
-        resp = client.post("/logout", data={"csrf_token": _page_token(client, {})}, headers=headers)
+        resp = client.post("/logout", data={"csrf_token": page_token(client)}, headers=headers)
 
         assert resp.status_code == 302 and resp.headers["Location"].endswith("/login")
 
@@ -313,7 +310,7 @@ class TestSignOutPage:
         client = proxy_app.test_client()
         sign_in(client)
 
-        resp = client.post("/logout", data={"csrf_token": _page_token(client, {})})
+        resp = client.post("/logout", data={"csrf_token": page_token(client)})
 
         assert resp.status_code == 302 and resp.headers["Location"].endswith("/login")
         with client.session_transaction() as sess:

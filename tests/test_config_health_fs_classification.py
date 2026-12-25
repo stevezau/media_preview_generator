@@ -2,7 +2,7 @@
 
 The first cut treated *every* FUSE mount as a network share:
 
-    if fstype in _NETWORK_FS_TYPES or fstype.startswith("fuse"):
+    if fstype in NETWORK_FS_TYPES or fstype.startswith("fuse"):
 
 That is wrong for the two most common self-hosted setups:
 
@@ -16,11 +16,12 @@ Genuinely network-backed FUSE (sshfs, rclone, glusterfs, s3fs) keeps the
 original "network share" warning, because there the locking risk is real.
 """
 
+import os
 from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.web.config_health import _classify_fs, _mount_for_path
+from media_preview_generator.web.config_health import _classify_fs, probe_config_health
 
 
 class TestNetworkFilesystems:
@@ -39,6 +40,10 @@ class TestNetworkFilesystems:
 
     @pytest.mark.parametrize("fstype", ["fuse.juicefs", "fuse.gcsfuse", "fuse.blobfuse", "fuse.seaweedfs"])
     def test_cloud_backed_fuse_is_network(self, fstype):
+        assert _classify_fs(fstype) == "network"
+
+    @pytest.mark.parametrize("fstype", ["virtiofs", "fakeowner", "fuse.grpcfuse"])
+    def test_docker_desktop_shares_are_network(self, fstype):
         assert _classify_fs(fstype) == "network"
 
     @pytest.mark.parametrize("fstype", ["ceph", "lustre", "beegfs"])
@@ -78,25 +83,17 @@ class TestLocalFilesystemsAreQuiet:
 
 
 class TestMountLookup:
-    """Which mount holds the config folder, read from the kernel's mount table."""
+    """The lookup asks for the config folder's real path, so a symlinked /config is judged by where it points."""
 
-    def _lookup(self, path, table):
-        with patch("media_preview_generator.web.config_health._proc_mounts", return_value=table):
-            return _mount_for_path(path)
+    def test_the_config_folder_is_resolved_before_the_lookup(self, tmp_path):
+        real = tmp_path / "share"
+        real.mkdir()
+        link = tmp_path / "config"
+        link.symlink_to(real)
 
-    def test_longest_mount_point_wins(self):
-        table = [("/", "ext4", {"rw"}), ("/config", "zfs", {"rw"}), ("/config/plex", "nfs4", {"rw"})]
-        assert self._lookup("/config/plex/db", table) == ("nfs4", {"rw"})
-        assert self._lookup("/config/plexish", table) == ("zfs", {"rw"})
+        with patch(
+            "media_preview_generator.web.config_health.mount_type_and_read_only", return_value=("nfs4", False)
+        ) as lookup:
+            probe_config_health(str(link))
 
-    def test_the_later_of_two_mounts_on_one_point_wins(self):
-        # A systemd automount lists autofs first and the share that covers it second.
-        table = [("/", "ext4", {"rw"}), ("/config", "autofs", {"rw"}), ("/config", "nfs4", {"ro"})]
-        assert self._lookup("/config", table) == ("nfs4", {"ro"})
-
-    def test_only_the_config_folder_is_resolved(self):
-        # Resolving a mount point stats it, and a stat on a stalled network share blocks the web request.
-        table = [("/", "ext4", {"rw"}), ("/mnt/stalled", "nfs4", {"rw"}), ("/config", "zfs", {"rw"})]
-        with patch("media_preview_generator.web.config_health.os.path.realpath", side_effect=lambda p: p) as resolve:
-            assert self._lookup("/config", table) == ("zfs", {"rw"})
-        assert [c.args[0] for c in resolve.call_args_list] == ["/config"]
+        lookup.assert_called_once_with(os.path.realpath(real))

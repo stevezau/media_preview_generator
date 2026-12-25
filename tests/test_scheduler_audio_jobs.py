@@ -2,34 +2,25 @@
 
 from __future__ import annotations
 
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 from loguru import logger
 
+from media_preview_generator.loudness.job import LOUDNESS_KIND
+from media_preview_generator.voice.job import VOICE_KIND
 from media_preview_generator.web import scheduler
 from media_preview_generator.web.jobs import JobStatus
 
 KINDS = [
     pytest.param(
-        (
-            "loudness",
-            "media_preview_generator.loudness.job.create_loudness_job",
-            "_start_scheduled_loudness_job",
-            "Plex loudness",
-            "loudness",
-        ),
+        (LOUDNESS_KIND, "media_preview_generator.loudness.job.create_loudness_job", "Plex loudness", "loudness"),
         id="loudness",
     ),
     pytest.param(
-        (
-            "voice",
-            "media_preview_generator.voice.job.create_voice_job",
-            "_start_scheduled_voice_job",
-            "Plex voice activity",
-            "voice activity",
-        ),
+        (VOICE_KIND, "media_preview_generator.voice.job.create_voice_job", "Plex voice activity", "voice activity"),
         id="voice",
     ),
 ]
@@ -37,7 +28,7 @@ KINDS = [
 
 @pytest.fixture
 def tick(monkeypatch, request):
-    kind, create_path, starter, title, noun = request.param
+    spec, create_path, title, noun = request.param
     create = MagicMock(return_value=MagicMock(id="j-1"))
     monkeypatch.setattr(create_path, create)
     state = {"jobs": [], "pin": "plex-1"}
@@ -55,8 +46,8 @@ def tick(monkeypatch, request):
     messages: list[str] = []
     sink = logger.add(lambda message: messages.append(str(message).strip()), level="INFO", format="{message}")
     yield SimpleNamespace(
-        kind=kind,
-        run=getattr(scheduler, starter),
+        kind=spec.kind,
+        run=partial(scheduler._start_scheduled_audio_job, spec),
         create=create,
         state=state,
         title=title,
@@ -83,7 +74,7 @@ def test_a_tick_creates_the_job_with_its_title_source_and_schedule(tick):
         scan_filters={"added_filter": "last_days"},
         sort_by="newest",
     )
-    assert tick.pin_calls == [tick.kind]
+    assert tick.pin_calls == [tick.noun]
 
 
 def test_a_tick_without_a_name_says_all_libraries_and_takes_a_given_priority(tick):
@@ -141,32 +132,6 @@ def test_libraries_no_server_owns_start_nothing(tick):
 
 def test_a_failing_create_is_logged_with_the_kinds_words_and_returns_false(tick):
     tick.create.side_effect = RuntimeError("jobs.db locked")
-    errors: list[str] = []
-    sink = logger.add(lambda message: errors.append(str(message).strip()), level="ERROR", format="{message}")
-    try:
-        assert tick.run("s1", [], "All", None, None) is False
-    finally:
-        logger.remove(sink)
-
-    assert len(errors) == 1
-    assert errors[0].startswith(
-        f"Scheduled {tick.noun} job s1 could not start. It will try again on its next scheduled tick."
-    )
-
-
-def test_a_load_that_raises_is_logged_with_the_kinds_words(tick, monkeypatch):
-    """The kind's module failing to import still names the feature as the old per-kind functions did."""
-    import builtins
-
-    real_import = builtins.__import__
-    module = "loudness" if tick.kind == "loudness" else "voice"
-
-    def failing_import(name, globals=None, locals=None, fromlist=(), level=0):
-        if level == 2 and name == f"{module}.job":
-            raise ImportError("boom")
-        return real_import(name, globals, locals, fromlist, level)
-
-    monkeypatch.setattr(builtins, "__import__", failing_import)
     errors: list[str] = []
     sink = logger.add(lambda message: errors.append(str(message).strip()), level="ERROR", format="{message}")
     try:

@@ -12,15 +12,16 @@ import time
 from collections.abc import Callable
 from typing import NoReturn
 
-from flask import Response, abort, current_app, g, jsonify, make_response, request
-from flask_limiter import Limiter
-from flask_limiter.util import get_remote_address
+from flask import Response, abort, current_app, jsonify, make_response, request
 from loguru import logger
 
 from ...gpu.ffmpeg_capabilities import FFmpegNoAnswerError, no_answer_wait_s
 from ...utils import log_failure as log_failure  # the route modules import it from here
 from ...utils import redact_secrets
 from ..jobs import PRIORITY_FROM_LABEL, PRIORITY_LABELS
+from ..sign_in_limits import limit_failed_sign_ins as limit_failed_sign_ins  # the route modules import
+from ..sign_in_limits import limiter as limiter  # these from here
+from ..sign_in_limits import note_failed_sign_in as note_failed_sign_in
 
 # One wording per failure, reused by every route that can hit it.
 SERVER_NOT_FOUND = "Server not found. Check the Servers page."
@@ -38,54 +39,6 @@ PATH_NOT_IN_LIBRARY = "That path isn't a file in any server library."
 # allowed root via env var (e.g. PLEX_DATA_ROOT=/plex).
 PLEX_DATA_ROOT = os.path.realpath(os.environ.get("PLEX_DATA_ROOT", "/"))
 MEDIA_ROOT = os.path.realpath(os.environ.get("MEDIA_ROOT", "/"))
-
-# Rate limiter — only applied to specific endpoints (login, auth).
-# Dashboard APIs are exempt since they poll frequently.
-limiter = Limiter(
-    key_func=get_remote_address,
-    default_limits=[],
-    storage_uri=os.environ.get("RATELIMIT_STORAGE_URL", "memory://"),
-)
-
-# Wrong tokens a minute from one network connection address, over both sign-in routes. A client is stopped by its own
-# limit first (5 on the page, 10 on the API), so this is four of them: one can't lock out the rest behind their proxy.
-_FAILED_SIGN_INS_PER_PEER = "60 per minute"
-
-
-def _connection_peer() -> str:
-    """The address that opened the connection. A client can't change it, as it can the ``X-Forwarded-For`` header."""
-    before_proxy_headers = request.environ.get("werkzeug.proxy_fix.orig") or {}
-    return before_proxy_headers.get("REMOTE_ADDR") or get_remote_address()
-
-
-def _sign_in_failed(_response: Response) -> bool:
-    return bool(g.get("sign_in_failed"))
-
-
-def note_failed_sign_in() -> None:
-    """Count this request against the limits of :func:`limit_failed_sign_ins`."""
-    g.sign_in_failed = True
-
-
-def limit_failed_sign_ins(per_client: str) -> Callable[[Callable], Callable]:
-    """Answer 429 once a sign-in route has seen too many wrong tokens; a right one is never counted.
-
-    Args:
-        per_client: The route's own limit for each client address (``"5 per minute"``).
-
-    Returns:
-        A decorator for the route, which reports each wrong token with :func:`note_failed_sign_in`.
-    """
-    client_limit = limiter.limit(per_client, methods=["POST"], deduct_when=_sign_in_failed)
-    peer_limit = limiter.shared_limit(
-        _FAILED_SIGN_INS_PER_PEER,
-        scope="failed-sign-ins",
-        key_func=_connection_peer,
-        methods=["POST"],
-        deduct_when=_sign_in_failed,
-    )
-    return lambda view: client_limit(peer_limit(view))
-
 
 # GPU detection cache (GPUs don't change at runtime).
 # Detection runs once on first access; call clear_gpu_cache() to force re-scan.
@@ -105,16 +58,17 @@ _gpu_check_error = ""
 
 
 def config_unwritable_response() -> tuple[Response, int] | None:
-    """The 503 for starting a job while the config folder can't be written; None when it can.
+    """The 503 for a request that needs the config folder while it can't be written; None when it can.
 
-    FFmpeg would burn CPU while every job-state save fails and the Jobs page looks frozen.
+    A job would burn CPU while every job-state save fails and the Jobs page looks frozen; a schedule change would be
+    lost.
     """
     from ..config_health import probe_config_health
 
     health = probe_config_health(current_app.config.get("CONFIG_DIR", "/config"))
     if health["writable"]:
         return None
-    logger.error("Refusing to start a job: {} {}", health["detail"], health["hint"])
+    logger.error("Refused {} {}: {} {}", request.method, request.path, health["detail"], health["hint"])
     return jsonify({"error": health["detail"], "hint": health["hint"], "config_health": health}), 503
 
 

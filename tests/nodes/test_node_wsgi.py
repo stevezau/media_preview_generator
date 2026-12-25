@@ -667,7 +667,7 @@ def test_waitress_queue_warnings_come_once_a_minute_with_how_many_were_held_back
     from media_preview_generator.nodes.server import wsgi
 
     now = [1000.0]
-    monkeypatch.setattr(wsgi.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(wsgi, "_monotonic", lambda: now[0])
     queue_filter = wsgi.QueueDepthWarnings()
 
     def warning(depth: int) -> logging.LogRecord:

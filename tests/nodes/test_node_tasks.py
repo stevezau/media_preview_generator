@@ -8,7 +8,6 @@ import os
 import shutil
 import threading
 import time
-from types import SimpleNamespace
 
 import pytest
 from loguru import logger
@@ -50,7 +49,7 @@ def make_table(tmp_path):
 def clock(monkeypatch):
     """The task table's clock, moved by the test. Only its module's ``time``: ``wait_for`` keeps the real one."""
     now = SettableClock(1000.0)
-    monkeypatch.setattr(tasks, "time", SimpleNamespace(monotonic=now, sleep=time.sleep))
+    monkeypatch.setattr(tasks, "_monotonic", now)
     return now
 
 
@@ -540,7 +539,7 @@ class TestClientTaskId:
     def test_a_deleted_id_is_forgotten_after_its_time(self, make_table, media, monkeypatch):
         table = make_table({"test.op": lambda *a: {}})
         now = [1000.0]
-        monkeypatch.setattr(tasks.time, "monotonic", lambda: now[0])
+        monkeypatch.setattr(tasks, "_monotonic", lambda: now[0])
         table.delete(self.CLIENT_ID)
         now[0] += tasks.DELETED_ID_KEEP_S + 1
 

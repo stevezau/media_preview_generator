@@ -15,6 +15,7 @@ from media_preview_generator.markers.fs import (
     is_local_filesystem,
     is_network_filesystem,
     mount_root,
+    mount_type_and_read_only,
 )
 
 MOUNTINFO = """\
@@ -50,9 +51,45 @@ def test_longest_mount_point_wins(mountinfo, path, fs):
     assert filesystem_type(path, mountinfo_path=mountinfo) == fs
 
 
+@pytest.mark.parametrize(
+    ("path", "found"),
+    [
+        ("/config/db", ("ext4", False)),
+        ("/bind/sub", ("ext4", True)),  # ro in the mount's own options only
+        ("/super", ("ext4", True)),  # ro in the filesystem's options only
+        ("/both", ("nfs4", True)),
+        ("/My Share/db", ("cifs", True)),  # an escaped space
+        ("/bindings", ("ext4", False)),  # the prefix is folder-bounded
+        ("/errors", ("ext4", False)),  # "errors=remount-ro" is not "ro"
+    ],
+)
+def test_a_mount_is_read_only_when_either_options_column_says_so(tmp_path, path, found):
+    p = tmp_path / "mountinfo"
+    p.write_text(
+        "22 1 259:2 / / rw - ext4 /dev/root rw\n"
+        "40 22 259:2 /data /bind ro,relatime - ext4 /dev/root rw\n"
+        "41 22 259:3 / /super rw,relatime - ext4 /dev/sdb1 ro\n"
+        "42 22 0:50 / /both ro - nfs4 nas:/both ro,vers=4.2\n"
+        "43 22 0:51 / /My\\040Share ro - cifs //nas/share rw\n"
+        "44 22 259:4 / /errors rw - ext4 /dev/sdc1 rw,errors=remount-ro\n"
+    )
+    assert mount_type_and_read_only(path, mountinfo_path=str(p)) == found
+
+
+def test_a_stacked_mount_answers_with_the_visible_one(tmp_path):
+    p = tmp_path / "mountinfo"
+    p.write_text(
+        "22 1 259:2 / / rw - ext4 /dev/root rw\n"
+        "110 22 0:60 / /auto rw - autofs systemd-1 rw\n"
+        "111 110 0:61 / /auto ro - nfs4 nas:/auto rw\n"
+    )
+    assert mount_type_and_read_only("/auto", mountinfo_path=str(p)) == ("nfs4", True)
+
+
 def test_missing_mountinfo_returns_none(tmp_path):
     assert filesystem_type("/x", mountinfo_path=str(tmp_path / "nope")) is None
     assert mount_root("/x", mountinfo_path=str(tmp_path / "nope")) is None
+    assert mount_type_and_read_only("/x", mountinfo_path=str(tmp_path / "nope")) is None
 
 
 def test_a_mounts_root_is_the_folder_of_its_filesystem_it_shows(tmp_path):

@@ -15,6 +15,8 @@ class TestParseHhmm:
         [
             "2:15",
             "0:05",
+            "3:5",
+            "+3:0_5",
             "03:0",
             "-1:00",
             "1:2:3",
@@ -41,7 +43,15 @@ class TestParseHhmm:
 
 @pytest.mark.parametrize(
     ("saved", "read"),
-    [("06:00", "06:00"), ("6:0", "06:00"), (" 6:00 ", "06:00"), ("24:00", None), ("six", None), (None, None)],
+    [
+        ("06:00", "06:00"),
+        ("6:0", "06:00"),
+        ("3:5", "03:05"),
+        (" 6:00 ", "06:00"),
+        ("24:00", None),
+        ("six", None),
+        (None, None),
+    ],
 )
 def test_a_saved_time_is_padded_or_dropped(saved, read):
     assert pad_hhmm(saved) == read

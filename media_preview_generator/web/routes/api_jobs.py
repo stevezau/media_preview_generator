@@ -18,6 +18,7 @@ from ..auth import (
     api_token_required,
     get_auth_method,
     is_authenticated,
+    mask_token,
     regenerate_token,
     start_signed_in_session,
     validate_token,
@@ -259,12 +260,11 @@ def api_set_token():
         return refused
 
     data = read_json_object()
-    new_token = str(data.get("token") or "").strip()
-    confirm_token = str(data.get("confirm_token") or "").strip()
+    new_token = data.get("token")
 
     if not new_token:
         return jsonify({"success": False, "error": "Access token is required."}), 400
-    if new_token != confirm_token:
+    if new_token != data.get("confirm_token"):
         return jsonify({"success": False, "error": "Access tokens do not match."}), 400
 
     result = set_auth_token(new_token)
@@ -272,8 +272,7 @@ def api_set_token():
         return jsonify(result), 400
 
     session.clear()
-    masked = "****" + new_token[-4:] if len(new_token) > 4 else "****"
-    return jsonify({"success": True, "token": masked})
+    return jsonify({"success": True, "token": mask_token(new_token.strip())})
 
 
 # ============================================================================

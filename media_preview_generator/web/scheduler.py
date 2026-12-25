@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from apscheduler.events import (
     EVENT_JOB_ERROR,
@@ -31,6 +31,10 @@ from ..sqlite_maintenance import set_aside_if_corrupt
 from ..time_of_day import pad_hhmm, parse_hhmm
 from ..utils import get_config_dir
 from .builtin_jobs import CHECK_SERVERS_ID, LIBRARY_HEALTH_ID, load_builtin_jobs
+from .state_files import newest_readable_backup
+
+if TYPE_CHECKING:
+    from ..audio_jobs.kind import AudioJobKind
 
 
 class ScheduleSaveError(RuntimeError):
@@ -633,17 +637,15 @@ def _start_scheduled_intro_credits_job(
 
 
 def _start_scheduled_audio_job(
-    load: Callable[[], tuple[Any, Callable[..., Any]]],
-    pin_key: str,
-    noun: str,
+    spec: "AudioJobKind",
     schedule_id: str,
     library_ids: list[str],
     library_name: str,
     priority: int | str | None,
     server_id: str | None,
-    scan_filters: dict | None,
-    pairs: list[dict] | None,
-    sort_by: str | None,
+    scan_filters: dict | None = None,
+    pairs: list[dict] | None = None,
+    sort_by: str | None = None,
 ) -> bool:
     """Create the audio job (loudness or voice activity) for a schedule tick (LOW unless the schedule sets a priority).
 
@@ -652,12 +654,6 @@ def _start_scheduled_audio_job(
     on for are left out by the job itself when it lists its files. ``pairs`` (exact picks on several servers) go to the
     job as they are, as in Start new job.
 
-    Args:
-        load: Imports the kind's ``AudioJobKind`` and its job creator when the tick runs, so a test's replaced creator
-            applies.
-        pin_key: The name ``_pin_server_for_libraries`` logs for this kind.
-        noun: The feature's name in log lines ("voice activity"); passed in so a failing ``load`` still logs it.
-
     Returns:
         True when a job was created.
     """
@@ -665,19 +661,18 @@ def _start_scheduled_audio_job(
         try:
             from .jobs import PRIORITY_LOW, parse_priority
 
-            spec, create = load()
             unfinished = _unfinished_schedule_job(schedule_id, spec.kind)
             if unfinished is not None:
                 logger.info(
                     "Schedule {}: {} job {} from an earlier run hasn't finished; not starting another",
                     schedule_id,
-                    noun,
+                    spec.noun,
                     unfinished.id[:8],
                 )
                 return False
             title = f"{spec.label}: {library_name or 'all libraries'}"
             if pairs:
-                create(
+                spec.create(
                     library_name=title,
                     priority=parse_priority(priority) if priority is not None else PRIORITY_LOW,
                     source="schedule",
@@ -688,13 +683,13 @@ def _start_scheduled_audio_job(
                     sort_by=sort_by,
                 )
                 return True
-            server_id = _pin_server_for_libraries(schedule_id, pin_key, library_ids, server_id)
+            server_id = _pin_server_for_libraries(schedule_id, spec.noun, library_ids, server_id)
             if library_ids and not server_id:
                 return False
             if _skip_if_already_scanned(None, schedule_id, spec.kind, server_id, library_ids, library_name):
                 return False
             libraries = [{"server_id": server_id, "library_id": str(lid)} for lid in library_ids] if server_id else []
-            create(
+            spec.create(
                 library_name=title,
                 priority=parse_priority(priority) if priority is not None else PRIORITY_LOW,
                 source="schedule",
@@ -708,74 +703,10 @@ def _start_scheduled_audio_job(
         except Exception:
             logger.exception(
                 "Scheduled {} job {} could not start. It will try again on its next scheduled tick.",
-                noun,
+                spec.noun,
                 schedule_id,
             )
             return False
-
-
-def _start_scheduled_loudness_job(
-    schedule_id: str,
-    library_ids: list[str],
-    library_name: str,
-    priority: int | str | None,
-    server_id: str | None,
-    scan_filters: dict | None = None,
-    pairs: list[dict] | None = None,
-    sort_by: str | None = None,
-) -> bool:
-    """Create the loudness job for a schedule tick (``_start_scheduled_audio_job``)."""
-
-    def load():
-        from ..loudness.job import LOUDNESS_KIND, create_loudness_job
-
-        return LOUDNESS_KIND, create_loudness_job
-
-    return _start_scheduled_audio_job(
-        load,
-        "loudness",
-        "loudness",
-        schedule_id,
-        library_ids,
-        library_name,
-        priority,
-        server_id,
-        scan_filters,
-        pairs,
-        sort_by,
-    )
-
-
-def _start_scheduled_voice_job(
-    schedule_id: str,
-    library_ids: list[str],
-    library_name: str,
-    priority: int | str | None,
-    server_id: str | None,
-    scan_filters: dict | None = None,
-    pairs: list[dict] | None = None,
-    sort_by: str | None = None,
-) -> bool:
-    """Create the voice activity job for a schedule tick (``_start_scheduled_audio_job``)."""
-
-    def load():
-        from ..voice.job import VOICE_KIND, create_voice_job
-
-        return VOICE_KIND, create_voice_job
-
-    return _start_scheduled_audio_job(
-        load,
-        "voice",
-        "voice activity",
-        schedule_id,
-        library_ids,
-        library_name,
-        priority,
-        server_id,
-        scan_filters,
-        pairs,
-        sort_by,
-    )
 
 
 def _resume_orphaned_check_servers_jobs() -> None:
@@ -996,19 +927,12 @@ def execute_scheduled_job(
             server_id or "(all)",
         )
         try:
-            # Per-vendor processor path (Phase E): works for Plex, Emby,
-            # AND Jellyfin — every vendor's processor implements
-            # scan_recently_added against its native API. No fall-back to
-            # the old Plex-only scanner.
+            # Works for Plex, Emby and Jellyfin: every processor
+            # implements scan_recently_added against its server's API.
             #
-            # Spawn a gated Job rather than running inline on the
-            # APScheduler worker thread. Pre-fix, this code called
-            # _run_recently_added_multi_server directly here — that did
-            # real publish work without acquiring the JobGate, so it
-            # could start up alongside any number of other enumerations,
-            # and it never appeared as a Job in the UI. The new helper
-            # creates a Job row, waits for a start-up slot, then runs the
-            # same scan.
+            # The scan runs as a job on its own thread, not on the
+            # APScheduler worker thread: it shows on the Dashboard and
+            # waits for a start-up slot (JobGate) like any other.
             from .routes.job_runner import _start_recently_added_job_async
 
             display_label = library_name or "all libraries"
@@ -1056,19 +980,13 @@ def execute_scheduled_job(
                 queued |= _start_scheduled_intro_credits_job(
                     manager, schedule_id, library_ids, library_name, priority, server_id, scan_filters, pairs=pairs
                 )
-            elif kind == JOB_KIND_LOUDNESS:
-                queued |= _start_scheduled_loudness_job(
-                    schedule_id,
-                    library_ids,
-                    library_name,
-                    priority,
-                    server_id,
-                    scan_filters,
-                    pairs=pairs,
-                    sort_by=cfg.get("sort_by"),
-                )
-            elif kind == JOB_KIND_VOICE:
-                queued |= _start_scheduled_voice_job(
+            elif kind in (JOB_KIND_LOUDNESS, JOB_KIND_VOICE):
+                if kind == JOB_KIND_LOUDNESS:
+                    from ..loudness.job import LOUDNESS_KIND as spec
+                else:
+                    from ..voice.job import VOICE_KIND as spec
+                queued |= _start_scheduled_audio_job(
+                    spec,
                     schedule_id,
                     library_ids,
                     library_name,
@@ -1214,12 +1132,8 @@ class ScheduleManager:
         self.schedules_file = os.path.join(config_dir, "schedules.json")
         self.run_job_callback = run_job_callback
         self._schedules: dict[str, dict] = {}
-        # Surface the most recent schedules.json load result to the API +
-        # UI. Pre-fix the loader's PermissionError was logged but the
-        # Schedules page rendered "no schedules" with no recovery hint
-        # (live regression 2026-05-10: /config/schedules.json shipped as
-        # root:root 0600 in the user's container; gunicorn ran as
-        # abc:abc and silently couldn't load any schedules).
+        # The last load's result, for the Schedules page: a file that couldn't be read must show a recovery hint,
+        # not an empty list.
         self._load_status: dict[str, object] = {"status": "ok"}
         # Single RLock guarding ``_schedules`` mutations + reads. Without
         # this, APScheduler firing _update_last_run on multiple schedules
@@ -1298,19 +1212,11 @@ class ScheduleManager:
                     )
                 if self._normalise_loaded_configs() or migrated or retired:
                     self._save_schedules()
-                # Re-register every enabled schedule with APScheduler
-                # so a fresh / wiped scheduler.db doesn't leave the schedules
-                # dormant. Treat schedules.json as the source of truth and
-                # the SQLAlchemy jobstore as a derived/cache; rebuilding on
-                # every load makes restarts robust to a scheduler.db that
-                # was wiped, corrupted, or never persisted (we saw this on
-                # the canary: 3 schedules in JSON, 0 jobs in apscheduler_jobs,
-                # crons silently never fired). replace_existing=True is the
-                # safe-merge with whatever the jobstore did persist.
+                # Registered again at every load: a wiped or damaged scheduler.db must not leave schedules dormant.
                 self._reregister_loaded_schedules()
             except (OSError, ValueError) as e:
                 self._schedules = {}
-                backup_path = self._latest_schedules_backup()
+                backup_path = newest_readable_backup(self.schedules_file)
                 bak_hint = (
                     f" A backup is at {backup_path}: `mv` it to {self.schedules_file} and restart to recover."
                     if backup_path
@@ -1393,13 +1299,18 @@ class ScheduleManager:
         return retired
 
     def _normalise_loaded_configs(self) -> bool:
-        """Bring every loaded schedule's config to the current shape (``normalize_schedule_config``).
+        """Bring every loaded schedule's config to the current shape (``normalize_schedule_config``) and its stop time
+        to ``HH:MM``, which the edit window's time field needs to show it.
 
         Returns:
-            True when any config changed and schedules.json needs saving.
+            True when anything changed and schedules.json needs saving.
         """
         changed = False
         for sched_id, sched in self._schedules.items():
+            stop_time = pad_hhmm(sched.get("stop_time"))
+            if stop_time and stop_time != sched.get("stop_time"):
+                sched["stop_time"] = stop_time
+                changed = True
             try:
                 normalised = normalize_schedule_config(sched.get("config"))
             except ValueError as exc:
@@ -1423,15 +1334,6 @@ class ScheduleManager:
         from ..utils import app_backups
 
         return [path for path, _mtime in app_backups(self.schedules_file)]
-
-    def _latest_schedules_backup(self) -> str | None:
-        """Newest ``.bak`` file or None — used for the load-status hint.
-
-        Doesn't filter by readability; the recovery flow does that
-        per-candidate (see :meth:`recover_schedules_from_backup`).
-        """
-        backups = self._enumerate_schedules_backups()
-        return backups[0] if backups else None
 
     @property
     def load_status(self) -> dict[str, object]:

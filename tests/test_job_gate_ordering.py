@@ -131,7 +131,7 @@ def test_the_countdown_shown_on_the_page_alone_holds_nothing():
 def test_refresh_coalesces_waiters_and_reads_capacity_once_per_kind(monkeypatch, make_gate):
     capacity = Mock(return_value=1)
     gate = make_gate(5, capacity)
-    monkeypatch.setattr("media_preview_generator.web.job_gate.time.monotonic", lambda: 10.0)
+    monkeypatch.setattr("media_preview_generator.web.job_gate._monotonic", lambda: 10.0)
     for index in range(50):
         register(gate, str(index), kind="loudness")
     for _ in range(50):

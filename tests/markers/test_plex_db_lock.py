@@ -178,7 +178,7 @@ class TestBusyStretch:
     @pytest.fixture
     def clock(self, monkeypatch):
         now = [1000.0]
-        monkeypatch.setattr(plex_db.time, "monotonic", lambda: now[0])
+        monkeypatch.setattr(plex_db, "_monotonic", lambda: now[0])
         return now
 
     def test_a_write_starting_soon_after_one_gave_up_counts_from_the_first(self, clock):
@@ -221,7 +221,7 @@ class TestLocalCheckTrust:
     def test_a_ready_check_is_reused_for_reads_within_60_seconds(self, tmp_path, monkeypatch):
         pub = self._pub(tmp_path)
         now = [1000.0]
-        monkeypatch.setattr(plex_db.time, "monotonic", lambda: now[0])
+        monkeypatch.setattr(plex_db, "_monotonic", lambda: now[0])
         assert pub.item_missing("7") is False
         now[0] += 59
         assert pub.item_missing("7") is False
@@ -230,7 +230,7 @@ class TestLocalCheckTrust:
     def test_the_check_runs_again_after_60_seconds(self, tmp_path, monkeypatch):
         pub = self._pub(tmp_path)
         now = [1000.0]
-        monkeypatch.setattr(plex_db.time, "monotonic", lambda: now[0])
+        monkeypatch.setattr(plex_db, "_monotonic", lambda: now[0])
         pub.item_missing("7")
         now[0] += plex_db.LOCAL_CHECK_TRUST_S + 1
         pub.item_missing("7")
@@ -293,7 +293,7 @@ class TestSchemaCheckForReads:
         calls = []
         monkeypatch.setattr(plex_db.LocalPlexDb, "_check_schema", staticmethod(lambda conn: calls.append(conn)))
         now = [1000.0]
-        monkeypatch.setattr(plex_db.time, "monotonic", lambda: now[0])
+        monkeypatch.setattr(plex_db, "_monotonic", lambda: now[0])
         db._check_schema_for_read(MagicMock())
         now[0] += 59
         db._check_schema_for_read(MagicMock())

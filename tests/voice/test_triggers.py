@@ -177,12 +177,13 @@ def test_preview_follow_up(world, config, queued):
 
 
 def test_execute_scheduled_job_runs_the_voice_kind(scheduler_manager, monkeypatch):  # noqa: F811
+    from media_preview_generator.voice.job import VOICE_KIND
     from media_preview_generator.web.scheduler import execute_scheduled_job
 
     started = MagicMock(return_value=True)
-    monkeypatch.setattr("media_preview_generator.web.scheduler._start_scheduled_voice_job", started)
+    monkeypatch.setattr("media_preview_generator.web.scheduler._start_scheduled_audio_job", started)
     config = {"job_kinds": ["voice"], "job_type": "full_library", "sort_by": "newest"}
     schedule = scheduler_manager.create_schedule(name="v", cron_expression="0 3 * * *", config=config)
     execute_scheduled_job(schedule["id"], [], "All", config, 1, None)
-    assert started.call_args.args[:5] == (schedule["id"], [], "All", 1, None)
+    assert started.call_args.args[:6] == (VOICE_KIND, schedule["id"], [], "All", 1, None)
     assert started.call_args.kwargs["sort_by"] == "newest"

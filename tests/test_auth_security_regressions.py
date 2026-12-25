@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.web import notifications
+from media_preview_generator.web import auth, notifications
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.notifications import reset_session
 from media_preview_generator.web.settings_manager import MAX_DISMISSED_NOTIFICATIONS, SettingsManager
@@ -105,6 +105,35 @@ class TestTokenComparison:
         client = make_client({"setup_complete": True})
         resp = client.post("/api/auth/login", json={"token": 5})
         assert resp.status_code == 401
+
+
+class TestSpacesAroundAPastedToken:
+    """A token is pasted with a space often enough: every way in and both set routes must read it the same."""
+
+    PASTED = "  pasted-token-1 "
+
+    @pytest.fixture
+    def client(self, make_client, monkeypatch, tmp_path):
+        """The token comes from auth.json here: WEB_AUTH_TOKEN can't be changed through the app."""
+        client = make_client({"setup_complete": True})
+        monkeypatch.delenv("WEB_AUTH_TOKEN")
+        monkeypatch.setattr(auth, "AUTH_FILE", str(tmp_path / "config" / "auth.json"))
+        return client
+
+    @pytest.mark.parametrize("route", ["/api/token/set", "/api/setup/set-token"])
+    def test_a_set_route_saves_it_without_them_and_both_forms_sign_in(self, client, route):
+        resp = client.post(route, json={"token": self.PASTED, "confirm_token": self.PASTED}, headers=AUTH)
+
+        assert resp.status_code == 200, resp.get_json()
+        assert client.post("/api/auth/login", json={"token": self.PASTED}).status_code == 200
+        fresh = client.application.test_client()
+        assert fresh.get("/api/jobs", headers={"X-Auth-Token": "pasted-token-1"}).status_code == 200
+
+    @pytest.mark.parametrize("token", [["12345678"], 12345678])
+    def test_the_api_route_refuses_what_is_not_text(self, client, token):
+        resp = client.post("/api/token/set", json={"token": token, "confirm_token": token}, headers=AUTH)
+
+        assert (resp.status_code, resp.get_json()["error"]) == (400, "Token must be text.")
 
 
 class TestFailClosedOnUnreadableSettings:

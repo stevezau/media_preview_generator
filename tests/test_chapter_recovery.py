@@ -95,13 +95,7 @@ def bound_bif(tmp_path):
         data = io.BytesIO()
         Image.new("RGB", (320, 180), color).save(data, "JPEG")
         images.append(data.getvalue())
-    header = BIF_MAGIC + struct.pack("<III", 0, 3, 0) + bytes(44)
-    offset = 64 + 4 * 8
-    entries = []
-    for stamp, jpeg in zip([0, 2, 4], images, strict=True):
-        entries.append(struct.pack("<II", stamp, offset))
-        offset += len(jpeg)
-    bif.write_bytes(header + b"".join(entries) + struct.pack("<II", 0xFFFFFFFF, offset) + b"".join(images))
+    write_bif(bif, jpegs=images, multiplier_ms=0, timestamps=[0, 2, 4])
     plan = SimpleNamespace(
         folder=folder,
         canonical_path=str(source),

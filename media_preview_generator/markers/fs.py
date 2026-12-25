@@ -100,6 +100,11 @@ class _Mount(NamedTuple):
     mount_point: str
     fs_type: str | None
     root: str
+    read_only: bool
+
+
+# <sys/mount.h>: the f_flags bit of a mount macOS holds read-only.
+_MNT_RDONLY = 0x1
 
 
 def _parse_mountinfo(lines: list[str]) -> list[_Mount]:
@@ -109,9 +114,19 @@ def _parse_mountinfo(lines: list[str]) -> list[_Mount]:
         fields = left.split()
         if not sep or len(fields) < 5:
             continue
-        fs_type = right.split()[0] if right.split() else None
+        type_source_options = right.split()
+        fs_type = type_source_options[0] if type_source_options else None
+        # ``ro`` is in the mount's own options (a read-only bind mount) or in the filesystem's (after " - ").
+        options = [*fields[5:6], *type_source_options[2:3]]
         mounts.append(
-            _Mount(fields[0], fields[1], os.path.normpath(_unescape(fields[4])), fs_type, _unescape(fields[3]))
+            _Mount(
+                fields[0],
+                fields[1],
+                os.path.normpath(_unescape(fields[4])),
+                fs_type,
+                _unescape(fields[3]),
+                any("ro" in column.split(",") for column in options),
+            )
         )
     return mounts
 
@@ -178,7 +193,8 @@ def _statfs_mount(path: str) -> _Mount | None:
         return None
     fs_type = os.fsdecode(buf.f_fstypename) or None
     # statfs doesn't say which folder of its filesystem a mount shows: root stays "" (mount_root answers None).
-    return _Mount("", "", os.path.normpath(os.fsdecode(buf.f_mntonname)), fs_type, "")
+    mount_point = os.path.normpath(os.fsdecode(buf.f_mntonname))
+    return _Mount("", "", mount_point, fs_type, "", bool(buf.f_flags & _MNT_RDONLY))
 
 
 def _mount_holding(path: str, mountinfo_path: str) -> _Mount | None:
@@ -245,6 +261,21 @@ def filesystem_type(path: str, *, mountinfo_path: str = PROC_MOUNTINFO) -> str |
     """
     found = mount_of(path, mountinfo_path=mountinfo_path)
     return found[1] if found else None
+
+
+def mount_type_and_read_only(path: str, *, mountinfo_path: str = PROC_MOUNTINFO) -> tuple[str | None, bool] | None:
+    """Return ``(filesystem type, read-only)`` of the visible mount holding ``path``, or None.
+
+    Args:
+        path: Absolute path to look up, with its symlinks already resolved.
+        mountinfo_path: The mountinfo file to read (tests pass their own). On macOS the default asks statfs instead.
+
+    Returns:
+        The type of the longest visible mount point that contains ``path``, and whether that mount or its filesystem
+        is read-only; None when mountinfo can't be read or holds no mount containing it.
+    """
+    found = _mount_holding(path, mountinfo_path)
+    return (found.fs_type, found.read_only) if found else None
 
 
 def is_network_filesystem(fs_type: str | None) -> bool:
