@@ -21,14 +21,16 @@ from media_preview_generator.web.jobs import JobManager, JobStatus
 from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.conftest import _ms, _pi
 
+JOB_ID = "job-1"
+
 
 @pytest.fixture
 def file_results():
-    """Collects the rows the scope-less file-result callback is given."""
+    """Collects the rows job ``JOB_ID``'s file-result callback is given."""
     rows = []
-    set_file_result_callback(lambda path, outcome, reason, worker, servers: rows.append((path, outcome)))
+    set_file_result_callback(lambda path, outcome, reason, worker, servers: rows.append((path, outcome)), job_id=JOB_ID)
     yield rows
-    set_file_result_callback(None)
+    set_file_result_callback(None, job_id=JOB_ID)
 
 
 def _run_preview_worker(process_side_effect) -> Worker:
@@ -36,7 +38,7 @@ def _run_preview_worker(process_side_effect) -> Worker:
     with patch(
         "media_preview_generator.processing.multi_server.process_canonical_path", side_effect=process_side_effect
     ):
-        worker.assign_task(_pi("/m/a.mkv", title="A", media_type="movie"), MagicMock(), MagicMock())
+        worker.assign_task(_pi("/m/a.mkv", title="A", media_type="movie"), MagicMock(), MagicMock(), job_id=JOB_ID)
         worker.current_thread.join(timeout=5)
     return worker
 

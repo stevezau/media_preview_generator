@@ -2,8 +2,8 @@
 Tests for per-file job result tracking.
 
 Covers: JobManager.record_file_result / get_file_results round-trip,
-JSONL persistence, filtering, retention cleanup, deletion cleanup,
-and the GET /api/jobs/{id}/files API endpoint.
+JSONL persistence, retention cleanup, deletion cleanup, the per-job callback,
+and the GET /api/jobs/{id}/files API endpoint (filters and paging).
 """
 
 import json
@@ -16,22 +16,15 @@ import pytest
 from media_preview_generator.web.jobs import JobManager
 
 
-@pytest.fixture(autouse=True)
-def _reset_job_manager():
-    """Reset global job manager so tests can create their own with custom config_dir."""
-    import media_preview_generator.web.jobs as jobs_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    yield
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-
-
 @pytest.fixture
 def config_dir(tmp_path):
     """Temporary config directory."""
     return str(tmp_path / "config")
+
+
+@pytest.fixture
+def jm(config_dir):
+    return JobManager(config_dir=config_dir)
 
 
 class TestFileResultRecording:
@@ -52,9 +45,7 @@ class TestFileResultRecording:
             expected["retryable"] = True
         assert row["outcome"] == "failed" and row["servers"] == [expected]
 
-    def test_record_and_read_round_trip(self, config_dir):
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
+    def test_record_and_read_round_trip(self, jm):
         job = jm.create_job(library_name="Test")
 
         jm.record_file_result(job.id, "/media/video1.mkv", "generated", "", "GPU 1")
@@ -70,9 +61,7 @@ class TestFileResultRecording:
         assert results[1]["reason"] == "FFmpeg exit 183"
         assert results[2]["outcome"] == "skipped_bif_exists"
 
-    def test_jsonl_file_created(self, config_dir):
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
+    def test_jsonl_file_created(self, jm, config_dir):
         job = jm.create_job(library_name="Test")
         jm.record_file_result(job.id, "/media/a.mkv", "generated")
 
@@ -86,9 +75,7 @@ class TestFileResultRecording:
         assert record["outcome"] == "generated"
         assert "ts" in record
 
-    def test_get_file_results_empty_when_no_records(self, config_dir):
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
+    def test_get_file_results_empty_when_no_records(self, jm):
         assert jm.get_file_results("nonexistent") == []
 
     def test_timestamp_is_a_local_date_and_time(self, config_dir, monkeypatch):
@@ -108,7 +95,6 @@ class TestFileResultRecording:
         monkeypatch.setenv("TZ", "AEST-10")
         time.tzset()
         try:
-            os.makedirs(config_dir, exist_ok=True)
             jm = JobManager(config_dir=config_dir)
             job = jm.create_job(library_name="Test")
             monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 1)
@@ -127,10 +113,8 @@ class TestFileResultRecording:
         assert marker["ts"] == "2026-09-25 09:59:59"
         assert log_line == "[2026-09-25 09:59:59] INFO - x"
 
-    def test_malformed_jsonl_lines_skipped(self, config_dir):
+    def test_malformed_jsonl_lines_skipped(self, jm):
         """Corrupt lines in the JSONL file are silently skipped."""
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Test")
         jm.record_file_result(job.id, "/media/good.mkv", "generated")
 
@@ -149,9 +133,7 @@ class TestFileResultRecording:
 class TestFileResultRetention:
     """Retention and cleanup of file result JSONL files."""
 
-    def test_retention_removes_file_results_for_expired_jobs(self, config_dir):
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
+    def test_retention_removes_file_results_for_expired_jobs(self, jm):
         job = jm.create_job(library_name="Old Job")
         jm.start_job(job.id)
         jm.record_file_result(job.id, "/media/a.mkv", "generated")
@@ -171,9 +153,7 @@ class TestFileResultRetention:
         assert jm.get_job(job.id) is None
         assert not os.path.isfile(results_path)
 
-    def test_delete_job_removes_file_results(self, config_dir):
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
+    def test_delete_job_removes_file_results(self, jm):
         job = jm.create_job(library_name="Test")
         jm.record_file_result(job.id, "/media/a.mkv", "generated")
         jm.complete_job(job.id)
@@ -184,9 +164,7 @@ class TestFileResultRetention:
         jm.delete_job(job.id)
         assert not os.path.isfile(results_path)
 
-    def test_clear_completed_removes_file_results(self, config_dir):
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
+    def test_clear_completed_removes_file_results(self, jm):
         job = jm.create_job(library_name="Test")
         jm.record_file_result(job.id, "/media/a.mkv", "generated")
         jm.complete_job(job.id)
@@ -197,10 +175,7 @@ class TestFileResultRetention:
         jm.clear_completed_jobs()
         assert not os.path.isfile(results_path)
 
-    def test_orphaned_file_results_cleaned_up(self, config_dir):
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
-
+    def test_orphaned_file_results_cleaned_up(self, jm, config_dir):
         orphan_path = os.path.join(config_dir, "logs", "job_file_results", "orphan-id.jsonl")
         os.makedirs(os.path.dirname(orphan_path), exist_ok=True)
         with open(orphan_path, "w") as f:
@@ -216,58 +191,45 @@ class TestFileResultRetention:
 class TestFileResultCallback:
     """set_file_result_callback and _notify_file_result wiring."""
 
-    def test_callback_invoked_for_each_outcome(self):
+    def test_callback_gets_the_path_outcome_reason_worker_and_servers(self):
         from media_preview_generator.processing import (
             ProcessingResult,
             _notify_file_result,
+            failure_scope,
             set_file_result_callback,
         )
 
         captured = []
+        servers = [{"server_id": "plex-default", "server_name": "Plex", "status": "failed"}]
 
-        def cb(file_path, outcome_str, reason, worker, servers=None):
-            captured.append(
-                {
-                    "file": file_path,
-                    "outcome": outcome_str,
-                    "reason": reason,
-                    "servers": list(servers or []),
-                }
-            )
-
-        set_file_result_callback(cb)
+        set_file_result_callback(lambda *args: captured.append(args), job_id="job-1")
         try:
-            _notify_file_result("/a.mkv", ProcessingResult.GENERATED, "", "GPU 1")
-            _notify_file_result(
-                "/b.mkv",
-                ProcessingResult.FAILED,
-                "exit 1",
-                "CPU 1",
-                servers=[{"server_id": "plex-default", "server_name": "Plex", "status": "failed"}],
-            )
+            with failure_scope("job-1"):
+                _notify_file_result("/a.mkv", ProcessingResult.GENERATED, "", "GPU 1")
+                _notify_file_result("/b.mkv", ProcessingResult.FAILED, "exit 1", "CPU 1", servers=servers)
         finally:
-            set_file_result_callback(None)
+            set_file_result_callback(None, job_id="job-1")
 
-        assert len(captured) == 2
-        assert captured[0]["outcome"] == "generated"
-        assert captured[1]["outcome"] == "failed"
-        # Per-server attribution flows through the callback so the JSONL
-        # gets a `servers` field per file row.
-        assert captured[1]["servers"] == [{"server_id": "plex-default", "server_name": "Plex", "status": "failed"}]
+        assert captured == [
+            ("/a.mkv", "generated", "", "GPU 1", []),
+            ("/b.mkv", "failed", "exit 1", "CPU 1", servers),
+        ]
 
     def test_callback_cleared(self):
         from media_preview_generator.processing import (
             ProcessingResult,
             _notify_file_result,
+            failure_scope,
             set_file_result_callback,
         )
 
         captured = []
-        set_file_result_callback(lambda *a: captured.append(a))
-        _notify_file_result("/a.mkv", ProcessingResult.GENERATED, "", "")
-        assert len(captured) == 1, "the callback must fire while it is registered"
-        set_file_result_callback(None)
-        _notify_file_result("/b.mkv", ProcessingResult.GENERATED, "", "")
+        with failure_scope("job-1"):
+            set_file_result_callback(lambda *a: captured.append(a), job_id="job-1")
+            _notify_file_result("/a.mkv", ProcessingResult.GENERATED, "", "")
+            assert len(captured) == 1, "the callback must fire while it is registered"
+            set_file_result_callback(None, job_id="job-1")
+            _notify_file_result("/b.mkv", ProcessingResult.GENERATED, "", "")
         assert len(captured) == 1
 
     def test_callback_exception_does_not_propagate(self):
@@ -281,15 +243,17 @@ class TestFileResultCallback:
         from media_preview_generator.processing import (
             ProcessingResult,
             _notify_file_result,
+            failure_scope,
             set_file_result_callback,
         )
 
         mock_cb = MagicMock(side_effect=RuntimeError("boom"))
-        set_file_result_callback(mock_cb)
+        set_file_result_callback(mock_cb, job_id="job-1")
         try:
-            _notify_file_result("/a.mkv", ProcessingResult.GENERATED, "", "GPU 1")
+            with failure_scope("job-1"):
+                _notify_file_result("/a.mkv", ProcessingResult.GENERATED, "", "GPU 1")
         finally:
-            set_file_result_callback(None)
+            set_file_result_callback(None, job_id="job-1")
 
         assert mock_cb.call_count == 1, (
             f"Callback must be invoked exactly once even though it raises; got call_count={mock_cb.call_count}. "
@@ -306,8 +270,8 @@ class TestFileResultCallbackConcurrency:
     own callback, and then cleared the shared global on its way out. The
     long-running job's remaining ~127k items silently no-op'd on the
     callback for the next 11 minutes. The Files panel was empty for the
-    rest of the run, and get_file_results(job_id, 'skipped_file_not_found')
-    couldn't find the files that needed retry scheduling.
+    rest of the run, and the retry scan couldn't find the files that were
+    missing on disk.
     """
 
     def test_callback_routed_to_active_failure_scope(self):
@@ -380,10 +344,7 @@ class TestFileResultCallbackConcurrency:
         assert b_received == ["/b_only.mkv"]
 
     def test_concurrent_threads_do_not_clobber_callbacks(self):
-        """Two concurrent worker threads in separate ``failure_scope`` blocks
-        must each see their own callback, even when scopes open and close
-        interleaved across threads.
-        """
+        """Two threads whose ``failure_scope`` blocks are open at the same time each reach their own callback."""
         import threading
 
         from media_preview_generator.processing import (
@@ -393,37 +354,31 @@ class TestFileResultCallbackConcurrency:
             set_file_result_callback,
         )
 
-        a_received: list[str] = []
-        b_received: list[str] = []
+        received: dict[str, list[str]] = {"job-a": [], "job-b": []}
+        for job_id, rows in received.items():
+            set_file_result_callback(lambda f, *_, rows=rows: rows.append(f), job_id=job_id)
 
-        with failure_scope("job-a"):
-            set_file_result_callback(lambda f, *_: a_received.append(f), job_id="job-a")
-        with failure_scope("job-b"):
-            set_file_result_callback(lambda f, *_: b_received.append(f), job_id="job-b")
+        # Waits on both sides of the notify, so both scopes stay open until both threads have notified: a scope
+        # kept in one shared global would be restored before the other thread ran and hide the mix-up.
+        both_open = threading.Barrier(2, timeout=5)
 
-        start = threading.Event()
-
-        def _worker(job_id: str, file_path: str):
-            start.wait()
+        def _worker(job_id: str):
             with failure_scope(job_id):
-                _notify_file_result(file_path, ProcessingResult.GENERATED, "", "")
+                both_open.wait()
+                _notify_file_result(f"/{job_id}.mkv", ProcessingResult.GENERATED, "", "")
+                both_open.wait()
 
-        threads = [threading.Thread(target=_worker, args=("job-a", f"/a{i}.mkv")) for i in range(20)] + [
-            threading.Thread(target=_worker, args=("job-b", f"/b{i}.mkv")) for i in range(20)
-        ]
-        for t in threads:
-            t.start()
-        start.set()
-        for t in threads:
-            t.join()
+        threads = [threading.Thread(target=_worker, args=(job_id,)) for job_id in received]
+        try:
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(10)
+        finally:
+            for job_id in received:
+                set_file_result_callback(None, job_id=job_id)
 
-        with failure_scope("job-a"):
-            set_file_result_callback(None, job_id="job-a")
-        with failure_scope("job-b"):
-            set_file_result_callback(None, job_id="job-b")
-
-        assert sorted(a_received) == sorted(f"/a{i}.mkv" for i in range(20))
-        assert sorted(b_received) == sorted(f"/b{i}.mkv" for i in range(20))
+        assert received == {"job-a": ["/job-a.mkv"], "job-b": ["/job-b.mkv"]}
 
 
 class TestFileResultServerAttribution:
@@ -432,9 +387,7 @@ class TestFileResultServerAttribution:
     where it did.
     """
 
-    def test_servers_list_is_persisted_slim(self, config_dir):
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
+    def test_servers_list_is_persisted_slim(self, jm):
         job = jm.create_job(library_name="Test")
 
         jm.record_file_result(
@@ -469,10 +422,8 @@ class TestFileResultServerAttribution:
             {"id": "emby-1", "name": "Emby", "type": "emby", "status": "published", "frame_source": "cache_hit"},
         ]
 
-    def test_reason_code_kept_on_server_entry_when_the_row_has_one(self, config_dir):
+    def test_reason_code_kept_on_server_entry_when_the_row_has_one(self, jm):
         """Intro & Credits waiting rows say *why* (the server hasn't indexed the file); the Files panel reads it."""
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Intro & Credits: Movies")
 
         jm.record_file_result(
@@ -520,9 +471,7 @@ class TestFileResultServerAttribution:
         ]
 
     @pytest.mark.parametrize(("flag", "kept"), [(True, True), (False, False), (None, False)])
-    def test_verify_later_kept_on_server_entry_so_a_revived_job_still_queues_its_verify(self, config_dir, flag, kept):
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
+    def test_verify_later_kept_on_server_entry_so_a_revived_job_still_queues_its_verify(self, jm, flag, kept):
         job = jm.create_job(library_name="Intro & Credits · S01E01.mkv")
         server = {
             "server_id": "jf-1",
@@ -538,10 +487,8 @@ class TestFileResultServerAttribution:
         expected = {"id": "jf-1", "name": "Jellyfin", "type": "jellyfin", "status": "markers_written"}
         assert jm.get_file_results(job.id)[0]["servers"] == [{**expected, "verify_later": True} if kept else expected]
 
-    def test_server_message_kept_when_the_row_reason_does_not_say_it(self, config_dir):
+    def test_server_message_kept_when_the_row_reason_does_not_say_it(self, jm):
         """Each server's own words ("Keeping Plex's credits") reach the Files panel; one matching the reason is dropped."""
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Intro & Credits: TV")
 
         jm.record_file_result(
@@ -582,10 +529,8 @@ class TestFileResultServerAttribution:
             },
         ]
 
-    def test_preview_rows_leave_out_each_servers_message(self, config_dir):
+    def test_preview_rows_leave_out_each_servers_message(self, jm):
         """A preview's per-server "Published" never matches its "Published to 2 servers" reason; rows stay slim."""
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Movies")
 
         jm.record_file_result(
@@ -617,10 +562,8 @@ class TestFileResultServerAttribution:
             {"id": "emby-1", "name": "Emby", "type": "emby", "status": "skipped"},
         ]
 
-    def test_reason_derived_from_publisher_message_when_blank(self, config_dir):
+    def test_reason_derived_from_publisher_message_when_blank(self, jm):
         """D8 — when the worker calls _persist with reason='', synthesise from publisher message."""
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Test")
 
         jm.record_file_result(
@@ -646,10 +589,8 @@ class TestFileResultServerAttribution:
             "for every skipped row, which was the original D8 user complaint."
         )
 
-    def test_explicit_reason_wins_over_publisher_message(self, config_dir):
+    def test_explicit_reason_wins_over_publisher_message(self, jm):
         """An explicit reason from the caller is never overridden."""
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Test")
 
         jm.record_file_result(
@@ -670,10 +611,8 @@ class TestFileResultServerAttribution:
         r = jm.get_file_results(job.id)[0]
         assert r["reason"] == "FFmpeg exit 183 — codec not supported"
 
-    def test_servers_field_omitted_when_empty(self, config_dir):
+    def test_servers_field_omitted_when_empty(self, jm):
         """No servers list → no servers field in the JSONL (keep records compact)."""
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Test")
 
         jm.record_file_result(job.id, "/media/foo.mkv", "generated", "", "GPU 1")
@@ -688,9 +627,7 @@ class TestFileResultBifPath:
     episodes whose release-group suffix collides with the SxxExx tag).
     """
 
-    def test_bif_path_extracted_from_first_publisher(self, config_dir):
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
+    def test_bif_path_extracted_from_first_publisher(self, jm):
         job = jm.create_job(library_name="Test")
 
         jm.record_file_result(
@@ -714,11 +651,9 @@ class TestFileResultBifPath:
         r = jm.get_file_results(job.id)[0]
         assert r["bif_path"] == "/plex/Media/localhost/a/bcd.bundle/Contents/Indexes/index-sd.bif"
 
-    def test_bif_path_skips_non_bif_outputs(self, config_dir):
+    def test_bif_path_skips_non_bif_outputs(self, jm):
         """Jellyfin trickplay manifests aren't openable in the BIF viewer —
         the picker must skip past the .json/.jpg sidecars and pick a .bif."""
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Test")
 
         jm.record_file_result(
@@ -752,11 +687,9 @@ class TestFileResultBifPath:
         r = jm.get_file_results(job.id)[0]
         assert r["bif_path"] == "/plex/Media/localhost/a/bcd.bundle/Contents/Indexes/index-sd.bif"
 
-    def test_bif_path_omitted_when_no_bif_output(self, config_dir):
+    def test_bif_path_omitted_when_no_bif_output(self, jm):
         """A Jellyfin-only publish (no Plex bundle) doesn't get a deep-link
         — the field is omitted so the JS falls back to ?file= search."""
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Test")
 
         jm.record_file_result(
@@ -778,9 +711,7 @@ class TestFileResultBifPath:
         r = jm.get_file_results(job.id)[0]
         assert "bif_path" not in r
 
-    def test_bif_path_omitted_when_publishers_have_no_output_paths(self, config_dir):
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
+    def test_bif_path_omitted_when_publishers_have_no_output_paths(self, jm):
         job = jm.create_job(library_name="Test")
 
         jm.record_file_result(
@@ -802,19 +733,13 @@ class TestFileResultsCap:
     while keeping rare outcomes (failed, unresolved_vendor, ...) intact even
     when a flood of ``generated`` rows would otherwise crowd them out."""
 
-    def test_writes_truncation_marker_at_cap(self, config_dir):
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
+    def test_writes_truncation_marker_at_cap(self, jm, monkeypatch):
         job = jm.create_job(library_name="Big scan")
 
         # Tighten the cap so the test runs fast.
-        original_cap = JobManager._FILE_RESULTS_PER_OUTCOME_CAP
-        JobManager._FILE_RESULTS_PER_OUTCOME_CAP = 10
-        try:
-            for i in range(15):
-                jm.record_file_result(job.id, f"/media/v{i}.mkv", "skipped_bif_exists", "", "GPU 1")
-        finally:
-            JobManager._FILE_RESULTS_PER_OUTCOME_CAP = original_cap
+        monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 10)
+        for i in range(15):
+            jm.record_file_result(job.id, f"/media/v{i}.mkv", "skipped_bif_exists", "", "GPU 1")
 
         results = jm.get_file_results(job.id)
         # 10 normal records + 1 truncation marker = 11 total. Anything past
@@ -831,29 +756,7 @@ class TestFileResultsCap:
             "the marker's reason must include the cap value so users know how many were kept."
         )
 
-    def test_marker_only_written_once(self, config_dir):
-        """The marker is written when crossing the cap, not on every later append."""
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
-        job = jm.create_job(library_name="Big scan")
-
-        original_cap = JobManager._FILE_RESULTS_PER_OUTCOME_CAP
-        JobManager._FILE_RESULTS_PER_OUTCOME_CAP = 5
-        try:
-            for i in range(30):
-                jm.record_file_result(job.id, f"/media/v{i}.mkv", "skipped_bif_exists", "", "")
-        finally:
-            JobManager._FILE_RESULTS_PER_OUTCOME_CAP = original_cap
-
-        results = jm.get_file_results(job.id)
-        marker_count = sum(1 for r in results if r["outcome"].startswith("truncated"))
-        assert marker_count == 1, (
-            f"expected exactly 1 truncation marker across all 30 calls; got {marker_count}. "
-            "A duplicate marker means the boundary check is firing on every post-cap call, "
-            "which would itself bloat the file the cap was meant to protect."
-        )
-
-    def test_failed_rows_survive_flood_of_generated(self, config_dir):
+    def test_failed_rows_survive_flood_of_generated(self, jm, monkeypatch):
         """The regression that prompted the per-outcome refactor: on a 100k-item
         scan the user filtered the Files panel to "failed" and saw zero rows
         even though the aggregate counter showed failures had occurred. With
@@ -861,21 +764,15 @@ class TestFileResultsCap:
         JSONL and every later ``failed`` row was dropped. Per-outcome caps
         guarantee that a flood of one outcome can't crowd out another.
         """
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Huge scan")
 
-        original_cap = JobManager._FILE_RESULTS_PER_OUTCOME_CAP
-        JobManager._FILE_RESULTS_PER_OUTCOME_CAP = 50
-        try:
-            # 100 generated rows would have filled the old single-cap of 50
-            # and dropped every later row, including the 30 failures below.
-            for i in range(100):
-                jm.record_file_result(job.id, f"/media/ok-{i}.mkv", "generated", "", "GPU 1")
-            for i in range(30):
-                jm.record_file_result(job.id, f"/media/bad-{i}.mkv", "failed", "exit 1", "GPU 1")
-        finally:
-            JobManager._FILE_RESULTS_PER_OUTCOME_CAP = original_cap
+        monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 50)
+        # 100 generated rows would have filled the old single-cap of 50
+        # and dropped every later row, including the 30 failures below.
+        for i in range(100):
+            jm.record_file_result(job.id, f"/media/ok-{i}.mkv", "generated", "", "GPU 1")
+        for i in range(30):
+            jm.record_file_result(job.id, f"/media/bad-{i}.mkv", "failed", "exit 1", "GPU 1")
 
         # Every failure must be present despite the prior generated flood.
         failed_rows = [r for r in jm.get_file_results(job.id) if r["outcome"] == "failed"]
@@ -897,21 +794,15 @@ class TestFileResultsCap:
             "``failed`` did not hit cap, so no marker for it"
         )
 
-    def test_two_outcomes_both_hit_cap_independently(self, config_dir):
+    def test_two_outcomes_both_hit_cap_independently(self, jm, monkeypatch):
         """Two noisy outcomes capping in parallel each get their own marker."""
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Mixed huge scan")
 
-        original_cap = JobManager._FILE_RESULTS_PER_OUTCOME_CAP
-        JobManager._FILE_RESULTS_PER_OUTCOME_CAP = 10
-        try:
-            for i in range(15):
-                jm.record_file_result(job.id, f"/media/g-{i}.mkv", "generated", "", "")
-            for i in range(15):
-                jm.record_file_result(job.id, f"/media/s-{i}.mkv", "skipped_bif_exists", "", "")
-        finally:
-            JobManager._FILE_RESULTS_PER_OUTCOME_CAP = original_cap
+        monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 10)
+        for i in range(15):
+            jm.record_file_result(job.id, f"/media/g-{i}.mkv", "generated", "", "")
+        for i in range(15):
+            jm.record_file_result(job.id, f"/media/s-{i}.mkv", "skipped_bif_exists", "", "")
 
         all_rows = jm.get_file_results(job.id)
         marker_outcomes = sorted(r["outcome"] for r in all_rows if r["outcome"].startswith("truncated"))
@@ -919,11 +810,9 @@ class TestFileResultsCap:
             f"expected one marker per capped outcome; got {marker_outcomes}"
         )
 
-    def test_a_capped_row_leaves_the_files_older_row_as_its_latest(self, config_dir, monkeypatch):
+    def test_a_capped_row_leaves_the_files_older_row_as_its_latest(self, jm, monkeypatch):
         """Why retries need ``uncapped``: past the cap a file's new row is dropped, so its older row still reads as
         its latest result."""
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Big scan")
         monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 3)
         jm.record_file_result(job.id, "/media/late.mkv", "skipped_not_indexed", "not indexed yet", "GPU 1")
@@ -935,14 +824,12 @@ class TestFileResultsCap:
         latest = {r["file"]: r["outcome"] for r in jm.get_file_results(job.id) if r["file"]}
         assert latest["/media/late.mkv"] == "skipped_not_indexed"
 
-    def test_an_uncapped_row_is_written_past_the_cap(self, config_dir, monkeypatch):
+    def test_an_uncapped_row_is_written_past_the_cap(self, jm, monkeypatch):
         """One scan: 115,608 previews already existed, so the ``skipped_bif_exists`` rows were capped at 5,000.
         One file wasn't indexed; retries 2 and 3 found its preview done, but their ``skipped_bif_exists`` row was
         dropped by the cap, the stale "not indexed" row stayed the file's latest, and the scan ended Failed. A
         retry's row (``uncapped=True``) must be written whatever the cap, and must not add a second marker.
         """
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Big scan")
         monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 3)
         jm.record_file_result(job.id, "/media/late.mkv", "skipped_not_indexed", "not indexed yet", "GPU 1")
@@ -959,11 +846,9 @@ class TestFileResultsCap:
         assert len(jm.get_file_results(job.id, dedup_by_path=False)) == 1 + 3 + 1 + 2
 
     @pytest.mark.parametrize("restarted", [False, True], ids=["same-process", "counts-read-back-from-disk"])
-    def test_a_cap_reached_by_an_uncapped_row_still_gets_its_one_marker(self, config_dir, monkeypatch, restarted):
+    def test_a_cap_reached_by_an_uncapped_row_still_gets_its_one_marker(self, jm, config_dir, monkeypatch, restarted):
         """The bucket is exactly full (no row dropped yet, so no marker) when a retry's uncapped row takes the count
         past the cap. The first row dropped after that still writes the marker, and only that one does."""
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Big scan")
         monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 3)
         for i in range(3):
@@ -973,17 +858,15 @@ class TestFileResultsCap:
 
         jm.record_file_result(job.id, "/media/dropped1.mkv", "skipped_bif_exists", "", "GPU 1")
         if restarted:
-            jm._file_result_counts.clear()
+            jm = JobManager(config_dir=config_dir)
         jm.record_file_result(job.id, "/media/dropped2.mkv", "skipped_bif_exists", "", "GPU 1")
 
         rows = jm.get_file_results(job.id, dedup_by_path=False)
         assert [r["outcome"] for r in rows if not r["file"]] == ["truncated:skipped_bif_exists"]
         assert [r["file"] for r in rows if r["file"]] == [*(f"/media/v{i}.mkv" for i in range(3)), "/media/late.mkv"]
 
-    def test_small_job_writes_no_truncation_marker(self, config_dir):
+    def test_small_job_writes_no_truncation_marker(self, jm):
         """Jobs that stay under cap on every outcome must not write any marker."""
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Small scan")
 
         for i in range(10):
@@ -995,83 +878,28 @@ class TestFileResultsCap:
         assert len(rows) == 13
         assert not any(r["outcome"].startswith("truncated") for r in rows)
 
-    def test_seed_per_outcome_counter_from_existing_jsonl(self, config_dir, tmp_path):
-        """If a JSONL exists on disk before the in-memory counter is
-        primed (job-survives-restart case), the per-outcome counter must
-        re-seed by parsing each line's outcome — not by counting lines
-        as if they were all the same bucket. Without this, a restart
-        would resurrect the old "shared 5000 cap" behaviour for the
-        first 5000 appends post-restart.
-        """
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
-        job = jm.create_job(library_name="Pre-existing")
+    def test_rows_written_before_a_restart_count_towards_their_own_outcomes_cap(self, config_dir, monkeypatch):
+        monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 3)
+        before = JobManager(config_dir=config_dir)
+        job = before.create_job(library_name="Pre-existing")
+        for i in range(2):
+            before.record_file_result(job.id, f"/old-g{i}.mkv", "generated")
+            before.record_file_result(job.id, f"/old-f{i}.mkv", "failed")
 
-        # Write directly to the JSONL bypassing record_file_result, so
-        # the in-memory counter doesn't get populated.
-        path = jm._file_results_path(job.id)
-        rows = [
-            {"file": f"/g{i}.mkv", "outcome": "generated", "reason": "", "worker": "", "ts": "00:00:00"}
-            for i in range(7)
-        ] + [
-            {"file": f"/f{i}.mkv", "outcome": "failed", "reason": "x", "worker": "", "ts": "00:00:00"} for i in range(3)
-        ]
-        with open(path, "w") as f:
-            for r in rows:
-                f.write(json.dumps(r) + "\n")
-        # Clear the lazy-seed slot so the next call re-reads from disk.
-        with jm._file_result_counts_lock:
-            jm._file_result_counts.pop(job.id, None)
+        after = JobManager(config_dir=config_dir)
+        after.record_file_result(job.id, "/g2.mkv", "generated")
+        after.record_file_result(job.id, "/g3.mkv", "generated")
+        after.record_file_result(job.id, "/f2.mkv", "failed")
 
-        # Trigger a fresh append; the seed step must populate counts
-        # per-outcome.
-        jm.record_file_result(job.id, "/g7.mkv", "generated")
-        with jm._file_result_counts_lock:
-            counts = dict(jm._file_result_counts[job.id])
-        assert counts == {"generated": 8, "failed": 3}, (
-            f"per-outcome seed must parse each existing line's outcome; got {counts}"
-        )
+        rows = after.get_file_results(job.id)
+        assert [r["file"] for r in rows if r["file"]][4:] == ["/g2.mkv", "/f2.mkv"]
+        assert [r["outcome"] for r in rows if not r["file"]] == ["truncated:generated"]
 
 
 class TestFileResultsAPI:
     """GET /api/jobs/{id}/files API endpoint."""
 
-    @pytest.fixture()
-    def app(self, tmp_path, monkeypatch):
-        from media_preview_generator.web.app import create_app
-        from media_preview_generator.web.settings_manager import reset_settings_manager
-
-        reset_settings_manager()
-        cfg = str(tmp_path / "config")
-        os.makedirs(cfg, exist_ok=True)
-
-        auth_file = os.path.join(cfg, "auth.json")
-        with open(auth_file, "w") as f:
-            json.dump({"token": "test-token-12345678"}, f)
-
-        settings_file = os.path.join(cfg, "settings.json")
-        with open(settings_file, "w") as f:
-            json.dump({"setup_complete": True}, f)
-
-        monkeypatch.setenv("CONFIG_DIR", cfg)
-        monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
-        monkeypatch.setenv("WEB_PORT", "8099")
-        flask_app = create_app(config_dir=cfg)
-        flask_app.config["TESTING"] = True
-        yield flask_app
-        reset_settings_manager()
-
-    @pytest.fixture()
-    def client(self, app):
-        return app.test_client()
-
-    def _headers(self):
-        return {
-            "Authorization": "Bearer test-token-12345678",
-            "Content-Type": "application/json",
-        }
-
-    def test_file_results_endpoint(self, client):
+    def test_file_results_endpoint(self, client, auth_headers):
         from media_preview_generator.web.jobs import get_job_manager
 
         jm = get_job_manager()
@@ -1080,22 +908,16 @@ class TestFileResultsAPI:
         jm.record_file_result(job.id, "/media/b.mkv", "failed", "exit 1", "CPU 1")
         jm.set_job_outcome(job.id, {"generated": 1, "failed": 1})
 
-        resp = client.get(f"/api/jobs/{job.id}/files", headers=self._headers())
+        resp = client.get(f"/api/jobs/{job.id}/files", headers=auth_headers)
         assert resp.status_code == 200
         data = resp.get_json()
         assert data["count"] == 2
         assert data["total"] == 2
         assert len(data["files"]) == 2
-        # Endpoint stopped shipping the capped `summary` dict; the
-        # top-of-modal Servers block is the source of truth for per-outcome
-        # counts (uncapped, from job.publishers). The API now surfaces the
-        # real processed total + a truncation flag so pagination can render
-        # "N files in list (M items processed)" on big scans.
-        assert "summary" not in data
         assert data["processed_total"] == 2
         assert data["list_truncated"] is False
 
-    def test_file_results_outcome_filter(self, client):
+    def test_file_results_outcome_filter(self, client, auth_headers):
         from media_preview_generator.web.jobs import get_job_manager
 
         jm = get_job_manager()
@@ -1105,18 +927,17 @@ class TestFileResultsAPI:
         jm.record_file_result(job.id, "/media/c.mkv", "failed", "exit 2")
         jm.set_job_outcome(job.id, {"generated": 1, "failed": 2})
 
-        resp = client.get(f"/api/jobs/{job.id}/files?outcome=failed", headers=self._headers())
+        resp = client.get(f"/api/jobs/{job.id}/files?outcome=failed", headers=auth_headers)
         data = resp.get_json()
         assert data["count"] == 2
         assert data["total"] == 3
         assert all(f["outcome"] == "failed" for f in data["files"])
-        assert "summary" not in data
         # processed_total survives the outcome filter — it reflects the
         # whole job, not the currently-visible page.
         assert data["processed_total"] == 3
         assert data["list_truncated"] is False
 
-    def test_file_results_reports_truncation_when_marker_present(self, client, monkeypatch):
+    def test_file_results_reports_truncation_when_marker_present(self, client, auth_headers, monkeypatch):
         """When the JSONL hits the per-job cap the endpoint flags it and
         reports the real processed total from job.progress.outcome, so the
         UI can render "Showing 1–N of N files in list (M items processed —
@@ -1135,18 +956,19 @@ class TestFileResultsAPI:
         # this is what processed_total should surface.
         jm.set_job_outcome(job.id, {"generated": 117_981})
 
-        resp = client.get(f"/api/jobs/{job.id}/files", headers=self._headers())
+        resp = client.get(f"/api/jobs/{job.id}/files", headers=auth_headers)
         assert resp.status_code == 200
         data = resp.get_json()
         # 3 generated rows + 1 truncation marker = 4 rows in the JSONL.
         assert data["total"] == 4
         assert data["list_truncated"] is True
+        assert data["truncated_outcomes"] == ["generated"]
         assert data["processed_total"] == 117_981
         # Sanity: processed scope must exceed the (capped) list length, or
         # the wording "list truncated for performance" would be a lie.
         assert data["processed_total"] > data["total"]
 
-    def test_file_results_search_filter(self, client):
+    def test_file_results_search_filter(self, client, auth_headers):
         from media_preview_generator.web.jobs import get_job_manager
 
         jm = get_job_manager()
@@ -1154,7 +976,7 @@ class TestFileResultsAPI:
         jm.record_file_result(job.id, "/media/NBA/game1.mkv", "generated")
         jm.record_file_result(job.id, "/media/UFC/fight1.mkv", "generated")
 
-        resp = client.get(f"/api/jobs/{job.id}/files?search=NBA", headers=self._headers())
+        resp = client.get(f"/api/jobs/{job.id}/files?search=NBA", headers=auth_headers)
         data = resp.get_json()
         assert data["count"] == 1
         assert "NBA" in data["files"][0]["file"]
@@ -1169,7 +991,7 @@ class TestFileResultsAPI:
         ],
         ids=["search-ignores-case", "outcome-and-search", "a-replaced-failure-is-not-listed"],
     )
-    def test_file_results_filters(self, client, query, expected):
+    def test_file_results_filters(self, client, auth_headers, query, expected):
         from media_preview_generator.web.jobs import get_job_manager
 
         jm = get_job_manager()
@@ -1180,10 +1002,34 @@ class TestFileResultsAPI:
         jm.record_file_result(job.id, "/media/ShowD.mkv", "failed", "exit 183")
         jm.record_file_result(job.id, "/media/MovieC.mkv", "generated")
 
-        resp = client.get(f"/api/jobs/{job.id}/files?{query}", headers=self._headers())
+        resp = client.get(f"/api/jobs/{job.id}/files?{query}", headers=auth_headers)
 
         assert [row["file"] for row in resp.get_json()["files"]] == expected
 
-    def test_file_results_404_for_missing_job(self, client):
-        resp = client.get("/api/jobs/nonexistent/files", headers=self._headers())
+    @pytest.mark.parametrize(
+        ("query", "page", "total_pages", "filtered_count", "files"),
+        [
+            ("per_page=2", 1, 3, 5, ["/0.mkv", "/1.mkv"]),
+            ("per_page=2&page=3", 3, 3, 5, ["/4.mkv"]),
+            ("per_page=2&page=99", 3, 3, 5, ["/4.mkv"]),
+            ("per_page=2&page=2&outcome=failed", 2, 2, 3, ["/4.mkv"]),
+        ],
+        ids=["first-page", "last-page", "past-the-end", "filtered-then-paged"],
+    )
+    def test_file_results_paging(self, client, auth_headers, query, page, total_pages, filtered_count, files):
+        from media_preview_generator.web.jobs import get_job_manager
+
+        jm = get_job_manager()
+        job = jm.create_job(library_name="Paged")
+        for i, outcome in enumerate(["failed", "generated", "failed", "generated", "failed"]):
+            jm.record_file_result(job.id, f"/{i}.mkv", outcome)
+
+        data = client.get(f"/api/jobs/{job.id}/files?{query}", headers=auth_headers).get_json()
+
+        assert [row["file"] for row in data["files"]] == files
+        assert (data["page"], data["total_pages"], data["filtered_count"]) == (page, total_pages, filtered_count)
+        assert data["count"] == len(files)
+
+    def test_file_results_404_for_missing_job(self, client, auth_headers):
+        resp = client.get("/api/jobs/nonexistent/files", headers=auth_headers)
         assert resp.status_code == 404
