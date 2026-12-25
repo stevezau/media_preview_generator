@@ -1231,7 +1231,6 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         job_id=worker_data.get("job_id"),
                         current_file=worker_data.get("current_file", ""),
                         current_title=worker_data.get("current_title", ""),
-                        library_name=worker_data.get("library_name", ""),
                         progress_percent=worker_data.get("progress_percent", 0),
                         speed=worker_data.get("speed", "0.0x"),
                         eta=worker_eta,

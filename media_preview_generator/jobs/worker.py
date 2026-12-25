@@ -301,7 +301,6 @@ class Worker:
         self.remaining_time = 0.0  # Remaining time calculated from FFmpeg data
         self.media_title = ""
         self.media_file = ""  # Actual file path being processed
-        self.library_name = ""
         self.ffmpeg_started = False  # Track if FFmpeg has started outputting progress
         self.start_logged = False  # "Started processing" once per file, though a step-by-step kind restarts progress
         self.task_start_time: float = 0  # Track when task started
@@ -429,7 +428,6 @@ class Worker:
         registry: "ServerRegistry",
         progress_callback: Callable[..., None] | None = None,
         job_id: str | None = None,
-        library_name: str = "",
         cancel_check: Callable[[], bool] | None = None,
         pause_check: Callable[[], bool] | None = None,
         process_fn: Callable[..., ItemOutcome] | None = None,
@@ -441,7 +439,7 @@ class Worker:
     ) -> None:
         """Assign a :class:`ProcessableItem` to this worker.
 
-        Worker UI fields (media_title, media_file, library_name) are
+        Worker UI fields (media_title, media_file) are
         populated from the ProcessableItem so the dashboard's per-worker
         panel shows what each worker is doing.
 
@@ -453,7 +451,6 @@ class Worker:
                 this.
             progress_callback: Optional callback for progress updates.
             job_id: Optional job identifier for multi-job dispatch routing.
-            library_name: Library name the item belongs to.
             cancel_check: Optional callable returning True when job is
                 cancelled.
             pause_check: Optional callable returning True while the job is
@@ -500,7 +497,6 @@ class Worker:
         self.current_job_id = job_id
         self.media_title = item.title or item.canonical_path
         self.media_file = item.canonical_path
-        self.library_name = library_name
         self.progress_percent = 0
         self.speed = "0.0x"
         self.current_duration = 0.0
@@ -1175,7 +1171,6 @@ class Worker:
             "group_resource": self.group_resource,
             "retiring": self._pending_removal,
             "worker_type": self.worker_type,
-            "library_name": self.library_name,
             "frame": self.frame,
             "fps": self.fps,
             "q": self.q,

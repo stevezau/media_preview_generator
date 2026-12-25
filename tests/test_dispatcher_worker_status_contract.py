@@ -26,7 +26,6 @@ def _leave_task_fields(worker) -> None:
     worker.media_file = "/media/Test Movie.mkv"
     worker.current_task = worker.media_file
     worker.media_title = "Test Movie"
-    worker.library_name = "Movies"
     worker.progress_percent = 42.5
     worker.speed = "5.2x"
     worker.remaining_time = 30.0
@@ -51,7 +50,6 @@ def _cpu_row(worker, **busy) -> dict:
         "job_id": None,
         "current_file": "",
         "current_title": "",
-        "library_name": "",
         "progress_percent": 0,
         "speed": "0.0x",
         "remaining_time": 0.0,
@@ -91,7 +89,6 @@ class TestBuildWorkerStatusesContract:
                     job_id="preview-job",
                     current_file="/media/Test Movie.mkv",
                     current_title="Test Movie",
-                    library_name="Movies",
                     progress_percent=42.5,
                     speed="5.2x",
                     remaining_time=30.0,
@@ -237,14 +234,13 @@ class TestBuildWorkerStatusesContract:
             worker.current_job_id = "previous-job"
             worker.media_file = "/media/previous.mkv"
             worker.media_title = "Previous movie"
-            worker.library_name = "Previous library"
             worker.progress_percent = 99
             worker.ffmpeg_started = True
             worker.current_phase = "Publishing"
             payload = dispatcher._build_worker_statuses()[0]
             assert payload["status"] == "processing"
             assert payload["job_id"] is None and payload["current_file"] == ""
-            assert payload["current_title"] == "" and payload["library_name"] == ""
+            assert payload["current_title"] == ""
             assert payload["progress_percent"] == 0
             assert payload["current_phase"] == "" and not payload["ffmpeg_started"]
         finally:
@@ -394,11 +390,10 @@ class TestMemberIdOnStatusRows:
             assert done.wait(timeout=5), "run_processing was not called"
 
         (sent,) = [s for s in seen if s.status == "processing"]
-        assert (sent.job_id, sent.current_file, sent.current_title, sent.library_name) == (
+        assert (sent.job_id, sent.current_file, sent.current_title) == (
             "preview-job",
             "/media/Test Movie.mkv",
             "Test Movie",
-            "Movies",
         )
         assert (sent.progress_percent, sent.speed, sent.eta) == (42.5, "5.2x", "2m 5s")
         assert (sent.ffmpeg_started, sent.current_phase) == (True, "Encoding frames")

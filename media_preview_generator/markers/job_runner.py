@@ -1169,7 +1169,6 @@ def worker_cards(jm) -> Callable[[list], None]:
                     job_id=w.get("job_id"),
                     current_file=w.get("current_file", ""),
                     current_title=w.get("current_title", ""),
-                    library_name=w.get("library_name", ""),
                     progress_percent=w.get("progress_percent", 0),
                     speed=w.get("speed", "0.0x"),
                     eta=_format_eta(float(remaining)) if isinstance(remaining, int | float) and remaining > 0 else "",

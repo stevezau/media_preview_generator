@@ -1734,7 +1734,6 @@ class JobDispatcher:
                             tracker.registry,
                             progress_callback=progress_callback,
                             job_id=tracker.job_id,
-                            library_name="",
                             cancel_check=tracker.is_cancelled,
                             pause_check=tracker.freeze_check,
                             process_fn=tracker.handlers.process_fn if tracker.handlers else None,
@@ -2434,7 +2433,6 @@ class JobDispatcher:
                 job_id = worker.current_job_id if has_task else None
                 current_file = worker.current_task if has_task else ""
                 current_title = worker.media_title if has_task else ""
-                library_name = worker.library_name if has_task else ""
                 ffmpeg_started = worker.ffmpeg_started if has_task else False
                 current_phase = worker.current_phase if has_task else ""
                 group_id, group_name, group_resource = worker.group_id, worker.group_name, worker.group_resource
@@ -2483,7 +2481,6 @@ class JobDispatcher:
                     "job_id": job_id,
                     "current_file": current_file,
                     "current_title": current_title,
-                    "library_name": library_name,
                     "progress_percent": (progress_data["progress_percent"] if has_task else 0),
                     "speed": progress_data["speed"] if has_task else "0.0x",
                     "remaining_time": (progress_data["remaining_time"] if has_task else 0.0),

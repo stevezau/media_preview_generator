@@ -1119,7 +1119,6 @@ class TestJobsAPI:
             "worker_name",
             "status",
             "current_title",
-            "library_name",
             "progress_percent",
             "speed",
             "remaining_time",
