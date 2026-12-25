@@ -693,6 +693,23 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     }
 
+    // Every step's Next: keeps the button busy during the save and only moves on when it worked.
+    async function saveThenGo(button, action, save, nextStep) {
+        const label = button.innerHTML;
+        button.disabled = true;
+        button.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Saving…';
+        let saved = false;
+        try {
+            await save();
+            saved = true;
+        } catch (error) {
+            showFailure(action, error);
+        }
+        button.disabled = false;
+        button.innerHTML = label;
+        if (saved) goToStep(nextStep);
+    }
+
     // =========================================================================
     // Step 1: Plex Authentication
     // =========================================================================
@@ -1115,11 +1132,12 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     document.getElementById('step2Back').addEventListener('click', () => goToStep(1));
-    document.getElementById('step2Next').addEventListener('click', async () => {
-        await settingsManager.save({ ...loadedConnection, selected_libraries: selectedLibraries });
-        await saveLibraryDetails();
-        savedPlexPromise = readSavedPlex();
-        goToStep(3);
+    document.getElementById('step2Next').addEventListener('click', function() {
+        saveThenGo(this, 'save the server and libraries', async () => {
+            await settingsManager.save({ ...loadedConnection, selected_libraries: selectedLibraries });
+            await saveLibraryDetails();
+            savedPlexPromise = readSavedPlex();
+        }, 3);
     });
 
     // The picks are saved as bare ids. This adds each library's name, type and folders: webhooks match files by the
@@ -1382,42 +1400,33 @@ document.addEventListener('DOMContentLoaded', function() {
     // with debounced feedback). The Next button advances when the user
     // is satisfied; the same checks fire server-side on save anyway.
 
-    document.getElementById('step3Next').addEventListener('click', async () => {
-        if (chosenEjServerId) {
-            // Emby / Jellyfin wizard path — PATCH the just-added server's
-            // record directly instead of going through the legacy-Plex
-            // shim in /api/settings (which would silently route values to
-            // the wrong server entry).
-            try {
-                const resp = await fetch(`/api/servers/${encodeURIComponent(chosenEjServerId)}`, {
-                    method: 'PATCH',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        path_mappings: setupCollectPathMappingRows(),
-                        exclude_paths: setupCollectExcludePathRows(),
-                    }),
-                });
-                if (!resp.ok) {
-                    const data = await resp.json().catch(() => ({}));
-                    showToast(
-                        `Couldn't save the path settings for ${chosenEjServerName}`,
-                        (data && data.error) || `The app answered with an error (HTTP ${resp.status}).`,
-                        'warning',
-                    );
-                }
-            } catch (e) {
-                // Surface the error but don't block advancement — the user
-                // can always set paths later from /servers.
-                showFailure('save the path settings', e);
-            }
-        } else {
+    async function savePaths() {
+        if (!chosenEjServerId) {
             await settingsManager.save({
                 plex_config_folder: document.getElementById('wizardPlexConfigFolder').value,
                 path_mappings: setupCollectPathMappingRows(),
                 exclude_paths: setupCollectExcludePathRows()
             });
+            return;
         }
-        goToStep(4);
+        // Emby / Jellyfin: update the just-added server's record. /api/settings routes these keys to the Plex entry.
+        const response = await fetch(`/api/servers/${encodeURIComponent(chosenEjServerId)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                path_mappings: setupCollectPathMappingRows(),
+                exclude_paths: setupCollectExcludePathRows(),
+            }),
+        });
+        if (!response.ok) {
+            const data = await response.json().catch(() => ({}));
+            throw new Error(data.error || `The app answered with an error (HTTP ${response.status}).`);
+        }
+    }
+
+    document.getElementById('step3Next').addEventListener('click', function() {
+        const action = chosenEjServerId ? `save the path settings for ${chosenEjServerName}` : 'save the path settings';
+        saveThenGo(this, action, savePaths, 4);
     });
 
     // =========================================================================
@@ -1493,11 +1502,8 @@ document.addEventListener('DOMContentLoaded', function() {
         goToStep(3);
     });
 
-    document.getElementById('step4Next').addEventListener('click', async function() {
-        this.disabled = true;
-        this.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Saving…';
-
-        try {
+    document.getElementById('step4Next').addEventListener('click', function() {
+        saveThenGo(this, 'save the options', async () => {
             await window.WorkerGroups.save();
             // Per-GPU config matches the /settings shape so settings_manager
             // doesn't need the legacy gpu_threads distribution shim.
@@ -1506,17 +1512,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 thumbnail_interval: parseInt(document.getElementById('thumbnailInterval').value),
                 thumbnail_quality: parseInt(document.getElementById('thumbnailQuality').value)
             });
-
-            goToStep(5);
-
-        } catch (error) {
-            if (typeof showToast === 'function') {
-                showFailure('save the options', error);
-            }
-        }
-
-        this.disabled = false;
-        this.innerHTML = 'Next <i class="bi bi-arrow-right ms-1"></i>';
+        }, 5);
     });
 
     // =========================================================================
