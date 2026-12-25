@@ -541,10 +541,8 @@ class PlexServer(MediaServer):
 
         # Modern path: an explicit per-library snapshot exists on ServerConfig.
         # Honour it directly so unticking ALL libraries means "none enabled".
-        explicit_enabled: dict[str, bool] | None = None
         sc = self._server_config
-        if sc is not None and sc.libraries:
-            explicit_enabled = {str(lib.id): bool(getattr(lib, "enabled", True)) for lib in sc.libraries}
+        saved = {str(lib.id): lib for lib in sc.libraries} if sc is not None else {}
 
         # Legacy path (tests + duck-typed Config): fall back to ID/title filters.
         selected_ids = {str(s).strip() for s in (getattr(self._config, "plex_library_ids", None) or [])}
@@ -559,25 +557,26 @@ class PlexServer(MediaServer):
             section_key = str(getattr(section, "key", "") or "")
             section_title = str(getattr(section, "title", "") or "")
             locations = tuple(str(loc) for loc in (getattr(section, "locations", None) or []))
-            if explicit_enabled is not None:
+            kind = getattr(section, "METADATA_TYPE", None)
+            if saved:
                 # Library not in the snapshot at all → treat as disabled
                 # (the user hasn't ticked it). Library in the snapshot →
                 # respect its explicit enabled state.
-                enabled = explicit_enabled.get(section_key, False)
+                enabled = section_key in saved and saved[section_key].enabled_as(kind)
             elif selected_ids:
                 enabled = section_key in selected_ids
             elif selected_titles:
                 enabled = section_title.lower() in selected_titles
             else:
                 # A photo library can hold thousands of phone videos, so the user switches it on.
-                enabled = getattr(section, "METADATA_TYPE", None) != PHOTO_LIBRARY_KIND
+                enabled = kind != PHOTO_LIBRARY_KIND
             libraries.append(
                 Library(
                     id=section_key,
                     name=section_title,
                     remote_paths=locations,
                     enabled=enabled,
-                    kind=getattr(section, "METADATA_TYPE", None),
+                    kind=kind,
                 )
             )
         return libraries

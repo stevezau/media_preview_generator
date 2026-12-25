@@ -274,12 +274,8 @@ def server_owns_path(
     return next(_library_matches(canonical_path, server, _enabled_libraries(server)), None)
 
 
-def _library_matches(canonical_path: str, server: ServerConfig, libraries: list[Library]) -> Iterator[OwnershipMatch]:
-    """Yield a match for each of ``libraries`` whose mapped folder covers ``canonical_path``.
-
-    In order, but photo libraries last: a caller that takes the first match gets the movie or TV library, the one Plex
-    runs its own jobs on and every other feature works with.
-    """
+def _normalize_file(canonical_path: str) -> str:
+    """A file's path in the form :func:`_normalize` gives a folder, to compare the two."""
     # NFC-normalise the canonical path *before* splitting; the basename
     # may be the bit that differs (NFD vs NFC) when the parent dir is
     # ASCII but the filename has accented characters.
@@ -289,28 +285,35 @@ def _library_matches(canonical_path: str, server: ServerConfig, libraries: list[
     # returns ``""`` and the whole Windows path leaks into the basename,
     # which then can never match a forward-slash local_prefix. See #236.
     canonical_path = unicodedata.normalize("NFC", canonical_path).replace("\\", "/")
-    norm_path = _normalize(os.path.dirname(canonical_path)) + os.path.basename(canonical_path)
+    return _normalize(os.path.dirname(canonical_path)) + os.path.basename(canonical_path)
 
+
+def _local_folders(server: ServerConfig, library: Library) -> Iterator[str]:
+    """A library's folders on this machine, through the server's path mappings."""
+    for remote_path in library.remote_paths:
+        # An empty/whitespace remote path would normalise to "/" and
+        # match every absolute file path; reject those explicitly.
+        if (remote_path or "").strip():
+            for local_candidate in library_local_folders(remote_path, server.path_mappings):
+                if (local_candidate or "").strip():
+                    yield local_candidate
+
+
+def _library_matches(canonical_path: str, server: ServerConfig, libraries: list[Library]) -> Iterator[OwnershipMatch]:
+    """Yield a match for each of ``libraries`` whose mapped folder covers ``canonical_path``.
+
+    In order, but photo libraries last: a caller that takes the first match gets the movie or TV library, the one Plex
+    runs its own jobs on and every other feature works with.
+    """
+    norm_path = _normalize_file(canonical_path)
     for library in sorted(libraries, key=lambda lib: lib.kind == PHOTO_LIBRARY_KIND):
-        for remote_path in library.remote_paths:
-            # An empty/whitespace remote path would normalise to "/" and
-            # match every absolute file path; reject those explicitly.
-            if not (remote_path or "").strip():
-                continue
-            matched = next(
-                (
-                    local_candidate
-                    for local_candidate in library_local_folders(remote_path, server.path_mappings)
-                    if (local_candidate or "").strip() and norm_path.startswith(_normalize(local_candidate))
-                ),
-                None,
-            )
-            if matched is not None:
+        for folder in _local_folders(server, library):
+            if norm_path.startswith(_normalize(folder)):
                 yield OwnershipMatch(
                     server_id=server.id,
                     library_id=library.id,
                     library_name=library.name,
-                    local_prefix=matched,
+                    local_prefix=folder,
                 )
                 break
 
@@ -334,6 +337,22 @@ def find_library_matches(canonical_path: str, servers: list[ServerConfig]) -> li
         if server.enabled:
             matches.extend(_library_matches(canonical_path, server, list(server.libraries)))
     return matches
+
+
+def paths_in_libraries(paths: Iterable[str], server: ServerConfig) -> set[str]:
+    """Those of many files that :func:`find_library_matches` finds a library for on one server.
+
+    Args:
+        paths: Local paths of the files.
+        server: The server's config, with the libraries to look in.
+
+    Returns:
+        The paths a library's folder covers; none when the server is off.
+    """
+    if not server.enabled:
+        return set()
+    folders = tuple(_normalize(folder) for library in server.libraries for folder in _local_folders(server, library))
+    return {path for path in paths if _normalize_file(path).startswith(folders)}
 
 
 def only_in_photo_libraries(matches: Iterable[OwnershipMatch], servers: Iterable[ServerConfig]) -> bool:

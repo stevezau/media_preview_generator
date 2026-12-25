@@ -537,6 +537,7 @@ document.addEventListener('DOMContentLoaded', function() {
     let tickedServer = null;
     // What step 2's Next saves: the connection the libraries on screen were listed with.
     let loadedConnection = null;
+    let offeredLibraries = [];
     let librarySequence = 0;
     let savedPlexPromise = readSavedPlex();
     // The vendor picked on Step 1 ("plex" | "emby" | "jellyfin"). Plex goes through steps 2 and 3; Emby and
@@ -1018,6 +1019,7 @@ document.addEventListener('DOMContentLoaded', function() {
             if (sequence !== librarySequence) return;
 
             loading.classList.add('d-none');
+            offeredLibraries = libraries;
 
             const ticksFor = isSavedServer(saved, machineId, url) ? 'saved' : machineId || normalizeUrl(url);
             if (ticksFor !== tickedServer) {
@@ -1098,15 +1100,17 @@ document.addEventListener('DOMContentLoaded', function() {
 
     document.getElementById('step2Back').addEventListener('click', () => goToStep(1));
     document.getElementById('step2Next').addEventListener('click', function() {
+        const picks = offeredLibraries
+            .filter(lib => selectedLibraries.includes(String(lib.id)))
+            .map(({ id, name, type }) => ({ id, name, type }));
         saveThenGo(this, 'save the server and libraries', async () => {
-            await settingsManager.save({ ...loadedConnection, selected_libraries: selectedLibraries });
+            await settingsManager.save({ ...loadedConnection, selected_libraries: picks });
             await saveLibraryDetails();
             savedPlexPromise = readSavedPlex();
         }, 3);
     });
 
-    // The picks are saved as bare ids. This adds each library's name, type and folders: webhooks match files by the
-    // folders, and a Photo library is kept out of Intro & Credits by its type.
+    // The picks are saved with their name and type. This adds each library's folders, which webhooks match files by.
     async function saveLibraryDetails() {
         try {
             const { servers } = await apiGet('/api/servers');

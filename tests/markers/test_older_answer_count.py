@@ -12,6 +12,8 @@ from media_preview_generator.markers.credits.detector import CREDITS_TEXT_VERSIO
 from media_preview_generator.markers.models import FileIdentity, Source
 from media_preview_generator.markers.settings import load_global
 from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.servers.base import ServerType
+from tests.markers.fakes import server_config
 
 
 @pytest.fixture
@@ -48,7 +50,15 @@ def db_path(tmp_path):
     ],
     ids=["all-on", "credit-text-off", "season-audio-off", "no-credits", "no-intros", "neither"],
 )
-def test_a_detector_turned_off_counts_no_file(monkeypatch, db_path, markers, count):
-    monkeypatch.setattr(versions, "get_global_settings", lambda: load_global(markers))
+def test_a_detector_turned_off_counts_no_file(tmp_path, db_path, markers, count):
+    servers = [server_config("p", ServerType.PLEX, root=str(tmp_path))]
 
-    assert versions.count_files_with_older_answers(db_path) == count
+    assert versions.count_files_to_redo(db_path, load_global(markers), servers) == count
+    assert versions.count_files_with_older_answers(db_path) == 2
+
+
+def test_a_file_in_no_library_with_markers_counts_only_as_older(tmp_path, db_path):
+    servers = [server_config("p", ServerType.PLEX, root=str(tmp_path / "elsewhere"))]
+
+    assert versions.count_files_to_redo(db_path, load_global({}), servers) == 0
+    assert versions.count_files_with_older_answers(db_path) == 2

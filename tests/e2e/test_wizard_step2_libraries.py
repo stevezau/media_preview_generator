@@ -104,14 +104,16 @@ class TestLibraryPicker:
     def test_next_saves_the_picks_then_reads_their_details_from_plex(
         self, wizard_page: Page, app_url_wizard: str, refresh_status: int
     ) -> None:
-        """The picks are saved as bare ids. A failed refresh must not keep someone on this step."""
+        """The picks go with their name and type. A failed refresh must not keep someone on this step."""
         calls: list[str] = []
+        picks: list[dict] = []
         mock_wizard(wizard_page)
         servers = [{"id": "emby-1", "type": "emby"}, {"id": "plex-1", "type": "plex"}]
 
         def on_settings(route: Route) -> None:
-            if "selected_libraries" in (route.request.post_data_json or {}):
+            if "selected_libraries" in (body := route.request.post_data_json or {}):
                 calls.append("save")
+                picks.extend(body["selected_libraries"])
             _fulfill_json(route, {"success": True})
 
         def on_refresh(route: Route) -> None:
@@ -128,3 +130,5 @@ class TestLibraryPicker:
 
         expect(wizard_page.locator('div.setup-step[data-step="3"]')).to_have_class("setup-step active")
         assert calls == ["save", "/servers/plex-1/refresh-libraries"]
+        assert [set(pick) for pick in picks] == [{"id", "name", "type"}]
+        assert all(picks[0].values())

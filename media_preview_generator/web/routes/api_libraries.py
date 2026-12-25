@@ -15,7 +15,7 @@ from flask import Response, jsonify, request
 from loguru import logger
 
 from ...servers import ServerRegistry
-from ...servers.base import PHOTO_LIBRARY_KIND
+from ...servers.base import PLEX_SECTION_KINDS
 from ...servers.connection_messages import ssl_failed_message, timed_out_message, unreachable_message
 from ...utils import redact_secrets
 from ..auth import api_token_required
@@ -25,7 +25,7 @@ from ._helpers import SERVER_CLIENT_FAILED, _param_to_bool, resolve_plex_credent
 _SPORTS_AGENT_PATTERNS = ("sportarr", "sportscanner")
 
 # The Plex library types with videos to make previews for.
-_VIDEO_SECTION_TYPES = ("movie", "show", PHOTO_LIBRARY_KIND)
+_VIDEO_SECTION_TYPES = tuple(PLEX_SECTION_KINDS)
 
 # The library type each vendor reports, as the pickers' labels name it (Plex says "episode" for a TV library).
 _DISPLAY_TYPES = {"episode": "show", "tvshows": "show", "movies": "movie"}

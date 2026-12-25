@@ -148,6 +148,42 @@ class TestMarkerMatches:
         assert list(ownership.marker_matches(PATH, configs)) == ["jf-1", "plex-1"]
 
 
+def test_many_files_at_once_get_the_same_answer_as_one_at_a_time():
+    """The two work out a library's folders apart, so they are held to each other here."""
+    jellyfin = server_config(
+        "jf-1",
+        ServerType.JELLYFIN,
+        libraries=[Library("tv", "TV", ("/jf/tv", " ")), Library("sp", "Sports", ("/jf/sports",))],
+        exclude_paths=[{"type": "path", "value": "/media/tv/Hidden"}, {"type": "regex", "value": r"sample"}],
+    )
+    jellyfin.path_mappings = [{"remote_prefix": "/jf", "local_prefix": "/media"}]
+    configs = [
+        jellyfin,
+        server_config("plex-1", ServerType.PLEX, libraries=[Library("h", "Kept", ("/media/tv/Hidden/Kept",))]),
+        server_config("emby-1", ServerType.EMBY, libraries=[Library("a", "All", ("/media",))], enabled=False),
+        server_config(
+            "emby-2", ServerType.EMBY, libraries=[Library("a", "All", ("/media",))], markers={"enabled": False}
+        ),
+    ]
+    held = {
+        "/media/tv/Show/a.mkv",
+        "/media/tv/Show/b.mkv",
+        "/media/tv/a.mkv",
+        "/media/tv/Hidden/Kept/a.mkv",
+    }
+    left_out = {
+        "/media/tv/Show/sample.mkv",
+        "/media/tv/Hidden/a.mkv",
+        "/media/tv-old/a.mkv",
+        "/media/sports/a.mkv",
+        "/media/movies/a.mkv",
+        "/jf/tv/a.mkv",
+    }
+
+    assert ownership.paths_with_markers(held | left_out, configs) == held
+    assert {path for path in held | left_out if ownership.marker_matches(path, configs)} == held
+
+
 class TestOwningServers:
     """The servers whose libraries hold a file: where markers are read from and, when allowed, published to."""
 

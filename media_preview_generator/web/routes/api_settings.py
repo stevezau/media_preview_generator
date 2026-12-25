@@ -19,6 +19,7 @@ from ...config.validation import MAX_GPU_THREADS
 from ...jobs import routing
 from ...markers.settings import mask_global
 from ...processing.retry_queue import DEFAULT_RETRY_COUNT
+from ...servers.base import PLEX_SECTION_KINDS
 from ...utils import is_docker_environment
 from ...worker_groups import legacy_group_view
 from .. import auth
@@ -107,6 +108,26 @@ _PER_SERVER_FIELDS = frozenset(
         "exclude_paths",
     }
 )
+
+
+def _picked_libraries(raw: object) -> dict[str, dict]:
+    """The picked Plex libraries as entries for the server's saved list, by id.
+
+    Args:
+        raw: The ``selected_libraries`` of a settings save. Each is an id, or an object with the ``id``, ``name`` and
+            ``type`` that ``GET /api/plex/libraries`` gives. An id alone is saved without a kind, which a Photo library needs
+            to be on (``Library.enabled_as``).
+    """
+    picked: dict[str, dict] = {}
+    for pick in raw if isinstance(raw, list) else []:
+        row = pick if isinstance(pick, dict) else {"id": pick}
+        lib_id = str(row.get("id") or "")
+        if not lib_id:
+            continue
+        picked[lib_id] = {"id": lib_id, "name": str(row.get("name") or lib_id), "remote_paths": [], "enabled": True}
+        if kind := str(row.get("type") or ""):
+            picked[lib_id]["kind"] = PLEX_SECTION_KINDS.get(kind, kind)
+    return picked
 
 
 def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tuple[dict, list[dict] | None]:
@@ -212,34 +233,15 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
         output["plex_config_folder"] = str(payload["plex_config_folder"] or "").strip()
         plex_entry["output"] = output
     if "selected_libraries" in payload:
-        new_selected = payload["selected_libraries"] or []
-        if not isinstance(new_selected, list):
-            new_selected = []
-        new_selected_set = {str(x) for x in new_selected if x}
-        existing_libs = list(plex_entry.get("libraries") or [])
-        if existing_libs:
-            # Re-flag existing entries; new ids that aren't in the cached
-            # library list get appended as minimal stubs (a Refresh
-            # Libraries call will fill in the names).
-            updated: list[dict] = []
-            seen_ids: set[str] = set()
-            for lib in existing_libs:
-                if not isinstance(lib, dict):
-                    continue
+        picked = _picked_libraries(payload["selected_libraries"])
+        updated: list[dict] = []
+        for lib in plex_entry.get("libraries") or []:
+            if isinstance(lib, dict):
                 lib_id = str(lib.get("id") or lib.get("name") or "")
-                seen_ids.add(lib_id)
-                lib_copy = dict(lib)
-                lib_copy["enabled"] = lib_id in new_selected_set
-                updated.append(lib_copy)
-            for lib_id in new_selected_set - seen_ids:
-                updated.append({"id": lib_id, "name": lib_id, "remote_paths": [], "enabled": True})
-            plex_entry["libraries"] = updated
-        else:
-            # No cached libraries yet — wizard provided the IDs only.
-            plex_entry["libraries"] = [
-                {"id": lib_id, "name": lib_id, "remote_paths": [], "enabled": True}
-                for lib_id in sorted(new_selected_set)
-            ]
+                pick = picked.pop(lib_id, None)
+                updated.append({**(pick or {}), **lib, "enabled": pick is not None})
+        # A pick that isn't saved yet has no folders until the library list is refreshed.
+        plex_entry["libraries"] = updated + list(picked.values())
     if "path_mappings" in payload:
         pm = payload["path_mappings"] or []
         plex_entry["path_mappings"] = list(pm) if isinstance(pm, list) else []

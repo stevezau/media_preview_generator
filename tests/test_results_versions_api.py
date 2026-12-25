@@ -47,7 +47,7 @@ def world(client, monkeypatch):
     from media_preview_generator.voice import written
 
     monkeypatch.setattr(report, "_is_enabled", lambda key: True)
-    monkeypatch.setattr(versions, "count_files_with_older_answers", lambda path: 4812)
+    monkeypatch.setattr(versions, "count_files_to_redo", lambda *args: 4812)
     monkeypatch.setattr(measured, "count_older", lambda version, path=None: 2000)
     monkeypatch.setattr(written, "count_older", lambda version, path=None: 1500)
     monkeypatch.setattr("media_preview_generator.web.routes.api_jobs._start_job_async", lambda *a, **k: None)
@@ -83,7 +83,7 @@ def _count_older_is(monkeypatch, count):
     from media_preview_generator.markers import versions
     from media_preview_generator.voice import written
 
-    monkeypatch.setattr(versions, "count_files_with_older_answers", lambda path: count)
+    monkeypatch.setattr(versions, "count_files_to_redo", lambda *args: count)
     monkeypatch.setattr(measured, "count_older", lambda version, path=None: count)
     monkeypatch.setattr(written, "count_older", lambda version, path=None: count)
 
@@ -154,7 +154,7 @@ def test_report_survives_unreadable_stores(world, monkeypatch):
     def explode(*args, **kwargs):
         raise RuntimeError("disk gone")
 
-    monkeypatch.setattr(versions, "count_files_with_older_answers", explode)
+    monkeypatch.setattr(versions, "count_files_to_redo", explode)
     assert report.build_report("intro_credits").show is False
 
 

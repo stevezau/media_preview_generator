@@ -14,7 +14,7 @@ from media_preview_generator.markers.models import Candidate, FileIdentity, Mark
 from media_preview_generator.markers.pipeline import LocalDetectorSpec
 from media_preview_generator.servers.base import ServerType
 from tests.markers.conftest import api_headers as _api_headers
-from tests.markers.fakes import ready_publisher
+from tests.markers.fakes import editor_server, ready_publisher
 from tests.markers.pipeline_helpers import DUR, _ctx, _registry, _run
 
 T = MarkerType
@@ -152,6 +152,51 @@ def test_count_files_with_older_answers(store, tmp_path):
     store.mark_missing(gone)
 
     assert versions.count_files_with_older_answers(store.db_path) == 2
+
+
+def _sources_without(*off: str) -> dict:
+    return {"sources": [{"id": name, "enabled": name not in off} for name in ("season_audio", "credits_text")]}
+
+
+@pytest.mark.parametrize(
+    ("markers", "server", "count"),
+    [
+        ({}, {}, 2),
+        ({"detect": {"intro": False, "credits": True}}, {}, 1),
+        ({"detect": {"intro": True, "credits": False}}, {}, 1),
+        (_sources_without("season_audio"), {}, 1),
+        (_sources_without("credits_text"), {}, 1),
+        ({}, {"markers": {"enabled": True, "library_ids": ["another"]}}, 0),
+        ({}, {"enabled": False}, 0),
+        ({}, {"exclude_paths": [{"value": "a.mkv", "type": "regex"}]}, 1),
+    ],
+    ids=[
+        "everything-on",
+        "intros-off",
+        "credits-off",
+        "season-audio-off",
+        "credit-text-off",
+        "library-not-selected",
+        "server-off",
+        "one-file-excluded",
+    ],
+)
+def test_the_settings_line_counts_what_a_redo_reads(app, store, media, monkeypatch, markers, server, count):
+    from media_preview_generator.markers.audio.season import SEASON_AUDIO_ANSWER_VERSION
+    from media_preview_generator.results_versions import report
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    folder = media / "tv" / "Show"
+    _file(store, str(folder / "a.mkv"), Source.CREDITS_TEXT, detector.CREDITS_TEXT_VERSION - 1)
+    _file(store, str(folder / "b.mkv"), Source.SEASON_AUDIO, SEASON_AUDIO_ANSWER_VERSION - 1)
+    elsewhere = media / "removed library"
+    elsewhere.mkdir()
+    _file(store, str(elsewhere / "c.mkv"), Source.CREDITS_TEXT, detector.CREDITS_TEXT_VERSION - 1)
+    monkeypatch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: os.path.dirname(store.db_path))
+    get_settings_manager().set("markers", markers)
+    get_settings_manager().set("media_servers", [{**editor_server("jf-1", "jellyfin", media), **server}])
+
+    assert report._count_older("intro_credits") == count
 
 
 def test_count_is_none_for_a_missing_or_corrupt_database(tmp_path):

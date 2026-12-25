@@ -113,6 +113,8 @@ class HealthCheckIssue:
 
 # Plex's kind for a Photo library: its videos get previews, and no other feature runs on it.
 PHOTO_LIBRARY_KIND = "photo"
+# The kind a Plex library is saved with, by the type Plex lists it as: the libraries that hold videos.
+PLEX_SECTION_KINDS = {"movie": "movie", "show": "episode", "photo": PHOTO_LIBRARY_KIND}
 
 
 @dataclass(frozen=True)
@@ -136,6 +138,18 @@ class Library:
     remote_paths: tuple[str, ...]
     enabled: bool = True
     kind: str | None = None
+
+    def enabled_as(self, kind: str | None) -> bool:
+        """This saved library's switch, now that the server says what kind it is.
+
+        A Photo library is off until someone switches it on, and an entry saved without its kind can't tell that
+        someone did: the switch did nothing for a Photo library before settings step 26, which turned off the saved
+        ones it could recognise.
+
+        Args:
+            kind: The library's kind as the server gives it now.
+        """
+        return self.enabled and (kind != PHOTO_LIBRARY_KIND or self.kind == kind)
 
 
 def different_title(original: object, title: str) -> str | None:
