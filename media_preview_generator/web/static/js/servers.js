@@ -794,7 +794,7 @@
                 wizard.plexToken = token;
                 // The token entered last wins: this sign-in replaces one pasted earlier.
                 $('#plexToken').value = '';
-                const r = await api('GET', '/api/plex/servers', undefined, { headers: { 'X-Plex-Token': token } });
+                const r = await api('GET', '/api/plex/servers', undefined, { headers: { 'X-Plex-Token': token }, signInOn401: false });
                 const data = r.data;
                 if (!r.ok || !data || !data.servers) {
                     showFormError("Couldn't list your Plex servers. Paste a Plex token below instead.");

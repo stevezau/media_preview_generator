@@ -599,16 +599,17 @@ function getCsrfToken() {
  * @param {string} method - HTTP method.
  * @param {string} url - Path on this app.
  * @param {Object|FormData} [body] - Sent as JSON, or as a form when it is a FormData.
- * @param {{signInOn401?: boolean, text?: boolean}} [options] - ``text``: the answer is plain text, not JSON.
+ * @param {{signInOn401?: boolean, text?: boolean, headers?: Object}} [options] - ``text``: the answer is plain text,
+ *     not JSON.
  * @returns {Promise<{ok: boolean, status: number, data: any}>} ``status`` is 0 when no answer came (``data.error``
  *     says so); ``data`` is the body, or null when it can't be read.
  */
-async function apiRequest(method, url, body, { signInOn401 = true, text = false } = {}) {
-    const options = { method };
+async function apiRequest(method, url, body, { signInOn401 = true, text = false, headers = {} } = {}) {
+    const options = { method, headers };
     if (body instanceof FormData) {
         options.body = body;
     } else if (body !== undefined) {
-        options.headers = { 'Content-Type': 'application/json' };
+        options.headers = { 'Content-Type': 'application/json', ...headers };
         options.body = JSON.stringify(body);
     }
     let response;

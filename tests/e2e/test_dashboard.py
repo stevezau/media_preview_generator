@@ -183,3 +183,12 @@ class TestActiveJobWaitingToRetry:
         detail = authed_page.locator(f"#job-detail-{job['id']}")
         expect(detail).to_be_visible()
         expect(detail).to_contain_text("Started")
+
+
+@pytest.mark.e2e
+class TestExpiredSession:
+    def test_a_write_answered_401_goes_to_the_sign_in_page(self, dashboard_page: Page, app_url: str) -> None:
+        dashboard_page.route("**/api/probe-write", lambda route: route.fulfill(status=401, json={"error": "expired"}))
+        dashboard_page.goto(f"{app_url}/", wait_until="load")
+        with dashboard_page.expect_request(lambda request: request.url.endswith("/login")):
+            dashboard_page.evaluate("() => { apiPost('/api/probe-write').catch(() => {}); }")
