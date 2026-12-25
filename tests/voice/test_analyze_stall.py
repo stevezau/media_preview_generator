@@ -21,3 +21,5 @@ def test_no_helper_starts_while_earlier_ones_are_stuck(monkeypatch, stuck, start
 
     assert popen.called is started
     assert isinstance(raised.value, analyze.VoiceTimeout) is not started
+    # Its own class, so the job keeps the file for a retry instead of failing it.
+    assert isinstance(raised.value, analyze.VoiceStalled) is not started

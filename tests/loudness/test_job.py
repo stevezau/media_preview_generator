@@ -394,6 +394,18 @@ def test_a_failed_stream_fails_the_file_but_keeps_the_others(ctx, db, media):  #
     assert written == {11: True, 12: False}
 
 
+@pytest.mark.parametrize("batch_stalls", [True, False], ids=["batch", "single-stream"])
+def test_ffmpegs_still_stuck_from_earlier_files_keep_the_file_for_the_retry(ctx, media, batch_stalls):
+    stalled = job.analyze.LoudnessStalled("Not analyzing ep.mkv: 2 earlier ffmpegs are still stuck reading their files")
+    batch = _batch_gives(side_effect=stalled) if batch_stalls else _batch_fails()
+
+    with batch, patch.object(job.analyze, "run", side_effect=stalled):
+        outcome = job.process_item(_item(media), ctx=ctx)
+
+    assert outcome.outcome_key == job.WAITING
+    assert "still stuck reading their files" in outcome.message
+
+
 def test_an_unready_database_keeps_the_file_for_the_retry_without_analysing(ctx, media):
     ctx._ready["plex1"] = ("Plex doesn't have its database open", time.monotonic())
     with _batch_gives() as run_many, patch.object(job.analyze, "run") as run:

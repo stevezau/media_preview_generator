@@ -40,6 +40,7 @@ class Analysis:
     failed: type[Exception]
     cancelled: type[Exception]
     timed_out: type[Exception]
+    stalled: type[Exception]  # none was started: earlier processes are still stuck
 
 
 def timeout_for(duration_ms: int | None) -> float:
@@ -83,8 +84,9 @@ def run(
         The exit code, and whether every reader reached the end of its pipe. When one didn't, the pipes are left open.
 
     Raises:
-        Exception: ``analysis.cancelled`` when the job was cancelled, ``analysis.timed_out`` past ``timeout_s`` or
-            when ``MAX_STUCK`` earlier processes are still stuck, ``analysis.failed`` when it couldn't start.
+        Exception: ``analysis.cancelled`` when the job was cancelled, ``analysis.timed_out`` past ``timeout_s``,
+            ``analysis.stalled`` when ``MAX_STUCK`` earlier processes are still stuck, ``analysis.failed`` when it
+            couldn't start.
     """
     freeze = Freeze.of(pause_check)
 
@@ -97,8 +99,8 @@ def run(
     stop_if_cancelled()
     stuck = stuck_processes(analysis.reaper)
     if stuck >= MAX_STUCK:
-        # A timeout, so it isn't recorded against the file, and a node relays it as the same error.
-        raise analysis.timed_out(
+        # Nothing is wrong with this file: the job keeps it for a retry.
+        raise analysis.stalled(
             f"Not analyzing {name}: {stuck} earlier {analysis.plural} are still stuck reading their files"
         )
     # Its own session, so a pause or a kill reaches the whole group and never the app's. It dies with this process.

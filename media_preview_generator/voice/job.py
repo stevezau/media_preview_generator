@@ -487,7 +487,7 @@ class _FileRun:
                     wrote.append((part, blob))
                     ctx.note_blob(cfg, part.part_id)
                     errors.append(str(exc))
-                except (DatabaseBusyError, SourceChangedError) as exc:
+                except (DatabaseBusyError, SourceChangedError, analyze.VoiceStalled) as exc:
                     waiting.append(str(exc))
                     break
                 except (analyze.VoiceCancelled, analyze.VoiceTimeout) as exc:

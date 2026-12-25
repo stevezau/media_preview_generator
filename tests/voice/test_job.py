@@ -282,6 +282,17 @@ def test_outcome_keys_are_the_shared_names():
 # -- the worker stage -----------------------------------------------------------------------------------------------
 
 
+def test_helpers_still_stuck_from_earlier_files_keep_the_file_for_the_retry(env, monkeypatch):
+    stalled = job.analyze.VoiceStalled("Not analyzing ep.mkv: 2 earlier helpers are still stuck reading their files")
+    monkeypatch.setattr(job.analyze, "run", MagicMock(side_effect=stalled))
+
+    outcome = env.process()
+
+    assert outcome.outcome_key == job.WAITING
+    assert "still stuck reading their files" in outcome.message
+    assert env.blobs() == []
+
+
 def test_process_writes_blob_mark_and_records_it(env):
     outcome = env.process()
     assert outcome.outcome_key == job.WRITTEN

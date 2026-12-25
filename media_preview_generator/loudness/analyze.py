@@ -90,6 +90,10 @@ class LoudnessTimeout(LoudnessError):
     """ffmpeg exceeded its unpaused analysis time limit, or wasn't started because earlier ones are still stuck."""
 
 
+class LoudnessStalled(LoudnessTimeout):
+    """No ffmpeg was started: earlier ones are still stuck reading (a stalled mount). The file itself is untried."""
+
+
 _ANALYSIS = supervise.Analysis(
     label="Loudness analysis",
     process="ffmpeg analyzing loudness of",
@@ -99,6 +103,7 @@ _ANALYSIS = supervise.Analysis(
     failed=LoudnessError,
     cancelled=LoudnessCancelled,
     timed_out=LoudnessTimeout,
+    stalled=LoudnessStalled,
 )
 
 

@@ -39,3 +39,5 @@ def test_no_ffmpeg_starts_while_earlier_ones_are_stuck_on_a_stalled_mount(monkey
     assert popen.called is started
     # A timeout isn't recorded against the file in Library Health.
     assert isinstance(raised.value, analyze.LoudnessTimeout) is not started
+    # Its own class, so the job keeps the file for a retry instead of failing it.
+    assert isinstance(raised.value, analyze.LoudnessStalled) is not started

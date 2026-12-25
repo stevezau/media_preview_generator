@@ -594,6 +594,9 @@ class _ServerRun:
                     ),
                 ),
             )
+        except analyze.LoudnessStalled as exc:
+            self.waiting.append(str(exc))
+            return None
         except (analyze.LoudnessCancelled, analyze.LoudnessTimeout) as exc:
             self.errors.append(f"streams {[index for index, _same in group]}: {exc}")
             return None
@@ -645,7 +648,7 @@ class _ServerRun:
                     self.progress_callback(n / len(self.ordered) * 100, duration_s, duration_s, None, 0.0)
                 except Exception as exc:  # a display error must not lose a finished measurement
                     logger.warning("Loudness progress callback failed: {}", exc)
-        except (DatabaseBusyError, SourceChangedError) as exc:
+        except (DatabaseBusyError, SourceChangedError, analyze.LoudnessStalled) as exc:
             self.waiting.append(f"{label}: {exc}")
             return False
         except analyze.LoudnessCantMeasure as exc:

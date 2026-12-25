@@ -42,6 +42,10 @@ class VoiceTimeout(VoiceError):
     """The helper ran past its time limit, or wasn't started because earlier ones are still stuck."""
 
 
+class VoiceStalled(VoiceTimeout):
+    """No helper was started: earlier ones are still stuck reading (a stalled mount). The file itself is untried."""
+
+
 _ANALYSIS = supervise.Analysis(
     label="Voice activity analysis",
     process="voice activity helper for",
@@ -51,6 +55,7 @@ _ANALYSIS = supervise.Analysis(
     failed=VoiceError,
     cancelled=VoiceCancelled,
     timed_out=VoiceTimeout,
+    stalled=VoiceStalled,
 )
 
 
