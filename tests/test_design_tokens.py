@@ -243,6 +243,18 @@ class TestPills:
         assert contrast(light[f"--{name}"], fill) >= 4.5, f"{name} on its pill over {surface}"
 
 
+class TestLogPalette:
+    """Both log panes are a dark terminal in either theme, drawn with one set of --log-* colours."""
+
+    @pytest.mark.parametrize("theme", ["dark", "light"])
+    @pytest.mark.parametrize("name", ["text", "faint", "muted", "info", "warn", "bad"])
+    def test_log_text_reaches_aa_on_the_terminal_fill(self, theme: str, name: str) -> None:
+        tokens = _block(":root")
+        if theme == "light":
+            tokens |= _block('html[data-bs-theme="light"]')
+        assert contrast(tokens[f"--log-{name}"], tokens["--log-bg"]) >= 4.5, f"--log-{name} in {theme}"
+
+
 class TestOneAccentForControls:
     def test_checked_controls_use_the_single_accent_fill_when_in_the_global_layer(self) -> None:
         assert re.search(r"\.form-check-input:checked \{ background-color: var\(--accent-fill\)", STYLE)

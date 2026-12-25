@@ -222,3 +222,31 @@ class TestTableFills:
         assert row == "rgba(0, 0, 0, 0)", "a cell paints the page colour over the dialog"
         fill = header.evaluate("el => getComputedStyle(el).backgroundColor")
         assert fill.startswith("rgb("), f"the sticky header is see-through: {fill}"
+
+
+_PANE_CONTRAST = """() => {
+    const pane = document.getElementById('logsContent');
+    pane.innerHTML = 'Traceback line\\n' + ['debug', 'info', 'warning', 'error', 'critical']
+        .map((level) => `<span class="log-line log-level-${level}">${level}</span>`).join('')
+        + '<span class="text-muted">Loading</span><span class="text-danger">Failed</span>';
+    const luminance = (rgb) => rgb.match(/\\d+/g).slice(0, 3).map(Number).map((c) => c / 255)
+        .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+        .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+    const fill = luminance(getComputedStyle(pane).backgroundColor);
+    const buttons = [...document.querySelectorAll('#logsModal .log-nav-btn')];
+    return [pane, ...pane.children, ...buttons].map((el) => {
+        const text = luminance(getComputedStyle(el).color);
+        return [el.className, (Math.max(text, fill) + 0.05) / (Math.min(text, fill) + 0.05)];
+    });
+}"""
+
+
+@pytest.mark.e2e
+class TestJobLogPalette:
+    @pytest.mark.parametrize("theme", ["dark", "light"])
+    def test_every_line_in_the_job_log_pane_is_readable(self, dashboard: Callable[..., Page], theme: str) -> None:
+        page = dashboard(_jobs())
+        page.evaluate("theme => document.documentElement.setAttribute('data-bs-theme', theme)", theme)
+        measured = page.evaluate(_PANE_CONTRAST)
+        assert len(measured) == 10
+        assert [(name, round(ratio, 2)) for name, ratio in measured if ratio < 4.5] == []

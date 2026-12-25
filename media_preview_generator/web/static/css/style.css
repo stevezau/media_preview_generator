@@ -77,6 +77,14 @@
     /* Height of the pinned navbar, for anything that sits below it or scrolls to a spot under it. */
     --navbar-h: 57px;
     --mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, monospace;
+    /* Log panes (the Logs page and Job Details) are a dark terminal in both themes. */
+    --log-bg: #0b0b14;
+    --log-text: #d9d9e6;
+    --log-faint: #8686a0;
+    --log-muted: #aeaec4;
+    --log-info: #5b9dff;
+    --log-warn: #e5a00d;
+    --log-bad: #f0616d;
 }
 /* The bar holds a 44px control here: the menu button below 1200px, finger-sized icon buttons on touch. */
 @media (max-width: 1199.98px), (pointer: coarse) {
@@ -219,6 +227,11 @@ html[data-bs-theme="light"] {
     --t-voice: #a8500c;    --t-voice-soft: rgba(217, 119, 6, 0.10);
     --t-chapters: #be185d;
     --accent-fill: #e5a00d;
+    /* A near-black slab on the light page is the harshest jump in the app, so the terminal is a softer slate. */
+    --log-bg: #1e293b;
+    --log-text: #cbd5e1;
+    --log-faint: #94a3b8;
+    --log-muted: #cbd5e1;
 }
 
 .skip-link {
@@ -1442,6 +1455,8 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
 
 /* Log viewer */
 .log-viewer {
+    background: var(--log-bg);
+    color: var(--log-text);
     font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
     white-space: pre-wrap;
     scroll-behavior: smooth;
@@ -1457,19 +1472,15 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
    The 1 px y-padding previously here partially defeated the line-height
    tightening above. */
 .log-line { display: block; padding: 0; }
-html[data-bs-theme="dark"] .log-line:hover { background-color: rgba(255, 255, 255, 0.05); }
-html[data-bs-theme="light"] .log-line:hover { background-color: rgba(0, 0, 0, 0.05); }
-.log-level-debug { color: #6c757d; }
-.log-level-info { color: #20c997; }
-.log-level-warning { color: #ffc107; }
-.log-level-error { color: #dc3545; }
-.log-level-critical { color: #dc3545; font-weight: bold; }
-/* Light mode: bright neon green/yellow on white is fatiguing. Drop
- * to deeper hues so long log scans don't tire the eye. */
-html[data-bs-theme="light"] .log-level-info { color: #0e8060; }
-html[data-bs-theme="light"] .log-level-warning { color: #b88600; }
-html[data-bs-theme="light"] .log-level-error { color: #b02a37; }
-html[data-bs-theme="light"] .log-level-critical { color: #b02a37; }
+.log-line:hover { background-color: rgba(255, 255, 255, 0.05); }
+.log-level-debug { color: var(--log-faint); }
+.log-level-info { color: var(--log-info); }
+.log-level-warning { color: var(--log-warn); }
+.log-level-error { color: var(--log-bad); }
+.log-level-critical { color: var(--log-bad); font-weight: bold; }
+/* The pane's placeholder and load-failure lines: Bootstrap's text colours are meant for the page, not the terminal. */
+.log-viewer .text-muted { color: var(--log-faint) !important; }
+.log-viewer .text-danger { color: var(--log-bad) !important; }
 .log-highlight { background-color: rgba(229, 160, 13, 0.3); border-radius: 2px; }
 .log-line-hidden { display: none; }
 .log-nav-btn { padding: 0.15rem 0.35rem; line-height: 1; font-size: 0.8rem; }
@@ -1980,32 +1991,6 @@ html[data-bs-theme="light"] .form-range::-moz-range-thumb:active {
     #edit-tab-excludes {
         overflow-x: auto;
     }
-}
-
-/* Two final fixes from the user's gap-closing review.
- *
- * 1. Job-row hover in light mode — table-hover regression. My earlier
- *    --bs-table-bg: transparent override only neutralised the BASE bg.
- *    Bootstrap's .table-hover sets --bs-table-bg-state to a different
- *    var on hover, which paints cells with --bs-table-hover-bg
- *    (= slate-200) over the white parent card — same banded look the
- *    user flagged in s1/s2 returns on hover. Neutralise the hover
- *    state too: transparent base + a subtle row-level tint so the
- *    "this is the row I'm pointing at" feedback survives without
- *    repainting cells with body-bg.
- *
- * 2. Job Details modal log viewer — same WCAG fix as the /logs page
- *    needs applying to #logsContent inside #logsModal. The modal log
- *    panel uses bg-body-tertiary which is slate-100 in light, and
- *    the neon log colors (debug grey, info teal, warning amber,
- *    error red) were tuned for a dark canvas. Force the same
- *    slate-900 dark terminal in light mode for the modal's log
- *    panel so the colors stay legible.
- */
-
-html[data-bs-theme="light"] #logsContent {
-    background-color: #0f172a !important;
-    color: #e2e8f0;
 }
 
 /* Servers → Edit → Intro & Credits tab (markers_server_tab.js). Label left, control right, as in the
