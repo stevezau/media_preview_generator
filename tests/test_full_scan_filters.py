@@ -11,15 +11,18 @@ from media_preview_generator.processing import get_processor_for
 from media_preview_generator.servers import EmbyServer, JellyfinServer, PlexServer
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
+VENDOR_ROUTES = [("plex", "single"), ("plex", "multi"), ("emby", "multi"), ("jellyfin", "multi")]
+LISTED_ITEMS = 8  # paths the three fake libraries hold before any filter
 
-@pytest.mark.parametrize(
-    ("vendor", "route"),
-    [("plex", "single"), ("plex", "multi"), ("emby", "multi"), ("jellyfin", "multi")],
-)
-@pytest.mark.parametrize("no_matches", [False, True])
-def test_filters_reach_real_adapters_before_dispatch(
-    monkeypatch: pytest.MonkeyPatch, vendor: str, route: str, no_matches: bool
-) -> None:
+
+def _full_scan(
+    monkeypatch: pytest.MonkeyPatch, vendor: str, route: str, config: SimpleNamespace
+) -> tuple[list, list[tuple], MagicMock, dict]:
+    """Run a full scan of three fake libraries through the real adapter of ``vendor``.
+
+    Returns:
+        The items dispatched, each library's "Filters kept" log arguments, the dispatch mock and the scan's counts.
+    """
     server_type = ServerType(vendor)
     server_cfg = ServerConfig(
         id="server",
@@ -125,30 +128,22 @@ def test_filters_reach_real_adapters_before_dispatch(
 
         monkeypatch.setattr(client, "_request", request)
 
-    config = SimpleNamespace(
-        sort_by="newest", added_filter="last_days", added_last_days=7, latest_seasons=1, movie_year_from=2020
-    )
-    if no_matches:
-        config.added_filter = "date_range"
-        config.added_from = config.added_to = "9999-12-31"
     registry = MagicMock()
     registry.configs.return_value = [server_cfg]
     log = MagicMock()
     monkeypatch.setattr("media_preview_generator.processing._shared.logger.info", log)
     dispatch = MagicMock(return_value={"completed": 4, "failed": 0, "cancelled": False})
     if route == "single":
-        totals = {"processed": 0, "successful": 0, "failed": 0, "cancelled": False}
+        counts = {"processed": 0, "successful": 0, "failed": 0, "cancelled": False}
         assert orchestrator._run_plex_full_scan_phase(
             config,
             registry,
             dispatch_items=dispatch,
             progress_callback=None,
             cancel_check=None,
-            totals=totals,
+            totals=counts,
             aggregate_outcome={},
         )
-        if no_matches:
-            assert totals["processed"] == totals["failed"] == 0
         items = dispatch.call_args.args[0] if dispatch.called else []
     else:
         monkeypatch.setattr(orchestrator, "_build_multi_server_registry", lambda: registry)
@@ -156,19 +151,44 @@ def test_filters_reach_real_adapters_before_dispatch(
         warnings = []
         counts = orchestrator._run_full_scan_multi_server(config, selected_gpus=[], warnings_out=warnings)
         assert warnings == []
-        if no_matches:
-            assert all(value == 0 for value in counts.values())
         items = [item for cfg, item in dispatch.call_args.args[0]] if dispatch.called else []
-    expected = (
-        [] if no_matches else ["/local/film.mkv", "/local/film-4k.mkv", "/local/b2.mkv", "/local/a2-other-library.mkv"]
-    )
-    assert [item.canonical_path for item in items] == expected
-    if no_matches:
-        dispatch.assert_not_called()
     summaries = [call.args for call in log.call_args_list if call.args and str(call.args[0]).startswith("Filters kept")]
+    return items, summaries, dispatch, counts
+
+
+def _filters(**overrides: object) -> SimpleNamespace:
+    values = dict(sort_by="newest", added_filter="last_days", added_last_days=7, latest_seasons=1, movie_year_from=2020)
+    return SimpleNamespace(**{**values, **overrides})
+
+
+@pytest.mark.parametrize(("vendor", "route"), VENDOR_ROUTES)
+def test_filters_reach_real_adapters_before_dispatch(monkeypatch: pytest.MonkeyPatch, vendor: str, route: str) -> None:
+    items, summaries, _dispatch, _counts = _full_scan(monkeypatch, vendor, route, _filters())
+
+    expected = ["/local/film.mkv", "/local/film-4k.mkv", "/local/b2.mkv", "/local/a2-other-library.mkv"]
+    assert [item.canonical_path for item in items] == expected
     assert len(summaries) == 3
     assert sum(args[1] for args in summaries) == len(expected)
-    assert sum(args[2] for args in summaries) == 8 - len(expected)
+    assert sum(args[2] for args in summaries) == LISTED_ITEMS - len(expected)
+
+
+@pytest.mark.parametrize(("vendor", "route"), VENDOR_ROUTES)
+def test_a_filter_that_matches_nothing_dispatches_nothing(
+    monkeypatch: pytest.MonkeyPatch, vendor: str, route: str
+) -> None:
+    config = _filters(added_filter="date_range", added_from="9999-12-31", added_to="9999-12-31")
+
+    items, summaries, dispatch, counts = _full_scan(monkeypatch, vendor, route, config)
+
+    assert items == []
+    dispatch.assert_not_called()
+    if route == "single":
+        assert counts["processed"] == counts["failed"] == 0
+    else:
+        assert all(value == 0 for value in counts.values())
+    assert len(summaries) == 3
+    assert sum(args[1] for args in summaries) == 0
+    assert sum(args[2] for args in summaries) == LISTED_ITEMS
 
 
 def test_relative_cutoff_is_shared_across_servers_and_fresh_for_each_run(monkeypatch: pytest.MonkeyPatch) -> None:
