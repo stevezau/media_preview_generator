@@ -45,8 +45,8 @@ def _gpu_entry(raw: object) -> dict[str, Any]:
     details = details if isinstance(details, dict) else {}
     error = details.get("error")
     device = str(device or "")
-    # An NVIDIA card that passes its test is cuda:<index>; one that fails it (and Windows' single card) comes back as
-    # bare "cuda". Both mean the first card, and a worker group member saved as cuda:0 must still find it.
+    # NVIDIA cards nvidia-smi lists are cuda:<index>. Bare "cuda" (Windows' single card, or a Linux card nvidia-smi
+    # didn't list, as under WSL2) means the first card, and a worker group member saved as cuda:0 must still find it.
     if device == "cuda":
         device = "cuda:0"
     return {
