@@ -496,7 +496,6 @@ class TestAllFreshFastPathRegistrationRetry:
             # discriminator returns True → PENDING is satisfiable here.
             _patch.object(JellyfinServer, "plugin_installed", return_value=True),
         ):
-            mock_config.working_tmp_folder = str(tmp_path / "tmp")
             result = process_canonical_path(
                 canonical_path=str(live_mkv),
                 registry=registry,
@@ -579,7 +578,6 @@ class TestAllFreshFastPathRegistrationRetry:
             # without plugin — see _make_item_id_resolver).
             _patch.object(JellyfinServer, "plugin_installed", return_value=True),
         ):
-            mock_config.working_tmp_folder = str(tmp_path / "tmp")
             result = process_canonical_path(
                 canonical_path=str(live_mkv),
                 registry=registry,

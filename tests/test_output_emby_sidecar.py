@@ -523,7 +523,6 @@ def test_two_emby_servers_on_one_folder_keep_each_others_sidecars_through_a_real
     from media_preview_generator.servers import Library, ServerRegistry
     from tests.helpers.multi_server import populate_frames, seed_canonical_file, server_config
 
-    mock_config.working_tmp_folder = str(tmp_path / "tmp")
     mock_config.plex_bif_frame_interval = 6
     folder = tmp_path / "data" / "movies" / "Test (2024)"
     media_file = seed_canonical_file(folder)

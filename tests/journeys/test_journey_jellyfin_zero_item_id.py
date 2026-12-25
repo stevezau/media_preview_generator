@@ -186,7 +186,7 @@ class TestDispatcherLookupPolicy:
     def _run(
         self,
         tmp_path,
-        mock_config_for_processing,
+        mock_config,
         server_type: ServerType,
         *,
         item_id_by_server: dict[str, str] | None = None,
@@ -250,20 +250,18 @@ class TestDispatcherLookupPolicy:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
                 item_id_by_server=item_id_by_server,
             )
 
         return result
 
     def test_emby_skips_lookup_when_no_hint(self, tmp_path, mock_config):
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
         with patch.object(EmbyApiClient, "resolve_remote_path_to_item_id", return_value=None) as lookup_mock:
             self._run(tmp_path, mock_config, ServerType.EMBY, lookup_mock=lookup_mock)
         lookup_mock.assert_not_called()
 
     def test_jellyfin_skips_lookup_when_no_plugin(self, tmp_path, mock_config):
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
         with patch.object(EmbyApiClient, "resolve_remote_path_to_item_id", return_value=None) as lookup_mock:
             self._run(
                 tmp_path,
@@ -278,7 +276,6 @@ class TestDispatcherLookupPolicy:
         """With the plugin installed, the item-id lookup is cheap (~200ms)
         and unlocks Mode A instant activation, so the dispatcher pays for
         it even when no hint is provided."""
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
 
         with patch.object(
             EmbyApiClient, "resolve_remote_path_to_item_id", return_value="jellyfin-item-42"
@@ -306,7 +303,6 @@ class TestDispatcherLookupPolicy:
         (not just Jellyfin). A regression that ignored hints for Emby
         would make every webhook that DID supply one eat a path-based
         refresh when the item-specific refresh was available."""
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
         refresh_args: list[dict] = []
 
         def capture_refresh(self, *, item_id, remote_path, deleted_paths=None):
@@ -336,7 +332,6 @@ class TestDispatcherLookupPolicy:
     def test_hint_is_honoured_regardless_of_vendor(self, tmp_path, mock_config):
         """A webhook hint bypasses the lookup for every vendor — no HTTP
         round-trip needed when the caller already knows the id."""
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
 
         refresh_args: list[dict] = []
 

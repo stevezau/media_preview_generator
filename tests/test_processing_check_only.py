@@ -31,13 +31,6 @@ from tests.helpers.generate_images import generate_images_result
 from tests.helpers.multi_server import emby_registry, populate_frames, seed_canonical_file, server_config
 
 
-@pytest.fixture
-def mock_config_for_processing(mock_config, tmp_path):
-    mock_config.working_tmp_folder = str(tmp_path / "tmp")
-    mock_config.tmp_folder = str(tmp_path / "tmp")
-    return mock_config
-
-
 def _seed_media(tmp_path, *, folder: str = "data/movies"):
     """A video in the folder the shared ``emby_registry`` owns (or in ``folder``)."""
     return seed_canonical_file(tmp_path / folder, name="Foo (2024).mkv")
@@ -51,28 +44,28 @@ def _fake_generate_images(video_file, output_folder, *args, **kwargs):
 class TestCheckOnlyTerminalOutcomes:
     """Terminal (non-generation) outcomes return as-is under check_only."""
 
-    def test_no_owners_returns_terminal_not_needs_generation(self, mock_config_for_processing):
+    def test_no_owners_returns_terminal_not_needs_generation(self, mock_config):
         result = process_canonical_path(
             canonical_path="/nope/Foo.mkv",
             registry=ServerRegistry(),
-            config=mock_config_for_processing,
+            config=mock_config,
             check_only=True,
         )
         assert result.status is MultiServerStatus.NO_OWNERS
 
-    def test_source_missing_returns_file_not_found(self, mock_config_for_processing, tmp_path):
+    def test_source_missing_returns_file_not_found(self, mock_config, tmp_path):
         # Registry owns the folder, but no file exists on disk there.
         registry = emby_registry(tmp_path)
         missing = str(tmp_path / "data" / "movies" / "Ghost (2024).mkv")
         result = process_canonical_path(
             canonical_path=missing,
             registry=registry,
-            config=mock_config_for_processing,
+            config=mock_config,
             check_only=True,
         )
         assert result.status is MultiServerStatus.SKIPPED_FILE_NOT_FOUND
 
-    def test_all_fresh_returns_skipped_without_ffmpeg(self, mock_config_for_processing, tmp_path):
+    def test_all_fresh_returns_skipped_without_ffmpeg(self, mock_config, tmp_path):
         registry = emby_registry(tmp_path)
         media_file = _seed_media(tmp_path)
         with (
@@ -85,13 +78,13 @@ class TestCheckOnlyTerminalOutcomes:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
                 check_only=True,
             )
         assert result.status is MultiServerStatus.SKIPPED
         mock_gen.assert_not_called()
 
-    def test_pending_registration_returns_published_not_needs_generation(self, mock_config_for_processing, tmp_path):
+    def test_pending_registration_returns_published_not_needs_generation(self, mock_config, tmp_path):
         registry = emby_registry(tmp_path)
         media_file = _seed_media(tmp_path)
         # Force the "outputs fresh but server still needs item registration"
@@ -112,7 +105,7 @@ class TestCheckOnlyTerminalOutcomes:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
                 check_only=True,
             )
         assert result.status is MultiServerStatus.PUBLISHED
@@ -122,7 +115,7 @@ class TestCheckOnlyTerminalOutcomes:
 class TestCheckOnlyNeedsGeneration:
     """Items that genuinely need FFmpeg report NEEDS_GENERATION and run none."""
 
-    def test_stale_output_returns_needs_generation_without_ffmpeg(self, mock_config_for_processing, tmp_path):
+    def test_stale_output_returns_needs_generation_without_ffmpeg(self, mock_config, tmp_path):
         registry = emby_registry(tmp_path)
         media_file = _seed_media(tmp_path)
         with (
@@ -135,20 +128,20 @@ class TestCheckOnlyNeedsGeneration:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
                 check_only=True,
             )
         assert result.status is MultiServerStatus.NEEDS_GENERATION
         mock_gen.assert_not_called()
 
-    def test_regenerate_returns_needs_generation_without_ffmpeg(self, mock_config_for_processing, tmp_path):
+    def test_regenerate_returns_needs_generation_without_ffmpeg(self, mock_config, tmp_path):
         registry = emby_registry(tmp_path)
         media_file = _seed_media(tmp_path)
         with patch("media_preview_generator.processing.multi_server.generate_images") as mock_gen:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
                 regenerate=True,
                 check_only=True,
             )
@@ -187,11 +180,11 @@ class TestRegenerateKeepsTheOldNote:
     @pytest.mark.parametrize("server_type", [ServerType.EMBY, ServerType.JELLYFIN])
     @pytest.mark.parametrize("check_only", [True, False])
     def test_a_regenerate_that_publishes_nothing_keeps_the_note_of_a_replaced_file(
-        self, mock_config_for_processing, tmp_path, server_type, check_only
+        self, mock_config, tmp_path, server_type, check_only
     ):
         registry = self._registry(tmp_path, server_type)
         media_file = _seed_media(tmp_path, folder="movies")
-        self._run(media_file, registry, mock_config_for_processing)
+        self._run(media_file, registry, mock_config)
         (note,) = media_file.parent.rglob("*.meta")
         before = note.read_bytes()
         media_file.write_bytes(b"a different, longer video")
@@ -199,29 +192,29 @@ class TestRegenerateKeepsTheOldNote:
         self._run(
             media_file,
             registry,
-            mock_config_for_processing,
+            mock_config,
             succeeds=False,
             regenerate=True,
             check_only=check_only,
         )
 
         assert note.read_bytes() == before
-        next_check = self._run(media_file, registry, mock_config_for_processing, check_only=True)
+        next_check = self._run(media_file, registry, mock_config, check_only=True)
         assert next_check.status is MultiServerStatus.NEEDS_GENERATION
 
     @pytest.mark.parametrize("server_type", [ServerType.EMBY, ServerType.JELLYFIN])
-    def test_a_regenerate_that_publishes_stamps_the_new_file(self, mock_config_for_processing, tmp_path, server_type):
+    def test_a_regenerate_that_publishes_stamps_the_new_file(self, mock_config, tmp_path, server_type):
         registry = self._registry(tmp_path, server_type)
         media_file = _seed_media(tmp_path, folder="movies")
-        self._run(media_file, registry, mock_config_for_processing)
+        self._run(media_file, registry, mock_config)
         (note,) = media_file.parent.rglob("*.meta")
         before = note.read_bytes()
         media_file.write_bytes(b"a different, longer video")
 
-        self._run(media_file, registry, mock_config_for_processing, regenerate=True)
+        self._run(media_file, registry, mock_config, regenerate=True)
 
         assert note.read_bytes() != before
-        next_check = self._run(media_file, registry, mock_config_for_processing, check_only=True)
+        next_check = self._run(media_file, registry, mock_config, check_only=True)
         assert next_check.status is not MultiServerStatus.NEEDS_GENERATION
 
 
@@ -232,7 +225,7 @@ class TestCheckOnlyDoesNotChangeNormalPath:
     real generation path.
     """
 
-    def test_normal_call_still_generates_when_stale(self, mock_config_for_processing, tmp_path):
+    def test_normal_call_still_generates_when_stale(self, mock_config, tmp_path):
         registry = emby_registry(tmp_path)
         media_file = _seed_media(tmp_path)
 
@@ -249,7 +242,7 @@ class TestCheckOnlyDoesNotChangeNormalPath:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
                 # check_only defaults to False
             )
         mock_gen.assert_called()
@@ -266,7 +259,7 @@ class TestPhaseLabelByMode:
     "GPU worker stuck checking" symptom (regression: webhook job 68a110ee).
     """
 
-    def test_check_only_pass_is_labelled_checking(self, mock_config_for_processing, tmp_path):
+    def test_check_only_pass_is_labelled_checking(self, mock_config, tmp_path):
         registry = emby_registry(tmp_path)
         media_file = _seed_media(tmp_path)
         phases: list[str] = []
@@ -277,14 +270,14 @@ class TestPhaseLabelByMode:
             process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
                 check_only=True,
                 phase_callback=phases.append,
             )
         assert "Checking existing previews…" in phases
         assert "Preparing to generate…" not in phases
 
-    def test_generation_pass_is_not_labelled_checking(self, mock_config_for_processing, tmp_path):
+    def test_generation_pass_is_not_labelled_checking(self, mock_config, tmp_path):
         registry = emby_registry(tmp_path)
         media_file = _seed_media(tmp_path)
         phases: list[str] = []
@@ -302,7 +295,7 @@ class TestPhaseLabelByMode:
             process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
                 check_only=False,
                 phase_callback=phases.append,
             )
@@ -319,7 +312,7 @@ class TestCancellationDuringGeneration:
     "Common causes: corrupt video file…" advice.
     """
 
-    def test_cancellation_reraises_not_swallowed_as_failed(self, mock_config_for_processing, tmp_path):
+    def test_cancellation_reraises_not_swallowed_as_failed(self, mock_config, tmp_path):
         from media_preview_generator.processing.generator import CancellationError
 
         registry = emby_registry(tmp_path)
@@ -338,7 +331,7 @@ class TestCancellationDuringGeneration:
             process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
                 check_only=False,
             )
 
@@ -350,7 +343,7 @@ class TestAlreadyDoneFilesLogAtDebug:
 
     _LINES = ("Processing previews for", "1 server(s) hold", "All previews for")
 
-    def _levels(self, mock_config_for_processing, tmp_path, *, check_only):
+    def _levels(self, mock_config, tmp_path, *, check_only):
         from loguru import logger
 
         registry = emby_registry(tmp_path)
@@ -365,7 +358,7 @@ class TestAlreadyDoneFilesLogAtDebug:
                 result = process_canonical_path(
                     canonical_path=str(media_file),
                     registry=registry,
-                    config=mock_config_for_processing,
+                    config=mock_config,
                     check_only=check_only,
                 )
         finally:
@@ -374,12 +367,12 @@ class TestAlreadyDoneFilesLogAtDebug:
         mock_gen.assert_not_called()
         return {prefix: [lvl for lvl, msg in records if msg.startswith(prefix)] for prefix in self._LINES}
 
-    def test_checking_stage_logs_an_already_done_file_at_debug_only(self, mock_config_for_processing, tmp_path):
-        levels = self._levels(mock_config_for_processing, tmp_path, check_only=True)
+    def test_checking_stage_logs_an_already_done_file_at_debug_only(self, mock_config, tmp_path):
+        levels = self._levels(mock_config, tmp_path, check_only=True)
         assert levels == {prefix: ["DEBUG"] for prefix in self._LINES}
 
-    def test_worker_dispatch_keeps_its_info_breadcrumbs(self, mock_config_for_processing, tmp_path):
-        levels = self._levels(mock_config_for_processing, tmp_path, check_only=False)
+    def test_worker_dispatch_keeps_its_info_breadcrumbs(self, mock_config, tmp_path):
+        levels = self._levels(mock_config, tmp_path, check_only=False)
         assert levels == {
             "Processing previews for": ["INFO"],
             "1 server(s) hold": ["INFO"],
@@ -400,16 +393,14 @@ class TestServerHashTrustFlag:
             (None, {"webhook_paths": ["/data/Movies/Foo.mkv"]}, False),
         ],
     )
-    def test_bundle_flag_follows_dispatch_origin(
-        self, mock_config_for_processing, tmp_path, source, config_attrs, expected
-    ):
+    def test_bundle_flag_follows_dispatch_origin(self, mock_config, tmp_path, source, config_attrs, expected):
         from media_preview_generator.output.emby_sidecar import EmbyBifAdapter
 
         # A real Config defaults both to None; the MagicMock would otherwise report them as truthy.
-        mock_config_for_processing.webhook_source = None
-        mock_config_for_processing.webhook_paths = None
+        mock_config.webhook_source = None
+        mock_config.webhook_paths = None
         for name, value in config_attrs.items():
-            setattr(mock_config_for_processing, name, value)
+            setattr(mock_config, name, value)
 
         registry = emby_registry(tmp_path)
         media_file = _seed_media(tmp_path)
@@ -423,7 +414,7 @@ class TestServerHashTrustFlag:
             process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
                 check_only=True,
                 source=source,
             )

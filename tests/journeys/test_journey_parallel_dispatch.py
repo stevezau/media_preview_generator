@@ -40,7 +40,6 @@ def test_two_files_are_in_ffmpeg_at_the_same_time(tmp_path, mock_config):
             }
         ]
     )
-    mock_config.working_tmp_folder = str(tmp_path / "tmp")
     # Passed only by two threads waiting together: one extraction held up behind the other breaks it after 10s.
     both_extracting = threading.Barrier(2, timeout=10)
 
