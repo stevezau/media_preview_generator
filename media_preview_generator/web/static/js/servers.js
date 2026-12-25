@@ -861,11 +861,8 @@
             onSuccess: async (token) => {
                 btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Looking for servers…';
                 wizard.plexToken = token;
-                const r = await fetch('/api/plex/servers', {
-                    headers: { 'X-Plex-Token': token },
-                });
-                let data = null;
-                try { data = await r.json(); } catch (_) { /* */ }
+                const r = await api('GET', '/api/plex/servers', undefined, { headers: { 'X-Plex-Token': token } });
+                const data = r.data;
                 if (!r.ok || !data || !data.servers) {
                     showFormError("Couldn't list your Plex servers. Paste a Plex token below instead.");
                     btn.disabled = false;
@@ -2124,37 +2121,31 @@
             : isJellyfinCfg
               ? '/api/settings/validate-jellyfin-config-folder'
               : '/api/settings/validate-local-path';
-        try {
-            const resp = await fetch(endpoint, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ path }),
-            });
-            const data = await resp.json();
-            if (input.value.trim() !== path) return;
-            if (data.error) {
-                input.classList.remove('is-valid');
-                input.classList.add('is-invalid');
-                if (feedback) feedback.textContent = data.error;
-            } else if (!data.exists) {
-                input.classList.remove('is-valid');
-                input.classList.add('is-invalid');
-                if (feedback) feedback.textContent = 'Folder not found in this container';
-            } else {
-                input.classList.remove('is-invalid');
-                input.classList.add('is-valid');
-                if (success && useStructuralCheck && data.detail) {
-                    success.textContent = `Looks like a ${data.detail}`;
-                } else if (success && isPlexCfg) {
-                    success.textContent = 'Valid Plex config folder';
-                } else if (success && isJellyfinCfg) {
-                    success.textContent = 'Valid Jellyfin config folder';
-                } else if (success) {
-                    success.textContent = 'Path exists';
-                }
-            }
-        } catch {
+        const { status, data } = await api('POST', endpoint, { path });
+        if (input.value.trim() !== path) return;
+        if (!status || !data) {
+            // Nothing was said about the path.
             input.classList.remove('is-valid', 'is-invalid');
+        } else if (data.error) {
+            input.classList.remove('is-valid');
+            input.classList.add('is-invalid');
+            if (feedback) feedback.textContent = data.error;
+        } else if (!data.exists) {
+            input.classList.remove('is-valid');
+            input.classList.add('is-invalid');
+            if (feedback) feedback.textContent = 'Folder not found in this container';
+        } else {
+            input.classList.remove('is-invalid');
+            input.classList.add('is-valid');
+            if (success && useStructuralCheck && data.detail) {
+                success.textContent = `Looks like a ${data.detail}`;
+            } else if (success && isPlexCfg) {
+                success.textContent = 'Valid Plex config folder';
+            } else if (success && isJellyfinCfg) {
+                success.textContent = 'Valid Jellyfin config folder';
+            } else if (success) {
+                success.textContent = 'Path exists';
+            }
         }
     }
 

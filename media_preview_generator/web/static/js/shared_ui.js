@@ -1,4 +1,4 @@
-// What the Servers and Nodes pages share: the request helper, the ⓘ button and the Setup Health buckets and rows.
+// What pages share: the request helper (also used by worker groups), and for Servers and Nodes the ⓘ button and the Setup Health buckets and rows.
 // Loaded in <head>, before any page script; escapeHtml (app.js) is only needed once something renders. Each page adds its own badge text, action buttons and notes to a row.
 
 (function () {
@@ -7,10 +7,12 @@
     const NO_ANSWER = "This app didn't answer. Check that it is running, then try again.";
 
     // Never throws: a request that gets no answer comes back as status 0 with the reason in data.error.
-    async function requestJson(method, url, body) {
-        const opts = { method };
+    // An expired session sends a failed read to Sign in. A failed write stays on the page, so typed changes aren't
+    // lost, and the caller says why.
+    async function requestJson(method, url, body, { headers = {} } = {}) {
+        const opts = { method, headers };
         if (body !== undefined) {
-            opts.headers = { 'Content-Type': 'application/json' };
+            opts.headers = { 'Content-Type': 'application/json', ...headers };
             opts.body = JSON.stringify(body);
         }
         let r;
@@ -21,6 +23,7 @@
         }
         let data = null;
         try { data = await r.json(); } catch (_) { /* non-JSON */ }
+        if (r.status === 401 && method === 'GET') window.location.href = '/login';
         return { ok: r.ok, status: r.status, data };
     }
 

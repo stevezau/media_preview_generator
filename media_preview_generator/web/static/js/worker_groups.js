@@ -45,11 +45,8 @@
     }
 
     async function request(method, path = '', body) {
-        const response = await fetch('/api/worker-groups' + path, {
-            method, headers: { 'Content-Type': 'application/json' },
-            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        });
-        const data = await response.json().catch(() => ({}));
+        const response = await window.MPGShared.requestJson(method, '/api/worker-groups' + path, body);
+        const data = response.data || {};
         if (!response.ok) {
             const error = new Error(data.error || data.message || (method === 'GET' ? "Couldn't load worker groups." : "Couldn't save worker settings."));
             error.conflict = response.status === 409;
