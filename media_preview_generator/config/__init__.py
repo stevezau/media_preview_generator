@@ -49,6 +49,9 @@ JELLYFIN_FFMPEG_PATH = "/usr/lib/jellyfin-ffmpeg/ffmpeg"
 # Seconds between frames when none is saved: the interval most BIF files use (Emby's ``<name>-320-10.bif``).
 DEFAULT_FRAME_INTERVAL = 10
 
+# The processing orders a job can ask for ("default" keeps the order the server lists files in).
+SORT_ORDERS = ("default", "newest", "oldest", "random")
+
 
 def resolve_ffmpeg_path() -> str | None:
     """Pick the FFmpeg binary to use.
@@ -557,9 +560,8 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
         validation_errors.append(f"The log level must be one of {', '.join(VALID_LOG_LEVELS)} (it is {log_level}).")
 
     # Validate sort_by
-    valid_sort_by = ["default", "newest", "oldest", "random"]
-    if sort_by not in valid_sort_by:
-        validation_errors.append(f"The processing order must be one of {', '.join(valid_sort_by)} (it is {sort_by}).")
+    if sort_by not in SORT_ORDERS:
+        validation_errors.append(f"The processing order must be one of {', '.join(SORT_ORDERS)} (it is {sort_by}).")
 
     ffmpeg_path = resolve_ffmpeg_path()
     if not ffmpeg_path:
