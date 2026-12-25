@@ -25,17 +25,7 @@ body:has(.setup-container) > .navbar { display: none; }
 .setup-brand > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .setup-brand > img { flex: none; }
 .setup-topbar-actions { display: flex; align-items: center; gap: 10px; flex: none; }
-.setup-icon-btn {
-    width: 44px;
-    height: 44px;
-    display: grid;
-    place-items: center;
-    border: 0;
-    border-radius: 50%;
-    background: transparent;
-    color: var(--muted);
-}
-.setup-icon-btn:hover { background: var(--inset); color: var(--bs-body-color); }
+.setup-icon-btn { width: 44px; height: 44px; }
 
 .setup-container {
     max-width: 720px;

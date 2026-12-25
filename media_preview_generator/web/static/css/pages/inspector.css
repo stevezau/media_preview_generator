@@ -230,25 +230,6 @@ html[data-bs-theme="light"] .insp {
     opacity: 0.55;
 }
 
-.insp-icon-btn {
-    width: 28px;
-    height: 28px;
-    flex-shrink: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    background: transparent;
-    border: 0;
-    border-radius: 6px;
-    color: var(--insp-muted-2);
-}
-
-.insp-icon-btn:hover,
-.insp-icon-btn:focus-visible {
-    background: var(--insp-hover);
-    color: var(--insp-text);
-}
-
 .insp-round-btn {
     width: 36px;
     height: 36px;
@@ -271,36 +252,6 @@ html[data-bs-theme="light"] .insp {
     background: var(--insp-hover);
 }
 
-.insp-seg {
-    display: inline-flex;
-    gap: 2px;
-    padding: 3px;
-    background: var(--inset);
-    border: 1px solid var(--insp-line);
-    border-radius: 10px;
-}
-
-.insp-seg-btn {
-    height: 30px;
-    padding: 0 12px;
-    background: transparent;
-    color: var(--insp-muted);
-    border: 0;
-    border-radius: 7px;
-    font: 600 13px var(--insp-sans);
-    white-space: nowrap;
-}
-
-.insp-seg-btn:hover {
-    background: var(--insp-hover);
-}
-
-.insp-seg-btn.active {
-    background: var(--panel-2);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-    color: var(--insp-text);
-}
-
 .insp-chip {
     height: 24px;
     display: inline-flex;
@@ -320,14 +271,8 @@ html[data-bs-theme="light"] .insp {
 }
 
 .insp-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 4px;
-    display: inline-block;
-    flex-shrink: 0;
     background: var(--insp-none);
 }
-
 .insp-dot.is-ok,
 .insp-dot-ok {
     background: var(--insp-ok);
@@ -353,17 +298,6 @@ html[data-bs-theme="light"] .insp {
     background: var(--insp-slate);
 }
 
-.insp-pill {
-    height: 24px;
-    display: inline-flex;
-    align-items: center;
-    padding: 0 10px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 600;
-    white-space: nowrap;
-}
-
 .insp-pill.is-ok {
     background: var(--insp-ok-soft);
     color: var(--insp-ok-text);
@@ -372,11 +306,6 @@ html[data-bs-theme="light"] .insp {
 .insp-pill.is-warn {
     background: var(--insp-amber-soft);
     color: var(--insp-amber-text);
-}
-
-.insp-pill.is-muted {
-    background: var(--insp-raised);
-    color: var(--insp-muted);
 }
 
 .insp-legend {
@@ -849,37 +778,8 @@ button.insp-row:focus-visible {
     display: none;
 }
 
-.insp-section-seg {
-    display: inline-flex;
-    gap: 2px;
-    max-width: 100%;
-    padding: 3px;
-    overflow-x: auto;
-    background: var(--inset);
-    border: 1px solid var(--insp-line);
-    border-radius: 10px;
-}
-
-.insp-section-nav a {
-    min-height: 30px;
-    display: inline-flex;
-    align-items: center;
-    padding: 0 12px;
-    border-radius: 7px;
-    color: var(--insp-muted);
-    font-size: 13px;
-    font-weight: 600;
-    text-decoration: none;
-}
-
 .insp-section-nav a[hidden] {
     display: none;
-}
-
-.insp-section-nav a:hover,
-.insp-section-nav a:focus-visible {
-    background: var(--panel-2);
-    color: var(--insp-text);
 }
 
 #inspTimeline,
@@ -1275,13 +1175,6 @@ button.insp-row:focus-visible {
     border-style: dashed;
     color: var(--insp-faint);
     cursor: default;
-}
-
-.insp-jump-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 4px;
-    flex-shrink: 0;
 }
 
 .insp-jump-dot.is-credits {

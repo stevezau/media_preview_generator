@@ -208,8 +208,10 @@ class TestPageRoutes:
         assert b'id="historyTable"' in body, "page missing the history table the JS renders into"
         assert b'id="historyPaginationControls"' in body, "page missing pagination controls"
         # The markup does nothing without its script, so the script's functions must have shipped too.
-        assert b"function loadHistory" in body, "page missing loadHistory() — table would never populate"
-        assert b"function clearHistory" in body, "page missing clearHistory() — Clear button would throw"
+        assert b"js/webhook_activity_page.js" in body, "page missing its script"
+        script = authed_client.get("/static/js/webhook_activity_page.js").data
+        assert b"function loadHistory" in script, "page missing loadHistory() — table would never populate"
+        assert b"function clearHistory" in script, "page missing clearHistory() — Clear button would throw"
 
     def test_automation_links_out_to_webhook_activity_not_inline_table(self, authed_client):
         """After the move, the Automation page must NOT embed the history

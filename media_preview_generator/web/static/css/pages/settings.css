@@ -32,22 +32,12 @@ html:has(.settings-page) { scroll-padding-top: calc(var(--navbar-h) + 3.75rem); 
 
 /* Save indicator: dot + text; the per-phase colour comes from data-phase set by autosave.js. */
 #saveStatusIndicator { gap: 0.5rem; font-size: 0.8125rem; color: var(--muted) !important; }
-#saveStatusIndicator::before {
-    content: "";
-    width: 8px; height: 8px;
-    border-radius: 50%;
-    background: var(--ok);
-    flex: none;
-}
+#saveStatusIndicator::before { background: var(--ok); }
+#saveStatusIndicator[data-phase="saving"]::before { background: var(--run); animation: status-pulse 1.2s ease-out infinite; }
 #saveStatusIndicator > .bi { display: none; }
-#saveStatusIndicator[data-phase="saving"]::before { background: var(--run); animation: settings-pulse 1.2s ease-out infinite; }
 #saveStatusIndicator[data-phase="error"] { color: var(--bad) !important; }
 #saveStatusIndicator[data-phase="error"]::before { background: var(--bad); }
 #saveStatusIndicator a { color: var(--bad) !important; font-weight: 600; text-decoration: underline !important; }
-@keyframes settings-pulse {
-    0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--run) 55%, transparent); }
-    100% { box-shadow: 0 0 0 7px transparent; }
-}
 
 /* The control that just persisted gets a one-second ring; a failed one keeps a red one. */
 .settings-page .is-saving { outline: 2px solid color-mix(in srgb, var(--run) 55%, transparent); outline-offset: 2px; border-radius: var(--radius-ctl); }
@@ -234,11 +224,6 @@ html:has(.settings-page) { scroll-padding-top: calc(var(--navbar-h) + 3.75rem); 
 .wg-meta .cap { width: 22px; height: 22px; font-size: 0.75rem; border-radius: var(--radius-xs); }
 .wg-meta .caps { gap: 3px; }
 .wg-hours .bi { color: var(--faint); }
-.wg-state { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 99px; background: var(--inset); color: var(--muted); font-size: 0.75rem; font-weight: 600; }
-.wg-state.ok { background: var(--ok-soft); color: var(--ok); }
-.wg-state.run { background: var(--run-soft); color: var(--run); }
-.wg-state.warn { background: var(--warn-soft); color: var(--warn); }
-.wg-state.bad { background: var(--bad-soft); color: var(--bad); }
 #workerGroupSettings .worker-group-actions { display: flex; align-items: center; gap: 0.625rem; }
 #workerGroupSettings .worker-group-capacity { display: grid; gap: 2px; text-align: center; }
 #workerGroupSettings .worker-group-control-label { font-size: 0.75rem; font-weight: 600; color: var(--muted); }
@@ -285,7 +270,6 @@ html:has(.settings-page) { scroll-padding-top: calc(var(--navbar-h) + 3.75rem); 
 .apply-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem; margin-top: 0.75rem; padding: 0.625rem 0.75rem; border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); border-radius: 10px; background: var(--warn-soft); }
 .apply-bar[hidden] { display: none !important; }
 .apply-note { display: inline-flex; gap: 0.5rem; align-items: center; font-size: 0.8125rem; }
-.apply-note .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
 #workerGroupWarnings { border: 0; background: var(--warn-soft); color: var(--bs-body-color); font-size: 0.8125rem; }
 #workerGroupMessage { min-height: 0; margin-top: 0.5rem; font-size: 0.8125rem; color: var(--muted); }
 #workerGroupMessage.text-danger-emphasis { color: var(--bad); }
@@ -304,7 +288,7 @@ html:has(.settings-page) { scroll-padding-top: calc(var(--navbar-h) + 3.75rem); 
     font-size: 0.8125rem;
     font-weight: 600;
 }
-#quietHoursStateBadge::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
+#quietHoursStateBadge::before { background: var(--faint); }
 #quietHoursStateBadge.bg-info::before { background: var(--ok); }
 #quietHoursStateBadge.bg-info { color: var(--bs-body-color) !important; }
 #quietHoursStateBadge.bg-warning::before { background: var(--bad); }
@@ -428,7 +412,6 @@ html:has(.settings-page) { scroll-padding-top: calc(var(--navbar-h) + 3.75rem); 
 .version-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; padding: 0.875rem 0 0.25rem; }
 .version-value { font-family: var(--mono); font-size: 0.875rem; font-weight: 600; }
 .version-latest { font-family: var(--mono); }
-.settings-page .pill .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 
 /* ───────── Responsive ───────── */
 @media (max-width: 991.98px) {

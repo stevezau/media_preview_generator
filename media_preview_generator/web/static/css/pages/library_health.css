@@ -121,19 +121,7 @@
 .lh-logo-emby { background: var(--v-emby); }
 .lh-logo-jellyfin { background: var(--v-jellyfin); }
 
-.lh-chip {
-    display: inline-flex;
-    align-items: center;
-    padding: 0.1rem 0.55rem;
-    border-radius: 999px;
-    font-size: 0.75rem;
-    border: 1px solid var(--line-strong);
-}
 
-.lh-chip-ok { color: var(--ok); background: var(--ok-soft); border-color: transparent; }
-.lh-chip-bad { color: var(--bad); background: var(--bad-soft); border-color: transparent; overflow-wrap: anywhere; }
-.lh-chip-warn { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
-.lh-chip-muted { color: var(--muted); }
 
 .lh-table { width: 100%; margin: 0; border-collapse: collapse; }
 

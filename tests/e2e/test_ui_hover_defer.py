@@ -66,7 +66,7 @@ def test_reduced_motion_stops_pulses_and_smooth_scroll(authed_page: Page, app_ur
 
     assert authed_page.evaluate("getComputedStyle(document.documentElement).scrollBehavior") == "auto"
     # A progress spinner keeps turning: a frozen one looks like a hang.
-    names = authed_page.evaluate("""() => ['ov-dot', 'spinner-border'].map((c) => {
+    names = authed_page.evaluate("""() => ['dot live', 'spinner-border'].map((c) => {
         const el = document.createElement('span');
         el.className = c;
         document.body.append(el);

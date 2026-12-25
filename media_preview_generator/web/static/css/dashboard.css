@@ -6,16 +6,6 @@
 .dashboard-layout .num, .dashboard-layout .dash-stat-value { font-variant-numeric: tabular-nums; }
 
 /* ---- primitives ---- */
-.dashboard-layout .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; display: inline-block; }
-.dashboard-layout .dot.ok { background: var(--ok); }
-.dashboard-layout .dot.run { background: var(--run); }
-.dashboard-layout .dot.bad { background: var(--bad); }
-.dashboard-layout .dot.warn { background: var(--warn); }
-.dashboard-layout .dot.live { animation: dash-pulse 1.8s ease-out infinite; }
-@keyframes dash-pulse {
-    0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--run) 55%, transparent); }
-    100% { box-shadow: 0 0 0 7px transparent; }
-}
 .dashboard-layout :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
 .dashboard-layout .sec-label { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--muted); }
 

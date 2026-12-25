@@ -180,7 +180,7 @@ function manualRenderChips() {
         return `<div class="manual-chip" title="${escapeHtml(tip)}">
             <span class="ov-chip-ic" aria-hidden="true"><i class="bi ${_manualKindIcon(selection.kind)}"></i></span>
             <div class="manual-chip-label"><b>${escapeHtml(selection.label)}</b><details class="manual-chip-paths"><summary>Paths</summary>${selection.paths.map(path => `<code>${escapeHtml(path)}</code>`).join('')}</details></div>
-            <button type="button" class="ov-ibtn manual-chip-rm" data-key="${escapeHtml(selection.key)}" aria-label="Remove ${escapeHtml(selection.label)}"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+            <button type="button" class="ibtn ibtn-sm ov-ibtn manual-chip-rm" data-key="${escapeHtml(selection.key)}" aria-label="Remove ${escapeHtml(selection.label)}"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
         </div>`;
     }).join('');
     wrap.querySelectorAll('.manual-chip-rm').forEach(button => button.addEventListener('click', () => manualRemoveSelection(button.dataset.key)));

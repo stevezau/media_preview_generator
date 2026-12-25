@@ -39,7 +39,7 @@
 .settings-sidebar .nav-link.active .bi { color: var(--accent-text); }
 .settings-sidebar .nav-link.nav-violet.active { background: var(--t-intro-soft); color: var(--t-intro); }
 .settings-sidebar .nav-link.nav-violet.active .bi { color: var(--t-intro); }
-.nav-state-dot { margin-left: auto; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.nav-state-dot { margin-left: auto; }
 .settings-content { min-width: 0; padding-bottom: 40vh; }
 
 @media (max-width: 991.98px) {

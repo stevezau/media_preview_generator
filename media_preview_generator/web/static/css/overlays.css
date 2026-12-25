@@ -52,8 +52,6 @@ html[data-bs-theme="light"] { --ov-panel: #fbfcfd; }
 .ov-empty.d-none { display: none; }
 .ov-link { background: none; border: 0; padding: 0; color: var(--accent-text); font-weight: 600; font-size: 13px; cursor: pointer; text-decoration: none; }
 .ov-link:hover { text-decoration: underline; }
-.ov-ibtn { width: 28px; height: 28px; flex: none; display: inline-grid; place-items: center; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted); }
-.ov-ibtn:hover { background: var(--inset); color: var(--bs-body-color); }
 .ov-switch { display: inline-flex; align-items: center; gap: 10px; margin: 0; font-size: 13px; font-weight: 600; cursor: pointer; user-select: none; position: relative; }
 .ov-switch > input { position: absolute; left: 0; top: 50%; width: 34px; height: 20px; margin: 0; transform: translateY(-50%); opacity: 0; cursor: pointer; z-index: 1; }
 .ov-track { width: 34px; height: 20px; flex: none; position: relative; border-radius: 99px; background: var(--line-strong); transition: background-color 0.16s; }
@@ -63,18 +61,14 @@ html[data-bs-theme="light"] { --ov-panel: #fbfcfd; }
 .ov-switch > input:focus-visible + .ov-track { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* ---- segmented controls (radios, and a select drawn as one) ---- */
-.ov-seg { justify-self: start; display: inline-flex; flex-wrap: wrap; gap: 2px; max-width: 100%; padding: 3px; border-radius: 10px; background: var(--inset); border: 1px solid var(--line); }
+.ov-seg { justify-self: start; flex-wrap: wrap; }
 .ov-seg-full { display: flex; justify-self: stretch; }
 .ov-seg-full .ov-seg-opt { flex: 1; }
 .ov-seg-full .ov-seg-opt label { justify-content: center; width: 100%; }
 .ov-seg-opt { position: relative; display: inline-flex; }
 .ov-seg-opt > input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-.ov-seg-opt > label, .ov-seg > button { height: 32px; padding: 0 13px; display: inline-flex; align-items: center; gap: 7px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap; margin: 0; }
 .ov-seg-opt > label { pointer-events: none; }
-.ov-seg > button:hover { color: var(--bs-body-color); }
-.ov-seg-opt:has(> input:checked) > label, .ov-seg > button.on { background: var(--panel-2); color: var(--bs-body-color); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); }
 .ov-seg-opt[data-warn]:has(> input:checked) > label { color: var(--warn); }
-.ov-seg-opt:has(> input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 7px; }
 .ov-def { font-size: 11px; font-weight: 600; color: var(--faint); }
 /* The select behind a segmented control stays in the page (ids, tests and scripts use it) but off screen. */
 .ov-seg-select { position: absolute; width: 1px; height: 1px; min-height: 0 !important; padding: 0 !important; border: 0 !important; opacity: 0; overflow: hidden; clip-path: inset(50%); pointer-events: none; }
@@ -250,7 +244,6 @@ body.modal-open .toast-container { top: calc(var(--navbar-h) + 8px); bottom: aut
 #logsModal .job-kind-badge { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; margin: 0 !important; border-radius: 7px; background: var(--tk-soft) !important; color: var(--tk) !important; font-size: 12px; font-weight: 600; }
 .ov-jobid { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; min-width: 0; color: var(--faint); font-family: var(--mono); font-size: 12px; }
 .ov-jobid > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ov-jobid .ov-ibtn { width: 24px; height: 24px; }
 .ov-errbox { display: grid; gap: 2px; padding: 12px 14px; border-radius: 10px; background: var(--bad-soft); color: var(--bad); font-size: 13px; overflow-wrap: anywhere; }
 .ov-errbox b { font-size: 12px; }
 #logsModal .job-details-context { font-size: 13px; }
@@ -301,8 +294,6 @@ body.modal-open .toast-container { top: calc(var(--navbar-h) + 8px); bottom: aut
 #logsModal .table-responsive { border: 1px solid var(--line); border-radius: 12px; }
 #logsModal .modal-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 20px; }
 .ov-live { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
-.ov-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--run); animation: ov-pulse 1.6s ease-in-out infinite; }
-@keyframes ov-pulse { 50% { opacity: 0.35; } }
 #logsModal #opActionRetryNow { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
 @media (max-width: 639.98px) {
     #logsModal .modal-header, #logsModal .modal-body { padding-left: 16px; padding-right: 16px; }

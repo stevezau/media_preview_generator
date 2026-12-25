@@ -48,7 +48,7 @@
                 <span class="sm-logo" id="editServerLogoTile"><img id="editServerVendorLogo" src="" alt="" width="22" height="22" class="d-none"></span>
                 <div class="sm-title">
                     <h5 class="modal-title sm-name" id="editServerNameWrap"><span class="visually-hidden">Edit </span><span class="text-truncate" id="editServerName"></span>
-                        <span class="pill d-none" id="editServerStatusPill" role="status"><span class="sm-dot"></span><span class="sm-pill-text"></span></span>
+                        <span class="pill d-none" id="editServerStatusPill" role="status"><span class="dot sm-dot"></span><span class="sm-pill-text"></span></span>
                     </h5>
                     <div class="sm-host" id="editServerHostLine"></div>
                 </div>
@@ -257,7 +257,7 @@
                                     <!-- Jellyfin re-auth: Quick Connect / Password / API key -->
                                     <div id="editReauthJellyfin" class="sm-fld d-none">
                                         <span class="sm-lab">Method</span>
-                                        <div class="btn-group sm-mseg" role="group" aria-label="Method">
+                                        <div class="btn-group seg sm-mseg" role="group" aria-label="Method">
                                             <input type="radio" class="btn-check" name="editReauthJfMethod" id="editReauthJfQc" value="quick_connect" autocomplete="off" checked>
                                             <label class="btn" for="editReauthJfQc">Quick Connect</label>
                                             <input type="radio" class="btn-check" name="editReauthJfMethod" id="editReauthJfPw" value="password" autocomplete="off">
@@ -292,7 +292,7 @@
                                     <!-- Emby re-auth: Password / API Key -->
                                     <div id="editReauthEmby" class="sm-fld d-none">
                                         <span class="sm-lab">Method</span>
-                                        <div class="btn-group sm-mseg" role="group" aria-label="Method">
+                                        <div class="btn-group seg sm-mseg" role="group" aria-label="Method">
                                             <input type="radio" class="btn-check" name="editReauthEmbyMethod" id="editReauthEmbyPw" value="password" autocomplete="off" checked>
                                             <label class="btn" for="editReauthEmbyPw">Username and password</label>
                                             <input type="radio" class="btn-check" name="editReauthEmbyMethod" id="editReauthEmbyKey" value="api_key" autocomplete="off">
@@ -690,7 +690,7 @@
                                         <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top"
                                                 title="Which markers win when Plex has intro or credits markers of its own." data-explain-title="When Plex has its own markers" data-explain-template="infoPlexOwnMarkersTpl"><i class="bi bi-info-circle"></i></button>
                                     </span>
-                                    <div class="btn-group btn-group-sm sm-mseg" role="group" aria-label="When Plex has its own markers">
+                                    <div class="btn-group btn-group-sm seg sm-mseg" role="group" aria-label="When Plex has its own markers">
                                         <input type="radio" class="btn-check" name="markersPlexRedetect" id="markersRedetectRestore" value="restore" autocomplete="off">
                                         <label class="btn" for="markersRedetectRestore">Use this app's markers</label>
                                         <input type="radio" class="btn-check" name="markersPlexRedetect" id="markersRedetectKeep" value="keep_plex" autocomplete="off">
@@ -703,7 +703,7 @@
                                         <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top"
                                                 title="Which markers win when Emby has intro or credits markers of its own." data-explain-title="When Emby has its own markers" data-explain-template="infoEmbyOwnMarkersTpl"><i class="bi bi-info-circle"></i></button>
                                     </span>
-                                    <div class="btn-group btn-group-sm sm-mseg" role="group" aria-label="When Emby has its own markers">
+                                    <div class="btn-group btn-group-sm seg sm-mseg" role="group" aria-label="When Emby has its own markers">
                                         <input type="radio" class="btn-check" name="markersEmbyRedetect" id="markersEmbyRedetectRestore" value="restore" autocomplete="off">
                                         <label class="btn" for="markersEmbyRedetectRestore">Use this app's markers</label>
                                         <input type="radio" class="btn-check" name="markersEmbyRedetect" id="markersEmbyRedetectKeep" value="keep_emby" autocomplete="off">

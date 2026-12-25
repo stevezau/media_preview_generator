@@ -21,7 +21,7 @@ window.OverlaySegments = (() => {
     function build(select) {
         if (select._ovSeg) return;
         const group = document.createElement('div');
-        group.className = 'ov-seg';
+        group.className = 'seg ov-seg';
         group.setAttribute('role', 'radiogroup');
         const label = select.id && document.querySelector(`label[for="${select.id}"]`);
         group.setAttribute('aria-label', (label?.firstChild?.textContent || 'Choice').trim());

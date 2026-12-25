@@ -4,7 +4,7 @@
     <div class="ov-lbl" id="{{ prefix }}ProcessingModeLabel">Processing mode
         <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About processing mode" data-explain-title="Processing mode" data-explain-template="infoJobProcessingModeTpl" aria-label="About processing mode"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
     </div>
-    <div class="ov-seg" role="radiogroup" aria-labelledby="{{ prefix }}ProcessingModeLabel">
+    <div class="seg ov-seg" role="radiogroup" aria-labelledby="{{ prefix }}ProcessingModeLabel">
         <span class="ov-seg-opt"><input type="radio" name="{{ prefix }}ProcessingMode" id="{{ prefix }}MissingOnly" value="missing" checked><label for="{{ prefix }}MissingOnly"><i class="bi bi-funnel" aria-hidden="true"></i>Missing only</label></span>
         <span class="ov-seg-opt" data-warn><input type="radio" name="{{ prefix }}ProcessingMode" id="{{ prefix }}RegenerateAll" value="regenerate"><label for="{{ prefix }}RegenerateAll"><i class="bi bi-arrow-repeat" aria-hidden="true"></i>Regenerate all</label></span>
     </div>

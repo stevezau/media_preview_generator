@@ -62,7 +62,7 @@
     <div class="settings-nav-group">{{ group }}</div>
     {% for entry in entries %}
     {% if entry.id %}
-    <a class="nav-link{% if entry.css %} {{ entry.css }}{% endif %}" href="{{ base }}#{{ entry.id }}"><i class="bi bi-{{ entry.icon }}" aria-hidden="true"></i>{{ entry.name }}{% if entry.pause_dot %}<span class="nav-state-dot" id="settingsNavPauseDot" title="Pause schedule is on" hidden></span>{% endif %}</a>
+    <a class="nav-link{% if entry.css %} {{ entry.css }}{% endif %}" href="{{ base }}#{{ entry.id }}"><i class="bi bi-{{ entry.icon }}" aria-hidden="true"></i>{{ entry.name }}{% if entry.pause_dot %}<span class="dot ok nav-state-dot" id="settingsNavPauseDot" title="Pause schedule is on" hidden></span>{% endif %}</a>
     {% else %}
     {# The Nodes page, not a section of Settings: worker groups pick their node devices from it. #}
     <a class="nav-link{% if here == 'nodes' %} active{% endif %}" href="{{ url_for('main.nodes_page') }}"{% if here == 'nodes' %} aria-current="page"{% endif %} title="{{ entry.purpose }}"><i class="bi bi-{{ entry.icon }}" aria-hidden="true"></i>{{ entry.name }}</a>

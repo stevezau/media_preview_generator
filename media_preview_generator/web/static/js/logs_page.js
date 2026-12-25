@@ -166,7 +166,7 @@
     }
 
     function drawLiveState() {
-        if (socket && socket.connected) liveIndicator.innerHTML = following ? '<span class="live-dot"></span>Live' : 'Follow paused';
+        if (socket && socket.connected) liveIndicator.innerHTML = following ? '<span class="dot live-dot"></span>Live' : 'Follow paused';
         else liveIndicator.textContent = linkState;
     }
 

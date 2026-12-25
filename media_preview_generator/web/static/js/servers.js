@@ -222,7 +222,7 @@
             tone = 'ok';
             label = message || 'Connected';
         }
-        dot.className = `srv-dot ${tone}`.trim();
+        dot.className = `dot srv-dot ${tone}`.trim();
         dot.title = label;
         dot.setAttribute('aria-label', label);
         const statusText = document.getElementById(`server-status-text-${serverId}`);
@@ -357,7 +357,7 @@
                 <div class="srv-top">
                     <span class="srv-vlogo">${vendorLogo}</span>
                     <div class="srv-title">
-                        <span class="srv-dot" id="${statusPillId}" role="img" aria-label="Checking connection" title="Checking connection"></span>
+                        <span class="dot srv-dot" id="${statusPillId}" role="img" aria-label="Checking connection" title="Checking connection"></span>
                         <h2 class="srv-name" title="${name}">${name}</h2>
                     </div>
                     <div class="form-check form-switch mb-0" title="When off, jobs and webhooks skip this server.">
@@ -374,7 +374,7 @@
                           data-id="${id}"
                           role="button"
                           tabindex="0"></span>
-                    <span class="pill bad d-none" id="server-error-${id}"><i class="bi bi-x-circle-fill"></i><span></span></span>
+                    <span class="pill bad wrap d-none" id="server-error-${id}"><i class="bi bi-x-circle-fill"></i><span></span></span>
                 </div>
                 <div class="srv-lib">
                     <span class="srv-lib-num${enabledLibs < libCount ? ' warn' : ''}">${enabledLibs}</span>
@@ -451,7 +451,7 @@
                     <div class="srv-r-meta">
                         <h2 class="srv-name" title="${name}">${name}</h2>
                         <div class="srv-r-status">
-                            <span class="srv-dot" id="server-status-${id}" role="img" aria-label="Checking connection" title="Checking connection"></span>
+                            <span class="dot srv-dot" id="server-status-${id}" role="img" aria-label="Checking connection" title="Checking connection"></span>
                             <span id="server-status-text-${id}">Checking…</span>
                             <span class="srv-faint">· ${escapeHtml(serverTypeName(server.type))} · <span id="server-checked-${id}"></span></span>
                         </div>
@@ -475,7 +475,7 @@
                               data-id="${id}"
                               role="button"
                               tabindex="0"></span>
-                        <span class="pill bad d-none" id="server-error-${id}"><i class="bi bi-x-circle-fill"></i><span></span></span>
+                        <span class="pill bad wrap d-none" id="server-error-${id}"><i class="bi bi-x-circle-fill"></i><span></span></span>
                     </div>
                     <span class="srv-health-note" id="server-health-note-${id}"></span>
                 </div>
