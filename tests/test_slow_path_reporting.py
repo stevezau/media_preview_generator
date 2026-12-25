@@ -301,3 +301,37 @@ class TestCheckpointAccounting:
 
         with pytest.raises(ValueError):
             _validate_accounting(self._snapshot(**bad))
+
+
+class TestTallyReachesTheJob:
+    """The step between the tracker's count and the job record: the live progress emit and the parking snapshot."""
+
+    @staticmethod
+    def _tracker(job_id: str, **kwargs) -> JobTracker:
+        config = MagicMock(cpu_threads=1, gpu_threads=0, scan_workers=1, regenerate_thumbnails=False)
+        return JobTracker(
+            job_id, [_pi("a")], config, MagicMock(), callbacks={"progress_callback": MagicMock()}, **kwargs
+        )
+
+    def test_the_progress_emit_copies_the_tally_to_the_job(self, tmp_path):
+        manager = JobManager(config_dir=str(tmp_path))
+        job = manager.create_job(library_name="Movies")
+        tracker = self._tracker(job.id, carried_state={"slow_path_files": 4, "slow_path_interval": 6})
+
+        with patch("media_preview_generator.web.jobs.get_job_manager", return_value=manager):
+            tracker.emit_progress(0, force=True)
+
+        assert (job.progress.slow_path_files, job.progress.slow_path_interval) == (4, 6)
+
+    def test_a_parking_snapshot_carries_the_tally_to_the_next_tracker(self):
+        dispatcher = JobDispatcher(WorkerPool(gpu_workers=0, cpu_workers=1, selected_gpus=[]))
+        tracker = self._tracker("job-1")
+        tracker.slow_path_files, tracker.slow_path_interval = 2, 6
+        tracker.park_requested = True
+        dispatcher._trackers[tracker.job_id] = tracker
+
+        snapshot = dispatcher.park_snapshot("job-1")
+
+        assert (snapshot["state"]["slow_path_files"], snapshot["state"]["slow_path_interval"]) == (2, 6)
+        restored = self._tracker("job-1", carried_state=snapshot["state"])
+        assert (restored.slow_path_files, restored.slow_path_interval) == (2, 6)
