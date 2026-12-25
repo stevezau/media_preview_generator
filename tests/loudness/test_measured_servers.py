@@ -12,18 +12,18 @@ import pytest
 
 from media_preview_generator.loudness import analyze, job, measured, plex_db
 from media_preview_generator.results_versions import registry
-
-from .test_job import _streams, ctx, media  # noqa: F401 - fixtures
-from .test_plex_db import FIELDS, FILE, db  # noqa: F401 - the fixture
-from .test_results_versions import _fingerprint_of_row, _plex_analysed_item
-from .test_silent import _needed
-from .test_undecodable import (  # noqa: F401 - fixtures
-    _fixed_identity,
-    _only_stream_1_has_no_decoder,
+from tests.loudness.helpers import (
+    FIELDS,
+    FILE,
+    _fingerprint_of_row,
+    _needed,
     _part_hash,
+    _plex_analysed_item,
     _run_with,
-    _three_streams,
+    _streams,
 )
+
+from .test_undecodable import _fixed_identity, _only_stream_1_has_no_decoder, _three_streams  # noqa: F401 - fixtures
 
 OLD_ROWS = [("h1", 1, "aac", 1, "t1", "fp-1"), ("h1", 2, "ac3", 1, "t2", None), ("h2", 1, "aac", 2, "t3", "fp-3")]
 
@@ -195,14 +195,14 @@ def test_forget_older_drops_every_row_below_the_version_including_legacy(store, 
 # -- job level: one Plex database stands in for both servers' (the fixture has one) -------------------------------
 
 
-def _other_server(ctx, db, media):  # noqa: F811
+def _other_server(ctx, db, media):
     cfg = job.owners(media, ctx.registry)[0]
     other = dataclasses.replace(cfg, id="plex2")
     ctx._dbs[other.id], ctx._ready[other.id] = db, ctx._ready[cfg.id]
     return cfg, other
 
 
-def test_redo_older_legacy_hit_redoes_when_fingerprint_matches(ctx, db, media, monkeypatch):  # noqa: F811
+def test_redo_older_legacy_hit_redoes_when_fingerprint_matches(ctx, db, media, monkeypatch):
     _plex_analysed_item(db)
     measured.record("", _part_hash(db), 1, "aac", 1, fingerprint=_fingerprint_of_row(db, 11))
     monkeypatch.setattr(registry, "LOUDNESS_VERSION", 2)
@@ -210,7 +210,7 @@ def test_redo_older_legacy_hit_redoes_when_fingerprint_matches(ctx, db, media, m
     assert _needed(ctx, media) == [1]
 
 
-def test_redo_older_legacy_mismatch_returns_false_and_keeps_legacy_row(ctx, db, media, monkeypatch):  # noqa: F811
+def test_redo_older_legacy_mismatch_returns_false_and_keeps_legacy_row(ctx, db, media, monkeypatch):
     _plex_analysed_item(db)
     part_hash = _part_hash(db)
     measured.record("", part_hash, 1, "aac", 1, fingerprint="written-by-another-server")
@@ -229,7 +229,7 @@ def test_redo_older_legacy_mismatch_returns_false_and_keeps_legacy_row(ctx, db, 
     assert outcome.outcome_key != job.FAILED
 
 
-def test_a_refused_legacy_row_is_left_alone_on_later_redos_and_not_counted(ctx, db, media, monkeypatch):  # noqa: F811
+def test_a_refused_legacy_row_is_left_alone_on_later_redos_and_not_counted(ctx, db, media, monkeypatch):
     _plex_analysed_item(db)
     part_hash = _part_hash(db)
     measured.record("", part_hash, 1, "aac", 1, fingerprint="other")
@@ -242,7 +242,7 @@ def test_a_refused_legacy_row_is_left_alone_on_later_redos_and_not_counted(ctx, 
     assert measured.count_older(2) == 1  # only the legacy row: the sentinel names no values
 
 
-def test_a_mismatch_on_the_servers_own_row_drops_it_without_a_legacy_row(ctx, db, media, monkeypatch):  # noqa: F811
+def test_a_mismatch_on_the_servers_own_row_drops_it_without_a_legacy_row(ctx, db, media, monkeypatch):
     _plex_analysed_item(db)
     part_hash = _part_hash(db)
     measured.record("plex1", part_hash, 1, "aac", 1, fingerprint="stale")
@@ -252,7 +252,7 @@ def test_a_mismatch_on_the_servers_own_row_drops_it_without_a_legacy_row(ctx, db
     assert ("plex1", part_hash, 1, "aac") not in measured.read_records()
 
 
-def test_two_servers_redo_independently(ctx, db, media, monkeypatch):  # noqa: F811
+def test_two_servers_redo_independently(ctx, db, media, monkeypatch):
     _plex_analysed_item(db)
     part_hash = _part_hash(db)
     fp = _fingerprint_of_row(db, 11)
@@ -274,11 +274,11 @@ def test_two_servers_redo_independently(ctx, db, media, monkeypatch):  # noqa: F
     assert measured.read_records()[("plex1", part_hash, 1, "aac")] == (2, fp)  # and A's record is untouched
 
 
-def _stream_of(db):  # noqa: F811
+def _stream_of(db):
     return next(s for s in job.read_streams(db, [FILE], deadline=1e12)[0] if s.index == 1)
 
 
-def test_a_stream_with_no_record_is_never_redone(ctx, db, media, monkeypatch):  # noqa: F811
+def test_a_stream_with_no_record_is_never_redone(ctx, db, media, monkeypatch):
     _plex_analysed_item(db)
     cfg, _ = _other_server(ctx, db, media)
     stream = _stream_of(db)
@@ -288,7 +288,7 @@ def test_a_stream_with_no_record_is_never_redone(ctx, db, media, monkeypatch):  
 
 
 @pytest.mark.parametrize("remote", [False, True], ids=["local-plex-database", "plex-database-node"])
-def test_a_recorded_stream_is_redone_on_a_local_database_but_never_on_a_node(ctx, db, media, monkeypatch, remote):  # noqa: F811
+def test_a_recorded_stream_is_redone_on_a_local_database_but_never_on_a_node(ctx, db, media, monkeypatch, remote):
     _plex_analysed_item(db)
     cfg, _ = _other_server(ctx, db, media)
     stream = _stream_of(db)
@@ -300,7 +300,7 @@ def test_a_recorded_stream_is_redone_on_a_local_database_but_never_on_a_node(ctx
     assert job._redo_older_stream(ctx, cfg, target, stream) is (not remote)  # a node can't replace stored loudness
 
 
-def test_an_undecodable_stream_keeps_its_legacy_row_and_gets_the_sentinel_row(ctx, db, media):  # noqa: F811
+def test_an_undecodable_stream_keeps_its_legacy_row_and_gets_the_sentinel_row(ctx, db, media):
     _three_streams(db)
     db.verify_streams = MagicMock()
     part_hash = _part_hash(db)

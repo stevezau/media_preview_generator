@@ -4,23 +4,78 @@ import io
 import json
 import sqlite3
 import subprocess
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
+from unittest.mock import MagicMock, patch
 from xml.etree import ElementTree as ET
 
 import pytest
 
 from media_preview_generator.loudness import job
+from media_preview_generator.loudness.plex_db import LocalPlexDb
 from media_preview_generator.markers.publishers import plex_db as shared_db
+from media_preview_generator.markers.publishers.plex_db import plex_db_path
 from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.web.jobs import Job
 from tests.audio_jobs import lifecycle as audio_lifecycle
 from tests.audio_jobs.lifecycle import AudioLifecycle, lifecycle_env, wire_audio_job
+from tests.loudness.helpers import BEFORE, FIELDS, FILE, FIX, PLEX_ITEM_TRIGGERS, _cfg
 from tests.markers.conftest import app, client  # noqa: F401 - fixtures
 
-from .test_plex_db import FIELDS, FIX, PLEX_ITEM_TRIGGERS
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    path = Path(plex_db_path(str(tmp_path / "Plex Media Server")))
+    path.parent.mkdir(parents=True)
+    conn = sqlite3.connect(path)
+    conn.executescript("BEGIN;\n" + (FIX / "plex_schema_1_43.sql").read_text() + PLEX_ITEM_TRIGGERS + "\nCOMMIT;")
+    conn.execute("INSERT INTO metadata_items (id, metadata_type, title) VALUES (1, 4, 'Ep')")
+    conn.execute("INSERT INTO media_items (id, metadata_item_id, duration) VALUES (1, 1, 424000)")
+    conn.execute("INSERT INTO media_parts (id, media_item_id, file) VALUES (1, 1, ?)", (FILE,))
+    streams = [(10, 1, 0, "h264", None), (11, 2, 1, "aac", BEFORE), (12, 2, 2, "aac", None)]
+    conn.executemany(
+        'INSERT INTO media_streams (id, stream_type_id, "index", codec, extra_data, media_part_id, media_item_id) '
+        "VALUES (?, ?, ?, ?, ?, 1, 1)",
+        streams,
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+    return LocalPlexDb(lambda: str(path))
+
+
+@pytest.fixture
+def media(tmp_path, monkeypatch):
+    """The fixture DB's file exists on disk (under its own path via a mapping)."""
+    local = tmp_path / "media" / "Puffin Rock S01E34.mp4"
+    local.parent.mkdir()
+    local.write_bytes(b"x")
+    return str(local)
+
+
+@pytest.fixture
+def ctx(db, media):
+    conn = sqlite3.connect(db._path())
+    conn.execute(
+        "UPDATE media_parts SET hash = ?, size = ? WHERE id = 1",
+        (calculate_plex_hash(media), Path(media).stat().st_size),
+    )
+    conn.commit()
+    conn.close()
+    cfg = _cfg(media)
+    c = job.LoudnessContext(registry=MagicMock(), ffmpeg="ffmpeg")
+    c._dbs[cfg.id], c._ready[cfg.id] = db, ("", time.monotonic())
+    # No test may start FFmpeg: one that doesn't say what a measurement returns fails on either path.
+    with (
+        patch.object(job, "owners", return_value=[cfg]),
+        patch.object(job.analyze, "run_many", side_effect=AssertionError("unexpected batch measurement")),
+        patch.object(job.analyze, "run", side_effect=AssertionError("unexpected single measurement")),
+    ):
+        yield c
+
 
 _REAL_POPEN = subprocess.Popen
 

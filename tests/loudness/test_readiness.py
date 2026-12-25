@@ -5,21 +5,20 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.servers.loudness_readiness import loudness_readiness_section
-
-from .test_settings import _cfg
+from tests.loudness.helpers import _settings_cfg
 
 
 @pytest.mark.parametrize("block", [{}, {"enabled": False}])
 def test_disabled_loudness_never_probes_database(block):
     with patch("media_preview_generator.loudness.guard.loudness_capability") as capability:
-        assert loudness_readiness_section(MagicMock(), _cfg(block)) is None
+        assert loudness_readiness_section(MagicMock(), _settings_cfg(block)) is None
     capability.assert_not_called()
 
 
 @pytest.mark.parametrize("enabled", ["false", "true", "", 0, 1, {}, [], None])
 def test_invalid_enable_is_reported_without_probing_the_database(enabled):
     with patch("media_preview_generator.loudness.guard.loudness_capability") as capability:
-        section = loudness_readiness_section(MagicMock(), _cfg({"enabled": enabled}))
+        section = loudness_readiness_section(MagicMock(), _settings_cfg({"enabled": enabled}))
     capability.assert_not_called()
     assert not section["ok"]
     assert section["checks"][0]["reason"] == "loudness.enabled must be a boolean"
@@ -27,7 +26,7 @@ def test_invalid_enable_is_reported_without_probing_the_database(enabled):
 
 @pytest.mark.parametrize("ready", [True, False])
 def test_health_reports_capability_without_marker_consent(ready):
-    config = _cfg({"enabled": True}, markers={"enabled": False})
+    config = _settings_cfg({"enabled": True}, markers={"enabled": False})
     server = MagicMock()
     with patch(
         "media_preview_generator.loudness.guard.loudness_capability",
@@ -44,14 +43,14 @@ def test_health_reports_capability_without_marker_consent(ready):
 
 def test_failed_probe_is_unhealthy_with_actionable_message():
     with patch("media_preview_generator.loudness.guard.loudness_capability", side_effect=RuntimeError("offline")):
-        section = loudness_readiness_section(MagicMock(), _cfg({"enabled": True}))
+        section = loudness_readiness_section(MagicMock(), _settings_cfg({"enabled": True}))
     assert not section["ok"]
     assert "Check the Plex connection" in section["checks"][0]["reason"]
 
 
 def test_stored_unsupported_music_selection_is_not_reported_as_ready():
     with patch("media_preview_generator.loudness.guard.loudness_capability") as capability:
-        section = loudness_readiness_section(MagicMock(), _cfg({"enabled": True, "library_ids": ["3"]}))
+        section = loudness_readiness_section(MagicMock(), _settings_cfg({"enabled": True, "library_ids": ["3"]}))
     capability.assert_not_called()
     assert not section["ok"]
     assert "movie and TV" in section["checks"][0]["reason"]
@@ -61,7 +60,7 @@ def test_stored_unsupported_music_selection_is_not_reported_as_ready():
 def test_native_schedule_is_recommended_off(mode):
     prefs = {"LoudnessAnalysisBehavior": mode}
     server = MagicMock()
-    cfg = _cfg({"enabled": True})
+    cfg = _settings_cfg({"enabled": True})
     with patch(
         "media_preview_generator.loudness.guard.loudness_capability", return_value=MagicMock(ready=True, message="")
     ) as capability:
@@ -100,7 +99,7 @@ def test_native_schedule_is_recommended_off(mode):
     ],
 )
 def test_optional_control_requires_current_writer_and_nonempty_video_selection(library_ids, ready, action):
-    cfg = _cfg({"enabled": True, "library_ids": library_ids})
+    cfg = _settings_cfg({"enabled": True, "library_ids": library_ids})
     server = MagicMock()
     with patch(
         "media_preview_generator.loudness.guard.loudness_capability",
@@ -120,13 +119,13 @@ def test_optional_control_requires_current_writer_and_nonempty_video_selection(l
 def test_native_information_remains_visible_when_probe_fails():
     with patch("media_preview_generator.loudness.guard.loudness_capability", side_effect=RuntimeError("offline")):
         section = loudness_readiness_section(
-            MagicMock(), _cfg({"enabled": True}), {"LoudnessAnalysisBehavior": "scheduled"}
+            MagicMock(), _settings_cfg({"enabled": True}), {"LoudnessAnalysisBehavior": "scheduled"}
         )
     assert section["ok"] is False and section["severity"] == "critical"
     row = section["checks"][1]
     assert row["id"] == "loudness_plex_analysis" and row["actions"] == {}
     assert row["ok"] is False and "unavailable until this app can store" in row["reason"]
-    assert loudness_readiness_section(MagicMock(), _cfg({"enabled": False})) is None
+    assert loudness_readiness_section(MagicMock(), _settings_cfg({"enabled": False})) is None
 
 
 def _plex_state(switches, music, extra_sections=()):
@@ -152,7 +151,9 @@ def _row(server, patcher, switches, mode="scheduled"):
             read.side_effect = switches
         else:
             read.return_value = switches
-        section = loudness_readiness_section(server, _cfg({"enabled": True}), {"LoudnessAnalysisBehavior": mode})
+        section = loudness_readiness_section(
+            server, _settings_cfg({"enabled": True}), {"LoudnessAnalysisBehavior": mode}
+        )
     return section, next(row for row in section["checks"] if row["id"] == "loudness_plex_analysis")
 
 

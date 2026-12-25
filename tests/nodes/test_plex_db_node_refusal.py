@@ -41,7 +41,7 @@ from media_preview_generator.nodes.client import NodeProtocolError, NodeUnreacha
 from media_preview_generator.nodes.protocol import KIND_WRONG_NODE, NODE_UID_HEADER, ROLE_PLEX_DB
 from media_preview_generator.nodes.registry import PlexDbHold, get_registry, set_registry
 from media_preview_generator.servers.base import ServerConfig, ServerType
-from tests.loudness.test_plex_db import FIELDS
+from tests.loudness.helpers import FIELDS
 from tests.markers.pipeline_helpers import _ctx
 from tests.markers.test_plex_db_publisher import _make_db, _mountinfo
 from tests.nodes.plex_db_harness import NODE_URL, TOKEN, FlaskSession, node_app

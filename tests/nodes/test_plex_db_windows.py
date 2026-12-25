@@ -27,7 +27,7 @@ from media_preview_generator.markers.publishers.plex_chapters import ChapterErro
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from media_preview_generator.nodes.server import winplatform
 from media_preview_generator.servers.ownership import apply_inverse_path_mappings
-from tests.loudness.test_plex_db import BEFORE, FIELDS, FIX, PLEX_ANALYSED, PLEX_ITEM_TRIGGERS
+from tests.loudness.helpers import BEFORE, FIELDS, FIX, PLEX_ANALYSED, PLEX_ITEM_TRIGGERS
 from tests.markers.test_plex_db_publisher import _mountinfo
 from tests.nodes.plex_db_harness import AUTH, FlaskSession, node_app
 from tests.nodes.test_plex_db_loudness import _extra, _remote

@@ -25,7 +25,7 @@ from media_preview_generator.markers.publishers.base import Capability, PublishE
 from media_preview_generator.markers.publishers.plex_chapters import CHAPTER_CAPABILITY
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
-from tests.loudness.test_plex_db import BEFORE, FIELDS, FILE, FIX, PLEX_ANALYSED, PLEX_ITEM_TRIGGERS
+from tests.loudness.helpers import BEFORE, FIELDS, FILE, FIX, PLEX_ANALYSED, PLEX_ITEM_TRIGGERS
 from tests.markers.test_plex_db_publisher import _mountinfo, linux_mount_table
 from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app
 

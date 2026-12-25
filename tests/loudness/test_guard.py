@@ -234,8 +234,7 @@ def served(guarded):
 
     from media_preview_generator.loudness.plex_db import AudioStream
     from media_preview_generator.markers.publishers.plex_db import encode_extra_data
-
-    from .test_plex_db import FIELDS
+    from tests.loudness.helpers import FIELDS
 
     db, _, server = guarded
     expected = AudioStream(
