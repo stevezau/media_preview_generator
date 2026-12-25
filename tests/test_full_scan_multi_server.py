@@ -534,6 +534,7 @@ class TestPickedServersAllowList:
 
         assert _pin_includes(None, "x")
         assert _pin_includes("a", "a") and not _pin_includes("a", "b")
+        assert not _pin_includes("plex-10", "plex-1")
         assert _pin_includes(frozenset({"a", "b"}), "b") and not _pin_includes(frozenset({"a", "b"}), "c")
 
     def test_publishers_outside_the_picked_servers_are_dropped(self):
