@@ -77,7 +77,7 @@ def test_failed_handoff_keeps_registered_work_running(handoff, monkeypatch, fail
 def test_failed_handoff_is_retried_after_a_pause_and_logged_once(handoff, monkeypatch):
     manager, job, dispatcher, _ = handoff
     clock = [1000.0]
-    monkeypatch.setattr(parking.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(parking, "_monotonic", lambda: clock[0])
     write = MagicMock(side_effect=OSError("full"))
     monkeypatch.setattr(parking, "write_checkpoint", write)
     tracker = _tracker(requested=True)
