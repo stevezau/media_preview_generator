@@ -378,7 +378,7 @@ def unwritable_message(details: dict, *, node: bool = False) -> str:
 def node_wording(report: CapabilityReport) -> CapabilityReport:
     """The database file check's refusal, said about the Plex database node that ran it rather than about this app.
 
-    ``LocalPlexDb.file_checks`` runs wherever the database is, but its wording is written from this app's side ("The
+    ``LocalPlexDb.file_checks`` runs wherever the database is, but its wording is written from this app's side ("This
     app must run on the same machine as Plex", "This app (user N) can't write ..."). Through a node that side is the
     node, so the untouched wording tells the user to change or move the app: the one thing the node exists to avoid.
 
@@ -827,6 +827,8 @@ def _escape_native_title_controls(extra: str) -> str:
 def decode_extra_data(extra: str | None) -> tuple[dict[str, str], bool]:
     """Read extra_data in either form Plex stores (see ``encode_extra_data``).
 
+    Markers, loudness and voice activity all read it here, so no refusal names a feature.
+
     Plex sometimes leaves literal control characters in ``ma:title``. That one
     compatibility case requires an agreeing URL mirror before preserving the
     characters as canonical JSON escapes; other malformed JSON remains refused.
@@ -857,9 +859,7 @@ def decode_extra_data(extra: str | None) -> tuple[dict[str, str], bool]:
         if not isinstance(parsed, dict):
             raise PublishError("Plex extra_data is not a JSON object", state=Capability.UNSUPPORTED_SCHEMA)
         if any(not isinstance(v, str) for v in parsed.values()):
-            raise PublishError(
-                "Plex extra_data holds a non-text value; not writing markers.", state=Capability.UNSUPPORTED_SCHEMA
-            )
+            raise PublishError("Plex extra_data holds a non-text value", state=Capability.UNSUPPORTED_SCHEMA)
         if repaired:
             try:
                 if any(not key or any(ord(char) < 32 for char in key) for key in parsed):
@@ -870,7 +870,7 @@ def decode_extra_data(extra: str | None) -> tuple[dict[str, str], bool]:
                     raise ValueError("Plex extra_data URL mirror disagrees")
             except ValueError as exc:
                 raise PublishError(
-                    "Plex extra_data title cannot be read losslessly; not writing metadata.",
+                    "Plex extra_data title cannot be read losslessly",
                     state=Capability.UNSUPPORTED_SCHEMA,
                 ) from exc
         return parsed, False
@@ -1792,6 +1792,8 @@ class LocalPlexDb(PlexDatabase):
     def file_checks(self, *, deadline: float) -> CapabilityReport:
         """The database file: found, on a local disk, writable, and held open by another process (Plex).
 
+        Every feature that writes to Plex's database shows these messages.
+
         Args:
             deadline: When to stop waiting for this process's lock on the database.
 
@@ -1817,8 +1819,8 @@ class LocalPlexDb(PlexDatabase):
         if is_network_filesystem(fs_type):
             return CapabilityReport(
                 Capability.NEEDS_LOCAL_DB,
-                f"Plex's database is on a network share ({fs_type}). The app must run on the same machine as Plex "
-                "to write markers; Plex stays read-only.",
+                f"Plex's database is on a network share ({fs_type}). This app must run on the same machine as Plex to "
+                "write to it; Plex stays read-only.",
                 details,
             )
         if not local:

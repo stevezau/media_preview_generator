@@ -1420,7 +1420,7 @@ class TestARefusalNamesTheContainerItIsAbout:
     @pytest.mark.parametrize(
         ("state", "details", "app_wording"),
         [
-            (Capability.NEEDS_LOCAL_DB, NETWORK, "The app must run on the same machine as Plex"),
+            (Capability.NEEDS_LOCAL_DB, NETWORK, "This app must run on the same machine as Plex"),
             (Capability.NEEDS_LOCAL_DB, UNKNOWN_FS, "this app doesn't recognise"),
             (Capability.MISCONFIGURED, UNWRITABLE, "This app (user 1000) can't write"),
         ],
@@ -1438,8 +1438,8 @@ class TestARefusalNamesTheContainerItIsAbout:
         report = self._publisher_told(
             CapabilityReport(
                 Capability.NEEDS_LOCAL_DB,
-                "Plex's database is on a network share (nfs4). The app must run on the same machine as Plex to "
-                "write markers; Plex stays read-only.",
+                "Plex's database is on a network share (nfs4). This app must run on the same machine as Plex to "
+                "write to it; Plex stays read-only.",
                 self._with_agent(self.NETWORK),
             )
         ).capability()
@@ -1449,7 +1449,7 @@ class TestARefusalNamesTheContainerItIsAbout:
             "config folder from a local disk of the Plex machine (in Docker, mount it from one); Plex stays read-only."
         )
         # The refusal the agent exists to make unnecessary must not be the advice it gives.
-        assert "The app must run on the same machine as Plex" not in report.message
+        assert "This app must run on the same machine as Plex" not in report.message
 
     def test_a_filesystem_the_agent_cant_place_names_the_agent_too(self):
         report = self._publisher_told(

@@ -119,3 +119,19 @@ def test_control_character_cannot_repair_an_invalid_backslash_escape():
     raw = raw.replace("\x16", "\\\x16")
     with pytest.raises(PublishError):
         decode_extra_data(raw)
+
+
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        ('{"ma:samplingRate":48000}', "Plex extra_data holds a non-text value"),
+        ('{"ma:title":"a \x16"}', "Plex extra_data title cannot be read losslessly"),
+        ("b=1&a=2", "Plex extra_data is in a form this app doesn't know"),
+    ],
+    ids=["non-text", "title-without-its-mirror", "unknown-form"],
+)
+def test_a_refusal_names_no_feature(raw, message):
+    """Loudness and voice activity read the same data and pass the refusal on as it is."""
+    with pytest.raises(PublishError) as caught:
+        decode_extra_data(raw)
+    assert str(caught.value) == message

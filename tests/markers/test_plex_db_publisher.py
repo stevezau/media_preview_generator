@@ -1364,7 +1364,12 @@ class TestCapabilityDetails:
         _make_db(folder)
         pub = _publisher(tmp_path, folder, fs="cifs")
         report = pub.capability()
-        assert report.state is Capability.NEEDS_LOCAL_DB and "network share (cifs)" in report.message
+        assert report.state is Capability.NEEDS_LOCAL_DB
+        # Loudness, voice activity and chapter thumbnails show the same sentence, so it names no feature.
+        assert report.message == (
+            "Plex's database is on a network share (cifs). This app must run on the same machine as Plex to write to "
+            "it; Plex stays read-only."
+        )
         assert report.details["fs_type"] == "cifs"
         pub._server.get_server_status.assert_not_called()
 
