@@ -686,10 +686,17 @@ class TestColdPluginCacheProbe:
 
         assert server._media_preview_bridge_installed is True
 
-    def test_cold_cache_probe_failure_returns_false(self, jellyfin_server_stub):
-        """A transport error must not fail the dispatch: it runs without Mode A."""
-        with patch.object(JellyfinServer, "_request", side_effect=RuntimeError("boom")):
+    @pytest.mark.parametrize(
+        "ping",
+        [{"side_effect": RuntimeError("boom")}, {"return_value": MagicMock(status_code=503)}],
+        ids=["transport-error", "503"],
+    )
+    def test_an_unanswered_probe_is_false_and_not_kept(self, jellyfin_server_stub, ping):
+        """No answer must not fail the dispatch: it runs without Mode A, and nothing is learned about the plugin."""
+        with patch.object(JellyfinServer, "_request", **ping):
             assert _jellyfin_plugin_cached_installed(jellyfin_server_stub) is False
+
+        assert jellyfin_server_stub._media_preview_bridge_installed is None
 
     def test_cold_cache_plugin_ping_returns_404(self, jellyfin_server_stub):
         """A 404 means no plugin: that answer is kept, so later dispatches don't ask again."""
@@ -708,7 +715,7 @@ class TestColdPluginCacheProbe:
 
 
 class TestPluginResolvePath404FallsThroughToBase:
-    """When the plugin's ResolvePath endpoint returns 404 or 500, the
+    """When the plugin's ResolvePath endpoint returns 404, the
     Jellyfin subclass must fall through to the base-class resolver
     (Pass 0/1/2). This was observed live during end-to-end testing —
     the installed plugin had Ping but not ResolvePath on 10.11.0.0.
