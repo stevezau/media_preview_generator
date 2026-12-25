@@ -317,13 +317,8 @@ UNCONFIRMED_OPENING_REASON = (
     " episodes need to confirm it"
 )
 # A short opening decided by the season's other episodes (:func:`_season_confirms`); the reason starts with this, so it
-# stays confirmed when they are deleted or can't be read (``audio.season``). The second is how builds that only counted
-# listings stored it.
+# stays confirmed when they are deleted or can't be read (``audio.season``).
 SEASON_CONFIRMED_REASON = "two other episodes of the season confirm the opening"
-SEASON_CONFIRMED_REASONS = (
-    SEASON_CONFIRMED_REASON,
-    "confirmed by IntroDB or TheIntroDB on two other episodes of the season",
-)
 # A short opening decided by a listing that runs on past it (``LISTED_PAST_OPENING_MS``).
 LISTED_PAST_REASON = "IntroDB or TheIntroDB lists an opening that runs on a few seconds past the one season audio found"
 # A short opening decided by its own frames (``Candidate.shows_name``).

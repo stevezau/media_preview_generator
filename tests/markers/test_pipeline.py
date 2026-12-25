@@ -4495,16 +4495,6 @@ class TestSeasonOpenings:
         found = 10_900 if later == "season-audio-finds-another-end" else 16_000
         assert self._decided(store, media, sources, found).markers == (first.markers if stays else ())
 
-    @pytest.mark.parametrize(
-        "told", [SEASON_CONFIRMED_REASON, "confirmed by IntroDB or TheIntroDB on two other episodes of the season"]
-    )
-    def test_it_stays_however_an_earlier_build_worded_it(self, store, media, told):
-        self._store(store, media, season_audio=16_000)
-        intro = (Marker(T.INTRO, 0, 16_000, ("season_audio",)),)
-        before = decide.TypeDecision(T.INTRO, DecisionStatus.DECIDED, intro, None, f"{told}; single source")
-        store.save_decisions(store.get_file(media).id, {T.INTRO: before}, settings_fingerprint="f")
-        assert self._decided(store, media).markers == intro
-
     def test_a_logo_an_older_version_published_never_counts_as_confirmed(self, store, media):
         self._store(store, media, season_audio=16_000)
         old = decide.TypeDecision(

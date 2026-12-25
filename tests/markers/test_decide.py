@@ -21,7 +21,6 @@ from media_preview_generator.markers.decide import (
     NAME_SHOWN_REASON,
     PLAYS_LATER_REASON,
     SEASON_CONFIRMED_REASON,
-    SEASON_CONFIRMED_REASONS,
     SHARED_PART_REASON,
     TEXT_CHECKS_CHAPTER_REASON,
     TEXT_OVER_CHAPTER_REASON,
@@ -2048,7 +2047,7 @@ class TestShortOpeningAtTheFileStart:
 
     def test_no_reason_that_is_read_back_starts_with_another(self):
         """What the season told is found again by how the stored reason starts."""
-        read_back = (*SEASON_CONFIRMED_REASONS, PLAYS_LATER_REASON, HEARD_OPENING_REASON, COPIED_OPENING_REASON)
+        read_back = (SEASON_CONFIRMED_REASON, PLAYS_LATER_REASON, HEARD_OPENING_REASON, COPIED_OPENING_REASON)
         assert not [(a, b) for a in read_back for b in read_back if a is not b and a.startswith(b)]
 
     def test_a_copied_opening_no_other_episode_sounds_like_confirms_nothing(self):
