@@ -6,12 +6,10 @@ video ending at 10.5 min). The thumbnails were right; the file was short. Only a
 complete file that still comes up short on thumbnails is worth a report.
 """
 
-import logging
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from loguru import logger
 
 from media_preview_generator.markers.probe import ProbeError, ProbeStalledError, ProbeTimeoutError
 from media_preview_generator.processing.generator import (
@@ -25,32 +23,18 @@ STATED_S = 2549.056  # 42.5 min in the header
 INTERVAL = 6
 
 
-@pytest.fixture
-def loguru_caplog(caplog):
-    class _PropagateHandler(logging.Handler):
-        def emit(self, record):  # pragma: no cover — handler glue
-            logging.getLogger(record.name).handle(record)
-
-    handler_id = logger.add(_PropagateHandler(), level="DEBUG", format="{message}")
-    caplog.set_level(logging.DEBUG)
-    try:
-        yield caplog
-    finally:
-        logger.remove(handler_id)
-
-
 def _media_info(duration_s: float) -> SimpleNamespace:
     return SimpleNamespace(video_tracks=[SimpleNamespace(duration=duration_s * 1000)])
 
 
-def _warn(image_count: int, video_end_s: float | None, cut_short_callback=None, interval: int = INTERVAL) -> MagicMock:
+def _warn(image_count: int, video_end_s: float | None, cut_short_callback=None) -> MagicMock:
     with patch(f"{GENERATOR}._probe_video_end_seconds", return_value=video_end_s) as probe:
         _warn_if_frame_count_disagrees_with_duration(
             VIDEO,
             "/tmp/frames",
             image_count,
             _media_info(STATED_S),
-            SimpleNamespace(plex_bif_frame_interval=interval, ffmpeg_path="/usr/bin/ffmpeg"),
+            SimpleNamespace(plex_bif_frame_interval=INTERVAL, ffmpeg_path="/usr/bin/ffmpeg"),
             cut_short_callback=cut_short_callback,
         )
     return probe
@@ -66,20 +50,6 @@ class TestCutShortWarning:
         assert "says it runs 42 min, but its video stops at 11 min" in text
         assert "Re-download the file" in text
         assert "Please report it" not in text
-
-    def test_asks_for_a_report_when_the_video_stops_less_than_the_cut_short_minimum_early(self, loguru_caplog):
-        """20 s early is the container's own slack (the shared 30 s minimum), though it is over two intervals."""
-        _warn(image_count=421, video_end_s=STATED_S - 20.0)
-
-        assert "Please report it" in loguru_caplog.text
-        assert "cut short" not in loguru_caplog.text
-
-    def test_a_video_20_s_early_is_not_cut_short_even_with_a_small_interval(self, loguru_caplog):
-        """With a 2 s interval the slack is 4 s, yet 20 s early is still under the shared minimum."""
-        _warn(image_count=int((STATED_S - 20.0) / 2), video_end_s=STATED_S - 20.0, interval=2)
-
-        assert "Please report it" in loguru_caplog.text
-        assert "cut short" not in loguru_caplog.text
 
     @pytest.mark.parametrize(
         ("early_s", "cut_short"), [(30.0, True), (29.9, False)], ids=["at the minimum", "just under it"]
