@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ..processing.types import ProcessableItem
+from ..utils import _fsync_dir
 
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 
@@ -147,11 +148,7 @@ def write_checkpoint(config_dir: str | Path, job_id: str, snapshot: dict, *, boo
             os.fsync(output.fileno())
         os.replace(temporary, directory / reference)
         temporary = None
-        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        _fsync_dir(str(directory))
     finally:
         if temporary is not None:
             Path(temporary).unlink(missing_ok=True)
