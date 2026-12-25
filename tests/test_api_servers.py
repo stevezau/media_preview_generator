@@ -2265,6 +2265,12 @@ class TestDisabledServerGates:
         self._assert_disabled_envelope(response)
         assert probe_spy.calls == []
 
+    def test_trickplay_options_short_circuits_when_disabled(self, client, auth_headers, probe_spy):
+        self._seed_disabled_jellyfin()
+        response = client.post("/api/servers/jf-paused/trickplay-options", headers=auth_headers, json={})
+        self._assert_disabled_envelope(response)
+        assert probe_spy.calls == []
+
     def test_trickplay_fix_all_short_circuits_when_disabled(self, client, auth_headers, probe_spy):
         self._seed_disabled_jellyfin()
         response = client.post(
@@ -2559,3 +2565,53 @@ class TestPreviewsReadinessMarkerRows:
         assert [c["id"] for c in markers["checks"]] == ["markers_off"]
         assert markers["checks"][0]["severity"] == "recommended"
         assert markers["checks"][0]["ok"] is True
+
+
+class TestTrickplayOptionsRoute:
+    """The tile-settings fix changes Jellyfin's server-wide tile settings and no library."""
+
+    @staticmethod
+    def _seed(server_type: str) -> None:
+        _seed_media_servers(
+            [
+                {
+                    "id": "s-1",
+                    "type": server_type,
+                    "name": "S",
+                    "enabled": True,
+                    "url": "http://server:8096",
+                    "auth": {"method": "api_key", "api_key": "k", "token": "t"},
+                }
+            ]
+        )
+
+    def test_writes_the_server_configuration_and_no_library_options(self, client, auth_headers, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from media_preview_generator.servers.jellyfin import JellyfinServer
+
+        self._seed("jellyfin")
+        calls: list[tuple[str, str]] = []
+
+        def fake_request(self, method, path, **kwargs):
+            calls.append((method, path))
+            response = MagicMock(status_code=204)
+            response.json.return_value = {"TrickplayOptions": {"TileWidth": 8}}
+            return response
+
+        monkeypatch.setattr(JellyfinServer, "_request", fake_request)
+
+        response = client.post("/api/servers/s-1/trickplay-options", headers=auth_headers, json={})
+
+        assert response.status_code == 200
+        assert response.get_json()["ok"] is True
+        assert calls == [("GET", "/System/Configuration"), ("POST", "/System/Configuration")]
+
+    @pytest.mark.parametrize("server_type", ["plex", "emby"])
+    def test_other_server_types_are_refused(self, client, auth_headers, server_type):
+        self._seed(server_type)
+
+        response = client.post("/api/servers/s-1/trickplay-options", headers=auth_headers, json={})
+
+        assert response.status_code == 400
+        assert response.get_json()["error"] == "trickplay-options is Jellyfin-only"

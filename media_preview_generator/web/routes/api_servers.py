@@ -1317,17 +1317,32 @@ def jellyfin_trickplay_fix_all(server_id: str):
     if not isinstance(install_plugin, bool):
         return jsonify({"ok": False, "error": "install_plugin must be true or false"}), 400
 
-    target, cfg, refused = _enabled_target(server_id)
+    return _jellyfin_action(
+        server_id, "trickplay-fix-all", lambda live: live.trickplay_fix_all(install_plugin=install_plugin)
+    )
+
+
+@api.route("/servers/<server_id>/trickplay-options", methods=["POST"])
+@setup_or_auth_required
+def jellyfin_trickplay_options(server_id: str):
+    """Set Jellyfin's server-wide trickplay tile settings to the ones this app writes, and nothing else.
+
+    Returns ``{"ok": bool, "error": str, "before": {...}, "after": {...}}``.
+    """
+    return _jellyfin_action(server_id, "trickplay-options", lambda live: live.sync_trickplay_options())
+
+
+def _jellyfin_action(server_id: str, route: str, call: Callable[[Any], Any]):
+    """Answer a route that only an enabled Jellyfin server has, with what ``call`` on its client returns."""
+    _, cfg, refused = _enabled_target(server_id)
     if refused is not None:
         return refused
 
     if cfg.type is not ServerType.JELLYFIN:
-        return jsonify({"ok": False, "error": "trickplay-fix-all is Jellyfin-only"}), 400
+        return jsonify({"ok": False, "error": f"{route} is Jellyfin-only"}), 400
 
     live = _instantiate_for_probe(cfg)
-    result, failed = _server_action(
-        cfg, "Trickplay fix-all", lambda: live.trickplay_fix_all(install_plugin=install_plugin)
-    )
+    result, failed = _server_action(cfg, route, lambda: call(live))
     return failed or jsonify(result)
 
 

@@ -300,6 +300,7 @@ class TestSecretsAreMasked:
             ("jellyfin", "post", "install-plugin", "install_plugin"),
             ("jellyfin", "post", "uninstall-plugin", "uninstall_plugin"),
             ("jellyfin", "post", "trickplay-fix-all", "trickplay_fix_all"),
+            ("jellyfin", "post", "trickplay-options", "sync_trickplay_options"),
             ("emby", "post", "refresh-libraries", "list_libraries"),
         ],
     )
