@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
+from media_preview_generator.output import BifBundle, JellyfinTrickplayAdapter
 from media_preview_generator.servers import (
     JellyfinServer,
     Library,
@@ -2305,6 +2306,32 @@ class TestOffMediaServerConfig:
         with patch.object(JellyfinServer, "_request", return_value=resp):
             jelly.check_plugin_installed()
         assert jelly.offmedia_trickplay_root is None
+
+
+class TestRefusedTrickplayRoot:
+    """A trickplay folder outside Jellyfin's config folder is refused, never swapped for the default."""
+
+    def test_the_publisher_refuses_it_and_setup_health_says_so(self, tmp_path, fake_jellyfin):
+        cfg_dir = tmp_path / "jellyfin-config"
+        (cfg_dir / "data").mkdir(parents=True)
+        output = {"save_with_media": False, "jellyfin_config_folder": str(cfg_dir)}
+        jelly = JellyfinServer(_jelly_config(output=output))
+        answers = fake_jellyfin(
+            plugin_version="10.11.0.3",
+            trickplay_root="../elsewhere",
+            folders=[_folder({"SaveTrickplayWithMedia": False}, kind="movies")],
+        )
+        bundle = BifBundle.for_lookup("/m/Foo.mkv")
+        adapter = JellyfinTrickplayAdapter(save_with_media=False, jellyfin_config_folder=str(cfg_dir))
+
+        with patch.object(JellyfinServer, "_request", side_effect=answers):
+            payload = jelly.previews_readiness()
+            with pytest.raises(ValueError, match="trickplay folder"):
+                adapter.compute_output_paths(bundle, jelly, "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d")
+
+        [check] = [c for s in payload["sections"] for c in s["checks"] if c["id"] == "config_folder_writable"]
+        assert (check["ok"], check["severity"], check["current"]) == (False, "critical", "wrong trickplay folder")
+        assert "'../elsewhere'" in check["reason"]
 
 
 class TestOffMediaReadiness:

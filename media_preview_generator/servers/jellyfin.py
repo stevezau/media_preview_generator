@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import threading
 import time
 import urllib.parse
@@ -66,22 +65,6 @@ _NO_PLUGIN_PICKUP = (
     "All other previews wait for Jellyfin's daily Generate Trickplay Images task (3 AM by default), and never "
     "appear if that task has no schedule."
 )
-
-
-def _safe_trickplay_root(reported: str) -> str | None:
-    """The plugin's trickplay folder as a path inside Jellyfin's config folder.
-
-    Args:
-        reported: The folder as the plugin sent it; a Windows Jellyfin writes it with backslashes.
-
-    Returns:
-        The folder with forward slashes, or None when it is empty, absolute, has a drive letter or leaves the folder
-        with "..": tiles are written under it.
-    """
-    root = reported.strip().replace("\\", "/").rstrip("/")
-    if not root or root.startswith("/") or re.match(r"[A-Za-z]:", root) or ".." in root.split("/"):
-        return None
-    return root
 
 
 def _plugin_error(response: requests.Response) -> str | None:
@@ -165,14 +148,16 @@ class JellyfinServer(EmbyishHealthClient):
 
     @property
     def offmedia_trickplay_root(self) -> str | None:
-        """Plugin-reported off-media trickplay root, relative to the config dir.
+        """Plugin-reported off-media trickplay root, as the plugin sent it.
 
         Read by :class:`JellyfinTrickplayAdapter` in off-media mode so the
         on-disk location tracks the running server even if a future Jellyfin
         version moves it. Off-media, reading it asks the plugin first, so a
         publish that already knows its item id uses the same folder as any
-        other. ``None`` when the plugin gave no answer or no usable folder —
-        the adapter then uses its built-in ``data/trickplay`` default.
+        other. ``None`` when the plugin gave no answer or named no folder —
+        the adapter then uses its built-in ``data/trickplay`` default. It is
+        another machine's text: :func:`normalize_trickplay_root` checks it
+        before anything is written.
         """
         if self._off_media():
             self.plugin_installed()
@@ -561,15 +546,10 @@ class JellyfinServer(EmbyishHealthClient):
             self._media_preview_bridge_installed = installed
             # The off-media trickplay root the plugin reports (10.11.0.3+). Older plugins omit it → stays None and
             # the adapter uses its built-in default.
-            reported = str(payload.get("trickplayRoot") or "")
-            self._offmedia_trickplay_root = _safe_trickplay_root(reported)
-            if reported.strip() and self._offmedia_trickplay_root is None:
-                logger.warning(
-                    "[{}] Ignoring the trickplay folder Jellyfin reported, {!r}: it isn't a folder inside the "
-                    "Jellyfin config folder. Using the default, data/trickplay.",
-                    self.name,
-                    reported,
-                )
+            # Kept as sent: the publisher checks it before writing, and refuses a folder outside the config folder
+            # instead of writing somewhere Jellyfin never looks.
+            reported = str(payload.get("trickplayRoot") or "").strip()
+            self._offmedia_trickplay_root = reported or None
             return {
                 "installed": installed,
                 "version": str(payload.get("version") or ""),
@@ -1694,12 +1674,22 @@ class JellyfinServer(EmbyishHealthClient):
             from ..output.jellyfin_trickplay import (
                 jellyfin_config_data_marker,
                 looks_like_jellyfin_config_dir,
+                normalize_trickplay_root,
             )
 
             _root = self.offmedia_trickplay_root or "data/trickplay"
+            refused_root = ""
+            try:
+                normalize_trickplay_root(_root)
+            except ValueError as exc:
+                refused_root = f"{exc}, so this app writes no previews for this server."
             data_marker = jellyfin_config_data_marker(_root)
             looks_like_jellyfin = looks_like_jellyfin_config_dir(config_folder, _root)
-            if not exists:
+            if refused_root:
+                folder_ok = False
+                folder_current = "wrong trickplay folder"
+                folder_reason = refused_root
+            elif not exists:
                 folder_ok = False
                 folder_current = "missing"
                 folder_reason = (
