@@ -139,6 +139,19 @@ def test_status_bad_body_is_400(authed_client, servers, body):
     assert resp.get_json()["error"]
 
 
+def test_status_with_an_unusable_markers_db_answers_503_with_what_to_do(authed_client, servers, film, monkeypatch):
+    from media_preview_generator.markers import store as store_mod
+
+    def refuse():
+        raise store_mod.MarkerStoreUnavailable("markers.db is damaged. Put a backup back.")
+
+    monkeypatch.setattr(store_mod, "get_marker_store", refuse)
+
+    resp = authed_client.post("/api/inspector/status", json={"paths": [film]})
+
+    assert (resp.status_code, resp.get_json()) == (503, {"error": "markers.db is damaged. Put a backup back."})
+
+
 def test_status_accepts_30_paths(authed_client, servers, media):
     paths = [str(media / "other" / f"{i}.mkv") for i in range(30)]
 
@@ -547,6 +560,17 @@ def test_frames_for_a_file_no_one_knows_is_404(authed_client, servers, film, exa
     assert resp.status_code == 404
     assert calls == [{"server_id": "emby-1", "path": film, "library_ids": ["m"]}]
     assert exact[0] == []
+
+
+def test_frames_are_read_from_every_video_type_the_app_processes(authed_client, servers, media, exact, emby_lookups):
+    disc = media / "movies" / "Film (2020) {tmdb-1}" / "Disc.M2TS"
+    disc.write_bytes(b"film")
+    _known(str(disc))
+
+    resp = authed_client.get("/api/inspector/frames", query_string={"path": str(disc)})
+
+    assert resp.status_code == 200
+    assert [call["path"] for call in exact[0]] == [str(disc)]
 
 
 def test_frames_for_a_file_markers_db_has(authed_client, servers, film, exact, emby_lookups):

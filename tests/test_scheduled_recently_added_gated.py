@@ -145,18 +145,18 @@ class TestStartRecentlyAddedJobAsync:
         assert scans[0]["follow_up_kinds"] == ["loudness"] and scans[0]["make_previews"] is False
 
     def test_a_waiting_scan_is_only_reused_for_the_same_kinds(self, app):
-        from media_preview_generator.web.routes.job_runner import _create_recently_added_job
+        from media_preview_generator.web.routes.job_runner import _start_recently_added_job_async
 
         with patch("media_preview_generator.web.routes.job_runner._start_job_async"):
-            first = _create_recently_added_job(
+            first = _start_recently_added_job_async(
                 schedule_id="sched-1", server_id=None, library_ids=None, lookback_hours=1.0, library_name="x",
                 follow_up_kinds=["loudness"], make_previews=False,
             )  # fmt: skip
-            same = _create_recently_added_job(
+            same = _start_recently_added_job_async(
                 schedule_id="sched-1", server_id=None, library_ids=None, lookback_hours=1.0, library_name="x",
                 follow_up_kinds=["loudness"], make_previews=False,
             )  # fmt: skip
-            other = _create_recently_added_job(
+            other = _start_recently_added_job_async(
                 schedule_id="sched-1", server_id=None, library_ids=None, lookback_hours=1.0, library_name="x",
             )  # fmt: skip
 

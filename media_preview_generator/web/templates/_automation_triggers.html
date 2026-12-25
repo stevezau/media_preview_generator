@@ -330,7 +330,7 @@
                         <template id="infoWebhookSecretTpl">
     <p>Used by Sonarr/Radarr/Emby/Jellyfin/Custom webhooks and embedded in the Plex Direct webhook URL
         (Servers &rarr; your Plex card &rarr; Webhook &amp; Scanner).</p>
-    <p>Leave empty to use the access token instead.</p>
+    <p>Without a secret, senders use the access token. <strong>Remove secret</strong> goes back to that.</p>
     <p>Changing the secret re-registers any Plex Direct webhook at once. Update the other senders yourself.</p>
 </template>
                     </div>
@@ -346,6 +346,9 @@
                         </button>
                         <button class="btn btn-sm btn-outline-secondary" type="button" id="webhookSecretGenerate" onclick="generateSecret()" disabled>
                             <i class="bi bi-magic me-1"></i>Generate
+                        </button>
+                        <button class="btn btn-sm btn-outline-danger" type="button" id="webhookSecretRemove" onclick="removeWebhookSecret()" disabled>
+                            <i class="bi bi-trash me-1"></i>Remove secret
                         </button>
                     </div>
                 </div>
@@ -426,7 +429,7 @@ document.addEventListener('DOMContentLoaded', function() {
         _syncWebhookHeaderPill();
     });
     const secret = document.getElementById('webhookSecret');
-    secret.addEventListener('input', _syncWebhookSecretSave);
+    secret.addEventListener('input', _syncWebhookSecretButtons);
     secret.addEventListener('keydown', function(event) {
         if (event.key === 'Enter') document.getElementById('webhookSecretSave').click();
     });
@@ -475,6 +478,7 @@ async function loadWebhookSettings() {
         } else if (data.webhook_secret === '****') {
             document.getElementById('webhookSecret').placeholder = 'Secret configured (hidden)';
         }
+        _syncWebhookSecretButtons();
 
         try {
             if (window._triggersScrollSpy) window._triggersScrollSpy.refresh();
@@ -496,9 +500,10 @@ async function saveWebhookSettings() {
 
 // The secret has its own save: every change of it locks out senders using the old one, so a half-typed value must
 // never go live.
-function _syncWebhookSecretSave() {
+function _syncWebhookSecretButtons() {
     const value = document.getElementById('webhookSecret').value;
     document.getElementById('webhookSecretSave').disabled = !value || value === _webhookSecret;
+    document.getElementById('webhookSecretRemove').disabled = !_webhookSecret;
 }
 
 async function _mayReplaceWebhookSecret() {
@@ -519,12 +524,35 @@ async function _storeWebhookSecret(secret) {
         return;
     }
     _webhookSecret = secret;
-    const reregistered = (result && result.plex_webhooks_reregistered) || [];
+    _syncWebhookSecretButtons();
+    _reportReregistered(result, 'Webhook secret saved.', 'the new secret');
+}
+
+function _reportReregistered(result, savedText, nowUsing) { = (result && result.plex_webhooks_reregistered) || [];
     if (reregistered.length) {
-        showToast('Plex webhook updated', 'Re-registered on plex.tv with the new secret: ' + reregistered.join(', ') + '.', 'info');
+        showToast('Plex webhook updated', 'Re-registered on plex.tv with ' + nowUsing + ': ' + reregistered.join(', ') + '.', 'info');
     } else {
-        showToast('Saved', 'Webhook secret saved.', 'success');
+        showToast('Saved', savedText, 'success');
     }
+}
+
+async function removeWebhookSecret() {
+    const sure = await window.appConfirm('Senders using the secret stop working until you give them the access token.',
+        { title: 'Remove the webhook secret', confirmText: 'Remove secret' });
+    if (!sure) return;
+    let result;
+    try {
+        result = await apiPost('/api/settings', { webhook_secret: null });
+    } catch (e) {
+        showFailure('remove the webhook secret', e);
+        return;
+    }
+    _webhookSecret = '';
+    const input = document.getElementById('webhookSecret');
+    input.value = '';
+    input.placeholder = 'Optional';
+    _syncWebhookSecretButtons();
+    _reportReregistered(result, 'Webhook secret removed.', 'the access token');
 }
 
 async function saveWebhookSecret() {

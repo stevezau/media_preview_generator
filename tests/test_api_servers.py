@@ -674,8 +674,20 @@ class TestCreateServerStoresNoFrameInterval:
         assert "frame_interval" not in created["output"]
 
 
+def _off_media_entry(output: dict) -> dict:
+    return {
+        "id": "j1",
+        "type": "jellyfin",
+        "name": "Jelly",
+        "enabled": True,
+        "url": "http://jellyfin",
+        "auth": {"api_key": "k"},
+        "output": dict(output),
+    }
+
+
 class TestUpdateServer:
-    def test_jellyfin_off_media_output_keys_round_trip(self, client, auth_headers):
+    def test_jellyfin_off_media_output_keys_round_trip(self, client, auth_headers, tmp_path):
         """The off-media UI writes ``output.save_with_media`` +
         ``output.jellyfin_config_folder``; both must survive a PUT and land in
         settings.json. Guards against a future whitelist silently dropping them."""
@@ -692,6 +704,7 @@ class TestUpdateServer:
                 }
             ]
         )
+        (tmp_path / "data").mkdir()
         response = client.put(
             "/api/servers/j1",
             headers=auth_headers,
@@ -699,15 +712,49 @@ class TestUpdateServer:
                 "output": {
                     "width": 320,
                     "save_with_media": False,
-                    "jellyfin_config_folder": "/jellyfin-config",
+                    "jellyfin_config_folder": str(tmp_path),
                 }
             },
         )
         assert response.status_code == 200
         servers = get_settings_manager().get("media_servers")
         assert servers[0]["output"]["save_with_media"] is False
-        assert servers[0]["output"]["jellyfin_config_folder"] == "/jellyfin-config"
+        assert servers[0]["output"]["jellyfin_config_folder"] == str(tmp_path)
         assert servers[0]["output"]["width"] == 320
+
+    @pytest.mark.parametrize(
+        ("folder", "expected"),
+        [
+            ("missing", "Folder not found"),
+            ("empty", "doesn't look like Jellyfin's config folder"),
+            ("relative/path", "Invalid path"),
+        ],
+    )
+    def test_a_wrong_off_media_folder_is_refused_and_not_saved(self, client, auth_headers, tmp_path, folder, expected):
+        (tmp_path / "empty").mkdir()
+        stored = {"width": 320}
+        _seed_media_servers([_off_media_entry(stored)])
+        value = folder if "/" in folder else str(tmp_path / folder)
+
+        response = client.put(
+            "/api/servers/j1",
+            headers=auth_headers,
+            json={"output": {"save_with_media": False, "jellyfin_config_folder": value}},
+        )
+
+        assert response.status_code == 400
+        assert expected in response.get_json()["error"]
+        assert get_settings_manager().get("media_servers")[0]["output"] == stored
+
+    def test_an_edit_that_leaves_the_off_media_folder_alone_saves_while_its_mount_is_missing(
+        self, client, auth_headers
+    ):
+        stored = {"width": 320, "save_with_media": False, "jellyfin_config_folder": "/not-mounted"}
+        _seed_media_servers([_off_media_entry(stored)])
+
+        response = client.put("/api/servers/j1", headers=auth_headers, json={"name": "Renamed", "output": stored})
+
+        assert response.status_code == 200, response.get_json()
 
     def test_renames_server(self, client, auth_headers):
         _seed_media_servers(

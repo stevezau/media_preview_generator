@@ -228,7 +228,6 @@ def test_retry_head_chain_update_keeps_original_event_order(lifecycle, head_noti
     head = removed if head_notice == "delete" else incoming
     original = head.created_at
     lifecycle.manager.upsert_retry_chain_job(
-        canonical_path=path,
         basename="reimported-head",
         attempt=1,
         max_attempts=5,

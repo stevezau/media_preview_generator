@@ -114,9 +114,9 @@ def _quiet_hours_recompute_and_apply(*, drain: bool = True) -> None:
             # paths do — otherwise jobs revived PENDING-while-paused at boot
             # (pause now survives restarts) sit forever when a quiet window
             # ends, since flipping the flag alone dispatches nothing.
-            from .routes.job_runner import resume_running_and_drain_pending
+            from .routes.job_runner import start_pending_jobs
 
-            resume_running_and_drain_pending()
+            start_pending_jobs()
             logger.info("Pause schedule ended: processing resumed")
     except Exception:
         logger.exception("Quiet-hours recompute hit an unexpected error")

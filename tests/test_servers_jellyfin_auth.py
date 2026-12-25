@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from media_preview_generator.servers._mediabrowser_auth import _AUTH_DEVICE_ID, mediabrowser_authorization_header
 from media_preview_generator.servers.jellyfin_auth import (
     QuickConnectInitiation,
@@ -263,3 +265,32 @@ class TestExchangeQuickConnect:
         assert not result.ok
         post.assert_not_called()
         assert "secret" in result.message.lower(), f"missing-secret error must mention 'secret', got {result.message!r}"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: authenticate_jellyfin_with_password(base_url="http://jf", username="u", password="p").message,
+        lambda: initiate_quick_connect(base_url="http://jf")[1],
+        lambda: poll_quick_connect(base_url="http://jf", secret="s")[1],
+        lambda: exchange_quick_connect(base_url="http://jf", secret="s").message,
+    ],
+    ids=["password", "initiate", "poll", "exchange"],
+)
+def test_an_address_requests_rejects_with_a_value_error_is_reported_not_raised(call):
+    error = ValueError("label empty or too long")
+    with (
+        patch("media_preview_generator.servers._mediabrowser_auth.requests.post", side_effect=error),
+        patch("media_preview_generator.servers.jellyfin_auth.requests.get", side_effect=error),
+    ):
+        assert "label empty or too long" in call()
+
+
+def test_exchange_with_a_user_that_is_not_an_object_still_signs_in():
+    with patch("media_preview_generator.servers.jellyfin_auth.requests.post") as post:
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"AccessToken": "t", "User": ["x"]}
+        post.return_value = response
+        result = exchange_quick_connect(base_url="http://jf", secret="s")
+
+    assert (result.ok, result.user_id) == (True, None)

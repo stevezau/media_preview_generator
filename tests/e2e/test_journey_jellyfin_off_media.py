@@ -19,6 +19,7 @@ UI -> PUT -> disk wiring.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
@@ -62,10 +63,14 @@ class TestJellyfinOffMediaToggleSaves:
         self,
         shared_backend_page,
         shared_backend_app: tuple[str, str],
+        tmp_path: Path,
     ) -> None:
         """Media-adjacent Jellyfin -> toggle off-media -> field reveals ->
         save -> save_with_media=false + jellyfin_config_folder persist to disk."""
         app_url, config_dir = shared_backend_app
+        # Save refuses a folder that doesn't look like Jellyfin's config folder.
+        (tmp_path / "data").mkdir()
+        jellyfin_folder = str(tmp_path)
 
         shared_backend_page.goto(f"{app_url}/servers")
         shared_backend_page.wait_for_load_state("domcontentloaded")
@@ -87,7 +92,7 @@ class TestJellyfinOffMediaToggleSaves:
         toggle.check()
         expect(config_group).to_be_visible(timeout=5000)
 
-        shared_backend_page.locator("#editJellyfinConfigFolder").fill("/tmp")
+        shared_backend_page.locator("#editJellyfinConfigFolder").fill(jellyfin_folder)
         shared_backend_page.locator("#editServerSave").click()
 
         try:
@@ -101,7 +106,7 @@ class TestJellyfinOffMediaToggleSaves:
         assert resp.ok, f"GET failed: {resp.status_code}"
         out = resp.json().get("output") or {}
         assert out.get("save_with_media") is False, f"save_with_media did not persist via API: output={out!r}"
-        assert out.get("jellyfin_config_folder") == "/tmp", (
+        assert out.get("jellyfin_config_folder") == jellyfin_folder, (
             f"jellyfin_config_folder did not persist via API: output={out!r}"
         )
 
@@ -117,7 +122,9 @@ class TestJellyfinOffMediaToggleSaves:
         assert disk_out.get("save_with_media") is False, (
             f"On-disk save_with_media wrong: {disk_out!r} — PUT did not flush to disk."
         )
-        assert disk_out.get("jellyfin_config_folder") == "/tmp", f"On-disk jellyfin_config_folder wrong: {disk_out!r}."
+        assert disk_out.get("jellyfin_config_folder") == jellyfin_folder, (
+            f"On-disk jellyfin_config_folder wrong: {disk_out!r}."
+        )
 
 
 @pytest.mark.e2e

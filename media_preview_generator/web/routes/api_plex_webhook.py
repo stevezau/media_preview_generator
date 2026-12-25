@@ -4,13 +4,6 @@ Hosts the three ``/settings/plex_webhook/*`` endpoints used by the
 Plex Direct Webhook panel to register, unregister and check the inbound
 webhook URL on plex.tv.
 
-Split out of ``api_settings.py`` because Plex-account-side webhook
-registration is a self-contained concern (its own helper cluster, its
-own ``plex_webhook_registration`` collaborator, its own per-server token
-resolver) and was 380+ LOC sitting in the middle of the generic
-settings file. Moving it into its own module makes the settings file
-focus on app settings instead of vendor-account state.
-
 The actual *receiving* end of the webhook (POST handlers that consume
 the events Plex fires) lives in :mod:`media_preview_generator.web.webhooks`
 and :mod:`media_preview_generator.web.webhook_router` — this module only
@@ -18,6 +11,7 @@ manages the registration metadata that tells Plex where to send them.
 """
 
 import secrets
+from collections.abc import Iterable
 from typing import Any
 from urllib.parse import urlparse, urlunparse
 
@@ -95,16 +89,29 @@ def stored_webhook_url(server_entry: dict | None) -> str:
     return str((server_entry.get("output") or {}).get("webhook_public_url") or "").strip()
 
 
-def listed_in_plex(token: str, *urls: str) -> bool:
-    """Whether plex.tv lists a webhook at any of these URLs, query strings aside.
+def other_webhook_urls(server_entry: dict | None) -> list[str]:
+    """The webhook URLs the other Plex servers store: the ones an action on this server leaves on plex.tv."""
+    from ..settings_manager import get_settings_manager
+
+    own_id = server_entry.get("id") if server_entry else None
+    return [
+        stored_webhook_url(other)
+        for other in get_settings_manager().get("media_servers") or []
+        if isinstance(other, dict) and (other.get("type") or "").lower() == "plex" and other.get("id") != own_id
+    ]
+
+
+def listed_in_plex(token: str, *urls: str, keep: Iterable[str]) -> bool:
+    """Whether plex.tv lists a webhook at one of these URLs, or an older one of this server's (``app_webhooks``).
 
     Raises:
         PlexWebhookError: plex.tv couldn't be asked, so nothing is known either way.
     """
     from .. import plex_webhook_registration as pwh
 
-    wanted = {pwh._base_url(url) for url in urls if url}
-    return any(pwh._base_url(url) in wanted for url in pwh.list_webhooks(token))
+    registered = pwh.list_webhooks(token)
+    wanted = {pwh.base_url(url) for url in urls if url}
+    return any(pwh.base_url(url) in wanted for url in registered) or bool(pwh.app_webhooks(registered, urls, keep=keep))
 
 
 def _persist_server_webhook_url(server_entry: dict | None, public_url: str) -> None:
@@ -125,38 +132,6 @@ def _persist_server_webhook_url(server_entry: dict | None, public_url: str) -> N
                 media_servers[i] = entry
                 break
         settings.update({"media_servers": media_servers})
-
-
-def _remove_replaced_webhook(token: str, server_entry: dict | None, public_url: str) -> None:
-    """Remove this server's earlier webhook from plex.tv once one at another address is registered.
-
-    A URL another Plex server stores as its own stays: servers on one account share its webhook list. A failure is
-    logged only, because the new webhook is already registered.
-    """
-    from .. import plex_webhook_registration as pwh
-    from ..settings_manager import get_settings_manager
-
-    previous = stored_webhook_url(server_entry)
-    if server_entry is None or not previous or pwh._base_url(previous) == pwh._base_url(public_url):
-        return
-    in_use_elsewhere = {
-        pwh._base_url(stored_webhook_url(other))
-        for other in get_settings_manager().get("media_servers") or []
-        if isinstance(other, dict)
-        and (other.get("type") or "").lower() == "plex"
-        and other.get("id") != server_entry.get("id")
-    }
-    if pwh._base_url(previous) in in_use_elsewhere:
-        return
-    try:
-        pwh.unregister(token, previous)
-    except pwh.PlexWebhookError as exc:
-        logger.warning(
-            "Could not remove the old Plex webhook {} from plex.tv ({}). The new one is registered, but Plex keeps "
-            "calling the old address until you delete it at https://app.plex.tv/desktop#!/account → Webhooks.",
-            pwh._base_url(previous),
-            exc,
-        )
 
 
 def _plex_webhook_auth_token() -> str:
@@ -201,10 +176,9 @@ def plex_webhook_status() -> Any:
     token = server_token(server_entry)
     # The input field always pre-fills with the per-server recommended
     # URL (path rebuilt; host preserved from any stored override or
-    # falling back to the request host). The badge probe also tries
-    # the stored URL in case plex.tv still has the legacy ``/incoming``
-    # registration — that prevents the UI from claiming "Not registered"
-    # while a perfectly working legacy webhook is still firing.
+    # falling back to the request host). The badge probe also accepts
+    # the stored URL and legacy entries, so the UI never claims "Not
+    # registered" while an older webhook of this server is still firing.
     stored_url = stored_webhook_url(server_entry)
     recommended_id = server_entry.get("id") if server_entry else None
     public_url = _rebuild_path_preserving_host(stored_url, recommended_id)
@@ -220,7 +194,7 @@ def plex_webhook_status() -> Any:
         error_reason = "missing_token"
     else:
         try:
-            registered = listed_in_plex(token, public_url, stored_url)
+            registered = listed_in_plex(token, public_url, stored_url, keep=other_webhook_urls(server_entry))
             has_pass = True
         except pwh.PlexWebhookError as exc:
             has_pass = False if exc.reason == "plex_pass_required" else None
@@ -285,12 +259,13 @@ def plex_webhook_register():
     public_url = _rebuild_path_preserving_host(source_url, registered_server_id)
 
     try:
-        # No ``server_id=`` kwarg: the per-server path already encodes
-        # it (``/api/webhooks/server/<id>``). Passing it would land a
-        # redundant ``&server_id=<id>`` on the URL plex.tv stores, and
-        # nothing on the receiving side reads that query param —
-        # routing matches on the Plex payload's ``Server.uuid``.
-        pwh.register(token, public_url, auth_token=_plex_webhook_auth_token())
+        pwh.register(
+            token,
+            public_url,
+            auth_token=_plex_webhook_auth_token(),
+            previous=stored_webhook_url(server_entry),
+            keep=other_webhook_urls(server_entry),
+        )
     except pwh.PlexWebhookError as exc:
         status_code = 400 if exc.reason in ("missing_url", "missing_token") else 502
         if exc.reason == "plex_pass_required":
@@ -300,7 +275,6 @@ def plex_webhook_register():
             status_code,
         )
 
-    _remove_replaced_webhook(token, server_entry, public_url)
     _persist_server_webhook_url(server_entry, public_url)
 
     return jsonify(
@@ -330,7 +304,7 @@ def plex_webhook_unregister():
 
     if token:
         try:
-            pwh.unregister(token, public_url)
+            pwh.unregister(token, public_url, keep=other_webhook_urls(server_entry))
         except pwh.PlexWebhookError as exc:
             logger.warning(
                 "Could not remove the Plex webhook registration on plex.tv ({}). "

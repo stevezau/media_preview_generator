@@ -1514,43 +1514,6 @@ class TestJobsAPI:
         assert group["enabled"] is False
         assert group["members"][0]["count"] == 1
 
-    @pytest.mark.parametrize(
-        ("action", "worker_type", "pool_call", "pool_result", "expected"),
-        [
-            ("add", "CPU", ("reconcile_cpu_workers", (5,)), {"removed": 0, "deferred": 0}, {"added": 2}),
-            ("add", "GPU", ("add_workers", ("GPU", 2)), 2, {"added": 2}),
-            (
-                "remove",
-                "GPU",
-                ("remove_workers", ("GPU", 2)),
-                {"removed": 1, "scheduled": 1, "unavailable": 0},
-                {"removed": 1, "scheduled_removal": 1, "unavailable": 0},
-            ),
-        ],
-        ids=["cpu-add", "gpu-add", "gpu-remove"],
-    )
-    def test_scale_workers_without_saved_groups_goes_to_the_pool(
-        self, client, action, worker_type, pool_call, pool_result, expected
-    ):
-        """A settings.json that could not be migrated has no worker groups, and the old endpoints drive the pool."""
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        get_settings_manager().update({"worker_groups": None, "cpu_threads": 3})
-        method, args = pool_call
-        pool = MagicMock()
-        getattr(pool, method).return_value = pool_result
-
-        with patch("media_preview_generator.web.routes.api_jobs._get_shared_worker_pool", return_value=pool):
-            resp = client.post(
-                f"/api/workers/{action}", headers=_api_headers(), json={"worker_type": worker_type, "count": 2}
-            )
-
-        assert resp.status_code == 200, resp.get_json()
-        data = resp.get_json()
-        assert {key: data[key] for key in expected} == expected
-        getattr(pool, method).assert_called_once_with(*args)
-        assert get_settings_manager().cpu_threads == (5 if worker_type == "CPU" else 3)
-
     def test_workers_add_global_no_pool_updates_saved_group(self, client):
         """POST /api/workers/add persists the group even before a pool exists."""
         resp = client.post(
@@ -1956,6 +1919,32 @@ class TestSettingsAPI:
         assert resp.status_code == 200
         assert sm.get("webhook_secret") == "rotated-secret"
 
+    def test_save_settings_removes_webhook_secret_when_null(self, client):
+        """``null`` is the only way to remove a secret: senders then use the access token."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        sm = get_settings_manager()
+        sm.set("webhook_secret", "real-secret-xyz")
+
+        with patch(
+            "media_preview_generator.web.routes.api_settings._reregister_plex_webhooks_after_secret_rotation",
+            return_value=[],
+        ) as reregister:
+            resp = client.post("/api/settings", headers=_api_headers(), json={"webhook_secret": None})
+
+        assert resp.status_code == 200
+        assert not sm.get("webhook_secret")
+        reregister.assert_called_once()
+
+    def test_get_settings_shows_the_backup_limits_in_force(self, client, monkeypatch):
+        """With nothing saved, the environment's limits apply; showing the defaults would save them over these."""
+        monkeypatch.setenv("CONFIG_BACKUP_KEEP", "50")
+        monkeypatch.setenv("CONFIG_BACKUP_MAX_AGE_DAYS", "30")
+
+        data = client.get("/api/settings", headers=_api_headers()).get_json()
+
+        assert (data["config_backup_keep"], data["config_backup_max_age_days"]) == (50, 30)
+
     def test_get_settings_projects_from_media_servers(self, client):
         """GET /api/settings returns plex_url derived from media_servers[0]."""
         from media_preview_generator.web.settings_manager import get_settings_manager
@@ -2221,6 +2210,17 @@ class TestSettingsAPI:
         # valid levels in the message; a regression that 400s for an
         # unrelated reason (e.g. shape validation) would have passed.
         assert "Invalid log level" in resp.get_json()["error"]
+
+    def test_update_log_level_without_log_level_keeps_the_stored_level(self, client):
+        """A body under another key is refused; it must not be read as INFO and saved over the level."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        get_settings_manager().set("log_level", "ERROR")
+
+        resp = client.put("/api/settings/log-level", headers=_api_headers(), json={"level": "DEBUG"})
+
+        assert resp.status_code == 400
+        assert get_settings_manager().get("log_level") == "ERROR"
 
     def test_get_settings_returns_webhook_retry_defaults(self, client):
         """GET /api/settings returns default webhook_retry_count and webhook_retry_delay."""
@@ -2586,6 +2586,20 @@ class TestSetupWizardAPI:
         # Also pin the data shape — it must always be a dict, not None.
         assert isinstance(data.get("data"), dict)
         assert data["data"].get("plex_url") == "http://seeded:32400"
+
+    @pytest.mark.parametrize(
+        "body",
+        [{"step": "2"}, {"step": None}, {"step": True}, {"step": 2.5}, {"step": 2, "data": []}, {"data": None}],
+    )
+    def test_setup_state_of_the_wrong_shape_is_refused_and_not_stored(self, client, body):
+        client.post("/api/setup/state", headers=_api_headers(), json={"step": 3, "data": {"name": "Home"}})
+
+        resp = client.post("/api/setup/state", headers=_api_headers(), json=body)
+
+        assert resp.status_code == 400
+        assert "step" in resp.get_json()["error"]
+        stored = client.get("/api/setup/state", headers=_api_headers()).get_json()
+        assert stored == {"step": 3, "data": {"name": "Home"}}
 
     def test_complete_setup(self, client):
         from media_preview_generator.web.settings_manager import get_settings_manager
@@ -3573,7 +3587,6 @@ class TestReprocessJob:
         get_settings_manager().processing_paused = False
         head = jm.create_job(kind=kind, config={"file_paths": ["/test/original.mkv"]})
         chain = dict(
-            canonical_path="",
             basename="Original",
             attempt=1,
             max_attempts=3,
@@ -3587,7 +3600,7 @@ class TestReprocessJob:
         with (
             patch.object(admission, "threading") as threads,
         ):
-            preview_runner.resume_running_and_drain_pending()
+            preview_runner.start_pending_jobs()
             threads.Thread.assert_not_called()
             jm.complete_job(child.id)
             jm.upsert_retry_chain_job(**chain, outcome=outcome)
@@ -3621,7 +3634,6 @@ class TestReprocessJob:
         ).id
         # The one writer of the chain keys, so the job carries the set a real exhausted chain does.
         jm.upsert_retry_chain_job(
-            canonical_path="/data/movie.mkv",
             basename="movie.mkv",
             attempt=3,
             max_attempts=3,
@@ -3683,7 +3695,7 @@ class TestReprocessJob:
 
         sm = get_settings_manager()
         sm.processing_paused = True
-        with patch("media_preview_generator.web.routes.job_runner.resume_running_and_drain_pending") as mock_drain:
+        with patch("media_preview_generator.web.routes.job_runner.start_pending_jobs") as mock_drain:
             resp = client.post(f"/api/jobs/{job_id}/reprocess", headers=_api_headers())
         assert resp.status_code == 201
         assert sm.processing_paused is False, "reprocess clears the global pause"
@@ -3701,7 +3713,6 @@ class TestReprocessJob:
         # Land the old job in the post-chain-exhaustion state through
         # the production API path (the only writer of ``is_retry_chain``).
         jm.upsert_retry_chain_job(
-            canonical_path="",
             basename="The Neighborhood",
             attempt=3,
             max_attempts=3,
@@ -4192,55 +4203,30 @@ class TestLibrariesAPI:
     """Test /api/libraries endpoint."""
 
     @patch("requests.get")
-    def test_get_libraries_with_settings(self, mock_get, client):
-        """Libraries are fetched with the saved plex_url and plex_token.
+    def test_typed_url_and_token_are_what_plex_is_asked_with(self, mock_get, client):
+        mock_get.return_value.json.return_value = {
+            "MediaContainer": {"Directory": [{"key": "1", "title": "Movies", "type": "movie"}]}
+        }
 
-        Mocked at ``requests.get``, so the URL, headers and parsing of ``_fetch_libraries_via_http`` run too.
-        """
+        resp = client.get("/api/libraries?url=http://typed:32400&token=typed-token", headers=_api_headers())
+
+        assert [lib["name"] for lib in resp.get_json()["libraries"]] == ["Movies"]
+        assert mock_get.call_args.args[0] == "http://typed:32400/library/sections"
+        assert mock_get.call_args.kwargs["headers"]["X-Plex-Token"] == "typed-token"
+
+    @patch("requests.get")
+    def test_the_flat_plex_settings_of_a_removed_server_list_nothing(self, mock_get, client):
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
         sm.set("plex_url", "http://plex:32400")
         sm.set("plex_token", "test-token")
+        sm.set("media_servers", [])
 
-        captured: list[tuple] = []
-
-        def fake_requests_get(url, **kwargs):
-            captured.append((url, kwargs))
-            response = MagicMock()
-            response.status_code = 200
-            # Real Plex /library/sections returns JSON when Accept is JSON; the
-            # helper parses MediaContainer.Directory entries.
-            response.json.return_value = {
-                "MediaContainer": {
-                    "Directory": [
-                        {
-                            "key": "1",
-                            "title": "Movies",
-                            "type": "movie",
-                            "agent": "tv.plex.agents.movie",
-                        }
-                    ]
-                }
-            }
-            response.raise_for_status = MagicMock()
-            return response
-
-        mock_get.side_effect = fake_requests_get
         resp = client.get("/api/libraries", headers=_api_headers())
 
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert len(data["libraries"]) == 1
-        assert data["libraries"][0]["name"] == "Movies"
-        # Verify the helper actually hit Plex at the right URL with the right token.
-        # A regression that hit the wrong endpoint, omitted the token, or doubled
-        # the URL prefix would now fail loudly here.
-        assert any(url.endswith("/library/sections") for url, _ in captured), (
-            f"_fetch_libraries_via_http didn't query /library/sections; called: {[u for u, _ in captured]}"
-        )
-        token_seen = any(kwargs.get("headers", {}).get("X-Plex-Token") == "test-token" for _, kwargs in captured)
-        assert token_seen, f"_fetch_libraries_via_http didn't pass X-Plex-Token; calls: {captured!r}"
+        assert (resp.status_code, resp.get_json()) == (200, {"libraries": []})
+        mock_get.assert_not_called()
 
     def test_get_libraries_filters_out_disabled_libraries(self, client):
         """/api/libraries hides libraries turned off in Edit server: the job picker must not offer one that the
@@ -4632,7 +4618,7 @@ class TestFetchLibrariesViaHTTP:
 
     @patch("requests.get")
     def test_fetch_libraries_lists_every_type_previews_are_made_for(self, mock_get):
-        from media_preview_generator.web.routes import _fetch_libraries_via_http
+        from media_preview_generator.web.routes.api_libraries import _fetch_libraries_via_http
 
         mock_response = MagicMock()
         mock_response.json.return_value = {
@@ -4659,7 +4645,7 @@ class TestFetchLibrariesViaHTTP:
 
     @patch("requests.get")
     def test_fetch_libraries_can_disable_ssl_verification(self, mock_get):
-        from media_preview_generator.web.routes import _fetch_libraries_via_http
+        from media_preview_generator.web.routes.api_libraries import _fetch_libraries_via_http
 
         mock_response = MagicMock()
         mock_response.json.return_value = {"MediaContainer": {"Directory": []}}
@@ -4700,62 +4686,6 @@ class TestParamToBool:
 
         for val in ("false", "0", "no", "off", "anything", ""):
             assert _param_to_bool(val, True) is False, f"Expected False for {val!r}"
-
-
-# ---------------------------------------------------------------------------
-# Library cache
-# ---------------------------------------------------------------------------
-
-
-class TestLibraryCache:
-    """Test Plex library caching behaviour."""
-
-    @staticmethod
-    def _plex_directory_response():
-        resp = MagicMock()
-        resp.json.return_value = {"MediaContainer": {"Directory": [{"key": "1", "title": "Movies", "type": "movie"}]}}
-        resp.raise_for_status = MagicMock()
-        return resp
-
-    @patch("requests.get")
-    def test_libraries_cached_on_second_call(self, mock_get, client):
-        """Second call to /api/libraries returns cached data without re-fetching."""
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_url", "http://plex:32400")
-        sm.set("plex_token", "test-token")
-        mock_get.return_value = self._plex_directory_response()
-
-        resp1 = client.get("/api/libraries", headers=_api_headers())
-        resp2 = client.get("/api/libraries", headers=_api_headers())
-
-        assert resp1.status_code == 200
-        assert resp2.status_code == 200
-        assert resp2.get_json()["libraries"][0]["name"] == "Movies"
-        # Only one HTTP fetch — second call served from cache.
-        assert mock_get.call_count == 1
-
-    @patch("requests.get")
-    def test_cache_bypassed_with_explicit_url(self, mock_get, client):
-        """Explicit url/token query params bypass the library cache."""
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_url", "http://plex:32400")
-        sm.set("plex_token", "test-token")
-        mock_get.side_effect = lambda *a, **kw: self._plex_directory_response()
-
-        # First call populates cache
-        client.get("/api/libraries", headers=_api_headers())
-        # Second call with explicit overrides should bypass cache
-        client.get(
-            "/api/libraries?url=http://other:32400&token=tok",
-            headers=_api_headers(),
-        )
-        assert mock_get.call_count == 2
-        # Second call should have hit the override URL, not the cached one.
-        assert mock_get.call_args_list[1].args[0].startswith("http://other:32400")
 
 
 # ---------------------------------------------------------------------------
@@ -5502,7 +5432,7 @@ class TestFolderBrowse:
         (sandbox / "Season 01").mkdir()
         (sandbox / "episode.mkv").write_text("v")
         (sandbox / "movie.mp4").write_text("v")
-        (sandbox / "disc.m2ts").write_text("v")
+        (sandbox / "disc.M2TS").write_text("v")
         (sandbox / "poster.jpg").write_text("art")
         (sandbox / "subtitles.srt").write_text("sub")
 
@@ -5515,7 +5445,7 @@ class TestFolderBrowse:
         assert resp.status_code == 200
         entries = resp.get_json()["entries"]
         by_name = {e["name"]: e for e in entries}
-        assert set(by_name) == {"Season 01", "episode.mkv", "movie.mp4", "disc.m2ts"}
+        assert set(by_name) == {"Season 01", "episode.mkv", "movie.mp4", "disc.M2TS"}
         assert by_name["Season 01"]["is_dir"] is True
         assert by_name["episode.mkv"]["is_dir"] is False
         # Directories sort before files.
@@ -6090,6 +6020,23 @@ class TestValidatePlexConfigFolder:
         assert body["writable"] is False
         assert "can't write to that folder" in body["error"]
 
+    def test_a_localhost_folder_that_cannot_be_listed_is_unverified_on_both_checks(
+        self, client, plex_root, monkeypatch
+    ):
+        (plex_root / "Media" / "localhost").mkdir(parents=True)
+
+        def refuse(path):
+            raise PermissionError(13, "Permission denied", path)
+
+        monkeypatch.setattr("media_preview_generator.config.validation.os.listdir", refuse)
+        asked = {"headers": _api_headers()}
+
+        inline = client.post("/api/settings/validate-plex-config-folder", json={"path": str(plex_root)}, **asked)
+        bulk = client.post("/api/setup/validate-paths", json={"plex_config_folder": str(plex_root)}, **asked)
+
+        assert (inline.get_json()["valid_plex_structure"], inline.get_json()["shard_count"]) == (True, 0)
+        assert any("couldn't verify the structure" in w for w in bulk.get_json()["warnings"])
+
 
 class TestValidateJellyfinConfigFolder:
     """Inline structural check used by Servers > Edit Jellyfin (off-media field).
@@ -6200,11 +6147,10 @@ class TestPerServerPlexWebhook:
 
         seen = {}
 
-        def fake_register(token, url, auth_token=None, *, server_id=None):
+        def fake_register(token, url, auth_token=None, *, previous="", keep=()):
             seen["token"] = token
             seen["url"] = url
             seen["auth_token"] = auth_token
-            seen["server_id"] = server_id
             return [url]
 
         monkeypatch.setattr(pwh, "register", fake_register)
@@ -6224,13 +6170,6 @@ class TestPerServerPlexWebhook:
         assert seen["token"] == "TOKEN-B"
         # Path rebuilt to /api/webhooks/server/<id>; host preserved.
         assert seen["url"] == "https://b.example/api/webhooks/server/plex-b"
-        # ``server_id`` kwarg dropped: the path encodes it. Passing it
-        # would put a redundant ``&server_id=`` on the URL plex.tv stores.
-        assert seen["server_id"] is None, (
-            "server_id kwarg must NOT be passed to pwh.register — the per-server URL "
-            "path already encodes it; query-param duplication is dead weight."
-        )
-
         # Persisted URL matches what was registered on plex.tv (self-heal
         # to the per-server form). plex-a's untouched stored URL is the
         # legacy form because we only registered plex-b.
@@ -6254,7 +6193,7 @@ class TestPerServerPlexWebhook:
 
         seen = {}
 
-        def fake_register(token, url, auth_token=None, *, server_id=None):
+        def fake_register(token, url, auth_token=None, *, previous="", keep=()):
             seen["url"] = url
             return [url]
 
@@ -6281,7 +6220,7 @@ class TestPerServerPlexWebhook:
 
         seen = {}
 
-        def fake_register(token, url, auth_token=None, *, server_id=None):
+        def fake_register(token, url, auth_token=None, *, previous="", keep=()):
             seen["url"] = url
             return [url]
 

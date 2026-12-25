@@ -78,3 +78,23 @@ class TestWebhookSecret:
         secret = authed_page.locator("#webhookSecret").input_value()
         assert re.fullmatch(r"[0-9a-f]{32}", secret)
         assert posted == [{"webhook_secret": secret}]
+
+
+@pytest.mark.parametrize("shared_backend_app", [{"webhook_delay": 600}], indirect=True)
+class TestWebhookDelayTheSliderCannotShow:
+    def test_switching_webhooks_off_does_not_post_the_delay(
+        self, shared_backend_page: Page, shared_backend_app: tuple[str, str]
+    ) -> None:
+        url, _config_dir = shared_backend_app
+        page = shared_backend_page
+        page.goto(f"{url}/automation")
+        switch = page.locator("#webhookEnabled")
+        expect(switch).to_be_enabled()
+        expect(page.locator("#delayValue")).to_have_text("600")
+
+        with page.expect_request(
+            lambda request: request.method == "POST" and request.url.endswith("/api/settings")
+        ) as posted:
+            switch.uncheck()
+
+        assert posted.value.post_data_json == {"webhook_enabled": False}

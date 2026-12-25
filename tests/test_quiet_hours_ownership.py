@@ -57,7 +57,7 @@ def test_quiet_end_retains_manual_hold_and_does_not_drain(tmp_path):
     sm.set("quiet_hours", {"enabled": False, "windows": []})
     with (
         patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=sm),
-        patch("media_preview_generator.web.routes.job_runner.resume_running_and_drain_pending") as drain,
+        patch("media_preview_generator.web.routes.job_runner.start_pending_jobs") as drain,
         patch("media_preview_generator.web.jobs.get_job_manager") as manager,
     ):
         _quiet_hours_recompute_and_apply()

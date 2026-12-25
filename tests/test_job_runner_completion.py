@@ -602,8 +602,9 @@ class TestChainLeftoverWarning:
             (27, 0, "27 file(s) weren't found on disk"),
             (0, 2, "2 file(s) failed"),
             (27, 2, "2 file(s) failed. 27 file(s) weren't found on disk"),
+            (0, 12345, "12,345 file(s) failed"),
         ],
-        ids=["all-finished", "not-found", "failed", "both"],
+        ids=["all-finished", "not-found", "failed", "both", "thousands"],
     )
     def test_warning(self, not_found, failed, expected):
         assert _chain_leftover_warning(not_found, failed) == expected

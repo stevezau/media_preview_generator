@@ -22,6 +22,7 @@ from ..builtin_jobs import (
 )
 from ..config_health import probe_config_health
 from ..scheduler import (
+    ScheduleSaveError,
     _resume_orphaned_check_servers_jobs,
     get_schedule_manager,
     is_now_in_any_quiet_window,
@@ -30,7 +31,7 @@ from ..scheduler import (
 )
 from ..settings_manager import get_settings_manager
 from . import api
-from ._helpers import config_unwritable_response
+from ._helpers import _param_to_bool, config_unwritable_response
 from ._request import json_object
 from .api_jobs import _requested_server
 
@@ -63,8 +64,8 @@ def _writes_schedules(view: Callable) -> Callable:
     """Answer every route that changes or starts a schedule the same way when it can't.
 
     503 before anything runs while the config folder can't be written (the scheduler only logs some failed writes, so
-    a delete would otherwise report success), 503 when the schedule database refuses a write, 400 for a value the
-    scheduler rejects and 500 with the reason for anything else.
+    a delete would otherwise report success), 503 when the schedule database or ``schedules.json`` refuses a write,
+    400 for a value the scheduler rejects and 500 with the reason for anything else.
     """
 
     @wraps(view)
@@ -73,6 +74,10 @@ def _writes_schedules(view: Callable) -> Callable:
             return config_unwritable_response() or view(*args, **kwargs)
         except HTTPException:
             raise
+        except ScheduleSaveError as exc:
+            # Its message already says which file and what to do.
+            logger.error("{}", exc)
+            return jsonify({"error": str(exc)}), 503
         except ValueError as exc:
             logger.warning("Schedule change rejected: invalid value ({}: {}).", type(exc).__name__, exc)
             return jsonify({"error": f"Invalid schedule parameters: {exc}"}), 400
@@ -419,7 +424,7 @@ def update_quiet_hours():
            "windows": [{"start": "HH:MM", "end": "HH:MM",
                         "days": ["mon","tue",...]}]}``
     """
-    from .job_runner import resume_running_and_drain_pending
+    from .job_runner import start_pending_jobs
 
     data = json_object()
     raw_windows = data.get("windows")
@@ -431,7 +436,9 @@ def update_quiet_hours():
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
 
-    qh = normalise_quiet_hours({"enabled": bool(data.get("enabled")), "windows": windows, "day_basis": "start"})
+    qh = normalise_quiet_hours(
+        {"enabled": _param_to_bool(data.get("enabled"), False), "windows": windows, "day_basis": "start"}
+    )
     sm = get_settings_manager()
     schedule_manager = get_schedule_manager()
     # One lock across save and apply, so two quick saves can't apply the older one last. Waiting jobs are started
@@ -441,6 +448,6 @@ def update_quiet_hours():
         sm.set("quiet_hours", qh)
         schedule_manager.apply_quiet_hours(qh, drain=False)
     if paused_before and not sm.processing_paused:
-        resume_running_and_drain_pending()
+        start_pending_jobs()
 
     return jsonify(_quiet_hours_payload(qh))

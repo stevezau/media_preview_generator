@@ -10,7 +10,8 @@ from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
 
 TOKEN = "test-token-12345678"
-DRAIN = "media_preview_generator.web.routes.job_runner.resume_running_and_drain_pending"
+DRAIN = "media_preview_generator.web.routes.job_runner.start_pending_jobs"
+NO_GPU = [{"device": "cuda:0", "name": "GPU", "enabled": False, "workers": 0, "ffmpeg_threads": 2}]
 
 
 SHARED_FLASK_APP = True

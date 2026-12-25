@@ -1703,12 +1703,15 @@ function _markersFilesBody(job) {
     return _markersFilesHtml(cached.data, job);
 }
 
+// The video files the Inspector opens: the same list as utils.VIDEO_EXTENSIONS.
+const _INSPECTABLE_FILE = /\.(avi|flv|m2ts|m4v|mkv|mov|mp4|mpeg|mpg|ts|webm|wmv)$/i;
+
 function _queueFileRows(files) {
     return files.slice(0, 5).map(function (file, index) {
         const path = String(file.path || '');
         const basename = String(file.name || path.split(/[\\/]/).pop() || file.title || 'File');
         const title = String(file.title || '');
-        const inspector = /\.(mkv|mp4|avi|m4v|ts|wmv|mov|flv|webm)$/i.test(path) && (/^\//.test(path) || /^[a-z]:[\\/]/i.test(path) || /^\\\\/.test(path))
+        const inspector = _INSPECTABLE_FILE.test(path) && (/^\//.test(path) || /^[a-z]:[\\/]/i.test(path) || /^\\\\/.test(path))
             ? `<a class="ibtn queue-inspector" href="/inspector?path=${escapeHtml(encodeURIComponent(path))}" target="_blank" rel="noopener" title="Open in the Inspector" aria-label="Open in the Inspector: ${escapeHtml(basename)}"><i class="bi bi-eye" aria-hidden="true"></i></a>` : '';
         return `<div class="queue-file-row"><div class="queue-file-text">${path
             ? `<details data-file-index="${index}"><summary>${escapeHtml(basename)}</summary><div class="queue-full-path">${escapeHtml(path)}</div></details>`
@@ -2911,7 +2914,7 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     progress.classList.toggle('worker-indeterminate', indeterminate);
     progress.style.animationPlayState = paused ? 'paused' : '';
     progressWrap.setAttribute('role', 'progressbar');
-    progressWrap.setAttribute('aria-label', isLoudnessWork ? 'Loudness analysis' : isVoiceWork ? 'Voice activity' : isChapterWork ? 'Chapter thumbnails' : 'Video previews');
+    progressWrap.setAttribute('aria-label', isLoudnessWork ? 'Loudness analysis' : isVoiceWork ? 'Voice activity' : isChapterWork ? 'Chapter thumbnails' : JOB_KIND_LABELS[JOB_KIND_PREVIEWS]);
     progressWrap.setAttribute('aria-valuemin', '0');
     progressWrap.setAttribute('aria-valuemax', '100');
     if (indeterminate) progressWrap.removeAttribute('aria-valuenow');

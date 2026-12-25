@@ -4,7 +4,7 @@ Regressions covered (force-token-change pass, commit 96a92e5):
 
 * Both fields required → blank submit shows "Set a new access token".
 * New token <8 chars → "at least 8 characters".
-* Mismatched → "The tokens do not match".
+* Mismatched → "The access tokens do not match".
 * Same-as-current (server returns 400) → surfaces "different from current".
 * Valid + matching → POST fires, redirect to `/`.
 * env-controlled → form hidden, env-notice shown, Finish proceeds.
@@ -52,7 +52,7 @@ class TestStep5TokenEnforcement:
         page.locator("#newToken").fill("validtoken1")
         page.locator("#confirmToken").fill("validtoken2")
         page.locator("#finishSetup").click()
-        expect(page.locator("#tokenError")).to_contain_text("The tokens do not match")
+        expect(page.locator("#tokenError")).to_contain_text("The access tokens do not match")
 
     def test_same_as_current_server_rejection_surfaces(self, step5_page: tuple[Page, WizardMocks]) -> None:
         page, _ = step5_page

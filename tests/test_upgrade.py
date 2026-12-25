@@ -20,15 +20,6 @@ _ONE_GPU = [("nvidia", "/dev/nvidia0", {"name": "RTX 4090"})]
 _MISSING = object()
 
 
-@pytest.fixture(autouse=True)
-def _no_gpus_from_another_test():
-    from media_preview_generator.web.routes import clear_gpu_cache
-
-    clear_gpu_cache()
-    yield
-    clear_gpu_cache()
-
-
 @pytest.fixture
 def settings_manager(tmp_path, monkeypatch):
     """Create a SettingsManager with clean environment."""
@@ -867,28 +858,8 @@ class TestMigrateToV2Extended:
 
 @pytest.fixture
 def _fresh_schedule_manager(settings_manager):
-    """Reset the schedule-manager singleton and scope it to ``settings_manager.config_dir``.
-
-    The v4 migration calls ``get_schedule_manager(config_dir=str(sm.config_dir))``
-    to create schedules.  Tests must null the singleton between runs so each
-    test gets a fresh ScheduleManager pointed at its own pytest ``tmp_path``
-    — otherwise the singleton from a previous test leaks schedules into the
-    next one.
-    """
-    import media_preview_generator.web.scheduler as sched_mod
-
-    def _reset():
-        with sched_mod._schedule_lock:
-            if sched_mod._schedule_manager is not None:
-                try:
-                    sched_mod._schedule_manager.stop()
-                except Exception:
-                    pass
-            sched_mod._schedule_manager = None
-
-    _reset()
-    yield str(settings_manager.config_dir)
-    _reset()
+    """The config folder the v4 migration makes its schedules in; no schedule manager is left from another test."""
+    return str(settings_manager.config_dir)
 
 
 class TestMigrateToV4:
@@ -3203,8 +3174,14 @@ class TestMigrateToV19:
     def test_a_pause_that_matches_its_flag_is_left_alone(self, settings_manager):
         from media_preview_generator.upgrade import _migrate_to_v19
 
-        settings_manager.apply_changes(updates={"cpu_threads": 0, "gpu_config": _GPU_NO_WORKERS})
-        settings_manager.pause_for_no_workers()
+        settings_manager.apply_changes(
+            updates={
+                "cpu_threads": 0,
+                "gpu_config": _GPU_NO_WORKERS,
+                "processing_paused": True,
+                "processing_auto_paused": True,
+            }
+        )
         before = settings_manager.get_all()
 
         assert _migrate_to_v19(settings_manager) == []
@@ -3640,23 +3617,15 @@ class TestUpgradedAutoPauseBecomesCapacityWaiting:
     """A proven no-workers pause becomes capacity waiting after upgrading."""
 
     TOKEN = "test-token-12345678"
-    DRAIN = "media_preview_generator.web.routes.job_runner.resume_running_and_drain_pending"
+    DRAIN = "media_preview_generator.web.routes.job_runner.start_pending_jobs"
 
     @pytest.fixture(autouse=True)
     def _reset_singletons(self):
-        import media_preview_generator.web.jobs as jobs_mod
         from media_preview_generator.jobs.dispatcher import reset_dispatcher
-        from media_preview_generator.web.settings_manager import reset_settings_manager
 
-        def reset():
-            reset_dispatcher()
-            reset_settings_manager()
-            with jobs_mod._job_lock:
-                jobs_mod._job_manager = None
-
-        reset()
+        reset_dispatcher()
         yield
-        reset()
+        reset_dispatcher()
 
     def test_saving_workers_after_the_upgrade_adds_a_cpu_group_without_restarting_jobs(self, tmp_path, monkeypatch):
         from media_preview_generator.web.app import create_app

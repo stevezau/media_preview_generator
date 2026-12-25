@@ -41,6 +41,7 @@ from ._helpers import (
     read_json_object,
     redacted,
 )
+from .api_settings import check_jellyfin_config_folder
 
 LOUDNESS_NO_LIBRARIES = "Choose at least one movie or TV library for loudness analysis first."
 LOUDNESS_NO_CPU_GROUP = "Add a CPU worker group for loudness analysis with hours outside the Pause schedule first."
@@ -379,6 +380,13 @@ def _validate_output(output: object, stored: dict, type_value: str) -> str:
     width = changed.get("width", 1)
     if type(width) is not int or width < 1:
         return "output.width must be a whole number of pixels, 1 or more"
+    # Off-media trickplay is written into Jellyfin's config folder: check it when this save turns that on or moves it.
+    if type_value == "jellyfin" and output.get("save_with_media") is False:
+        jellyfin_folder = str(output.get("jellyfin_config_folder") or "").strip()
+        if jellyfin_folder and {"save_with_media", "jellyfin_config_folder"} & changed.keys():
+            error = check_jellyfin_config_folder(jellyfin_folder).error
+            if error:
+                return f"output.jellyfin_config_folder {jellyfin_folder!r}: {error}"
     # The BIF publisher writes into the Plex config folder, so a typo or a missing mount is caught here.
     folder = str(changed.get("plex_config_folder") or "").strip() if type_value == "plex" else ""
     if not folder:
@@ -1000,11 +1008,12 @@ def delete_server(server_id: str):
     if (target.get("type") or "").lower() == "plex":
         try:
             from .. import plex_webhook_registration as pwh
+            from .api_plex_webhook import other_webhook_urls, stored_webhook_url
 
             token = ((target.get("auth") or {}).get("token") or "").strip()
-            url = ((target.get("output") or {}).get("webhook_public_url") or "").strip()
+            url = stored_webhook_url(target)
             if token and url:
-                pwh.unregister(token, url)
+                pwh.unregister(token, url, keep=other_webhook_urls(target))
                 logger.info(
                     "Removed Plex webhook registration for deleted server {} (url={})",
                     target.get("name") or server_id,

@@ -387,6 +387,23 @@ def test_item_by_path(client, servers, media_root, item_calls):
     assert call["store"] is get_marker_store()
 
 
+@pytest.mark.parametrize("route", ["item", "season"])
+def test_an_unusable_markers_db_answers_503_with_what_to_do(client, servers, media_root, monkeypatch, route):
+    from media_preview_generator.markers import store as store_mod
+
+    refusal = "markers.db was made by a newer version. Put the backup back."
+
+    def refuse():
+        raise store_mod.MarkerStoreUnavailable(refusal)
+
+    monkeypatch.setattr(store_mod, "get_marker_store", refuse)
+    episode = str(media_root / "tv" / "Show" / "S01E01.mkv")
+
+    resp = client.get(f"/api/markers/{route}", query_string={"path": episode}, headers=_api_headers())
+
+    assert (resp.status_code, resp.get_json()) == (503, {"error": refusal})
+
+
 def test_item_in_a_library_with_previews_off_is_allowed(client, servers, media_root, item_calls):
     film = str(media_root / "movies" / "Film" / "Film.mkv")
     resp = client.get("/api/markers/item", query_string={"path": film}, headers=_api_headers())

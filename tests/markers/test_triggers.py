@@ -691,7 +691,6 @@ class TestRedetect(_ReuseRules):
 def _schedule_retry(jm, job_id):
     """Put a job into the state markers/job_runner.py leaves it in when its files still wait: a scheduled retry."""
     jm.upsert_retry_chain_job(
-        canonical_path="",
         basename="",
         attempt=1,
         max_attempts=3,

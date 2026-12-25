@@ -348,7 +348,7 @@ def _plex_webhooks_use_the_secret(settings: Any) -> bool:
             logger.warning("Couldn't check the Plex webhook of {!r}: {}", entry.get("name") or entry.get("id"), exc)
             continue
         outdated = outdated or any(
-            pwh._base_url(webhook) == pwh._base_url(url) and parse_qs(urlparse(webhook).query).get("token") != [secret]
+            pwh.base_url(webhook) == pwh.base_url(url) and parse_qs(urlparse(webhook).query).get("token") != [secret]
             for webhook in listed
         )
     if not outdated:

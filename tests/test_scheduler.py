@@ -2932,7 +2932,7 @@ class TestQuietHoursRecomputeDrainsPending:
             patch.object(sched, "is_now_in_any_quiet_window", return_value=in_window),
             patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=sm),
             patch("media_preview_generator.web.jobs.get_job_manager", return_value=jm),
-            patch("media_preview_generator.web.routes.job_runner.resume_running_and_drain_pending") as mock_drain,
+            patch("media_preview_generator.web.routes.job_runner.start_pending_jobs") as mock_drain,
         ):
             sched._quiet_hours_recompute_and_apply()
         return sm, mock_drain, jm

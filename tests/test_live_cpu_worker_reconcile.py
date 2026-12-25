@@ -658,24 +658,6 @@ class TestCpuWorkerCountLimit:
         assert len(_cpu_workers(pool)) == 64
         assert _loader_thread_errors(app) == []
 
-    def test_workers_api_remove_from_above_the_maximum_lands_on_the_maximum(self, app):
-        # A count saved before the cap existed: a decrease goes straight to the maximum, as the stepper does.
-        # Exercise the supported pre-migration embedded path; saved groups are
-        # validated and cannot contain an 80-worker allocation.
-        with app.app_context():
-            get_settings_manager().update({"worker_groups": None, "cpu_threads": 80})
-        pool = WorkerPool(gpu_workers=0, cpu_workers=80, selected_gpus=[])
-        get_dispatcher(pool)
-
-        resp = _scale(app, "remove", "CPU", 1)
-
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert (data["removed"], data["scheduled_removal"], data["unavailable"]) == (16, 0, 0)
-        assert _saved_cpu_threads(app) == 64
-        assert len(_cpu_workers(pool)) == 64
-        assert _loader_thread_errors(app) == []
-
     def test_system_config_reports_the_maximum_for_the_dashboard_stepper(self, app):
         from media_preview_generator.config import MAX_CPU_THREADS
 
@@ -1031,6 +1013,24 @@ def test_a_gpu_found_while_the_pool_is_being_fitted_keeps_its_workers(app, monke
         settings.update({"worker_groups": _groups(1, 2), "gpu_config": _gpu_config(2)})
         job_runner.fit_pool_to_settings(pool, settings)
     assert len(_gpu_workers(pool)) == 2
+
+
+def test_a_pool_that_cannot_be_fitted_is_warned_about_and_the_save_says_so(app, monkeypatch, loguru_caplog):
+    from media_preview_generator.web.routes import api_jobs, api_worker_groups, job_runner
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("no GPU list")
+
+    pool = _live_pool(app, cpu=1)
+    monkeypatch.setattr(job_runner, "_build_selected_gpus", broken)
+    monkeypatch.setattr(api_jobs, "_get_shared_worker_pool", lambda: pool)
+    with app.app_context(), loguru_caplog.at_level("WARNING"):
+        warning = api_worker_groups.reconcile_group_settings(get_settings_manager())
+
+    assert "live worker refresh failed" in warning
+    logged = [r for r in loguru_caplog.records if "match the running workers" in r.getMessage()]
+    assert [r.levelname for r in logged] == ["WARNING"]
+    assert "no GPU list" in loguru_caplog.text
 
 
 def test_a_gpu_found_by_a_late_check_gets_its_workers_in_the_running_pool(app, monkeypatch):

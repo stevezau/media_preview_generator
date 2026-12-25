@@ -246,11 +246,59 @@ def test_saving_a_plex_field_reads_the_server_list_under_the_settings_lock(clien
 
     monkeypatch.setattr(api_settings, "_route_legacy_plex_fields_into_media_servers", recording)
 
-    response = client.post("/api/settings", headers=auth_headers, json={"plex_url": "http://new:32400"})
+    moved = {"plex_url": "http://new:32400", "plex_token": "TOKEN-B"}  # a new address needs its token
+    response = client.post("/api/settings", headers=auth_headers, json=moved)
 
     assert response.status_code == 200
     assert held == [True]
     assert get_settings_manager().get("media_servers")[0]["url"] == "http://new:32400"
+
+
+def test_status_shows_a_legacy_entry_that_still_fires(client, auth_headers, plex_tv):
+    _seed(_server("plex-a", "TOKEN-A", "http://host/api/webhooks/incoming"))
+    plex_tv["TOKEN-A"].urls = ["http://host/api/webhooks/plex?token=s"]
+
+    assert client.get(STATUS, headers=auth_headers).get_json()["registered_in_plex"] is True
+
+
+def test_status_does_not_count_the_legacy_entry_another_server_stores(client, auth_headers, plex_tv):
+    theirs = "http://host/api/webhooks/incoming"
+    _seed(
+        _server("plex-a", "TOKEN-A", theirs),
+        _server("plex-b", "TOKEN-A", "http://host/api/webhooks/server/plex-b"),
+    )
+    plex_tv["TOKEN-A"].urls = [f"{theirs}?token=s"]
+
+    body = client.get(STATUS, headers=auth_headers, query_string={"server_id": "plex-b"}).get_json()
+
+    assert body["registered_in_plex"] is False
+
+
+def test_saving_a_new_secret_replaces_an_entry_still_on_the_oldest_path(client, auth_headers, plex_tv):
+    _seed(_server("plex-a", "TOKEN-A", "http://host/api/webhooks/incoming"))
+    plex_tv["TOKEN-A"].urls = ["http://host/api/webhooks/plex?token=old"]
+
+    response = client.post("/api/settings", headers=auth_headers, json={"webhook_secret": "rotated"})
+
+    assert response.get_json()["plex_webhooks_reregistered"] == ["plex-a"]
+    assert plex_tv["TOKEN-A"].urls == ["http://host/api/webhooks/incoming?token=rotated"]
+
+
+def test_deleting_a_server_removes_its_legacy_entry_and_keeps_the_other_servers(client, auth_headers, plex_tv):
+    theirs = "http://host/api/webhooks/incoming"
+    _seed(
+        _server("plex-a", "TOKEN-A", "http://host/api/webhooks/server/plex-a"),
+        _server("plex-b", "TOKEN-A", theirs),
+    )
+    plex_tv["TOKEN-A"].urls = [
+        "http://host/api/webhooks/server/plex-a?token=s",
+        "http://host/api/webhooks/plex?token=s",
+        f"{theirs}?token=s",
+    ]
+
+    assert client.delete("/api/servers/plex-a", headers=auth_headers).status_code == 200
+
+    assert plex_tv["TOKEN-A"].urls == [f"{theirs}?token=s"]
 
 
 def test_the_token_comes_from_the_global_setting_only_without_a_server_entry(monkeypatch):

@@ -1601,7 +1601,7 @@ function _collectSettings() {
         log_level: document.getElementById('logLevel').value,
         log_rotation_size: document.getElementById('logRotationSize').value + ' MB',
         log_retention_count: parseInt(document.getElementById('logRetentionCount').value),
-        job_history_days: parseInt(document.getElementById('jobHistoryDays').value),
+        job_history_days: _historyDays(),
         frame_reuse: {
             enabled: document.getElementById('frameReuseEnabled').checked,
             ttl_minutes: parseInt(document.getElementById('frameReuseTtlMinutes').value, 10) || 60,
@@ -1624,6 +1624,17 @@ function _collectSettings() {
         requeue_max_age_minutes: parseInt(document.getElementById('requeueMaxAge').value, 10) || 720,
         markers: _collectMarkersSettings(),
     };
+}
+
+// A typed number outside the box's limits would make the server refuse every save of the page. A stored number above
+// them is left as it is: the server keeps it, and cutting it would delete history the user asked to keep.
+function _historyDays() {
+    const input = document.getElementById('jobHistoryDays');
+    const days = parseInt(input.value, 10);
+    if (!_savedSettings || Number.isNaN(days) || days === _savedSettings.job_history_days) return days;
+    const allowed = Math.min(Number(input.max), Math.max(Number(input.min), days));
+    input.value = allowed;
+    return allowed;
 }
 
 async function saveAllSettings() {

@@ -228,6 +228,24 @@ class TestSettingsSaveAndReloadPersists:
             expect(shared_backend_page.locator("#thumbnailInterval")).to_have_value("5", timeout=5000)
             expect(shared_backend_page.locator("#loudnessNiceLevel")).to_have_value(level)
 
+    def test_history_days_typed_above_the_limit_are_saved_as_the_limit(
+        self,
+        shared_backend_page: Page,
+        shared_backend_app: tuple[str, str],
+    ) -> None:
+        """Without the cut the server refuses the number, and with it every other change made on the page."""
+        app_url, config_dir = shared_backend_app
+        shared_backend_page.goto(f"{app_url}/settings")
+        shared_backend_page.wait_for_load_state("domcontentloaded")
+        expect(shared_backend_page.locator("#thumbnailInterval")).to_have_value("5", timeout=5000)
+
+        shared_backend_page.locator("#jobHistoryDays").fill("999999")
+        shared_backend_page.evaluate("void saveAllSettings()")
+
+        on_disk = _wait_for_settings_on_disk(config_dir, lambda d: d.get("job_history_days") == 365)
+        assert on_disk.get("job_history_days") == 365
+        expect(shared_backend_page.locator("#jobHistoryDays")).to_have_value("365")
+
     def test_each_routing_rule_starts_on_its_default_and_its_switch_saves_and_reloads(
         self,
         shared_backend_page: Page,

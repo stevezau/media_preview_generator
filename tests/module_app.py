@@ -170,9 +170,7 @@ def _reset_job_manager(config_dir) -> None:
         jm._worker_statuses.clear()
         jm._cancellation_flags.clear()
         jm._pause_flags.clear()
-        jm._pause_events.clear()
         jm._active_worker_pools.clear()
-        jm._on_progress_callbacks.clear()
 
 
 def _reset_schedules() -> None:
@@ -229,7 +227,7 @@ def _reset_webhook_and_notification_state() -> None:
 @pytest.fixture
 def shared_flask_app(module_flask_app):
     """The module's app with the settings it started with and no jobs."""
-    from media_preview_generator.web.routes import clear_gpu_cache, clear_library_cache
+    from media_preview_generator.web.routes import clear_gpu_cache
     from media_preview_generator.web.routes._helpers import limiter
     from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -252,6 +250,5 @@ def shared_flask_app(module_flask_app):
     _reset_marker_db(config_dir)
     _reset_webhook_and_notification_state()
     clear_gpu_cache()
-    clear_library_cache()
     limiter.reset()
     return app

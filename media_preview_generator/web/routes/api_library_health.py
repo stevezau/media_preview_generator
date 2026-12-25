@@ -5,18 +5,16 @@ from __future__ import annotations
 from flask import jsonify, request
 
 from ...library_health.models import Feature, ServerResult
-from ...library_health.runner import get_runner
+from ...library_health.runner import FILES_PER_JOB, get_runner
 from ...library_health.store import default_store
 from ...servers.base import ServerType, chapter_thumbnails_on
 from ..auth import api_token_required
 from ..builtin_jobs import LIBRARY_HEALTH_ID, load_builtin_jobs
 from ..scheduler import _LIBRARY_HEALTH_NIGHTLY, job_next_run
 from . import api
-from ._helpers import SERVER_NOT_FOUND
+from ._helpers import SERVER_NOT_FOUND, log_failure, require_writable_config
 from ._request import int_arg, json_object
 
-# Above this many files the page runs a library job instead of a path job.
-PATH_JOB_LIMIT = 1000
 _TYPE_ORDER = {"plex": 0, "emby": 1, "jellyfin": 2}
 _MAX_QUERY_LENGTH = 200
 _MAX_LIMIT = 500
@@ -38,7 +36,8 @@ def _configured_server_count() -> int | None:
     try:
         raw_servers = get_settings_manager().get("media_servers") or []
         return sum(1 for server in raw_servers if server.get("enabled", True))
-    except Exception:
+    except Exception as exc:
+        log_failure("WARNING", "Couldn't count the saved media servers", exc)
         return None
 
 
@@ -66,7 +65,7 @@ def get_library_health():
             "last_error": runner.last_error(),
             "next_nightly_at": _next_nightly_iso(),
             "nightly_enabled": load_builtin_jobs()[LIBRARY_HEALTH_ID]["enabled"],
-            "path_job_limit": PATH_JOB_LIMIT,
+            "path_job_limit": FILES_PER_JOB,
         }
     )
 
@@ -141,6 +140,7 @@ def start_plex_reread():
 
 @api.route("/library-health/chapters-job", methods=["POST"])
 @api_token_required
+@require_writable_config
 def start_chapters_job():
     """Start preview jobs that make the chapter thumbnails a library still needs.
 

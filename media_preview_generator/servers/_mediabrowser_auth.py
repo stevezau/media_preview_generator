@@ -148,7 +148,8 @@ def authenticate_with_password(
             ok=False,
             message=redact_secrets(unreachable_message(vendor, base_url, exc)),
         )
-    except requests.RequestException as exc:
+    except (ValueError, requests.RequestException) as exc:
+        # ValueError: an address that can't be parsed gets past requests' own checks as one.
         return MediaBrowserAuthResult(ok=False, message=redact_secrets(f"Request failed: {exc}"))
 
     if response.status_code == 401:

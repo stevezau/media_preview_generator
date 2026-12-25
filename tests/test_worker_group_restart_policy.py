@@ -169,7 +169,6 @@ def test_weekly_capacity_wait_keeps_retry_head_through_both_boot_phases(
         elif child_state == "finished":
             after.complete_job(child.id)
             after.upsert_retry_chain_job(
-                canonical_path="",
                 basename="",
                 originating_job_id=head.id,
                 attempt=1,
@@ -243,7 +242,6 @@ def test_retry_head_completion_cannot_race_boot_age_decision(tmp_path, monkeypat
         try:
             after.complete_job(child.id)
             after.upsert_retry_chain_job(
-                canonical_path="",
                 basename="",
                 originating_job_id=head.id,
                 attempt=1,

@@ -293,6 +293,15 @@ _default: HealthStore | None = None
 _default_lock = threading.Lock()
 
 
+def reset_health_store() -> None:
+    """Close and forget the process-wide store (tests and the test reset route)."""
+    global _default
+    with _default_lock:
+        if _default is not None:
+            _default._conn.close()
+            _default = None
+
+
 def default_store() -> HealthStore:
     """The process-wide store at ``<CONFIG_DIR>/library_health.db``, opened on first use."""
     global _default

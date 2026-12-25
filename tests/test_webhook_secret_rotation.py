@@ -25,7 +25,7 @@ This file pins:
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import call, patch
+from unittest.mock import ANY, call, patch
 
 import pytest
 
@@ -120,8 +120,8 @@ class TestReregisterAfterSecretRotation:
                 _reregister_plex_webhooks_after_secret_rotation(get_settings_manager())
 
         assert mock_register.call_args_list == [
-            call("plex-tok", "http://app:8080/api/webhooks/plex", auth_token="rotated-token"),
-            call("other-tok", "http://app:8080/api/webhooks/plex-b", auth_token="rotated-token"),
+            call("plex-tok", "http://app:8080/api/webhooks/plex", auth_token="rotated-token", keep=ANY),
+            call("other-tok", "http://app:8080/api/webhooks/plex-b", auth_token="rotated-token", keep=ANY),
         ]
 
     def test_re_registers_a_disabled_plex_server(self, app):
@@ -132,7 +132,7 @@ class TestReregisterAfterSecretRotation:
                 _reregister_plex_webhooks_after_secret_rotation(get_settings_manager())
 
         mock_register.assert_called_once_with(
-            "plex-tok", "http://app:8080/api/webhooks/plex", auth_token="rotated-token"
+            "plex-tok", "http://app:8080/api/webhooks/plex", auth_token="rotated-token", keep=ANY
         )
 
     def test_skips_plex_server_without_a_token(self, app, plex_tv_webhooks):
@@ -150,7 +150,7 @@ class TestReregisterAfterSecretRotation:
                 _reregister_plex_webhooks_after_secret_rotation(get_settings_manager())
 
         mock_register.assert_called_once_with(
-            "plex-tok", "http://app:8080/api/webhooks/plex", auth_token="rotated-token"
+            "plex-tok", "http://app:8080/api/webhooks/plex", auth_token="rotated-token", keep=ANY
         )
 
     def test_skips_non_plex_servers(self, app):
@@ -165,7 +165,7 @@ class TestReregisterAfterSecretRotation:
                 _reregister_plex_webhooks_after_secret_rotation(get_settings_manager())
 
         mock_register.assert_called_once_with(
-            "plex-tok", "http://app:8080/api/webhooks/plex", auth_token="rotated-token"
+            "plex-tok", "http://app:8080/api/webhooks/plex", auth_token="rotated-token", keep=ANY
         )
 
     def test_skips_plex_server_without_webhook_public_url(self, app):
@@ -182,7 +182,7 @@ class TestReregisterAfterSecretRotation:
                 _reregister_plex_webhooks_after_secret_rotation(get_settings_manager())
 
         mock_register.assert_called_once_with(
-            "plex-tok", "http://app:8080/api/webhooks/plex", auth_token="rotated-token"
+            "plex-tok", "http://app:8080/api/webhooks/plex", auth_token="rotated-token", keep=ANY
         )
 
     def test_per_server_failure_does_not_block_other_servers(self, app):
@@ -194,7 +194,7 @@ class TestReregisterAfterSecretRotation:
 
             attempted: list[str] = []
 
-            def maybe_fail(token, url, *, auth_token=None):
+            def maybe_fail(token, url, *, auth_token=None, keep=()):
                 attempted.append(token)
                 if token == "broken-tok":
                     raise RuntimeError("network unreachable")
@@ -229,7 +229,7 @@ class TestReregisterAfterSecretRotation:
                 reregistered = _reregister_plex_webhooks_after_secret_rotation(get_settings_manager())
 
         mock_register.assert_called_once_with(
-            "plex-tok", "http://app:8080/api/webhooks/plex-live", auth_token="rotated-token"
+            "plex-tok", "http://app:8080/api/webhooks/plex-live", auth_token="rotated-token", keep=ANY
         )
         assert reregistered == ["Plex plex-live"]
 

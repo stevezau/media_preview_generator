@@ -840,7 +840,6 @@ class JobManager:
         self._log_write_lock = threading.Lock()
         self._running_job_ids: set = set()
         self._publishers_saved_at: dict[str, float] = {}
-        self._on_progress_callbacks: list[Callable] = []
 
         # SocketIO events waiting to be sent, oldest first, and whether a sender thread is draining them.
         self._pending_events: deque[tuple[str, dict]] = deque()
@@ -875,7 +874,6 @@ class JobManager:
         # Cancellation flags
         self._cancellation_flags: dict[str, bool] = {}
         self._pause_flags: dict[str, bool] = {}
-        self._pause_events: dict[str, threading.Event] = {}
         self._active_worker_pools: dict[str, Any] = {}
 
         # Background retention timer
@@ -1277,7 +1275,6 @@ class JobManager:
         self._job_logs.pop(job_id, None)
         self._publishers_saved_at.pop(job_id, None)
         self._pause_flags.pop(job_id, None)
-        self._pause_events.pop(job_id, None)
         self._cancellation_flags.pop(job_id, None)
         removed = self._jobs.pop(job_id)
         self._persist_delete(job_id, removed.config)
@@ -1998,7 +1995,6 @@ class JobManager:
     def upsert_retry_chain_job(
         self,
         *,
-        canonical_path: str = "",
         basename: str = "",
         attempt: int,
         max_attempts: int,
@@ -2043,7 +2039,6 @@ class JobManager:
                                     is 0, else COMPLETED (a partial result, the amber badge)
 
         Args:
-            canonical_path: Ignored; a chain stands for the whole job, not one file.
             basename: The chain's title (``retry_basename``) when the job has no ``library_name``.
             attempt: Current attempt number (1-indexed).
             max_attempts: Backoff schedule's max attempts.
@@ -3371,7 +3366,7 @@ class JobManager:
     # ========================================================================
 
     def _set_pause_reasons(self, job: Job, reasons: set[str]) -> None:
-        """Update persisted compatibility fields and the in-memory wake event under the manager lock."""
+        """Update the persisted pause fields and the in-memory pause flag under the manager lock."""
         job.config = dict(job.config or {})
         if reasons:
             job.config[JOB_PAUSE_REASONS] = sorted(reasons)
@@ -3383,8 +3378,6 @@ class JobManager:
             job.config.pop(PAUSED_BY_SCHEDULE, None)
         job.paused = bool(reasons)
         self._pause_flags[job.id] = job.paused
-        event = self._pause_events.setdefault(job.id, threading.Event())
-        event.clear() if job.paused else event.set()
 
     def request_pause(self, job_id: str, *, by_schedule: bool = False) -> bool:
         """Add a manual or schedule hold to a pending/running job without replacing another owner's hold."""
@@ -3471,7 +3464,6 @@ class JobManager:
         """
         with self._lock:
             self._pause_flags.pop(job_id, None)
-            self._pause_events.pop(job_id, None)
             job = self._jobs.get(job_id)
             if job and job.status in TERMINAL_STATUSES:
                 job.paused = False

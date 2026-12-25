@@ -4,10 +4,10 @@
     // Every job type, in the order the chips show them. `cpuOnly` mirrors job_kinds.CPU_ONLY_KINDS; `noun` is how a
     // message names one of those.
     const JOB_TYPES = [
-        { kind: 'previews', label: 'Previews', icon: 'film', tone: 'previews' },
-        { kind: 'intro_credits', label: 'Intro & Credits', icon: 'skip-forward', tone: 'intro' },
-        { kind: 'loudness', label: 'Plex loudness', icon: 'soundwave', tone: 'loud', cpuOnly: true, noun: 'loudness' },
-        { kind: 'voice', label: 'Plex voice activity', icon: 'chat-quote', tone: 'voice', cpuOnly: true, noun: 'voice activity' },
+        { kind: 'previews', label: JOB_KIND_LABELS.previews, icon: 'film', tone: 'previews' },
+        { kind: 'intro_credits', label: JOB_KIND_LABELS.intro_credits, icon: 'skip-forward', tone: 'intro' },
+        { kind: 'loudness', label: JOB_KIND_LABELS.loudness, icon: 'soundwave', tone: 'loud', cpuOnly: true, noun: 'loudness' },
+        { kind: 'voice', label: JOB_KIND_LABELS.voice, icon: 'chat-quote', tone: 'voice', cpuOnly: true, noun: 'voice activity' },
     ];
     const JOBS = Object.fromEntries(JOB_TYPES.map(type => [type.kind, type]));
     const ALL_JOBS = JOB_TYPES.map(type => type.kind);

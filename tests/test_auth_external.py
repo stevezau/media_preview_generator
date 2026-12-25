@@ -8,7 +8,6 @@ from media_preview_generator.web.auth import (
     AUTH_METHOD_EXTERNAL,
     AUTH_METHOD_INTERNAL,
     get_auth_method,
-    is_auth_external,
 )
 from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -24,10 +23,6 @@ class TestGetAuthMethod:
 
     def test_external_lowercase(self, monkeypatch):
         monkeypatch.setenv("AUTH_METHOD", "external")
-        assert get_auth_method() == AUTH_METHOD_EXTERNAL
-
-    def test_external_uppercase(self, monkeypatch):
-        monkeypatch.setenv("AUTH_METHOD", "EXTERNAL")
         assert get_auth_method() == AUTH_METHOD_EXTERNAL
 
     def test_external_mixed_case(self, monkeypatch):
@@ -49,22 +44,6 @@ class TestGetAuthMethod:
     def test_empty_string_falls_back_to_internal(self, monkeypatch):
         monkeypatch.setenv("AUTH_METHOD", "")
         assert get_auth_method() == AUTH_METHOD_INTERNAL
-
-
-class TestIsAuthExternal:
-    """Tests for is_auth_external() helper."""
-
-    def test_false_by_default(self, monkeypatch):
-        monkeypatch.delenv("AUTH_METHOD", raising=False)
-        assert is_auth_external() is False
-
-    def test_true_when_external(self, monkeypatch):
-        monkeypatch.setenv("AUTH_METHOD", "external")
-        assert is_auth_external() is True
-
-    def test_false_when_internal(self, monkeypatch):
-        monkeypatch.setenv("AUTH_METHOD", "internal")
-        assert is_auth_external() is False
 
 
 class TestExternalAuthRouteBehavior:

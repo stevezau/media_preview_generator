@@ -686,13 +686,13 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
         tonemap_algorithm,
         validation_errors,
     )
-    no_workers, _thread_note = _validate_thread_config(
+    no_workers = _validate_thread_config(
         gpu_threads,
         cpu_threads,
         ffmpeg_threads,
         validation_errors,
     )
-    tmp_folder_created_by_us, _ = _validate_paths(tmp_folder, validation_errors)
+    tmp_folder_created_by_us = _validate_paths(tmp_folder, validation_errors)
 
     # Handle missing parameters (show help)
     if missing_params:

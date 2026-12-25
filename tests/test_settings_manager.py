@@ -727,12 +727,12 @@ class TestGpuConfigEdgeCases:
         assert settings_manager.gpu_threads == 3
 
     def test_gpu_threads_missing_workers_key(self, settings_manager):
-        """gpu_threads defaults workers to 0 when key is missing."""
+        """An enabled GPU with no saved count has one worker, as the worker groups made from it do."""
         settings_manager.set(
             "gpu_config",
             [{"device": "cuda", "enabled": True}],
         )
-        assert settings_manager.gpu_threads == 0
+        assert settings_manager.gpu_threads == 1
 
     def test_distribute_gpu_threads_with_none_config(self, settings_manager):
         """A gpu_threads update does nothing when gpu_config is None."""

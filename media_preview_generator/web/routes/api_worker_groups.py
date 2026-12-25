@@ -51,16 +51,17 @@ def reconcile_group_settings(settings) -> str | None:
     from .job_runner import fit_pool_to_settings
 
     error = None
+    failed = "Worker groups were saved, but the live worker refresh failed. Check the application log."
     try:
         pool = _get_shared_worker_pool()
-        if pool is not None:
-            fit_pool_to_settings(pool, settings)
+        if pool is not None and not fit_pool_to_settings(pool, settings):
+            error = failed
         from .api_settings import _resize_text_detection_cpu_helpers
 
         _resize_text_detection_cpu_helpers()
     except Exception:
         logger.exception("Worker groups saved, but live reconciliation failed")
-        error = "Worker groups were saved, but the live worker refresh failed. Check the application log."
+        error = failed
     finally:
         wake_group_runtime()
     return error

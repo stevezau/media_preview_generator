@@ -3,9 +3,9 @@
 Wraps :class:`plexapi.myplex.MyPlexAccount` so the app can register and
 unregister its own webhook (``/api/webhooks/server/<id>``) with Plex without
 the user having to copy-paste the URL into the Plex Web Settings page.
-Old installs that registered the legacy ``/api/webhooks/plex`` URL keep
-working (the inbound endpoint stays mounted), and ``register()`` removes
-that variant on the same host.
+Old installs that registered the legacy ``/api/webhooks/plex`` or
+``/api/webhooks/incoming`` URL keep working (the inbound endpoints stay
+mounted), and :func:`app_webhooks` recognises those entries as this app's.
 
 The plex.tv webhook endpoint requires a Plex Pass subscription on the
 server-owner account.  All helpers raise :class:`PlexWebhookError` with a
@@ -15,11 +15,15 @@ human-readable message when registration fails for any reason
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from urllib.parse import urlencode, urlparse, urlunparse
 
 from loguru import logger
 
 from ..utils import redact_secrets
+
+# Where earlier versions told Plex to post. Plex keeps calling such an entry until it is removed.
+_LEGACY_PATHS = ("/api/webhooks/plex", "/api/webhooks/incoming")
 
 _TOKEN_REJECTED = (
     "Plex token was rejected by plex.tv. Sign in to Plex again in Edit server, Connection tab, then try again."
@@ -113,7 +117,7 @@ def _normalize_url(url: str) -> str:
     return str(url).strip().rstrip("/")
 
 
-def _base_url(url: str) -> str:
+def base_url(url: str) -> str:
     """Return the URL without its query string or fragment.
 
     Used for matching the user-facing base URL against URLs Plex has
@@ -137,7 +141,7 @@ def _build_authenticated_url(url: str, auth_token: str | None) -> str:
     is empty no token is added (the endpoint will then 401, which is what
     we want).
     """
-    base = _base_url(url)
+    base = base_url(url)
     if not base or not auth_token:
         return base
     return f"{base}?{urlencode({'token': auth_token})}"
@@ -158,7 +162,30 @@ def list_webhooks(token: str) -> list[str]:
     return [_normalize_url(u) for u in urls]
 
 
-def register(token: str, url: str, auth_token: str | None = None) -> list[str]:
+def app_webhooks(registered: Iterable[str], urls: Iterable[str], *, keep: Iterable[str] = ()) -> list[str]:
+    """The entries on plex.tv that are this app's webhook for one server.
+
+    An entry is the server's when it is at the host of one of ``urls``, on the path of one of them or on a path earlier
+    versions registered. The host alone never decides: other tools' webhooks share it.
+
+    Args:
+        registered: The account's webhook URLs, as plex.tv stores them.
+        urls: The webhook URLs the server uses or used.
+        keep: URLs other Plex servers store. Servers on one account share its webhook list, so these are never matched.
+
+    Returns:
+        The matching entries, as given.
+    """
+    bases = [urlparse(base_url(url)) for url in urls if url]
+    paths = {*_LEGACY_PATHS, *(base.path for base in bases)}
+    mine = {urlunparse((base.scheme, base.netloc, path, "", "", "")) for base in bases for path in paths}
+    mine -= {base_url(url) for url in keep}
+    return [url for url in registered if base_url(url) in mine]
+
+
+def register(
+    token: str, url: str, auth_token: str | None = None, *, previous: str = "", keep: Iterable[str] = ()
+) -> list[str]:
     """Register ``url`` as a Plex webhook (idempotent).
 
     The new URL is added before any old entry is removed, so a failed call never leaves the account without the
@@ -173,6 +200,8 @@ def register(token: str, url: str, auth_token: str | None = None) -> list[str]:
             webhook UI does not support custom headers, so this is the
             only way for Plex to authenticate against the receiving
             endpoint.
+        previous: The URL the server was registered at before, if any.
+        keep: URLs other Plex servers store, which are left alone.
 
     Returns:
         The list of registered webhook URLs after the call.
@@ -180,7 +209,7 @@ def register(token: str, url: str, auth_token: str | None = None) -> list[str]:
     Raises:
         PlexWebhookError: On any failure.
     """
-    target_base = _base_url(url)
+    target_base = base_url(url)
     if not target_base:
         raise PlexWebhookError("Webhook URL is empty", reason="missing_url")
 
@@ -193,11 +222,10 @@ def register(token: str, url: str, auth_token: str | None = None) -> list[str]:
     except Exception as exc:
         raise _webhook_error(account, exc, "read the existing Plex webhooks") from exc
 
-    # Stale: the same base URL with another (or no) token, for example after a secret change, and the legacy
-    # ``/api/webhooks/plex`` URL on the same host. Both would fire next to the new one.
-    target_parsed = urlparse(target_base)
-    legacy_target = urlunparse((target_parsed.scheme, target_parsed.netloc, "/api/webhooks/plex", "", "", ""))
-    stale = [u for u in current if u != target_with_auth and _base_url(u) in (target_base, legacy_target)]
+    # Stale: the same base URL with another (or no) token, for example after a secret change, and this server's
+    # entries at its earlier address or a legacy path. All of them would fire next to the new one.
+    replaced = set(app_webhooks(current, [target_base, previous], keep=keep))
+    stale = [u for u in current if u != target_with_auth and (base_url(u) == target_base or u in replaced)]
     present = target_with_auth in current
     if present and not stale:
         logger.debug("Plex webhook already registered: {}", target_base)
@@ -213,12 +241,12 @@ def register(token: str, url: str, auth_token: str | None = None) -> list[str]:
     for stale_url in stale:
         try:
             account.deleteWebhook(stale_url)
-            logger.info("Removed stale Plex webhook with old auth: {}", _base_url(stale_url))
+            logger.info("Removed stale Plex webhook with old auth: {}", base_url(stale_url))
         except Exception as exc:
             logger.warning(
                 "Could not remove the old Plex webhook entry {} on plex.tv ({}). "
                 "The new one is registered, but Plex keeps calling the old URL until you delete it at https://app.plex.tv/desktop#!/account → Webhooks.",
-                _base_url(stale_url),
+                base_url(stale_url),
                 redact_secrets(str(exc)),
             )
 
@@ -228,16 +256,16 @@ def register(token: str, url: str, auth_token: str | None = None) -> list[str]:
         return current if present else [*current, target_with_auth]
 
 
-def unregister(token: str, url: str) -> list[str]:
+def unregister(token: str, url: str, *, keep: Iterable[str] = ()) -> list[str]:
     """Remove the webhook for ``url`` from the account.
 
-    Matches by base URL so that any registered variants — with or
-    without the ``?token=...`` query param — are all removed in a
-    single call.
+    Removes every entry :func:`app_webhooks` matches: with or without
+    the ``?token=...`` query param, and at a legacy path on the same host.
 
     Args:
         token: Plex authentication token.
         url: Webhook URL to remove (base URL is fine).
+        keep: URLs other Plex servers store, which are left alone.
 
     Returns:
         The list of registered webhook URLs after the call.
@@ -246,7 +274,7 @@ def unregister(token: str, url: str) -> list[str]:
         PlexWebhookError: On any failure other than "not registered",
             which is treated as a no-op success.
     """
-    target_base = _base_url(url)
+    target_base = base_url(url)
     if not target_base:
         raise PlexWebhookError("Webhook URL is empty", reason="missing_url")
 
@@ -257,7 +285,7 @@ def unregister(token: str, url: str) -> list[str]:
     except Exception as exc:
         raise _webhook_error(account, exc, "read the existing Plex webhooks") from exc
 
-    matches = [u for u in current if _base_url(u) == target_base]
+    matches = app_webhooks(current, [target_base], keep=keep)
     if not matches:
         logger.debug("Plex webhook not registered (no-op): {}", target_base)
         return current
@@ -267,7 +295,7 @@ def unregister(token: str, url: str) -> list[str]:
             account.deleteWebhook(match)
         except Exception as exc:
             raise _webhook_error(account, exc, "remove the Plex webhook") from exc
-        logger.info("Removed Plex webhook: {}", target_base)
+        logger.info("Removed Plex webhook: {}", base_url(match))
 
     try:
         return _read_webhooks(account)

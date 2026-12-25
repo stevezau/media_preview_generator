@@ -189,7 +189,7 @@ def test_resume_and_stale_timer_cannot_bypass_updated_deadline(delay_flow) -> No
     flow.clock.now += timedelta(seconds=10)
     _post(flow, "sonarr", "?delay=60", "/data/show/two.mkv")
     current = flow.timers[-1]
-    job_runner.resume_running_and_drain_pending()
+    job_runner.start_pending_jobs()
     stale.fire()
     flow.run.assert_not_called()
     assert not current.cancelled

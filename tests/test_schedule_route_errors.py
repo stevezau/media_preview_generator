@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.web.scheduler import ScheduleSaveError
 from media_preview_generator.web.settings_manager import get_settings_manager
 
 SHARED_FLASK_APP = "signed_in"
@@ -85,6 +86,16 @@ def test_every_write_route_answers_a_failed_write_the_same_way(
         assert response.get_json() == {"error": message}
 
 
+@pytest.mark.parametrize(("method", "url", "body", "call"), WRITES)
+def test_a_schedules_file_that_refuses_the_save_answers_503_with_what_to_do(send, manager, method, url, body, call):
+    message = "Couldn't save schedules to /config/schedules.json. Check that the config directory is writable."
+    getattr(manager, call).side_effect = ScheduleSaveError(message)
+
+    response = send(method, url, body)
+
+    assert (response.status_code, response.get_json()) == (503, {"error": message})
+
+
 @pytest.mark.parametrize(
     ("window", "error"),
     [
@@ -109,6 +120,13 @@ def test_a_pause_window_is_stored_in_its_normalised_form(send):
     assert get_settings_manager().get("quiet_hours")["windows"] == [
         {"start": "08:05", "end": "17:00", "days": ["mon", "fri"]}
     ]
+
+
+@pytest.mark.parametrize(("sent", "stored"), [("false", False), ("true", True)])
+def test_the_pause_switch_sent_as_text_is_read_as_its_word(send, sent, stored):
+    assert send("POST", "/api/quiet-hours", {"enabled": sent, "windows": [_WINDOW]}).status_code == 200
+
+    assert get_settings_manager().get("quiet_hours")["enabled"] is stored
 
 
 @pytest.mark.parametrize(
@@ -158,7 +176,7 @@ def test_waiting_jobs_start_when_a_save_ends_the_pause(send, manager, monkeypatc
         "quiet_hours", paused_after
     )
     drain = MagicMock()
-    monkeypatch.setattr("media_preview_generator.web.routes.job_runner.resume_running_and_drain_pending", drain)
+    monkeypatch.setattr("media_preview_generator.web.routes.job_runner.start_pending_jobs", drain)
 
     assert send("POST", "/api/quiet-hours", {"enabled": False, "windows": []}).status_code == 200
 

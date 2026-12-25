@@ -7,11 +7,19 @@ from ``media_preview_generator.web.routes``.
 
 import os
 
-from flask import Blueprint
+from flask import Blueprint, jsonify
+
+from ...markers.store import MarkerStoreUnavailable
 
 # Create blueprints (must be defined before sub-modules import them)
 main = Blueprint("main", __name__)
 api: Blueprint = Blueprint("api", __name__, url_prefix="/api")
+
+
+@api.errorhandler(MarkerStoreUnavailable)
+def _marker_store_unavailable(error: MarkerStoreUnavailable):
+    """markers.db can't be opened: say why and what to do, instead of a bare 500."""
+    return jsonify({"error": str(error)}), 503
 
 
 def reset_routes_enabled() -> bool:
@@ -57,6 +65,5 @@ from ._helpers import (  # noqa: E402, F401
     clear_gpu_cache,
     limiter,
 )
-from .api_libraries import _fetch_libraries_via_http, clear_library_cache  # noqa: E402, F401
 from .job_runner import _start_job_async  # noqa: E402, F401
 from .socketio_handlers import register_socketio_handlers  # noqa: E402, F401

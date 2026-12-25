@@ -424,10 +424,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                 dispatcher = get_or_create_dispatcher(config, _build_selected_gpus(settings))
                 jm.set_active_worker_pool(job_id, dispatcher.worker_pool)
                 # A count saved, or a GPU found, while no pool was registered had nothing to resize.
-                try:
-                    fit_pool_to_settings(dispatcher.worker_pool, settings, config)
-                except Exception as exc:
-                    logger.debug("Could not reconcile the worker pool with the saved settings: {}", exc)
+                fit_pool_to_settings(dispatcher.worker_pool, settings, config)
                 tracker = dispatcher.submit_items(
                     job_id=job_id,
                     items=items,
@@ -703,8 +700,6 @@ def _chain_state(jm, head_id: str, cfg: dict, state: str, **kwargs) -> None:
     kwargs.setdefault("wait_seconds", None)
     try:
         jm.upsert_retry_chain_job(
-            canonical_path="",
-            basename="",
             originating_job_id=head_id,
             attempt=int(cfg.get("retry_attempt") or 0),
             max_attempts=int(cfg.get("max_retries") or 0),

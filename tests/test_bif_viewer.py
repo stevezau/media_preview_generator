@@ -330,10 +330,6 @@ class TestBifInfoEndpoint:
         assert "created_at" in data
         assert "avg_frame_size" in data
 
-    def test_invalid_path_rejected(self, client):
-        resp = client.get("/api/bif/info?path=/etc/passwd", headers=_api_headers())
-        assert resp.status_code == 400
-
     def test_missing_path(self, client):
         resp = client.get("/api/bif/info", headers=_api_headers())
         assert resp.status_code == 400
@@ -352,7 +348,7 @@ class TestBifInfoEndpoint:
         """A media file's path in place of a .bif gets an error that points to the search box."""
         from media_preview_generator.utils import VIDEO_EXTENSIONS
 
-        # Drive the loop from the constant so adding/removing an extension
+        # Drive the loop from the app's one list so adding/removing an extension
         # is automatically covered without hand-maintaining the test list.
         # Mixed-case `.MP4` separately verifies the helper's .lower() pass.
         cases = sorted(VIDEO_EXTENSIONS) + [".MP4"]

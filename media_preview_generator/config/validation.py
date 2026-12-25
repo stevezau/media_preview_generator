@@ -221,7 +221,7 @@ def _validate_thread_config(
     cpu_threads: int,
     ffmpeg_threads: int,
     validation_errors: list,
-) -> tuple[bool, str]:
+) -> bool:
     """Validate thread configuration parameters.
 
     Args:
@@ -232,8 +232,7 @@ def _validate_thread_config(
         validation_errors: List to append validation errors.
 
     Returns:
-        Tuple of ``(no_workers, message)`` — ``True`` when both CPU and GPU
-        totals are 0 (caller decides how to handle), ``False`` otherwise.
+        True when both CPU and GPU totals are 0 (the caller decides how to handle it).
 
     """
     for key, value, name in (
@@ -245,13 +244,7 @@ def _validate_thread_config(
         if not low <= value <= high:
             validation_errors.append(f"{name} must be between {low} and {high} (it is {value}).")
 
-    if cpu_threads == 0 and gpu_threads == 0:
-        return (
-            True,
-            "CPU workers and GPU workers are both 0.",
-        )
-
-    return False, ""
+    return cpu_threads == 0 and gpu_threads == 0
 
 
 def get_setting(ui_settings: dict[str, Any], settings_key: str, default: Any, value_type: type = str):
@@ -364,7 +357,7 @@ def validate_processing_thread_totals(ui_settings: dict[str, Any]) -> tuple[bool
     return True, ""
 
 
-def _validate_paths(tmp_folder: str, validation_errors: list) -> tuple[bool, bool]:
+def _validate_paths(tmp_folder: str, validation_errors: list) -> bool:
     """Validate path configuration and create tmp folder if needed.
 
     Args:
@@ -372,7 +365,7 @@ def _validate_paths(tmp_folder: str, validation_errors: list) -> tuple[bool, boo
         validation_errors: List to append validation errors
 
     Returns:
-        tuple: (tmp_folder_created_by_us, success) - whether we created the folder and if validation passed
+        True when this call created the folder. What is wrong with it is appended to ``validation_errors``.
 
     """
     tmp_folder_created_by_us = False
@@ -386,7 +379,7 @@ def _validate_paths(tmp_folder: str, validation_errors: list) -> tuple[bool, boo
             logger.debug("Created TMP_FOLDER: {}", tmp_folder)
         except OSError as e:
             validation_errors.append(f"Couldn't create the temp folder ({tmp_folder}): {e}")
-            return tmp_folder_created_by_us, False
+            return tmp_folder_created_by_us
 
     # Validate tmp_folder is writable
     if os.path.exists(tmp_folder) and not os.access(tmp_folder, os.W_OK):
@@ -405,4 +398,4 @@ def _validate_paths(tmp_folder: str, validation_errors: list) -> tuple[bool, boo
             # OSError: Cannot access the folder for other reasons
             logger.debug("Cannot check disk space for TMP_FOLDER ({}) - skipping disk space check", tmp_folder)
 
-    return tmp_folder_created_by_us, True
+    return tmp_folder_created_by_us

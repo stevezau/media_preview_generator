@@ -217,6 +217,14 @@ class TestServerRegistryFromSettings:
         assert registry.get_config("a").timeout == 30
         assert registry.get_config("a").auth == {}
 
+    @pytest.mark.parametrize("stored", [-5, "-1", 0.5])
+    def test_a_timeout_below_one_second_reads_as_the_default(self, stored):
+        registry = ServerRegistry.from_settings(
+            [{"id": "a", "type": "emby", "name": "A", "url": "http://a", "timeout": stored}]
+        )
+
+        assert registry.get_config("a").timeout == 30
+
     def test_unknown_server_type_skipped_with_warning(self, loguru_caplog):
         """An unknown vendor type is dropped with a warning, so the user can see why the entry isn't processed."""
         registry = ServerRegistry.from_settings(

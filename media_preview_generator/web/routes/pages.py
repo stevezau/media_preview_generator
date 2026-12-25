@@ -210,8 +210,6 @@ def setup_wizard():
     dashboard so accidentally typing ``/setup`` while logged in doesn't dump
     the user back into a wizard that's already done.
     """
-    from flask import request
-
     from ..settings_manager import get_settings_manager
 
     settings = get_settings_manager()

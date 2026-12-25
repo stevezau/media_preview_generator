@@ -6,10 +6,8 @@ import shutil
 import sqlite3
 import tempfile
 import uuid
-from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
 from flask import jsonify, request, send_file
@@ -17,12 +15,12 @@ from loguru import logger
 
 from ...config import VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
 from ...config.limits import SETTING_INT_RANGES, VALID_LOG_LEVELS
-from ...config.validation import plex_folder_layout
+from ...config.validation import PlexFolderLayout, plex_folder_layout
 from ...jobs import routing
 from ...markers.settings import mask_global
 from ...processing.retry_queue import DEFAULT_RETRY_COUNT
 from ...servers.base import PLEX_SECTION_KINDS
-from ...utils import app_backups, atomic_write_bytes, is_docker_environment
+from ...utils import _backup_max_age_days, _backup_retention, app_backups, atomic_write_bytes, is_docker_environment
 from ...worker_groups import legacy_group_view
 from .. import auth
 from ..auth import api_token_required, login_required, setup_or_auth_required
@@ -35,6 +33,7 @@ from ..config_backup import (
     write_full_backup,
 )
 from ..jobs import PRIORITY_FROM_LABEL, PRIORITY_HIGH, PRIORITY_LABELS, parse_priority
+from ..state_files import read_state_file
 from . import api
 from ._helpers import (
     MEDIA_ROOT,
@@ -138,9 +137,8 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
     The Setup Wizard and the legacy Settings page both POST flat
     ``plex_url`` / ``plex_token`` / ``plex_name`` /
     ``selected_libraries`` / ``path_mappings`` / ``exclude_paths`` / ``plex_config_folder`` keys.
-    The multi-server refactor stops persisting those at the top level and
-    instead writes them into the first Plex entry of the ``media_servers``
-    list — the single source of truth every reader already prefers.
+    They are saved into the first Plex entry of the ``media_servers`` list, the one
+    place every reader looks for them, and never as top-level keys.
 
     Returns a tuple of:
 
@@ -156,10 +154,13 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
 
     - The token field of value ``"****"`` (four asterisks) means
       "the user didn't change it" — the existing token is preserved.
+    - A URL that moves to another scheme, host or port needs ``plex_token`` in the same save when a credential is
+      saved, else ``_InvalidPayload`` is raised.
+    - An entry left with no token takes the one the Plex sign-in saved, unless this save changes its URL.
+    - ``plex_name`` names the entry only when the save creates it or changes its URL.
     - When no Plex entry exists yet (fresh install, completing the
       Setup Wizard), a new entry is created with a UUID id matching
-      the shape of every other server in ``media_servers`` (the legacy
-      ``plex-default`` slug was retired by the v12 schema migration).
+      the shape of every other server in ``media_servers``.
     - Per-library toggles in the existing ``media_servers[0].libraries``
       list are preserved when ``selected_libraries`` is updated; only
       the ``enabled`` flag is recomputed from the new selection.
@@ -178,6 +179,7 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
         (i for i, e in enumerate(media_servers) if isinstance(e, dict) and (e.get("type") or "").lower() == "plex"),
         None,
     )
+    new_entry = plex_index is None
     if plex_index is None:
         # Fresh install: synthesise a new Plex entry. Match the shape
         # produced by servers/legacy.py::legacy_plex_to_media_server so old
@@ -200,29 +202,39 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
         plex_index = len(media_servers) - 1
     plex_entry = dict(media_servers[plex_index])  # shallow copy so we don't mutate input
 
-    previous_url = str(plex_entry.get("url") or "").rstrip("/")
+    saved_entry = {} if new_entry else media_servers[plex_index]
+    saved_url = str(plex_entry.get("url") or "").strip().rstrip("/")
     if "plex_url" in payload:
         plex_entry["url"] = str(payload["plex_url"] or "").strip()
-    # The wizard names the server it picked; a blank name leaves the one the server has. So does picking the address
-    # the server already has: that is the same server, which keeps a name the user gave it.
+    same_url = str(plex_entry.get("url") or "").rstrip("/") == saved_url
+    # The wizard names the server it picked. It posts that name again for the server already saved, which the user
+    # may have renamed since; a blank name leaves the one the server has.
     name = str(payload.get("plex_name") or "").strip()
-    same_address = "plex_url" in payload and previous_url and previous_url == str(plex_entry["url"]).rstrip("/")
-    if name and not same_address:
+    if name and (new_entry or not same_url):
         plex_entry["name"] = name
     if "plex_verify_ssl" in payload:
         plex_entry["verify_ssl"] = bool(payload["plex_verify_ssl"])
-    server_auth = dict(plex_entry.get("auth") or {})
-    token = payload.get("plex_token")
-    # The GET endpoint returns "****" as a placeholder; ignore that so re-saving the form keeps the token.
-    if token == "****":
-        token = None
-    # Sign in with Plex saved its token under the flat key, which a client built from this entry doesn't read.
-    if not token and not server_auth.get("token"):
-        token = settings.get("plex_token")
-    if token:
+    # The GET endpoint returns "****" as a placeholder; ignore that so the user's existing token isn't wiped by
+    # re-saving the form.
+    token_val = payload.get("plex_token")
+    if token_val == "****":
+        token_val = None
+    if plex_entry.get("url"):
+        # A saved credential only goes to the address it was saved with: the Servers page's own rule.
+        from .api_servers import _auth_block
+
+        posted = {"auth": {"token": token_val} if token_val else {}}
+        plex_entry["auth"] = _auth_block(posted, saved_entry, plex_entry["url"], is_update=True)
+    if token_val:
+        server_auth = dict(plex_entry.get("auth") or {})
         server_auth.setdefault("method", "token")
-        server_auth["token"] = token
+        server_auth["token"] = token_val
         plex_entry["auth"] = server_auth
+    # A page reload after Plex sign-in loses the browser's copy of the token. A server saved with an address only
+    # gets it while the request keeps that address: a saved credential is never sent to a newly typed one.
+    signed_in_token = settings.get("plex_token")
+    if signed_in_token and (same_url or not saved_url) and not (plex_entry.get("auth") or {}).get("token"):
+        plex_entry["auth"] = {**(plex_entry.get("auth") or {}), "method": "token", "token": signed_in_token}
     if "plex_config_folder" in payload:
         output = dict(plex_entry.get("output") or {})
         output.setdefault("adapter", "plex_bundle")
@@ -370,8 +382,9 @@ def get_settings():
             # backup retention (count + max-age days). 0 max_age_days
             # disables age-based pruning so existing installs keep behaving
             # exactly as before until the user opts in.
-            "config_backup_keep": _shown_int(settings, "config_backup_keep", 10),
-            "config_backup_max_age_days": _shown_int(settings, "config_backup_max_age_days", 0),
+            # The limits in force: with nothing saved, the environment's value applies.
+            "config_backup_keep": _backup_retention(),
+            "config_backup_max_age_days": _backup_max_age_days(),
             # frame_reuse block. The Settings → Processing UI
             # populates its toggle/TTL/disk-cap inputs from this field;
             # without it here the panel shows defaults forever and
@@ -637,17 +650,18 @@ def _validate_and_coerce_settings_updates(
     # locking the user out and turning the masked sentinel into a valid
     # auth token. Treat the masked sentinel (and an empty string) as
     # "no change requested" so the existing secret survives the round
-    # trip.
+    # trip. ``null`` removes the secret: senders then use the access token.
     if "webhook_secret" in updates:
         secret = updates["webhook_secret"]
         if secret is not None and not isinstance(secret, str):
             return None, (jsonify({"error": "webhook_secret must be text"}), 400)
         # Stored without surrounding space: senders' header and ?token= values are stripped before comparing.
-        secret = (secret or "").strip()
-        if not secret or secret == "****":
+        if secret is None:
+            updates["webhook_secret"] = ""
+        elif secret.strip() in ("", "****"):
             del updates["webhook_secret"]
         else:
-            updates["webhook_secret"] = secret
+            updates["webhook_secret"] = secret.strip()
 
     # Sanitize gpu_config: must be a list of dicts with a device key.
     # Normalize: workers <= 0 forces enabled=false (contradictory state).
@@ -694,7 +708,13 @@ def _reregister_plex_webhooks_after_secret_rotation(settings) -> list[str]:
     reregistered: list[str] = []
     try:
         from .. import plex_webhook_registration as pwh
-        from .api_plex_webhook import _plex_webhook_auth_token, listed_in_plex, server_token, stored_webhook_url
+        from .api_plex_webhook import (
+            _plex_webhook_auth_token,
+            listed_in_plex,
+            other_webhook_urls,
+            server_token,
+            stored_webhook_url,
+        )
 
         for entry in settings.get("media_servers") or []:
             if not isinstance(entry, dict) or (entry.get("type") or "").lower() != "plex":
@@ -705,14 +725,12 @@ def _reregister_plex_webhooks_after_secret_rotation(settings) -> list[str]:
                 continue
             new_auth = _plex_webhook_auth_token()
             name = entry.get("name") or entry.get("id")
+            keep = other_webhook_urls(entry)
             try:
-                if not listed_in_plex(token, public_url):
+                if not listed_in_plex(token, public_url, keep=keep):
                     logger.info("Plex webhook for {!r} isn't registered on plex.tv; leaving it unregistered", name)
                     continue
-                # No ``server_id=`` kwarg — the per-server path already
-                # encodes it; appending it as a query would land a
-                # redundant ``&server_id=`` on the URL plex.tv stores.
-                pwh.register(token, public_url, auth_token=new_auth)
+                pwh.register(token, public_url, auth_token=new_auth, keep=keep)
                 reregistered.append(str(name))
                 logger.info("Plex webhook re-registered for {!r} after secret rotation", name)
             except Exception:
@@ -742,15 +760,11 @@ def _apply_post_save_hooks(
        many busy CPU workers will stop after their current file.
     2. **No workers** — warn when none are enabled. Jobs then wait; the pause
        state is left alone.
-    3. **Library cache bust** — if any Plex connection field changed (URL,
-       token, verify_ssl), invalidate the cached library list. Uses
-       ``incoming_field_keys`` rather than ``updates`` so the hook still
-       fires when those fields get re-routed into ``media_servers[0]``.
-    4. **Webhook secret rotation** — if ``webhook_secret`` changed, re-
+    3. **Webhook secret rotation** — if ``webhook_secret`` changed, re-
        register each Plex server's direct webhook still on plex.tv so PMS
        picks up the new token (otherwise it keeps posting with the stale
        token), and report which servers were re-registered.
-    5. **Logging reconfiguration** — if any log_* field changed, rebuild
+    4. **Logging reconfiguration** — if any log_* field changed, rebuild
        the loguru handlers with the new level/rotation/retention.
 
     Returns:
@@ -778,16 +792,6 @@ def _apply_post_save_hooks(
     ok, _ = validate_processing_thread_totals(settings.get_all())
     if not ok:
         warnings.append("No workers are enabled. Jobs will wait until you enable a worker group.")
-
-    # Invalidate the Plex library cache when connection details change so
-    # the next libraries request fetches fresh data. Use the pre-routing
-    # field keys so the hook still fires when plex_url / plex_token /
-    # plex_verify_ssl get re-routed into media_servers[0].
-    plex_fields = {"plex_url", "plex_token", "plex_verify_ssl"}
-    if plex_fields & incoming_field_keys:
-        from .api_libraries import clear_library_cache
-
-        clear_library_cache()
 
     if "webhook_secret" in updates:
         reregistered = _reregister_plex_webhooks_after_secret_rotation(settings)
@@ -930,7 +934,12 @@ def save_settings():
         # them, so the post-save hooks (cache invalidation, webhook re-register)
         # still fire even though the keys ended up nested under media_servers.
         incoming_field_keys = set(updates.keys())
-        updates, new_media_servers = _route_legacy_plex_fields_into_media_servers(settings, updates)
+        from .api_servers import _InvalidPayload
+
+        try:
+            updates, new_media_servers = _route_legacy_plex_fields_into_media_servers(settings, updates)
+        except _InvalidPayload as exc:
+            return jsonify({"error": str(exc)}), 400
         if new_media_servers is not None:
             updates["media_servers"] = new_media_servers
         if updates:
@@ -1097,34 +1106,24 @@ def preview_file_path():
     )
 
 
-@dataclass(frozen=True)
-class _PlexFolder:
-    """What a look inside a Plex config folder found.
-
-    Attributes:
-        missing: The first folder Plex should have that isn't there, or "".
-        shard_count: How many of the 16 hash folders Media/localhost holds; None when it couldn't be listed.
-    """
-
-    missing: str = ""
-    shard_count: int | None = None
-
-
-def _inspect_plex_folder(folder: str) -> _PlexFolder:
-    """What both Plex config folder checks on the settings pages report, from the job-start check's look-up."""
+def _plex_layout(folder: str) -> PlexFolderLayout | None:
+    """``plex_folder_layout`` for both Plex config folder checks; None when Media/localhost can't be listed."""
     try:
-        layout = plex_folder_layout(folder)
+        return plex_folder_layout(folder)
     except OSError:
         logger.opt(exception=True).warning(
-            "Could not list {}, so the Plex config folder's structure is unverified. Check PUID and PGID.",
-            os.path.join(folder, "Media", "localhost"),
+            "Could not list Media/localhost in {}, so the Plex config folder's structure is unverified. "
+            "Check PUID and PGID.",
+            folder,
         )
-        return _PlexFolder()
-    if not layout.media:
-        return _PlexFolder(missing="Media")
-    if not layout.localhost:
-        return _PlexFolder(missing="Media/localhost")
-    return _PlexFolder(shard_count=layout.hash_folders)
+        return None
+
+
+def _missing_plex_folder(layout: PlexFolderLayout | None) -> str:
+    """The first folder Plex should have that isn't there, or "". None (unlistable) means both are there."""
+    if layout is None or layout.localhost:
+        return ""
+    return "Media/localhost" if layout.media else "Media"
 
 
 @api.route("/settings/validate-plex-config-folder", methods=["POST"])
@@ -1191,12 +1190,12 @@ def validate_plex_config_folder():
     if not os.path.exists(resolved):
         return _resp(error="Folder not found")
 
-    found = _inspect_plex_folder(resolved)
+    layout = _plex_layout(resolved)
     writable = os.access(resolved, os.W_OK)
-    if found.missing:
-        error = f"No {found.missing} folder inside it. Is this the Plex config folder?"
+    if missing := _missing_plex_folder(layout):
+        error = f"No {missing} folder inside it. Is this the Plex config folder?"
         return _resp(exists=True, writable=writable, error=error)
-    shard_count = found.shard_count or 0
+    shard_count = layout.hash_folders if layout else 0
     if not writable:
         return _resp(
             exists=True,
@@ -1219,6 +1218,49 @@ def validate_plex_config_folder():
     return _resp(exists=True, valid=True, shard_count=shard_count, writable=True, detail=detail)
 
 
+class JellyfinFolderCheck(NamedTuple):
+    """What :func:`check_jellyfin_config_folder` found. ``error`` is ``""`` when the app can use the folder."""
+
+    exists: bool = False
+    valid: bool = False
+    writable: bool = False
+    error: str = ""
+
+
+def check_jellyfin_config_folder(raw_path: str) -> JellyfinFolderCheck:
+    """Check that a typed path is a Jellyfin config folder the app can write into (off-media trickplay).
+
+    The folder is an admin-chosen mount with no fixed allowed root, so the typed path is checked directly.
+    """
+    from ...output.jellyfin_trickplay import jellyfin_config_data_marker, looks_like_jellyfin_config_dir
+
+    path = clean_absolute_path(raw_path)
+    if path is None:
+        return JellyfinFolderCheck(error=_INVALID_PATH)
+    probe = os.path.realpath(path)
+    if not os.path.isdir(probe):
+        return JellyfinFolderCheck(error="Folder not found in this container")
+    writable = os.access(probe, os.W_OK)
+    if not looks_like_jellyfin_config_dir(probe):
+        marker = jellyfin_config_data_marker()
+        return JellyfinFolderCheck(
+            exists=True,
+            writable=writable,
+            error=(
+                f"This doesn't look like Jellyfin's config folder: it has no '{marker}/', 'plugins/' or "
+                "'config/' inside. Use the folder mounted into Jellyfin as /config "
+                f"(the one containing '{marker}/')."
+            ),
+        )
+    if not writable:
+        return JellyfinFolderCheck(
+            exists=True,
+            valid=True,
+            error="This app can't write to that folder. Check PUID and PGID, and that it isn't mounted :ro.",
+        )
+    return JellyfinFolderCheck(exists=True, valid=True, writable=True)
+
+
 @api.route("/settings/validate-jellyfin-config-folder", methods=["POST"])
 @setup_or_auth_required
 def validate_jellyfin_config_folder():
@@ -1238,7 +1280,6 @@ def validate_jellyfin_config_folder():
     Returns: ``{"exists": bool, "valid_jellyfin_structure": bool,
                 "writable": bool, "detail": str, "error": str|null}``
     """
-    from ...output.jellyfin_trickplay import jellyfin_config_data_marker, looks_like_jellyfin_config_dir
 
     def _resp(*, exists=False, valid=False, writable=False, detail="", error=None):
         return jsonify(
@@ -1255,34 +1296,14 @@ def validate_jellyfin_config_folder():
     raw_path = json_str(data, "path")
     if not raw_path:
         return _resp()
-    path = clean_absolute_path(raw_path)
-    if path is None:
-        return _resp(error=_INVALID_PATH)
-
-    probe = os.path.realpath(path)
-    if not os.path.isdir(probe):
-        return _resp(error="Folder not found in this container")
-
-    writable = os.access(probe, os.W_OK)
-    marker = jellyfin_config_data_marker()
-    if not looks_like_jellyfin_config_dir(probe):
-        return _resp(
-            exists=True,
-            writable=writable,
-            error=(
-                f"This doesn't look like Jellyfin's config folder: it has no '{marker}/', 'plugins/' or "
-                "'config/' inside. Use the folder mounted into Jellyfin as /config "
-                f"(the one containing '{marker}/')."
-            ),
-        )
-    if not writable:
-        return _resp(
-            exists=True,
-            valid=True,
-            writable=False,
-            error="This app can't write to that folder. Check PUID and PGID, and that it isn't mounted :ro.",
-        )
-    return _resp(exists=True, valid=True, writable=True, detail="valid Jellyfin config folder")
+    check = check_jellyfin_config_folder(raw_path)
+    return _resp(
+        exists=check.exists,
+        valid=check.valid,
+        writable=check.writable,
+        detail="" if check.error else "valid Jellyfin config folder",
+        error=check.error or None,
+    )
 
 
 # ============================================================================
@@ -1336,7 +1357,10 @@ def save_setup_state():
     step = data.get("step", 1)
     step_data = data.get("data", {})
 
-    settings.set_setup_state(step, step_data)
+    try:
+        settings.set_setup_state(step, step_data)
+    except ValueError:
+        return jsonify({"error": "Couldn't save setup progress: step must be a whole number and data an object."}), 400
 
     return jsonify({"success": True})
 
@@ -1432,17 +1456,17 @@ def _validate_plex_data_path(plex_data_path: str, result: dict) -> None:
         result["valid"] = False
         return
 
-    found = _inspect_plex_folder(resolved)
-    if found.missing:
-        result["errors"].append(f"Plex config folder ({resolved}): no {found.missing} folder inside it")
+    layout = _plex_layout(resolved)
+    if missing := _missing_plex_folder(layout):
+        result["errors"].append(f"Plex config folder ({resolved}): no {missing} folder inside it")
         result["valid"] = False
-    elif found.shard_count is None:
+    elif layout is None:
         result["warnings"].append(f"Plex config folder ({resolved}): couldn't verify the structure")
-    elif found.shard_count >= 10:
-        result["info"].append(f"Plex config folder ({resolved}): valid structure ({found.shard_count} hash folders)")
+    elif layout.hash_folders >= 10:
+        result["info"].append(f"Plex config folder ({resolved}): valid structure ({layout.hash_folders} hash folders)")
     else:
         result["warnings"].append(
-            f"Plex config folder ({resolved}): structure looks incomplete ({found.shard_count} of 16 hash folders)"
+            f"Plex config folder ({resolved}): structure looks incomplete ({layout.hash_folders} of 16 hash folders)"
         )
 
     if os.access(resolved, os.W_OK):
@@ -1543,25 +1567,12 @@ def validate_paths():
 # Backup recovery (settings.json / schedules.json / webhook_history.json)
 # ============================================================================
 #
-# Each writer that uses ``atomic_json_save_with_backup`` leaves a
-# rolling ``.bak`` next to the live file. These endpoints surface that on the
+# Each save through ``atomic_json_save_with_backup`` keeps a timestamped backup
+# (``<file>.YYYYMMDD-HHMMSS.bak``) next to the live file, pruning the oldest. These endpoints surface them on the
 # Settings page so a clobbered live file is one click away from recovery.
 # Job history (jobs.db) is not included — see the panel description.
 
 _BACKUP_FILES = ("settings.json", "schedules.json", "webhook_history.json", "setup_state.json")
-
-# Whether a file's contents have its shape. A backup that doesn't (cut short by a full disk during the copy, or edited
-# by hand) is read as empty once restored: settings.json as a new install, open without signing in, and schedules.json
-# as no schedules while their crons go on running.
-_BACKUP_SHAPES: dict[str, Callable[[Any], bool]] = {
-    "settings.json": lambda data: isinstance(data, dict),
-    # Its schedules an object too: a load that meets anything else fails part way, as on a corrupt file.
-    "schedules.json": lambda data: isinstance(data, dict) and isinstance(data.get("schedules", {}), dict),
-    "webhook_history.json": lambda data: isinstance(data, list),
-    "setup_state.json": lambda data: isinstance(data, dict),
-    # Without a token, the app would make a new one and every script holding the old one would stop working.
-    "auth.json": lambda data: isinstance(data, dict) and isinstance(data.get("token"), str) and bool(data["token"]),
-}
 
 _UNREADABLE_BACKUP = (
     "This backup can't be read: it may have been cut short when it was saved. Nothing was changed. Restore another one."
@@ -1576,16 +1587,13 @@ def _read_backup(name: str, path: str) -> tuple[bool, Any]:
         path: The backup file.
 
     Returns:
-        ``(True, contents)``, or ``(False, None)`` when it doesn't parse as the file's shape.
+        ``(True, contents)``, or ``(False, None)`` when it can't be read or doesn't have the file's shape
+        (``web.state_files``).
     """
-    import json
-
     try:
-        with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
+        return True, read_state_file(name, path)
     except (OSError, ValueError):
         return False, None
-    return (True, data) if _BACKUP_SHAPES[name](data) else (False, None)
 
 
 def _list_backups_for(live_path: str) -> list[dict]:
@@ -1759,7 +1767,7 @@ def _restored_pause_applied(settings: Any, paused_before: bool) -> None:
     """
     from ..jobs import get_job_manager
     from ..scheduler import get_schedule_manager
-    from .job_runner import resume_running_and_drain_pending
+    from .job_runner import start_pending_jobs
 
     try:
         # Without draining: the pending jobs are started below, once, whichever owner's pause changed.
@@ -1776,13 +1784,13 @@ def _restored_pause_applied(settings: Any, paused_before: bool) -> None:
     logger.info("Processing {} by the restored settings", "paused" if paused else "resumed")
     get_job_manager().emit_processing_paused_changed(paused)
     if not paused:
-        resume_running_and_drain_pending()
+        start_pending_jobs()
 
 
 def _restore_refusal(name: str, path: str, settings: Any) -> str:
     """Why a backup can't be put back by this build ("" when it can).
 
-    A backup that can't be read is refused (``_BACKUP_SHAPES``). A settings.json a newer build wrote holds fields
+    A backup that can't be read is refused (``_read_backup``). A settings.json a newer build wrote holds fields
     this one doesn't know: its next save would drop them, and the next start would refuse the file
     (``SchemaDowngradeError``). The setup wizard's progress is only kept while setup isn't finished: put back after
     that, it starts setup again, and setup's pages answer without signing in.
@@ -1815,7 +1823,7 @@ def _snapshot_before_restore(live: str) -> None:
     if not os.path.exists(live):
         return
     try:
-        from ...utils import _backup_max_age_days, _backup_retention, _prune_old_backups, backup_file
+        from ...utils import _prune_old_backups, backup_file
 
         backup_file(live)
         _prune_old_backups(live, _backup_retention(), _backup_max_age_days())
@@ -2002,25 +2010,32 @@ def restore_full_backup():
         ), 400
     settings = get_settings_manager()
     config_dir = str(settings.config_dir)
-    staging = tempfile.mkdtemp(dir=config_dir, prefix=".restore-")
+    staging = None
     try:
         try:
+            staging = tempfile.mkdtemp(dir=config_dir, prefix=".restore-")
             staged = extract_full_backup(upload.stream, staging)
         except BackupRejected as exc:
             return jsonify({"success": False, "error": str(exc)}), 400
+        except OSError as exc:
+            # Staging comes before any live file is replaced.
+            logger.warning("Couldn't restore the full backup: {}", exc)
+            return jsonify(
+                {"success": False, "error": f"Couldn't restore the backup: {exc}. Nothing was changed."}
+            ), 500
         # The backup's auth.json can hold another token: whoever restored it stays signed in.
         with auth.keeping_session_signed_in():
             return _restore_staged(staged, config_dir, settings)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def _restore_staged(staged: dict[str, str], config_dir: str, settings: Any):
     from ...markers.store import RESTORE_PENDING_SUFFIX, markers_db_file
 
     todo: list[str] = []
-    # In list order. Settings first: the others are read against it. auth.json last, so a restore that stops early
-    # keeps the token the script or browser in use already has.
+    # In list order, which config_backup chooses. A file added to the list also needs its reload branch in _put_back.
     for name in FULL_BACKUP_JSON_FILES:
         if name not in staged:
             continue

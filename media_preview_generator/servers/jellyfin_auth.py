@@ -118,7 +118,8 @@ def _quick_connect_request(
         return None, timed_out_message("Jellyfin", base_url, timeout)
     except requests.exceptions.ConnectionError as exc:
         return None, unreachable_message("Jellyfin", base_url, exc)
-    except requests.RequestException as exc:
+    except (ValueError, requests.RequestException) as exc:
+        # ValueError: an address that can't be parsed gets past requests' own checks as one.
         return None, redact_secrets(f"Couldn't contact Jellyfin: {exc}")
 
     status = response.status_code

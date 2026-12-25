@@ -30,7 +30,7 @@ def _headers():
     return {"Authorization": "Bearer test-token-12345678"}
 
 
-def _seed_chain_with_attempts(jm, *, canonical_path: str, basename: str, num_attempts: int):
+def _seed_chain_with_attempts(jm, *, basename: str, num_attempts: int):
     """Make a finished dispatch job the head of a retry chain and give it ``num_attempts`` finished retry children.
 
     Returns ``(chain_id, attempt_ids)``; the chain head keeps the dispatch job's id.
@@ -38,7 +38,6 @@ def _seed_chain_with_attempts(jm, *, canonical_path: str, basename: str, num_att
     origin = jm.create_job(library_name=basename, config={})
     jm.complete_job(origin.id)
     chain_id = jm.upsert_retry_chain_job(
-        canonical_path=canonical_path,
         basename=basename,
         attempt=num_attempts,
         max_attempts=5,
@@ -65,9 +64,9 @@ def _retry_config(chain_id: str, attempt: int) -> dict:
     }
 
 
-def _seed_chain_with_pending_retry(jm, *, canonical_path: str, basename: str):
+def _seed_chain_with_pending_retry(jm, *, basename: str):
     """A chain whose first retry is still waiting to fire. Returns ``(chain_id, retry_job_id)``."""
-    chain_id, _ = _seed_chain_with_attempts(jm, canonical_path=canonical_path, basename=basename, num_attempts=0)
+    chain_id, _ = _seed_chain_with_attempts(jm, basename=basename, num_attempts=0)
     return chain_id, jm.create_job(library_name=basename, config=_retry_config(chain_id, 1)).id
 
 
@@ -82,7 +81,6 @@ class TestJobsListFilter:
         jm = get_job_manager()
         chain_id, attempt_ids = _seed_chain_with_attempts(
             jm,
-            canonical_path="/data/Foo.mkv",
             basename="Foo",
             num_attempts=3,
         )
@@ -102,7 +100,6 @@ class TestJobsListFilter:
         jm = get_job_manager()
         _, attempt_ids = _seed_chain_with_attempts(
             jm,
-            canonical_path="/data/Foo.mkv",
             basename="Foo",
             num_attempts=3,
         )
@@ -123,7 +120,6 @@ class TestJobsListFilter:
         jm = get_job_manager()
         _seed_chain_with_attempts(
             jm,
-            canonical_path="/data/Foo.mkv",
             basename="Foo",
             num_attempts=5,
         )
@@ -144,9 +140,7 @@ class TestAttemptsEndpoint:
         from media_preview_generator.web.jobs import get_job_manager
 
         manager = get_job_manager()
-        chain_id, child_ids = _seed_chain_with_attempts(
-            manager, canonical_path="/movie.mkv", basename="Chapters", num_attempts=1
-        )
+        chain_id, child_ids = _seed_chain_with_attempts(manager, basename="Chapters", num_attempts=1)
         rows = [
             {
                 "server_id": "plex",
@@ -183,7 +177,6 @@ class TestAttemptsEndpoint:
         jm = get_job_manager()
         chain_id, attempt_ids = _seed_chain_with_attempts(
             jm,
-            canonical_path="/data/Foo.mkv",
             basename="Foo",
             num_attempts=4,
         )
@@ -224,7 +217,6 @@ class TestAttemptsEndpoint:
         jm = get_job_manager()
         chain_id, _ = _seed_chain_with_attempts(
             jm,
-            canonical_path="/data/NoFiringsYet.mkv",
             basename="NoFiringsYet",
             num_attempts=0,
         )
@@ -250,7 +242,6 @@ class TestAttemptsEndpoint:
         # Three retries: one server pending, two pending, none pending.
         chain_id, attempt_ids = _seed_chain_with_attempts(
             jm,
-            canonical_path="/data/Foo.mkv",
             basename="Foo",
             num_attempts=3,
         )
@@ -356,7 +347,7 @@ class TestAttemptsEndpoint:
         from media_preview_generator.web.jobs import get_job_manager
 
         jm = get_job_manager()
-        chain_id, _ = _seed_chain_with_attempts(jm, canonical_path="/data/v.mkv", basename="Voice", num_attempts=0)
+        chain_id, _ = _seed_chain_with_attempts(jm, basename="Voice", num_attempts=0)
         child = jm.create_job(library_name="Voice", kind="voice", config=_retry_config(chain_id, 1))
         counts = {"voice_waiting": 2, "voice_not_in_library": 1, "voice_written": 4}
         jm.set_publishers(
@@ -371,7 +362,7 @@ class TestAttemptsEndpoint:
         from media_preview_generator.web.jobs import get_job_manager
 
         jm = get_job_manager()
-        chain_id, _ = _seed_chain_with_attempts(jm, canonical_path="/data/d.mkv", basename="D", num_attempts=1)
+        chain_id, _ = _seed_chain_with_attempts(jm, basename="D", num_attempts=1)
         spawned = datetime.fromisoformat(jm.get_job(chain_id).created_at) + timedelta(seconds=42)
         _set_config(jm, chain_id, retry_started_at=spawned.isoformat())
 
@@ -387,7 +378,6 @@ class TestAttemptsEndpoint:
         original = jm.create_job(library_name="Legacy Foo", config={})
         jm.complete_job(original.id)
         jm.upsert_retry_chain_job(
-            canonical_path="/legacy/foo.mkv",
             basename="Legacy Foo",
             attempt=2,
             max_attempts=5,
@@ -429,9 +419,7 @@ class TestRetryNowEndpoint:
         from media_preview_generator.web.jobs import get_job_manager
 
         jm = get_job_manager()
-        chain_id, retry_id = _seed_chain_with_pending_retry(
-            jm, canonical_path="/data/Beast (2026)/Beast.mkv", basename="Beast (2026)"
-        )
+        chain_id, retry_id = _seed_chain_with_pending_retry(jm, basename="Beast (2026)")
 
         resp = client.post(f"/api/jobs/{chain_id}/retry-now", headers=_headers())
 
@@ -454,9 +442,7 @@ class TestRetryNowEndpoint:
         from media_preview_generator.web.jobs import get_job_manager
 
         jm = get_job_manager()
-        chain_id, _ = _seed_chain_with_pending_retry(
-            jm, canonical_path="/data/Beast (2026)/Beast2.mkv", basename="Beast (2026)"
-        )
+        chain_id, _ = _seed_chain_with_pending_retry(jm, basename="Beast (2026)")
         jm.update_progress(chain_id, retry_eta="2099-01-01T00:00:00+00:00", retry_wait_total=3600)
 
         resp = client.post(f"/api/jobs/{chain_id}/retry-now", headers=_headers())
@@ -511,7 +497,6 @@ class TestRetryNowEndpoint:
         jm = get_job_manager()
         chain_id, _ = _seed_chain_with_attempts(
             jm,
-            canonical_path="/data/done.mkv",
             basename="Done",
             num_attempts=1,
         )
@@ -539,7 +524,6 @@ class TestAttemptsRetryReason:
         jm = get_job_manager()
         chain_id, attempt_ids = _seed_chain_with_attempts(
             jm,
-            canonical_path="/data/Foo.mkv",
             basename="Foo",
             num_attempts=3,
         )
@@ -587,7 +571,6 @@ class TestAttemptsRetryReason:
         jm = get_job_manager()
         chain_id, attempt_ids = _seed_chain_with_attempts(
             jm,
-            canonical_path="/data/Nemesis.mkv",
             basename="Nemesis (2026)",
             num_attempts=1,
         )
@@ -663,7 +646,6 @@ class TestAttemptsRetryReason:
         jm = get_job_manager()
         chain_id, attempt_ids = _seed_chain_with_attempts(
             jm,
-            canonical_path="/data/Foo.mkv",
             basename="Foo",
             num_attempts=2,
         )
@@ -710,7 +692,6 @@ class TestAttemptsRetryReason:
         jm = get_job_manager()
         chain_id, attempt_ids = _seed_chain_with_attempts(
             jm,
-            canonical_path="/data/Foo.mkv",
             basename="Foo",
             num_attempts=2,
         )

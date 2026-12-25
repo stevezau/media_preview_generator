@@ -232,6 +232,10 @@ def test_a_worker_count_that_is_not_a_number_is_refused(client, count):
         ("post", "/api/markers/season/publish"),
         ("post", "/api/loudness/jobs"),
         ("post", "/api/voice/jobs"),
+        ("post", "/api/library-health/chapters-job"),
+        ("post", "/api/results-versions/previews/redo"),
+        ("post", "/api/schedules/x/run"),
+        ("post", "/api/schedules/builtin/library_health/run"),
     ],
 )
 def test_routes_that_start_a_job_refuse_a_config_folder_that_cannot_be_written(client, started, method, path):

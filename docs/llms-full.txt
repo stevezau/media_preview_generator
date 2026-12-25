@@ -3958,9 +3958,9 @@ belong to worker groups. Each `gpu_config` entry has:
 These are the top-level keys `POST /api/settings` accepts, besides `frame_reuse`, `markers` and the webhook keys
 (see [Webhook settings](https://mediapreviewgenerator.dev/reference/#webhook-settings)). Other keys are ignored. `plex_url`, `plex_token`, `plex_verify_ssl`,
 `plex_config_folder`, `selected_libraries`, `path_mappings` and `exclude_paths` are written to the first Plex server.
-So is `plex_name`, as the server's name: a blank one is ignored, and so is one posted with the address the server
-already has. `media_path`, `plex_videos_path_mapping` and `plex_local_videos_path_mapping` are saved as top-level
-settings.
+A `plex_url` with another scheme, host or port than the saved one needs `plex_token` in the same request, or the save
+is refused. `plex_name` names that server when the same save creates it or changes its URL; a blank one is ignored.
+`media_path`, `plex_videos_path_mapping` and `plex_local_videos_path_mapping` are saved as top-level settings.
 
 | Setting | Settings page | Default | Description |
 |---------|---------------|---------|-------------|
@@ -4175,7 +4175,7 @@ The setup steps are in [Webhook Integration](https://mediapreviewgenerator.dev/g
 |---------|---------|--------|-------------|
 | `webhook_enabled` | `true` | Yes | Turns webhook processing on or off. |
 | `webhook_delay` | `60` | Yes | Default wait before a webhook job starts, in seconds. The slider allows 10-300, the API 1-3600. A `delay` URL parameter overrides it. See [Webhook delay parameter](https://mediapreviewgenerator.dev/reference/#webhook-delay-parameter). |
-| `webhook_secret` | empty | Yes | Secret for webhook authentication. Falls back to the access token. |
+| `webhook_secret` | empty | Yes | Secret for webhook authentication. Falls back to the access token. In `POST /api/settings`, `null` removes it and an empty string keeps it. |
 | `webhook_retry_count` | `5` | Processing options → Retry policy | See [Other processing settings](https://mediapreviewgenerator.dev/reference/#other-processing-settings). |
 | `webhook_retry_delay` | `30` | Processing options → Retry policy | See [Other processing settings](https://mediapreviewgenerator.dev/reference/#other-processing-settings). |
 
@@ -5740,7 +5740,9 @@ registered URL carries the webhook secret, which registering creates if there is
 The three `plex_webhook` routes below need a signed-in session or the access token, also before setup is finished.
 
 Registers the direct Plex webhook with the plex.tv account of a Plex server, using that server's token. The registered URL
-points at `/api/webhooks/server/{server_id}` and carries the webhook secret.
+points at `/api/webhooks/server/{server_id}` and carries the webhook secret. The server's earlier webhook entries are
+removed: its saved address, and `/api/webhooks/plex` and `/api/webhooks/incoming` on the old and new host. A URL another
+Plex server has saved stays.
 
 **Request:**
 
@@ -5763,7 +5765,8 @@ is saved on the server entry.
 
 #### POST /api/settings/plex_webhook/unregister
 
-Removes the direct Plex webhook from the server's plex.tv account. Optional `server_id` as above. Returns
+Removes the direct Plex webhook, and the server's legacy entries on the same host, from the server's plex.tv account.
+Optional `server_id` as above. Returns
 `{"success": true, "server_id": "...", "registered_in_plex": false}`.
 
 #### GET /api/settings/plex_webhook/status

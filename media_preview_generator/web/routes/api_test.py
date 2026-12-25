@@ -145,14 +145,11 @@ def __test_reset() -> Any:
 
     # Close the stores that hold a database open, so their files can be deleted and are reopened empty.
     try:
-        from ...library_health import store as health_mod
+        from ...library_health.store import reset_health_store
         from ...markers.store import reset_marker_store
 
         reset_marker_store()
-        with health_mod._default_lock:
-            if health_mod._default is not None:
-                health_mod._default._conn.close()
-                health_mod._default = None
+        reset_health_store()
         cleared.append("Stores")
     except Exception as exc:
         errors.append(f"Stores: {type(exc).__name__}: {exc}")

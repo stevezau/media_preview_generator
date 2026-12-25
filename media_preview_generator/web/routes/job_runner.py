@@ -1,8 +1,7 @@
 """Background job execution for the web interface.
 
-Contains _start_job_async which runs processing jobs in background threads.
-Separated from route handlers for clarity -- this is the bridge between
-the web layer and the processing pipeline.
+``_start_job_async`` runs web jobs on background threads through the orchestrator
+(``jobs.orchestrator.run_processing``). Kept apart from the route handlers that start them.
 """
 
 import math
@@ -674,7 +673,7 @@ def _chain_leftover_warning(not_found: int, failed: int) -> str | None:
     """
     parts = []
     if failed:
-        parts.append(f"{failed} file(s) failed")
+        parts.append(f"{failed:,} file(s) failed")
     if not_found:
         parts.append(_not_found_message(not_found, not_found, nothing_succeeded=False, retry_scheduled=False))
     return _join_error_clauses(parts) or None
@@ -789,10 +788,10 @@ def _join_error_clauses(parts: list[str]) -> str:
 
 
 def _build_selected_gpus(settings, detected: list[dict] | None = None) -> list:
-    """Build the selected_gpus list from gpu_config and GPU cache.
+    """Build the selected_gpus list from the worker groups, gpu_config and the GPU cache.
 
-    Merges persisted gpu_config (enabled/workers/ffmpeg_threads per GPU)
-    with the live GPU detection cache.  Only enabled GPUs are returned.
+    The worker groups say which GPUs have workers and how many; gpu_config holds each GPU's tuning. Only detected,
+    working GPUs that an enabled group uses are returned.
     The ``ffmpeg_threads`` value from gpu_config is attached to each
     gpu_info dict so WorkerPool._create_worker can pick it up.
 
@@ -819,50 +818,24 @@ def _build_selected_gpus(settings, detected: list[dict] | None = None) -> list:
         entry["device"]: entry for entry in gpu_config if isinstance(entry, dict) and entry.get("device")
     }
 
+    from ...worker_groups import configured_group_totals, member_policies
+
+    # A node's GPU is not this app's hardware, even when its device string matches a local one.
+    policies = [p for p in member_policies(settings.worker_groups) if not p.get("node")]
+    grouped_devices = {p["device"] for p in policies if p["resource"] == "gpu" and p["enabled"]}
     selected = []
-    groups = settings.get("worker_groups")
-    if isinstance(groups, list):
-        from ...worker_groups import configured_group_totals, member_policies
-
-        # A node's GPU is not this app's hardware, even when its device string matches a local one.
-        policies = [p for p in member_policies(groups) if not p.get("node")]
-        grouped_devices = {p["device"] for p in policies if p["resource"] == "gpu" and p["enabled"]}
-        for g in cached_gpus:
-            device = g.get("device", "")
-            if device not in grouped_devices or g.get("status") == "failed":
-                continue
-            group_entry = config_by_device.get(device, {})
-            info = dict(g)
-            info["ffmpeg_threads"] = group_entry.get("ffmpeg_threads", 2)
-            info["workers"] = configured_group_totals([p for p in policies if p.get("device") == device])[0]
-            selected.append((g["type"], device, info))
-        return selected
     for g in cached_gpus:
-        if g.get("status") == "failed":
-            continue
         device = g.get("device", "")
-        entry = config_by_device.get(device)
-        if entry is not None:
-            if not entry.get("enabled", True):
-                continue
-            workers = entry.get("workers", 1)
-            if workers <= 0:
-                continue
-            info = dict(g)
-            info["ffmpeg_threads"] = entry.get("ffmpeg_threads", 2)
-            info["workers"] = workers
-            selected.append((g["type"], device, info))
-        else:
-            # GPU not in config yet (newly detected); include with defaults
-            info = dict(g)
-            info["ffmpeg_threads"] = 2
-            info["workers"] = 1
-            selected.append((g["type"], device, info))
-
+        if device not in grouped_devices or g.get("status") == "failed":
+            continue
+        info = dict(g)
+        info["ffmpeg_threads"] = config_by_device.get(device, {}).get("ffmpeg_threads", 2)
+        info["workers"] = configured_group_totals([p for p in policies if p.get("device") == device])[0]
+        selected.append((g["type"], device, info))
     return selected
 
 
-def fit_pool_to_settings(pool, settings, config=None) -> None:
+def fit_pool_to_settings(pool, settings, config=None) -> bool:
     """Give a running pool the workers the saved settings and the detected GPUs ask for.
 
     Register the pool first, so a save that lands later finds it. The settings are read and applied under their lock,
@@ -872,20 +845,31 @@ def fit_pool_to_settings(pool, settings, config=None) -> None:
         pool: The running worker pool.
         settings: SettingsManager instance.
         config: The job's config, when a job starts.
+
+    Returns:
+        False when the pool couldn't be fitted and keeps the workers it has; the reason is logged as a warning.
     """
     from ...jobs.group_runtime import refresh_worker_groups
     from ._helpers import _ensure_gpu_cache
 
-    detected = None
-    # Again when a late GPU check or a rescan ended meanwhile: the older list would undo the workers it added.
-    while detected != (latest := _ensure_gpu_cache()):
-        detected = latest
-        with settings.locked():
-            selected = _build_selected_gpus(settings, detected=detected)
-            if not refresh_worker_groups(pool, config, selected, force=True):
-                if selected:
-                    pool.reconcile_gpu_workers(selected)
-                pool.reconcile_cpu_workers(settings.cpu_threads)
+    try:
+        detected = None
+        # Again when a late GPU check or a rescan ended meanwhile: the older list would undo the workers it added.
+        while detected != (latest := _ensure_gpu_cache()):
+            detected = latest
+            with settings.locked():
+                selected = _build_selected_gpus(settings, detected=detected)
+                if not refresh_worker_groups(pool, config, selected, force=True):
+                    if selected:
+                        pool.reconcile_gpu_workers(selected)
+                    pool.reconcile_cpu_workers(settings.cpu_threads)
+    except Exception:
+        logger.opt(exception=True).warning(
+            "Couldn't match the running workers to the saved worker settings, so they stay as they were. "
+            "See the traceback below."
+        )
+        return False
+    return True
 
 
 def _is_force_fire_now_set(job_manager, job_id: str) -> bool:
@@ -946,9 +930,8 @@ def _preview_retry_deadline(config: dict, now: datetime) -> datetime:
     return now + timedelta(seconds=max(1, int(config.get("retry_delay", 30))))
 
 
-def resume_running_and_drain_pending() -> None:
+def start_pending_jobs() -> None:
     """Wake eligible pending jobs without clearing any job's own pause causes."""
-    from ..jobs import get_job_manager
     from ..settings_manager import get_settings_manager
 
     if get_settings_manager().processing_paused:
@@ -967,18 +950,20 @@ def resume_running_and_drain_pending() -> None:
                 logger.exception("Could not launch queued job {}; keeping the remaining queue available", pj.id)
 
 
-def settle_failed_retry_chain(job_manager, job_id: str) -> None:
-    """Finish a retry chain's head row when its retry job failed outright.
+def settle_ended_retry_chain(job_manager, job_id: str) -> None:
+    """Finish a retry chain's head row when its retry job failed outright, or cancel it with a cancelled retry.
 
-    The head is normally settled from the retry's results. A retry that ends on an error has none, and the head
-    would otherwise wait for an attempt that never comes, which also makes its schedule skip every later tick.
+    The head is normally settled from the retry's results. A retry that ends on an error or is cancelled has none,
+    and the head would otherwise wait for an attempt that never comes, which also makes its schedule skip every
+    later tick.
 
     Args:
         job_manager: The job manager.
-        job_id: The job a runner has just finished with. Anything but a failed retry of a live chain is left alone.
+        job_id: The job a runner has just finished with. Anything but a failed or cancelled retry of a live chain
+            is left alone.
     """
     child = job_manager.get_job(job_id)
-    if child is None or child.status != JobStatus.FAILED or is_shutting_down():
+    if child is None or child.status not in (JobStatus.FAILED, JobStatus.CANCELLED) or is_shutting_down():
         return
     cfg = child.config or {}
     head = job_manager.get_job(cfg.get("parent_job_id") or "") if cfg.get("is_retry") else None
@@ -991,8 +976,10 @@ def settle_failed_retry_chain(job_manager, job_id: str) -> None:
         for other in job_manager.get_all_jobs()
     ):
         return
+    if child.status == JobStatus.CANCELLED:
+        job_manager.cancel_job(head.id)
+        return
     job_manager.upsert_retry_chain_job(
-        canonical_path="",
         basename=head.library_name or "",
         attempt=int(cfg.get("retry_attempt", 0)),
         max_attempts=int(cfg.get("max_retries", 0)),
@@ -1234,6 +1221,12 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
 
             _retry_cancelled = False
             run_job_config = job_manager.get_job(job_id)
+            # A retry job is hidden: what the user sees is its chain's head, which has to follow this wait.
+            retry_head_id = (
+                run_job_config.config.get("parent_job_id")
+                if run_job_config and run_job_config.config.get("is_retry")
+                else None
+            )
             if run_job_config and run_job_config.config.get("is_retry") and not parked_reference:
                 import time as _time
 
@@ -1299,6 +1292,8 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         retry_eta = retry_due.isoformat()
                         job_manager.merge_job_config(job_id, {"scheduled_at": retry_eta})
                         job_manager.update_progress(job_id, retry_eta=retry_eta)
+                        if retry_head_id:
+                            job_manager.update_progress(retry_head_id, retry_eta=retry_eta)
                     sleep_chunk = min(2, delay_sec - elapsed)
                     _time.sleep(sleep_chunk)
                     elapsed += sleep_chunk
@@ -1342,7 +1337,10 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     # job to CANCELLED without ever consuming a slot.
                     from ..job_gate import get_job_gate
 
+                    head_shows: int | None = None
+
                     def _on_wait(active: int) -> None:
+                        nonlocal head_shows
                         # Fires on every 1s poll tick while waiting.
                         # Safe to take job_manager._lock here — the gate
                         # releases its Condition during wait(), and no
@@ -1350,6 +1348,27 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         job_manager.update_progress(job_id, current_item=format_wait_message(active))
                         # A restart ages a job waiting here by the downtime only (JobManager.requeue_interrupted_jobs).
                         job_manager.note_slot_wait(job_id)
+                        # Each chain state is saved and announced, so only a changed count is worth one.
+                        if retry_head_id and head_shows != active:
+                            head_shows = active
+                            try:
+                                job_manager.upsert_retry_chain_job(
+                                    attempt=int(job.config.get("retry_attempt") or 0),
+                                    max_attempts=int(job.config.get("max_retries") or 0),
+                                    next_run_at=None,
+                                    wait_seconds=None,
+                                    outcome="queued_for_slot",
+                                    originating_job_id=retry_head_id,
+                                    wait_active=active,
+                                )
+                            except Exception as exc:
+                                # As the other chain states: the retry still runs, its row just doesn't show this.
+                                logger.warning(
+                                    "upsert_retry_chain_job(queued_for_slot) failed for parent {}: {}: {}",
+                                    retry_head_id,
+                                    type(exc).__name__,
+                                    exc,
+                                )
 
                     from ...jobs.group_runtime import admission_options, runtime_capacity, wait_for_capacity
 
@@ -1452,7 +1471,6 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                             _retry_attempt_val = int(job_manager.get_job(job_id).config.get("retry_attempt", 0))
                             _max_attempts_val = int(job_manager.get_job(job_id).config.get("max_retries", 0))
                             job_manager.upsert_retry_chain_job(
-                                canonical_path="",
                                 basename=_parent_library,
                                 attempt=_retry_attempt_val,
                                 max_attempts=_max_attempts_val,
@@ -1537,12 +1555,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                             job_manager.clear_active_worker_pool(job_id)
                             return
                         job_manager.set_active_worker_pool(job_id, pool)
-                        try:
-                            fit_pool_to_settings(pool, get_settings_manager(), config)
-                        except Exception:
-                            logger.opt(exception=True).debug(
-                                "Could not reconcile pool on dispatch",
-                            )
+                        fit_pool_to_settings(pool, get_settings_manager(), config)
 
                     def _tracker_wait(dispatcher, tracker):
                         from ...jobs.parking import park_if_unavailable
@@ -1581,14 +1594,9 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     _give_back_slot()
 
                     if result.get("error"):
-                        # The orchestrator has logged why it refused the job.
-                        job_manager.complete_job(
-                            job_id,
-                            error=(
-                                "This job came from a webhook but lost its file list, which a restart can cause, "
-                                "so nothing was processed. Send the webhook again."
-                            ),
-                        )
+                        # The run could not go ahead. The orchestrator has logged why, and its warning is the sentence
+                        # for the user.
+                        job_manager.complete_job(job_id, error=result.get("warning") or result["error"])
                         return
                     failures = (continuation or {}).get("bookkeeping", {}).get("failures", []) + get_failures()
 
@@ -1618,14 +1626,6 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
 
                     # Anything left in ``unresolved_paths`` is owned by no enabled server.
                     generic_detail = "file may not be scanned yet, or the server's path mappings (Edit server, Path mappings tab) may need adjusting"
-                    # Legacy fallback: when ``path_hint_map`` isn't
-                    # populated (older payloads, single-path callers
-                    # that didn't bother building a map), fall back to
-                    # ``path_hints[0]`` for every row. Worse than
-                    # per-path correspondence but better than the
-                    # generic message \u2014 and only fires when we know
-                    # there's exactly one mismatch class in play.
-                    legacy_single_hint = path_hints[0] if path_hints and not path_hint_map else None
                     unresolved_outcome = "unresolved_vendor"
                     unresolved_label = "Not found on any configured media server"
                     # Retry Jobs append to the PARENT's JSONL (see
@@ -1636,7 +1636,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     ) or job_id
                     for upath in unresolved_paths:
                         # This path's own hint: paths in one webhook can have different mismatches.
-                        per_path_detail = path_hint_map.get(upath) or legacy_single_hint or generic_detail
+                        per_path_detail = path_hint_map.get(upath) or generic_detail
                         job_manager.record_file_result(
                             _unresolved_target,
                             upath,
@@ -1911,7 +1911,6 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         )
                         try:
                             job_manager.upsert_retry_chain_job(
-                                canonical_path="",
                                 basename=parent_library,
                                 attempt=attempt,
                                 max_attempts=effective_max,
@@ -2075,7 +2074,6 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
 
                                 try:
                                     job_manager.upsert_retry_chain_job(
-                                        canonical_path="",
                                         basename=(_chain_parent.library_name or ""),
                                         attempt=retry_attempt,
                                         max_attempts=effective_max,
@@ -2261,7 +2259,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
             # slot; release_slot is a no-op once ``_on_dispatch_start`` has given it back.
             _give_back_slot()
             if job_manager is not None:
-                settle_failed_retry_chain(job_manager, job_id)
+                settle_ended_retry_chain(job_manager, job_id)
             set_file_result_callback(None, job_id=job_id)
             from ...jobs.worker import unregister_job_thread
 
@@ -2328,31 +2326,6 @@ def _start_recently_added_job_async(
     follow_up_kinds: list[str] | None = None,
     make_previews: bool = True,
 ) -> str:
-    """Coalesce only never-started requests for the same schedule and scope."""
-    with _recently_added_creation_lock:
-        return _create_recently_added_job(
-            schedule_id=schedule_id,
-            server_id=server_id,
-            library_ids=library_ids,
-            lookback_hours=lookback_hours,
-            library_name=library_name,
-            priority=priority,
-            follow_up_kinds=follow_up_kinds,
-            make_previews=make_previews,
-        )
-
-
-def _create_recently_added_job(
-    *,
-    schedule_id: str,
-    server_id: str | None,
-    library_ids: list[str] | None,
-    lookback_hours: float,
-    library_name: str,
-    priority: int | None = None,
-    follow_up_kinds: list[str] | None = None,
-    make_previews: bool = True,
-) -> str:
     """Create the Job for a scheduled "Recently Added" scan and start it through the preview runner.
 
     The scan is a preview job like any other (:func:`_start_job_async`): it waits for a JobGate slot, shows in the
@@ -2368,52 +2341,55 @@ def _create_recently_added_job(
     ``make_previews=False`` makes it a list-only scan: it queues those follow-ups and generates no previews.
 
     Returns the new Job's UUID, or the waiting one's.
+
+    One lock covers the lookup through the start, so two ticks can't both queue a scan.
     """
-    job_manager = get_job_manager()
-    resolved_priority = parse_priority(priority) if priority is not None else incoming_job_priority()
-    waiting = _waiting_recently_added_job(
-        job_manager,
-        schedule_id,
-        server_id=server_id,
-        library_ids=library_ids,
-        priority=resolved_priority,
-        follow_up_kinds=follow_up_kinds,
-        make_previews=make_previews,
-    )
-    if waiting is not None:
-        _widen_recently_added_window(job_manager, waiting, lookback_hours)
-        logger.info(
-            "Schedule {}: its Recently Added scan {} hasn't started yet and covers this tick; not queueing another",
+    with _recently_added_creation_lock:
+        job_manager = get_job_manager()
+        resolved_priority = parse_priority(priority) if priority is not None else incoming_job_priority()
+        waiting = _waiting_recently_added_job(
+            job_manager,
             schedule_id,
-            waiting.id[:8],
+            server_id=server_id,
+            library_ids=library_ids,
+            priority=resolved_priority,
+            follow_up_kinds=follow_up_kinds,
+            make_previews=make_previews,
         )
-        return waiting.id
-    # An explicit High/Low pin on the schedule wins; an unset one falls back
-    # to the global "Incoming job priority" setting (issue #285) so Recently
-    # Added sweeps overtake full scans by default, same as webhooks. Either
-    # way the value reaches the gate, which admits at job.priority.
-    scan_config: dict[str, object] = {
-        "source": RECENTLY_ADDED_JOB_SOURCE,
-        "parent_schedule_id": schedule_id,
-        # The publish pin as well as the servers scanned: a scan pinned to one Plex server must not fan out to
-        # every server owning the file (issue #259).
-        "server_id": server_id,
-        "library_ids": library_ids,
-        "lookback_hours": lookback_hours,
-    }
-    if follow_up_kinds is not None:
-        scan_config["follow_up_kinds"] = list(follow_up_kinds)
-    if not make_previews:
-        scan_config["make_previews"] = False
-    job = job_manager.create_job(
-        library_name=library_name,
-        config=scan_config,
-        server_id=server_id,
-        parent_schedule_id=schedule_id,
-        priority=resolved_priority,
-    )
-    _start_job_async(job.id, dict(job.config))
-    return job.id
+        if waiting is not None:
+            _widen_recently_added_window(job_manager, waiting, lookback_hours)
+            logger.info(
+                "Schedule {}: its Recently Added scan {} hasn't started yet and covers this tick; not queueing another",
+                schedule_id,
+                waiting.id[:8],
+            )
+            return waiting.id
+        # An explicit High/Low pin on the schedule wins; an unset one falls back
+        # to the global "Incoming job priority" setting (issue #285) so Recently
+        # Added sweeps overtake full scans by default, same as webhooks. Either
+        # way the value reaches the gate, which admits at job.priority.
+        scan_config: dict[str, object] = {
+            "source": RECENTLY_ADDED_JOB_SOURCE,
+            "parent_schedule_id": schedule_id,
+            # The publish pin as well as the servers scanned: a scan pinned to one Plex server must not fan out to
+            # every server owning the file (issue #259).
+            "server_id": server_id,
+            "library_ids": library_ids,
+            "lookback_hours": lookback_hours,
+        }
+        if follow_up_kinds is not None:
+            scan_config["follow_up_kinds"] = list(follow_up_kinds)
+        if not make_previews:
+            scan_config["make_previews"] = False
+        job = job_manager.create_job(
+            library_name=library_name,
+            config=scan_config,
+            server_id=server_id,
+            parent_schedule_id=schedule_id,
+            priority=resolved_priority,
+        )
+        _start_job_async(job.id, dict(job.config))
+        return job.id
 
 
 def _waiting_recently_added_job(

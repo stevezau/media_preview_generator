@@ -38,7 +38,6 @@ def manager(tmp_path, monkeypatch):
 def make_chain(manager, kind="previews"):
     head = manager.create_job(kind=kind, config={"selected_library_ids": ["original-library"]})
     manager.upsert_retry_chain_job(
-        canonical_path="",
         basename="Original scan",
         attempt=1,
         max_attempts=3,
@@ -59,7 +58,7 @@ def test_global_resume_starts_ordinary_and_unheld_child_but_never_summary(manage
     child = manager.create_job(config={"is_retry": True, "parent_job_id": head.id})
     before = copy.deepcopy(head.config)
     with patch.object(job_runner.threading, "Thread") as thread:
-        job_runner.resume_running_and_drain_pending()
+        job_runner.start_pending_jobs()
     # ``Thread`` is mocked, so no runner has run to take its job id out of the in-flight set again.
     started = {job.id for job in manager.get_all_jobs()} & admission._inflight_jobs
     assert started == {ordinary.id, child.id}
