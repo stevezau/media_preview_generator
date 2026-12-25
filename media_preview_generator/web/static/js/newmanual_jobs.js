@@ -409,6 +409,8 @@ async function startManualJob() {
     if (_manualSubmitting) return;
     const modal = document.getElementById('manualTriggerModal');
     const opening = modalOpening(modal);
+    // A click while the dialog fades out after a start must not start the job again.
+    if (!opening) return;
     const openingSequence = _manualOpeningSequence;
     const paths = _manualPaths();
     const kind = _manualJobKind();

@@ -386,8 +386,24 @@ function showEditScheduleModal(scheduleId) {
     _showScheduleDialog();
 }
 
+let _scheduleSaving = false;
+
+// One save at a time, and none from a dialog that is closing: each extra click would create another schedule.
 async function saveSchedule() {
     const opening = modalOpening(document.getElementById('newScheduleModal'));
+    if (_scheduleSaving || !opening) return;
+    const button = document.getElementById('scheduleSubmitBtn');
+    _scheduleSaving = true;
+    button.disabled = true;
+    try {
+        await _saveScheduleForm(opening);
+    } finally {
+        _scheduleSaving = false;
+        button.disabled = false;
+    }
+}
+
+async function _saveScheduleForm(opening) {
     const editId = document.getElementById('scheduleEditId').value;
     const name = document.getElementById('scheduleName').value.trim();
     _clearScheduleFieldErrors();
