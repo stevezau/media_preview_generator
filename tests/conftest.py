@@ -416,6 +416,13 @@ def change_source(path, how: str) -> None:
 
 
 @pytest.fixture
+def previews_on_for_every_path(monkeypatch):
+    """For tests of webhook batching and delays: every path gets a preview job. Which files get one is covered in
+    tests/journeys/test_journey_webhook_jobs_per_feature.py."""
+    monkeypatch.setattr("media_preview_generator.web.webhooks._previews_wanted", lambda path, pin: True)
+
+
+@pytest.fixture
 def mock_auth_config(tmp_path, monkeypatch):
     """Point the auth module and settings singleton at ``tmp_path``."""
     monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", str(tmp_path / "auth.json"))

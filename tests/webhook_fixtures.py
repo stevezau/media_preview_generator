@@ -36,13 +36,6 @@ def no_early_scan():
 
 
 @pytest.fixture
-def previews_on_for_every_path(monkeypatch):
-    """For tests of batching and delays: every path gets a preview job. Which files get one is covered in
-    tests/journeys/test_journey_webhook_jobs_per_feature.py."""
-    monkeypatch.setattr(wh, "_previews_wanted", lambda path, pin: True)
-
-
-@pytest.fixture
 def webhook_mocks():
     """Stand-ins for what batching a webhook touches: the debounce Timer, the early refresh, the job manager, the
     settings and the job starter.

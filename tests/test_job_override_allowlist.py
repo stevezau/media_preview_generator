@@ -18,7 +18,6 @@ import pytest
 
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.jobs import JobStatus, get_job_manager
-from media_preview_generator.web.settings_manager import reset_settings_manager
 
 TOKEN = "test-token-12345678"
 REAL_FFMPEG = "/usr/bin/ffmpeg"
@@ -27,27 +26,6 @@ MALICIOUS = {"ffmpeg_path": "/tmp/evil", "plex_token": "stolen", "sort_by": "old
 
 def _headers() -> dict:
     return {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
-
-
-@pytest.fixture(autouse=True)
-def _reset_singletons():
-    reset_settings_manager()
-    import media_preview_generator.web.jobs as jobs_mod
-    import media_preview_generator.web.scheduler as sched_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    yield
-    reset_settings_manager()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    with sched_mod._schedule_lock:
-        if sched_mod._schedule_manager is not None:
-            try:
-                sched_mod._schedule_manager.stop()
-            except Exception:
-                pass
-            sched_mod._schedule_manager = None
 
 
 @pytest.fixture()
