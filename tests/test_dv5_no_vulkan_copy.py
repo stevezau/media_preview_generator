@@ -148,7 +148,7 @@ class TestTheFixNamesOnlyTheGpusTheContainerHas:
 
 @pytest.mark.usefixtures("no_gpu_in_the_container")
 class TestProbeLogs:
-    @pytest.mark.parametrize("error", [FileNotFoundError("ffmpeg"), RuntimeError("boom")])
+    @pytest.mark.parametrize("error", [FileNotFoundError("ffmpeg"), PermissionError("denied")])
     def test_launch_failure_warns_once_and_says_wrong_colours(self, error: Exception) -> None:
         from media_preview_generator.gpu.vulkan_probe import get_vulkan_device_info
 
@@ -325,19 +325,19 @@ RUNTIME_FIX = (
 
 
 def _all_strategies_failed_line() -> str:
-    from media_preview_generator.gpu.vulkan_probe import _probe_vulkan_device
+    from media_preview_generator.gpu.vulkan_probe import get_vulkan_device_info
 
-    software = MagicMock(returncode=0, stderr=f"[Vulkan @ 0x1] Device 0 selected: {SOFTWARE_DEVICE}\n")
+    no_device = MagicMock(returncode=0, stderr="[Vulkan Loader] No ICDs found\n")
     messages, sink_id = _capture_logs("WARNING")
     try:
         with (
             patch("media_preview_generator.gpu.vulkan_probe._is_hwaccel_available", return_value=True),
-            patch("media_preview_generator.gpu.vulkan_probe.subprocess.run", return_value=software),
+            patch("media_preview_generator.gpu.vulkan_probe.subprocess.run", return_value=no_device),
             patch("media_preview_generator.gpu.vulkan_probe._find_nvidia_icd_json", return_value=None),
             patch("media_preview_generator.gpu.vulkan_probe._find_nvidia_egl_vendor_json", return_value=None),
             patch("media_preview_generator.gpu.vulkan_probe._find_libegl_nvidia", return_value=None),
         ):
-            _probe_vulkan_device()
+            get_vulkan_device_info()
     finally:
         logger.remove(sink_id)
 

@@ -749,14 +749,14 @@ def _detect_macos_gpus() -> list[tuple[str, str, dict]]:
 def detect_all_gpus() -> list[tuple[str, str, dict]]:
     """Detect all available GPU hardware using FFmpeg capability detection.
 
-    Checks FFmpeg's available hardware acceleration capabilities and returns
-    all working GPUs instead of just the first one.
+    Lists every GPU, not only the first. One that failed its decode test is listed too, with ``status`` ``"failed"``
+    and why.
 
     Returns:
         List[Tuple[str, str, dict]]: List of (gpu_type, gpu_device, gpu_info_dict)
             - gpu_type: 'NVIDIA', 'AMD', 'INTEL', 'APPLE', 'WINDOWS_GPU'
             - gpu_device: Device path or info string
-            - gpu_info_dict: Dictionary with GPU details (name, vram, etc.)
+            - gpu_info_dict: Dictionary with GPU details (name, acceleration, status, etc.)
 
     Raises:
         FFmpegNoAnswerError: FFmpeg couldn't be asked what it supports, so
@@ -776,5 +776,7 @@ def detect_all_gpus() -> list[tuple[str, str, dict]]:
         elif is_macos():
             detected_gpus.extend(_detect_macos_gpus())
 
-    logger.debug("=== Multi-GPU Detection Complete: Found {} working GPU(s) ===", len(detected_gpus))
+    # macOS and Windows entries carry no status, so count what isn't marked failed.
+    working = sum(info.get("status") != "failed" for _, _, info in detected_gpus)
+    logger.debug("=== Multi-GPU Detection Complete: Found {} working GPU(s) ===", working)
     return detected_gpus

@@ -24,6 +24,7 @@ from media_preview_generator.gpu import (
     detect_all_gpus,
     enumeration,
     get_gpu_name,
+    get_vulkan_device_info,
     pci,
 )
 
@@ -1931,7 +1932,6 @@ class TestProbeVulkanDevice:
         VK_DRIVER_FILES fallback (Strategy 2b) does NOT fire.
         """
         from media_preview_generator.gpu import (
-            _probe_vulkan_device,
             get_vulkan_env_overrides,
         )
 
@@ -1948,7 +1948,7 @@ class TestProbeVulkanDevice:
             ),
         ]
 
-        device = _probe_vulkan_device()
+        device = get_vulkan_device_info().device
         assert device == "NVIDIA TITAN RTX (discrete) (0x1e02)"
         # Two probes fired: Strategy 1 + Strategy 2. Strategy 2b and 3
         # did NOT fire because Strategy 2 succeeded.
@@ -1978,7 +1978,6 @@ class TestProbeVulkanDevice:
         fails, Strategy 2b (VK_DRIVER_FILES + EGL) succeeds → cached
         env override carries BOTH keys."""
         from media_preview_generator.gpu import (
-            _probe_vulkan_device,
             get_vulkan_env_overrides,
         )
 
@@ -2002,7 +2001,7 @@ class TestProbeVulkanDevice:
             ),
         ]
 
-        device = _probe_vulkan_device()
+        device = get_vulkan_device_info().device
         assert device == "NVIDIA GeForce RTX 4090 (discrete)"
         assert mock_run.call_count == 3
         strategy_2b_call = mock_run.call_args_list[2]
@@ -2044,7 +2043,6 @@ class TestProbeVulkanDevice:
         ``libEGL_nvidia.so.0`` ``library_path`` is sufficient.
         """
         from media_preview_generator.gpu import (
-            _probe_vulkan_device,
             get_vulkan_env_overrides,
         )
 
@@ -2073,7 +2071,7 @@ class TestProbeVulkanDevice:
             "media_preview_generator.utils.tempfile.gettempdir",
             return_value=str(tmp_path),
         ):
-            device = _probe_vulkan_device()
+            device = get_vulkan_device_info().device
 
         assert device == "Quadro P4000 (discrete) (0x1bb1)"
 
@@ -2124,7 +2122,7 @@ class TestProbeVulkanDevice:
         monkeypatch,
     ):
         """A node run read-only has no writable system temp: the vendor JSON goes to its NODE_TEMP_DIR instead."""
-        from media_preview_generator.gpu import _probe_vulkan_device, get_vulkan_env_overrides
+        from media_preview_generator.gpu import get_vulkan_env_overrides
 
         node_temp = tmp_path / "node-temp"
         node_temp.mkdir()
@@ -2143,7 +2141,7 @@ class TestProbeVulkanDevice:
         )
 
         with patch("tempfile.gettempdir", return_value=str(tmp_path / "no-such-system-temp")):
-            device = _probe_vulkan_device()
+            device = get_vulkan_device_info().device
 
         synth_path = node_temp / "plex_previews_nvidia_egl_vendor.json"
         assert device == "Quadro P4000 (discrete) (0x1bb1)"
@@ -2165,7 +2163,6 @@ class TestProbeVulkanDevice:
         ``libEGL_nvidia.so.0`` is absent — the synthesised file would
         point at a non-existent library.  Falls through to Strategy 2b.
         """
-        from media_preview_generator.gpu import _probe_vulkan_device
 
         mock_find_egl.return_value = None
         mock_find_icd.return_value = "/etc/vulkan/icd.d/nvidia_icd.json"
@@ -2189,7 +2186,7 @@ class TestProbeVulkanDevice:
             ),
         ]
 
-        device = _probe_vulkan_device()
+        device = get_vulkan_device_info().device
         assert device == "llvmpipe (software) (0x0)"
         # Strategy 2 skipped (no vendor JSON), Strategy 2c skipped (no
         # libEGL_nvidia target), Strategy 2b runs, Strategy 3 captures.
@@ -2210,7 +2207,6 @@ class TestProbeVulkanDevice:
         """Strategy 2c must not synthesise a file when the real GLVND
         vendor JSON is already on disk — Strategy 2 handles that case.
         """
-        from media_preview_generator.gpu import _probe_vulkan_device
 
         mock_find_egl.return_value = "/usr/share/glvnd/egl_vendor.d/10_nvidia.json"
         mock_find_icd.return_value = "/etc/vulkan/icd.d/nvidia_icd.json"
@@ -2227,7 +2223,7 @@ class TestProbeVulkanDevice:
             ),
         ]
 
-        device = _probe_vulkan_device()
+        device = get_vulkan_device_info().device
         assert device == "NVIDIA RTX A4000 (discrete)"
         # Strategy 1 + Strategy 2 (real vendor JSON succeeds) = 2 calls.
         # Strategy 2c is gated on ``nvidia_egl_vendor is None`` and
@@ -2252,7 +2248,6 @@ class TestProbeVulkanDevice:
         (Strategy 1 + Strategy 3).
         """
         from media_preview_generator.gpu import (
-            _probe_vulkan_device,
             get_vulkan_env_overrides,
         )
 
@@ -2276,7 +2271,7 @@ class TestProbeVulkanDevice:
             ),
         ]
 
-        device = _probe_vulkan_device()
+        device = get_vulkan_device_info().device
         assert device == "llvmpipe (software) (0x0)"
         assert mock_run.call_count == 2
         assert get_vulkan_env_overrides() == {}
@@ -2296,7 +2291,7 @@ class TestProbeVulkanDevice:
         """Issue #419: --gpus all without the NVIDIA runtime brings libGLX_nvidia (NVIDIA's Vulkan driver) but no
         nvidia_icd.json. Verified on a real container: the EGL vendor JSON alone (2c) still gets llvmpipe; the ICD
         JSON plus the EGL vendor JSON together get the GPU. The probe writes both and keeps them for FFmpeg."""
-        from media_preview_generator.gpu import _probe_vulkan_device, get_vulkan_env_overrides
+        from media_preview_generator.gpu import get_vulkan_env_overrides
 
         mock_find_icd.return_value = None
         mock_find_egl.return_value = None
@@ -2309,7 +2304,7 @@ class TestProbeVulkanDevice:
         ]
 
         with patch("media_preview_generator.utils.tempfile.gettempdir", return_value=str(tmp_path)):
-            device = _probe_vulkan_device()
+            device = get_vulkan_device_info().device
 
         assert device == "Quadro P5000 (discrete) (0x1bb0)"
         assert mock_run.call_count == 3
@@ -2338,7 +2333,7 @@ class TestProbeVulkanDevice:
     ):
         """A written ICD JSON that still gets software Vulkan isn't kept for FFmpeg, and the diagnostic capture runs
         with it so the bundle shows why NVIDIA's driver refused."""
-        from media_preview_generator.gpu import _probe_vulkan_device, get_vulkan_env_overrides
+        from media_preview_generator.gpu import get_vulkan_env_overrides
 
         mock_find_icd.return_value = None
         mock_find_egl.return_value = "/usr/share/glvnd/egl_vendor.d/10_nvidia.json"
@@ -2348,7 +2343,7 @@ class TestProbeVulkanDevice:
         mock_run.side_effect = [software, software, software, software]
 
         with patch("media_preview_generator.utils.tempfile.gettempdir", return_value=str(tmp_path)):
-            device = _probe_vulkan_device()
+            device = get_vulkan_device_info().device
 
         assert device == "llvmpipe (software) (0x0)"
         # Strategy 1, 2 (real vendor JSON), 2d, 3.
@@ -2515,7 +2510,6 @@ class TestProbeVulkanDevice:
         """Happy path: Strategy 1 returns a real hardware device → no
         retries, no diagnostic capture, no env override."""
         from media_preview_generator.gpu import (
-            _probe_vulkan_device,
             get_vulkan_debug_buffer,
             get_vulkan_env_overrides,
         )
@@ -2525,7 +2519,7 @@ class TestProbeVulkanDevice:
             stderr=self._stderr_with_device("NVIDIA GeForce RTX 4090 (discrete) (0x2684)"),
         )
 
-        device = _probe_vulkan_device()
+        device = get_vulkan_device_info().device
         assert device == "NVIDIA GeForce RTX 4090 (discrete) (0x2684)"
         assert mock_run.call_count == 1
         # File-discovery helpers must NOT be called on the happy path.
@@ -2552,7 +2546,6 @@ class TestProbeVulkanDevice:
         worker cycles).
         """
         from media_preview_generator.gpu import (
-            _probe_vulkan_device,
             get_vulkan_env_overrides,
         )
 
@@ -2576,7 +2569,7 @@ class TestProbeVulkanDevice:
             ),
         ]
 
-        device = _probe_vulkan_device()
+        device = get_vulkan_device_info().device
         assert device == "NVIDIA TITAN RTX (discrete) (0x1e02)"
         # Strategies 1, 2, and 2b all fired (3 probes).
         assert mock_run.call_count == 3
@@ -2600,7 +2593,6 @@ class TestProbeVulkanDevice:
         and short-circuits.  NVIDIA-specific retries must NOT fire — the
         user has no NVIDIA GPU to route to."""
         from media_preview_generator.gpu import (
-            _probe_vulkan_device,
             get_vulkan_env_overrides,
         )
 
@@ -2610,7 +2602,7 @@ class TestProbeVulkanDevice:
             stderr=self._stderr_with_device("Intel(R) Graphics (RPL-S) (integrated) (0xa780)"),
         )
 
-        device = _probe_vulkan_device()
+        device = get_vulkan_device_info().device
         assert device == "Intel(R) Graphics (RPL-S) (integrated) (0xa780)"
         assert mock_run.call_count == 1
         # The EGL helper should NOT be called — we short-circuit once we

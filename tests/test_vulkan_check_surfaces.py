@@ -459,14 +459,19 @@ class TestProbeWarnings:
         from media_preview_generator.gpu import vulkan_probe
 
         found = "/x/nvidia.json" if nvidia_files else None
+        _reset_vulkan_device_cache()
         with (
             patch.object(vulkan_probe, "_find_nvidia_icd_json", return_value=found),
             patch.object(vulkan_probe, "_find_nvidia_egl_vendor_json", return_value=None),
             patch.object(vulkan_probe, "_find_libegl_nvidia", return_value=None),
-            patch.object(vulkan_probe, "_run_vulkan_probe", return_value=(SOFTWARE_DEVICE, "")),
+            patch.object(vulkan_probe, "_run_vulkan_probe", return_value=(None, "[Vulkan Loader] No ICDs found")),
+            patch.object(vulkan_probe, "_is_hwaccel_available", return_value=True),
+            # The file's autouse fixture stubs the probe; this test is about the real one.
+            patch.object(vulkan_probe, "_probe_vulkan_device", real_probe_vulkan_device),
             patch.object(vulkan_probe, "is_node_mode", return_value=False),
         ):
-            messages = self._warnings(real_probe_vulkan_device)
+            messages = self._warnings(vulkan_probe.get_vulkan_device_info)
+        _reset_vulkan_device_cache()
         text = next(m for m in messages if "couldn't be detected" in m)
         assert ("NVIDIA-specific fixes" in text) is expected
         assert "Settings → Processing options → GPU device tuning" in text

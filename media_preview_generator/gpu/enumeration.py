@@ -1,11 +1,7 @@
 """Platform-specific GPU enumeration helpers.
 
-The information-gathering layer for GPU detection: probes sysfs / DRM /
-lspci / nvidia-smi / system_profiler to answer questions like "which
-render nodes exist?", "what vendor owns this driver?", "what does
-lspci call this PCI device?". The orchestration layer
-(:func:`..gpu_detection.detect_all_gpus` and its per-OS detectors)
-composes these helpers into the public GPU list.
+Reads sysfs, /dev/dri, ``lspci``, ``nvidia-smi`` and ``system_profiler`` to answer "which GPUs are here, what are they
+and what are they called". :mod:`.detect` builds the GPU list from it.
 """
 
 from __future__ import annotations
@@ -39,6 +35,10 @@ DRIVER_VENDOR_MAP = {
     "panfrost": "ARM",
     "vc4": "VIDEOCORE",
 }
+
+
+# The GPU types that can run Vulkan here, and so read credits text on the GPU through WebGPU.
+WEBGPU_VENDORS = frozenset({"NVIDIA", "INTEL", "AMD"})
 
 
 def _is_wsl2() -> bool:
@@ -551,19 +551,3 @@ def _log_system_info() -> None:
             logger.debug("  {} -> {} ({})", card_name, render_device, label)
 
     logger.debug("=== End System Information ===")
-
-
-__all__ = [
-    "DRIVER_VENDOR_MAP",
-    "_detect_gpu_type_from_lspci",
-    "_detect_nvidia_via_nvidia_smi",
-    "_get_apple_gpu_name",
-    "_get_gpu_devices",
-    "_get_gpu_vendor_from_driver",
-    "_get_lspci_device_name_for_pci_address",
-    "_is_wsl2",
-    "_log_system_info",
-    "_parse_lspci_gpu_name",
-    "_scan_dev_dri_render_devices",
-    "get_gpu_name",
-]

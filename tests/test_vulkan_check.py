@@ -419,3 +419,13 @@ def test_the_module_imports_where_there_is_no_fcntl():
     code = "import sys; sys.modules['fcntl'] = None; import media_preview_generator.gpu.vulkan_check"
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert done.returncode == 0, done.stderr
+
+
+def test_an_nvidia_gpu_is_diagnosed_when_no_reader_is_passed(monkeypatch):
+    facts = {"wsl2": True}
+    monkeypatch.setattr(vc, "diagnose_nvidia_environment", lambda: facts)
+    software = VulkanProbeResult(device="llvmpipe (software)", is_software=True)
+
+    (check,) = vc.check_gpus([{"type": "NVIDIA", "device": "cuda:0"}], software)
+
+    assert check.cause == "nvidia_wsl2"

@@ -11,6 +11,8 @@ from media_preview_generator.gpu.enumeration import DRIVER_VENDOR_MAP
 
 NODE = "/dev/dri/renderD128"
 REAL_DECODE_TEST = detect._test_hwaccel_functionality
+# Taken at import: the suite stubs detection for every test.
+REAL_DETECT_ALL = detect.detect_all_gpus
 RTX_3090 = {"index": "0", "name": "NVIDIA GeForce RTX 3090", "uuid": "GPU-A"}
 RTX_3060 = {"index": "1", "name": "NVIDIA GeForce RTX 3060", "uuid": "GPU-B"}
 
@@ -199,3 +201,15 @@ def test_a_render_node_the_app_may_not_open_is_listed_as_failed(host, tmp_path, 
 
     assert (vendor, device, info["status"]) == ("INTEL", node, "failed")
     assert info["error"] == f"VAAPI device {node} permission denied"
+
+
+def test_the_completion_line_counts_only_working_gpus(monkeypatch, loguru_caplog):
+    gpus = [("APPLE", "videotoolbox", {}), ("INTEL", NODE, {"status": "failed"}), ("AMD", NODE, {"status": "ok"})]
+    monkeypatch.setattr(detect.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(detect, "_log_system_info", lambda: None)
+    monkeypatch.setattr(detect, "_detect_linux_gpus", lambda: gpus)
+    loguru_caplog.set_level("DEBUG")
+
+    assert REAL_DETECT_ALL() == gpus
+
+    assert any("Found 2 working GPU(s)" in r.getMessage() for r in loguru_caplog.records)

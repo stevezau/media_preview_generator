@@ -9,6 +9,7 @@ Sub-modules:
   (Linux DRM, Apple system_profiler, WSL2 detection, lspci,
   :func:`get_gpu_name`, driver→vendor map).
 * :mod:`.pci`                 — PCI addresses of GPUs.
+* :mod:`.vulkan_check`        — why a GPU can't use Vulkan.
 * :mod:`.ffmpeg_capabilities` — FFmpeg version gating + hwaccel
   availability helpers.
 * :mod:`.vaapi_probe`         — lru-cached ``vainfo`` driver string
@@ -17,8 +18,7 @@ Sub-modules:
   (NVIDIA EGL-vendor fallback, VK_DRIVER_FILES overrides, software
   rasteriser detection, debug buffer).
 
-All public and private names from the sub-modules are re-exported here
-so `from media_preview_generator.gpu import X` resolves.
+The names code outside this package imports from it are re-exported here; the rest come from their sub-module.
 """
 
 from .detect import (  # noqa: F401
