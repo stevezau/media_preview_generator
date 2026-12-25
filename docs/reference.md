@@ -2132,7 +2132,7 @@ Example `job_progress` payload:
 }
 ```
 
-Loudness jobs include `progress.current_files` in events and job snapshots: the canonical local paths currently being
+Loudness and voice activity jobs include `progress.current_files` in events and job snapshots: the canonical local paths currently being
 checked or processed, at most one per active slot (a path can appear twice while two slots use it). The Inspector uses them
 to follow library jobs and webhook jobs whose sender paths differ from local paths, and refreshes results when the job
 ends.

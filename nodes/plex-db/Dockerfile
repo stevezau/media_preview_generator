@@ -12,7 +12,7 @@
 # multi-arch index, so linux/amd64 and linux/arm64 both still resolve. To move it on:
 #   docker pull python:3.12-slim-bookworm && docker image inspect --format '{{index .RepoDigests 0}}' python:3.12-slim-bookworm
 
-FROM python:3.12-slim-bookworm@sha256:392307d22300de8b5986851a12d9176dfc0fc073e65bf6523ebd7dcbeb23564e AS builder
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS builder
 WORKDIR /build
 ENV PIP_BREAK_SYSTEM_PACKAGES=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 
@@ -28,8 +28,8 @@ COPY nodes/plex-db/requirements.lock.txt ./
 RUN pip wheel --wheel-dir=/wheels --no-cache-dir --require-hashes -r requirements.lock.txt
 
 # The app wheel, without its dependencies: the node server's Plex database role imports markers/publishers,
-# loudness's database modules and library_health/plex_rows.py only (their imports of the server layer are
-# function-local, so none of it loads here).
+# the loudness and voice activity database modules and library_health/plex_rows.py only (their imports of the server
+# layer are function-local, so none of it loads here).
 # setuptools-scm needs a version; CI passes the release's, a local build gets the fallback.
 COPY pyproject.toml ./
 COPY media_preview_generator/ ./media_preview_generator/
@@ -37,9 +37,9 @@ ARG SETUPTOOLS_SCM_PRETEND_VERSION="0.0.0.dev0"
 RUN SETUPTOOLS_SCM_PRETEND_VERSION_FOR_MEDIA_PREVIEW_GENERATOR="$SETUPTOOLS_SCM_PRETEND_VERSION" \
       pip wheel --wheel-dir=/wheels --no-cache-dir --no-deps .
 
-FROM python:3.12-slim-bookworm@sha256:392307d22300de8b5986851a12d9176dfc0fc073e65bf6523ebd7dcbeb23564e
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 LABEL org.opencontainers.image.title="Plex database node" \
-      org.opencontainers.image.description="Writes intro and credits markers, chapter thumbnails and loudness into Plex's database, and runs Library Health's counts, for Media Preview Generator running on another machine" \
+      org.opencontainers.image.description="Writes intro and credits markers, chapter thumbnails, loudness and voice activity into Plex's database, and runs Library Health's counts, for Media Preview Generator running on another machine" \
       org.opencontainers.image.source="https://github.com/stevezau/media_preview_generator"
 # NODE_PORT is deliberately not set here: the node listens on NODE_PORT, else AGENT_PORT, else 9494, so a setup from
 # the Plex marker agent days that moved AGENT_PORT keeps listening where its published mapping expects.
