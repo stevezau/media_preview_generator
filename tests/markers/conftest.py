@@ -64,7 +64,7 @@ def every_file_logged(monkeypatch):
 
 @pytest.fixture
 def app(request):
-    """Same app fixture as tests/test_routes.py (setup complete, fixed API token).
+    """A fresh Flask app on an empty config folder: setup complete, a fixed access token, CSRF off.
 
     A module that sets ``SHARED_FLASK_APP = "signed_in"`` gets the app built once for the module instead
     (``tests/module_app.py``).
