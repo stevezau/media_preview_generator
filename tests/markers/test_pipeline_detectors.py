@@ -762,7 +762,7 @@ class TestSeasonAudioChecksAnIntroChapter:
         "detect": {"intro": True, "credits": False},
     }  # fmt: skip
 
-    def _run(self, store, media, detect, introdb=INTRODB, skipdb=None):
+    def _run_with_season_audio(self, store, media, detect, introdb=INTRODB, skipdb=None):
         spec = _spec(detect, needs_worker=lambda file, ctx: False, failed_here=season.season_audio_failed_here)
         reg = _registry(media, ServerType.PLEX)
         ctx = _ctx(
@@ -780,7 +780,7 @@ class TestSeasonAudioChecksAnIntroChapter:
 
     def test_season_audio_agreeing_with_the_online_answer_overrules_the_chapter(self, store, media):
         detect = MagicMock(return_value=[Candidate(T.INTRO, 126_900, 145_600, Source.SEASON_AUDIO, 1.0, "5/6")])
-        out, decision, marker = self._run(store, media, detect)
+        out, decision, marker = self._run_with_season_audio(store, media, detect)
         assert out.outcome_key == FileOutcome.PUBLISHED.value
         assert decision.status is DecisionStatus.DECIDED
         assert decision.reason.startswith(AUDIO_OVER_CHAPTER_REASON)
@@ -803,7 +803,7 @@ class TestSeasonAudioChecksAnIntroChapter:
         # run and settles it; without its answer only the part the chapter and they share is published.
         found = [Candidate(T.INTRO, *audio, Source.SEASON_AUDIO, 1.0, "7/9")] if audio else []
         detect = MagicMock(return_value=found)
-        out, decision, marker = self._run(
+        out, decision, marker = self._run_with_season_audio(
             store,
             media,
             detect,
@@ -865,11 +865,11 @@ class TestSeasonAudioChecksAnIntroChapter:
                 raise DetectorUnavailableError("fingerprint failed")
             return []
 
-        out, decision, marker = self._run(store, media, detect)
+        out, decision, marker = self._run_with_season_audio(store, media, detect)
         assert decision.status is DecisionStatus.DECIDED
         assert marker == Marker(T.INTRO, 126_771, 157_068, ("chapters",))
         assert out.outcome_key == FileOutcome.PUBLISHED.value
-        _again, _decision, marker = self._run(store, media, detect)
+        _again, _decision, marker = self._run_with_season_audio(store, media, detect)
         assert marker == Marker(T.INTRO, 126_771, 157_068, ("chapters",))
         assert calls == [media]  # not asked again for the chapter
 

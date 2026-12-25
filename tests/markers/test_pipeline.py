@@ -1141,7 +1141,7 @@ class TestEvidenceAndDecisions:
     ):
         # Season audio decides an intro alone when nothing else answers, but the online sources are
         # still asked on their schedule (a "no entry" again after NO_DATA_RETRY): one that later agrees confirms it; one
-        # that disagrees leaves the intro undecided (an intro disagreement writes nothing), a new
+        # that disagrees shares nothing with it, so the intro is left undecided, a new
         # answer, so the published marker isn't kept. TheIntroDB isn't kept for chapters-only files here, even at Low.
         reg = _registry(media, ServerType.PLEX)
         plex = ready_publisher()
@@ -4676,7 +4676,7 @@ class TestDecideRulesVersion:
             older.setattr(decide, "_AGREEMENT_ONLY", decide._AGREEMENT_ONLY - {Source.SKIPDB})
             if not published:
                 plex.capability.return_value = CapabilityReport(Capability.UNREACHABLE, "Plex is down")
-            out = self._run(store, reg, plex, clients)
+            out = self._run_with_skipdb(store, reg, plex, clients)
             plex.capability.return_value = CapabilityReport(Capability.READY, "ok")
         rec = store.get_file(media)
         store.record_version_reruns([(media, DECIDE_RULES, DECIDE_RULES_VERSION - 1)])
@@ -4688,7 +4688,7 @@ class TestDecideRulesVersion:
     def _media_path(self, media):
         self.media = media
 
-    def _run(self, store, reg, plex, clients, settings_raw=None):
+    def _run_with_skipdb(self, store, reg, plex, clients, settings_raw=None):
         ctx = _ctx(store, reg, clients=clients, settings_raw=settings_raw or self.SKIPDB_ONLY)
         return _run(ctx, self.media, {"plex-1": plex})[0]
 
@@ -4702,7 +4702,7 @@ class TestDecideRulesVersion:
         reg, rec = self._publish_under_older_rules(store, media, monkeypatch, plex, clients)
         assert store.version_rerun(rec.id, DECIDE_RULES) == DECIDE_RULES_VERSION - 1
 
-        out = self._run(store, reg, plex, clients)
+        out = self._run_with_skipdb(store, reg, plex, clients)
 
         decision = store.get_decisions(rec.id)[T.INTRO]
         assert decision.status is DecisionStatus.DECIDED
@@ -4716,7 +4716,7 @@ class TestDecideRulesVersion:
         assert store.version_rerun(rec.id, DECIDE_RULES) == DECIDE_RULES_VERSION
 
         # Later runs, under today's rules all along, keep it too.
-        assert self._run(store, reg, plex, clients).outcome_key == FileOutcome.UP_TO_DATE.value
+        assert self._run_with_skipdb(store, reg, plex, clients).outcome_key == FileOutcome.UP_TO_DATE.value
         assert store.get_markers(rec.id) == {T.INTRO: (self.SKIPDB_MARKER,)}
 
     @pytest.mark.parametrize(
@@ -4821,10 +4821,10 @@ class TestDecideRulesVersion:
         )
         reg, rec = self._publish_under_older_rules(store, media, monkeypatch, plex, clients)
         if arrives == "on-a-later-run":
-            self._run(store, reg, plex, clients)
+            self._run_with_skipdb(store, reg, plex, clients)
             assert store.get_markers(rec.id) == {T.INTRO: (self.SKIPDB_MARKER,)}
 
-        out = self._run(store, reg, plex, clients, settings_raw=self.SKIPDB_AND_THEINTRODB)
+        out = self._run_with_skipdb(store, reg, plex, clients, settings_raw=self.SKIPDB_AND_THEINTRODB)
 
         assert len(clients["theintrodb"].calls) == 1
         decision = store.get_decisions(rec.id)[T.INTRO]
@@ -4848,7 +4848,7 @@ class TestDecideRulesVersion:
             version=pipeline.PARSER_VERSIONS[Source.SKIPDB],
         )
 
-        self._run(store, reg, plex, clients)
+        self._run_with_skipdb(store, reg, plex, clients)
 
         decision = store.get_decisions(rec.id)[T.INTRO]
         assert decision.status is DecisionStatus.NO_EVIDENCE
@@ -4861,7 +4861,7 @@ class TestDecideRulesVersion:
         clients = _clients(skipdb=LookupResult("ok", (self.SKIPDB_INTRO,)))
         reg, rec = self._publish_under_older_rules(store, media, monkeypatch, plex, clients, published=False)
 
-        self._run(store, reg, plex, clients)
+        self._run_with_skipdb(store, reg, plex, clients)
 
         decision = store.get_decisions(rec.id)[T.INTRO]
         assert decision.status is DecisionStatus.NO_EVIDENCE
@@ -4872,10 +4872,10 @@ class TestDecideRulesVersion:
         plex = ready_publisher()
         clients = _clients(skipdb=LookupResult("ok", (self.SKIPDB_INTRO,)))
         reg, rec = self._publish_under_older_rules(store, media, monkeypatch, plex, clients)
-        self._run(store, reg, plex, clients)
+        self._run_with_skipdb(store, reg, plex, clients)
 
         skipdb_off = {**self.SKIPDB_ONLY, "sources": [{"id": "skipdb", "enabled": False}]}
-        self._run(store, reg, plex, clients, settings_raw=skipdb_off)
+        self._run_with_skipdb(store, reg, plex, clients, settings_raw=skipdb_off)
 
         assert store.get_markers(rec.id) == {}
         assert plex.write.call_args.args == ("item-plex-1", [])
@@ -4937,7 +4937,7 @@ class TestDecideRulesVersion:
         )
         assert _state(store, media, "plex-1").markers == (self.SKIPDB_MARKER,)
 
-        self._run(store, reg, plex, clients)
+        self._run_with_skipdb(store, reg, plex, clients)
 
         decision = store.get_decisions(rec.id)[T.INTRO]
         assert decision.status is DecisionStatus.NO_EVIDENCE
@@ -4949,7 +4949,7 @@ class TestDecideRulesVersion:
         clients = _clients(skipdb=LookupResult("ok", (self.SKIPDB_INTRO,)))
         reg = _registry(media, ServerType.PLEX)
 
-        out = self._run(store, reg, plex, clients)
+        out = self._run_with_skipdb(store, reg, plex, clients)
 
         rec = store.get_file(media)
         decision = store.get_decisions(rec.id)[T.INTRO]
