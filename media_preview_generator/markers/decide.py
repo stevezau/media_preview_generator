@@ -355,6 +355,8 @@ LATE_INTRO_PAST_CREDITS_MS = 5_000
 LATE_NEEDS_PROOF_REASON = f"an intro after {LATEST_INTRO_START_PERCENT}% of the file needs a second proof"
 # Two answers of different groups whose starts and ends are both this close are one proof: one database copied the
 # other (Watchmen S01E09: IntroDB, SkipDB and Plex's marker are the same wrong scene).
+# The limit sits in a clear gap: in a copy of one library's markers.db, 774 pairs were under 50 ms apart and 27 from 50
+# to 100 ms.
 COPIED_TIMES_MS = 60
 # How many other episodes must play titles after a scene to outweigh a listing when neither shows the show's name: a
 # name in script letters or drawn as a logo can't be read (The Cook of Castamar, ONE PIECE).
