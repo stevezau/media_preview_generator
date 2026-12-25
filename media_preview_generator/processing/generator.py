@@ -1636,7 +1636,8 @@ def _ffprobe_output(
     Returns:
         Its standard output, or None when it is missing, failed or timed out.
     """
-    proc = None
+    # Every caller has an answer for "ffprobe can't say", so no failure to start or read it may fail the file.
+    cant_run = "{}: ffprobe could not run for '{}': {}: {}"
     try:
         proc = subprocess.Popen(
             [ffprobe_path_for(ffmpeg_path), "-v", "error", *args, video_file],
@@ -1646,16 +1647,18 @@ def _ffprobe_output(
             encoding="utf-8",
             errors="replace",
         )
+    except Exception as exc:
+        logger.debug(cant_run, what_for, video_file, type(exc).__name__, exc)
+        return None
+    try:
         stdout, stderr = proc.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired:
         kill_and_collect(proc, what=f"ffprobe reading {os.path.basename(video_file)}", reaper_name=FFPROBE_REAPER)
         logger.debug("{}: ffprobe timed out after {}s for '{}'", what_for, timeout_s, video_file)
         return None
     except Exception as exc:
-        # Every caller has an answer for "ffprobe can't say", so no failure to ask it may fail the file.
-        if proc is not None:
-            proc.kill()
-        logger.debug("{}: ffprobe could not run for '{}': {}: {}", what_for, video_file, type(exc).__name__, exc)
+        proc.kill()
+        logger.debug(cant_run, what_for, video_file, type(exc).__name__, exc)
         return None
     if proc.returncode != 0:
         logger.debug(
@@ -2150,7 +2153,8 @@ def _video_details_from_ffprobe(video_file: str, *, ffmpeg_path: str | None = No
         return {}
     details: dict[str, str] = {}
     with contextlib.suppress(TypeError, ValueError):
-        details["Duration"] = str(round(float(length) * 1000))
+        if length is not None:
+            details["Duration"] = str(round(float(length) * 1000))
     # A curve not in the table (unknown, unspecified, bt2020-10, reserved...) counts as undeclared.
     transfer = _FFPROBE_TRANSFER_TO_MEDIAINFO.get(str(stream.get("color_transfer")))
     for side_data in stream.get("side_data_list") or []:
