@@ -169,3 +169,15 @@ def test_revival_of_an_unparked_job_without_a_ledger_starts_its_progress_again(m
     assert manager.requeue_interrupted_jobs() == [job]
 
     assert (job.progress.percent, job.progress.processed_items, job.progress.total_items) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("key", [jobs.SLOT_WAIT_SINCE, jobs.LAST_ACTIVE_AT])
+@pytest.mark.parametrize(("minutes_ago", "revived"), [(30, True), (-60, False)], ids=["past", "future"])
+def test_only_a_saved_time_that_has_passed_extends_a_jobs_age(manager, key, minutes_ago, revived):
+    now = datetime.now(UTC)
+    job = manager.create_job()
+    job.created_at = (now - timedelta(days=2)).isoformat()
+    job.config[key] = (now - timedelta(minutes=minutes_ago)).isoformat()
+    manager._interrupted_jobs = [job]
+
+    assert manager.requeue_interrupted_jobs(max_age_minutes=60) == ([job] if revived else [])

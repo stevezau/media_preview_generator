@@ -248,6 +248,15 @@ def _parse_utc(raw: object) -> datetime | None:
     return when if when.tzinfo is not None else when.replace(tzinfo=UTC)
 
 
+def _past_heartbeat(config: dict | None, key: str) -> datetime | None:
+    """A time the app saved while a job was alive, or None when it can't be read or is later than now.
+
+    A later time means the clock was set back since, so it says nothing about how old the job is.
+    """
+    when = _parse_utc((config or {}).get(key))
+    return when if when is not None and when <= _now() else None
+
+
 def _due_time(config: dict | None) -> datetime | None:
     """The moment a job that hasn't started could first run: its due time (``retry_not_before`` of an Intro & Credits
     job queued to wait, ``scheduled_at`` of a preview retry).
@@ -1691,10 +1700,8 @@ class JobManager:
                     ref_time = max(ref_time, _due_time(job.config) or ref_time, self._followed_job_end(job) or ref_time)
                 # A job waiting for a gate slot is as old as the last time it was seen waiting (the runners refresh it
                 # while they wait), so a job queued behind a long scan is aged by the downtime only.
-                ref_time = max(ref_time, _parse_utc((job.config or {}).get(SLOT_WAIT_SINCE)) or ref_time)
-                activity = _parse_utc((job.config or {}).get(LAST_ACTIVE_AT))
-                if activity is not None and activity <= _now():
-                    ref_time = max(ref_time, activity)
+                for key in (SLOT_WAIT_SINCE, LAST_ACTIVE_AT):
+                    ref_time = max(ref_time, _past_heartbeat(job.config, key) or ref_time)
                 held = processing_paused or bool(job_pause_reasons(job))
                 if ref_time < cutoff and not held and not (job.config or {}).get("resource_wait"):
                     logger.debug("Skipping revive of job {}: too old (ref={})", job.id[:8], ref_str)
