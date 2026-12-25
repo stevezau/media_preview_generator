@@ -97,6 +97,8 @@ dev = [
     "media-preview-generator[test]",
     # The one ruff pin: CI installs this line, and .pre-commit-config.yaml names the same version.
     "ruff==0.9.6",
+    # uv.lock: CI, the image and the macOS worker installer read this line for the uv they run.
+    "uv==0.13.7",
     "mypy==2.4.1",
     "pre-commit>=3.6.0",
 ]

@@ -22,8 +22,13 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
 
-  - package-ecosystem: pip
+  # pyproject.toml and uv.lock, which the image, CI and the macOS worker install from. "all": the packages that come in
+  # through a direct dependency are locked too, so they need proposing as well. The uv==x pin in the dev extras is the
+  # uv all three run.
+  - package-ecosystem: uv
     directory: /
+    allow:
+      - dependency-type: "all"
     target-branch: dev
     schedule:
       interval: weekly

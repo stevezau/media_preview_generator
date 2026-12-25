@@ -70,6 +70,14 @@ jobs:
           pin=$(grep -oP '"\Kruff==[0-9.]+(?=")' pyproject.toml)
           pip install "$pin"
 
+      - name: uv.lock matches pyproject.toml
+        # Fails when pyproject.toml's dependencies changed and `uv lock` wasn't run: CI, the image and the macOS worker
+        # install from uv.lock.
+        run: |
+          set -euo pipefail
+          pip install "$(sed -nE 's/^ *"(uv==[0-9.]+)".*/\1/p' pyproject.toml)"
+          uv lock --check
+
       - name: Ruff check
         run: ruff check .
 
@@ -110,7 +118,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: uv.lock
 
       - name: Set up Ruby (tests/test_docs_site.py builds the Jekyll site)
         uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0 # zizmor: ignore[cache-poisoning] test job; no publish job restores a cache (the image build uses a registry cache only owner jobs write)
@@ -125,7 +133,9 @@ jobs:
           packages: ffmpeg mediainfo
 
       - name: Install package + dev tools
-        run: pip install -e ".[dev]"
+        uses: ./.github/actions/install-app
+        with:
+          extra: dev
 
       - name: mypy
         run: mypy
@@ -182,10 +192,10 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 # zizmor: ignore[cache-poisoning] test job; no publish job restores a cache (the image build uses a registry cache only owner jobs write)
         with:
           python-version: "3.12"
-          # Pip cache keyed on pyproject.toml — invalidated whenever a
+          # Pip cache keyed on uv.lock — invalidated whenever a
           # dep changes. Warm runs save ~60s of wheel downloads.
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: uv.lock
 
       - name: Install FFmpeg + mediainfo
         # It normally takes ~15 s; one runner once hung here for 14+ min, so fail fast and re-run.
@@ -195,7 +205,9 @@ jobs:
           packages: ffmpeg mediainfo
 
       - name: Install dependencies
-        run: pip install -e ".[test]"
+        uses: ./.github/actions/install-app
+        with:
+          extra: test
 
       - name: Run tests (shard ${{ matrix.shard }}/3)
         # Deliberately does NOT clear addopts (pyproject.toml) and re-specify everything
@@ -252,11 +264,11 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Install coverage
-        # coverage combine/report/xml is all this job does — no need for the app's own
-        # deps or an editable install. Python 3.11+'s stdlib tomllib lets coverage.py read
-        # pyproject.toml's [tool.coverage.*] natively, so no [toml] extra either.
-        run: pip install coverage
+      # For coverage, at the version the shards wrote their data with.
+      - name: Install dependencies
+        uses: ./.github/actions/install-app
+        with:
+          extra: test
 
       - name: Download shard coverage data
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -312,7 +324,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: uv.lock
 
       - name: Install FFmpeg + mediainfo + Playwright Chromium runtime libs
         # Chromium's runtime libs (libnss3, libgtk, etc.) are installed here, so the playwright install
@@ -350,13 +362,15 @@ jobs:
             xvfb
 
       - name: Install dependencies
-        run: pip install -e ".[test]"
+        uses: ./.github/actions/install-app
+        with:
+          extra: test
 
       - name: Cache Playwright browsers
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 # zizmor: ignore[cache-poisoning] test job; no publish job restores a cache (the image build uses a registry cache only owner jobs write)
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+          key: playwright-${{ runner.os }}-${{ hashFiles('uv.lock') }}
 
       - name: Install Playwright Chromium (browser binary only; runtime libs cached above)
         run: playwright install chromium
@@ -417,7 +431,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: uv.lock
 
       - name: Install FFmpeg + mediainfo
         # The integration fixtures call /usr/bin/ffmpeg directly.
@@ -435,7 +449,9 @@ jobs:
         uses: ./.github/actions/install-jellyfin-ffmpeg
 
       - name: Install dependencies
-        run: pip install -e ".[test]"
+        uses: ./.github/actions/install-app
+        with:
+          extra: test
 
       - name: Bring up the vendor stack and configure the servers
         working-directory: tests/integration

@@ -48,25 +48,21 @@ FROM toolchain AS builder
 WORKDIR /build
 
 # ---------------------------------------------------------------------------
-# Layer A: pre-cache DEPENDENCY wheels via a stub package.
+# Layer A: pre-cache the DEPENDENCY wheels, at the versions and hashes in uv.lock.
 #
-# This layer is keyed only on pyproject.toml. Without the split, every
-# Python source change at the next layer would invalidate the wheel cache
+# This layer is keyed only on pyproject.toml and uv.lock. Without the split,
+# every Python source change at the next layer would invalidate the wheel cache
 # and force pip to rebuild ~50 dep wheels (Flask, plexapi, APScheduler,
 # gunicorn, transitive deps) from scratch — adding 30-60s per build job
 # (one build job per platform in CI).
 #
-# The stub uses setuptools-scm's fallback_version so no git history is
-# needed for this layer; the real version gets stamped at Layer B below.
+# uv only turns the lock into a requirements file for this platform and the others (--locked fails the build when the
+# lock no longer matches pyproject.toml). Its version is the uv==x pin in the dev extras.
 # ---------------------------------------------------------------------------
-COPY pyproject.toml ./
-RUN mkdir -p media_preview_generator && \
-    touch media_preview_generator/__init__.py && \
-    SETUPTOOLS_SCM_PRETEND_VERSION_FOR_MEDIA_PREVIEW_GENERATOR=0.0.0 \
-      pip3 wheel --wheel-dir=/wheels --no-cache-dir . && \
-    # Drop the stub app wheel — Layer B builds the real one.
-    rm -f /wheels/media_preview_generator-*.whl && \
-    rm -rf media_preview_generator
+COPY pyproject.toml uv.lock ./
+RUN pip3 install --no-cache-dir "$(sed -nE 's/^ *"(uv==[0-9.]+)".*/\1/p' pyproject.toml)" && \
+    uv export --locked --no-emit-project --quiet -o requirements.txt && \
+    pip3 wheel --wheel-dir=/wheels --no-cache-dir --require-hashes -r requirements.txt
 
 # ---------------------------------------------------------------------------
 # Layer B: build the APP wheel only, reusing the cached deps above.

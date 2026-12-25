@@ -41,7 +41,9 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install the app with dev extras
-        run: pip install -e ".[dev]"
+        uses: ./.github/actions/install-app
+        with:
+          extra: dev
       - name: Run the installer script tests
         run: |
           set -euo pipefail

@@ -29,6 +29,8 @@ mypy                                      # CI fails on any error
 # CI splits e2e by stored durations (pytest-split; unit splits by count). Regenerate after big e2e changes:
 pytest -m e2e -n 8 --no-cov --timeout=120 --store-durations --clean-durations --durations-path=.test_durations_e2e   # e2e
 
+uv lock                                   # after editing dependencies in pyproject.toml; CI fails on a stale uv.lock
+uv lock --upgrade-package <name>          # move one package (the image, CI and the macOS worker install from uv.lock)
 python scripts/check_prose.py             # user-facing words (dashes, padding words); CI runs it
 python scripts/generate_llms_full.py      # after editing docs/ (pages, _data/*.yml, nav); --check is the CI form
 pytest -m tooling --no-cov -n 0 tests/test_docs_site.py   # builds the docs site

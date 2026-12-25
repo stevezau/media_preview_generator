@@ -60,6 +60,19 @@ gunicorn --reload \
   "media_preview_generator.web.wsgi:app"
 ```
 
+## Python package versions
+
+`uv.lock` has the exact version and hash of every Python package, for every platform. The Docker image, CI and the
+macOS worker installer install from it. After you change a dependency in `pyproject.toml`, run:
+
+```bash
+uv lock
+```
+
+Use the uv version that `pyproject.toml` pins in the `dev` extras (`pip install -e ".[dev]"` installs it). To move one
+package without a change in `pyproject.toml`, run `uv lock --upgrade-package <name>`. Dependabot proposes updates and
+edits `uv.lock` itself.
+
 ## Code style
 
 ### Python
