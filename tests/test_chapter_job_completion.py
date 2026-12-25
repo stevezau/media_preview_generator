@@ -77,7 +77,7 @@ def test_mixed_servers_count_outputs_without_double_counting_successes():
     assert "incomplete for 1 server item(s)" in warning
 
 
-@pytest.mark.parametrize("reseed", [False, True])
+@pytest.mark.parametrize("reseed", [False, True], ids=["same run", "after a restart"])
 def test_large_success_scan_does_not_drop_chapter_failure_or_its_later_repair(tmp_path, monkeypatch, reseed):
     monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 3)
     manager = JobManager(config_dir=str(tmp_path))
@@ -87,7 +87,7 @@ def test_large_success_scan_does_not_drop_chapter_failure_or_its_later_repair(tm
     broken = {"server_id": "plex", "status": "published_chapters_failed"}
     manager.record_file_result(job.id, "/chapters.mkv", "generated", servers=[broken])
     if reseed:
-        manager._file_result_counts.clear()
+        manager = JobManager(config_dir=str(tmp_path))  # a restart: the caps are counted again from the rows on disk
     waiting = {"server_id": "plex", "status": "published_pending_chapters"}
     manager.record_file_result(job.id, "/waiting.mkv", "generated", servers=[waiting])
     rows = manager.get_file_results(job.id, dedup_by_path=False)
