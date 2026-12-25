@@ -38,7 +38,7 @@ def _locked(item: dict, *types: str) -> dict:
 
 @pytest.mark.e2e
 class TestSaving:
-    """Items 1-4: a failed save, a save in flight, the re-read after a save, and the save-result toast."""
+    """A failed save, a save in flight, the re-read after a save, and the save-result toast."""
 
     def test_a_failed_adjust_save_keeps_the_edit_and_can_be_sent_again(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
@@ -171,7 +171,7 @@ class TestSaving:
 
 @pytest.mark.e2e
 class TestAdjustEditing:
-    """Items 5-10: the runs-to-the-end switch, refusals, a non-time, add cards, nothing to send to, and a recap."""
+    """The runs-to-the-end switch, refusals, a non-time, add cards, nothing to send to, and a recap."""
 
     def test_turning_off_runs_to_the_end_gives_an_end_edge_that_is_sent(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
@@ -511,7 +511,7 @@ class TestAdjustEditing:
 
 @pytest.mark.e2e
 class TestBackToAutomatic:
-    """Item 11: Keep them locked, a refused unlock, and a successful one that reads the file again."""
+    """Keep them locked, a refused unlock, and a successful one that reads the file again."""
 
     def test_keep_them_locked_sends_nothing_and_a_refused_unlock_stays_locked(
         self, authed_page: Page, app_url: str
@@ -676,7 +676,7 @@ class TestSharingLines:
 
 @pytest.mark.e2e
 class TestHeaderActions:
-    """Item 14: Regenerate and Re-detect failing, and both held back while one is on its way."""
+    """Regenerate and Re-detect failing, and both held back while one is on its way."""
 
     @pytest.mark.parametrize(
         ("button", "key", "title", "error"),
@@ -744,7 +744,7 @@ class TestHeaderActions:
 
 @pytest.mark.e2e
 class TestJobsSocket:
-    """Item 15: the /jobs socket's progress, completion, other files' jobs, and a job that touches this file."""
+    """The /jobs socket's progress, completion, other files' jobs, and a job that touches this file."""
 
     @staticmethod
     def _running_job_api() -> fx.InspectorApi:
@@ -880,7 +880,7 @@ class TestJobsSocket:
 
 @pytest.mark.e2e
 class TestReadFailures:
-    """Items 16, 17 and 23: Intro & Credits unreadable, the file unreadable, a late answer, and an unknown length."""
+    """Intro & Credits unreadable, the file unreadable, a late answer, and an unknown length."""
 
     def test_intro_and_credits_unreadable_offers_a_check(self, authed_page: Page, app_url: str) -> None:
         file, _item = fx.checked_episode()
@@ -987,7 +987,7 @@ def _plan_cells() -> list[tuple[str, str, str, str, str, str | None]]:
 
 @pytest.mark.e2e
 class TestServersCard:
-    """Items 18-19: every plan's words on the servers card and in the summary, and each row's extra lines."""
+    """Every plan's words on the servers card and in the summary, and each row's extra lines."""
 
     @pytest.mark.parametrize(
         ("plan", "sid", "name", "stype", "card_words", "sentence"),
@@ -1117,7 +1117,7 @@ class TestServersCard:
 
 @pytest.mark.e2e
 class TestLanesAndNotChecked:
-    """Items 20-21: server rows in every state, and the not-checked card's variants."""
+    """Server rows in every state, and the not-checked card's variants."""
 
     def test_rows_say_where_each_marker_came_from(self, authed_page: Page, app_url: str) -> None:
         file, item = fx.unchecked_film()
@@ -1223,7 +1223,7 @@ class TestLanesAndNotChecked:
 
 @pytest.mark.e2e
 class TestEvidenceNotes:
-    """Item 22: agreement at the 5 s (intro) and 10 s (credits) edges, an unused answer, and the empty card."""
+    """Agreement at the 5 s (intro) and 10 s (credits) edges, an unused answer, and the empty card."""
 
     def test_answers_agree_up_to_the_tolerance_and_not_past_it(self, authed_page: Page, app_url: str) -> None:
         file, item = fx.checked_episode()
@@ -1289,7 +1289,7 @@ class TestEvidenceNotes:
 
 @pytest.mark.e2e
 class TestSearchEdges:
-    """Item 24: nothing found, a failed search, the scope, row states, a show's read error, and the address bar."""
+    """Nothing found, a failed search, the scope, row states, a show's read error, and the address bar."""
 
     def test_nothing_found(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
@@ -1408,7 +1408,7 @@ class TestSearchEdges:
 
 @pytest.mark.e2e
 class TestPreviewOnly:
-    """Item 25: ``?bif=`` shows a preview file on its own, with no actions and no Intro & Credits read."""
+    """``?bif=`` shows a preview file on its own, with no actions and no Intro & Credits read."""
 
     def test_a_bif_opens_its_frames_and_nothing_else(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
@@ -1454,7 +1454,7 @@ class TestPreviewOnly:
 
 @pytest.mark.e2e
 class TestTooltipsAndFrames:
-    """Item 26: info icons on every header action, toggle and the timeline, and tooltips disposed on re-render."""
+    """Info icons on every header action, toggle and the timeline, and tooltips disposed on re-render."""
 
     def test_every_header_action_and_toggle_has_an_info_icon(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
@@ -1493,7 +1493,7 @@ class TestTooltipsAndFrames:
 
 @pytest.mark.e2e
 class TestAdjustFrames:
-    """Item 27: Adjust's frame reads, failing and asked again."""
+    """Adjust's frame reads, failing and asked again."""
 
     def test_a_failing_frame_read_says_why(self, authed_page: Page, app_url: str) -> None:
         file, item = fx.checked_episode()
@@ -1522,7 +1522,7 @@ class TestAdjustFrames:
 
 @pytest.mark.e2e
 class TestSeasonExtras:
-    """The old Season view's checks not yet covered: a lazy season read, its error, the dots, a refused publish."""
+    """The season view: read only when chosen, its error, its dots and a refused publish."""
 
     def test_the_season_is_read_only_when_chosen_and_its_dots_are_labelled(
         self, authed_page: Page, app_url: str
