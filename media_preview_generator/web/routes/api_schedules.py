@@ -117,13 +117,18 @@ def recover_schedules_from_backup():
 
     Used by the Schedules page's recovery banner when the original
     file failed to load (PermissionError / corrupt JSON). Returns the
-    outcome ({status: "ok"|"no_backup"|"backup_unreadable"|"backup_invalid"|"write_failed"})
-    plus details so the UI can show a clear next-step message.
+    outcome ({status: "ok"|"no_backup"|"write_failed"}) plus details. A failure answers 409, with what went wrong and
+    how to fix it together in ``error``, the one field the page shows.
     """
     schedule_manager = get_schedule_manager()
     result = schedule_manager.recover_schedules_from_backup()
-    http_status = 200 if result.get("status") == "ok" else 409
-    return jsonify(result), http_status
+    if result.get("status") == "ok":
+        return jsonify(result)
+    reason = str(result.get("message") or result.get("error") or "")
+    hint = result.get("recovery_hint")
+    if hint:
+        reason = f"{reason.rstrip('.')}. {hint}"
+    return jsonify({**result, "error": reason}), 409
 
 
 @api.route("/schedules/<schedule_id>")

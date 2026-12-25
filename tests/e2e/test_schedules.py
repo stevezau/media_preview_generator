@@ -18,6 +18,7 @@ from ._helpers import (
     watch_modal_shown,
 )
 from ._mocks import _fulfill_json
+from .conftest import accept_app_confirm
 
 
 def _tick_library(page: Page, server_id: str) -> None:
@@ -681,3 +682,26 @@ class TestBuiltinJobsCard:
         expect(authed_page.locator('tr[data-builtin-id="library_health"]')).to_contain_text(
             "No catch-up jobs", timeout=5000
         )
+
+
+@pytest.mark.e2e
+def test_a_failed_restore_shows_why_and_how_to_fix_it(authed_page: Page, app_url: str) -> None:
+    authed_page.route(
+        "**/api/schedules",
+        lambda route: _fulfill_json(
+            route,
+            {"schedules": [], "load_status": {"status": "corrupt_json", "backup_path": "/config/schedules.json.bak"}},
+        ),
+    )
+    error = "No backup could be read. Run chown on it."
+    authed_page.route(
+        "**/api/schedules/recover_from_backup",
+        lambda route: _fulfill_json(route, {"status": "no_backup", "error": error}, status=409),
+    )
+    authed_page.goto(f"{app_url}/automation#schedules")
+    authed_page.get_by_role("button", name="Recover from backup").click()
+    accept_app_confirm(authed_page)
+
+    toast = authed_page.locator("#toastNotification")
+    expect(toast).to_contain_text("Couldn't restore schedules")
+    expect(toast).to_contain_text(error)

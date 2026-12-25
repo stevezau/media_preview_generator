@@ -5293,7 +5293,7 @@ retries.
 | GET | `/api/schedules/builtin` | The built-in daily jobs: `{"jobs": [...]}` with `library_health` (`enabled`, `time`, `catch_up`, `catch_up_max_files` (500), `next_run`) and `check_servers` (`enabled`, `time`, `intro_credits_on`, `next_run`). |
 | PUT | `/api/schedules/builtin/{id}` | Change a built-in job. Send only the fields to change: `time` (`HH:MM`) and `enabled`, and for `library_health` also `catch_up`. Returns the job. `400` for a bad value or a field the job doesn't have, `404` for an unknown id. |
 | POST | `/api/schedules/builtin/{id}/run` | Run a built-in job now. Returns `{"ok": true}`. For `check_servers` it also returns `job_id` and `reused` (`true` when a job was already there). `409` when a Library Health check is already running, or when Intro & Credits is off on every server. |
-| POST | `/api/schedules/recover_from_backup` | Restore `schedules.json` from its newest backup after it failed to load. `200` with `{"status": "ok"}`, otherwise `409` with a `status` such as `no_backup`. |
+| POST | `/api/schedules/recover_from_backup` | Restore `schedules.json` from its newest backup after it failed to load. `200` with `{"status": "ok"}`, otherwise `409` with `status` (`no_backup` or `write_failed`) and `error`, which says what went wrong and how to fix it. |
 
 #### POST /api/schedules
 

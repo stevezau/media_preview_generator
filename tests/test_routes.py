@@ -2679,6 +2679,31 @@ class TestQuietHoursAPI:
 class TestSchedulesAPI:
     """Test /api/schedules/* endpoints."""
 
+    @pytest.mark.parametrize(
+        ("outcome", "error"),
+        [
+            (
+                {"status": "no_backup", "message": "No backup could be read.", "recovery_hint": "Run chown on it."},
+                "No backup could be read. Run chown on it.",
+            ),
+            (
+                {"status": "write_failed", "error": "PermissionError: denied", "recovery_hint": "Fix ownership."},
+                "PermissionError: denied. Fix ownership.",
+            ),
+            ({"status": "no_backup", "message": "No backup file was found."}, "No backup file was found."),
+        ],
+        ids=["unreadable_backups", "write_failed", "no_backup"],
+    )
+    def test_a_failed_restore_says_why_and_how_to_fix_it(self, client, outcome, error):
+        from media_preview_generator.web.scheduler import get_schedule_manager
+
+        with patch.object(get_schedule_manager(), "recover_schedules_from_backup", return_value=outcome):
+            resp = client.post("/api/schedules/recover_from_backup", headers=_api_headers())
+
+        assert resp.status_code == 409
+        assert resp.get_json()["status"] == outcome["status"]
+        assert resp.get_json()["error"] == error
+
     def test_get_schedules_empty(self, client):
         resp = client.get("/api/schedules", headers=_api_headers())
         assert resp.status_code == 200
