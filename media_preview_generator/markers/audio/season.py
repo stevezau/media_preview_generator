@@ -4581,11 +4581,11 @@ def season_audio_compared(rec: FileRecord, ctx: PipelineContext) -> bool:
     Returns:
         True when another episode of the season group has a stored fingerprint.
     """
-    unreadable: set[str] = set()
-    videos = season_videos(rec.canonical_path, _server_configs(ctx), unreadable)
-    if unreadable:
+    view = _season_view(ctx, rec.canonical_path)
+    group = view.group()
+    if view.unreadable:
         return False  # season audio waits (season_audio_due): it compared nothing this time
-    for path in season_group(rec.canonical_path, videos).episodes:
+    for path in group.episodes:
         if path == rec.canonical_path:
             continue
         member = ctx.store.get_file(path)

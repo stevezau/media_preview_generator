@@ -2995,12 +2995,12 @@ class TestWhatTheRulesAskOfSeasonAudio:
         first, second = show(1, 2)
         rec = _store_fingerprint(store, first, noise(1, 3_000))
         _store_fingerprint(store, second, noise(2, 3_000))
-        assert season.season_audio_compared(rec, SimpleNamespace(store=store, registry=FakeRegistry({}))) is True
+        assert season.season_audio_compared(rec, _ctx(store, FakeRegistry({}))) is True
 
     def test_an_episode_whose_siblings_have_no_fingerprint_was_not_compared(self, store, show):
         first, second = show(1, 2)
         rec = _store_fingerprint(store, first, noise(1, 3_000))
-        ctx = SimpleNamespace(store=store, registry=FakeRegistry({}))
+        ctx = _ctx(store, FakeRegistry({}))
         assert season.season_audio_compared(rec, ctx) is False  # the sibling was never read
         record(store, second, season_key=os.path.dirname(second))
         assert season.season_audio_compared(rec, ctx) is False  # read, but never fingerprinted
@@ -3008,7 +3008,17 @@ class TestWhatTheRulesAskOfSeasonAudio:
     def test_an_episode_alone_in_its_season_was_not_compared(self, store, show):
         (only,) = show(1, 1)
         rec = _store_fingerprint(store, only, noise(1, 3_000))
-        assert season.season_audio_compared(rec, SimpleNamespace(store=store, registry=FakeRegistry({}))) is False
+        assert season.season_audio_compared(rec, _ctx(store, FakeRegistry({}))) is False
+
+    def test_the_run_lists_the_season_once_for_the_due_check_and_this(self, store, show):
+        first, second = show(1, 2)
+        rec = _store_fingerprint(store, first, noise(1, 3_000))
+        _store_fingerprint(store, second, noise(2, 3_000))
+        ctx = _ctx(store, FakeRegistry({}))
+        with patch.object(season, "folder_videos", wraps=season.folder_videos) as listed, ctx._running(first):
+            season.season_audio_due(rec, ctx)
+            assert season.season_audio_compared(rec, ctx) is True
+        assert [c.args[0] for c in listed.call_args_list] == [os.path.dirname(first)]
 
     def test_a_fingerprint_failure_recorded_for_the_file_is_a_failure_here(self, store, show):
         (only,) = show(1, 1)
