@@ -340,20 +340,49 @@ def server_identity(raw: dict | None) -> ServerIdentity:
     )
 
 
-# A second episode token after the first: "S01E01-E02", "S01E01E02", "S01E01 E02", "S01E01+E02", "S01E01xE02",
-# "S01E01 & E02", or a bare "S01E01-02" / "S01E01+02" (a number of up to 3 digits, not followed by a letter, a digit
-# or ".digit" as in "-5.1", and above the first episode). "-720p", "-4K", "-10bit" and "-2024" are not episodes.
-_MULTI_EPISODE_RE = re.compile(
-    r"s\d{1,4}e(\d{1,4})(?:[-_ .&+x]*e\d{1,4}|[-+](\d{1,3})(?![0-9a-z]|\.\d))", re.IGNORECASE
+# The episode code that starts a name's run of episode numbers, and each further one in the run: "S01E01-E02",
+# "S01E01E02", "S01E01 E02", "S01E01+E02", "S01E01xE02", "S01E01 & E02", "S01E01-S01E02", or a bare "S01E01-02" /
+# "S01E01+02" (up to 3 digits, not followed by a letter, a digit or ".digit" as in "-5.1", and above the episode
+# before). "-720p", "-4K", "-10bit" and "-2024" are not episodes.
+_FIRST_EPISODE_RE = re.compile(r"s\d{1,4}e(\d{1,4})", re.IGNORECASE)
+_NEXT_EPISODE_RE = re.compile(
+    r"(?:([-_ .&+x]*)(?:s\d{1,4})?e(\d{1,4})|([-+])(\d{1,3})(?![0-9a-z]|\.\d))", re.IGNORECASE
 )
+
+
+def episode_numbers(name: str) -> tuple[int, ...]:
+    """The episodes a file name says it holds, from its first run of episode codes.
+
+    Two numbers joined by a dash are a range ("E04-E06" is 4, 5 and 6); otherwise each one is listed ("E04E05"). A
+    number repeated ("S09E14 - S09E14") counts once.
+
+    Args:
+        name: The file's name, with or without its extension.
+
+    Returns:
+        The numbers in the order named; empty when the name holds no episode code.
+    """
+    first = _FIRST_EPISODE_RE.search(name)
+    if first is None:
+        return ()
+    numbers, dashed, at = [int(first[1])], False, first.end()
+    while found := _NEXT_EPISODE_RE.match(name, at):
+        if found[2] is None and int(found[4]) <= numbers[-1]:
+            break
+        number = int(found[2] or found[4])
+        if number != numbers[-1]:
+            numbers.append(number)
+            dashed = "-" in (found[1] or found[3] or "")
+        at = found.end()
+    if len(numbers) == 2 and dashed and numbers[1] > numbers[0]:
+        return tuple(range(numbers[0], numbers[1] + 1))
+    return tuple(numbers)
 
 
 def is_multi_episode_file(canonical_path: str) -> bool:
     """Whether the file name holds more than one episode."""
     stem = os.path.splitext(os.path.basename(canonical_path))[0]
-    if len(EPISODE_CODE_RE.findall(stem)) > 1:
-        return True
-    return any(m.group(2) is None or int(m.group(2)) > int(m.group(1)) for m in _MULTI_EPISODE_RE.finditer(stem))
+    return len(set(episode_numbers(stem))) > 1 or len(set(EPISODE_CODE_RE.findall(stem))) > 1
 
 
 def merge_ids(primary: MediaIds, fallback: MediaIds) -> MediaIds:

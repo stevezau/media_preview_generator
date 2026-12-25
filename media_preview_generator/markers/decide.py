@@ -78,6 +78,7 @@ from typing import NamedTuple, cast
 
 from loguru import logger
 
+from .external_ids import episode_numbers
 from .models import (
     ONLINE_SOURCES,
     SEASON_AUDIO_SOURCES,
@@ -454,8 +455,6 @@ class DecisionContext:
     answered_sources: frozenset[Source] = frozenset()
 
 
-# A file holding several episodes, as Sonarr and Plex name one: "S01E04-E05" (a range) or "S01E04E05".
-_EPISODE_NUMBERS = re.compile(r"[Ss]\d{1,4}([Ee]\d{1,4}(?:\s*[._-]?\s*[Ee]\d{1,4})*)")
 MAX_EPISODE_PARTS = 6
 # Each episode in such a file ends with credits of its own, and the next may open on its staff card: a credits start
 # within this share of an episode's length either side of where it ends is placed like one at the file's end (the
@@ -464,22 +463,13 @@ PART_EDGE_FRACTION = 0.05
 
 
 def episode_parts(path: str) -> int:
-    """How many episodes a file holds by its name: 2 for "S01E04-E05", "S01E04 - E05" or "S01E04E05", 3 for
-    "S01E04-E06"; 1 for one episode, a name that says nothing, or more than ``MAX_EPISODE_PARTS``."""
-    found = _EPISODE_NUMBERS.search(os.path.basename(path))
-    if not found:
-        return 1
-    numbers = [int(n) for n in re.findall(r"\d+", found.group(1))]
-    if len(numbers) < 2:
-        return 1
-    # "E04-E06" is a range; "E04E05" lists each episode.
-    ranged = len(numbers) == 2 and numbers[1] > numbers[0] and "-" in found.group(1)
+    """How many episodes a file holds by its name (``external_ids.episode_numbers``): 2 for "S01E04-E05" or
+    "S01E04E05", 3 for "S01E04-E06"; 1 for one episode, a name that says nothing, numbers that leave a gap, or more
+    than ``MAX_EPISODE_PARTS``."""
+    numbers = episode_numbers(os.path.basename(path))
     listed = all(b == a + 1 for a, b in zip(numbers, numbers[1:], strict=False))
-    if not ranged and not listed:
-        return 1
-    parts = numbers[1] - numbers[0] + 1 if ranged else len(numbers)
     # More episodes than one file plausibly holds is a name that says nothing reliable.
-    return parts if 2 <= parts <= MAX_EPISODE_PARTS else 1
+    return len(numbers) if listed and 2 <= len(numbers) <= MAX_EPISODE_PARTS else 1
 
 
 def part_edges_ms(duration_ms: int, parts: int) -> list[tuple[int, int]]:
