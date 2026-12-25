@@ -9,6 +9,7 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.web import scheduler
+from media_preview_generator.web.jobs import JobStatus
 
 KINDS = [
     pytest.param(
@@ -39,7 +40,7 @@ def tick(monkeypatch, request):
     kind, create_path, starter, title, noun = request.param
     create = MagicMock(return_value=MagicMock(id="j-1"))
     monkeypatch.setattr(create_path, create)
-    state = {"unfinished": None, "pin": "plex-1"}
+    state = {"jobs": [], "pin": "plex-1"}
     pin_calls: list = []
 
     def fake_pin(schedule_id, label, library_ids, server_id):
@@ -48,7 +49,8 @@ def tick(monkeypatch, request):
             return server_id
         return state["pin"]
 
-    monkeypatch.setattr(scheduler, "_unfinished_schedule_job", lambda schedule_id, job_kind: state["unfinished"])
+    manager = SimpleNamespace(get_all_jobs=lambda: state["jobs"])
+    monkeypatch.setattr("media_preview_generator.web.jobs.get_job_manager", lambda: manager)
     monkeypatch.setattr(scheduler, "_pin_server_for_libraries", fake_pin)
     messages: list[str] = []
     sink = logger.add(lambda message: messages.append(str(message).strip()), level="INFO", format="{message}")
@@ -93,8 +95,13 @@ def test_a_tick_without_a_name_says_all_libraries_and_takes_a_given_priority(tic
     assert kwargs["libraries"] == [] and kwargs["server_id"] is None
 
 
+def _running(job_id, kind):
+    return SimpleNamespace(id=job_id, parent_schedule_id="s1", kind=kind, config={}, status=JobStatus.RUNNING)
+
+
 def test_an_unfinished_job_of_the_schedule_blocks_the_next_and_says_so(tick):
-    tick.state["unfinished"] = SimpleNamespace(id="abcdef0123456789")
+    other = "voice" if tick.kind == "loudness" else "loudness"
+    tick.state["jobs"] = [_running("ffffff0000000000", other), _running("abcdef0123456789", tick.kind)]
 
     assert tick.run("s1", [], "All", None, None) is False
 
@@ -102,6 +109,15 @@ def test_an_unfinished_job_of_the_schedule_blocks_the_next_and_says_so(tick):
     assert tick.messages == [
         f"Schedule s1: {tick.noun} job abcdef01 from an earlier run hasn't finished; not starting another"
     ]
+
+
+def test_an_unfinished_job_of_the_other_kind_doesnt_hold_the_tick_back(tick):
+    other = "voice" if tick.kind == "loudness" else "loudness"
+    tick.state["jobs"] = [_running("ffffff0000000000", other)]
+
+    assert tick.run("s1", [], "All", None, None) is True
+
+    tick.create.assert_called_once()
 
 
 def test_exact_picks_go_to_the_job_unpinned(tick):
