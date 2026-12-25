@@ -1222,12 +1222,8 @@ def validate_plex_config_folder():
 
     resolved = _safe_resolve_within(path, PLEX_DATA_ROOT)
     if resolved is None:
-        # Path is outside PLEX_DATA_ROOT (defaults to /plex). The previous
-        # message ("Path is outside the allowed Plex data root") was
-        # confusing — users on /setup don't know what the "allowed root"
-        # is or how to fix it. Disambiguate based on whether the typed
-        # path actually exists on disk so we can suggest the right Docker
-        # bind, and tell them they need to mount the folder at /plex.
+        # Outside PLEX_DATA_ROOT (/plex by default). Someone on /setup doesn't know that limit, so the error names the
+        # Docker bind to add. A folder that exists at the typed path gets the exact one.
         canonical_root = os.path.realpath(PLEX_DATA_ROOT)
         try:
             probe_resolved = os.path.realpath(path)
