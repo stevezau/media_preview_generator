@@ -292,7 +292,7 @@ def test_failed_async_thread_start_releases_ownership_and_allows_retry(lifecycle
         raise RuntimeError("simulated thread start failure")
 
     with monkeypatch.context() as local:
-        local.setattr(audio_runner.threading, "Thread", lambda **kwargs: SimpleNamespace(start=fail_start))
+        local.setattr(admission.threading, "Thread", lambda **kwargs: SimpleNamespace(start=fail_start))
         with pytest.raises(RuntimeError, match="simulated thread start failure"):
             start_loudness_job_async(entry.id)
     assert entry.id not in admission._inflight_jobs

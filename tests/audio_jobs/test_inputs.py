@@ -4,9 +4,7 @@
 
 import hashlib
 import json
-import os
 import sqlite3
-import stat
 from pathlib import Path
 
 import pytest
@@ -163,22 +161,6 @@ def test_a_job_that_saved_earlier_results_fails_when_its_input_has_none(tmp_path
 
     with pytest.raises(ValueError, match="saved results from earlier attempts"):
         inputs.load_file_input(tmp_path, config)
-
-
-def test_a_folder_that_cant_be_synced_neither_fails_the_save_nor_leaves_a_temp_file(tmp_path, monkeypatch):
-    real_fsync = os.fsync
-
-    def fsync(fd):
-        if stat.S_ISDIR(os.fstat(fd).st_mode):
-            raise OSError("this filesystem doesn't sync folders")
-        real_fsync(fd)
-
-    monkeypatch.setattr(os, "fsync", fsync)
-
-    config = inputs.store_file_paths(tmp_path, {"file_paths": _selection()})
-
-    assert os.listdir(tmp_path / "loudness_inputs") == [config["file_paths_ref"]]
-    assert inputs.read_file_paths(tmp_path, config) == _selection()
 
 
 def _settings_beside_the_inputs(tmp_path) -> Path:

@@ -1085,6 +1085,7 @@ def test_existing_server_connection(server_id: str):
     if refused is not None:
         return refused
 
+    saved_connection = (cfg.url, cfg.auth)
     data = read_json_object(may_be_empty=True)
     if data:
         try:
@@ -1098,8 +1099,10 @@ def test_existing_server_connection(server_id: str):
         return failed
 
     # The Servers page calls this for every card, so a server reinstalled at the same address is picked up there.
+    # An address or sign-in that was only typed says nothing about the server this entry is saved as.
     saved = cast(dict, target)
-    if result.ok and result.server_id and result.server_id != saved.get("server_identity"):
+    tested_as_saved = (cfg.url, cfg.auth) == saved_connection
+    if tested_as_saved and result.ok and result.server_id and result.server_id != saved.get("server_identity"):
         update_server_entry(server_id, lambda entry: _keep_identity(entry, saved, result.server_id))
 
     response_payload: dict = {

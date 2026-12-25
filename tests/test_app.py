@@ -908,7 +908,7 @@ class TestPlexWebhooksMoveToTheSecret:
 
         secret = settings.get("webhook_secret")
         assert secret
-        register.assert_called_once_with("plex-token", self.URL, auth_token=secret)
+        register.assert_called_once_with("plex-token", self.URL, auth_token=secret, keep=[])
         assert done is False, "the next round has to see it on plex.tv"
 
     def test_a_webhook_with_the_secret_is_left_alone(self, settings):

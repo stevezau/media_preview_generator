@@ -1270,7 +1270,7 @@ class TestRun:
             env.sm.processing_paused = not resumed  # the resume lands while the job is still claimed
 
         monkeypatch.setattr(admission, "finish_admission", finish)
-        monkeypatch.setattr(job_runner.threading, "Thread", lambda target, **_: threads.append(target) or MagicMock())
+        monkeypatch.setattr(admission.threading, "Thread", lambda target, **_: threads.append(target) or MagicMock())
         monkeypatch.setattr(preview_runner, "get_job_manager", lambda: env.jm)
         monkeypatch.setattr("media_preview_generator.web.settings_manager.get_settings_manager", lambda: env.sm)
         monkeypatch.setattr(preview_runner, "_start_job_async", lambda job_id, _: restarted.append(job_id in claimed))

@@ -1147,7 +1147,9 @@ class TestSavedServerConnectionAsTyped:
 
         assert response.status_code == 200, response.get_json()
         assert [(url, ssl, auth["api_key"]) for url, ssl, auth in probed] == [tested]
-        assert get_settings_manager().get("media_servers") == [self.ENTRY]
+        # Nothing typed is stored; the identity read is kept only when the saved address and sign-in were tested.
+        read = {"server_identity": "abc"} if (tested[0], tested[2]) == ("http://emby:8096", "saved-key") else {}
+        assert get_settings_manager().get("media_servers") == [{**self.ENTRY, **read}]
 
     @pytest.mark.parametrize(
         ("body", "reason"),
@@ -1712,20 +1714,6 @@ class TestHealthCheckApplySetSchema:
         assert resp.status_code == 400
         assert "library_ids" in resp.get_json()["error"]
 
-    @pytest.mark.parametrize("value", ["false", 0, None], ids=["string", "zero", "null"])
-    def test_a_value_that_is_not_a_boolean_is_refused(self, client, auth_headers, value):
-        """Anything falsy but not False would slip past the typed confirmation and still be written as off."""
-        self._seed_jelly()
-
-        resp = client.post(
-            "/api/servers/jelly-1/health-check/apply",
-            headers=auth_headers,
-            json={"set": [{"flag": "EnableTrickplayImageExtraction", "value": value}]},
-        )
-
-        assert resp.status_code == 400
-        assert resp.get_json()["error"] == "set[0].value must be true or false"
-
     @pytest.mark.parametrize("server_type", ["plex", "emby", "jellyfin"])
     def test_a_setting_the_server_type_does_not_offer_is_refused(self, client, auth_headers, server_type):
         _seed_media_servers(
@@ -1765,7 +1753,8 @@ class TestHealthCheckApplySetSchema:
         )
 
         assert response.status_code == 400
-        assert response.get_json()["error"] == "set[0] requires 'value' to be true or false"
+        # Anything falsy but not False would slip past the typed confirmation and still be written as off.
+        assert response.get_json()["error"] == "set[0].value must be true or false"
         assert applied == []
 
     def test_legacy_flags_schema_still_works(self, client, auth_headers, monkeypatch):

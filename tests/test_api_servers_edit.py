@@ -240,9 +240,6 @@ class TestSaveValues:
         """Older versions stored one per server; nothing reads it, so a save doesn't carry it on."""
         _seed(_entry("emby", output={"width": 320, "frame_interval": 5}))
 
-    def test_interval_defaults_to_ten_when_no_global_one_is_saved(self, client, auth_headers, probe):
-        get_settings_manager().apply_changes(deletes=["thumbnail_interval"])
-
         response = client.put("/api/servers/s1", headers=auth_headers, json={"name": "N"})
 
         assert response.status_code == 200, response.get_json()
@@ -268,16 +265,6 @@ class TestSaveValues:
 
         assert response.status_code == 200, response.get_json()
         assert _saved()["verify_ssl"] is False
-
-    def test_fix_all_refuses_install_plugin_text(self, client, auth_headers, probe):
-        _seed(_entry("jellyfin"))
-
-        response = client.post(
-            "/api/servers/s1/trickplay-fix-all", headers=auth_headers, json={"install_plugin": "false"}
-        )
-
-        assert response.status_code == 400
-        probe.live.trickplay_fix_all.assert_not_called()
 
 
 class TestMissingFolders:

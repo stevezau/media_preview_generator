@@ -19,7 +19,7 @@ from media_preview_generator.library_health.models import (
 )
 from media_preview_generator.library_health.runner import REREAD_INTERVAL_S, HealthRunner
 from media_preview_generator.library_health.store import HealthStore
-from media_preview_generator.servers.base import ConnectionResult, ServerType
+from media_preview_generator.servers.base import ServerType
 
 
 def _cfg(server_id, server_type=ServerType.PLEX, enabled=True):
@@ -299,9 +299,7 @@ def test_reread_failure_does_not_stop_the_rest(store, monkeypatch):
 def test_reread_of_an_unreachable_plex_ends_at_once(store):
     store.replace_server(ServerResult("p", "Plex", "plex", [], [_not_showing("11"), _not_showing("12")]))
     server = MagicMock()
-    server.test_connection.return_value = ConnectionResult(
-        ok=False, server_id=None, server_name=None, version=None, message="Couldn't reach Plex"
-    )
+    server.connect.side_effect = ConnectionError("Couldn't reach Plex")
     runner = _make_runner(store, FakeRegistry([(_cfg("p"), server)]))
 
     runner.start_reread("p")

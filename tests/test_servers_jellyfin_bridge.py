@@ -9,6 +9,7 @@ import pytest
 import requests
 from loguru import logger
 
+from media_preview_generator.output.jellyfin_trickplay import normalize_trickplay_root
 from media_preview_generator.servers import JellyfinServer, Library, ServerConfig, ServerType
 from media_preview_generator.servers import jellyfin as jellyfin_module
 
@@ -158,7 +159,13 @@ class TestReportedTrickplayRoot:
         ping = _response(200, {"ok": True, "trickplayRoot": reported})
         with patch.object(JellyfinServer, "_request", return_value=ping):
             server.check_plugin_installed()
-        assert server.offmedia_trickplay_root == kept
+        # Kept as sent; the publisher's check is what stands between it and a write.
+        assert server.offmedia_trickplay_root == reported
+        if kept is None:
+            with pytest.raises(ValueError, match="isn't a folder inside its config folder"):
+                normalize_trickplay_root(server.offmedia_trickplay_root)
+        else:
+            assert normalize_trickplay_root(server.offmedia_trickplay_root) == kept
 
     def test_off_media_reading_the_root_asks_the_plugin_once(self):
         server = _server(output={"save_with_media": False})

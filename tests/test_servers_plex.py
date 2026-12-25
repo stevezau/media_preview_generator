@@ -2582,7 +2582,7 @@ class TestListItemsPaging:
 
     def test_raises_when_the_libraries_cant_be_read(self, mock_config, monkeypatch):
         monkeypatch.setattr("media_preview_generator.plex_client.time.sleep", lambda *_: None)
-        wrapper = PlexServer(mock_config)
+        wrapper = PlexServer(plex_server_config(mock_config))
         plex = MagicMock()
         plex.library.sections.side_effect = requests.exceptions.ConnectionError("Plex went away")
         wrapper._plex = plex
@@ -3042,7 +3042,7 @@ class TestPreferenceWrites:
     def test_a_write_carries_the_token_timeout_and_verify_ssl(self, mock_config):
         mock_config.plex_url, mock_config.plex_token = "http://plex:32400/", "tok-123"
         mock_config.plex_timeout, mock_config.plex_verify_ssl = 17, False
-        server = PlexServer(mock_config, server_id="plex-test", name="Test Plex")
+        server = PlexServer(plex_server_config(mock_config))
 
         with patch("media_preview_generator.servers.plex.requests.put") as put:
             assert server.set_loudness_analysis_never() is None

@@ -468,7 +468,7 @@ class TestANodeRecreatedWithANewKeyMidJob:
         for worker in workers:
             worker.start()
         tasks_table = apps["old"].extensions[node_app.EXTENSION].tasks
-        assert wait_for(lambda: tasks_table.busy() >= 2, 5.0)
+        assert wait_for(lambda: tasks_table.busy() >= 2, timeout=5.0)
         answering["app"] = apps["new"]  # recreated: the same address, a new key, none of the old tasks
         for worker in workers:
             worker.join(10)

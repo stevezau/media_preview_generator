@@ -258,7 +258,7 @@ class TestJellyfin:
             output={"save_with_media": False, "jellyfin_config_folder": str(tmp_path / "jfcfg"), "frame_interval": 10},
         )
         server = MagicMock(offmedia_trickplay_root=reported)
-        server.resolve_remote_path_to_item_id.return_value = "01234567-89ab-cdef-0123-456789abcdef"
+        server.find_item_id.return_value = "01234567-89ab-cdef-0123-456789abcdef"
 
         row = server_preview(cfg, server, video, _matches("jf-1", "1"))
 
@@ -310,7 +310,7 @@ def test_off_media_is_under_the_trickplay_folder_the_server_reports(video, tmp_p
         output={"save_with_media": False, "jellyfin_config_folder": str(tmp_path / "jfcfg"), "frame_interval": 10},
     )
     server = MagicMock(offmedia_trickplay_root="moved/trickplay")
-    server.resolve_remote_path_to_item_id.return_value = guid
+    server.find_item_id.return_value = guid
 
     row = server_preview(cfg, server, video, _matches("jf-1", "1"))
 

@@ -527,7 +527,7 @@ def test_a_thread_that_cant_start_raises_and_leaves_the_job_startable(monkeypatc
     monkeypatch.setattr(audio_runner, "get_job_manager", lambda: jm)
     started = threading.Event()
     monkeypatch.setattr(job, "run_loudness_job", lambda job_id: started.set())
-    with patch.object(audio_runner, "threading") as threading_module:
+    with patch.object(admission, "threading") as threading_module:
         threading_module.Thread.return_value.start.side_effect = RuntimeError("can't start new thread")
         with pytest.raises(RuntimeError, match="can't start new thread"):
             job.start_loudness_job_async("unstarted")

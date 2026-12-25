@@ -208,7 +208,7 @@ def test_a_job_that_stopped_for_pause_all_starts_again_only_if_already_resumed(
         web_job_runner, "_start_job_async", lambda job_id, _cfg: restarted.append((job_id, job_id in claimed))
     )
     threads: list[Callable] = []
-    monkeypatch.setattr(audio_runner.threading, "Thread", lambda target, **_: threads.append(target) or MagicMock())
+    monkeypatch.setattr(admission.threading, "Thread", lambda target, **_: threads.append(target) or MagicMock())
     spec = dataclasses.replace(
         job.LOUDNESS_KIND, run=lambda job_id: audio_runner.run_kind_job(job_id, job.LOUDNESS_KIND)
     )
@@ -251,7 +251,7 @@ def test_a_start_of_a_finished_job_runs_nothing(lifecycle: Lifecycle, monkeypatc
     entry = _pending(lifecycle, file_paths=["/m/a.mkv"])
     entry.status = status
     thread = MagicMock()
-    monkeypatch.setattr(audio_runner.threading, "Thread", thread)
+    monkeypatch.setattr(admission.threading, "Thread", thread)
     claimed: set[str] = set()
     monkeypatch.setattr(admission, "_inflight_jobs", claimed)
 

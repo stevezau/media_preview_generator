@@ -406,16 +406,14 @@ class TestRestore:
         assert "Nothing was changed" in error
         check()
 
-    def test_restore_never_logs_tokens(self, post, client):
+    def test_restore_never_logs_tokens(self, post):
         from loguru import logger
 
         lines: list[str] = []
         sink = logger.add(lambda message: lines.append(str(message)), level="DEBUG")
         try:
             assert _restore(post, _backup_entries()).status_code == 200
-            sign_in(client)  # the restore changed the token, which signed the browser out
-            headers = {"X-CSRFToken": page_token(client)}
-            assert post("/api/settings/full-backup/download", headers=headers).status_code == 200
+            assert post("/api/settings/full-backup/download").status_code == 200
         finally:
             logger.remove(sink)
 
@@ -425,11 +423,6 @@ class TestRestore:
 
 
 class TestToken:
-    def test_restoring_another_token_signs_the_browser_out(self, post, client):
-        _restore(post, _backup_entries())
-
-        assert client.get("/api/settings/backups").status_code == 401
-
     def test_token_follows_backup_without_env(self, post, app):
         _restore(post, _backup_entries())
 

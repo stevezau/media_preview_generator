@@ -86,17 +86,3 @@ def test_a_full_scan_lists_the_enabled_servers_the_job_names(tmp_path, servers, 
     assert listed == expected
     if not expected:
         assert result["warning"] == "No enabled server matches this job's server choice. Nothing was processed."
-
-
-def test_settings_without_a_server_list_scan_the_plex_server_of_the_flat_settings(tmp_path):
-    listed: list[str] = []
-    processor = MagicMock()
-    processor.list_canonical_paths.side_effect = lambda cfg, **kwargs: listed.append(cfg.url) or iter(())
-    with (
-        patch(SETTINGS) as settings,
-        patch("media_preview_generator.processing.get_processor_for", return_value=processor),
-    ):
-        settings.return_value.get.return_value = None
-        run_processing(_full_scan_config(tmp_path), selected_gpus=[])
-
-    assert listed == ["http://plex-a.example:32400"]

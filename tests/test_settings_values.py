@@ -49,7 +49,7 @@ class TestSignInTokenReachesThePlexServer:
         save(plex_url="http://a:32400", plex_token="its-own")
         get_settings_manager().plex_token = "signed-in"
 
-        assert save(plex_url="http://b:32400").status_code == 200
+        assert save(plex_url="http://a:32400/").status_code == 200
 
         assert [entry["auth"]["token"] for entry in _plex_servers()] == ["its-own"]
 

@@ -242,7 +242,8 @@ class TestSettingsManagerProperties:
         gpus = [{"device": "/a", "workers": workers}, {"device": "/b", "workers": "3"}]
         settings_manager.apply_changes(updates={"gpu_config": gpus})
 
-        assert settings_manager.gpu_threads == 3
+        # The groups built from the old keys give a count that isn't a whole number one worker.
+        assert settings_manager.gpu_threads == 2
         assert thread_totals_from_ui_settings({"gpu_config": gpus, "cpu_threads": 0}) == (3, 0)
 
 

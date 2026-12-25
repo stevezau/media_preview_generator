@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests.sign_in import sign_in
+
 SHARED_FLASK_APP = "signed_in"
 TOKEN = "test-token-12345678"
 SECRET = "webhook-secret-12345"
@@ -61,8 +63,7 @@ def test_each_wrong_one_counts_once_and_the_right_one_is_then_held_back(client, 
 
 
 def test_a_signed_in_browser_is_not_held_back_by_wrong_tokens_from_its_address(client):
-    with client.session_transaction() as session:
-        session["authenticated"] = True
+    sign_in(client)
     other = client.application.test_client()
     for _ in range(CLIENT_LIMIT + 1):
         _api(other, "wrong-value", "203.0.113.1")

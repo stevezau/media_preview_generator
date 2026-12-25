@@ -71,14 +71,15 @@ def run_scheduled_job(
         parent_schedule_id: The schedule that spawned this job, so its stop time can pause the job and its next start
             tick can resume it.
     """
-    from .job_scope import resolve_job_server, set_library_scope
+    from .job_scope import set_library_scope
     from .job_start import start_new_job
     from .jobs import PRIORITY_NORMAL
+    from .settings_manager import saved_server_labels
 
     job_config = dict(config or {})
-    library_ids = [library_id] if library_id else list(job_config.get("selected_library_ids") or [])
-    server_id, server_name, server_type = resolve_job_server(server_id, library_ids)
-
+    # The scheduler already pinned the server it could infer. A deleted one keeps its pin: the job then says no
+    # enabled server matches, where an unpinned one would scan every server.
+    labels = saved_server_labels(server_id) if server_id else {}
     set_library_scope(job_config, library_names=[library_id] if library_id else None)
     if server_id:
         job_config["server_id"] = server_id
@@ -89,8 +90,8 @@ def run_scheduled_job(
         config=dict(job_config),
         priority=priority if priority is not None else PRIORITY_NORMAL,
         server_id=server_id,
-        server_name=server_name,
-        server_type=server_type,
+        server_name=labels.get("server_name"),
+        server_type=labels.get("server_type"),
         parent_schedule_id=parent_schedule_id or "",
     )
     start_new_job(job.id, job_config)

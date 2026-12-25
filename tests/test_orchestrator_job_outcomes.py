@@ -67,7 +67,7 @@ class TestARunThatCouldDoNothingSaysSo:
     def test_without_a_saved_server_the_old_plex_settings_are_not_used(self, overrides, saved):
         with (
             patch(f"{MODULE}._dispatch_processable_items") as dispatch,
-            patch(f"{MODULE}._enumerate_plex_full_scan_items") as listing,
+            patch(f"{MODULE}._enumerate_items_for_servers") as listing,
         ):
             result = _run(_config(**overrides), saved)
 

@@ -466,7 +466,7 @@ class TestUnreadableServerSettings:
         connection = MagicMock()
         connection.library.sections.side_effect = refused
         with (
-            patch.object(PlexServer, "_connect", return_value=connection),
+            patch.object(PlexServer, "connect", return_value=connection),
             patch("media_preview_generator.servers.plex.requests.get", side_effect=refused),
             patch("time.sleep"),
         ):

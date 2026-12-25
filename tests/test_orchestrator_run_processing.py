@@ -1137,7 +1137,7 @@ class TestErrorHandling:
 
         with (
             _plex_listing(return_value=listing()),
-            patch(f"{MODULE}._dispatch_processable_items", return_value=_pool_result(completed=1)) as dispatch,
+            patch(f"{MODULE}._dispatch_processable_items", return_value={"generated": 1}) as dispatch,
         ):
             result = run_processing(config, selected_gpus=[])
 

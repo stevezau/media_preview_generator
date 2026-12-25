@@ -111,6 +111,7 @@ class TestScanDispatchPriority:
         config.recently_added_library_ids = ["7"]
         with (
             patch(f"{MODULE}._run_recently_added_multi_server", return_value={}) as mock_scan,
+            _saved_server(),
         ):
             orchestrator.run_processing(config, selected_gpus=[], job_id="job-1", priority=PRIORITY_HIGH)
 

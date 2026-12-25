@@ -73,6 +73,6 @@ def test_a_fault_in_the_comparison_is_not_blamed_on_plex(served, monkeypatch):
 
 def test_a_fault_while_reading_the_identity_is_not_blamed_on_plex(guarded):
     db, _, server = guarded
-    server.connect.side_effect = AttributeError("a bug in this app")
+    server.query.side_effect = AttributeError("a bug in this app")
     with pytest.raises(AttributeError, match="a bug in this app"):
         db._identity()
