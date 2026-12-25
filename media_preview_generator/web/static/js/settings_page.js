@@ -171,7 +171,7 @@ function markDirty() {
 // Returns null once the form shows the stored settings, else why it couldn't.
 async function loadSettings() {
     try {
-        const settings = await new SettingsManager().get();
+        const settings = await apiGet('/api/settings');
 
         // Store gpu_config for the GPU panel
         window._gpuConfig = settings.gpu_config || [];
@@ -604,7 +604,7 @@ async function saveAllSettings() {
     // Autosave fires whenever a field loses focus, and every post makes a config backup that rotates an older one out.
     if (changed === undefined) return;
 
-    const result = await new SettingsManager().save(changed);
+    const result = await apiPost('/api/settings', changed);
     _savedSettings = settings;
     _rememberNumberFields();
 

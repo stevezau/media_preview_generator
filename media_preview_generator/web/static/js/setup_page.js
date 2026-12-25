@@ -7,8 +7,6 @@ document.addEventListener('DOMContentLoaded', function() {
         onCancel: onAuthCancel
     });
     const serverManager = new PlexServerManager();
-    const settingsManager = new SettingsManager();
-    const setupManager = new SetupManager();
 
     // State
     let currentStep = 1;
@@ -147,7 +145,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     showSetupResumeMessage('Couldn\'t load this server\'s saved paths. Go back and reconnect the server.', true);
                 });
             } else {
-                settingsManager.get().then(settings => {
+                apiGet('/api/settings').then(settings => {
                     if (sequence !== navigationSequence) return;
                     const folderInput = document.getElementById('wizardPlexConfigFolder');
                     folderInput.value = settings.plex_config_folder || '/plex';
@@ -614,7 +612,7 @@ document.addEventListener('DOMContentLoaded', function() {
             .filter(lib => selectedLibraries.includes(String(lib.id)))
             .map(({ id, name, type }) => ({ id, name, type }));
         saveThenGo(this, 'save the server and libraries', async () => {
-            await settingsManager.save({ ...loadedConnection, selected_libraries: picks });
+            await apiPost('/api/settings', { ...loadedConnection, selected_libraries: picks });
             await saveLibraryDetails();
             savedPlexPromise = readSavedPlex();
         }, 3);
@@ -732,7 +730,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
     async function savePaths() {
         if (!chosenEjServerId) {
-            await settingsManager.save({
+            await apiPost('/api/settings', {
                 plex_config_folder: document.getElementById('wizardPlexConfigFolder').value,
                 path_mappings: setupCollectPathMappingRows(),
                 exclude_paths: setupCollectExcludePathRows()
@@ -791,7 +789,7 @@ document.addEventListener('DOMContentLoaded', function() {
         const next = document.getElementById('step4Next');
         next.disabled = true;
         try {
-            const settings = await settingsManager.get();
+            const settings = await apiGet('/api/settings');
             window._gpuConfig = settings.gpu_config || [];
             for (const [id, value] of [['thumbnailInterval', settings.thumbnail_interval], ['thumbnailQuality', settings.thumbnail_quality]]) {
                 if (value !== undefined && value !== null) document.getElementById(id).value = value;
@@ -824,7 +822,7 @@ document.addEventListener('DOMContentLoaded', function() {
             await window.WorkerGroups.save();
             // Per-GPU config matches the /settings shape so settings_manager
             // doesn't need the legacy gpu_threads distribution shim.
-            await settingsManager.save({
+            await apiPost('/api/settings', {
                 gpu_config: collectGpuConfig(),
                 thumbnail_interval: parseInt(document.getElementById('thumbnailInterval').value),
                 thumbnail_quality: parseInt(document.getElementById('thumbnailQuality').value)
@@ -943,7 +941,7 @@ document.addEventListener('DOMContentLoaded', function() {
             }
 
             // Complete setup
-            const result = await setupManager.complete();
+            const result = await apiPost('/api/setup/complete');
             sessionStorage.removeItem(TOKEN_KEY);
 
             // Redirect to dashboard
@@ -963,11 +961,11 @@ document.addEventListener('DOMContentLoaded', function() {
     async function loadSavedState() {
         const restoreSequence = navigationSequence;
         try {
-            const settings = await settingsManager.get();
+            const settings = await apiGet('/api/settings');
             if (restoreSequence !== navigationSequence) return;
             document.getElementById('setupPlexVerifySsl').checked = settings.plex_verify_ssl !== false;
-            const status = await setupManager.getStatus();
-            const state = await setupManager.getState();
+            const status = await apiGet('/api/setup/status');
+            const state = await apiGet('/api/setup/state');
             if (restoreSequence !== navigationSequence) return;
             const saved = state.data || {};
             selectedLibraries = Array.isArray(saved.selectedLibraries) ? saved.selectedLibraries : [];
@@ -1033,12 +1031,12 @@ document.addEventListener('DOMContentLoaded', function() {
 
     async function saveState() {
         try {
-            await setupManager.saveState(currentStep, {
+            await apiPost('/api/setup/state', { step: currentStep, data: {
                 selectedLibraries,
                 librariesServer: tickedServer,
                 chosenVendor,
                 chosenEjServerId
-            });
+            } });
         } catch (error) {
             console.warn('Failed to save state:', error);
         }

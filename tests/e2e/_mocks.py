@@ -471,7 +471,7 @@ SETTINGS_DEFAULTS: dict = {
 
 
 def mock_settings_get(page: Page, settings: dict | None = None) -> None:
-    """GET /api/settings — used by SettingsManager.get()."""
+    """GET /api/settings."""
     body = settings or SETTINGS_DEFAULTS
 
     def handler(route: Route) -> None:
