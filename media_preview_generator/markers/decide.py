@@ -2467,7 +2467,9 @@ def _server_sections_after(decision: TypeDecision, sane: list[Candidate], ctx: D
     """The credits answer with the best-ranked server's credits sections that start after its last span.
 
     A server that splits the credits (Plex, Jellyfin) marks the credits that come back after a scene: the end cards
-    after a post-credits scene, the rest of a roll a scene cut in two. Measured on the sections truth set, 8 of 9 such
+    after a post-credits scene, the rest of a roll a scene cut in two. An importer plugin's copy adds none, as it
+    shortens none (:func:`_shorten_to_server_markers`): it is a database's row nothing checked against this file, and
+    credit text reads the words inside every server section anyway. Measured on the sections truth set, 8 of 9 such
     sections after the app's last span were credits. They are added as spans, each credited to that server; any that
     would break :func:`spans_problem` (more than the type's ``max_spans``) is left out.
 
@@ -2483,7 +2485,7 @@ def _server_sections_after(decision: TypeDecision, sane: list[Candidate], ctx: D
         return decision
     if decision.is_locked:
         return decision
-    servers = [c for c in sane if c.type is MarkerType.CREDITS and c.source in SERVER_SOURCES]
+    servers = [c for c in sane if c.type is MarkerType.CREDITS and c.source is Source.SERVER_MARKERS]
     if not servers:
         return decision
     best = min(servers, key=_sort_key(ctx))

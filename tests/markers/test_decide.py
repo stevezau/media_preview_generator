@@ -48,7 +48,7 @@ from media_preview_generator.markers.decide import (
     support_of,
     unusable_server_marker,
 )
-from media_preview_generator.markers.models import SERVER_SOURCES, Candidate, Marker, MarkerType, Source, spans_problem
+from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source, spans_problem
 from tests.markers.decision_helpers import the_marker
 from tests.markers.pipeline_helpers import SOURCE_ORDER
 
@@ -3262,7 +3262,7 @@ def _ref_later_sections(decision, cands, x):
     """The best-ranked server's sane credits sections starting more than the tolerance after the last span."""
     if decision.type is not T.CREDITS or decision.markers[0].locked:
         return decision
-    servers = [c for c in cands if c.type is T.CREDITS and c.source in SERVER_SOURCES and _ref_is_sane(c, x)]
+    servers = [c for c in cands if c.type is T.CREDITS and c.source is S.SERVER_MARKERS and _ref_is_sane(c, x)]
     if not servers:
         return decision
     best = min(servers, key=lambda c: _ref_rank(c, x))
