@@ -32,3 +32,17 @@ class TestAutomationSections:
             ["trigger-emby", "/servers"],
             ["trigger-jellyfin", "/servers"],
         ]
+
+    def test_back_after_the_triggers_link_returns_to_schedules(self, authed_page: Page, app_url: str) -> None:
+        authed_page.goto(f"{app_url}/automation#schedules")
+        authed_page.wait_for_load_state("domcontentloaded")
+        schedules = authed_page.locator("#pane-schedules")
+        expect(schedules).to_be_visible()
+
+        authed_page.locator("#section-schedules-overview a[href='#section-webhooks-sonarr-radarr']").click()
+        expect(authed_page.locator("#pane-triggers")).to_be_visible()
+        expect(authed_page).to_have_url(f"{app_url}/automation#section-webhooks-sonarr-radarr")
+
+        authed_page.go_back()
+        expect(schedules).to_be_visible()
+        expect(authed_page.locator("#pane-triggers")).to_be_hidden()
