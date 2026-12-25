@@ -245,7 +245,9 @@ function loadSchedulesContext(formValues) {
         // app.js's dialog helpers, which schedule_modal.js loads after.
         // The dialog counts as open, on its first opening.
         modalOpening: () => ({ count: 1 }),
+        openModal: () => {},
         hideModalSafely: () => {},
+        _storeLibraries: (data) => { ctx.libraries = data.libraries || []; },
         showToast: function (title, msg, level) {
             ctx.__toasts.push({ title, msg, level });
         },
