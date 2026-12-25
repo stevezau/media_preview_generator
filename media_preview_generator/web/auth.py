@@ -500,6 +500,8 @@ def is_authenticated() -> bool:
 def _token_fingerprint(token: str) -> str:
     """A keyed digest of ``token``. Whoever holds the session cookie can read it, so it can't hold the token."""
     key = current_app.secret_key
+    if key is None:
+        raise RuntimeError("The app has no secret key to sign sessions with")
     key_bytes = key.encode() if isinstance(key, str) else key
     return hmac.new(key_bytes, token.encode(errors="surrogatepass"), hashlib.sha256).hexdigest()
 

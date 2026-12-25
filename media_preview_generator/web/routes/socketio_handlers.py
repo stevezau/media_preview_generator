@@ -1,5 +1,7 @@
 """SocketIO event handlers for real-time job and log updates."""
 
+from typing import Any, cast
+
 from flask import request
 from flask_socketio import disconnect, join_room, leave_room
 from loguru import logger
@@ -34,6 +36,12 @@ def _may_connect() -> bool:
     return not is_cross_site_request() and is_authenticated()
 
 
+def _client_sid() -> str:
+    """The Socket.IO id of the client whose event is being handled."""
+    # Flask-SocketIO adds ``sid`` to Flask's request while it runs an event handler; Flask's types don't know it.
+    return cast(Any, request).sid
+
+
 def register_socketio_handlers(socketio):
     """Register SocketIO event handlers."""
     # (namespace, sid) of each open client that signed in with the access token. A socket is checked only when it
@@ -42,7 +50,7 @@ def register_socketio_handlers(socketio):
 
     def remember_client(namespace: str) -> None:
         if not signed_in_by_proxy():
-            token_clients.add((namespace, request.sid))
+            token_clients.add((namespace, _client_sid()))
 
     def disconnect_token_clients() -> None:
         for namespace, sid in list(token_clients):
@@ -65,7 +73,7 @@ def register_socketio_handlers(socketio):
     @socketio.on("disconnect", namespace="/jobs")
     def handle_disconnect():
         """Handle client disconnection."""
-        token_clients.discard(("/jobs", request.sid))
+        token_clients.discard(("/jobs", _client_sid()))
         logger.debug("Client disconnected from jobs namespace")
 
     # ----- /logs namespace -----
@@ -87,7 +95,7 @@ def register_socketio_handlers(socketio):
     @socketio.on("disconnect", namespace="/logs")
     def handle_logs_disconnect():
         """Forget a client that left."""
-        token_clients.discard(("/logs", request.sid))
+        token_clients.discard(("/logs", _client_sid()))
 
     @socketio.on("set_level", namespace="/logs")
     def handle_set_level(data):
