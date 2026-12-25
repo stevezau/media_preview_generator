@@ -74,8 +74,7 @@ The integration tests are excluded from the default `pytest` run
 selected. A test whose server isn't set up is skipped; set `REQUIRE_LIVE_SERVERS=1` to fail it instead. Run them
 serially (`-n 0`): many tests publish for the same films on the same servers.
 
-The server images are pinned to exact versions in `docker-compose.test.yml`. Nothing proposes updates for them, so
-raise a version there by hand.
+The server images are pinned to exact versions in `docker-compose.test.yml`. Dependabot proposes new versions weekly.
 
 ## Tear-down
 
