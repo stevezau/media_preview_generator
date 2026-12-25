@@ -362,7 +362,6 @@ html:has(.settings-page) { scroll-padding-top: 7.25rem; }
 .week-window .qh-window-title::after { content: " " counter(qh-window); }
 #quietHoursWindows { counter-reset: qh-window; }
 #quietHoursWindows .qh-window { counter-increment: qh-window; }
-#quietHoursWindows:empty::before { content: "No pause windows. Add one."; display: block; margin-top: 0.625rem; padding: 1.125rem; border: 1px dashed var(--line-strong); border-radius: var(--radius-card); background: var(--inset); color: var(--faint); text-align: center; }
 .qh-window .day-chips .btn-check { position: absolute; opacity: 0; pointer-events: none; }
 .qh-window .day-chips { position: relative; }
 

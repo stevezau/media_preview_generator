@@ -622,7 +622,14 @@ function _renderQuietHoursCard() {
     for (const w of windows) {
         wrap.appendChild(_buildQuietHoursWindowRow(w));
     }
+    _showQuietHoursEmpty();
     _refreshQuietHoursBadge();
+}
+
+// Only once a saved schedule has been drawn: before that, "no windows" may be untrue.
+function _showQuietHoursEmpty() {
+    const empty = document.getElementById('quietHoursEmpty');
+    if (empty) empty.hidden = !!document.querySelector('#quietHoursWindows .qh-window');
 }
 
 function _buildQuietHoursWindowRow(w) {
@@ -646,6 +653,7 @@ function _buildQuietHoursWindowRow(w) {
     });
     node.querySelector('.qh-window-remove').addEventListener('click', () => {
         node.parentElement.removeChild(node);
+        _showQuietHoursEmpty();
     });
     return node;
 }
@@ -746,6 +754,7 @@ function _addQuietHoursWindowRow() {
     const wrap = document.getElementById('quietHoursWindows');
     if (!wrap) return;
     wrap.appendChild(_buildQuietHoursWindowRow({ start: '22:00', end: '06:00', days: _QH_DAYS.slice() }));
+    _showQuietHoursEmpty();
 }
 
 document.addEventListener('DOMContentLoaded', () => {

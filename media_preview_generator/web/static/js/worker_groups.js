@@ -21,7 +21,6 @@
     let editing = null;
     let saving = false;
     let loading = null;
-    let requestedEditor = new URLSearchParams(window.location.search).get('worker_group');
     const dashboardGroups = new Map();
     // One block per group member; workers, the row cap and idle line live here.
     const dashboardMembers = new Map();
@@ -50,9 +49,6 @@
     // differ, so only the members are kept.
     function normalize(data) {
         for (const group of data.groups || []) {
-            if (!Array.isArray(group.members)) {
-                group.members = [{ id: 'm1', resource: group.resource, device: group.device ?? null, count: group.count, job_types: group.job_types || [] }];
-            }
             for (const key of ['resource', 'device', 'count', 'job_types']) delete group[key];
         }
         return data;
@@ -1252,16 +1248,9 @@
                 snapshot = draft && snapshot ? { ...data, groups: snapshot.groups, revision: snapshot.revision } : data;
                 if (loadFailed) message('');
                 renderSettings(); renderDashboard(); refreshEditor();
-                if (requestedEditor && settings()) {
-                    const id = requestedEditor; requestedEditor = null;
-                    if (snapshot.groups.some(group => group.id === id)) {
-                        edit(id);
-                        // Let initial fragment navigation finish before positioning a directly linked editor.
-                        const focusLinked = () => requestAnimationFrame(() => requestAnimationFrame(() => focusEditor(id)));
-                        if (document.readyState === 'complete') focusLinked();
-                        else window.addEventListener('load', focusLinked, { once: true });
-                    } else message('That worker group doesn\'t exist. Choose a group below or add one.', true);
-                }
+                // The pause schedule's hints take the app's time zone from here. renderDashboard sends this itself;
+                // renderSettings can't, because the hints' repaint calls it again.
+                if (!dashboard()) window.dispatchEvent(new CustomEvent('worker-groups-updated', { detail: snapshot }));
             } catch (error) {
                 if (!snapshot) {
                     if (settings()) settings().innerHTML = "<p class=\"text-danger small\">Couldn't load worker groups. Reload the page to try again.</p>";
