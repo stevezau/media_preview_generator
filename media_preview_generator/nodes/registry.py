@@ -1707,13 +1707,14 @@ class NodeRegistry:
             )
         temp = worker.get("temp") if isinstance(worker, dict) else None
         temp_problem = temp.get("problem") if isinstance(temp, dict) else None
+        temp_path = str(temp.get("path") or "") if isinstance(temp, dict) else ""
         if protocol.ROLE_WORKER in roles and isinstance(temp_problem, str) and temp_problem.strip():
             # The node refuses every start while it can't make a task folder there.
             said = temp_problem.strip()[:TEMP_PROBLEM_MAX]
             return _Outcome(
                 STATE_TEMP_PROBLEM,
                 f"{name}'s temp folder can't be used, so it gets no files: {said[:1].lower()}{said[1:]}. "
-                f"{_temp_folder_advice(temp_problem, str(temp.get('path') or ''))}",
+                f"{_temp_folder_advice(temp_problem, temp_path)}",
                 **outcome,
             )
         agent = info.get("agent")

@@ -192,3 +192,15 @@ def test_the_access_problems_times_are_the_ones_the_registry_uses(monkeypatch):
         nodes.registry.report_not_visible("n1", f"/data/{name}.mkv", protocol.NOT_VISIBLE_MISSING)
     reason = nodes.registry.view("n1").reason
     assert "3 different files in 20 minutes" in reason and "(checked every 1.5 minutes)" in reason
+
+
+def test_the_temp_folders_own_name_doesnt_choose_the_advice():
+    """A read-only folder under /mnt/quota was said to need more free space."""
+    answer = node_info()
+    answer["worker"]["temp"] = {
+        "path": "/mnt/quota/mpg",
+        "problem": "The node can't write to its temp folder /mnt/quota/mpg (Read-only file system)",
+    }
+    view = Nodes().check(answer)
+    assert view.state == reg.STATE_TEMP_PROBLEM
+    assert "Mount it writable" in view.reason and "Free up space" not in view.reason
