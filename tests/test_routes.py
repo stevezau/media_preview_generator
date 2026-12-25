@@ -1313,7 +1313,7 @@ class TestJobsAPI:
 
     def test_synth_idle_workers_match_dispatcher_idle_shape(self, client):
         """Parity guard: ``_build_idle_workers_from_config`` (used before
-        any pool exists) and ``JobDispatcher._build_worker_statuses``
+        any pool exists) and ``JobDispatcher.build_worker_statuses``
         (used once the pool is created) MUST produce the same key set
         for an idle worker. Otherwise the row's key set silently changes
         the moment the first job runs, and any UI field bound to a key
@@ -1333,7 +1333,7 @@ class TestJobsAPI:
         pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
         dispatcher = JobDispatcher(pool)
         try:
-            dispatch_idle = dispatcher._build_worker_statuses()
+            dispatch_idle = dispatcher.build_worker_statuses()
             assert dispatch_idle, "dispatcher idle row missing"
             dispatch_keys = set(dispatch_idle[0].keys())
         finally:
@@ -2898,6 +2898,45 @@ class TestSchedulesAPI:
         assert created.status_code == 201, created.get_json()
         listed = client.get("/api/schedules", headers=_api_headers()).get_json()["schedules"]
         assert [(s["server_id"], s["config"]["job_type"]) for s in listed] == [(server_id, job_type)]
+
+    @pytest.mark.parametrize("priority", ["urgent", 7, True])
+    def test_a_priority_that_doesnt_exist_is_refused_on_create_and_update(self, client, priority):
+        base = {"name": "Nightly", "cron_expression": "0 1 * * *"}
+        created = client.post("/api/schedules", headers=_api_headers(), json=base).get_json()
+
+        refused = [
+            client.post("/api/schedules", headers=_api_headers(), json={**base, "priority": priority}),
+            client.put(f"/api/schedules/{created['id']}", headers=_api_headers(), json={"priority": priority}),
+        ]
+
+        assert [r.status_code for r in refused] == [400, 400]
+
+    def test_a_named_priority_is_stored_as_its_number_and_null_stays_unpinned(self, client):
+        base = {"name": "Nightly", "cron_expression": "0 1 * * *"}
+        created = client.post("/api/schedules", headers=_api_headers(), json={**base, "priority": "low"}).get_json()
+        assert created["priority"] == 3
+
+        updated = client.put(f"/api/schedules/{created['id']}", headers=_api_headers(), json={"priority": None})
+
+        assert updated.get_json()["priority"] is None
+
+    def test_a_schedule_keeps_only_the_config_keys_it_reads(self, client):
+        created = client.post(
+            "/api/schedules",
+            headers=_api_headers(),
+            json={
+                "name": "Nightly",
+                "cron_expression": "0 1 * * *",
+                "config": {"job_type": "full_library", "sort_by": "newest", "file_paths_ref": "../settings.json"},
+            },
+        )
+
+        assert created.status_code == 201, created.get_json()
+        assert created.get_json()["config"] == {
+            "job_type": "full_library",
+            "job_kinds": ["previews"],
+            "sort_by": "newest",
+        }
 
     def test_get_schedules_empty(self, client):
         resp = client.get("/api/schedules", headers=_api_headers())
