@@ -23,9 +23,9 @@ which takes seconds.
 4. User-facing text (README, `docs/`, templates, UI strings): `python scripts/check_prose.py`. After editing
    `docs/`, also `python scripts/generate_llms_full.py --check`.
 5. Tooling sources have tests too: `.claude/hooks/*.py` -> `tests/test_claude_hooks.py` (`review_paths.py` also
-   `tests/test_review_paths.py`), `scripts/<name>.py` -> `tests/test_<name>.py`,
-   `tests/conftest.py` -> `tests/test_collection_order.py` and
-   `tests/test_suite_config_isolation.py`, `docs/` -> `tests/test_docs_*.py`. Run them with `-m tooling`.
+   `tests/test_review_paths.py`), `scripts/<name>.py` -> `tests/test_<name>.py` (`TOOLING_TESTS` in
+   `.claude/hooks/stop_gate.py` lists the scripts whose tests have another name), `tests/conftest.py` ->
+   `tests/test_collection_order.py` and `tests/test_suite_config_isolation.py`, `docs/` -> `tests/test_docs_*.py`. Run them with `-m tooling`.
 6. If nothing covers the change, say so; write the test.
 
 ## Run them

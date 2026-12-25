@@ -15,7 +15,10 @@ paths:
 ## Fixtures (from tests/conftest.py)
 
 - `mock_config` -- pre-configured Config mock with sensible defaults
-- `mock_plex_server` -- PlexServer mock with library sections
+- `flask_app`, `client`, `auth_headers` -- the web app, its test client and a valid access token header. A module
+  that sets `SHARED_FLASK_APP` (see `tests/module_app.py`) builds the app once for all its tests
+- `loguru_caplog` -- `caplog` that also sees loguru messages
+- `write_bif` -- a function to import from `tests.conftest`; writes a small valid BIF
 - `tmp_path` -- pytest built-in for temp directories
 
 ## Mocking Patterns
@@ -37,7 +40,8 @@ def test_bif(tmp_path, mock_config):
 
 Plex API:
 ```python
-@patch('media_preview_generator.plex_client.PlexServer')
+# plex_client imports PlexServer inside the function that uses it, so patch it where it is defined.
+@patch('plexapi.server.PlexServer')
 def test_plex(mock_plex_class, mock_config):
     mock_server = MagicMock()
     mock_plex_class.return_value = mock_server
@@ -49,7 +53,9 @@ They are listed with their meaning under `markers` in `pyproject.toml`.
 
 ## Rules
 
-- External dependencies (Plex API, FFmpeg, filesystem) must always be mocked
+- Media servers and the network are always faked, except in the live-server suite (`tests/integration`)
+- Real files and SQLite databases under `tmp_path` are fine. So is real FFmpeg on a short generated clip, with a
+  skip when FFmpeg isn't installed; mock it when the test is about the command or about a failure
 - New functionality requires corresponding tests
 - Use `monkeypatch` for env vars, `MagicMock` for objects
 

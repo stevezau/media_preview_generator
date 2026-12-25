@@ -7,9 +7,32 @@ on:
       - "nodes/**"
       - "media_preview_generator/nodes/**"
       - "media_preview_generator/markers/publishers/plex_*.py"
-      - "media_preview_generator/markers/fs.py"
       - "media_preview_generator/loudness/**"
+      # Every other module the node loads (tests/test_workflow_triggers.py asks scripts/node_release_check.py).
+      - "media_preview_generator/__init__.py"
+      - "media_preview_generator/display_rotation.py"
+      - "media_preview_generator/job_kinds.py"
+      - "media_preview_generator/media_length.py"
+      - "media_preview_generator/utils.py"
+      - "media_preview_generator/worker_groups.py"
+      - "media_preview_generator/library_health/__init__.py"
       - "media_preview_generator/library_health/plex_rows.py"
+      - "media_preview_generator/markers/__init__.py"
+      - "media_preview_generator/markers/decide.py"
+      - "media_preview_generator/markers/freeze.py"
+      - "media_preview_generator/markers/fs.py"
+      - "media_preview_generator/markers/models.py"
+      - "media_preview_generator/markers/probe.py"
+      - "media_preview_generator/markers/progress.py"
+      - "media_preview_generator/markers/settings.py"
+      - "media_preview_generator/markers/speed.py"
+      - "media_preview_generator/markers/publishers/__init__.py"
+      - "media_preview_generator/markers/publishers/base.py"
+      - "media_preview_generator/markers/sources/__init__.py"
+      - "media_preview_generator/markers/sources/online.py"
+      - "media_preview_generator/markers/sources/ratelimit.py"
+      - "media_preview_generator/markers/sources/theintrodb.py"
+      - "media_preview_generator/voice/**"
       - "tests/test_winplatform.py"
       - "tests/nodes/**"
       # Every test file the tests job runs (tests/test_workflow_triggers.py checks this list).
@@ -18,6 +41,7 @@ on:
       - "tests/markers/test_plex_db_publisher.py"
       - "tests/markers/test_plex_db_lock.py"
       - "tests/markers/test_plex_remote.py"
+      - "tests/voice/conftest.py"
       - ".github/workflows/windows-node.yml"
   workflow_dispatch:
 
@@ -47,20 +71,18 @@ jobs:
       - name: Run the Plex database and winplatform tests
         shell: pwsh
         run: |
-          # Files that a later change removes drop out instead of failing the run.
-          $files = @(
-            "tests/test_winplatform.py",
-            "tests/markers/test_plex_db_publisher.py",
-            "tests/markers/test_plex_db_lock.py",
-            "tests/nodes/test_plex_db_role.py",
-            "tests/test_plex_chapters.py",
-            "tests/nodes/test_plex_db_loudness.py",
-            "tests/nodes/test_plex_db_library_health.py",
-            "tests/nodes/test_plex_db_windows.py",
-            "tests/markers/test_plex_remote.py"
-          ) | Where-Object { Test-Path $_ }
           # Two workers: the runner's disk is slow to commit, and the lock-timing tests share it.
-          python -m pytest --no-cov -n 2 -q -rfEs -p no:cacheprovider @files
+          python -m pytest --no-cov -n 2 -q -rfEs -p no:cacheprovider `
+            tests/test_winplatform.py `
+            tests/markers/test_plex_db_publisher.py `
+            tests/markers/test_plex_db_lock.py `
+            tests/nodes/test_plex_db_role.py `
+            tests/test_plex_chapters.py `
+            tests/nodes/test_plex_db_loudness.py `
+            tests/nodes/test_plex_db_voice.py `
+            tests/nodes/test_plex_db_library_health.py `
+            tests/nodes/test_plex_db_windows.py `
+            tests/markers/test_plex_remote.py
           exit $LASTEXITCODE
 
   build:
@@ -75,24 +97,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Is the node server here yet
-        id: ready
-        shell: pwsh
-        run: |
-          $missing = @("media_preview_generator/nodes/server/app.py", "media_preview_generator/nodes/server/plex_db.py") |
-            Where-Object { -not (Test-Path $_) }
-          if ($missing) {
-            "::notice::Skipping the Windows build: $($missing -join ', ') not in this tree yet (node server lanes)."
-            "run=false" >> $env:GITHUB_OUTPUT
-          } else {
-            "run=true" >> $env:GITHUB_OUTPUT
-          }
       - name: Build
-        if: steps.ready.outputs.run == 'true'
         shell: pwsh
         run: ./nodes/windows/build.ps1
       - name: Self-test the build (everything the role imports is in it)
-        if: steps.ready.outputs.run == 'true'
         shell: pwsh
         run: |
           ./dist/PlexDbNode/PlexDbNode-debug.exe --self-test
@@ -105,13 +113,11 @@ jobs:
           # The undo's expected exit code 1 is still $LASTEXITCODE; pwsh would end the step with it.
           exit 0
       - name: Smoke-test the windowed build
-        if: steps.ready.outputs.run == 'true'
         shell: pwsh
         run: |
           python nodes/standalone/smoke_test.py dist/PlexDbNode/PlexDbNode.exe
           exit $LASTEXITCODE
       - name: Package the download (the PlexDbNode folder with install.ps1 beside it, as the README says)
-        if: steps.ready.outputs.run == 'true'
         shell: pwsh
         run: |
           $package = "dist/PlexDbNode-windows"
@@ -120,7 +126,6 @@ jobs:
           Copy-Item -Recurse dist/PlexDbNode (Join-Path $package "PlexDbNode")
           Copy-Item nodes/windows/install.ps1, nodes/windows/uninstall.ps1, nodes/windows/README.md $package
       - name: Install for this user, call it, log on again, uninstall
-        if: steps.ready.outputs.run == 'true'
         shell: pwsh
         run: |
           $key = -join ((1..32) | ForEach-Object { "{0:x}" -f (Get-Random -Maximum 16) })
@@ -196,7 +201,6 @@ jobs:
           if (Test-Path $undoRecord) { throw "uninstall.ps1 -RemoveUndoRecord left the loudness undo record" }
           "ok   -RemoveUndoRecord deleted the loudness undo record"
       - name: Install to start at boot (a scheduled task, no sign-in), switch back to logon, uninstall
-        if: steps.ready.outputs.run == 'true'
         shell: pwsh
         run: |
           $key = -join ((1..32) | ForEach-Object { "{0:x}" -f (Get-Random -Maximum 16) })
@@ -267,7 +271,6 @@ jobs:
           "ok   uninstall.ps1 removed the boot task and stopped its node"
           Remove-Item -Path $plexKey -Recurse
       - name: Upload the build
-        if: steps.ready.outputs.run == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: PlexDbNode-windows

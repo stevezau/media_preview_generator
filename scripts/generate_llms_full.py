@@ -2,17 +2,18 @@
 """Build docs/llms-full.txt: every docs page's text in one file, for AI agents.
 
 docs/llms.txt is the index (what this is, how it differs, a described list of links). This is the
-companion an agent fetches when it wants the whole corpus in one request. Ported from the sibling
-project's scripts/build_llms_full.py (Shortlist):
+companion an agent fetches when it wants the whole corpus in one request.
 
 - Page order comes from `nav` in docs/_config.yml, the list that drives the sidebar, pager and
   breadcrumbs. A published page missing from nav is an error, never a silent drop.
 - The landing page is built from docs/_data/*.yml, so its tour, features, works-with and FAQ
   are flattened from those files into the home section. Editing a data file changes this output,
   and the drift test catches a forgotten regeneration.
-- Front matter, Liquid comments, JSON-LD, HTML comments and heading anchors are stripped; `.md` and
-  image links (inline, titled or reference-style definitions) become absolute site URLs, resolved
-  from the linking page's own folder. Site paths such as /faq/ get the site's root in front.
+- Front matter, HTML comments and heading anchors are stripped; `.md` and image links (inline,
+  titled or reference-style definitions) become absolute site URLs, resolved from the linking page's
+  own folder. Site paths such as /faq/ get the site's root in front.
+- Liquid belongs in the layouts and data files, not in pages. A page Jekyll renders that holds any is
+  an error, so none reaches the output unflattened.
 
 Committed rather than built by Jekyll, so it can be diffed in review. Jekyll serves it verbatim at
 /llms-full.txt (`render_with_liquid: false`: the docs quote template syntax such as {{Item.Path}}
@@ -39,18 +40,10 @@ OUTPUT_NAME = "llms-full.txt"
 OUTPUT_FRONT_MATTER = "---\nlayout: null\nsitemap: false\npermalink: /llms-full.txt\nrender_with_liquid: false\n---\n"
 
 FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
-LIQUID_COMMENT = re.compile(r"\{%-?\s*comment\s*-?%\}.*?\{%-?\s*endcomment\s*-?%\}", re.DOTALL)
-JSON_LD = re.compile(r'<script type="application/ld\+json">.*?</script>', re.DOTALL)
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 # Explicit heading anchors (`## Connection  <a id="connection"></a>`): markup, not prose.
 ANCHOR_TAG = re.compile(r'[ \t]*<a id="[^"]*"></a>')
-INCLUDE = re.compile(r"\{%-?\s*include\s+([\w.-]+)\s*-?%\}")
-RELATIVE_URL = re.compile(r"""\{\{\s*['"]([^'"]+)['"]\s*\|\s*relative_url\s*\}\}""")
-PAGE_VAR = re.compile(r"\{\{\s*page\.(\w+)(?:\s*\|[^}]*)?\}\}")
-SITE_VAR = re.compile(r"\{\{\s*site\.(\w+)(?:\s*\|[^}]*)?\}\}")
-LEFTOVER_LIQUID = re.compile(r"\{%|\{\{\s*(?:site|page)\.")
-HTML_TAG = re.compile(r"<[^>]+>")
-SVG = re.compile(r"<svg\b.*?</svg>", re.DOTALL)
+LIQUID = re.compile(r"\{%|\{\{")
 # `[text](target)` and `![alt](target)`, optionally with a "title" or 'title' kept as written.
 # Targets in these docs never contain spaces.
 MD_LINK = re.compile(r"""(!?\[[^\]]*\]\()([^)\s]+)((?:\s+(?:"[^"]*"|'[^']*'))?\))""")
@@ -62,7 +55,7 @@ SKIP_TARGET = ("http://", "https://", "mailto:", "{{")
 
 
 class LlmsFullError(RuntimeError):
-    """The docs can't be flattened faithfully: a page missing from nav, a dead link, unknown Liquid."""
+    """The docs can't be flattened faithfully: a page missing from nav, a dead link, Liquid in a page."""
 
 
 def load_config(docs_dir: Path) -> dict:
@@ -155,29 +148,10 @@ def _absolute_links(body: str, source: Path, docs_dir: Path, root: str) -> str:
     return LINK_DEFINITION.sub(_one, MD_LINK.sub(_one, body))
 
 
-def _include_as_text(docs_dir: Path, name: str) -> str:
-    """Flatten an HTML include to its readable text, one block per line."""
-    raw = (docs_dir / "_includes" / name).read_text(encoding="utf-8")
-    raw = SVG.sub("", LIQUID_COMMENT.sub("", raw))
-    raw = re.sub(r"</(li|figcaption|p|div|h[1-6])>", "\n", raw)
-    text = HTML_TAG.sub("", raw).replace("&rsquo;", "'").replace("&amp;", "&").replace("&nbsp;", " ")
-    lines = [re.sub(r"\s+", " ", line).strip() for line in text.splitlines()]
-    return "\n".join(line for line in lines if line)
-
-
-def _render(body: str, front: dict, config: dict, source: Path, docs_dir: Path, root: str) -> str:
+def _render(body: str, front: dict, source: Path, docs_dir: Path, root: str) -> str:
     body = ANCHOR_TAG.sub("", HTML_COMMENT.sub("", body))
-    if front.get("render_with_liquid") is not False:
-        body = JSON_LD.sub("", LIQUID_COMMENT.sub("", body))
-        body = INCLUDE.sub(lambda m: _include_as_text(docs_dir, m.group(1)), body)
-        body = RELATIVE_URL.sub(lambda m: root + m.group(1).lstrip("/"), body)
-        body = SITE_VAR.sub(lambda m: str(config.get(m.group(1), m.group(0))), body)
-        body = PAGE_VAR.sub(lambda m: _format(front.get(m.group(1))), body)
-        leftover = LEFTOVER_LIQUID.search(body)
-        if leftover:
-            raise LlmsFullError(
-                f"{source.relative_to(docs_dir)}: Liquid this script can't flatten: {leftover.group(0)!r}"
-            )
+    if front.get("render_with_liquid") is not False and (liquid := LIQUID.search(body)):
+        raise LlmsFullError(f"{source.relative_to(docs_dir)}: Liquid this script can't flatten: {liquid.group(0)!r}")
     body = _absolute_links(body, source, docs_dir, root)
     return BLANK_RUN.sub("\n\n", body).strip()
 
@@ -213,7 +187,7 @@ def _landing_text(docs_dir: Path, root: str) -> str:
     return SITE_ABSOLUTE_LINK.sub(f"]({root}", "\n\n".join(parts))
 
 
-def _page_section(source: Path, config: dict, docs_dir: Path, root: str) -> str:
+def _page_section(source: Path, docs_dir: Path, root: str) -> str:
     raw = source.read_text(encoding="utf-8")
     match = FRONT_MATTER.match(raw)
     if not match:
@@ -221,7 +195,7 @@ def _page_section(source: Path, config: dict, docs_dir: Path, root: str) -> str:
     front = yaml.safe_load(match.group(1)) or {}
     if missing := [key for key in ("title", "description") if not front.get(key)]:
         raise LlmsFullError(f"{source.relative_to(docs_dir)}: front matter has no {' or '.join(missing)}")
-    body = _render(raw[match.end() :], front, config, source, docs_dir, root)
+    body = _render(raw[match.end() :], front, source, docs_dir, root)
     if source == docs_dir / "index.md":
         body = "\n\n".join(part for part in (body, _landing_text(docs_dir, root)) if part)
     parts = [f"# {front['title']}", f"Source: {_page_url(docs_dir, source, root)}", "", _squash(front["description"])]
@@ -243,8 +217,7 @@ def generate(docs_dir: Path = DOCS_DIR) -> str:
 
     Raises:
         LlmsFullError: A page is missing from nav, nav names a missing page, a page has no title or
-            description, a link is dead or leaves docs/, or a page uses Liquid this script doesn't
-            flatten.
+            description, a link is dead or leaves docs/, or a page Jekyll renders holds Liquid.
     """
     docs_dir = docs_dir.resolve()
     config = load_config(docs_dir)
@@ -256,7 +229,7 @@ def generate(docs_dir: Path = DOCS_DIR) -> str:
         raise LlmsFullError(f"page(s) not in _config.yml nav, so they would be dropped: {', '.join(unlisted)}")
     index = FRONT_MATTER.sub("", (docs_dir / "llms.txt").read_text(encoding="utf-8"), count=1)
     header = index.split("\n## Docs")[0].rstrip()
-    sections = [_page_section(page, config, docs_dir, root) for page in ordered]
+    sections = [_page_section(page, docs_dir, root) for page in ordered]
     return (
         OUTPUT_FRONT_MATTER
         + f"{header}\n\n# Full documentation\n\n"

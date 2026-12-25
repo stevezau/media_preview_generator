@@ -12,6 +12,7 @@ jobs:
   jellyfin:
     name: Jellyfin ${{ matrix.abi }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -34,6 +35,7 @@ jobs:
   emby:
     name: Emby ${{ matrix.abi }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:

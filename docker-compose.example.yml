@@ -48,18 +48,16 @@ services:
     environment:
       # --- NVIDIA only (uncomment if using NVIDIA) ---
       # - NVIDIA_VISIBLE_DEVICES=all
-      # Use 'all' (or at minimum 'compute,video,utility,graphics') so the
-      # NVIDIA Vulkan driver is injected into the container. The 'graphics'
-      # capability is required for Dolby Vision Profile 5 thumbnails (which
-      # use libplacebo Vulkan tone-mapping) — without it, the NVIDIA Vulkan
-      # ICD is not mounted and tone-mapping falls back to software rendering.
+      # Use 'all' (or at minimum 'compute,video,utility,graphics'): 'graphics' adds
+      # NVIDIA's Vulkan driver, which on-screen credit text can use and Dolby Vision
+      # Profile 5 falls back on. See docs/hdr-dolby-vision-thumbnails.md
       # - NVIDIA_DRIVER_CAPABILITIES=all
 
       # User/group (match your host user; Unraid: 99/100)
       - PUID=1000
       - PGID=1000
 
-      # Timezone — ensures log timestamps and scheduled jobs use your local time
+      # Timezone: log timestamps and scheduled jobs use your local time
       # - TZ=America/New_York
 
       # Let your reverse proxy's sign-in (Tinyauth, Authelia, Authentik) skip the token login.
@@ -74,8 +72,8 @@ services:
 
     volumes:
       # Your media files. :ro is fine for Plex (it only writes into /plex).
-      # Using Emby, or Jellyfin in its default layout? Change this to :rw —
-      # those previews are written next to each video.
+      # Using Emby, or Jellyfin in its default layout? Change this to :rw,
+      # because those previews are written next to each video.
       - /path/to/your/media:/media:ro
       # Plex application data (read-write for saving BIF files)
       - /path/to/plex/config:/plex:rw
@@ -100,7 +98,7 @@ services:
     environment:
       - PUID=1000
       - PGID=1000
-      # Timezone — ensures log timestamps and scheduled jobs use your local time
+      # Timezone: log timestamps and scheduled jobs use your local time
       # - TZ=America/New_York
     volumes:
       # :ro is fine for Plex. Use :rw for Emby, or Jellyfin in its default layout.
@@ -130,26 +128,25 @@ services:
     labels:
       - net.unraid.docker.webui=http://[IP]:[PORT:8080]/
     devices:
-      # Intel iGPU — verify with: ls -la /dev/dri
+      # Intel iGPU. Verify with: ls -la /dev/dri
       - /dev/dri:/dev/dri
     environment:
       # --- NVIDIA only (uncomment if using NVIDIA, remove devices block) ---
       # - NVIDIA_VISIBLE_DEVICES=all
-      # Use 'all' (or at minimum 'compute,video,utility,graphics') so the
-      # NVIDIA Vulkan driver is injected. The 'graphics' capability is
-      # required for Dolby Vision Profile 5 thumbnails (libplacebo Vulkan
-      # tone-mapping); without it the NVIDIA Vulkan ICD is not mounted.
+      # Use 'all' (or at minimum 'compute,video,utility,graphics'): 'graphics' adds
+      # NVIDIA's Vulkan driver, which on-screen credit text can use and Dolby Vision
+      # Profile 5 falls back on.
       # - NVIDIA_DRIVER_CAPABILITIES=all
 
       # Unraid permissions (nobody:users)
       - PUID=99
       - PGID=100
 
-      # Timezone — ensures log timestamps and scheduled jobs use your local time
+      # Timezone: log timestamps and scheduled jobs use your local time
       # - TZ=America/New_York
 
     volumes:
-      # Media share — use the same path as your Plex container.
+      # Media share: use the same path as your Plex container.
       # :ro is fine for Plex. Use :rw for Emby, or Jellyfin in its default layout.
       - /mnt/user/data/plex:/data/plex:ro
       # Plex appdata (read-write for BIF files)

@@ -3,16 +3,23 @@ paths:
   - "README.md"
   - "CONTRIBUTING.md"
   - "DOCKERHUB_README.md"
+  - "SECURITY.md"
+  - "AI_POLICY.md"
+  - "ca_profile.xml"
+  - "docker-compose.example.yml"
+  - "nodes/*/docker-compose.yml"
   - "docs/**"
   - "unraid-templates/**"
-  - "nodes/**/README.md"
+  - "nodes/**/README*.md"
+  - "emby-plugin/**/README.md"
+  - "jellyfin-plugin/**/README.md"
   - "media_preview_generator/**"
 ---
 
 # Writing for users
 
-Applies to every word a user reads: README, CONTRIBUTING, `DOCKERHUB_README.md`, the Unraid templates, plugin and
-node READMEs, `docs/`, the app's templates and JS strings, and Python strings that reach a
+Applies to every word a user reads: README, CONTRIBUTING, `DOCKERHUB_README.md`, SECURITY.md, AI_POLICY.md, the
+compose files, the Unraid templates and `ca_profile.xml`, plugin and node READMEs, `docs/`, the app's templates and JS strings, and Python strings that reach a
 user (API errors, job logs, notifications, readiness cards, Library Health reasons, the container log). Release
 notes too. Code comments, docstrings, `.claude/` and commit messages are not covered.
 
