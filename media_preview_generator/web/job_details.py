@@ -19,9 +19,6 @@ from ..servers.ownership import OwnershipMatch, apply_path_mappings, webhook_pat
 from ..servers.registry import server_config_from_dict
 from .jobs import Job, JobManager, JobStatus, is_user_visible_job
 
-# The files of a saved list (over 500) looked up for its library names. The Jobs page works out the job's scope beside
-# them, so naming every file's library would walk a list of thousands twice on every refresh.
-_SAVED_LIST_NAMED_FILES = 20
 LibraryIndex = list[list[tuple[str, OwnershipMatch]]]
 
 
@@ -93,28 +90,9 @@ def saved_server_configs(entries: object) -> list[ServerConfig]:
     return configs
 
 
-def job_library_names(
-    job: Job, configs: Sequence[ServerConfig], requested_paths: Sequence[str] | None = None
-) -> list[str]:
-    """The names of the libraries in a job's :func:`job_library_scope`, for the library tag of its row.
-
-    Args:
-        job: The job.
-        configs: The saved server configs.
-        requested_paths: The job's file paths when the caller already loaded them; read from the job when ``None``.
-
-    Returns:
-        Distinct library names in the order found; empty when the job names neither libraries nor files (a whole-
-        server scan) or none of them is in a saved library.
-    """
-    paths = job_file_paths(job) if requested_paths is None else requested_paths
-    if (job.config or {}).get("file_paths_ref"):
-        paths = paths[:_SAVED_LIST_NAMED_FILES]
-    return scope_library_names(job_library_scope(job, configs, requested_paths=paths), configs)
-
-
 def scope_library_names(scope: Iterable[dict[str, str]], configs: Sequence[ServerConfig]) -> list[str]:
-    """The distinct names of the saved libraries among :func:`job_library_scope` rows, in the rows' order.
+    """The names for a job row's library tag: those of the saved libraries in its :func:`job_library_scope`, each
+    once, in the rows' order.
 
     A row for a library that is no longer saved carries its id where the name would be, so it gives no name.
     """
@@ -127,12 +105,23 @@ def job_library_scope(
     configs: Sequence[ServerConfig],
     path_cache: dict[str, list[OwnershipMatch]] | None = None,
     requested_paths: Sequence[str] | None = None,
+    index: LibraryIndex | None = None,
 ) -> list[dict[str, str]]:
     """Resolve saved job selections or requested paths to exact server/library pairs.
 
     This describes configured library association, not publication success. Source
     attribution on ``job.server_id`` is not a publication pin. Unknown or ambiguous
     legacy selections stay unknown. Only saved config and string paths are consulted.
+
+    Args:
+        job: The job.
+        configs: The saved server configs.
+        path_cache: Matches by folder, shared by the jobs of one request.
+        requested_paths: The job's file paths when the caller already loaded them; read from the job when ``None``.
+        index: :func:`library_index` of ``configs``, built once for the jobs of one request.
+
+    Returns:
+        One row per server and library, in the order found.
     """
     cfg = job.config or {}
     pin = str(cfg.get("server_id") or "")
@@ -212,7 +201,8 @@ def job_library_scope(
     paths.extend(
         (cfg.get("version_rerun_files") or {}).keys() if isinstance(cfg.get("version_rerun_files"), dict) else []
     )
-    index = _library_index(configs)
+    if index is None:
+        index = library_index(configs)
     for path in dict.fromkeys(path for path in paths if isinstance(path, str) and path):
         # Sibling files share prefix matches. A requested folder that is itself a
         # mapping boundary may translate differently, so keep its exact key.
@@ -229,7 +219,7 @@ def job_library_scope(
     return list(pairs.values())
 
 
-def _library_index(configs: Sequence[ServerConfig]) -> LibraryIndex:
+def library_index(configs: Sequence[ServerConfig]) -> LibraryIndex:
     """Translate library roots once instead of repeating that work for every file, in the order
     ``ownership.find_library_matches`` gives: by server, photo libraries last."""
     index: LibraryIndex = []

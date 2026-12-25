@@ -281,25 +281,43 @@ def api_set_token():
 
 
 def _job_rows(
-    jobs: list, configs: list | None = None, scopes: dict | None = None, path_cache: dict | None = None
+    jobs: list,
+    configs: list | None = None,
+    scopes: dict | None = None,
+    path_cache: dict | None = None,
+    index: list | None = None,
 ) -> list[dict]:
     """The jobs as the Jobs page reads them: each job's fields plus ``library_names``, the libraries it covers
-    (``job_details.job_library_names``; empty where its config names none)."""
+    (``job_details.scope_library_names``; empty where its config names none)."""
     rows = [j.to_dict() for j in jobs]
     try:
-        from ..job_details import job_file_paths, job_library_names, job_library_scope, saved_server_configs
+        from ..job_details import (
+            job_file_paths,
+            job_library_scope,
+            library_index,
+            saved_server_configs,
+            scope_library_names,
+        )
         from ..settings_manager import get_settings_manager
 
         if configs is None:
             configs = saved_server_configs(get_settings_manager().get("media_servers"))
-        selections = {j.id: job_file_paths(j) for j in jobs if j.config.get("file_paths_ref")}
-        names = [job_library_names(j, configs, selections.get(j.id)) for j in jobs]
+        scopes = scopes or {}
+        path_cache = {} if path_cache is None else path_cache
+        index = library_index(configs) if index is None else index
         associations = [
             scopes[j.id]
-            if scopes is not None and j.id in scopes
-            else job_library_scope(j, configs, path_cache, selections.get(j.id))
+            if j.id in scopes
+            else job_library_scope(
+                j,
+                configs,
+                path_cache,
+                job_file_paths(j) if j.config.get("file_paths_ref") else None,
+                index,
+            )
             for j in jobs
         ]
+        names = [scope_library_names(scope, configs) for scope in associations]
     except Exception as exc:
         # A library tag is a label: an unreadable server config must not empty the queue.
         logger.debug("Couldn't work out the jobs' libraries: {}: {}", type(exc).__name__, exc)
@@ -335,10 +353,15 @@ _SOURCE_LABELS = {
 
 
 def _filter_jobs_by_query(
-    jobs: list, query: str, configs: list | None = None, scopes: dict | None = None, path_cache: dict | None = None
+    jobs: list,
+    query: str,
+    configs: list | None = None,
+    scopes: dict | None = None,
+    path_cache: dict | None = None,
+    index: list | None = None,
 ) -> list:
     """Match queue labels across all pages without consulting media servers."""
-    from ..job_details import job_library_names, job_library_scope, saved_server_configs
+    from ..job_details import job_library_scope, library_index, saved_server_configs
     from ..settings_manager import get_settings_manager
 
     if configs is None:
@@ -352,6 +375,8 @@ def _filter_jobs_by_query(
         scopes = {}
     if path_cache is None:
         path_cache = {}
+    if index is None:
+        index = library_index(configs)
     kind_labels = {
         "previews": "Video previews",
         "intro_credits": "Intro & Credits",
@@ -363,9 +388,8 @@ def _filter_jobs_by_query(
         cfg = job.config or {}
         labels = [job.id, job.library_name, job.server_name, job.server_type, job.kind]
         labels.extend((kind_labels.get(job.kind, ""), _SOURCE_LABELS.get(cast(str, cfg.get("source")), "")))
-        labels.extend(job_library_names(job, configs))
         if job.id not in scopes:
-            scopes[job.id] = job_library_scope(job, configs, path_cache)
+            scopes[job.id] = job_library_scope(job, configs, path_cache, index=index)
         for pair in scopes[job.id]:
             labels.extend((pair["server_name"], pair["library_name"]))
         labels.append(server_names.get(job.server_id, ""))
@@ -408,7 +432,7 @@ def get_jobs() -> Any:
     try:
         job_manager = get_job_manager()
         all_jobs = job_manager.get_all_jobs()
-        from ..job_details import job_has_chapter_warning, job_library_scope, saved_server_configs
+        from ..job_details import job_has_chapter_warning, job_library_scope, library_index, saved_server_configs
         from ..settings_manager import get_settings_manager
 
         try:
@@ -418,10 +442,11 @@ def get_jobs() -> Any:
             configs = []
         scopes: dict[str, list[dict]] = {}
         path_cache: dict = {}
+        index = library_index(configs)
 
         def scope(job: "Job") -> list[dict]:
             if job.id not in scopes:
-                scopes[job.id] = job_library_scope(job, configs, path_cache)
+                scopes[job.id] = job_library_scope(job, configs, path_cache, index=index)
             return scopes[job.id]
 
         server_options = {cfg.id: {"id": cfg.id, "name": cfg.name, "type": cfg.type.value} for cfg in configs}
@@ -465,7 +490,7 @@ def get_jobs() -> Any:
                 return jsonify({"error": "Invalid job status filter"}), 400
         query = (request.args.get("q") or "").strip().casefold()
         if query:
-            all_jobs = _filter_jobs_by_query(all_jobs, query, configs, scopes, path_cache)
+            all_jobs = _filter_jobs_by_query(all_jobs, query, configs, scopes, path_cache, index)
 
         kind = (request.args.get("kind") or "").strip()
         if kind:
@@ -515,7 +540,7 @@ def get_jobs() -> Any:
         if page == 0:
             return jsonify(
                 {
-                    "jobs": _job_rows(sorted_jobs, configs, scopes, path_cache),
+                    "jobs": _job_rows(sorted_jobs, configs, scopes, path_cache, index),
                     "filter_options": filter_options,
                     "chapter_warning_count": chapter_warning_count,
                     "total": total,
@@ -532,7 +557,7 @@ def get_jobs() -> Any:
 
         return jsonify(
             {
-                "jobs": _job_rows(page_jobs, configs, scopes, path_cache),
+                "jobs": _job_rows(page_jobs, configs, scopes, path_cache, index),
                 "filter_options": filter_options,
                 "chapter_warning_count": chapter_warning_count,
                 "total": total,

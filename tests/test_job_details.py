@@ -15,9 +15,9 @@ from media_preview_generator.servers.ownership import find_library_matches, webh
 from media_preview_generator.web.job_details import (
     job_file_list,
     job_file_paths,
-    job_library_names,
     job_library_scope,
     saved_server_configs,
+    scope_library_names,
 )
 from media_preview_generator.web.jobs import Job, JobManager, JobProgress
 
@@ -58,6 +58,11 @@ def _job(config: dict | None = None, **fields) -> Job:
     return Job(id="j1", config=config or {}, **fields)
 
 
+def _tag(job, configs):
+    """The library names on the job's row."""
+    return scope_library_names(job_library_scope(job, configs), configs)
+
+
 class TestJobLibraryNames:
     def test_an_intro_and_credits_job_names_the_libraries_it_was_started_on(self, configs):
         job = _job(
@@ -67,15 +72,15 @@ class TestJobLibraryNames:
             },
             kind=JOB_KIND_INTRO_CREDITS,
         )
-        assert job_library_names(job, configs) == ["TV Shows", "Anime"]
+        assert _tag(job, configs) == ["TV Shows", "Anime"]
 
     def test_a_preview_scan_names_its_library_ids_on_its_server(self, configs):
         job = _job({"selected_library_ids": ["1", "2"], "server_id": "plex-1"}, server_id="plex-1")
-        assert job_library_names(job, configs) == ["Movies", "TV Shows"]
+        assert _tag(job, configs) == ["Movies", "TV Shows"]
 
     def test_a_scheduled_scan_names_its_one_library_on_its_server(self, configs):
         job = _job({}, library_id="1", server_id="jf-1")
-        assert job_library_names(job, configs) == ["Anime"]
+        assert _tag(job, configs) == ["Anime"]
 
     @pytest.mark.parametrize(
         ("library_id", "expected"),
@@ -84,45 +89,45 @@ class TestJobLibraryNames:
     )
     def test_an_id_with_no_server_names_a_library_only_when_one_server_has_it(self, configs, library_id, expected):
         job = _job({"selected_library_ids": [library_id]})
-        assert job_library_names(job, configs) == expected
+        assert _tag(job, configs) == expected
 
     def test_a_webhook_batch_names_the_libraries_holding_its_files_on_every_server(self, configs):
         job = _job({"file_paths": ["/data/tv/Show/Season 01/e01.mkv", "/data/tv/Show/Season 01/e02.mkv"]})
-        assert job_library_names(job, configs) == ["TV Shows", "Shows"]
+        assert _tag(job, configs) == ["TV Shows", "Shows"]
 
     def test_a_job_pinned_to_a_server_names_only_that_servers_library(self, configs):
         job = _job({"file_paths": ["/data/tv/Show/Season 01/e01.mkv"], "server_id": "emby-1"})
-        assert job_library_names(job, configs) == ["Shows"]
+        assert _tag(job, configs) == ["Shows"]
 
     def test_a_file_list_names_the_library_of_every_file(self, configs):
         paths = [f"/data/movies/Film {i}/film.mkv" for i in range(25)] + ["/data/anime/Show/e01.mkv"]
-        assert job_library_names(_job({"webhook_paths": paths}), configs) == ["Movies", "Anime"]
-        assert job_library_names(_job({"file_paths": paths}), configs) == ["Movies", "Anime"]
+        assert _tag(_job({"webhook_paths": paths}), configs) == ["Movies", "Anime"]
+        assert _tag(_job({"file_paths": paths}), configs) == ["Movies", "Anime"]
 
     def test_a_job_started_by_library_name_names_it(self, configs):
         job = _job({"selected_libraries": ["Movies", "Not saved"], "server_id": "plex-1"})
-        assert job_library_names(job, configs) == ["Movies"]
+        assert _tag(job, configs) == ["Movies"]
 
     def test_a_library_of_the_same_name_on_two_servers_is_named_once(self):
         shared = {"id": "1", "name": "Movies", "remote_paths": ["/data/movies"]}
         configs = saved_server_configs([_server("plex-1", "plex", [shared]), _server("emby-1", "emby", [shared])])
-        assert job_library_names(_job({"webhook_paths": ["/data/movies/a.mkv"]}), configs) == ["Movies"]
+        assert _tag(_job({"webhook_paths": ["/data/movies/a.mkv"]}), configs) == ["Movies"]
 
     def test_a_preview_webhook_names_the_library_of_its_paths(self, configs):
         job = _job({"webhook_paths": ["/data/movies/Heat (1995)/Heat (1995).mkv"]})
-        assert job_library_names(job, configs) == ["Movies"]
+        assert _tag(job, configs) == ["Movies"]
 
     def test_a_senders_path_is_read_through_the_webhook_prefixes(self):
         # Sonarr sends its own view of the file; the follow-up keeps that path.
         mapping = {"remote_prefix": "/data/tv", "local_prefix": "/data/tv", "webhook_prefixes": ["/sonarr/tv"]}
         configs = saved_server_configs([{**SERVERS[0], "path_mappings": [mapping]}])
         job = _job({"file_paths": ["/sonarr/tv/Show/Season 01/e01.mkv"]})
-        assert job_library_names(job, configs) == ["TV Shows"]
+        assert _tag(job, configs) == ["TV Shows"]
 
     def test_a_disabled_server_names_nothing(self):
         configs = saved_server_configs([{**SERVERS[0], "enabled": False}])
         job = _job({"webhook_paths": ["/data/movies/Heat (1995)/Heat (1995).mkv"]})
-        assert job_library_names(job, configs) == []
+        assert _tag(job, configs) == []
 
     @pytest.mark.parametrize(
         "config",
@@ -130,7 +135,7 @@ class TestJobLibraryNames:
         ids=["names-nothing", "file-in-no-library", "library-no-longer-saved"],
     )
     def test_nothing_known_names_nothing(self, configs, config):
-        assert job_library_names(_job(config), configs) == []
+        assert _tag(_job(config), configs) == []
 
     def test_an_unreadable_server_type_is_skipped(self):
         configs = saved_server_configs([{**SERVERS[0], "type": "kodi"}, SERVERS[1], "not-a-server"])
@@ -162,7 +167,7 @@ class TestJobLibraryScope:
         # A started webhook job is saved with the server's whole library list; its files say which ones it covers.
         job = _job({"webhook_paths": ["/data/tv/Show/a.mkv"], "selected_libraries": saved_list, "server_id": "plex-1"})
         assert [(row["server_id"], row["library_id"]) for row in job_library_scope(job, configs)] == [("plex-1", "2")]
-        assert job_library_names(job, configs) == ["TV Shows"]
+        assert _tag(job, configs) == ["TV Shows"]
 
     def test_origin_is_not_a_target_pin(self, configs):
         job = _job({"webhook_paths": ["/data/tv/Show/a.mkv"]}, server_id="plex-1")
@@ -560,7 +565,7 @@ class TestCompiledLibraryScope:
         )
         held = (find_library_matches(candidate, configs) for candidate in webhook_path_candidates(path, configs))
         expected = next((matches for matches in held if matches), [])
-        assert job_details._library_matches(path, configs, job_details._library_index(configs)) == expected
+        assert job_details._library_matches(path, configs, job_details.library_index(configs)) == expected
 
 
 class TestActiveJobsFilter:
