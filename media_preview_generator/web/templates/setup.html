@@ -88,10 +88,7 @@
                     </button>
                 </div>
 
-                <!-- Plex sign-in panel — revealed when the Plex card is clicked. The
-                     id+structure of every nested element is unchanged from the original
-                     step 1 so the existing sign-in handlers (plexSignInBtn etc.) keep
-                     working without modification. -->
+                <!-- Plex sign-in panel: shown when the Plex card is picked. -->
                 <div id="plexSignInPanel" class="d-none text-center mt-3">
                     <button type="button" class="btn plex-sign-in-btn" id="plexSignInBtn">
                         <i class="bi bi-box-arrow-in-right me-2"></i>Sign in with Plex
@@ -300,11 +297,7 @@
                 </div>
 
                 <div id="setupPathMappingsContainer">
-                    {# Table layout matches the Server-edit Path-mappings tab so
-                       both UIs render the same component. The flex-row layout
-                       was duplicated and the headers + spacing drifted; using
-                       a table here closes that gap. JS appends into the
-                       .path-mapping-rows <tbody>. #}
+                    {# The same table as Edit server's Path mappings tab. JS appends into .path-mapping-rows. #}
                     <table class="table table-sm align-middle mb-2" id="setupPathMappingsTable">
                         <thead>
                             <tr>
@@ -546,11 +539,8 @@ document.addEventListener('DOMContentLoaded', function() {
     let loadedConnection = null;
     let librarySequence = 0;
     let savedPlexPromise = readSavedPlex();
-    // Tracks the vendor the user picked on Step 1 ("plex" | "emby" | "jellyfin").
-    // Plex flows visit Steps 2–3 (libraries + Plex paths); Emby/Jellyfin flows
-    // skip Step 2 (Plex library multi-select) and visit Step 3 only for
-    // path mappings + exclude paths. Used by the Back button on Step 4 so
-    // non-Plex users don't land on the Plex-only paths page they never visited.
+    // The vendor picked on Step 1 ("plex" | "emby" | "jellyfin"). Plex goes through steps 2 and 3; Emby and
+    // Jellyfin skip step 2 and see only the path mappings and exclude paths on step 3.
     let chosenVendor = null;
 
     // Set by the mediaServerAdded handler when an Emby / Jellyfin server is
@@ -738,11 +728,6 @@ document.addEventListener('DOMContentLoaded', function() {
         document.getElementById('authStatus').classList.add('authenticated');
         document.getElementById('authError').classList.add('d-none');
         updateStep1Next();
-        // Explicit Next click: a previous 600 ms ``setTimeout`` auto-advance
-        // raced Playwright's stability check on ``#step1Next`` (CI flake on
-        // shards 2/3 — every wizard-driving test went amber). The Next
-        // button is already visible + enabled here, so the affordance is
-        // the user click, not a hidden timer.
     }
 
     function onAuthError(error) {
@@ -772,12 +757,9 @@ document.addEventListener('DOMContentLoaded', function() {
     document.getElementById('step1Next').addEventListener('click', () => goToStep(chosenEjServerId ? 3 : 2));
 
     // Vendor picker on Step 1:
-    //   * Plex → reveal the existing OAuth panel in-place.
-    //   * Emby / Jellyfin → reveal the shared connection form INLINE in the
-    //     same step card (no modal popup). The form posts to /api/servers
-    //     and dispatches `mediaServerAdded`; the handler below catches it
-    //     and jumps to wizard step 4 (GPU). servers.js's pickVendor helper
-    //     primes the form for the chosen vendor.
+    //   * Plex: show the sign-in panel in place.
+    //   * Emby / Jellyfin: show the shared connection form inside the same card. It posts to /api/servers and
+    //     dispatches `mediaServerAdded`, which moves the wizard to step 3. servers.js's pickVendor primes it.
     function _showVendorPicker() {
         navigationSequence++;
         if (selectedServer?.manual) selectedServer = null;
@@ -824,15 +806,8 @@ document.addEventListener('DOMContentLoaded', function() {
     // panel. Re-target them to return to the vendor picker instead.
     document.getElementById('step-connect-back')?.addEventListener('click', _showVendorPicker);
 
-    // After the Add Server modal saves an Emby / Jellyfin server, jump
-    // the wizard from step 1 to step 3 (path mappings + exclude paths).
-    // Step 2 (Plex library multi-select) is Plex-specific and the modal
-    // already handled library selection for E/J. Step 3's per-server
-    // path mappings + exclude paths apply to every vendor — pre-fix the
-    // wizard skipped them entirely for non-Plex and users had to revisit
-    // /servers to add a path-mapping row. Capture the just-added server's
-    // id so step3Next can PATCH that server's record instead of saving
-    // legacy global Plex keys.
+    // An Emby or Jellyfin server was saved: go straight to step 3 (step 2 is Plex's library picker). Its id lets
+    // step 3 save the paths to that server's own record.
     document.addEventListener('mediaServerAdded', (event) => {
         const t = (event.detail && event.detail.type) || '';
         chosenVendor = t;
@@ -893,7 +868,6 @@ document.addEventListener('DOMContentLoaded', function() {
                 '<i class="bi bi-check-circle-fill me-1"></i>' +
                 'Connected. Found ' + libraryCount + ' librar' +
                 (libraryCount === 1 ? 'y' : 'ies') + '.';
-            // Auto-advance setTimeout removed — see onAuthSuccess comment.
         } catch (err) {
             resultEl.className = 'small mt-2 text-danger';
             resultEl.textContent = "Couldn't test the connection: " + (err && err.message ? err.message : 'this app got no answer. Check the URL and that this container can reach Plex.');
@@ -1164,16 +1138,8 @@ document.addEventListener('DOMContentLoaded', function() {
         return rows;
     }
 
-    // Path mapping rows mirror the /servers Edit modal (same Browse button +
-    // same /api/settings/validate-local-path debounced validation). The
-    // shared validator + debouncer come from servers.js via window.MPGShared.
+    // Browse and validation come from folder_picker.js and servers.js (window.MPGShared), as on Edit server.
     function setupCreatePathMappingRow(row) {
-        // Emits a <tr> (not the old flex <div>) so the wizard renders
-        // path-mapping rows through the same DOM shape as the Server-edit
-        // modal — see servers.html #editPathMappingsTable. The existing
-        // .path-mapping-{plex,local,webhook,browse,remove} class names are
-        // preserved so setupCollectPathMappingRows + the shared validator
-        // hooks keep working unchanged.
         const tr = document.createElement('tr');
         tr.className = 'path-mapping-row';
         const webhookVal = Array.isArray(row.webhook_prefixes) ? row.webhook_prefixes.join('; ') : (row.webhook_prefixes || '');
@@ -1250,9 +1216,6 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     function setupCreateExcludePathRow(row) {
-        // Emits a <tr> so the wizard matches the table layout used in
-        // the Server-edit modal (#editExcludePathsTable). The old inline
-        // labels are gone — header cells cover that.
         const tr = document.createElement('tr');
         tr.className = 'exclude-path-row';
         const typeVal = (row.type || 'path') === 'regex' ? 'regex' : 'path';
@@ -1362,11 +1325,7 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
-    // No "Validate Paths" button — every input on this step validates
-    // inline as the user types (Plex config folder + each path-mapping
-    // row hit /api/settings/validate-{plex-config-folder,local-path}
-    // with debounced feedback). The Next button advances when the user
-    // is satisfied; the same checks fire server-side on save anyway.
+    // Every field on this step is checked as it is typed, so there is no separate check button.
 
     async function savePaths() {
         if (!chosenEjServerId) {
@@ -1467,9 +1426,6 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 
     document.getElementById('step4Back').addEventListener('click', () => {
-        // Plex visited Steps 2–3 on the way here; E/J visit Step 3 only
-        // (path mappings + exclude paths — vendor parity addition). Send
-        // every user back to the step they last saw.
         goToStep(3);
     });
 
@@ -1489,10 +1445,8 @@ document.addEventListener('DOMContentLoaded', function() {
     // =========================================================================
     // Step 5: Security / Access Token
     //
-    // Mirrors /settings \u2192 Web Authentication: never show the current token,
-    // just offer "set a new one". User can leave the fields blank to skip.
-    // The /api/setup/token-info endpoint is only used here to detect the
-    // env-controlled lock; the actual token value is intentionally not read.
+    // Like Settings, Web Authentication: the current token is never shown, you set a new one. /api/setup/token-info
+    // only says whether an environment variable controls it.
     // =========================================================================
 
     async function loadTokenInfo() {
@@ -1512,9 +1466,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
     document.getElementById('step5Back').addEventListener('click', () => goToStep(4));
 
-    // "Skip setup — I'll add my server later" lets Emby/Jellyfin
-    // (and Plex-on-LAN) users bypass the Plex-first wizard and jump to the
-    // dashboard. The Servers page handles all three vendors first-class.
+    // Skip for now: finish setup without a server; the Servers page handles all three vendors.
     document.getElementById('skipSetupBtn').addEventListener('click', async function() {
         const skipConfirm = await window.appConfirm("Skip setup? You'll need to add a server on the Servers page before anything is generated.", { title: 'Skip setup wizard', confirmText: 'Skip', variant: 'warning' });
         if (!skipConfirm) {
