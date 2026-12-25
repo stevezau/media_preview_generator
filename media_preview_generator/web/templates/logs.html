@@ -669,18 +669,7 @@
         const text = visibleLogText();
 
         const wrapped = '```\n' + text + '\n```';
-        try {
-            await navigator.clipboard.writeText(wrapped);
-            markCopied();
-        } catch {
-            const ta = document.createElement('textarea');
-            ta.value = wrapped;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            ta.remove();
+        if (await copyToClipboard(wrapped, 'Visible logs copied to the clipboard.', 'Use Download logs instead.')) {
             markCopied();
         }
     });

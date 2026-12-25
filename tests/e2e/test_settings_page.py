@@ -137,6 +137,20 @@ class TestSettingsAuth:
         assert called == [True]
         expect(settings_page.locator("#newTokenValue")).to_have_value("****wxyz")
 
+    def test_a_refused_copy_of_the_new_token_does_not_report_success(self, settings_page: Page) -> None:
+        mock_token_regenerate(settings_page)
+        settings_page.get_by_role("button", name="Regenerate token").click()
+        accept_app_confirm(settings_page)
+        expect(settings_page.locator("#newTokenValue")).to_have_value("****wxyz")
+        # Both ways of copying refuse, as a browser may over plain http.
+        settings_page.evaluate(
+            "Object.defineProperty(navigator, 'clipboard', { value: undefined }); document.execCommand = () => false;"
+        )
+
+        settings_page.locator("#newTokenCopyBtn").click()
+
+        expect(settings_page.locator("#toastBody")).to_have_text("Select the token and copy it yourself.")
+
 
 @pytest.mark.e2e
 class TestSettingsBackupsPanel:
