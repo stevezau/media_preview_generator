@@ -7,6 +7,9 @@ name: AI review
 # scripts/ai_review.py imports it), each as a separate model call, and passes only when every expected
 # reviewer returned a valid result with no high-severity finding. safety-review runs on opus when a changed path is
 # in review_paths.OPUS_SAFETY_PATHS.
+# A diff over SLICE_BYTES (scripts/ai_review.py) is cut into slices, one review job per reviewer and slice, four at a
+# time; every one of them has to return a valid result. A diff that needs more than MAX_REVIEW_JOBS fails without a
+# review, and the owner reads it and overrides.
 # A release pull request (dev into main, from this repository) gets architecture-review alone and is exempt from the
 # gate-files rule below: those changes already passed this check on dev.
 #
@@ -25,7 +28,9 @@ name: AI review
 # there (`python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py"`, which reads the path rules from
 # gate/.claude/hooks, the agent prompts from gate/.claude/agents and the CLI from the gate/tools/issue-bot
 # lockfile). The pull request head is checked out beside it in pr/, only to be read and diffed. So a pull request
-# can't swap the gate's scripts, prompts or CLI.
+# can't swap the gate's scripts, prompts or CLI. A release is the one exception (GATE_SHA below): it takes gate/ from
+# its own head, dev. This file always comes from the head, so with main's gate/ a gate file that dev had moved since
+# the last release was missing and the check failed. dev's gate files already passed this check on their way in.
 #
 # What the head checkout can't do: right after it, every symlink in pr/ is deleted (a tracked symlink could point at
 # the CLI or at /proc/self/environ), gate/ is made read-only after `npm ci`, and every working file (prompt, diff,
@@ -68,6 +73,14 @@ on:
 
 permissions: {}
 
+env:
+  # The commit gate/ is checked out from. The condition is `release` in select() (scripts/ai_review.py).
+  GATE_SHA: >-
+    ${{ contains(fromJSON('["main", "master"]'), github.event.pull_request.base.ref)
+    && github.event.pull_request.head.ref == 'dev'
+    && github.event.pull_request.head.repo.full_name == github.repository
+    && github.event.pull_request.head.sha || github.event.pull_request.base.sha }}
+
 concurrency:
   group: ai-review-${{ github.event.pull_request.number }}
   # An unrelated label added mid-review queues behind the running review instead of cancelling it. A labeled run
@@ -102,7 +115,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ env.GATE_SHA }}
           path: gate
           persist-credentials: false
       - name: Remove symlinks from the pull request checkout
@@ -135,8 +148,11 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
+      # A large diff makes many slices; more at once would run into the subscription's rate limit.
+      max-parallel: 4
       matrix:
-        reviewer: ${{ fromJSON(needs.select.outputs.reviewers) }}
+        # One entry per reviewer and diff slice: {reviewer, slice, slices}.
+        include: ${{ fromJSON(needs.select.outputs.reviewers) }}
     env:
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
       DISABLE_TELEMETRY: "1"
@@ -156,15 +172,17 @@ jobs:
             *.blob.core.windows.net:443
       # A re-run reviewer that dies before the Claude step must still leave this attempt's file, or the aggregate
       # would read the earlier attempt's pass. The empty object is an invalid result; the Claude step overwrites it.
+      # The steps from here to the review have ids so the step that names a failed one can find it.
       - name: Write the placeholder result
         env:
           REVIEWER: ${{ matrix.reviewer }}
+          SLICE: ${{ matrix.slice }}
           ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
           [[ "$ATTEMPT" =~ ^[0-9]+$ ]] || { echo "::error::run_attempt is not a number"; exit 1; }
           mkdir -m 700 "$RUNNER_TEMP/ai-review"
-          echo '{}' > "$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json"
+          echo '{}' > "$RUNNER_TEMP/ai-review/$REVIEWER.$SLICE.$ATTEMPT.json"
       - id: secret
         env:
           TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -174,31 +192,35 @@ jobs:
           else
             echo "::warning::CLAUDE_CODE_OAUTH_TOKEN is not available; no review ran, so the check fails."
           fi
-      - if: steps.secret.outputs.present == 'true'
+      - id: checkout-pr
+        if: steps.secret.outputs.present == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           path: pr
           fetch-depth: 0
           persist-credentials: false
-      - if: steps.secret.outputs.present == 'true'
+      - id: checkout-gate
+        if: steps.secret.outputs.present == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ env.GATE_SHA }}
           path: gate
           persist-credentials: false
-      - name: Remove symlinks from the pull request checkout
+      - id: remove-symlinks
+        name: Remove symlinks from the pull request checkout
         if: steps.secret.outputs.present == 'true'
         working-directory: pr
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" unlink-symlinks --base "$BASE" --head "$HEAD"
-      - name: Install the Claude Code CLI (no secret in this step)
+      - id: install-cli
+        name: Install the Claude Code CLI (no secret in this step)
         if: steps.secret.outputs.present == 'true'
         # The lockfile pins every package by integrity hash, and that hash is the defence: npm refuses a package
         # that differs. No dependency's install script runs; only the CLI's own installer, which fetches nothing
-        # (its platform binary is already a locked dependency). The lockfile is the base commit's, from gate/.
+        # (its platform binary is already a locked dependency). The lockfile is the gate commit's, from gate/.
         run: |
           set -euo pipefail
           npm ci --prefix gate/tools/issue-bot --ignore-scripts --no-audit --no-fund
@@ -211,14 +233,16 @@ jobs:
         working-directory: pr
         env:
           REVIEWER: ${{ matrix.reviewer }}
+          SLICE: ${{ matrix.slice }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" prompt --agent "$REVIEWER" --base "$BASE" --head "$HEAD" \
-            --base-ref "$BASE_REF" --pr "$PR" --out "$RUNNER_TEMP/ai-review" >> "$GITHUB_OUTPUT"
-      - name: Review (Read, Grep and Glob only)
+          python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" prompt --agent "$REVIEWER" --slice "$SLICE" \
+            --base "$BASE" --head "$HEAD" --base-ref "$BASE_REF" --pr "$PR" --out "$RUNNER_TEMP/ai-review" >> "$GITHUB_OUTPUT"
+      - id: review
+        name: Review (Read, Grep and Glob only)
         if: steps.secret.outputs.present == 'true'
         timeout-minutes: 30
         working-directory: pr
@@ -227,6 +251,7 @@ jobs:
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
           MODEL: ${{ steps.prompt.outputs.model }}
           REVIEWER: ${{ matrix.reviewer }}
+          SLICE: ${{ matrix.slice }}
           ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -uo pipefail
@@ -238,10 +263,10 @@ jobs:
             --disallowedTools "Read(//proc/**),Read(//sys/**),Read(./.git/config),Grep(//proc/**),Grep(//sys/**),Glob(//proc/**),Glob(//sys/**),Read(//dev/**),Grep(//dev/**),Glob(//dev/**),Grep(./.git/config),Glob(./.git/config)" \
             --strict-mcp-config --setting-sources "" --no-session-persistence --output-format json \
             --json-schema "$(cat "$RUNNER_TEMP/ai-review/schema.json")" \
-            < "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json" || {
+            < "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/$REVIEWER.$SLICE.$ATTEMPT.json" || {
             # The CLI reports its failure (auth, limits) in the JSON, which would otherwise go unseen.
             jq -r 'select(.is_error) | "::error::Claude call failed: " + (.result | tostring | .[0:200])' \
-              "$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json" 2>/dev/null | tr -cd '[:print:]' || true
+              "$RUNNER_TEMP/ai-review/$REVIEWER.$SLICE.$ATTEMPT.json" 2>/dev/null | tr -cd '[:print:]' || true
           }
           exit 0
       - name: Verify high-severity findings (Read, Grep and Glob only)
@@ -252,20 +277,34 @@ jobs:
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
           MODEL: ${{ steps.prompt.outputs.model }}
           REVIEWER: ${{ matrix.reviewer }}
+          SLICE: ${{ matrix.slice }}
           ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -uo pipefail
           [[ "$ATTEMPT" =~ ^[0-9]+$ ]] || { echo "::error::run_attempt is not a number"; exit 0; }
           # Each high finding is re-checked once. Only a clear "not confirmed" removes it; any error leaves it.
-          python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" verify --reviewer "$REVIEWER" --attempt "$ATTEMPT" \
-            --model "$MODEL" --out "$RUNNER_TEMP/ai-review" \
+          python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" verify --reviewer "$REVIEWER" --slice "$SLICE" \
+            --attempt "$ATTEMPT" --model "$MODEL" --out "$RUNNER_TEMP/ai-review" \
             --cli "$GITHUB_WORKSPACE/gate/tools/issue-bot/node_modules/.bin/claude" || true
           exit 0
+      # Lets the check say why the reviewer never ran. The file stays an invalid result, so the check still fails.
+      - name: Name the step that stopped the reviewer
+        if: failure() && steps.review.outcome == 'skipped'
+        env:
+          STEPS: ${{ toJSON(steps) }}
+          REVIEWER: ${{ matrix.reviewer }}
+          SLICE: ${{ matrix.slice }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          jq -cn --argjson steps "$STEPS" \
+            '{failed_step: ([$steps | to_entries[] | select(.value.outcome == "failure") | .key][0])}' \
+            > "$RUNNER_TEMP/ai-review/$REVIEWER.$SLICE.$ATTEMPT.json"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ai-review-${{ matrix.reviewer }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ai-review/${{ matrix.reviewer }}.${{ github.run_attempt }}.json
+          name: ai-review-${{ matrix.reviewer }}-${{ matrix.slice }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ai-review/${{ matrix.reviewer }}.${{ matrix.slice }}.${{ github.run_attempt }}.json
           if-no-files-found: ignore
           overwrite: true
           retention-days: 7
@@ -288,10 +327,10 @@ jobs:
             github.com:443
             results-receiver.actions.githubusercontent.com:443
             *.blob.core.windows.net:443
-      # Only the base commit's copy of the script is needed here.
+      # Only the gate commit's copy of the script is needed here.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ env.GATE_SHA }}
           path: gate
           persist-credentials: false
           sparse-checkout: scripts/ai_review.py
@@ -361,10 +400,10 @@ jobs:
             github.com:443
             results-receiver.actions.githubusercontent.com:443
             *.blob.core.windows.net:443
-      # Only the base commit's copy of the script is needed here.
+      # Only the gate commit's copy of the script is needed here.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ env.GATE_SHA }}
           path: gate
           persist-credentials: false
           sparse-checkout: scripts/ai_review.py
