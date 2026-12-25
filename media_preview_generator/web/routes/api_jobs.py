@@ -9,12 +9,15 @@ from typing import TYPE_CHECKING, Any
 from flask import Response, jsonify, request, session
 from loguru import logger
 
-from ...config import split_library_selectors
+from ...allowed_paths import MEDIA_ROOT, PATH_OUTSIDE_MEDIA_ROOT, user_path_within
+from ...gpu.cache import ensure_gpu_cache
 from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LABELS, JOB_KINDS, PRIORITY_NORMAL
 from ...job_sources import source_label, source_words
+from ...jobs import group_settings, scan_jobs, shared_pool
+from ...jobs.scan_jobs import ScanJobRefused, text_list
 from ...markers.external_ids import EPISODE_CODE_RE
 from ...results_versions.registry import HEAD_WARNING_KEY, redo_scope
-from ...scan_filters import FILTER_CONFIG_KEYS, normalize_scan_filter_config
+from ...scan_filters import normalize_scan_filter_config
 from ..auth import (
     TokenNotSavedError,
     api_token_required,
@@ -27,19 +30,12 @@ from ..auth import (
 )
 from ..job_details import chain_attempts
 from ..job_models import RETRY_STATE_CONFIG_KEYS, TERMINAL_STATUSES, JobStatus, is_user_visible_job, job_pause_reasons
-from ..job_scope import resolve_job_server, set_library_scope
 from ..job_start import failed_unless_started
 from ..job_storage import chapter_artifact_statuses
 from ..jobs import get_job_manager
-from ..scheduler import fold_regenerate_alias
-from ..settings_manager import saved_server_labels
 from . import api
 from ._helpers import (
-    MEDIA_ROOT,
-    PATH_OUTSIDE_MEDIA_ROOT,
-    SERVER_NOT_FOUND,
     api_error,
-    ensure_gpu_cache,
     limit_failed_sign_ins,
     limiter,
     note_failed_sign_in,
@@ -48,14 +44,41 @@ from ._helpers import (
     read_priority,
     refuse,
     require_writable_config,
-    user_path_within,
 )
 from ._request import int_arg
-from .job_runner import LibrarySelectionError, resolve_library_names, start_job_async
+from ._shared_requests import check_servers_answer, requested_server
+from .job_runner import start_job_async
 
 if TYPE_CHECKING:
-    from ...markers.reconcile import ReconcileQueued
     from ..job_models import Job
+
+
+def _start_scan_job(
+    data: dict,
+    raw_config: dict,
+    library_names: list[str],
+    server_id: str | None,
+    library_ids: list[str],
+    library_name: str,
+    picks: list[dict[str, str]] | None = None,
+) -> "Job":
+    """Start a library scan from a request: its priority and server are checked here, the rest by the job itself."""
+    priority = read_priority(data, PRIORITY_NORMAL)
+    return scan_jobs.create_scan_job(
+        priority,
+        raw_config,
+        library_names,
+        requested_server(server_id),
+        library_ids,
+        library_name,
+        picks,
+        start=start_job_async,
+    )
+
+
+@api.errorhandler(ScanJobRefused)
+def _scan_job_refused(error: ScanJobRefused) -> tuple[Response, int]:
+    return api_error(str(error), 400)
 
 
 def _parse_worker_request(data: dict) -> tuple[str, int]:
@@ -71,20 +94,6 @@ def _parse_worker_request(data: dict) -> tuple[str, int]:
     if worker_type not in {"GPU", "CPU"}:
         refuse("Invalid worker_type")
     return worker_type, count
-
-
-def requested_server(server_id: str | None) -> tuple[str | None, str | None, str | None]:
-    """The ``(id, name, type)`` of the server a request names, or three Nones when it names none (every server).
-
-    An id that isn't configured ends the request with a 400: without its pin the job would publish to servers the
-    caller didn't ask for.
-    """
-    if not server_id:
-        return None, None, None
-    labels = saved_server_labels(server_id)
-    if not labels:
-        refuse(SERVER_NOT_FOUND)
-    return labels["server_id"], labels["server_name"], labels["server_type"]
 
 
 @api.route("/auth/status")
@@ -504,25 +513,6 @@ def get_chain_attempts(chain_id: str) -> Any:
     return jsonify(chain_attempts(job_manager, chain))
 
 
-def check_servers_answer(queued: "ReconcileQueued") -> tuple[Response, int]:
-    """The answer to a Check servers request: ``POST /api/markers/reconcile`` and a Check servers job's Re-run.
-
-    Args:
-        queued: What ``run_markers_reconcile`` did.
-
-    Returns:
-        202 with ``{"job_id", "already_queued"}`` plus ``"paused": true`` when the job already there is paused, or
-        200 with ``{"job_id": null, "reason"}`` when Intro & Credits is off on every server.
-    """
-    if queued.job_id is None:
-        return jsonify({"job_id": None, "reason": "Intro & Credits is off on every server"}), 200
-    body = {"job_id": queued.job_id, "already_queued": not queued.created}
-    existing = get_job_manager().get_job(queued.job_id) if not queued.created else None
-    if existing is not None and existing.paused:
-        body["paused"] = True
-    return jsonify(body), 202
-
-
 @api.route("/jobs", methods=["POST"])
 @api_token_required
 @require_writable_config
@@ -561,127 +551,24 @@ def create_job() -> Any:
             requested_server(sid)
         if len(ids_by_server) == 1:
             ((server_id, ids),) = ids_by_server.items()
-            job = create_scan_job(data, raw_config, [], server_id, ids, data.get("library_name", ""))
+            job = _start_scan_job(data, raw_config, [], server_id, ids, data.get("library_name", ""))
             return jsonify(job.to_dict()), 201
         if ids_by_server:
             picks = [{"server_id": sid, "library_id": lid} for sid, ids in ids_by_server.items() for lid in ids]
-            job = create_scan_job(data, raw_config, [], None, [], "", picks=picks)
+            job = _start_scan_job(data, raw_config, [], None, [], "", picks=picks)
             return jsonify(job.to_dict()), 201
 
-    library_ids = _text_list(data, "library_ids")
-    library_names = _text_list(data, "library_names")
+    library_ids = text_list(data, "library_ids")
+    library_names = text_list(data, "library_names")
     if not library_ids and not library_names:
         single = data.get("library_id")
         if single:
             library_ids = [str(single)]
 
-    job = create_scan_job(
+    job = _start_scan_job(
         data, raw_config, library_names, data.get("server_id"), library_ids, data.get("library_name", "")
     )
     return jsonify(job.to_dict()), 201
-
-
-def _text_list(data: dict, field: str) -> list[str]:
-    """A body field that holds a list of text values, empty when it isn't sent; a JSON 400 for anything else."""
-    values = data.get(field)
-    if values is None:
-        return []
-    if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
-        refuse(f"{field} must be a list of text values")
-    return values
-
-
-def _refuse_unknown_library_names(scope: dict, server_id: str | None) -> None:
-    """A JSON 400 for a library name no saved server has; the job would fail on it once started.
-
-    Args:
-        scope: The new job's config, whose library ids win over its names.
-        server_id: The server the job is pinned to, if any.
-    """
-    from ..settings_manager import get_settings_manager
-
-    ids, _ = split_library_selectors(scope.get("selected_library_ids"))
-    if ids:
-        return
-    ids, titles = split_library_selectors(scope.get("selected_libraries"))
-    servers = get_settings_manager().get("media_servers") or []
-    if titles and servers:
-        try:
-            resolve_library_names(ids, titles, servers, server_id)
-        except LibrarySelectionError as e:
-            refuse(str(e))
-
-
-def create_scan_job(
-    data: dict,
-    raw_config: dict,
-    library_names: list[str],
-    requested_server_id: str | None,
-    library_ids: list[str],
-    library_name: str,
-    picks: list[dict[str, str]] | None = None,
-):
-    """Create and start one library-scan job, pinned to ``requested_server_id`` when given.
-
-    ``picks`` (exact ``{server_id, library_id}`` pairs on several servers) make an unpinned job that scans each
-    server's own libraries.
-    """
-    priority = read_priority(data, PRIORITY_NORMAL)
-    if requested_server_id:
-        server_id, server_name, server_type = requested_server(requested_server_id)
-    else:
-        server_id, server_name, server_type = resolve_job_server(None, library_ids)
-
-    # Job.library_id is a display field — keep it for the single-library case
-    # so the existing UI shows the ID, otherwise leave it None and let
-    # library_name carry the human label (e.g. "3 Libraries").
-    display_library_id = library_ids[0] if len(library_ids) == 1 else None
-
-    # Allow-list of config keys the API accepts as job overrides. Anything
-    # else (notably credentials like ``plex_token`` / ``plex_url`` /
-    # ``plex_config_folder``, or ``ffmpeg_path``) is dropped before the job
-    # is saved: revival, resume and Reprocess replay the saved config as
-    # overrides, so a key saved here would reach the worker's Config later.
-    _ALLOWED_OVERRIDES = {
-        *FILTER_CONFIG_KEYS,
-        "force_generate",
-        "regenerate_thumbnails",
-        "redo_older",
-        "sort_by",
-        "selected_libraries",
-        "selected_library_ids",
-    }
-    config_overrides = {k: v for k, v in raw_config.items() if k in _ALLOWED_OVERRIDES}
-    fold_regenerate_alias(config_overrides)
-    if "redo_older" in config_overrides:
-        config_overrides["redo_older"] = redo_scope(config_overrides["redo_older"])
-    dropped = sorted(str(k) for k in raw_config if k not in _ALLOWED_OVERRIDES)
-    if dropped:
-        logger.warning("New job: ignored config key(s) a job can't set: {!r}", dropped)
-    for key in ("selected_libraries", "selected_library_ids"):
-        _text_list(config_overrides, key)
-    set_library_scope(config_overrides, picks=picks, library_ids=library_ids, library_names=library_names)
-    if server_id:
-        # Pin the dispatcher to this server only — handled in job_runner.
-        config_overrides["server_id"] = server_id
-
-    if not picks:
-        _refuse_unknown_library_names(config_overrides, server_id)
-
-    job_manager = get_job_manager()
-    job = job_manager.create_job(
-        library_id=display_library_id,
-        library_name=library_name,
-        config=dict(config_overrides),
-        priority=priority,
-        server_id=server_id,
-        server_name=server_name,
-        server_type=server_type,
-    )
-
-    with failed_unless_started(job.id):
-        start_job_async(job.id, config_overrides)
-    return job
 
 
 @api.route("/jobs/manual", methods=["POST"])
@@ -1242,13 +1129,13 @@ def _clear_manual_pause() -> list[str]:
 
 def _scale_group_member_for_request(data: dict, worker_type: str, delta: int):
     """Scale the one worker group member the request names by its resource (and ids, when several match)."""
+    from ...jobs.group_settings import ScaleRefused, live_member_rows, scale_saved_group
     from ..settings_manager import get_settings_manager
-    from .api_worker_groups import ScaleRefused, live_member_rows, reconcile_group_settings, scale_saved_group
 
     settings = get_settings_manager()
 
     def finishing(group_id: str, member_id: str) -> int:
-        row = live_member_rows(get_shared_worker_pool()).get((group_id, member_id))
+        row = live_member_rows(shared_pool.get_shared_worker_pool()).get((group_id, member_id))
         return (row or {}).get("finishing", 0)
 
     with settings.locked():
@@ -1282,7 +1169,7 @@ def _scale_group_member_for_request(data: dict, worker_type: str, delta: int):
             return jsonify({"error": str(exc), **exc.extra}), exc.status
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
-    warning = reconcile_group_settings(settings)
+    warning = group_settings.reconcile_group_settings(settings)
     response = {
         "success": True,
         "group_id": group_id,
@@ -1322,30 +1209,6 @@ def remove_workers_global():
     data = read_json_object(may_be_empty=True)
     worker_type, count = _parse_worker_request(data)
     return _scale_group_member_for_request(data, worker_type, -count)
-
-
-def get_shared_worker_pool():
-    """Get the shared worker pool from the job manager or dispatcher.
-
-    Checks the job manager first (active job pools), then falls back
-    to the dispatcher's persistent pool.
-
-    Returns:
-        WorkerPool or None if no pool exists.
-
-    """
-    pool = get_job_manager().get_active_worker_pool()
-    if pool is not None:
-        return pool
-    try:
-        from ...jobs.dispatcher import get_dispatcher
-
-        dispatcher = get_dispatcher()
-        if dispatcher is not None:
-            return dispatcher.worker_pool
-    except Exception:
-        logger.opt(exception=True).debug("Could not retrieve worker pool from dispatcher")
-    return None
 
 
 def _require_running_job(job_id: str):

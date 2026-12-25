@@ -9,13 +9,13 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from media_preview_generator import allowed_paths
 from media_preview_generator.markers import missing
 from media_preview_generator.nodes import mappings as nm
 from media_preview_generator.nodes.protocol import PathMapping
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.servers.ownership import library_index
 from media_preview_generator.web import job_details
-from media_preview_generator.web.routes import _paths
 
 
 def _rows(tmp_path) -> list[dict[str, str]]:
@@ -54,7 +54,7 @@ def test_a_missing_file_lies_under_the_mapped_folder_inside_the_library(tmp_path
 def test_the_markers_routes_accept_files_under_each_mapped_folder(tmp_path):
     registry = SimpleNamespace(configs=lambda: [_config(tmp_path)])
 
-    roots = _paths.library_roots(registry)
+    roots = allowed_paths.library_roots(registry)
 
     assert {str(tmp_path / "disk1" / "movies"), str(tmp_path / "disk2" / "tv")} <= set(roots)
 

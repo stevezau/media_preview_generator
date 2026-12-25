@@ -315,9 +315,10 @@ def shared_backend_page(page: Page, context: BrowserContext, shared_backend_app,
 
 def _reset_app_singletons() -> None:
     """Forget the settings, jobs, schedules and caches an app built in this process leaves behind."""
+    from media_preview_generator.gpu.cache import clear_gpu_cache
     from media_preview_generator.markers.store import reset_marker_store
     from media_preview_generator.web import jobs, scheduler
-    from media_preview_generator.web.routes import api_inspector, clear_gpu_cache
+    from media_preview_generator.web.routes import api_inspector
     from media_preview_generator.web.settings_manager import reset_settings_manager
 
     reset_settings_manager()

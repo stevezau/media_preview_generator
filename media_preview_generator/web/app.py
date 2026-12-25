@@ -245,7 +245,7 @@ def _prewarm_caches() -> None:
 
     def _warm_gpu() -> None:
         try:
-            from .routes._helpers import ensure_gpu_cache
+            from ..gpu.cache import ensure_gpu_cache
 
             gpus = ensure_gpu_cache()
             logger.debug("GPU cache pre-warmed")
@@ -257,9 +257,9 @@ def _prewarm_caches() -> None:
 
     def _warm_version() -> None:
         try:
-            from .routes.api_system import read_version_info
+            from . import system_info
 
-            read_version_info()
+            system_info.read_version_info()
             logger.debug("Version cache pre-warmed")
         except Exception as exc:
             logger.debug("Version cache pre-warm failed (non-fatal): {}", exc)
@@ -322,8 +322,7 @@ def _plex_webhooks_use_the_secret(settings: Any, attempted: set[str] | None = No
         and has still to be seen with the secret.
     """
     from . import plex_webhook_registration as pwh
-    from .routes.api_plex_webhook import own_webhook_urls, server_token, stored_webhook_url
-    from .routes.api_settings import reregister_plex_webhooks_after_secret_rotation
+    from .plex_webhook_registration import own_webhook_urls, server_token, stored_webhook_url
 
     secret = str(settings.get("webhook_secret") or "").strip()
     attempted = set() if attempted is None else attempted
@@ -350,7 +349,7 @@ def _plex_webhooks_use_the_secret(settings: Any, attempted: set[str] | None = No
                 outdated.add(webhook)
     if not outdated:
         return True
-    reregister_plex_webhooks_after_secret_rotation(settings)
+    pwh.reregister_plex_webhooks_after_secret_rotation(settings)
     attempted |= outdated
     return False
 
@@ -898,7 +897,7 @@ def create_app(config_dir: str | None = None) -> Flask:
 
     @app.context_processor
     def _inject_navbar_version() -> dict:
-        from .routes.api_system import navbar_version_info
+        from .system_info import navbar_version_info
 
         return {"navbar_version": navbar_version_info()}
 

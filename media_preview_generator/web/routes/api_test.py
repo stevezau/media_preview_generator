@@ -50,12 +50,12 @@ def __test_version_cache():
     if not reset_routes_enabled():
         return jsonify({"error": "test reset is disabled"}), 403
 
-    from . import api_system
+    from .. import system_info
 
     result = request.get_json(force=True)
-    with api_system.version_cache_lock:
-        api_system.version_cache["result"] = result
-        api_system.version_cache["fetched_at"] = time.monotonic()
+    with system_info.version_cache_lock:
+        system_info.version_cache["result"] = result
+        system_info.version_cache["fetched_at"] = time.monotonic()
     return jsonify(result), 200
 
 

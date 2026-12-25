@@ -68,8 +68,8 @@ def module_flask_app(request, tmp_path_factory):
     import media_preview_generator.web.app as app_mod
     import media_preview_generator.web.jobs as jobs_mod
     import media_preview_generator.web.scheduler as sched_mod
+    from media_preview_generator.gpu.cache import clear_gpu_cache
     from media_preview_generator.nodes import registry as registry_mod
-    from media_preview_generator.web.routes import clear_gpu_cache
     from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
 
     module = request.module
@@ -228,7 +228,7 @@ def _reset_webhook_and_notification_state() -> None:
 @pytest.fixture
 def shared_flask_app(module_flask_app):
     """The module's app with the settings it started with and no jobs."""
-    from media_preview_generator.web.routes import clear_gpu_cache
+    from media_preview_generator.gpu.cache import clear_gpu_cache
     from media_preview_generator.web.routes._helpers import limiter
     from media_preview_generator.web.settings_manager import get_settings_manager
 

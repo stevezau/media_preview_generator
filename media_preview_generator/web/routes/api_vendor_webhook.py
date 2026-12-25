@@ -19,10 +19,11 @@ from typing import cast
 from flask import jsonify, request
 
 from ..auth import setup_or_auth_required
-from ..settings_manager import saved_server
+from ..plex_webhook_registration import webhook_url
 from ..webhook_history import get_server_contact
 from ..webhooks import stored_webhook_secret
 from . import api
+from ._shared_requests import find_server_entry
 
 _PLUGIN_INSTRUCTIONS = {
     "emby": {
@@ -57,39 +58,6 @@ _PLUGIN_INSTRUCTIONS = {
         ],
     },
 }
-
-
-def webhook_url(server_id: str | None = None) -> str:
-    """Webhook URL a media server should POST to, on the host the browser is using.
-
-    ``request.host_url`` makes a session connected via http://10.0.0.5:8080 get a URL the
-    media server can reach from its own network. With ``server_id`` the per-server route
-    (:func:`webhook_router.webhook_per_server`) is returned, which routes unambiguously
-    between servers of the same type; without it, the universal ``/incoming`` route.
-    """
-    base = request.host_url.rstrip("/")
-    if server_id:
-        return f"{base}/api/webhooks/server/{server_id}"
-    return f"{base}/api/webhooks/incoming"
-
-
-def find_server_entry(server_id: str, expected_type: str) -> tuple[dict | None, str | None, int | None]:
-    """Look up a configured server by id, requiring it to be of ``expected_type``.
-
-    Returns:
-        ``(entry, None, None)`` on success, else ``(None, error_message, http_status)``.
-    """
-    match = saved_server(server_id)
-    if not match:
-        return None, f"Server {server_id!r} not configured", 404
-    actual_type = (match.get("type") or "").lower()
-    if actual_type != expected_type:
-        return (
-            None,
-            f"Server {server_id!r} is type {actual_type!r}, expected {expected_type!r} (this endpoint is {expected_type.title()}-only)",
-            400,
-        )
-    return match, None, None
 
 
 def _resolve_vendor_server(server_id: str | None, expected_type: str) -> tuple[dict | None, str | None, int | None]:

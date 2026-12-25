@@ -57,13 +57,6 @@ if reset_routes_enabled():
     from . import api_test  # noqa: F401
 
 # Re-export names used by other modules (app.py, webhooks.py, tests)
-from ._helpers import (  # noqa: E402, F401
-    MEDIA_ROOT,
-    PLEX_DATA_ROOT,
-    clear_gpu_cache,
-    limiter,
-    param_to_bool,
-    safe_resolve_within,
-)
+from ._helpers import limiter, param_to_bool  # noqa: E402, F401
 from .job_runner import start_job_async  # noqa: E402, F401
 from .socketio_handlers import register_socketio_handlers  # noqa: E402, F401

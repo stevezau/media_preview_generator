@@ -24,7 +24,7 @@ import threading
 import time
 
 from media_preview_generator import plex_client
-from media_preview_generator.gpu import vulkan_probe
+from media_preview_generator.gpu import cache, vulkan_probe
 from media_preview_generator.inspector import lookups
 from media_preview_generator.library_health import store as health_store
 from media_preview_generator.markers import store as marker_store
@@ -37,7 +37,6 @@ from media_preview_generator.web import (
     webhook_batching,
     webhook_history,
 )
-from media_preview_generator.web.routes import _helpers
 
 left_behind = {}
 DEFAULT_CONFIG_DIR = os.environ["CONFIG_DIR"]
@@ -63,7 +62,7 @@ def singletons():
         settings_manager._settings_manager,
         marker_store._store,
         health_store._default,
-        _helpers._gpu_cache["result"],
+        cache._gpu_cache["result"],
         vulkan_probe._VULKAN_DEVICE_CACHE,
     ]
 
@@ -76,7 +75,7 @@ def test_first_leaves_everything_behind(tmp_path, monkeypatch):
     settings_manager.get_settings_manager(str(tmp_path))
     marker_store.get_marker_store()
     health_store.default_store()
-    _helpers._gpu_cache["result"] = [{"device": "cuda:0"}]
+    cache._gpu_cache["result"] = [{"device": "cuda:0"}]
     vulkan_probe._VULKAN_DEVICE_CACHE = "llvmpipe (software)"
     left_behind["timer"] = threading.Timer(60, lambda: None)
     left_behind["timer"].start()

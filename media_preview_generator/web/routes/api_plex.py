@@ -222,8 +222,8 @@ def get_plex_libraries():
 
     Credentials come from the JSON body, which keeps the token out of URLs and access logs.
     """
+    from ..plex_libraries import plex_libraries_or_error
     from ..settings_manager import get_settings_manager
-    from .api_libraries import plex_libraries_or_error
 
     settings = get_settings_manager()
 

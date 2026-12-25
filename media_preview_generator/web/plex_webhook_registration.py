@@ -15,12 +15,14 @@ human-readable message when registration fails for any reason
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import Iterable
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse, urlunparse
 
+from flask import request
 from loguru import logger
 
-from ..utils import redact_secrets
+from ..utils import is_docker_environment, redact_secrets
 
 # The address that covers every server. People add it in Plex by hand, so it is never replaced by one server's own.
 _INCOMING_PATH = "/api/webhooks/incoming"
@@ -391,3 +393,183 @@ def unregister(token: str, url: str, *, keep: Iterable[str] = (), auth_token: st
         return _read_webhooks(account)
     except Exception:
         return [u for u in current if u not in matches]
+
+
+def webhook_url(server_id: str | None = None) -> str:
+    """Webhook URL a media server should POST to, on the host the browser is using.
+
+    ``request.host_url`` makes a session connected via http://10.0.0.5:8080 get a URL the
+    media server can reach from its own network. With ``server_id`` the per-server route
+    (:func:`webhook_router.webhook_per_server`) is returned, which routes unambiguously
+    between servers of the same type; without it, the universal ``/incoming`` route.
+    """
+    base = request.host_url.rstrip("/")
+    if server_id:
+        return f"{base}/api/webhooks/server/{server_id}"
+    return f"{base}/api/webhooks/incoming"
+
+
+def rebuild_path_preserving_host(url: str | None, server_id: str | None) -> str:
+    """Rewrite ``url``'s path to ``/api/webhooks/server/<id>`` while keeping scheme+host.
+
+    Existing installs persisted ``output.webhook_public_url`` pointing
+    at the legacy ``/api/webhooks/incoming`` route. The user's custom
+    host (e.g. a reverse-proxy domain like ``previews.example.com``) is
+    the load-bearing bit — Plex Media Server has to be able to reach
+    it. The path is ours to migrate. So: keep the host the user
+    configured, swap the path for the per-server form.
+
+    When ``url`` is empty or unparseable, falls back to
+    :func:`webhook_url`. When ``server_id`` is empty,
+    falls back to the legacy ``/incoming`` path because we have nothing
+    to pin to.
+    """
+    if not url:
+        return webhook_url(server_id)
+    parsed = urlparse(url.strip())
+    if not parsed.scheme or not parsed.netloc:
+        return webhook_url(server_id)
+    new_path = f"/api/webhooks/server/{server_id}" if server_id else "/api/webhooks/incoming"
+    return urlunparse((parsed.scheme, parsed.netloc, new_path, "", "", ""))
+
+
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _url_has_loopback_host(url: str) -> bool:
+    """True when the URL's hostname resolves to the local loopback interface."""
+    if not url:
+        return False
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except (ValueError, AttributeError):
+        return False
+    return host in _LOOPBACK_HOSTS
+
+
+def loopback_in_docker_warning(url: str) -> str | None:
+    """Return a user-facing warning when `url` points at localhost from a container.
+
+    Inside a Docker container, `localhost` refers to the container itself —
+    not the host — so any URL the user configured against `localhost` will be
+    unreachable from the running app. Outside Docker (native install) we
+    stay out of the way because loopback URLs work fine there.
+    """
+    if _url_has_loopback_host(url) and is_docker_environment():
+        return (
+            f"The webhook URL '{url}' points to localhost, which inside a Docker "
+            "container is the container itself, not the host. Use the "
+            "Docker host's LAN IP or a DNS name reachable from both this "
+            "container and your Plex Media Server "
+            "(e.g. http://192.168.1.50:9191/api/webhooks/incoming)."
+        )
+    return None
+
+
+def server_token(server_entry: dict | None) -> str:
+    """The Plex token a server entry stores (``auth.token``).
+
+    The global token is the first enabled Plex server's, so it stands in only when there is no server entry at all:
+    a second server without its own token must not act on the first server's Plex account.
+    """
+    from .settings_manager import get_settings_manager
+
+    if server_entry is None:
+        return (get_settings_manager().plex_token or "").strip()
+    return str((server_entry.get("auth") or {}).get("token") or "").strip()
+
+
+def stored_webhook_url(server_entry: dict | None) -> str:
+    """The webhook URL saved on a server entry, or ``""``."""
+    if not server_entry:
+        return ""
+    return str((server_entry.get("output") or {}).get("webhook_public_url") or "").strip()
+
+
+def own_webhook_urls(server_entry: dict) -> list[str]:
+    """The addresses a webhook of this server may be at: the stored URL and its per-server form."""
+    url = stored_webhook_url(server_entry)
+    return [url, rebuild_path_preserving_host(url, server_entry.get("id"))]
+
+
+def other_webhook_urls(server_entry: dict | None) -> list[str]:
+    """The webhook URLs the other Plex servers store: the ones an action on this server leaves on plex.tv."""
+    from .settings_manager import get_settings_manager
+
+    own_id = server_entry.get("id") if server_entry else None
+    return [
+        stored_webhook_url(other)
+        for other in get_settings_manager().get("media_servers") or []
+        if isinstance(other, dict) and (other.get("type") or "").lower() == "plex" and other.get("id") != own_id
+    ]
+
+
+def plex_webhook_auth_token() -> str:
+    """The webhook secret to embed in the registered Plex webhook URL, generated and saved if there is none.
+
+    Plex's webhook UI offers no way to set headers or HTTP Basic credentials, so the only way for Plex Media Server
+    to authenticate against this app is a ``?token=`` query parameter. The URL is stored at plex.tv, so it must never
+    carry the access token. Every Plex server shares the one global ``webhook_secret``.
+    """
+    from .settings_manager import get_settings_manager
+
+    settings = get_settings_manager()
+    with settings.locked():
+        secret = str(settings.get("webhook_secret") or "").strip()
+        if not secret:
+            secret = secrets.token_urlsafe(32)
+            settings.set("webhook_secret", secret)
+            logger.info("Generated a webhook secret for the Plex webhook (Automation → Triggers → Settings).")
+    return secret
+
+
+def reregister_plex_webhooks_after_secret_rotation(settings) -> list[str]:
+    """Re-register each Plex server's direct webhook that is still on plex.tv, so Plex picks up the new token.
+
+    Rotating ``webhook_secret`` invalidates the ``?token=`` query embedded in
+    every previously-registered Plex webhook URL. Without re-registering, Plex
+    Media Server keeps posting with the stale token and we silently start
+    rejecting all of its events.
+
+    Only the token of an entry changes, never its address: that is for the Register button.
+
+    A saved ``webhook_public_url`` outlives Unregister (it pre-fills the user's
+    host on the server card), so only a webhook plex.tv still lists is
+    re-registered: one the user removed stays removed (#438).
+
+    Best-effort per server — one failed registration shouldn't block the
+    others or the save itself. Each failure logs a traceback so the operator
+    can re-register manually from Servers → Edit → Webhook & Scanner.
+
+    Returns:
+        The names of the servers whose webhook was re-registered.
+    """
+    reregistered: list[str] = []
+    try:
+        for entry in settings.get("media_servers") or []:
+            if not isinstance(entry, dict) or (entry.get("type") or "").lower() != "plex":
+                continue
+            token = server_token(entry)
+            if not token or not stored_webhook_url(entry):
+                continue
+            name = entry.get("name") or entry.get("id")
+            try:
+                urls = own_webhook_urls(entry)
+                if not app_webhooks(list_webhooks(token), urls):
+                    logger.info("Plex webhook for {!r} isn't registered on plex.tv; leaving it unregistered", name)
+                    continue
+                if swap_token(token, urls, plex_webhook_auth_token()):
+                    reregistered.append(str(name))
+                    logger.info("Plex webhook re-registered for {!r} after secret rotation", name)
+            except Exception:
+                logger.opt(exception=True).warning(
+                    "Could not re-register Plex webhook for {!r} after secret rotation. "
+                    "Plex will keep posting with the old token until you re-register from "
+                    "Servers → Edit → Webhook & Scanner.",
+                    name,
+                )
+    except Exception:
+        logger.opt(exception=True).warning(
+            "Webhook secret rotation re-registration failed unexpectedly.",
+        )
+    return reregistered

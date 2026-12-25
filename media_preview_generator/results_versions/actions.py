@@ -82,9 +82,12 @@ def _start_job(key: str, title: str) -> str:
     from ..job_kinds import PRIORITY_LOW
 
     if key in ("previews", "chapter_thumbnails"):
-        from ..web.routes.api_jobs import create_scan_job
+        from ..jobs.scan_jobs import create_scan_job
+        from ..web.routes.job_runner import start_job_async
 
-        job = create_scan_job({"priority": PRIORITY_LOW}, {"redo_older": [key]}, [], None, [], title)
+        job = create_scan_job(
+            PRIORITY_LOW, {"redo_older": [key]}, [], (None, None, None), [], title, start=start_job_async
+        )
     elif key == "intro_credits":
         from ..markers.triggers import create_intro_credits_job
 

@@ -36,6 +36,13 @@ from ...servers.base import scan_unsupported_note
 from ...setting_values import UNREAD_OUTPUT_KEYS
 from ...utils import normalise_server_path, parse_bool, redact_secrets
 from ..auth import setup_or_auth_required
+from ..server_entry import (
+    REDACTED_PLACEHOLDER,
+    SECRET_AUTH_KEYS,
+    InvalidPayload,
+    auth_block,
+    check_jellyfin_config_folder,
+)
 from ..settings_manager import get_settings_manager, saved_server
 from . import api
 from ._helpers import (
@@ -49,7 +56,6 @@ from ._helpers import (
     save_media_servers,
     update_server_entry,
 )
-from .api_settings import check_jellyfin_config_folder
 
 LOUDNESS_NO_LIBRARIES = "Choose at least one movie or TV library for loudness analysis first."
 LOUDNESS_NO_CPU_GROUP = "Add a CPU worker group for loudness analysis with hours outside the Pause schedule first."
@@ -57,14 +63,6 @@ LOUDNESS_CHECK_FAILED = "Couldn't check loudness analysis. Check the Plex connec
 VOICE_NO_LIBRARIES = "Choose at least one movie or TV library for voice activity first."
 VOICE_NO_CPU_GROUP = "Add a CPU worker group for voice activity with hours outside the Pause schedule first."
 VOICE_CHECK_FAILED = "Couldn't check voice activity. Check the Plex connection, then check Setup Health again."
-
-ADDRESS_NEEDS_TOKEN = (
-    "The server's address changed, so enter its token or sign in again. "
-    "A saved token is only sent to the address it was saved with."
-)
-
-_SECRET_AUTH_KEYS = ("token", "api_key", "password", "access_token")
-_REDACTED_PLACEHOLDER = "***REDACTED***"
 
 
 def _redact_auth(entry: dict) -> dict:
@@ -76,9 +74,9 @@ def _redact_auth(entry: dict) -> dict:
     response shaping.
     """
     auth = dict(entry.get("auth") or {})
-    for secret_key in _SECRET_AUTH_KEYS:
+    for secret_key in SECRET_AUTH_KEYS:
         if secret_key in auth and auth[secret_key]:
-            auth[secret_key] = _REDACTED_PLACEHOLDER
+            auth[secret_key] = REDACTED_PLACEHOLDER
     return auth
 
 
@@ -252,24 +250,6 @@ def _server_action(
         return None, (jsonify(failure_body(redact_secrets(str(exc)))), failure_status)
 
 
-def _merge_auth(existing: dict, incoming: dict | None) -> dict:
-    """Apply incoming auth fields without clobbering retained secrets.
-
-    The UI round-trips the redacted form when editing — fields that come
-    back as ``"***REDACTED***"`` mean "keep what's there"; any other
-    value (including empty string) overrides. This avoids the foot-gun
-    where saving an edit silently wipes the user's token.
-    """
-    merged = dict(existing or {})
-    if not isinstance(incoming, dict):
-        return merged
-    for key, value in incoming.items():
-        if key in _SECRET_AUTH_KEYS and value == _REDACTED_PLACEHOLDER:
-            continue  # keep existing secret
-        merged[key] = value
-    return merged
-
-
 def _validate_path_mappings(rows: list, stored_rows: object = None) -> str:
     """Save-time validation for per-server path_mappings.
 
@@ -430,10 +410,6 @@ def _merge_markers_update(base_markers: object, posted: object) -> object:
     return merged
 
 
-class InvalidPayload(Exception):
-    """A request body that can't be saved; the message goes back to the caller."""
-
-
 def _identity_fields(data: dict, base: dict) -> tuple[str, str, str]:
     """The entry's ``(type, name, url)``."""
     type_value = str(data.get("type") or base.get("type") or "").strip().lower()
@@ -463,43 +439,6 @@ def _identity_fields(data: dict, base: dict) -> tuple[str, str, str]:
             "e.g. http://emby:8096 or https://plex.example.com:32400."
         )
     return type_value, name, url
-
-
-def _origin(url: str) -> tuple[str, str, int | None] | None:
-    """The scheme, host and port a URL sends requests to, or None when it can't be read."""
-    try:
-        parsed = urlparse(url)
-        port = parsed.port or {"http": 80, "https": 443}.get(parsed.scheme)
-    except ValueError:
-        return None
-    return parsed.scheme, parsed.hostname or "", port
-
-
-def auth_block(data: dict, base: dict, url: str, *, is_update: bool) -> dict:
-    """The entry's ``auth``: posted fields over the stored ones.
-
-    A saved secret only goes to the address it was saved with. When the URL moves to another scheme, host or port the
-    request has to carry a secret itself, and the stored ones are dropped.
-    """
-    posted = data.get("auth")
-    stored = dict(base.get("auth") or {})
-    if is_update and posted is not None:
-        auth = _merge_auth(stored, posted)
-    else:
-        auth = dict(posted) if isinstance(posted, dict) else dict(stored)
-
-    if not base or _origin(url) == _origin(str(base.get("url") or "")):
-        return auth
-    if not any(stored.get(key) for key in _SECRET_AUTH_KEYS):
-        return auth
-    sent = {
-        key
-        for key in _SECRET_AUTH_KEYS
-        if isinstance(posted, dict) and posted.get(key) and posted[key] != _REDACTED_PLACEHOLDER
-    }
-    if not sent:
-        raise InvalidPayload(ADDRESS_NEEDS_TOKEN)
-    return {key: value for key, value in auth.items() if key not in _SECRET_AUTH_KEYS or key in sent}
 
 
 def _output_block(data: dict, base: dict, type_value: str) -> dict:
@@ -945,8 +884,8 @@ def delete_server(server_id: str):
     if (target.get("type") or "").lower() == "plex":
         try:
             from .. import plex_webhook_registration as pwh
+            from ..plex_webhook_registration import other_webhook_urls, server_token, stored_webhook_url
             from ..webhooks import stored_webhook_secret
-            from .api_plex_webhook import other_webhook_urls, server_token, stored_webhook_url
 
             token = server_token(target)
             url = stored_webhook_url(target)
@@ -1587,7 +1526,7 @@ def _plex_native_job_target(
     The job must be on for the server, with libraries chosen (and ``library_ids`` among them), a CPU worker group,
     and a store that is ready right now.
     """
-    from .api_worker_groups import future_job_capacity
+    from ...jobs.group_settings import future_job_capacity
 
     cfg, refused = _plex_target(server_id, not_plex=route.not_plex)
     if refused is not None:

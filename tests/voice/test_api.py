@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from media_preview_generator.allowed_paths import PATH_OUTSIDE_MEDIA_ROOT
 from media_preview_generator.voice import job
-from media_preview_generator.web.routes.api_markers import PATH_OUTSIDE_MEDIA_ROOT
 from tests.markers.conftest import api_headers
 
 SHARED_FLASK_APP = "signed_in"
@@ -52,9 +52,9 @@ def test_create_by_libraries(client, created):
 
 @pytest.fixture(autouse=True)
 def media_root(monkeypatch, tmp_path):
-    from media_preview_generator.web.routes import api_markers
+    from media_preview_generator.web.routes import _shared_requests
 
-    monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(tmp_path))
+    monkeypatch.setattr(_shared_requests, "MEDIA_ROOT", str(tmp_path))
     return tmp_path
 
 

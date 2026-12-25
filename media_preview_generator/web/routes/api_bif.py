@@ -6,12 +6,13 @@ from datetime import UTC, datetime
 from flask import Response, jsonify, request
 from loguru import logger
 
+from ...allowed_paths import path_under_roots, server_library_roots
 from ...servers import ServerConfig, ServerRegistry, ServerType
 from ...utils import VIDEO_EXTENSIONS
 from ..auth import api_token_required
 from . import api
 from ._helpers import SERVER_NOT_FOUND
-from ._paths import path_under_roots, server_library_roots
+from ._shared_requests import get_plex_config_folder
 
 
 def _rejection_error(user_path: str) -> str:
@@ -26,13 +27,6 @@ def _rejection_error(user_path: str) -> str:
             "That looks like a media file path. Paste the .bif path, or use the search box above to find it by title."
         )
     return "Invalid or missing BIF file path"
-
-
-def get_plex_config_folder() -> str:
-    """Return the Plex config folder from user settings."""
-    from ..settings_manager import get_settings_manager
-
-    return get_settings_manager().plex_config_folder or "/plex"
 
 
 def _allowed_roots_for_server(server_cfg: ServerConfig) -> list[str]:
@@ -159,17 +153,6 @@ def bif_frame():
             "Content-Length": str(len(jpeg_data)),
         },
     )
-
-
-def validate_path_under_any_server(file_path: str, allowed_roots: list[str]) -> str | None:
-    """The normalised path of an existing file or folder inside one of ``allowed_roots``, else None.
-
-    The caller checks which of the two it got: an Emby or Plex preview is a file, a Jellyfin one a folder.
-    """
-    path = path_under_roots(file_path, allowed_roots)
-    if path is None or not (os.path.isfile(path) or os.path.isdir(path)):
-        return None
-    return path
 
 
 @api.route("/bif/trickplay/frame")
