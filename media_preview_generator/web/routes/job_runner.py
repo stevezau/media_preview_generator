@@ -1,8 +1,7 @@
 """Background job execution for the web interface.
 
-Contains _start_job_async which runs processing jobs in background threads.
-Separated from route handlers for clarity -- this is the bridge between
-the web layer and the processing pipeline.
+``_start_job_async`` runs web jobs on background threads through the orchestrator
+(``jobs.orchestrator.run_processing``). Kept apart from the route handlers that start them.
 """
 
 import math
