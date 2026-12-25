@@ -19,7 +19,7 @@ from loguru import logger
 from ..config.paths import _normalize_prefix
 from ._answer_cache import AnswerCache
 from ._embyish_health import EmbyishHealthClient, LibraryRead, RecommendedSetting
-from ._readiness import has_no_critical_failure, unread_scheduled_task_section
+from ._readiness import has_no_critical_failure
 from .base import NO_ANSWER_ERRORS, ServerConfig, ServerNoAnswerError, ServerType, WebhookEvent
 
 # Emby's /Packages answer is its whole public plugin catalog (about 1.4 MB), so whether it lists the Bridge plugin is
@@ -31,9 +31,6 @@ CATALOG_KEEP_ON_ERROR_S = 86_400.0
 REGISTRATION_TTL_S = 3_600.0
 REGISTRATION_ERROR_TTL_S = 300.0
 REGISTRATION_TIMEOUT_S = 10
-# Jellyfin's library option for making trickplay during scans. The Emby 4.9 libraries recorded for the tests don't have
-# it, so a library without it is left alone.
-_SCAN_TRICKPLAY_FLAG = "ExtractTrickplayImagesDuringLibraryScan"
 # A Bridge marker store with nothing in it (see EmbyServer.get_emby_marker_state).
 NOTHING_STORED: dict[str, Any] = {
     "intro_start_ticks": None,
@@ -101,9 +98,10 @@ class EmbyServer(EmbyishHealthClient):
         client uses the Media Preview Bridge plugin instead.
 
         Falls back to the base class's library-scoped search when the
-        exact-path query returns no hit, or an item at another path: an
-        Emby too old to know the ``Path`` filter ignores it and answers
-        with the first item of the whole library.
+        exact-path query returns no hit, or an item at another path
+        (:meth:`_is_asked_path`): an Emby too old to know the ``Path``
+        filter ignores it and answers with the first item of the whole
+        library.
         """
         if not remote_path:
             return None
@@ -129,7 +127,7 @@ class EmbyServer(EmbyishHealthClient):
             if items and isinstance(items[0], dict):
                 item_id = str(items[0].get("Id") or "")
                 found_path = str(items[0].get("Path") or "")
-                if item_id and _normalize_prefix(found_path) == _normalize_prefix(remote_path):
+                if item_id and self._is_asked_path(found_path, remote_path):
                     return item_id
         except NO_ANSWER_ERRORS as exc:
             raise ServerNoAnswerError(f"{type(exc).__name__}: {exc}") from exc
@@ -140,6 +138,23 @@ class EmbyServer(EmbyishHealthClient):
                 exc,
             )
         return super()._uncached_resolve_remote_path_to_item_id(remote_path)
+
+    def _is_asked_path(self, found_path: str, remote_path: str) -> bool:
+        """Whether ``found_path``, as Emby answered it, is the file at ``remote_path``.
+
+        Once a library folder has a "Shared network folder", Emby answers with the share's path for the items in it,
+        while still finding them by their own path.
+        """
+        found, asked = _normalize_prefix(found_path), _normalize_prefix(remote_path)
+        if found == asked:
+            return True
+        for folder in self._virtual_folders():
+            for info in (folder.get("LibraryOptions") or {}).get("PathInfos") or []:
+                share = _normalize_prefix(str(info.get("NetworkPath") or ""))
+                local = _normalize_prefix(str(info.get("Path") or ""))
+                if share and local and found.startswith(f"{share}/") and local + found[len(share) :] == asked:
+                    return True
+        return False
 
     def _trigger_path_refresh(self, server_view_path: str) -> bool:
         """Nudge Emby to scan a single server-view path.
@@ -404,15 +419,13 @@ class EmbyServer(EmbyishHealthClient):
         scan_extraction: bool,
         library_ids: list[str] | None = None,
     ) -> dict[str, str]:
-        """Turn Emby's scan-time extraction on or off: chapter images, and trickplay where the library has the option.
+        """Turn Emby's scan-time chapter image extraction on or off.
 
         ``library_ids=None`` means "every library".
         """
 
         def edit(_lib_id: str, options: dict) -> list[str]:
             options["ExtractChapterImagesDuringLibraryScan"] = bool(scan_extraction)
-            if self._flag_applies(_SCAN_TRICKPLAY_FLAG, options):
-                options[_SCAN_TRICKPLAY_FLAG] = bool(scan_extraction)
             return ["extraction"]
 
         return self._update_video_library_options(
@@ -420,24 +433,14 @@ class EmbyServer(EmbyishHealthClient):
         )
 
     def _vendor_extraction_flags(self) -> tuple[tuple[str, bool], ...]:
-        """The flags ``set_vendor_extraction`` turns off: chapter images, and trickplay where the library has it."""
-        return (
-            ("ExtractChapterImagesDuringLibraryScan", False),
-            (_SCAN_TRICKPLAY_FLAG, False),
-        )
+        """The flag ``set_vendor_extraction`` turns off."""
+        return (("ExtractChapterImagesDuringLibraryScan", False),)
 
     # ------------------------------------------------------------------
     # Per-library settings health check
     # ------------------------------------------------------------------
 
     _RECOMMENDED_SETTINGS: tuple[RecommendedSetting, ...] = (
-        RecommendedSetting(
-            _SCAN_TRICKPLAY_FLAG,
-            "Skip Emby's own trickplay generation",
-            False,
-            "recommended",
-            "This app makes the previews, so Emby making its own during scans is duplicate work and extra CPU.",
-        ),
         RecommendedSetting(
             "ExtractChapterImagesDuringLibraryScan",
             "Skip Emby's chapter-image extraction",
@@ -458,36 +461,13 @@ class EmbyServer(EmbyishHealthClient):
     def _recommended_settings(self) -> tuple[RecommendedSetting, ...]:
         return self._RECOMMENDED_SETTINGS
 
-    def _flag_applies(self, flag: str, options: dict[str, Any]) -> bool:
-        """False for the trickplay flag where the library has no such option: a missing one can't be set wrong, and
-        writing it would add a stray setting."""
-        return flag != _SCAN_TRICKPLAY_FLAG or flag in options
-
     # Turning these on or off deletes nothing, so every confirm is a plain button.
     _FLAG_METADATA: dict[str, dict[str, Any]] = {
-        _SCAN_TRICKPLAY_FLAG: {
-            "check_id": "scan_extraction",
-            "tooltip": "Emby's own preview generation during library scans",
-            "explanation": (
-                "<p>On Emby 4.8 and newer, this decides whether Emby makes its own trickplay previews while "
-                "it scans a library.</p>"
-                "<p>Turn it off. This app makes the previews, so Emby's copy is duplicate work that roughly "
-                "doubles CPU use during scans.</p>"
-            ),
-            "enable_body": (
-                "Emby will make its own previews on every library scan, in addition to this app's. Nothing "
-                "is deleted. Only turn this on if you plan to stop using this app for Emby previews."
-            ),
-            "disable_body": (
-                "Emby will stop making its own previews during library scans. This app keeps saving previews as before."
-            ),
-        },
         "ExtractChapterImagesDuringLibraryScan": {
             "check_id": "chapter_extraction",
             "tooltip": "Emby's chapter images during library scans",
             "explanation": (
-                "<p>Emby makes chapter images while it scans a library. This is the older way Emby made "
-                "previews, before trickplay in 4.8.</p>"
+                "<p>Emby makes chapter images while it scans a library.</p>"
                 "<p>Turn it off. This app doesn't use chapter images, so the scan spends CPU on images "
                 "nothing displays.</p>"
             ),
@@ -525,20 +505,18 @@ class EmbyServer(EmbyishHealthClient):
 
         Returns the envelope documented on
         :meth:`MediaServer.previews_readiness`. Emby sections:
-        ``connection``, ``version``, ``library_settings``,
-        ``vendor_extraction``, and ``scheduled_trickplay`` when the
-        server has that task. Emby previews need no plugin and Emby has
-        no server-wide trickplay geometry knob, so those sections are
-        absent — except that a server set to receive intro and credits
+        ``connection``, ``version``, ``library_settings`` and
+        ``vendor_extraction``. Emby previews are BIF files found beside
+        the video, so there is no plugin, tile size or scheduled task to
+        check — except that a server set to receive intro and credits
         markers gains a ``plugin`` section for the Media Preview Bridge
         the markers go through, and a server with the feature off gains
         the one ``markers`` row that says so.
 
         A library option that isn't as recommended costs CPU or time and
         never stops previews from showing, so it leaves ``overall_ok``
-        True. A failed connection, library settings or a task list that
-        couldn't be read, a trickplay task without triggers and a missing
-        markers plugin make it False.
+        True. A failed connection, library settings that couldn't be read
+        and a missing markers plugin make it False.
         """
         sections = self._connection_version_sections()
         libraries = self._read_libraries()
@@ -546,10 +524,6 @@ class EmbyServer(EmbyishHealthClient):
 
         sections.append(self._library_settings_section(libraries))
         sections.append(self._vendor_extraction_section(libraries))
-
-        scheduled_section = self._scheduled_trickplay_section()
-        if scheduled_section is not None:
-            sections.append(scheduled_section)
 
         return {
             "vendor": "emby",
@@ -629,7 +603,7 @@ class EmbyServer(EmbyishHealthClient):
                     "kind": "button",
                     "phrase": "",
                     "body": (
-                        "Stops Emby making its own trickplay previews and chapter images during "
+                        "Stops Emby making its own chapter images during "
                         "library scans, in all libraries. Existing previews are kept."
                     ),
                 },
@@ -641,7 +615,7 @@ class EmbyServer(EmbyishHealthClient):
                     "kind": "button",
                     "phrase": "",
                     "body": (
-                        "Lets Emby make its own previews during library scans again, in all "
+                        "Lets Emby make its own chapter images during library scans again, in all "
                         "libraries. That is duplicate CPU work and loses no data. Only turn it on "
                         "if you plan to stop using this app for Emby previews."
                     ),
@@ -662,8 +636,8 @@ class EmbyServer(EmbyishHealthClient):
                     "label": "Emby scan-time extraction",
                     "tooltip": "Stop Emby running its own preview extraction",
                     "explanation": (
-                        "<p>Stops Emby from making its own previews (trickplay and chapter images) while it "
-                        "scans, in every library at once.</p>"
+                        "<p>Stops Emby from making its own chapter images while it scans, in every library at "
+                        "once.</p>"
                         "<p>Turn it off. This app makes the previews, so Emby's copy is duplicate CPU work.</p>"
                     ),
                     **state,
@@ -672,92 +646,6 @@ class EmbyServer(EmbyishHealthClient):
                     "actions": actions if state["ok"] else {},
                 }
             ],
-        }
-
-    def _scheduled_trickplay_section(self) -> dict[str, Any] | None:
-        """Build the ``scheduled_trickplay`` section for Emby's daily trickplay task.
-
-        Returns:
-            The section dict, or ``None`` when the task isn't present.
-        """
-        # The recommendation is always "keep enabled": an "info" row
-        # while the task has a trigger, a "critical" one with a button
-        # that restores it when it has none.
-        sched_state = self.get_scheduled_trickplay_state()
-        if sched_state.get("error"):
-            return unread_scheduled_task_section(self.vendor_name, sched_state["error"], "critical")
-        if not sched_state.get("found"):
-            return None
-        triggers_count = int(sched_state.get("triggers_count") or 0)
-        task_running = (sched_state.get("state") or "").lower() == "running"
-        sched_explanation = (
-            "<p>Emby's <code>Generate Trickplay Images</code> scheduled task finds the preview files this "
-            "app saves next to your videos and adds them to Emby, so the player can show them.</p>"
-            "<p>Keep it enabled. It is the only way Emby learns about this app's previews. If it is "
-            "disabled, the files stay on disk and no previews appear in the player.</p>"
-        )
-        if triggers_count > 0:
-            running_note = " (currently running)" if task_running else ""
-            sched_check = {
-                "id": "scheduled_trickplay_task",
-                "label": "Emby's daily 'Generate Trickplay Images' task",
-                "tooltip": "Keep enabled: Emby finds this app's previews through it",
-                "explanation": sched_explanation,
-                "ok": True,
-                "severity": "info",
-                "current": f"enabled ({triggers_count} trigger{'s' if triggers_count != 1 else ''}){running_note}",
-                "recommended": "keep enabled",
-                "actions": {},
-                "reason": None,
-                "meta": sched_state,
-            }
-            sched_section_ok = True
-            sched_section_severity = "info"
-        else:
-            sched_check = {
-                "id": "scheduled_trickplay_task",
-                "label": "Emby's daily 'Generate Trickplay Images' task",
-                "tooltip": "Keep this on. Without it Emby never shows this app's previews.",
-                "explanation": (
-                    sched_explanation + "<p>The task has no triggers, so Emby never finds this app's previews. "
-                    "Turn it back on here, or in Emby under Dashboard, Scheduled Tasks.</p>"
-                ),
-                "ok": False,
-                "severity": "critical",
-                "current": "disabled (no triggers)",
-                "recommended": "enabled",
-                # Recommended fix on Emby = re-enable. Without the
-                # explicit hint, the JS direction-picker would treat
-                # the string ``recommended`` as truthy and pick the
-                # ``enable`` action by accident — same outcome in
-                # this case but lucky, not principled. Pin it.
-                "fix_action": "enable",
-                "actions": {
-                    "enable": {
-                        "action": "set_scheduled_trickplay",
-                        "args": {"enabled": True},
-                        "confirm": {
-                            "kind": "button",
-                            "phrase": "",
-                            "body": (
-                                "Restores the daily 3 AM trigger. Without it Emby never finds this "
-                                "app's previews, and none appear in the player."
-                            ),
-                        },
-                    },
-                },
-                "reason": None,
-                "meta": sched_state,
-            }
-            sched_section_ok = False
-            sched_section_severity = "critical"
-
-        return {
-            "id": "scheduled_trickplay",
-            "title": "Scheduled trickplay task",
-            "ok": sched_section_ok,
-            "severity": sched_section_severity,
-            "checks": [sched_check],
         }
 
     def parse_webhook(

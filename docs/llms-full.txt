@@ -823,7 +823,7 @@ The plugin tells Jellyfin about trickplay that something else wrote ([plugin REA
 Previews next to the media (the default): the plugin is optional.
 
 - With the plugin, new trickplay appears as soon as it is written. Turn scan-time extraction off.
-- Without it, keep **Extract trickplay images during the library scan** on. A library scan then picks up the previews of a new or changed video. All other previews wait for Jellyfin's daily trickplay task (3 AM by default), so give that task a schedule.
+- Without it, keep **Extract trickplay images during the library scan** on. A library scan then picks up the previews of a new video. All other previews wait for Jellyfin's daily trickplay task (3 AM by default), so give that task a schedule.
 
 Previews off the media drive: the plugin is required. The app then writes into Jellyfin's config folder instead of next to the video. It needs the **Jellyfin config folder** set to where that folder is mounted read-write in this container, and **Save trickplay images next to media** off in Jellyfin. The media itself can stay read-only. See [off-media mode](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder).
 
@@ -869,7 +869,7 @@ Run Media Preview Generator in Docker with your GPU passed through. It decodes e
 2. Mount the media folder read-write. The BIF is written beside each video, so a `:ro` mount makes every write fail with "Read-only file system". Set `PUID` and `PGID` to a user that can write there, or writes fail with "permission denied". Emby doesn't need the `/plex` mount.
 3. Add the Emby server in the setup wizard or under **Servers**, with the server URL plus a username and password, or an API key.
 4. Add path mappings if Emby and the container see the media at different paths ([Path mappings](https://mediapreviewgenerator.dev/reference/#path-mappings)).
-5. Open the server's **Setup Health** tab. It recommends turning off Emby's own scan-time thumbnail extraction and chapter-image extraction, so Emby doesn't repeat the work, and turning on real-time monitoring, so new files are noticed quickly. Each is one click ([details](https://mediapreviewgenerator.dev/guides/previews-readiness/#vendor-extraction)).
+5. Open the server's **Setup Health** tab. It recommends turning off Emby's own chapter-image extraction, so Emby doesn't spend CPU on images during scans, and turning on real-time monitoring, so new files are noticed quickly. Each is one click ([details](https://mediapreviewgenerator.dev/guides/previews-readiness/#chapter-extraction)).
 
 Before a full library, use **Process a file or folder** on the Dashboard to process one movie or episode, check the server's result in **Job details**, and scrub the video in Emby. For a separate GPU machine, check the mounts in [Offload preview generation](https://mediapreviewgenerator.dev/multi-server/#offload-preview-generation-to-another-machine) first.
 
@@ -3378,9 +3378,10 @@ The row shows when something needs the plugin: a library with scan-time extracti
 
 ### How Jellyfin finds previews without the plugin
 
-- With scan-time extraction on, a library scan picks up the previews of a new or changed video.
+- With scan-time extraction on, a library scan picks up the previews of a new video.
 - All other previews wait for Jellyfin's daily **Generate Trickplay Images** task (3 AM by default). That includes previews made after Jellyfin had already scanned the video.
 - If that task has no schedule, those previews never appear.
+- When a file is replaced under the same name, Jellyfin deletes the previews beside it at its next scan. With scan-time extraction on it makes its own.
 
 ---
 
@@ -3422,16 +3423,15 @@ The check reports **writable** (good), **missing** (the path isn't mounted in th
 
 ---
 
-### Jellyfin scan-time extraction, Skip Emby's own trickplay generation
-*Jellyfin and Emby, one row per library.*
+### Jellyfin scan-time extraction
+*Jellyfin only, one row per library.*
 
-This is the server's own preview generation during a library scan. Jellyfin calls the setting **Extract trickplay images during the library scan**. The right value depends on the server:
+This is the server's own preview generation during a library scan. Jellyfin calls the setting **Extract trickplay images during the library scan**. The right value depends on the plugin:
 
-- **Jellyfin with the plugin:** turn it **off**. The plugin registers previews itself, so scanning again wastes CPU.
-- **Jellyfin without the plugin:** keep it **on**, so a library scan picks up the previews of a new or changed video. See [how Jellyfin finds previews without the plugin](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-without-plugin).
-- **Emby:** turn it **off**. Emby would repeat this app's work.
+- **With the plugin:** turn it **off**. The plugin registers previews itself, so scanning again wastes CPU.
+- **Without the plugin:** keep it **on**, so a library scan picks up the previews of a new video. See [how Jellyfin finds previews without the plugin](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-without-plugin).
 
-Turning it off without the plugin on Jellyfin asks you to confirm.
+Turning it off without the plugin asks you to confirm.
 
 ---
 
@@ -3477,12 +3477,11 @@ Shown when Plex jobs set to a scheduled task make this app hold new previews unt
 
 ---
 
-## Jellyfin's or Emby's daily 'Generate Trickplay Images' task
-*Jellyfin and Emby.*
+## Jellyfin's daily 'Generate Trickplay Images' task
+*Jellyfin only. Emby needs no task: it finds this app's BIF files next to the video.*
 
-Both servers have a daily **Generate Trickplay Images** task (3 AM by default) that finds previews on disk and registers them.
+Jellyfin has a daily **Generate Trickplay Images** task (3 AM by default) that finds previews on disk and registers them.
 
-- **Emby:** keep it enabled. It is the only way Emby finds the BIF files this app writes. With no triggers, previews never appear in the player. **Apply recommended** restores the default daily trigger.
 - **Jellyfin with the plugin:** the task only repeats the plugin's work, so disabling it is recommended. You can still run it by hand in Jellyfin's **Dashboard → Scheduled Tasks**.
 - **Jellyfin without the plugin:** keep it enabled, with a schedule. See [how Jellyfin finds previews without the plugin](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-without-plugin).
 
@@ -3500,7 +3499,7 @@ Jellyfin's server-wide trickplay options (tile width, tile height, interval and 
 
 Checks whether Plex also makes its own previews, which wastes CPU and can overwrite this app's. **Apply recommended** turns it off for that library. A library with a custom agent shows **Change in Plex**: in Plex, open the library's **Edit → Advanced** and untick **Generate video preview thumbnails**.
 
-For Emby and Jellyfin, the [scan-time extraction rows](https://mediapreviewgenerator.dev/guides/previews-readiness/#scan-extraction) cover this.
+For Jellyfin, the [scan-time extraction rows](https://mediapreviewgenerator.dev/guides/previews-readiness/#scan-extraction) cover this. For Emby, the [chapter-image extraction rows](https://mediapreviewgenerator.dev/guides/previews-readiness/#chapter-extraction) do.
 
 ---
 
@@ -5990,7 +5989,7 @@ What an upgrade can redo ([After an upgrade, will files be redone?](https://medi
 | POST | `/api/servers/{id}/test-connection` | Test a saved server's connection again. An optional body `{url, verify_ssl, auth}` is tested over the saved values and not stored. A new scheme, host or port needs its token or sign-in in `auth`. |
 | PATCH | `/api/servers/{id}/enabled` | Turn a server on or off without deleting it. Body `{"enabled": true\|false}`. Returns `{"server_id", "enabled"}`. |
 | POST | `/api/servers/{id}/vendor-extraction` | Turn the server's own preview generation during its scans off or on. Body `{"scan_extraction": true\|false}`. |
-| POST | `/api/servers/{id}/scheduled-trickplay` | Emby and Jellyfin. Turn the scheduled trickplay task off or on. Body `{"enabled": true\|false}`. |
+| POST | `/api/servers/{id}/scheduled-trickplay` | Jellyfin only. Turn the scheduled trickplay task off or on. Body `{"enabled": true\|false}`. |
 | GET | `/api/servers/{id}/vendor-extraction/status` | Current aggregate state, for example "stopped on 3/5 libraries". Answers 502 `{error}` when the libraries can't be read. |
 | POST | `/api/servers/{id}/trickplay-options` | Jellyfin only. Set the server-wide tile width, tile height and interval to the ones this app writes, and add its width to the resolution widths. No library setting changes. Returns `{ok, error, before, after}`. |
 | POST | `/api/servers/{id}/trickplay-fix-all` | Jellyfin only. Apply all recommended trickplay settings. No body. It doesn't install the plugin (`/install-plugin` does). Returns `{ok, steps, error}`. |

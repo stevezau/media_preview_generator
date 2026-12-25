@@ -1,9 +1,9 @@
 """Cassette-backed contract tests for ``JellyfinServer`` vendor-API calls.
 
 Pins the URL contract for the Media Preview Bridge plugin's ``Trickplay/{itemId}`` registration (``width`` and
-``intervalMs`` from the trickplay adapter's settings), the connection test, the library list, the path refresh and
-the read-back of a deleted item. A request that differs from the recording, or a recorded one that isn't sent,
-fails the test.
+``intervalMs`` from the trickplay adapter's settings), the path lookup of a file it doesn't have, the connection test,
+the library list, the path refresh and the read-back of a deleted item. A request that differs from the recording, or a
+recorded one that isn't sent, fails the test.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ fatal_cassette_miss = cassettes.fatal_cassette_miss
 every_recorded_request_sent = cassettes.every_recorded_request_sent
 pytestmark = [cassettes.VCR_MATCHING_BODIES, pytest.mark.usefixtures("every_recorded_request_sent")]
 
+_MISS_PATH = "/data/Movies/MPG_Cassette_Sentinel_DoesNotExist_99999.mkv"
 # Synthetic test movie indexed by ``tests/integration/up.sh``.
 _HIT_LIBRARY_REMOTE_PATH = "/jf-media/Movies"
 _HIT_PATH = f"{_HIT_LIBRARY_REMOTE_PATH}/Test Movie H264 (2024)/Test Movie H264 (2024).mkv"
@@ -42,7 +43,7 @@ def jellyfin_under_test(set_frame_interval):
         auth=auth,
         verify_ssl=False,
         libraries=[
-            Library(id="1", name="Movies", remote_paths=("/data/Movies",), enabled=True),
+            Library(id="f137a2dd21bbc1b99aa5c0f6bf02a805", name="Movies", remote_paths=("/data/Movies",), enabled=True),
         ],
         # Use non-default output settings so the L1 contract test
         # asserts the params reflect adapter config, not hardcoded
@@ -51,6 +52,13 @@ def jellyfin_under_test(set_frame_interval):
     )
     set_frame_interval(5)
     return JellyfinServer(cfg)
+
+
+class TestJellyfinResolveOnePathContract:
+    """A path no library holds: the plugin's ``ResolvePath`` is asked first, then the shared lookup."""
+
+    def test_unknown_path_returns_none(self, jellyfin_under_test):
+        assert jellyfin_under_test._uncached_resolve_remote_path_to_item_id(_MISS_PATH) is None
 
 
 class TestJellyfinTrickplayRegistrationContract:

@@ -125,37 +125,6 @@ class TestTokenExtraction:
         assert s._token() == ""
 
 
-class TestScheduledTrickplayState:
-    """The readiness card reads every key of the answer, so each way the probe can come up empty returns them all."""
-
-    NOT_FOUND = {"found": False, "task_id": "", "triggers_count": 0, "state": "", "description": ""}
-
-    @pytest.mark.parametrize(
-        ("answer", "error"),
-        [
-            pytest.param(requests.ConnectionError("refused"), "ConnectionError: refused", id="no-answer"),
-            pytest.param(MagicMock(status_code=404), "HTTP 404", id="http-error"),
-            pytest.param(
-                MagicMock(status_code=200, json=MagicMock(side_effect=ValueError("cut off"))),
-                "bad JSON: cut off",
-                id="bad-json",
-            ),
-            pytest.param(
-                MagicMock(status_code=200, json=MagicMock(return_value={"Items": []})),
-                "unexpected /ScheduledTasks shape",
-                id="not-a-list",
-            ),
-            pytest.param(
-                MagicMock(status_code=200, json=MagicMock(return_value=[{"Key": "Another"}])), "", id="no-such-task"
-            ),
-        ],
-    )
-    def test_an_empty_probe_says_why(self, family, answer, error):
-        server = family()
-        with patch.object(family.cls, "_request", side_effect=[answer]):
-            assert server.get_scheduled_trickplay_state() == {**self.NOT_FOUND, "error": error}
-
-
 class TestRequestUrlConstruction:
     """_request builds the HTTP URL by
     concatenating ``url.rstrip('/') + path``. Every test in TestTestConnection
@@ -1315,59 +1284,24 @@ class TestEmbySettingsHealth:
     """Mirror of TestSettingsHealth in test_servers_jellyfin — Emby uses the
     same VirtualFolders endpoint with a slightly different flag set."""
 
-    def test_no_issues_when_recommended(self, emby):
-        # ExtractTrickplayImagesDuringLibraryScan is Emby 4.8+; if the
-        # field isn't present the audit must NOT flag it (older Emby
-        # uses ExtractChapterImagesDuringLibraryScan instead).
-        good = {
-            "ExtractChapterImagesDuringLibraryScan": False,
-            "EnableRealtimeMonitor": True,
-        }
+    def _issues(self, emby, options):
         with patch.object(EmbyServer, "_request") as req:
             req.return_value = MagicMock(
-                json=MagicMock(return_value=[{"Name": "Movies", "ItemId": "1", "LibraryOptions": good}]),
+                json=MagicMock(return_value=[{"Name": "Movies", "ItemId": "1", "LibraryOptions": options}]),
                 raise_for_status=MagicMock(),
             )
-            assert emby.check_settings_health() == []
+            return emby.check_settings_health()
+
+    def test_no_issues_when_recommended(self, emby):
+        assert self._issues(emby, {"ExtractChapterImagesDuringLibraryScan": False, "EnableRealtimeMonitor": True}) == []
 
     def test_reports_misset_flags_per_library(self, emby):
-        # Emby 4.8+ shape: trickplay flag present and wrongly on; both
-        # other flags also wrong → 3 issues for the single library.
-        bad = {
-            "ExtractTrickplayImagesDuringLibraryScan": True,
-            "ExtractChapterImagesDuringLibraryScan": True,
-            "EnableRealtimeMonitor": False,
-        }
-        with patch.object(EmbyServer, "_request") as req:
-            req.return_value = MagicMock(
-                json=MagicMock(return_value=[{"Name": "Movies", "ItemId": "1", "LibraryOptions": bad}]),
-                raise_for_status=MagicMock(),
-            )
-            issues = emby.check_settings_health()
-        flags = {i.flag for i in issues}
-        assert flags == {
-            "ExtractTrickplayImagesDuringLibraryScan",
-            "ExtractChapterImagesDuringLibraryScan",
-            "EnableRealtimeMonitor",
-        }
-        assert all(i.library_id == "1" and i.fixable for i in issues)
+        bad = {"ExtractChapterImagesDuringLibraryScan": True, "EnableRealtimeMonitor": False}
 
-    def test_skips_trickplay_flag_on_older_emby(self, emby):
-        # Older Emby's LibraryOptions doesn't include
-        # ExtractTrickplayImagesDuringLibraryScan at all. The audit
-        # must NOT surface a "false != False" issue from a missing key.
-        legacy_bad = {
-            "ExtractChapterImagesDuringLibraryScan": True,  # only this is wrong
-            "EnableRealtimeMonitor": True,
-        }
-        with patch.object(EmbyServer, "_request") as req:
-            req.return_value = MagicMock(
-                json=MagicMock(return_value=[{"Name": "Movies", "ItemId": "1", "LibraryOptions": legacy_bad}]),
-                raise_for_status=MagicMock(),
-            )
-            issues = emby.check_settings_health()
-        flags = {i.flag for i in issues}
-        assert flags == {"ExtractChapterImagesDuringLibraryScan"}
+        issues = self._issues(emby, bad)
+
+        assert {i.flag for i in issues} == {"ExtractChapterImagesDuringLibraryScan", "EnableRealtimeMonitor"}
+        assert all(i.library_id == "1" and i.fixable for i in issues)
 
 
 class TestEmbyApplyFlagValues:
@@ -1378,7 +1312,6 @@ class TestEmbyApplyFlagValues:
         per-check disable toggle — apply_flag_values must forward
         value=False verbatim."""
         current = {
-            "ExtractTrickplayImagesDuringLibraryScan": True,
             "ExtractChapterImagesDuringLibraryScan": True,
             "EnableRealtimeMonitor": True,
         }
@@ -1440,20 +1373,15 @@ class TestEmbyApplyFlagValues:
         assert results == {":EnableRealtimeMonitor": "error: the value must be true or false"}
         request.assert_not_called()
 
-    def test_emby_without_the_trickplay_key_is_not_given_one(self, emby):
-        targets = [{"flag": "ExtractTrickplayImagesDuringLibraryScan", "value": True, "library_ids": None}]
-        assert self._apply(emby, targets) == {}
-
 
 _GOOD_OPTIONS = {
-    "ExtractTrickplayImagesDuringLibraryScan": False,
     "ExtractChapterImagesDuringLibraryScan": False,
     "EnableRealtimeMonitor": True,
 }
 
 
-def _readiness_server(folders=None, *, triggers: int = 1, version: str = "4.8.0.0"):
-    """A fake ``_request`` answering the three reads a readiness check makes.
+def _readiness_server(folders=None, *, version: str = "4.10.3.0"):
+    """A fake ``_request`` answering the two reads a readiness check makes.
 
     Returns:
         ``(fake_request, unexpected)``. The probes catch every error, so a request the fake doesn't know can't fail
@@ -1461,15 +1389,7 @@ def _readiness_server(folders=None, *, triggers: int = 1, version: str = "4.8.0.
     """
     if folders is None:
         folders = [{"Name": "Movies", "ItemId": "m", "LibraryOptions": _GOOD_OPTIONS}]
-    task = {
-        "Name": "Generate Trickplay Images",
-        "Key": "RefreshTrickplayImages",
-        "Id": "sched-trickplay-id",
-        "Triggers": [{"Type": "DailyTrigger", "TimeOfDayTicks": 108_000_000_000}] * triggers,
-        "State": "Idle",
-        "Description": "Creates trickplay previews for videos.",
-    }
-    answers = {"/System/Info": {"Version": version}, "/Library/VirtualFolders": folders, "/ScheduledTasks": [task]}
+    answers = {"/System/Info": {"Version": version}, "/Library/VirtualFolders": folders}
     unexpected: list[tuple[str, str]] = []
 
     def fake_request(method, url, **kwargs):
@@ -1491,10 +1411,11 @@ class TestEmbyPreviewsReadiness:
 
         assert unexpected == []
         assert payload["vendor"] == "emby"
-        # Emby has no plugin, no server trickplay geometry — those sections MUST NOT appear.
+        # Emby previews need no plugin, no server-wide tile size and no scheduled task.
         section_ids = [s["id"] for s in payload["sections"]]
         assert "plugin" not in section_ids
         assert "server_options" not in section_ids
+        assert "scheduled_trickplay" not in section_ids
         # Must emit connection, version, library_settings, vendor_extraction.
         for required in ("connection", "version", "library_settings", "vendor_extraction"):
             assert required in section_ids
@@ -1519,7 +1440,6 @@ class TestEmbyPreviewsReadiness:
                 "Name": "Movies",
                 "ItemId": "m",
                 "LibraryOptions": {
-                    "ExtractTrickplayImagesDuringLibraryScan": False,
                     "ExtractChapterImagesDuringLibraryScan": False,
                     "EnableRealtimeMonitor": True,
                 },
@@ -1528,7 +1448,6 @@ class TestEmbyPreviewsReadiness:
                 "Name": "TV",
                 "ItemId": "t",
                 "LibraryOptions": {
-                    "ExtractTrickplayImagesDuringLibraryScan": False,
                     "ExtractChapterImagesDuringLibraryScan": False,
                     "EnableRealtimeMonitor": False,  # mis-set
                 },
@@ -1561,18 +1480,6 @@ class TestEmbyPreviewsReadiness:
             "library_ids": ["t"],
         }
 
-    def test_a_library_without_the_trickplay_setting_gets_no_row_about_it(self, emby):
-        options = {k: v for k, v in _GOOD_OPTIONS.items() if k != "ExtractTrickplayImagesDuringLibraryScan"}
-        folders = [{"Name": "Movies", "ItemId": "m", "LibraryOptions": options}]
-        fake_request, unexpected = _readiness_server(folders, version="4.7.14.0")
-        with patch.object(EmbyServer, "_request", side_effect=fake_request):
-            payload = emby.previews_readiness()
-
-        assert unexpected == []
-        section = next(s for s in payload["sections"] if s["id"] == "library_settings")
-        assert not [c["id"] for c in section["checks"] if "trickplay" in c["id"].lower()]
-        assert section["ok"] is True
-
     def test_skips_non_video_collection_types(self, emby):
         """Issue #237: music / musicvideos / photos / books / audiobooks
         libraries and the Collections folder (boxsets) must NOT appear in the readiness card. They don't have
@@ -1587,7 +1494,6 @@ class TestEmbyPreviewsReadiness:
         # filter runs before the per-flag check — a buggy implementation
         # that emits rows for non-video libraries would surface these.
         bad_options = {
-            "ExtractTrickplayImagesDuringLibraryScan": True,
             "ExtractChapterImagesDuringLibraryScan": True,
             "EnableRealtimeMonitor": False,
         }
@@ -1649,62 +1555,12 @@ class TestEmbyPreviewsReadiness:
         assert issues == [], f"check_settings_health must not surface issues for music libraries; got {issues}"
 
 
-class TestEmbyScheduledTrickplayReadiness:
-    """Emby has no Bridge-plugin equivalent — the daily Generate Trickplay
-    Images task is always the registration path for sidecar tiles this
-    app publishes. So the readiness check on Emby never offers a disable
-    button, and a disabled-no-triggers state is Critical (not Recommended
-    like on Jellyfin-with-plugin).
-    """
-
-    def test_with_triggers_is_informational_no_disable_action(self, emby):
-        """Pin the no-footgun contract: Emby NEVER offers a disable button
-        for this task because doing so silently breaks trickplay (no plugin
-        fallback path exists)."""
-        fake_request, unexpected = _readiness_server(triggers=1)
-        with patch.object(EmbyServer, "_request", side_effect=fake_request):
-            payload = emby.previews_readiness()
-
-        assert unexpected == []
-        sched = next(s for s in payload["sections"] if s["id"] == "scheduled_trickplay")
-        check = sched["checks"][0]
-        assert check["severity"] == "info"
-        assert check["ok"] is True
-        assert "disable" not in check["actions"], (
-            "Emby has no plugin path — disabling the scheduled task breaks trickplay. "
-            "The readiness card must NEVER offer that button."
-        )
-
-    def test_without_triggers_is_critical(self, emby):
-        """Disabled task on Emby = trickplay never works."""
-        fake_request, unexpected = _readiness_server(triggers=0)
-        with patch.object(EmbyServer, "_request", side_effect=fake_request):
-            payload = emby.previews_readiness()
-
-        assert unexpected == []
-        sched = next(s for s in payload["sections"] if s["id"] == "scheduled_trickplay")
-        check = sched["checks"][0]
-        assert check["severity"] == "critical"
-        assert check["ok"] is False
-        assert check["actions"]["enable"]["args"] == {"enabled": True}
-        # Explicit fix_action hint so the JS direction-picker doesn't
-        # rely on lucky truthiness of the descriptive ``recommended``
-        # string. The fix on Emby is always re-enable.
-        assert check["fix_action"] == "enable", (
-            f"Emby disabled-task row must declare fix_action='enable'; got {check.get('fix_action')!r}"
-        )
-        # The critical severity must bubble up to overall_ok so the badge
-        # shows the breakage prominently. Without this, a user could have
-        # trickplay totally broken and see a green Setup Health badge.
-        assert payload["overall_ok"] is False
-
-
 class TestEmbyApplyRecommended:
     def test_writes_only_misset_flags(self, emby):
         bad = {
-            "ExtractTrickplayImagesDuringLibraryScan": True,
-            "ExtractChapterImagesDuringLibraryScan": False,  # already correct
+            "ExtractChapterImagesDuringLibraryScan": True,
             "EnableRealtimeMonitor": False,
+            "SaveLocalMetadata": False,  # not one of the checked options
         }
         get_resp = MagicMock(
             json=MagicMock(return_value=[{"Name": "Movies", "ItemId": "1", "LibraryOptions": bad}]),
@@ -1719,15 +1575,14 @@ class TestEmbyApplyRecommended:
             results = emby.apply_recommended_settings()
 
         assert set(results.keys()) == {
-            "1:ExtractTrickplayImagesDuringLibraryScan",
+            "1:ExtractChapterImagesDuringLibraryScan",
             "1:EnableRealtimeMonitor",
         }
         assert all(v == "ok" for v in results.values())
         sent_options = next(c for c in req.call_args_list if c.args[0] == "POST").kwargs["json_body"]["LibraryOptions"]
-        assert sent_options["ExtractTrickplayImagesDuringLibraryScan"] is False
-        assert sent_options["EnableRealtimeMonitor"] is True
-        # Already-correct field stays at its original value.
         assert sent_options["ExtractChapterImagesDuringLibraryScan"] is False
+        assert sent_options["EnableRealtimeMonitor"] is True
+        assert sent_options["SaveLocalMetadata"] is False
 
 
 @pytest.mark.parametrize(
@@ -2324,7 +2179,7 @@ class TestEmbyMarkersReadiness:
 
 
 class TestSetVendorExtraction:
-    def test_skips_music_libraries_and_absent_trickplay_key(self, emby):
+    def test_skips_music_libraries(self, emby):
         folders = [
             {"ItemId": "m1", "Name": "Movies", "CollectionType": "movies", "LibraryOptions": {}},
             {"ItemId": "mu", "Name": "Music", "CollectionType": "music", "LibraryOptions": {}},
@@ -2341,11 +2196,8 @@ class TestSetVendorExtraction:
         assert posted["LibraryOptions"] == {"ExtractChapterImagesDuringLibraryScan": False}
 
     @pytest.mark.parametrize("extract", [False, True])
-    def test_only_the_named_libraries_get_both_flags(self, emby, extract):
-        options = {
-            "ExtractChapterImagesDuringLibraryScan": not extract,
-            "ExtractTrickplayImagesDuringLibraryScan": not extract,
-        }
+    def test_only_the_named_libraries_are_changed(self, emby, extract):
+        options = {"ExtractChapterImagesDuringLibraryScan": not extract}
         folders = [{"ItemId": i, "Name": i, "LibraryOptions": dict(options)} for i in ("m1", "m2")]
         get_resp = MagicMock()
         get_resp.json.return_value = folders
@@ -2354,10 +2206,7 @@ class TestSetVendorExtraction:
 
         assert req.call_args.kwargs["json_body"] == {
             "Id": "m2",
-            "LibraryOptions": {
-                "ExtractChapterImagesDuringLibraryScan": extract,
-                "ExtractTrickplayImagesDuringLibraryScan": extract,
-            },
+            "LibraryOptions": {"ExtractChapterImagesDuringLibraryScan": extract},
         }
 
 

@@ -74,11 +74,6 @@ class EmbyishHealthClient(EmbyApiClient):
         """``_FLAG_METADATA`` for one option; a vendor whose texts depend on the server's state resolves them here."""
         return self._FLAG_METADATA.get(flag, {})
 
-    def _flag_applies(self, flag: str, options: dict[str, Any]) -> bool:
-        """Whether a library with these options has ``flag`` at all."""
-        del flag, options
-        return True
-
     # ------------------------------------------------------------------
     # Reading
     # ------------------------------------------------------------------
@@ -117,7 +112,7 @@ class EmbyishHealthClient(EmbyApiClient):
             options = library_options(raw)
             for setting in recommended:
                 current = bool(options.get(setting.flag, False))
-                if current == setting.recommended or not self._flag_applies(setting.flag, options):
+                if current == setting.recommended:
                     continue
                 issues.append(
                     HealthCheckIssue(
@@ -157,9 +152,7 @@ class EmbyishHealthClient(EmbyApiClient):
         stopped = 0
         for _lib_id, raw in libraries.folders:
             options = library_options(raw)
-            stopped += all(
-                bool(options.get(flag, False)) == want for flag, want in flags if self._flag_applies(flag, options)
-            )
+            stopped += all(bool(options.get(flag, False)) == want for flag, want in flags)
         total = len(libraries.folders)
         return {
             "extracting_count": total - stopped,
@@ -187,8 +180,6 @@ class EmbyishHealthClient(EmbyApiClient):
         def edit(_lib_id: str, options: dict) -> list[str]:
             changed: list[str] = []
             for setting in recommended:
-                if not self._flag_applies(setting.flag, options):
-                    continue
                 if bool(options.get(setting.flag, False)) == setting.recommended:
                     continue
                 options[setting.flag] = setting.recommended
@@ -229,8 +220,6 @@ class EmbyishHealthClient(EmbyApiClient):
         def edit(lib_id: str, options: dict) -> list[str]:
             changed: list[str] = []
             for flag, rows in rows_by_flag.items():
-                if not self._flag_applies(flag, options):
-                    continue
                 for_this = next((r for r in rows if lib_id in (r.get("library_ids") or ())), None)
                 row = for_this or next((r for r in rows if r.get("library_ids") is None), None)
                 if row is None:
@@ -301,7 +290,6 @@ class EmbyishHealthClient(EmbyApiClient):
                 self._library_setting_check(lib_id, raw, setting)
                 for lib_id, raw in libraries.folders
                 for setting in recommended
-                if self._flag_applies(setting.flag, library_options(raw))
             ]
         return {
             "id": "library_settings",

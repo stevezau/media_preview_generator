@@ -87,7 +87,7 @@ class TestOverallOk:
 
 
 class TestPickupWithoutThePlugin:
-    RULE = "a library scan picks up a new or changed video's previews if scan-time extraction is on"
+    RULE = "a library scan picks up a new video's previews if scan-time extraction is on"
 
     @pytest.mark.parametrize("triggers", [0, 1])
     def test_the_plugin_row_and_the_task_row_state_the_same_rule(self, triggers):
@@ -120,7 +120,7 @@ def test_an_empty_library_selection_changes_nothing(vendor):
 
 @pytest.mark.parametrize(
     ("vendor", "plugin", "severity"),
-    [(EmbyServer, False, "critical"), (JellyfinServer, False, "critical"), (JellyfinServer, True, "recommended")],
+    [(JellyfinServer, False, "critical"), (JellyfinServer, True, "recommended")],
 )
 def test_a_task_list_that_cannot_be_read_is_a_failing_row(vendor, plugin, severity):
     payload = _readiness(_server(vendor), plugin=plugin, task_status=403)

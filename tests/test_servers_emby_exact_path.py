@@ -83,3 +83,37 @@ def test_an_exhaustive_search_that_fails_is_not_a_missing_file(emby):
         with pytest.raises(ItemLookupError, match="401"):
             emby.find_item_id(PATH)
         assert emby.resolve_remote_path_to_item_id(PATH) is None
+
+
+@pytest.mark.parametrize(
+    "share",
+    ["\\\\nas\\media\\Movies", "smb://nas/media/Movies"],
+    ids=["windows-share", "smb-url"],
+)
+def test_the_item_is_taken_when_emby_answers_with_the_librarys_shared_network_folder(emby, share):
+    """Emby 4.10 answers with the share's path once a library folder has one (seen on the test stack)."""
+    separator = "\\" if "\\" in share else "/"
+    stored = separator.join([share, "Café (2019)", "Café (2019).mkv"])
+    folders = [{"LibraryOptions": {"PathInfos": [{"Path": "/media/Movies", "NetworkPath": share}]}}]
+
+    def request(_method, path, **_kwargs):
+        if path == "/Library/VirtualFolders":
+            return MagicMock(status_code=200, **{"json.return_value": folders})
+        return _items({"Id": "77", "Path": stored})
+
+    with patch.object(emby, "_request", side_effect=request) as sent:
+        assert emby._uncached_resolve_remote_path_to_item_id(PATH) == "77"
+    assert [c.args[1] for c in sent.call_args_list] == ["/Items", "/Library/VirtualFolders"]
+
+
+def test_another_movie_in_a_shared_network_folder_is_not_taken(emby):
+    folders = [{"LibraryOptions": {"PathInfos": [{"Path": "/media/Movies", "NetworkPath": "//nas/Movies"}]}}]
+    other = {"Id": "1", "Path": "//nas/Movies/Alien (1979)/Alien (1979).mkv"}
+
+    def request(_method, path, **_kwargs):
+        if path == "/Library/VirtualFolders":
+            return MagicMock(status_code=200, **{"json.return_value": folders})
+        return _items(other)
+
+    with patch.object(emby, "_request", side_effect=request):
+        assert emby._uncached_resolve_remote_path_to_item_id(PATH) is None

@@ -1381,7 +1381,7 @@ def set_vendor_extraction(server_id: str):
 
     Behaviour per vendor:
       * Plex: flips ``enableBIFGeneration`` per library section.
-      * Emby: flips ``Extract*ImagesDuringLibraryScan`` per library.
+      * Emby: flips ``ExtractChapterImagesDuringLibraryScan`` per library.
       * Jellyfin: flips ``ExtractTrickplayImagesDuringLibraryScan`` AND
         ``SaveTrickplayWithMedia`` per library. Always KEEPS
         ``EnableTrickplayImageExtraction = True`` (that flag is
@@ -1776,7 +1776,7 @@ def set_plex_scheduled_jobs(server_id: str):
 @api.route("/servers/<server_id>/scheduled-trickplay", methods=["POST"])
 @setup_or_auth_required
 def set_scheduled_trickplay(server_id: str):
-    """Toggle the Emby/Jellyfin scheduled trickplay task.
+    """Toggle Jellyfin's scheduled trickplay task.
 
     Body: ``{"enabled": bool}``.
 
