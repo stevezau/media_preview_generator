@@ -3429,7 +3429,7 @@ def generate_bif(
             immediately before replacement. Raising preserves the old BIF.
 
     Raises:
-        PermissionError: If permission denied accessing files or directories
+        OSError: A file or folder couldn't be read or written; the publisher says which mount to change.
         ValueError: ``images_path`` holds no thumbnails; nothing is written and the old BIF is kept.
 
     """
@@ -3447,20 +3447,8 @@ def generate_bif(
     # short BIF where Plex/Emby read it.
     _remove_leftover_temps(bif_filename)
     tmp_filename = f"{_bif_temp_path(bif_filename).removesuffix('.bif-tmp')}.{uuid.uuid4().hex}.bif-tmp"
-    try:
-        # Exclusive creation retains normal 0666/umask permissions.
-        f = open(tmp_filename, "xb")
-    except OSError as e:
-        if e.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
-            logger.error(
-                "Can't write the preview file {} ({}). The user running this app needs write access to {}. In "
-                "Docker, check that it is mounted read-write and PUID/PGID match the folder's owner. "
-                "The file is skipped. " + JOB_CONTINUES,
-                bif_filename,
-                e.strerror or e,
-                os.path.dirname(bif_filename),
-            )
-        raise
+    # Exclusive creation retains normal 0666/umask permissions.
+    f = open(tmp_filename, "xb")
 
     try:
         with f:

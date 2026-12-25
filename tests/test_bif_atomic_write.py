@@ -424,25 +424,7 @@ class TestPublication:
 
 
 class TestRefusedByTheFileSystem:
-    """One line per cause, naming no media server: Emby sidecars are packed here too."""
-
-    @pytest.mark.parametrize("code", [errno.EACCES, errno.EPERM, errno.EROFS])
-    def test_an_output_folder_that_refuses_the_write_names_the_mount(self, tmp_path, config, loguru_caplog, code):
-        frames = _frames(tmp_path / "frames", 2)
-        real_open = builtins.open
-
-        def refusing_open(path, mode="r", *args, **kwargs):
-            if str(path).endswith(".bif-tmp"):
-                raise OSError(code, os.strerror(code), str(path))
-            return real_open(path, mode, *args, **kwargs)
-
-        with patch("builtins.open", refusing_open), pytest.raises(OSError):
-            generate_bif(str(tmp_path / "out.bif"), frames, config)
-
-        (line,) = [r.message for r in loguru_caplog.records if r.levelname == "ERROR"]
-        assert "mounted read-write" in line
-        assert os.strerror(code) in line
-        assert "Plex" not in line
+    """One line per cause. A refused write is the publisher's to report: it knows whose folder it is."""
 
     @pytest.mark.parametrize("call", ["listdir", "stat", "open"])
     def test_a_thumbnail_that_cant_be_read_is_said_once(self, tmp_path, config, loguru_caplog, call):

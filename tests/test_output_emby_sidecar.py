@@ -251,10 +251,12 @@ class TestPublishWriteDenied:
         exc, messages = self._publish_with_open_error(tmp_path, monkeypatch, errno.EACCES)
 
         assert exc.errno == errno.EACCES
-        hint = next((m for m in messages if "Emby preview next to the video" in m), None)
-        assert hint is not None, f"no Emby permission hint logged: {messages}"
+        # One line, and nothing about another server's folder.
+        (hint,) = messages
+        assert "Emby preview next to the video" in hint
         assert "permission denied" in hint
         assert "read-write" in hint
+        assert "Plex" not in hint
 
     def test_logs_no_mount_hint_when_error_is_unrelated(self, tmp_path, monkeypatch):
         exc, messages = self._publish_with_open_error(tmp_path, monkeypatch, errno.ENOSPC)
