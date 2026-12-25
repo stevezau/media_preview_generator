@@ -8,9 +8,11 @@ or cleared.
 """
 
 import os
+import sqlite3
+import threading
 import time
 from datetime import UTC, datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -771,66 +773,6 @@ class TestPublishersAttribution:
         assert job.publishers == []
         assert job.to_dict()["publishers"] == []
 
-    def test_append_publishers_persists_through_restart(self, config_dir):
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
-        job = jm.create_job(library_name="X")
-
-        rows = [
-            {
-                "server_id": "p1",
-                "server_name": "Plex Home",
-                "server_type": "plex",
-                "adapter_name": "plex_bundle",
-                "status": "published",
-                "message": "",
-                "canonical_path": "/data/movies/Foo.mkv",
-            },
-            {
-                "server_id": "e1",
-                "server_name": "Emby Den",
-                "server_type": "emby",
-                "adapter_name": "emby_sidecar",
-                "status": "failed",
-                "message": "sidecar dir not writable",
-                "canonical_path": "/data/movies/Foo.mkv",
-            },
-        ]
-        jm.append_publishers(job.id, rows)
-
-        # Same in-memory state.
-        assert len(jm.get_job(job.id).publishers) == 2
-        assert jm.get_job(job.id).publishers[1]["status"] == "failed"
-
-        # Round-trip through disk via a fresh JobManager.
-        jm2 = JobManager(config_dir=config_dir)
-        revived = jm2.get_job(job.id)
-        assert revived is not None
-        assert len(revived.publishers) == 2
-        assert revived.publishers[0]["server_name"] == "Plex Home"
-        assert revived.publishers[1]["message"] == "sidecar dir not writable"
-
-    def test_append_publishers_noop_when_unknown_job(self, config_dir):
-        """append_publishers must silently no-op for an unknown job id and
-        not insert a phantom row. A regression that "creates the job on
-        first publish" would corrupt the dashboard's job count + leave
-        zombie rows in the jobs.db; assert that didn't happen."""
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
-        before = len(jm.get_all_jobs())
-
-        jm.append_publishers("missing-id", [{"server_id": "x"}])
-
-        assert len(jm.get_all_jobs()) == before, "append_publishers created a phantom job for an unknown id"
-        assert jm.get_job("missing-id") is None
-
-    def test_append_publishers_noop_when_rows_empty(self, config_dir):
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
-        job = jm.create_job(library_name="X")
-        jm.append_publishers(job.id, [])
-        assert jm.get_job(job.id).publishers == []
-
     def test_set_publishers_replaces_existing_rows(self, config_dir):
         """set_publishers overwrites (replace), not appends. The
         dispatcher rebuilds a per-server aggregate every task and
@@ -1550,7 +1492,7 @@ class TestSecretsAreMaskedWhereJobTextIsStored:
         jm.add_log(job.id, f"WARNING - {self.LEAK}")
 
         (line,) = jm.get_logs(job.id)
-        assert line.endswith(f"WARNING - {self.MASKED}") and "s3cr3t" not in str(list(jm._job_logs[job.id]))
+        assert line.endswith(f"WARNING - {self.MASKED}")
 
     @pytest.mark.parametrize("where", ["reason", "reason-from-server-message", "server-message"])
     def test_a_files_panel_row(self, config_dir, where):
@@ -1929,3 +1871,280 @@ class TestJobLogSink:
         started = time.monotonic()
         sink.wait_for_queued()
         assert time.monotonic() - started < 1
+
+
+@pytest.fixture
+def records():
+    """Every loguru record emitted during the test, as (level, message) pairs."""
+    from loguru import logger
+
+    seen: list[tuple[str, str]] = []
+    handler = logger.add(lambda m: seen.append((m.record["level"].name, m.record["message"])), level="DEBUG")
+    yield seen
+    logger.remove(handler)
+
+
+def _warnings(records, text):
+    return [message for level, message in records if level == "WARNING" and text in message]
+
+
+class TestHistoryCleanUpSurvivesABadSetting:
+    @staticmethod
+    def _keep_days(value):
+        return patch(
+            "media_preview_generator.web.settings_manager.get_settings_manager",
+            return_value=MagicMock(get=lambda key, default=None: value if key == "job_history_days" else default),
+        )
+
+    @pytest.mark.parametrize("days", [999_999, 10**9, 0, -5])
+    def test_the_app_starts_and_keeps_a_job_that_just_finished(self, config_dir, days):
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="Movies")
+        jm.complete_job(job.id)
+        jm.close()
+
+        with self._keep_days(days):
+            restarted = JobManager(config_dir=config_dir)
+
+        assert restarted.get_job(job.id) is not None
+
+    def test_a_clean_up_that_fails_is_warned_once_and_the_next_one_is_still_scheduled(
+        self, config_dir, monkeypatch, records
+    ):
+        jm = JobManager(config_dir=config_dir)
+
+        def fail():
+            raise RuntimeError("disk gone")
+
+        monkeypatch.setattr(jm, "_enforce_log_retention", fail)
+        first = jm._retention_timer
+        jm._retention_tick()
+        jm._retention_tick()
+
+        assert len(_warnings(records, "disk gone")) == 1
+        assert jm._retention_timer is not None and jm._retention_timer is not first
+        jm.close()
+
+    def test_a_failing_clean_up_does_not_stop_the_start(self, config_dir, monkeypatch, records):
+        def fail(self):
+            raise RuntimeError("ledger folder unreadable")
+
+        monkeypatch.setattr(JobManager, "_enforce_log_retention", fail)
+
+        jm = JobManager(config_dir=config_dir)
+
+        assert _warnings(records, "ledger folder unreadable")
+        jm.close()
+
+    def test_a_heartbeat_that_fails_is_warned_and_runs_again(self, config_dir, monkeypatch, records):
+        jm = JobManager(config_dir=config_dir)
+
+        def fail():
+            raise RuntimeError("clock broke")
+
+        monkeypatch.setattr(jm, "write_liveness", fail)
+        first = jm._activity_timer
+
+        jm._activity_tick()
+
+        assert _warnings(records, "clock broke")
+        assert jm._activity_timer is not None and jm._activity_timer is not first
+        jm.close()
+
+
+class TestUnreadableSavedJobs:
+    def test_a_row_with_an_unknown_status_is_skipped_and_keeps_its_files(self, config_dir, records):
+        jm = JobManager(config_dir=config_dir)
+        good = jm.create_job(library_name="Good")
+        bad = jm.create_job(library_name="Bad")
+        jm.add_log(bad.id, "INFO - kept")
+        jm.record_file_result(bad.id, "/data/a.mkv", "generated")
+        jm.close()
+        with sqlite3.connect(os.path.join(config_dir, "jobs.db")) as conn:
+            conn.execute("UPDATE jobs SET status = 'parked' WHERE id = ?", (bad.id,))
+
+        restarted = JobManager(config_dir=config_dir)
+
+        assert [job.id for job in restarted.get_all_jobs()] == [good.id]
+        assert _warnings(records, bad.id)
+        assert os.path.isfile(os.path.join(config_dir, "logs", "jobs", f"{bad.id}.log"))
+        assert os.path.isfile(os.path.join(config_dir, "logs", "job_file_results", f"{bad.id}.jsonl"))
+        with sqlite3.connect(os.path.join(config_dir, "jobs.db")) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 2
+
+    @pytest.mark.parametrize(
+        ("content", "imported"),
+        [
+            (b"[]", 0),
+            (b'{"jobs": null}', 0),
+            (b'{"jobs": ["x", {"id": "kept", "status": "completed"}]}', 1),
+            (b"\xff\xfe\x00", 0),
+        ],
+        ids=["a-list", "no-job-list", "a-text-entry", "binary"],
+    )
+    def test_an_odd_legacy_jobs_file_does_not_stop_the_start(self, config_dir, content, imported):
+        os.makedirs(config_dir)
+        with open(os.path.join(config_dir, "jobs.json"), "wb") as fh:
+            fh.write(content)
+
+        jm = JobManager(config_dir=config_dir)
+
+        assert len(jm.get_all_jobs()) == imported
+
+
+class TestJobLogLines:
+    def test_lines_the_file_takes_are_not_also_held_in_memory(self, config_dir):
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="X")
+
+        jm.add_log(job.id, "INFO - on disk")
+
+        assert job.id not in jm._job_logs
+
+    def test_lines_the_file_cannot_take_are_still_shown(self, config_dir):
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="X")
+        os.makedirs(os.path.join(config_dir, "logs", "jobs", f"{job.id}.log"))
+
+        jm.add_log(job.id, "INFO - in memory")
+
+        assert [line.split("] ", 1)[1] for line in jm.get_logs(job.id)] == ["INFO - in memory"]
+
+    def test_a_file_name_that_is_not_utf8_is_logged_and_can_be_the_error(self, config_dir):
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="X")
+
+        jm.add_log(job.id, "ERROR - failed: caf\udce9.mkv")
+        jm.complete_job(job.id, error="failed: caf\udce9.mkv")
+
+        assert jm.get_logs(job.id)[-1].endswith("ERROR - failed: caf\\udce9.mkv")
+        restarted = JobManager(config_dir=config_dir)
+        assert restarted.get_job(job.id).error == "failed: caf\\udce9.mkv"
+
+    def test_a_bad_byte_in_a_log_file_does_not_stop_it_being_read(self, config_dir):
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="X")
+        with open(os.path.join(config_dir, "logs", "jobs", f"{job.id}.log"), "wb") as fh:
+            fh.write(b"caf\xe9\n")
+
+        assert jm.get_logs(job.id) == ["caf\ufffd"]
+        assert jm.get_logs_paginated(job.id)["lines"] == ["caf\ufffd"]
+
+    @pytest.mark.parametrize("retried", [False, True], ids=["plain-job", "retried-job"])
+    def test_a_finished_job_with_no_log_file_says_it_was_cleared(self, config_dir, retried):
+        jm = JobManager(config_dir=config_dir)
+        config = {"is_retry_chain": True, "is_retry": True} if retried else {}
+        job = jm.create_job(library_name="X", config=config)
+        jm.complete_job(job.id)
+
+        assert jm.get_logs(job.id) == [LOG_RETENTION_CLEARED_MESSAGE]
+        assert jm.get_logs(job.id, last_n=5) == [LOG_RETENTION_CLEARED_MESSAGE]
+        # The job window probes with offset=0 and limit=0, and reads the notice from that answer.
+        assert jm.get_logs_paginated(job.id, offset=0, limit=0) == {
+            "lines": [LOG_RETENTION_CLEARED_MESSAGE],
+            "total_lines": 1,
+            "offset": 0,
+        }
+
+    def test_an_unfinished_job_with_no_log_file_has_an_empty_log(self, config_dir):
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="X", config={"is_retry_chain": True})
+
+        assert jm.get_logs(job.id) == []
+        assert jm.get_logs_paginated(job.id) == {"lines": [], "total_lines": 0, "offset": 0}
+
+
+class TestRemovingAJob:
+    def test_a_job_waiting_for_a_slot_stops_waiting_when_it_is_deleted(self, config_dir):
+        from media_preview_generator.web.job_gate import STARTUP_SLOTS, JobGate
+
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="X")
+        gate = JobGate()
+        for _ in range(STARTUP_SLOTS):
+            assert gate.acquire(2, lambda: False)
+        admitted: list[bool] = []
+        waiter = threading.Thread(
+            target=lambda: admitted.append(gate.acquire(2, lambda: jm.is_cancellation_requested(job.id))),
+            daemon=True,
+        )
+        waiter.start()
+
+        assert jm.delete_job(job.id)
+        waiter.join(timeout=10)
+
+        assert admitted == [False]
+
+    @pytest.mark.parametrize("removal", ["delete", "clear", "retention"])
+    def test_nothing_about_a_removed_job_stays_in_memory(self, config_dir, removal):
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="X")
+        jm.request_pause(job.id)
+        jm.request_cancellation(job.id)
+        job.status = JobStatus.COMPLETED
+        job.completed_at = (datetime.now(UTC) - timedelta(days=400)).isoformat()
+
+        if removal == "delete":
+            jm.delete_job(job.id)
+        elif removal == "clear":
+            jm.clear_completed_jobs()
+        else:
+            with jm._lock:
+                jm._enforce_log_retention()
+
+        assert jm.get_job(job.id) is None
+        assert job.id not in jm._pause_flags
+        assert job.id not in jm._cancellation_flags
+
+    def test_cancelling_a_retried_job_releases_its_retrys_worker_pool(self, config_dir):
+        jm = JobManager(config_dir=config_dir)
+        head = jm.create_job(library_name="X", config={"is_retry_chain": True})
+        retry = jm.create_job(library_name="X", config={"is_retry": True, "parent_job_id": head.id})
+        jm.set_active_worker_pool(retry.id, object())
+
+        jm.cancel_job(head.id)
+
+        assert jm.get_job(retry.id).status is JobStatus.CANCELLED
+        assert jm.get_active_worker_pool(retry.id) is None
+
+
+class TestJobsDatabaseColumnsAddedLater:
+    @staticmethod
+    def _database_without_them(config_dir):
+        os.makedirs(config_dir)
+        path = os.path.join(config_dir, "jobs.db")
+        with sqlite3.connect(path) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute(
+                "CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at TEXT NOT NULL, "
+                "started_at TEXT, completed_at TEXT, library_id TEXT, library_name TEXT, server_id TEXT, "
+                "server_name TEXT, server_type TEXT, priority INTEGER NOT NULL DEFAULT 2, "
+                "paused INTEGER NOT NULL DEFAULT 0, error TEXT, progress_json TEXT NOT NULL DEFAULT '{}', "
+                "config_json TEXT NOT NULL DEFAULT '{}', publishers_json TEXT NOT NULL DEFAULT '[]')"
+            )
+        return path
+
+    def test_both_are_added_and_a_job_can_be_saved(self, config_dir):
+        self._database_without_them(config_dir)
+
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="X", parent_schedule_id="s1")
+        jm.close()
+
+        saved = JobManager(config_dir=config_dir).get_job(job.id)
+        assert (saved.parent_schedule_id, saved.kind) == ("s1", "previews")
+
+    def test_a_database_that_is_locked_while_they_are_added_is_reported(self, config_dir, monkeypatch, records):
+        path = self._database_without_them(config_dir)
+        real_connect = sqlite3.connect
+        monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: real_connect(*a, **{**kw, "timeout": 0.1}))
+        holder = real_connect(path, isolation_level=None)
+        holder.execute("BEGIN IMMEDIATE")
+
+        try:
+            jm = JobManager(config_dir=config_dir)
+        finally:
+            holder.close()
+
+        assert jm._storage is None
+        assert [message for level, message in records if level == "ERROR" and "locked" in message]

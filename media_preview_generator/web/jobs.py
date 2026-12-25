@@ -3,12 +3,9 @@
 Provides JobManager class for tracking job state, emitting SocketIO events,
 and persisting job data to disk via SQLite.
 
-Storage moved from jobs.json (per-write whole-file rewrite, schema-fragile)
-to jobs.db (per-row upserts, schema-stable) — see ``JobStorage``
-below. Free-form fields (progress, config, publishers) stay as JSON blobs
-inside their columns so adding a new field there is a no-op at the schema
-level. The first start of the new code imports any existing jobs.json then
-renames it ``jobs.json.imported.bak``.
+Each job is one row of jobs.db (see ``JobStorage``). Free-form fields (progress, config, publishers) are JSON
+blobs inside their columns, so adding a field there needs no schema change. A jobs.json left by an older install is
+imported once and renamed ``jobs.json.imported.bak``.
 """
 
 import json
@@ -170,10 +167,8 @@ def chain_waiting_progress(job: "Job") -> dict | None:
     label = f"Waiting for {attempt}"
     eta = job.progress.retry_eta
     if eta:
-        try:
-            remaining = int((datetime.fromisoformat(eta) - datetime.now(UTC)).total_seconds())
-        except (TypeError, ValueError):
-            remaining = 0
+        due = _parse_utc(eta)
+        remaining = int((due - datetime.now(UTC)).total_seconds()) if due else 0
         if remaining > 0:
             label += f" · starts in {_short_duration(remaining)}"
     return {**job.progress.to_dict(), "percent": 0, "current_item": label}
@@ -195,6 +190,14 @@ LIVENESS_FILE = "last_alive"
 # open Jobs page (which then reloads the whole list) that often took CPU from the scan itself. Progress events carry
 # the live counts, and finishing, cancelling, parking or stopping the app saves the last ones.
 PUBLISHERS_SAVE_INTERVAL_S = 1.0
+# The most days of history that is honoured (100 years). A larger stored value would put the retention cut-off before
+# the first date Python can represent.
+MAX_JOB_HISTORY_DAYS = 36500
+
+
+def _storable_text(text: str) -> str:
+    """``text`` with anything UTF-8 can't hold (a file name's undecodable bytes) written as ``\\udcxx`` escapes."""
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def _now() -> datetime:
@@ -222,66 +225,6 @@ def _due_time(config: dict | None) -> datetime | None:
     cfg = config or {}
     times = [when for key in ("retry_not_before", "scheduled_at") if (when := _parse_utc(cfg.get(key)))]
     return max(times, default=None)
-
-
-def _synthesize_retry_chain_log_lines(job: "Job") -> list[str]:
-    """Render a retry-chain Job's state as readable log-style lines.
-
-    Retry-chain rows (``config["is_retry_chain"]``) are the parent
-    rollup for the headless retry queue — they don't run themselves.
-    Each firing inside the chain spawns a real per-attempt Job (UUID
-    in ``config["child_job_ids"]``) that writes its own properly-
-    levelled log file, so the user has somewhere with INFO/WARNING
-    colour-coded lines to drill into.
-
-    The lines below are prefixed with ``INFO -`` / ``WARNING -`` so
-    ``colorizeLogLine`` in ``job_modal.js`` paints them the same teal
-    /amber as every other Job log — without prefixes the chain row's
-    log was the one un-coloured surface in the dashboard.
-    """
-
-    def _ts(iso_value: str | None) -> str:
-        if not iso_value:
-            return "--:--:--"
-        try:
-            return log_clock(datetime.fromisoformat(iso_value))
-        except (TypeError, ValueError):
-            return "--:--:--"
-
-    cfg = job.config or {}
-    started_at = cfg.get("retry_started_at") or job.created_at
-    started_ts = _ts(started_at)
-    basename = cfg.get("retry_basename") or job.library_name or "(unknown)"
-    canonical = cfg.get("retry_chain_for") or "(unknown)"
-    attempt = cfg.get("retry_attempt", 0)
-    max_attempts = cfg.get("retry_max_attempts", 0)
-    last_outcome = cfg.get("last_outcome") or "(unknown)"
-    status_text = job.status.value if hasattr(job.status, "value") else job.status
-
-    lines = [
-        f"[{started_ts}] INFO - Retry-chain summary row for '{basename}'.",
-        f"[{started_ts}] INFO - Each attempt below is its own job with its own log "
-        "(open it from the Dashboard for line-by-line dispatch output).",
-        f"[{started_ts}] INFO - Source path: {canonical}",
-        f"[{started_ts}] INFO - Chain status: {status_text}",
-        f"[{started_ts}] INFO - Attempt: {attempt} of {max_attempts}",
-        f"[{started_ts}] INFO - Last outcome: {last_outcome}",
-    ]
-
-    child_ids = list(cfg.get("child_job_ids") or [])
-    if child_ids:
-        lines.append(f"[{started_ts}] INFO - Per-attempt job IDs (newest last): " + ", ".join(child_ids))
-    else:
-        lines.append(
-            f"[{started_ts}] INFO - No per-attempt jobs recorded yet: the first firing will spawn one and link it here."
-        )
-
-    if job.progress and job.progress.retry_eta:
-        eta_ts = _ts(job.progress.retry_eta)
-        lines.append(f"[{started_ts}] INFO - Next attempt scheduled at: {eta_ts}")
-    if job.error:
-        lines.append(f"[{started_ts}] WARNING - Reason: {job.error}")
-    return lines
 
 
 # Sentinel for update_progress kwargs that need to distinguish
@@ -350,6 +293,10 @@ class JobStatus(str, Enum):
     CANCELLED = "cancelled"
 
 
+# The statuses a job ends in.
+TERMINAL_STATUSES: frozenset[JobStatus] = frozenset({JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED})
+
+
 def is_user_visible_job(job: "Job") -> bool:
     """Whether a Job should appear in user-facing surfaces (queue, KPI tile).
 
@@ -380,10 +327,9 @@ def _retry_parent_id_of(job: "Job") -> str | None:
 def _retry_child_ids_of(parent_id: str, jobs: "dict[str, Job]") -> list[str]:
     """IDs of every retry child belonging to ``parent_id``.
 
-    Walks both flag families so legacy rows from before the 2026-05-13 retry
-    refactor still cascade: post-refactor children carry ``is_retry=True`` +
-    ``parent_job_id``; legacy children carry ``is_retry_attempt=True`` +
-    ``parent_chain_id``. Caller must hold the JobManager lock.
+    Walks both flag families, so rows an older version saved cascade too: retries carry ``is_retry=True`` +
+    ``parent_job_id``, older ones ``is_retry_attempt=True`` + ``parent_chain_id``. Caller must hold the
+    JobManager lock.
     """
     out: list[str] = []
     for jid, j in jobs.items():
@@ -518,7 +464,7 @@ class Job:
     server_type: str | None = None  # plex / emby / jellyfin
     # Per-publisher outcomes from the multi-server dispatcher. Each entry:
     # {server_id, server_name, server_type, adapter_name, status, message,
-    #  canonical_path}. Persists in jobs.json so historical jobs keep their
+    #  canonical_path}. Persists in jobs.db so historical jobs keep their
     # publisher breakdown across restarts. Empty list for legacy jobs.
     publishers: list[dict] = field(default_factory=list)
     progress: JobProgress = field(default_factory=JobProgress)
@@ -585,12 +531,14 @@ class JobStorage:
     multi-process write contention). Free-form data — JobProgress, the
     per-job config dict, the publishers list — lives in JSON-text columns
     so adding a field inside any of those structures is a no-op at the
-    schema level. That's the whole point of moving off jobs.json: schema
-    drift on those fields can never wipe history again.
-
-    Columns we *do* break out are the ones the UI / API filter or sort
-    on (status, created_at, server_id) so the common queries hit indexes.
+    schema level, and schema drift on those fields can't wipe history.
     """
+
+    # Columns added after the table's first release.
+    _ADDED_COLUMNS = {
+        "parent_schedule_id": "TEXT NOT NULL DEFAULT ''",
+        "kind": "TEXT NOT NULL DEFAULT 'previews'",
+    }
 
     _SCHEMA_SQL = (
         """
@@ -626,17 +574,24 @@ class JobStorage:
         # check_same_thread=False so worker threads can persist progress
         # without going through the main thread; isolation_level=None puts
         # us in autocommit mode (we want every UPSERT durable immediately).
-        self._conn = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
-        self._conn.row_factory = sqlite3.Row
-        # WAL: concurrent reads + a single writer with no fsync stalls on
-        # every commit. Safe with one gunicorn worker (project default).
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA synchronous=NORMAL")
+        # 30 s busy timeout, as the other stores use: a start must wait out another connection's write.
+        self._conn = sqlite3.connect(db_path, timeout=30, check_same_thread=False, isolation_level=None)
         self._lock = threading.RLock()
-        for stmt in self._SCHEMA_SQL:
-            self._conn.execute(stmt)
-        self._migrate_schema()
-        ensure_incremental_autovacuum(self._conn, "Jobs DB")
+        # Ids of rows the last all_jobs() couldn't decode. Their rows and files are left alone.
+        self.unreadable_ids: set[str] = set()
+        try:
+            self._conn.row_factory = sqlite3.Row
+            # WAL: concurrent reads + a single writer with no fsync stalls on
+            # every commit. Safe with one gunicorn worker (project default).
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+            for stmt in self._SCHEMA_SQL:
+                self._conn.execute(stmt)
+            self._migrate_schema()
+            ensure_incremental_autovacuum(self._conn, "Jobs DB")
+        except BaseException:
+            self._conn.close()
+            raise
 
     def reclaim_space(self) -> None:
         """Shrink the file after bulk deletes, serialised with every other use of the shared connection."""
@@ -644,27 +599,17 @@ class JobStorage:
             reclaim_space(self._conn, "Jobs DB")
 
     def _migrate_schema(self) -> None:
-        """One-shot ALTER TABLE migrations for columns added after launch.
+        """Add the columns an older jobs.db lacks, and the index on one of them.
 
-        SQLite's ALTER TABLE ADD COLUMN is idempotent only via try/except
-        (no IF NOT EXISTS). Each statement is independently best-effort —
-        a duplicate-column OperationalError on ALTER just means the
-        column is already there from a prior run, and the index creation
-        is IF NOT EXISTS so it's safe to run on every startup.
+        Raises:
+            sqlite3.Error: The database couldn't be changed (locked, full or read-only).
         """
         with self._lock:
-            try:
-                self._conn.execute("ALTER TABLE jobs ADD COLUMN parent_schedule_id TEXT NOT NULL DEFAULT ''")
-            except sqlite3.OperationalError:
-                pass
-            try:
-                self._conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_parent_schedule_id ON jobs(parent_schedule_id)")
-            except sqlite3.OperationalError:
-                pass
-            try:
-                self._conn.execute("ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'previews'")
-            except sqlite3.OperationalError:
-                pass
+            present = {row["name"] for row in self._conn.execute("PRAGMA table_info(jobs)")}
+            for name, definition in self._ADDED_COLUMNS.items():
+                if name not in present:
+                    self._conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_parent_schedule_id ON jobs(parent_schedule_id)")
 
     def upsert(self, job: "Job") -> None:
         d = job.to_dict()
@@ -733,9 +678,24 @@ class JobStorage:
             )
 
     def all_jobs(self) -> list["Job"]:
+        """Every job that can be read, oldest first; the ids of the others are left in ``unreadable_ids``."""
         with self._lock:
             rows = self._conn.execute("SELECT * FROM jobs ORDER BY created_at ASC").fetchall()
-        return [self._row_to_job(r) for r in rows]
+        jobs: list[Job] = []
+        self.unreadable_ids = set()
+        for row in rows:
+            try:
+                jobs.append(self._row_to_job(row))
+            except (TypeError, ValueError, KeyError) as exc:
+                self.unreadable_ids.add(row["id"])
+                logger.warning(
+                    "Couldn't read saved job {}: {}: {}. It is not shown, and it is left in {}.",
+                    row["id"],
+                    type(exc).__name__,
+                    exc,
+                    self.db_path,
+                )
+        return jobs
 
     def original_job_times(self) -> dict[str, str]:
         """Read each job's creation time without loading its full config.
@@ -869,7 +829,7 @@ class JobManager:
         self._pending_events_lock = threading.Lock()
         self._event_sender_running = False
 
-        # Job logs storage (in-memory for running jobs, plus file-backed under _job_logs_dir)
+        # Job log lines go to files under _job_logs_dir; here are the ones a file couldn't take.
         self._job_logs: dict[str, deque] = {}
         self._max_log_lines = 500
 
@@ -914,6 +874,10 @@ class JobManager:
 
         # Set when the saved jobs could not be read: an empty job list then says nothing about which logs are orphans.
         self._jobs_load_failed = False
+        # Saved jobs this build couldn't read: not loaded, but their logs and results are not orphans either.
+        self._unreadable_job_ids: set[str] = set()
+        # The last failure of each piece of background work, so a repeating one is warned about once.
+        self._background_failures: dict[str, str] = {}
 
         # When the previous run last wrote its liveness file; read before this run's first write.
         self.previous_alive_at: datetime | None = self._read_liveness()
@@ -928,7 +892,6 @@ class JobManager:
         try:
             os.makedirs(self._job_logs_dir, exist_ok=True)
             os.makedirs(self._job_file_results_dir, exist_ok=True)
-            self._enforce_log_retention()
         except OSError as e:
             logger.warning(
                 "Could not create the job-logs directory at {} ({}: {}). "
@@ -939,6 +902,8 @@ class JobManager:
                 type(e).__name__,
                 e,
             )
+        with self._lock:
+            self._run_guarded("clean up old jobs", self._enforce_log_retention)
         self._start_retention_timer()
         self._start_activity_timer()
 
@@ -949,9 +914,8 @@ class JobManager:
     def _load_jobs(self) -> None:
         """Open the SQLite store, import any legacy jobs.json once, hydrate cache.
 
-        Mirrors the prior JSON loader's behaviour: any RUNNING job from the
-        previous process becomes FAILED with a clear error, and PENDING jobs
-        join self._interrupted_jobs so the app can offer to revive them.
+        Any RUNNING job from the previous process becomes FAILED with a clear error, and PENDING jobs join
+        self._interrupted_jobs so the app can offer to revive them.
         """
         try:
             self._storage = JobStorage(self.jobs_db_path)
@@ -982,26 +946,12 @@ class JobManager:
             )
             self._jobs_load_failed = True
             return
+        self._unreadable_job_ids = set(self._storage.unreadable_ids)
 
         needs_resave: list[Job] = []
         retry_interrupted_count = 0
-        legacy_retry_ids: list[str] = []
         boot_time = _now()
         for job in stored_jobs:
-            # Legacy ``retry-<sha256(path)[:16]>`` rows are obsolete after
-            # the chain rewrite (the chain is now the originating
-            # dispatch's UUID — no separate row). Drop them at load AND
-            # remove from the SQLite store so the next graceful exit
-            # doesn't re-write them. Per-attempt rows whose
-            # ``parent_chain_id`` pointed at one of these legacy
-            # chains are also orphans — their parent is gone — but we
-            # keep them for log-history purposes (their .log files are
-            # still on disk; the dropdown won't surface them but
-            # direct ID URLs still work).
-            if job.id.startswith("retry-"):
-                legacy_retry_ids.append(job.id)
-                continue
-
             self._note_saved_activity(job)
             if job.status == JobStatus.RUNNING:
                 # Older releases had no heartbeat. Only this job's pre-existing
@@ -1016,16 +966,8 @@ class JobManager:
                     except OSError:
                         pass
 
-            # Chain Jobs (originating dispatch with is_retry_chain=True)
-            # in PENDING/RUNNING get RECOVERED for resume rather than
-            # failed. The retry children that drive the chain are real
-            # Jobs revived by the generic requeue path; this list lets
-            # the app's boot-phase reconciler check whether each chain
-            # has a living child or needs to be marked FAILED. Pre-fix
-            # this branch marked chains FAILED with a "re-trigger the
-            # source webhook to resume" error; that was hostile UX
-            # (DEV_RELOAD reload nuked in-flight chains for no
-            # controllable reason).
+            # A retry chain's head in PENDING/RUNNING is kept for resume, not failed: its retries are real jobs the
+            # requeue path revives, and the boot reconciler fails a head that has none left.
             if job.config.get("is_retry_chain") and job.status in (JobStatus.PENDING, JobStatus.RUNNING):
                 if job.status == JobStatus.RUNNING:
                     # RUNNING means a retry child was mid-dispatch when
@@ -1063,7 +1005,7 @@ class JobManager:
                 self._jobs[job.id] = job
                 continue
             # Mark any "running" jobs as failed on startup (interrupted by
-            # restart/crash). Same policy as the legacy JSON loader had.
+            # restart/crash).
             if job.status == JobStatus.RUNNING:
                 logger.warning(
                     "Job {} was still running when the app last shut down: marking it as failed. "
@@ -1096,23 +1038,6 @@ class JobManager:
         for job in needs_resave:
             self._persist_job(job)
 
-        # Clean up legacy retry-<hash> rows from disk. After the chain
-        # rewrite (commit replacing this comment), the chain identity
-        # IS the originating dispatch's UUID — there is no separate
-        # retry-<sha256(path)[:16]> row. Any such rows on disk are
-        # from before the rewrite; drop them so the dashboard doesn't
-        # show them on first boot of the new code.
-        if legacy_retry_ids and self._storage is not None:
-            logger.info(
-                "Dropping {} stale retry job row(s) saved in an old format. Nothing else is affected.",
-                len(legacy_retry_ids),
-            )
-            for legacy_id in legacy_retry_ids:
-                try:
-                    self._storage.delete(legacy_id)
-                except Exception as exc:
-                    logger.debug("Could not delete legacy retry row {}: {}", legacy_id, exc)
-
         logger.info("Loaded {} jobs from {}", len(self._jobs), self.jobs_db_path)
         if self._interrupted_jobs:
             logger.info("Found {} interrupted/pending job(s) from previous run", len(self._interrupted_jobs))
@@ -1123,8 +1048,7 @@ class JobManager:
         Only runs when the DB is empty (so a manually restored jobs.json
         doesn't double-import on top of an existing DB). After import, the
         legacy file is renamed ``jobs.json.imported.bak`` so we never try
-        again. Each record uses the same kwarg-filtering pattern the JSON
-        loader had — one bad row never blocks the rest.
+        again. Unknown keys are dropped, and one bad record never blocks the rest.
         """
         legacy = self.jobs_file
         if not os.path.exists(legacy):
@@ -1135,7 +1059,7 @@ class JobManager:
         try:
             with open(legacy) as f:
                 data = json.load(f)
-        except (OSError, json.JSONDecodeError) as e:
+        except (OSError, ValueError) as e:
             logger.warning(
                 "Could not import legacy {} ({}: {}). Starting with an empty jobs DB.",
                 legacy,
@@ -1144,23 +1068,32 @@ class JobManager:
             )
             return
 
+        entries = data.get("jobs", []) if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            logger.warning(
+                "Could not import legacy {}: it has no list of jobs. Starting with an empty jobs DB.", legacy
+            )
+            return
+
         _job_field_names = {f.name for f in fields(Job)}
         imported = skipped = 0
-        for job_data in data.get("jobs", []):
+        for job_data in entries:
+            if not isinstance(job_data, dict):
+                skipped += 1
+                logger.warning("Skipping an entry that is not a job during legacy import.")
+                continue
             try:
-                filtered = {k: v for k, v in (job_data or {}).items() if k in _job_field_names}
+                filtered = {k: v for k, v in job_data.items() if k in _job_field_names}
                 job = Job(**filtered)
                 self._storage.upsert(job)
                 imported += 1
             except (TypeError, KeyError, ValueError, AttributeError, sqlite3.Error) as exc:
                 # AttributeError covers untrusted-data shapes like progress="str"
                 # — Job.__post_init__ keeps it as a string, then to_dict() trips.
-                # Per-record skip mirrors the legacy JSON loader's behaviour
-                # — one bad row never blocks the rest.
                 skipped += 1
                 logger.warning(
                     "Skipping job {} during legacy import ({}: {}).",
-                    (job_data or {}).get("id", "<no id>"),
+                    job_data.get("id", "<no id>"),
                     type(exc).__name__,
                     exc,
                 )
@@ -1183,32 +1116,14 @@ class JobManager:
     def _persist_job(self, job: "Job") -> None:
         """Upsert a single job's row to disk. No-op if storage couldn't open.
 
-        Retry-chain rows AND their per-attempt child Jobs DO persist so
-        that the Job Details modal's Attempts dropdown can show the
-        full history of a chain across container restarts (the in-
-        memory ``threading.Timer`` driving the chain is gone after a
-        restart, so on boot ``_load_jobs`` marks any non-terminal
-        chain/attempt row as FAILED with a 'Retry interrupted by
-        restart' reason — see ``_load_jobs`` for the recovery path).
-
-        Pre-PLAN-collapse this method skipped both ``is_retry_chain``
-        and ``is_retry_attempt`` outright because the design then was
-        "many visible rows per chain, all ephemeral, drop on restart."
-        That accumulated thousands of dashboard rows during JellyTest
-        backfill (~600/day) so the design flipped to "one chain row
-        per file, attempts only visible inside the modal dropdown".
-        With attempts hidden from the main list by default
-        (``api_jobs.py`` opt-in flag) row count is bounded by the
-        number of in-flight chains — typically tens, not thousands.
+        A retry chain's head and its attempts are saved like any job, so Job details keeps a chain's history across
+        a restart (see ``_load_jobs``).
         """
         if self._storage is None:
             return
         previous_config = job.config
         reference = None
-        if (
-            job.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED)
-            and job.error != "Job was interrupted by server restart"
-        ):
+        if job.status in TERMINAL_STATUSES and job.error != "Job was interrupted by server restart":
             reference = (job.config or {}).get("parked_checkpoint")
             job.config = {
                 key: value
@@ -1319,13 +1234,28 @@ class JobManager:
         except OSError as e:
             logger.debug("Could not remove job log file {}: {}", path, e)
 
+    def _forget_job(self, job_id: str) -> None:
+        """Remove a job and everything kept under its id. Caller must hold _lock.
+
+        Dropping the cancellation flag is safe: a job that no longer exists counts as cancelled.
+        """
+        self._delete_job_log_file(job_id)
+        self._delete_file_results(job_id)
+        self._job_logs.pop(job_id, None)
+        self._publishers_saved_at.pop(job_id, None)
+        self._pause_flags.pop(job_id, None)
+        self._pause_events.pop(job_id, None)
+        self._cancellation_flags.pop(job_id, None)
+        removed = self._jobs.pop(job_id)
+        self._persist_delete(job_id, input_reference=(removed.config or {}).get("file_paths_ref"))
+
     def _get_job_history_days(self) -> int:
         """Read job_history_days from settings, defaulting to 30."""
         try:
             from .settings_manager import get_settings_manager
 
             sm = get_settings_manager()
-            return int(sm.get("job_history_days", 30))
+            return max(1, min(int(sm.get("job_history_days", 30)), MAX_JOB_HISTORY_DAYS))
         except Exception:
             logger.debug("Could not read job_history_days from settings", exc_info=True)
             return 30
@@ -1342,11 +1272,7 @@ class JobManager:
 
         expired_ids = []
         for job_id, job in self._jobs.items():
-            if job.status not in (
-                JobStatus.COMPLETED,
-                JobStatus.FAILED,
-                JobStatus.CANCELLED,
-            ):
+            if job.status not in TERMINAL_STATUSES:
                 continue
             ref_time = job.completed_at or job.created_at
             if ref_time and ref_time < cutoff_iso:
@@ -1354,12 +1280,7 @@ class JobManager:
 
         if expired_ids:
             for job_id in expired_ids:
-                self._delete_job_log_file(job_id)
-                self._delete_file_results(job_id)
-                self._job_logs.pop(job_id, None)
-                removed = self._jobs.pop(job_id)
-                self._publishers_saved_at.pop(job_id, None)
-                self._persist_delete(job_id, input_reference=(removed.config or {}).get("file_paths_ref"))
+                self._forget_job(job_id)
             logger.info("Retention: removed {} job(s) older than {} day(s)", len(expired_ids), days)
             # Reclaim the freelist pages those deletes produced so the
             # .db file shrinks back to live-data size. Cheap with
@@ -1380,7 +1301,7 @@ class JobManager:
                 if not name.endswith(".log"):
                     continue
                 job_id = name[:-4]
-                if job_id not in self._jobs:
+                if job_id not in self._jobs and job_id not in self._unreadable_job_ids:
                     path = os.path.join(self._job_logs_dir, name)
                     try:
                         os.remove(path)
@@ -1394,7 +1315,7 @@ class JobManager:
                 if not name.endswith(".jsonl"):
                     continue
                 job_id = name[:-6]
-                if job_id not in self._jobs:
+                if job_id not in self._jobs and job_id not in self._unreadable_job_ids:
                     path = os.path.join(self._job_file_results_dir, name)
                     try:
                         os.remove(path)
@@ -1412,6 +1333,7 @@ class JobManager:
         needed = {job.id for job in self._jobs.values() if job.status in (JobStatus.PENDING, JobStatus.RUNNING)}
         needed.update(job.id for job in self._interrupted_jobs)
         needed.update(job.id for job in self._interrupted_retry_chains)
+        needed.update(self._unreadable_job_ids)
         removed = delete_unneeded_ledgers(self.config_dir, needed)
         if removed:
             logger.info("Retention: removed {} finished loudness resume ledger(s)", removed)
@@ -1434,16 +1356,30 @@ class JobManager:
 
     def _retention_tick(self) -> None:
         """Periodic callback: run retention then schedule the next tick."""
-        try:
-            with self._lock:
-                if self._closed:  # a tick that fired just before close() still reaches here; cancel() can't stop it
-                    return
-                self._enforce_log_retention()
-        except Exception as e:
-            logger.debug("Retention tick error: {}", e)
         with self._lock:
-            if not self._closed:
-                self._start_retention_timer()
+            if self._closed:  # a tick that fired just before close() still reaches here; cancel() can't stop it
+                return
+            self._run_guarded("clean up old jobs", self._enforce_log_retention)
+            self._start_retention_timer()
+
+    def _run_guarded(self, action: str, work: Callable[[], None]) -> None:
+        """Run one round of background work, so that a failure is logged and never stops the caller.
+
+        Args:
+            action: What the work does, for the log ("clean up old jobs").
+            work: The work.
+        """
+        try:
+            work()
+        except Exception as exc:
+            failure = f"{type(exc).__name__}: {exc}"
+            if self._background_failures.get(action) == failure:
+                logger.debug("Couldn't {} again: {}", action, failure)
+            else:
+                self._background_failures[action] = failure
+                logger.opt(exception=True).warning("Couldn't {}: {}. It will be tried again.", action, failure)
+        else:
+            self._background_failures.pop(action, None)
 
     def _liveness_path(self) -> str:
         return os.path.join(self.config_dir, LIVENESS_FILE)
@@ -1522,25 +1458,29 @@ class JobManager:
         timer.start()
 
     def _activity_tick(self) -> None:
-        """Persist running-job liveness at most once per minute per job."""
+        """Record that the app and its running jobs are alive, then schedule the next heartbeat."""
         if self._closed:
             return
         # The file write (an fsync) stays outside the manager's lock, which progress updates share.
-        self.write_liveness()
+        self._run_guarded("record that the app is running", self.write_liveness)
         with self._lock:
             if self._closed:
                 return
-            now = _now()
-            for job_id in tuple(self._running_job_ids):
-                job = self._jobs.get(job_id)
-                if job is None or job.status != JobStatus.RUNNING:
-                    continue
-                last = _parse_utc(job.config.get(LAST_ACTIVE_AT))
-                if last is not None and 0 <= (now - last).total_seconds() < ACTIVITY_HEARTBEAT_S:
-                    continue
-                job.config[LAST_ACTIVE_AT] = now.isoformat()
-                self._persist_job(job)
+            self._run_guarded("save the running jobs' last activity", self._save_running_activity)
             self._start_activity_timer()
+
+    def _save_running_activity(self) -> None:
+        """Persist running-job liveness at most once per minute per job. Caller must hold _lock."""
+        now = _now()
+        for job_id in tuple(self._running_job_ids):
+            job = self._jobs.get(job_id)
+            if job is None or job.status != JobStatus.RUNNING:
+                continue
+            last = _parse_utc(job.config.get(LAST_ACTIVE_AT))
+            if last is not None and 0 <= (now - last).total_seconds() < ACTIVITY_HEARTBEAT_S:
+                continue
+            job.config[LAST_ACTIVE_AT] = now.isoformat()
+            self._persist_job(job)
 
     def close(self) -> None:
         """Stop the background timers and close jobs.db. Safe to call more than once.
@@ -1584,7 +1524,7 @@ class JobManager:
             parent_schedule_id: id of the schedule that spawned this job.
                 Empty for manual / webhook-triggered jobs. Used
                 for pause-on-stop-time and resume-on-next-start lookups.
-            kind: Job kind — previews or intro_credits.
+            kind: Job kind (``job_kinds.JOB_KINDS``).
         """
         with self._lock:
             if parse_job_kind(kind) in LEDGER_KINDS:
@@ -1968,8 +1908,8 @@ class JobManager:
     def upsert_retry_chain_job(
         self,
         *,
-        canonical_path: str,
-        basename: str,
+        canonical_path: str = "",
+        basename: str = "",
         attempt: int,
         max_attempts: int,
         next_run_at: str | None,
@@ -1997,14 +1937,6 @@ class JobManager:
         the retry chip + countdown + status reflecting the whole
         journey.
 
-        Pre-rewrite there was a synthetic ``retry-<sha256(path)[:16]>``
-        row separate from the originating dispatch, which created the
-        "two rows for one file" UX bug: the user saw both the
-        completed dispatch (Plex+Emby published) AND a pending chain
-        row counting down, and read them as separate jobs. The rewrite
-        collapses them: the originating Job is mutated in place when
-        a publisher needs a retry chain.
-
         State machine driven by ``outcome``:
           * ``"scheduled"``       → status=PENDING, retry_eta + retry_wait_total set,
                                     completed_at cleared, error cleared
@@ -2021,16 +1953,8 @@ class JobManager:
                                     is 0, else COMPLETED (a partial result, the amber badge)
 
         Args:
-            canonical_path: Source media path (stored on the Job's
-                config as ``retry_chain_for`` so the retry queue can
-                find this Job from a Timer callback that only knows
-                the path).
-            basename: Cleaned title for the Job's ``library_name`` slot.
-                Only applied on first chain mutation OR when the
-                incoming title is cleaner than the existing one (see
-                the extension-aware heuristic below) — the originating
-                dispatch already set a sensible title; we only swap
-                if we have a better one.
+            canonical_path: Ignored; a chain stands for the whole job, not one file.
+            basename: The chain's title (``retry_basename``) when the job has no ``library_name``.
             attempt: Current attempt number (1-indexed).
             max_attempts: Backoff schedule's max attempts.
             next_run_at: ISO timestamp when the next attempt fires.
@@ -2047,8 +1971,8 @@ class JobManager:
             source: Trigger pill ("sonarr"/"radarr"/"plex"/…); set if
                 not already on the Job.
             originating_job_id: **Required.** UUID of the originating
-                dispatch Job to mutate. If the Job doesn't exist (CLI
-                smoke test, deleted by retention before chain fired),
+                dispatch Job to mutate. If the Job doesn't exist (deleted,
+                or removed by retention before the chain fired),
                 this method is a no-op and returns ``None``.
 
         Returns:
@@ -2059,12 +1983,9 @@ class JobManager:
         with self._lock:
             job = self._jobs.get(originating_job_id)
             if job is None:
-                # No originating Job to mutate — happens in CLI smoke
-                # tests, or if the dispatch's Job was deleted between
-                # the retry child spawning and the chain-state hook
-                # firing. Silently no-op so the spawner doesn't crash.
+                # The job was deleted between the retry being spawned and this update.
                 logger.debug(
-                    "upsert_retry_chain_job: no Job {} to mutate (CLI / deleted)",
+                    "upsert_retry_chain_job: no Job {} to mutate (deleted)",
                     originating_job_id,
                 )
                 return None
@@ -2090,51 +2011,9 @@ class JobManager:
             if source and not job.config.get("source"):
                 job.config["source"] = source
 
-            # Title cleanup heuristic: only swap library_name when the
-            # incoming basename is CLEANER than what's there. Originating
-            # dispatch's library_name is already the cleaned Sonarr/Radarr
-            # title in the typical case; we don't want to clobber it with
-            # a raw ``os.path.basename`` like ``Foo.mkv``. Rule: titles
-            # ending in a media extension lose to non-extension titles,
-            # regardless of length. Same as pre-rewrite.
-            #
-            # Guard: the per-job retry caller passes ``canonical_path=""``
-            # since the chain represents the whole batch, not one file.
-            # Skip the heuristic in that case — there's no per-file
-            # basename to compare against, and the parent's title (e.g.
-            # "333 files") is already what we want.
-            _MEDIA_EXTS = (".mkv", ".mp4", ".m4v", ".avi", ".mov", ".wmv", ".ts")
-            if canonical_path and basename and basename != job.library_name:
-                cur = job.library_name or ""
-                new_dirty = basename.lower().endswith(_MEDIA_EXTS)
-                cur_dirty = cur.lower().endswith(_MEDIA_EXTS)
-                prefer_new = False
-                if cur_dirty and not new_dirty:
-                    prefer_new = True
-                elif not new_dirty and not cur_dirty and len(basename) < len(cur):
-                    prefer_new = True
-                elif new_dirty and cur_dirty and len(basename) < len(cur):
-                    prefer_new = True
-                if prefer_new:
-                    job.library_name = basename
-                    job.config["retry_basename"] = basename
-
-            # First mutation: stamp the chain-init bits onto the Job's
-            # config so it's recognised as a chain everywhere downstream
-            # (status badge, retry chip, modal dropdown). Subsequent
-            # upserts skip this block.
-            #
-            # ``retry_chain_for`` is only set when the caller supplies a
-            # non-empty canonical_path. The job-level caller passes
-            # ``canonical_path=""`` (the chain represents the whole
-            # batch, not one file), and writing the empty string would
-            # mislead any downstream reader. Legacy callers that pass a
-            # real path keep the field. Subsequent upserts never
-            # overwrite — the field is initialised at most once.
+            # First mutation: mark the job as a chain (status badge, retry chip, Attempts list).
             if not job.config.get("is_retry_chain"):
                 job.config["is_retry_chain"] = True
-                if canonical_path:
-                    job.config["retry_chain_for"] = canonical_path
                 job.config["retry_started_at"] = now_iso
                 if not job.config.get("retry_basename"):
                     job.config["retry_basename"] = job.library_name or basename
@@ -2449,32 +2328,11 @@ class JobManager:
             job.config.pop("resource_wait", None)
             return self.start_job(job_id)
 
-    def append_publishers(self, job_id: str, publisher_rows: list[dict]) -> None:
-        """Append per-publisher outcome rows to a job.
-
-        Called by the multi-server dispatcher after each ``process_canonical_path``
-        run so the Jobs UI can show "this file published to Plex (ok), Emby
-        (failed)" without users having to grep the log stream.
-        """
-        if not publisher_rows:
-            return
-        with self._lock:
-            job = self._jobs.get(job_id)
-            if job is None:
-                return
-            existing = list(job.publishers or [])
-            existing.extend(publisher_rows)
-            job.publishers = existing
-            self._persist_job(job)
-            self._emit_event("job_updated", job.to_dict())
-
     def set_publishers(self, job_id: str, publisher_rows: list[dict]) -> None:
         """Replace the per-server publisher aggregate on a job.
 
-        Distinct from :meth:`append_publishers` — the dispatcher rebuilds
-        a fixed-size per-server summary (one entry per server_id) on
-        every task and overwrites the field, so this needs replace
-        semantics rather than append. Keeps job.publishers bounded by
+        The dispatcher rebuilds a fixed-size per-server summary (one entry per server_id) on every task and
+        overwrites the field, which keeps job.publishers bounded by
         the number of registered media servers, not by file count.
         Saved and announced at most once per ``PUBLISHERS_SAVE_INTERVAL_S``
         per job; the in-memory rows are always the latest.
@@ -2487,7 +2345,7 @@ class JobManager:
             now = time.monotonic()
             saved_at = self._publishers_saved_at.get(job_id)
             # A job that already ended (a check finishing after a cancel) isn't saved again by anything else.
-            ended = job.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED)
+            ended = job.status in TERMINAL_STATUSES
             if not ended and saved_at is not None and now - saved_at < PUBLISHERS_SAVE_INTERVAL_S:
                 return
             self._publishers_saved_at[job_id] = now
@@ -2637,8 +2495,9 @@ class JobManager:
 
         """
         # Stored, served by GET /api/jobs and logged: exception text in it can carry a server URL with its token.
-        error = redact_secrets(error) if error else error
-        warning = redact_secrets(warning) if warning else warning
+        # A file name in it can hold bytes SQLite won't take.
+        error = _storable_text(redact_secrets(error)) if error else error
+        warning = _storable_text(redact_secrets(warning)) if warning else warning
         log_msg = None
         log_level = "info"
         with self._lock:
@@ -2662,43 +2521,12 @@ class JobManager:
                     and job.status in (JobStatus.PENDING, JobStatus.RUNNING)
                     and job.config.get("last_outcome") in _CHAIN_LIVE_OUTCOMES
                 ):
-                    # Chain has taken over this Job's lifecycle. The
-                    # original dispatch ran successfully but a publisher
-                    # returned PUBLISHED_PENDING_REGISTRATION, so the
-                    # retry queue mutated this Job to is_retry_chain=true
-                    # with PENDING status + retry_eta. The worker's
-                    # ``complete_job`` call (job_runner.py post-dispatch)
-                    # would otherwise overwrite the chain state back to
-                    # COMPLETED, hiding the active retry cadence from
-                    # the dashboard. Skip the status transition — chain's
-                    # own state machine (driven by ``upsert_retry_chain_job``)
-                    # will land the terminal state when the chain finishes
-                    # or exhausts.
+                    # The retry chain owns this job's lifecycle: ``upsert_retry_chain_job`` lands the final status,
+                    # and this call must not overwrite PENDING with COMPLETED. The ``last_outcome`` test keeps a copied
+                    # ``is_retry_chain`` flag (issue #242) from leaving a job RUNNING with no chain to finish it.
                     #
-                    # Defensive guard (issue #242): the ``last_outcome in
-                    # _CHAIN_LIVE_OUTCOMES`` check ensures we only skip
-                    # the transition when a chain firing is actually
-                    # pending/running. Without it, ANY config-clone path
-                    # that leaks ``is_retry_chain=True`` onto a fresh
-                    # dispatch (manual reprocess pre-fix, future schedule
-                    # clone, settings import) would strand the job in
-                    # RUNNING forever because no chain ever fires to
-                    # finalize it. The source-side strip in
-                    # ``reprocess_job`` is the primary fix; this is
-                    # belt-and-braces against the next leak path.
-                    #
-                    # BUT: still clear the worker-pool bookkeeping. The
-                    # dispatch IS done — the worker pool has released
-                    # this slot, the cancellation/pause flags were
-                    # specific to that worker thread, and leaving them
-                    # set would (a) leak job_id in ``_running_job_ids``
-                    # (used for live job count), and (b) trip a future
-                    # ``is_cancellation_requested`` check inside a
-                    # retry firing's per-attempt sub-process. Architecture
-                    # review caught this — the chain's own COMPLETED /
-                    # EXHAUSTED upsert paths don't clear these either,
-                    # so without doing it here the bookkeeping leaks
-                    # until restart.
+                    # The dispatch is done, so its worker bookkeeping is still cleared here; the chain's own final
+                    # updates don't clear it.
                     self._running_job_ids.discard(job_id)
                     self.clear_pause_flag(job_id)
                     self.clear_cancellation_flag(job_id)
@@ -2752,23 +2580,9 @@ class JobManager:
     def cancel_job(self, job_id: str) -> Job | None:
         """Cancel a job.
 
-        Leaves the cancellation flag in place whenever there's a live
-        ``run_job`` thread for this id. ``run_job``'s ``finally`` block
-        clears the flag as the thread unwinds — that's the single
-        source of truth for the flag's lifetime. Clearing it here on a
-        PENDING job was a pre-J-pendinglongtail-era shortcut: back
-        when PENDING implied "no thread yet", the clear was free.
-        Now PENDING can also mean "thread running, waiting for the
-        dispatcher to hand us a worker" (see job_runner.py's removal
-        of the premature ``start_job`` call). If we cleared the flag
-        in that case, the orchestrator's ``cancel_check`` lambda would
-        flip back to False mid-loop and the job would finish its
-        enumeration before actually stopping — the exact
-        "cancel-button-does-nothing" UX we're trying to avoid.
-
-        For jobs that truly have no in-flight thread (cancelled before
-        any worker spawned) the stale flag is harmless: IDs are UUIDs
-        so nothing else will ever poll it.
+        Leaves the cancellation flag set. A PENDING job can already have a thread (waiting for a slot or for a
+        worker), so the flag's lifetime belongs to ``run_job``, whose ``finally`` block clears it. A flag for a job
+        with no thread is harmless: ids are UUIDs.
         """
         job, _reason = self._cancel_job(job_id, active_only=False)
         return job
@@ -2804,17 +2618,7 @@ class JobManager:
                 self.request_cancellation(job_id)
                 self.add_log(job_id, "WARNING - Cancellation requested by user")
             if job and job.status in (JobStatus.PENDING, JobStatus.RUNNING):
-                job.status = JobStatus.CANCELLED
-                job.paused = False
-                job.completed_at = datetime.now(UTC).isoformat()
-                job.progress.retry_eta = None
-                job.progress.retry_wait_total = None
-                job.progress.current_item = ""
-                self._running_job_ids.discard(job_id)
-                self.clear_pause_flag(job_id)
-                self.clear_active_worker_pool(job_id)
-                self._persist_job(job)
-                self._emit_event("job_cancelled", job.to_dict())
+                self._mark_cancelled(job)
                 cancelled = True
                 # Cascade for retry-chain rows: mark any pending retry
                 # child Jobs (is_retry=true, parent_job_id=chain.id) as
@@ -2845,21 +2649,27 @@ class JobManager:
                 # CANCELLED for any thread that's already past the wait.
                 self.request_cancellation(child.id)
                 with self._lock:
-                    if child.status not in (JobStatus.PENDING, JobStatus.RUNNING):
-                        continue
-                    child.status = JobStatus.CANCELLED
-                    child.error = "Parent retry chain was cancelled."
-                    child.completed_at = datetime.now(UTC).isoformat()
-                    child.progress.retry_eta = None
-                    child.progress.retry_wait_total = None
-                    child.progress.current_item = ""
-                    self._running_job_ids.discard(child.id)
-                    self.clear_pause_flag(child.id)
-                    self._persist_job(child)
-                    self._emit_event("job_cancelled", child.to_dict())
+                    if child.status in (JobStatus.PENDING, JobStatus.RUNNING):
+                        self._mark_cancelled(child, error="Parent retry chain was cancelled.")
         if cancelled:
             logger.info("Cancelled job {}", job_id)
         return job, None
+
+    def _mark_cancelled(self, job: Job, error: str | None = None) -> None:
+        """Move an unfinished job to CANCELLED, save it and announce it. Caller must hold _lock."""
+        job.status = JobStatus.CANCELLED
+        if error:
+            job.error = error
+        job.paused = False
+        job.completed_at = datetime.now(UTC).isoformat()
+        job.progress.retry_eta = None
+        job.progress.retry_wait_total = None
+        job.progress.current_item = ""
+        self._running_job_ids.discard(job.id)
+        self.clear_pause_flag(job.id)
+        self.clear_active_worker_pool(job.id)
+        self._persist_job(job)
+        self._emit_event("job_cancelled", job.to_dict())
 
     def delete_job(self, job_id: str) -> bool:
         """Delete a job and any retry children that point at it.
@@ -2886,17 +2696,9 @@ class JobManager:
                     ", ".join(b[:8] for b in blockers),
                 )
                 return False
-            for jid in child_ids:
-                # A retry still counting down to its run stops instead of running for a deleted chain.
-                if self._jobs[jid].status is JobStatus.PENDING:
-                    self.request_cancellation(jid)
+            # A thread still waiting to run one of these stops: a job that is gone counts as cancelled.
             for jid in (job_id, *child_ids):
-                self._delete_job_log_file(jid)
-                self._delete_file_results(jid)
-                self._job_logs.pop(jid, None)
-                removed = self._jobs.pop(jid)
-                self._publishers_saved_at.pop(jid, None)
-                self._persist_delete(jid, input_reference=(removed.config or {}).get("file_paths_ref"))
+                self._forget_job(jid)
                 deleted_ids.append(jid)
         for jid in deleted_ids:
             self._emit_event("job_deleted", {"job_id": jid})
@@ -2921,11 +2723,10 @@ class JobManager:
             Number of jobs removed, including finished retry rows cleared with their chain head.
 
         """
-        valid_terminal = {JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED}
         if statuses:
-            target = {JobStatus(s) for s in statuses if s in {e.value for e in valid_terminal}}
+            target = {JobStatus(s) for s in statuses if s in {e.value for e in TERMINAL_STATUSES}}
         else:
-            target = valid_terminal
+            target = set(TERMINAL_STATUSES)
         return len(self._clear_terminal_jobs(target))
 
     def clear_finished_jobs_by_id(self, job_ids: list[str]) -> list[str]:
@@ -2938,11 +2739,9 @@ class JobManager:
             Ids actually removed (a cleared chain head also takes its finished retry rows).
 
         """
-        terminal = {JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED}
-        return self._clear_terminal_jobs(terminal, only_ids=set(job_ids))
+        return self._clear_terminal_jobs(set(TERMINAL_STATUSES), only_ids=set(job_ids))
 
     def _clear_terminal_jobs(self, target: set[JobStatus], only_ids: set[str] | None = None) -> list[str]:
-        valid_terminal = {JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED}
         with self._lock:
             children_by_parent: dict[str, list[str]] = {}
             for job_id, job in self._jobs.items():
@@ -2957,23 +2756,18 @@ class JobManager:
                     continue
                 head = self._jobs.get(_retry_parent_id_of(job) or "")
                 # Finished retry rows are the history of a chain that is still going; keep them.
-                if head is not None and head.status not in valid_terminal:
+                if head is not None and head.status not in TERMINAL_STATUSES:
                     continue
                 to_delete.append(job_id)
                 queued.add(job_id)
             # A cleared chain head takes its finished retry rows with it, as delete_job does.
             for job_id in list(to_delete):
                 for child_id in children_by_parent.get(job_id, []):
-                    if child_id not in queued and self._jobs[child_id].status in valid_terminal:
+                    if child_id not in queued and self._jobs[child_id].status in TERMINAL_STATUSES:
                         to_delete.append(child_id)
                         queued.add(child_id)
             for job_id in to_delete:
-                self._delete_job_log_file(job_id)
-                self._delete_file_results(job_id)
-                self._job_logs.pop(job_id, None)
-                removed = self._jobs.pop(job_id)
-                self._publishers_saved_at.pop(job_id, None)
-                self._persist_delete(job_id, input_reference=(removed.config or {}).get("file_paths_ref"))
+                self._forget_job(job_id)
             if to_delete:
                 self._emit_event("jobs_cleared", {"count": len(to_delete)})
                 logger.info("Cleared {} job(s)", len(to_delete))
@@ -3007,7 +2801,10 @@ class JobManager:
     # ========================================================================
 
     def add_log(self, job_id: str, message: str) -> None:
-        """Add a log message for a job (in-memory and append to file), secrets masked (``utils.redact_secrets``)."""
+        """Append a line to a job's log file, secrets masked (``utils.redact_secrets``).
+
+        A line the file can't take is held in memory, so the running app can still show it.
+        """
         # The job's logged lines queued before this one come first. Not while this thread holds the manager's lock (a
         # cancel's line): the sink's own appends need that lock, so waiting would deadlock.
         if not self._lock._is_owned():  # type: ignore[attr-defined]
@@ -3015,18 +2812,17 @@ class JobManager:
         message = redact_secrets(message)
         line = f"[{log_clock()}] {message}"
         log_path = os.path.join(self._job_logs_dir, f"{job_id}.log")
-        with self._lock:
-            if job_id not in self._job_logs:
-                self._job_logs[job_id] = deque(maxlen=self._max_log_lines)
-            self._job_logs[job_id].append(line)
         # The file append takes its own lock, not the manager's, which progress updates share. It never takes the
         # manager's lock inside it, so a caller already holding that one (a cancel) can't deadlock with it.
         with self._log_write_lock:
             try:
-                with open(log_path, "a") as f:
+                with open(log_path, "a", encoding="utf-8", errors="backslashreplace") as f:
                     f.write(line + "\n")
+                return
             except OSError as e:
                 logger.debug("Could not append to job log {}: {}", log_path, e)
+        with self._lock:
+            self._job_logs.setdefault(job_id, deque(maxlen=self._max_log_lines)).append(line)
 
     def _read_log_file(self, job_id: str) -> list[str] | None:
         """Read a job's log file without holding the manager lock; ``None`` when it can't be read.
@@ -3037,82 +2833,43 @@ class JobManager:
         if not os.path.isfile(log_path):
             return None
         try:
-            with open(log_path) as f:
+            with open(log_path, encoding="utf-8", errors="replace") as f:
                 return [line.rstrip("\n") for line in f if line]
         except OSError:
             return None
 
-    def get_logs(self, job_id: str, last_n: int | None = None) -> list[str]:
-        """Get logs for a job (file-first; falls back to in-memory deque).
+    def _log_lines(self, job_id: str) -> list[str] | None:
+        """A job's log lines; None when a finished job has none left (retention removed its log).
 
-        The in-memory deque is capped at ``_max_log_lines``, so a long scan's first lines age out of it;
-        the file has every line because ``add_log`` writes to both. The deque is the fallback for
-        when the file write failed.
+        The file has every line. The lines held in memory are for a file that couldn't be written.
         """
-        file_lines = self._read_log_file(job_id)
-        if file_lines is not None:
-            return file_lines[-last_n:] if last_n else file_lines
+        lines = self._read_log_file(job_id)
+        if lines is not None:
+            return lines
         with self._lock:
             if job_id in self._job_logs:
-                logs = list(self._job_logs[job_id])
-                if last_n:
-                    return logs[-last_n:]
-                return logs
+                return list(self._job_logs[job_id])
             job = self._jobs.get(job_id)
-            if job and job.config.get("is_retry_chain"):
-                # Retry-chain rows are EPHEMERAL UI state — they never write
-                # a per-attempt log file, so pre-fix the retention-fallback
-                # branch below misled users into thinking real logs had
-                # been pruned. Synthesize a chain-status summary instead.
-                logs = _synthesize_retry_chain_log_lines(job)
-                if last_n:
-                    return logs[-last_n:]
-                return logs
-            if job and job.status in (
-                JobStatus.COMPLETED,
-                JobStatus.FAILED,
-                JobStatus.CANCELLED,
-            ):
-                return [LOG_RETENTION_CLEARED_MESSAGE]
-            return []
+            return None if job and job.status in TERMINAL_STATUSES else []
+
+    def get_logs(self, job_id: str, last_n: int | None = None) -> list[str]:
+        """Get logs for a job, or the cleared-by-retention message."""
+        lines = self._log_lines(job_id)
+        if lines is None:
+            return [LOG_RETENTION_CLEARED_MESSAGE]
+        return lines[-last_n:] if last_n else lines
 
     def get_logs_paginated(self, job_id: str, offset: int = 0, limit: int | None = None) -> dict[str, Any]:
         """Get a slice of log lines with total count for pagination.
 
-        Same file-first preference as :meth:`get_logs` so paged
-        readers can scroll back to the actual start of the job, not the
-        deque-cap-truncated version.
+        The cleared-by-retention message is returned whatever ``offset`` and ``limit`` are: the job window reads it
+        from a probe that asks for no lines.
         """
-        all_lines = self._read_log_file(job_id)
-        if all_lines is not None:
-            total = len(all_lines)
-            end = offset + limit if limit is not None else total
-            return {"lines": all_lines[offset:end], "total_lines": total, "offset": offset}
-
-        with self._lock:
-            if job_id in self._job_logs:
-                logs = list(self._job_logs[job_id])
-                total = len(logs)
-                sliced = logs[offset : offset + limit] if limit is not None else logs[offset:]
-                return {"lines": sliced, "total_lines": total, "offset": offset}
-
-            job = self._jobs.get(job_id)
-            if job and job.config.get("is_retry_chain"):
-                logs = _synthesize_retry_chain_log_lines(job)
-                total = len(logs)
-                sliced = logs[offset : offset + limit] if limit is not None else logs[offset:]
-                return {"lines": sliced, "total_lines": total, "offset": offset}
-            if job and job.status in (
-                JobStatus.COMPLETED,
-                JobStatus.FAILED,
-                JobStatus.CANCELLED,
-            ):
-                return {
-                    "lines": [LOG_RETENTION_CLEARED_MESSAGE],
-                    "total_lines": 1,
-                    "offset": 0,
-                }
-            return {"lines": [], "total_lines": 0, "offset": 0}
+        lines = self._log_lines(job_id)
+        if lines is None:
+            return {"lines": [LOG_RETENTION_CLEARED_MESSAGE], "total_lines": 1, "offset": 0}
+        end = offset + limit if limit is not None else len(lines)
+        return {"lines": lines[offset:end], "total_lines": len(lines), "offset": offset}
 
     # ========================================================================
     # Per-File Result Tracking
@@ -3348,19 +3105,11 @@ class JobManager:
         except OSError as e:
             logger.debug("Could not append file result to {}: {}", path, e)
 
-    def get_file_results(
-        self,
-        job_id: str,
-        outcome_filter: str = "",
-        search: str = "",
-        dedup_by_path: bool = True,
-    ) -> list[dict]:
+    def get_file_results(self, job_id: str, dedup_by_path: bool = True) -> list[dict]:
         """Read per-file results for a job from its JSONL file.
 
         Args:
             job_id: Job identifier.
-            outcome_filter: If set, only return records matching this outcome.
-            search: If set, only return records whose file path contains this substring (case-insensitive).
             dedup_by_path: When True (default), the JSONL is collapsed to one
                 record per file path — the LAST row written wins. Retry
                 attempts append a new row per re-attempted path, so without
@@ -3376,7 +3125,6 @@ class JobManager:
         if not os.path.isfile(path):
             return []
         results: list[dict] = []
-        search_lower = search.lower() if search else ""
         try:
             with open(path) as f:
                 for line in f:
@@ -3386,10 +3134,6 @@ class JobManager:
                     try:
                         record = json.loads(line)
                     except json.JSONDecodeError:
-                        continue
-                    if outcome_filter and record.get("outcome") != outcome_filter:
-                        continue
-                    if search_lower and search_lower not in record.get("file", "").lower():
                         continue
                     results.append(record)
         except OSError as e:
@@ -3499,10 +3243,10 @@ class JobManager:
             return False
 
     def is_cancellation_requested(self, job_id: str) -> bool:
-        """Check if cancellation has been requested for a job."""
+        """Whether a job was cancelled, or no longer exists (deleted or cleared)."""
         # No lock: one dict lookup is atomic, and every check thread asks this several times a file, so waiting for
         # the manager's lock (held by progress updates and log appends) slowed every check.
-        return self._cancellation_flags.get(job_id, False)
+        return job_id not in self._jobs or self._cancellation_flags.get(job_id, False)
 
     def clear_cancellation_flag(self, job_id: str) -> None:
         """Clear the cancellation flag for a job."""
@@ -3591,7 +3335,7 @@ class JobManager:
             self._pause_flags.pop(job_id, None)
             self._pause_events.pop(job_id, None)
             job = self._jobs.get(job_id)
-            if job and job.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED):
+            if job and job.status in TERMINAL_STATUSES:
                 job.paused = False
                 job.config = {
                     key: value

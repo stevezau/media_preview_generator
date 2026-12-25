@@ -146,56 +146,6 @@ class TestFileResultRecording:
         assert results[1]["file"] == "/media/also_good.mkv"
 
 
-class TestFileResultFiltering:
-    """get_file_results with outcome_filter and search parameters."""
-
-    def _seed(self, jm, job_id):
-        jm.record_file_result(job_id, "/media/MovieA.mkv", "generated", "", "GPU 1")
-        jm.record_file_result(job_id, "/media/MovieB.mkv", "failed", "exit 1", "GPU 2")
-        jm.record_file_result(job_id, "/media/ShowC.mkv", "skipped_bif_exists", "exists", "")
-        jm.record_file_result(job_id, "/media/ShowD.mkv", "failed", "exit 183", "CPU 1")
-
-    def test_filter_by_outcome(self, config_dir):
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
-        job = jm.create_job(library_name="Test")
-        self._seed(jm, job.id)
-
-        failed = jm.get_file_results(job.id, outcome_filter="failed")
-        assert len(failed) == 2
-        assert all(r["outcome"] == "failed" for r in failed)
-
-    def test_filter_by_search(self, config_dir):
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
-        job = jm.create_job(library_name="Test")
-        self._seed(jm, job.id)
-
-        results = jm.get_file_results(job.id, search="Show")
-        assert len(results) == 2
-        assert all("Show" in r["file"] for r in results)
-
-    def test_filter_by_search_case_insensitive(self, config_dir):
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
-        job = jm.create_job(library_name="Test")
-        self._seed(jm, job.id)
-
-        results = jm.get_file_results(job.id, search="movieb")
-        assert len(results) == 1
-        assert results[0]["file"] == "/media/MovieB.mkv"
-
-    def test_filter_combined(self, config_dir):
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
-        job = jm.create_job(library_name="Test")
-        self._seed(jm, job.id)
-
-        results = jm.get_file_results(job.id, outcome_filter="failed", search="Show")
-        assert len(results) == 1
-        assert results[0]["file"] == "/media/ShowD.mkv"
-
-
 class TestFileResultRetention:
     """Retention and cleanup of file result JSONL files."""
 
@@ -928,7 +878,7 @@ class TestFileResultsCap:
             JobManager._FILE_RESULTS_PER_OUTCOME_CAP = original_cap
 
         # Every failure must be present despite the prior generated flood.
-        failed_rows = jm.get_file_results(job.id, outcome_filter="failed")
+        failed_rows = [r for r in jm.get_file_results(job.id) if r["outcome"] == "failed"]
         assert len(failed_rows) == 30, (
             f"per-outcome cap MUST keep all 30 failures despite a 100-row "
             f"``generated`` flood; got {len(failed_rows)}. This is the exact "
@@ -936,7 +886,7 @@ class TestFileResultsCap:
         )
 
         # And the generated bucket capped at 50, with its own marker.
-        generated_rows = jm.get_file_results(job.id, outcome_filter="generated")
+        generated_rows = [r for r in jm.get_file_results(job.id) if r["outcome"] == "generated"]
         assert len(generated_rows) == 50, f"``generated`` should cap at 50 independently; got {len(generated_rows)}"
         all_rows = jm.get_file_results(job.id)
         markers = [r for r in all_rows if r["outcome"].startswith("truncated")]
@@ -1208,6 +1158,31 @@ class TestFileResultsAPI:
         data = resp.get_json()
         assert data["count"] == 1
         assert "NBA" in data["files"][0]["file"]
+
+    @pytest.mark.parametrize(
+        ("query", "expected"),
+        [
+            ("search=movieb", ["/media/MovieB.mkv"]),
+            ("outcome=failed&search=show", ["/media/ShowD.mkv"]),
+            # MovieC failed and then succeeded: only its latest row counts.
+            ("outcome=failed", ["/media/MovieB.mkv", "/media/ShowD.mkv"]),
+        ],
+        ids=["search-ignores-case", "outcome-and-search", "a-replaced-failure-is-not-listed"],
+    )
+    def test_file_results_filters(self, client, query, expected):
+        from media_preview_generator.web.jobs import get_job_manager
+
+        jm = get_job_manager()
+        job = jm.create_job(library_name="API Test")
+        jm.record_file_result(job.id, "/media/MovieB.mkv", "failed", "exit 1")
+        jm.record_file_result(job.id, "/media/MovieC.mkv", "failed", "exit 1")
+        jm.record_file_result(job.id, "/media/ShowC.mkv", "generated")
+        jm.record_file_result(job.id, "/media/ShowD.mkv", "failed", "exit 183")
+        jm.record_file_result(job.id, "/media/MovieC.mkv", "generated")
+
+        resp = client.get(f"/api/jobs/{job.id}/files?{query}", headers=self._headers())
+
+        assert [row["file"] for row in resp.get_json()["files"]] == expected
 
     def test_file_results_404_for_missing_job(self, client):
         resp = client.get("/api/jobs/nonexistent/files", headers=self._headers())
