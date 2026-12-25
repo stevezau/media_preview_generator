@@ -780,13 +780,29 @@ class TestAddFlow:
             "url": "http://plex.lan:32400",
             "verify_ssl": True,
             "auth": {"method": "token", "token": "plex-token"},
-            "output": {"adapter": "plex_bundle", "plex_config_folder": "/config/plex", "frame_interval": 10},
+            "output": {"adapter": "plex_bundle", "plex_config_folder": "/config/plex"},
         }
         assert captured["tests"] == [expected]
         with authed_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/servers")):
             authed_page.locator("#step-result-save").click()
         assert captured["posts"] == [expected]
         expect(authed_page.locator("#addServerModal")).to_be_hidden(timeout=5000)
+
+    def test_plex_sign_in_says_to_allow_pop_ups_when_the_browser_blocks_the_window(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        pins: list[str] = []
+        authed_page.route("**/api/plex/auth/pin", lambda route: pins.append(route.request.method) or route.abort())
+        authed_page.add_init_script("window.open = () => null;")
+        open_add_server(authed_page, app_url)
+        authed_page.locator('.server-type-btn[data-type="plex"]').click()
+
+        authed_page.locator("#plexOAuthStart").click()
+
+        expect(authed_page.locator("#addServerModal")).to_contain_text("Allow pop-ups for this page")
+        expect(authed_page.locator("#plexOAuthStart")).to_be_enabled()
+        assert pins == []
 
     def test_emby_add_sends_the_test_and_create_payloads_when_a_login_is_used(
         self, authed_page: Page, app_url: str

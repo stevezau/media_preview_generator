@@ -818,21 +818,8 @@
             },
         });
 
-        try {
-            const pin = await auth.requestPin();
-            auth.openAuthWindow(pin.auth_url);
-            // pollForToken only returns the token. onSuccess is called here, not through PlexAuth.login(), so the button
-            // keeps its busy state while the servers are listed.
-            const token = await auth.pollForToken(pin.id);
-            if (token) {
-                await auth.onSuccess(token);
-            }
-        } catch (err) {
-            console.error('Plex OAuth flow error', err);
-            showFormError("Couldn't sign in with Plex: " + (err.message || err));
-            btn.disabled = false;
-            btn.innerHTML = origLabel;
-        }
+        // login() rethrows what onError or onCancel has already shown.
+        await auth.login().catch(() => {});
     }
 
     function renderPlexDiscovered(servers) {
