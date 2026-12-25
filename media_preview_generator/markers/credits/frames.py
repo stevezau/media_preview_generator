@@ -584,21 +584,20 @@ def _said_cant_decode(stderr_file: BinaryIO, offset: int) -> tuple[bool, int]:
             return False, offset
 
 
-def _gpu_misdecoded(command: list[str], stderr_file: BinaryIO, luma: bytes, chroma: bytes) -> str | None:
+def _gpu_misdecoded(command: list[str], stderr_file: BinaryIO, frame: bytes) -> str | None:
     """Why a GPU decode's frames are wrong although ffmpeg reports success, judged at its first frame; None when they
     aren't. Previews hand the same two cases to the CPU (``processing.generator``).
 
     - Greyscale H.264 on NVDEC comes out in coloured stripes with its brightness off too (a Quadro P5000 and a TITAN
       RTX; Intel's VAAPI decodes it right). ffmpeg lists it as 4:2:0, so MediaInfo tells it, read only for an input
       ffmpeg lists as H.264 on NVDEC.
-    - The decoder lost the colours: no chroma byte above ``_LOST_COLOUR_CHROMA_MAX``, and no luma byte either (it
+    - The decoder lost the colours: no byte of the frame, luma or chroma, above ``_LOST_COLOUR_CHROMA_MAX`` (it
       hands back a quarter of every value or less; a real all-green frame keeps its brightness).
 
     Args:
         command: The decode's argv (its ``-hwaccel`` names the GPU decoder, its ``-i`` the file).
         stderr_file: ffmpeg's stderr so far, its listing of the input among it.
-        luma: The first frame's luma plane.
-        chroma: The first frame's chroma plane.
+        frame: The first frame whole, as NV12: the luma plane, then the chroma.
 
     Returns:
         The reason, worded like ``_gpu_failure``'s, or None.
@@ -607,11 +606,7 @@ def _gpu_misdecoded(command: list[str], stderr_file: BinaryIO, luma: bytes, chro
         listing = os.pread(stderr_file.fileno(), _STDERR_PEEK_BYTES, 0).decode("utf-8", "replace")
         if _input_video_codec(listing.splitlines()) == "h264" and _input_is_greyscale_h264(command):
             return "the GPU decodes grayscale H.264 into the wrong colors"
-    lost = _LOST_COLOUR_CHROMA_MAX
-    if (
-        int(np.max(np.frombuffer(chroma, dtype=np.uint8))) <= lost
-        and int(np.max(np.frombuffer(luma, dtype=np.uint8))) <= lost
-    ):
+    if int(np.max(np.frombuffer(frame, dtype=np.uint8))) <= _LOST_COLOUR_CHROMA_MAX:
         return "the GPU decoded this file's video without its colors"
     return None
 
@@ -896,9 +891,7 @@ def run_decode(
                     break
                 if first_frame:
                     first_frame = False
-                    misdecoded = (
-                        _gpu_misdecoded(command, stderr_file, item[:y_bytes], item[y_bytes:]) if hw_active else None
-                    )
+                    misdecoded = _gpu_misdecoded(command, stderr_file, item) if hw_active else None
                     if misdecoded is not None:
                         logger.debug("{}: {}; its GPU decode is stopped at the first frame", name, misdecoded)
                         _kill(proc)
