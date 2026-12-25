@@ -2346,7 +2346,7 @@ class TestGetVulkanInfoAPI:
     def test_pure_nvidia_with_dri_mapped_still_dispatches_into_case_a(self, mock_probe, mock_glob, mock_diag):
         """Regression guard: pure-NVIDIA host with /dev/dri already
         forwarded should STILL go through the Case A dispatch, not fall
-        through to Case D (which is for Mesa hosts whose setup is
+        through to the Intel/AMD case (for hosts whose Mesa setup is
         broken). Mounting /dev/dri on a Mesa-less host does nothing —
         the fix has to come from the NVIDIA side.
         """
@@ -2366,78 +2366,16 @@ class TestGetVulkanInfoAPI:
         )
 
         warning = _get_vulkan_info()["warning"]
-        # Should hit A1 (missing graphics), not Case D.
+        # Should hit A1 (missing graphics), not the Intel/AMD case.
         assert "NVIDIA TITAN RTX" in warning
         assert "NVIDIA_DRIVER_CAPABILITIES" in warning
-        assert "already forwarded" not in warning  # Case D text
-        assert "vainfo" not in warning  # Case D text
-
-    @patch("media_preview_generator.web.routes.api_vulkan.glob.glob")
-    @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
-    def test_nvidia_plus_intel_no_dri_recommends_mount(self, mock_probe, mock_glob):
-        """Case B: NVIDIA + Intel with no /dev/dri → names both GPUs,
-        gives the mount fix, notes NVIDIA decoding is independent.
-        """
-        from media_preview_generator.web.routes.api_vulkan import _get_vulkan_info
-
-        mock_probe.return_value = "llvmpipe (software)"
-        mock_glob.return_value = []
-        self._set_gpus(
-            [
-                {
-                    "type": "NVIDIA",
-                    "device": "/dev/nvidia0",
-                    "name": "NVIDIA GeForce RTX 4090",
-                },
-                {
-                    "type": "INTEL",
-                    "device": "/dev/dri/renderD128",
-                    "name": "Intel UHD Graphics 770",
-                },
-            ]
-        )
-
-        warning = _get_vulkan_info()["warning"]
-        assert "NVIDIA GeForce RTX 4090" in warning
-        assert "Intel UHD Graphics 770" in warning
-        assert "Your GPUs:" in warning
-        assert "Docker Compose:" in warning
-        assert "Your NVIDIA card keeps handling video decoding either way" in warning
-        # Case B must not imply the NVIDIA-only workaround list.
-        assert "NVIDIA_DRIVER_CAPABILITIES" not in warning
-        assert "already forwarded" not in warning
-
-    @patch("media_preview_generator.web.routes.api_vulkan.glob.glob")
-    @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
-    def test_intel_only_no_dri_recommends_mount(self, mock_probe, mock_glob):
-        """Case C: Intel-only host with no /dev/dri → names the Intel
-        GPU and gives the mount fix, without dragging in NVIDIA-specific
-        language that would only confuse the user.
-        """
-        from media_preview_generator.web.routes.api_vulkan import _get_vulkan_info
-
-        mock_probe.return_value = "llvmpipe (software)"
-        mock_glob.return_value = []
-        self._set_gpus(
-            [
-                {
-                    "type": "INTEL",
-                    "device": "/dev/dri/renderD128",
-                    "name": "Intel UHD Graphics 770",
-                }
-            ]
-        )
-
-        warning = _get_vulkan_info()["warning"]
-        assert "Intel UHD Graphics 770" in warning
-        assert "Docker Compose:" in warning
-        assert "NVIDIA" not in warning
-        assert "already forwarded" not in warning
+        assert "already forwarded" not in warning  # Intel/AMD text
+        assert "vainfo" not in warning  # Intel/AMD text
 
     @patch("media_preview_generator.web.routes.api_vulkan.glob.glob")
     @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
     def test_intel_with_dri_mapped_points_at_drivers_or_perms(self, mock_probe, mock_glob):
-        """Case D: Intel host with /dev/dri already forwarded but
+        """Intel host with /dev/dri already forwarded but
         rendering still fell back → diagnose host drivers or render-node
         permissions rather than repeating the mount instructions.
         """

@@ -346,11 +346,8 @@ def _get_vulkan_info() -> dict:
     - **NVIDIA only** (whether or not ``/dev/dri`` is mapped, as there is no
       Mesa driver to fall back to): the cause ``nvidia_cause`` finds in this
       container.
-    - **NVIDIA + Intel/AMD, no render node mapped:** mount ``/dev/dri`` so the
-      container can reach the Mesa driver.
-    - **Intel/AMD only, no render node mapped:** mount ``/dev/dri``.
-    - **Intel/AMD (with or without NVIDIA), render node mapped but
-      still llvmpipe:** host drivers or render-node permissions issue.
+    - **Intel/AMD (with or without NVIDIA):** host drivers or render-node
+      permissions issue (a GPU is only detected with its render node passed in).
     - **NVIDIA passed in without its driver.**
     - **No GPU detected at all:** no hardware visible to the container.
 
@@ -403,7 +400,6 @@ def _get_vulkan_info() -> dict:
     has_amd = "AMD" in vendors
     has_mesa_vendor = has_intel or has_amd
     dri_render_nodes = glob.glob("/dev/dri/renderD*")
-    dri_mapped = bool(dri_render_nodes)
 
     logger.debug(
         "Vulkan warning inputs: device={!r} vendors={} has_nvidia={} has_mesa={} dri_render_nodes={}",
@@ -416,12 +412,6 @@ def _get_vulkan_info() -> dict:
 
     loader_rejected = False
     nvidia_name = _vendor_display_name(gpus, "NVIDIA") if has_nvidia else ""
-    # Prefer AMD for the Mesa label when both AMD and Intel are present
-    # (AMD is more likely to be the user's primary display GPU); either
-    # works for the /dev/dri remediation text.
-    mesa_vendor_code = "AMD" if has_amd else ("INTEL" if has_intel else "")
-    mesa_name = _vendor_display_name(gpus, mesa_vendor_code) if mesa_vendor_code else ""
-    mesa_vendor_label = {"INTEL": "Intel", "AMD": "AMD"}.get(mesa_vendor_code, "Mesa")
     all_names_escaped = ", ".join(
         html_escape.escape(g.get("name") or g.get("type") or "GPU") for g in gpus if g.get("name") or g.get("type")
     )
@@ -447,9 +437,8 @@ def _get_vulkan_info() -> dict:
         "previews on those titles don't bother you.</div>"
     )
 
-    # Pure-NVIDIA takes precedence over dri_mapped: mounting /dev/dri on
-    # a host with no Mesa-capable GPU does nothing on its own, so we
-    # never send these users down the /dev/dri path. Instead, dispatch
+    # With no Intel or AMD GPU, passing /dev/dri in does nothing, so these
+    # users are never sent down that path. Instead, dispatch
     # into one of six sub-cases (WSL2/A1/A1b/A2/A3/A4) based on what
     # _diagnose_vulkan_environment() tells us is actually broken, so the
     # warning names the specific fix and the user can act on it.
@@ -470,67 +459,12 @@ def _get_vulkan_info() -> dict:
                 nvidia_name,
             )
         body = _nvidia_body_html(cause, diag, nvidia_name)
-    elif has_nvidia and has_mesa_vendor and not dri_mapped:
-        # NVIDIA + Intel/AMD but /dev/dri not forwarded: mounting the
-        # render node lets libplacebo use Mesa alongside NVIDIA decoding.
+    elif has_mesa_vendor:
+        # Detection lists an Intel or AMD GPU only when its render node is in the container, so /dev/dri is passed in
+        # already and rendering still fell back to software. Usually host-side.
         logger.debug(
-            "Vulkan warning: selected Case B (NVIDIA + Mesa, /dev/dri not mapped) for NVIDIA={!r} Mesa={!r}",
-            nvidia_name,
-            mesa_name,
-        )
-        body = (
-            f"Your GPUs: "
-            f"{html_escape.escape(nvidia_name)} and "
-            f"{html_escape.escape(mesa_name)}"
-            "<br><br>"
-            f"Your {mesa_vendor_label} GPU can handle the GPU rendering "
-            "step, but the container can't reach it because the "
-            "<code>/dev/dri</code> render node isn't forwarded. NVIDIA's "
-            "own rendering driver can't be used due to a separate "
-            "version-mismatch issue, so those previews skip tone "
-            "mapping."
-            "<br><br>"
-            '<span class="small">Fix: add this to '
-            "your Docker configuration and restart the container:</span>"
-            '<ul class="small mb-0 mt-1">'
-            "<li>Docker run: add "
-            "<code>--device /dev/dri:/dev/dri</code></li>"
-            "<li>Docker Compose: add "
-            "<code>devices: [&quot;/dev/dri:/dev/dri&quot;]</code> "
-            "under the service</li>"
-            "</ul>"
-            '<div class="small mt-2">After the restart, those previews '
-            "come out with the right colors. Your NVIDIA card keeps handling "
-            "video decoding either way.</div>"
-        )
-    elif has_mesa_vendor and not has_nvidia and not dri_mapped:
-        # Intel/AMD only, no render node: straight mount fix.
-        logger.debug("Vulkan warning: selected Case C (Mesa only, /dev/dri not mapped) for {!r}", mesa_name)
-        body = (
-            f"Your GPU: {html_escape.escape(mesa_name)}"
-            "<br><br>"
-            "Your GPU can handle the rendering step, but the container "
-            "can't reach it because the <code>/dev/dri</code> render "
-            "node isn't forwarded."
-            "<br><br>"
-            '<span class="small">Fix: add this to '
-            "your Docker configuration and restart the container:</span>"
-            '<ul class="small mb-0 mt-1">'
-            "<li>Docker run: add "
-            "<code>--device /dev/dri:/dev/dri</code></li>"
-            "<li>Docker Compose: add "
-            "<code>devices: [&quot;/dev/dri:/dev/dri&quot;]</code> "
-            "under the service</li>"
-            "</ul>"
-            '<div class="small mt-2">After the restart, those previews '
-            "come out with the right colors.</div>"
-        )
-    elif has_mesa_vendor and dri_mapped:
-        # Intel/AMD (with or without NVIDIA) already has /dev/dri but
-        # rendering still fell back to software. Usually host-side.
-        logger.debug(
-            "Vulkan warning: selected Case D (Mesa with /dev/dri mapped but rendering still fell back) for {!r}; dri_nodes={}",
-            mesa_name,
+            "Vulkan warning: selected the Intel/AMD case (rendering fell back with /dev/dri passed in) for {}; dri_nodes={}",
+            sorted(vendors),
             dri_render_nodes,
         )
         detected = all_names_escaped or "a GPU"
