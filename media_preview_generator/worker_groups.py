@@ -18,7 +18,7 @@ from functools import lru_cache
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .job_kinds import CPU_ONLY_KINDS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE, JOB_KINDS
+from .job_kinds import CPU_ONLY_KINDS, JOB_KIND_INTEGRITY, JOB_KIND_LOUDNESS, JOB_KIND_VOICE, JOB_KINDS
 
 MAX_CPU_WORKERS = 64
 MAX_GPU_WORKERS = 64
@@ -32,6 +32,7 @@ _TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
 _CPU_ONLY_WHY = {
     JOB_KIND_LOUDNESS: "loudness analysis on Plex",
     JOB_KIND_VOICE: "voice activity on Plex",
+    JOB_KIND_INTEGRITY: "a file check",
 }
 
 

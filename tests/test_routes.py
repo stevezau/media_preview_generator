@@ -8300,7 +8300,7 @@ class TestLegacySettingsCountsWithMembers:
                 "resource": "cpu",
                 "device": None,
                 "count": 4,
-                "job_types": ["previews", "intro_credits", "loudness", "voice"],
+                "job_types": ["previews", "intro_credits", "loudness", "voice", "integrity"],
             }
         ]
 

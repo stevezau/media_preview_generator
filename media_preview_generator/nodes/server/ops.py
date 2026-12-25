@@ -296,6 +296,26 @@ def voice_analyze(ctx: TaskContext, node_path: str, params: dict) -> dict:
     return {"bits": "".join("1" if bit else "0" for bit in bits)}
 
 
+def integrity_check(ctx: TaskContext, node_path: str, params: dict) -> dict:
+    """``integrity.check.check_file`` with the node's FFmpeg; reads the file only when the app has no such result."""
+    from ...integrity import check, decode, scan
+
+    reporter = _Reporter(ctx)
+    try:
+        return check.check_file(
+            _node_ffmpeg(),
+            node_path,
+            detail=params.get("detail"),
+            cancel_check=ctx.cancel_check,
+            pause_check=ctx.pause_check,
+            phase_callback=reporter.phase,
+            on_progress=reporter.worker_progress,
+            nice_level=int(params.get("nice_level", 10)),
+        )
+    except (decode.DecodeError, scan.FileChanged) as exc:
+        raise _op_error(ctx, exc) from exc
+
+
 def intro_fingerprint(ctx: TaskContext, node_path: str, params: dict) -> dict:
     """``compute_fingerprint`` with the node's chromaprint FFmpeg; the points as base64 little-endian u32."""
     from ...markers.audio import fingerprint
@@ -510,6 +530,7 @@ def load_op_code() -> None:
     Python's module locks, and one of them fails.
     """
     from ...config import validation  # noqa: F401
+    from ...integrity import check  # noqa: F401
     from ...loudness import analyze  # noqa: F401
     from ...markers import progress  # noqa: F401
     from ...markers.audio import end_picture, fingerprint, title_text  # noqa: F401
@@ -522,6 +543,7 @@ OPS: dict[str, OpFn] = {
     protocol.OP_PREVIEW_FRAMES: preview_frames,
     protocol.OP_LOUDNESS_ANALYZE: loudness_analyze,
     protocol.OP_VOICE_ANALYZE: voice_analyze,
+    protocol.OP_INTEGRITY_CHECK: integrity_check,
     protocol.OP_INTRO_FINGERPRINT: intro_fingerprint,
     protocol.OP_INTRO_END_PICTURE: intro_end_picture,
     protocol.OP_INTRO_TITLE_TEXT: intro_title_text,

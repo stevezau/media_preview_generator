@@ -53,6 +53,7 @@ class AudioJobKind:
         create: Creates a job of this kind (a retry).
         start: Starts a created job on its own thread.
         run: Runs a job on the calling thread.
+        waiting_text: What the job says of its files that are waiting, after their count.
     """
 
     kind: str
@@ -72,6 +73,7 @@ class AudioJobKind:
     create: Callable[..., Any]
     start: Callable[..., None]
     run: Callable[[str], None]
+    waiting_text: str = "still waiting for Plex or the disk"
 
     @property
     def precedence(self) -> tuple[str, ...]:

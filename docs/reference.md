@@ -21,6 +21,7 @@ Install and setup steps are in [Getting Started](getting-started.md). Task walkt
 - [Intro & Credits](#intro--credits)
 - [Plex loudness](#plex-loudness)
 - [Plex voice activity](#plex-voice-activity)
+- [File check](#file-check)
 - [Path mappings](#path-mappings)
 - [REST API](#rest-api)
 - [WebSocket events](#websocket-events)
@@ -155,7 +156,7 @@ own worker count and allowed job types.
 | `resource` | `cpu` or `gpu`. |
 | `device` | GPU device identifier for a GPU member. `null` for CPU. |
 | `count` | Integer 1-64. Remove the member to use zero. |
-| `job_types` | At least one of `previews`, `intro_credits`, `loudness`, `voice`. GPU members can't take `loudness` or `voice`. |
+| `job_types` | At least one of `previews`, `intro_credits`, `loudness`, `voice`, `integrity` (file check). GPU members can't take `loudness`, `voice` or `integrity`. |
 | `node` | The `id` of a [node](#nodes) whose CPU or GPU runs this member's workers. Leave it out for this app's own devices. One member per device on each machine. |
 
 Limits:
@@ -290,7 +291,7 @@ Rules:
   own selection rules.
 - `POST /api/markers/jobs`, `POST /api/loudness/jobs` and `POST /api/voice/jobs` take the same keys in an optional `scan_filters` object.
 - A relative window on a schedule is recalculated for each run. A saved date range stays fixed.
-- `sort_by` applies to Previews, loudness and voice activity jobs. Intro & Credits keeps each season together.
+- `sort_by` applies to Previews, loudness, voice activity and file check jobs. Intro & Credits keeps each season together.
 - Invalid values return `400` before a job or schedule is saved. Days and season counts must be positive JSON integers
   (not strings, booleans or fractions). A date range needs both valid dates in order. A year range needs
   `movie_year_from` <= `movie_year_to`. Fields of an inactive added-date mode are cleared. Saving a Recently added
@@ -994,6 +995,33 @@ File outcomes:
 
 ---
 
+## File check
+
+What it does and where the results are: [File check](guides.md#file-check). Jobs have `kind` `integrity`. Results are kept
+in `integrity.db` in the config folder.
+
+### File check file outcomes
+
+| Outcome | Meaning |
+|---|---|
+| `integrity_ok` | No problems found. |
+| `integrity_up_to_date` | Checked earlier without problems, and the file hasn't changed. |
+| `integrity_problems` | Data is missing, or the video has many errors. The reason says what and where. |
+| `integrity_suspect` | A few decoding errors, or a gap that can be harmless. |
+| `integrity_changed` | The file changed during the check. |
+| `skipped_file_not_found` | The file isn't on disk. |
+| `skipped_source_gone` | The file isn't on disk because a newer file replaced it, or an import webhook said it was deleted. |
+| `failed` | The check couldn't run (the reason says why). Nothing is recorded about the file. |
+
+### File check endpoints
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/api/integrity/files` | Results, most recently checked first. Query: `show` (`problems`, the default, `suspect` or `all`), `q` (text in the path), `offset`, `limit` (1-500, default 100). Returns `total`, `summary` (`files`, `played`, `problems`, `suspect`), `has_workers` (whether a worker group can run file checks) and `files`, each with a `file` and a `video` result (`state`, `label`, `reason`). |
+| `POST` | `/api/integrity/jobs` | Start a job. Body as for `POST /api/voice/jobs`, with `again` (check files that already have a result too) in place of `redo_older`. `sort_by` defaults to `newest`. With no `libraries` or `file_paths`, every movie and TV library. `201` with the job. A schedule can't start file checks. |
+
+---
+
 ## Path mappings
 
 > [!IMPORTANT]
@@ -1417,7 +1445,7 @@ Optional query parameters:
 | `per_page` | Default `50`, maximum `200`. |
 | `status` | `active`, `running`, `pending`, `completed`, `failed`, `cancelled`, `paused` or `chapter_warnings`. Omit or use `all` for every status. Anything else returns `400`. See the notes below. |
 | `q` | Case-insensitive search of job, library, source and server labels. |
-| `kind` | `previews`, `intro_credits`, `loudness` or `voice`. Anything else returns `400`. |
+| `kind` | `previews`, `intro_credits`, `loudness`, `voice` or `integrity`. Anything else returns `400`. |
 | `server_id` | Jobs that started on, publish to, or touch libraries of that server. |
 | `library_server_id` and `library_id` | An exact server and library pair. Send both or neither. |
 | `include_retry_attempts` | `1` includes the hidden per-attempt retry jobs. |

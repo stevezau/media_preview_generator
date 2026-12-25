@@ -18,6 +18,7 @@ api: Blueprint = Blueprint("api", __name__, url_prefix="/api")
 from . import (  # noqa: E402
     api_bif,  # noqa: F401
     api_inspector,  # noqa: F401
+    api_integrity,  # noqa: F401
     api_jobs,  # noqa: F401
     api_libraries,  # noqa: F401
     api_library_health,  # noqa: F401
