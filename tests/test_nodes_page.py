@@ -4,46 +4,14 @@ from __future__ import annotations
 
 import pytest
 
-from media_preview_generator.web.settings_manager import get_settings_manager
+from tests.signed_in import sign_in
+
+SHARED_FLASK_APP = "signed_in"
 
 
 @pytest.fixture
-def mock_auth_config(tmp_path, monkeypatch):
-    auth_file = str(tmp_path / "auth.json")
-    monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", auth_file)
-    from media_preview_generator.web.settings_manager import reset_settings_manager
-
-    reset_settings_manager()
-    from media_preview_generator.web.routes import clear_gpu_cache
-
-    clear_gpu_cache()
-    return str(tmp_path)
-
-
-@pytest.fixture
-def flask_app(tmp_path, mock_auth_config):
-    from media_preview_generator.web.app import create_app
-
-    app = create_app(config_dir=str(tmp_path))
-    app.config["TESTING"] = True
-    app.config["WTF_CSRF_ENABLED"] = False
-    return app
-
-
-@pytest.fixture
-def client(flask_app):
-    return flask_app.test_client()
-
-
-@pytest.fixture
-def authenticated_client(flask_app):
-    from media_preview_generator.web.auth import get_auth_token
-
-    token = get_auth_token()
-    get_settings_manager().set("setup_complete", True)
-    client = flask_app.test_client()
-    client.post("/login", data={"token": token}, follow_redirects=False)
-    return client
+def authenticated_client(client):
+    return sign_in(client)
 
 
 class TestNodesPage:
