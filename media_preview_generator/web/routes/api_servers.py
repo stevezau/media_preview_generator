@@ -1997,8 +1997,9 @@ def apply_server_health_fixes(server_id: str):
                 flag = str(row.get("flag") or "").strip()
                 if not flag:
                     return jsonify({"error": f"set[{idx}] requires a non-empty 'flag'"}), 400
-                if "value" not in row:
-                    return jsonify({"error": f"set[{idx}] requires an explicit 'value'"}), 400
+                # The typed confirmation below is asked for ``False`` itself, so "false" or 0 must not pass for it.
+                if not isinstance(row.get("value"), bool):
+                    return jsonify({"error": f"set[{idx}] requires 'value' to be true or false"}), 400
                 lib_ids = row.get("library_ids")
                 if lib_ids is not None and not isinstance(lib_ids, list):
                     return jsonify({"error": f"set[{idx}].library_ids must be a list or null"}), 400

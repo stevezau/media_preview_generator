@@ -1770,6 +1770,24 @@ class TestHealthCheckApplySetSchema:
         )
         assert resp.status_code == 400
 
+    @pytest.mark.parametrize("value", ["false", 0, None], ids=["text", "number", "null"])
+    def test_set_schema_refuses_a_value_that_is_not_a_boolean(self, client, auth_headers, monkeypatch, value):
+        from media_preview_generator.servers.jellyfin import JellyfinServer
+
+        self._seed_jelly()
+        applied = []
+        monkeypatch.setattr(JellyfinServer, "apply_flag_values", lambda self, targets: applied.append(targets))
+
+        response = client.post(
+            "/api/servers/jelly-1/health-check/apply",
+            headers=auth_headers,
+            json={"set": [{"flag": "EnableTrickplayImageExtraction", "value": value}]},
+        )
+
+        assert response.status_code == 400
+        assert response.get_json()["error"] == "set[0] requires 'value' to be true or false"
+        assert applied == []
+
     def test_legacy_flags_schema_still_works(self, client, auth_headers, monkeypatch):
         """Existing callers that post {'flags': [...]} MUST keep working —
         'flags' delegates to apply_recommended_settings, not apply_flag_values."""
