@@ -1359,6 +1359,9 @@ def _refresh_after_publish(
             )
         # True for one held because the queue is full too: chapters must wait for that Analyze.
         return True
+    if new_output:
+        # A new preview is announced even to a server that was silent a moment ago: nothing would retry it.
+        server.forget_silence()
     try:
         server.trigger_refresh(item_id=item_id, remote_path=canonical_path, deleted_paths=deleted_paths)
     except Exception as exc:
@@ -1394,7 +1397,8 @@ def _already_current_result(
         ``PUBLISHED_PENDING_REGISTRATION`` when the server still has to index the file (so it is retried), else
         ``SKIPPED_OUTPUT_EXISTS``.
     """
-    # Only a plugin known to be there: with Jellyfin down, every current file of a scan would wait and be retried.
+    # Only a plugin known to be there, on a server that answers: with Jellyfin down, every current file of a scan
+    # would wait and be retried.
     needs_registration = server.looks_up_item_id(if_unanswered=False)
     refresh_requested = False
     if server.type is ServerType.PLEX or needs_registration or deleted_paths:
@@ -1573,18 +1577,21 @@ def _publish_one(
     # the server's library DB doesn't know about them yet. Mark as
     # PENDING_REGISTRATION so the dispatcher schedules a retry that
     # picks the freshly-indexed item id and fires the registration.
-    if item_id is None and server.looks_up_item_id():
+    unanswered = server.silent_lately()
+    if (item_id is None or unanswered) and server.looks_up_item_id():
+        if lookup_error and item_id is None:
+            message = f"Preview saved. Couldn't ask {server.name} for the file ({lookup_error}), so it will be added on a retry"
+        elif unanswered:
+            message = f"Preview saved. {server.name} didn't answer, so it will be added on a retry"
+        else:
+            message = f"Preview saved, waiting for {server.name} to index the file so it can be added (will retry)"
         return PublisherResult(
             server_id=server.id,
             server_name=server.name,
             adapter_name=adapter.name,
             status=PublisherStatus.PUBLISHED_PENDING_REGISTRATION,
             output_paths=output_paths,
-            message=(
-                f"Preview saved. Couldn't ask {server.name} for the file ({lookup_error}), so it will be added on a retry"
-                if lookup_error
-                else f"Preview saved, waiting for {server.name} to index the file so it can be added (will retry)"
-            ),
+            message=message,
             frame_source=frame_source,
         )
 

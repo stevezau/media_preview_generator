@@ -3509,6 +3509,7 @@ class TestPlexBundleNeedsNoNote:
         (output,) = adapter.compute_output_paths(bundle, None, None)
         server = MagicMock()
         server.type = ServerType.EMBY
+        server.silent_lately.return_value = False
 
         result = _publish_one(server, adapter, bundle, "e1", skip_if_exists=False)
 

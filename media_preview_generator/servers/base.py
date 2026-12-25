@@ -537,6 +537,14 @@ class MediaServer(ABC):
         del server_view_path, library_ids
         return None
 
+    def forget_silence(self) -> None:
+        """Have the next requests sent even though one got no answer a moment ago. For a preview just written."""
+        return None
+
+    def silent_lately(self) -> bool:
+        """Whether a request got no answer a moment ago, on a server that then skips the once-per-file ones."""
+        return False
+
     def trigger_refresh(
         self,
         *,
