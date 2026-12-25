@@ -285,7 +285,7 @@ class TestA3dVideoIsReadAgainWithoutItsSei:
         assert [_reads_without_sei(c) for c in calls] == [False, True]
 
     @pytest.mark.skipif(FFMPEG is None, reason="needs ffmpeg")
-    def test_a_real_open_gop_3d_h264_mkv_gets_every_thumbnail_on_the_fast_path(
+    def test_a_real_open_gop_3d_h264_mkv_gets_every_thumbnail_without_a_full_decode_rerun(
         self,
         run,  # noqa: F811
         tmp_path,
@@ -305,9 +305,24 @@ class TestA3dVideoIsReadAgainWithoutItsSei:
             pytest.skip("needs ffmpeg with libx264")
         mock_config.ffmpeg_path = FFMPEG
 
-        outcome = run([], gpu=None, duration_s=60, keyframe_gap=2.0, runner_factory=create_ffmpeg_runner)
+        commands: list[list[str]] = []
+        real_popen = subprocess.Popen
+
+        def recording_popen(args, **kwargs):
+            commands.append(list(args))
+            return real_popen(args, **kwargs)
+
+        with patch("media_preview_generator.processing.ffmpeg_runner.subprocess.Popen", side_effect=recording_popen):
+            outcome = run([], gpu=None, duration_s=60, keyframe_gap=2.0, runner_factory=create_ffmpeg_runner)
 
         assert_published(outcome, 6)
+        assert not [w for w in outcome.warnings if "Retrying with a full decode" in w or "Re-running" in w]
+        decodes = [args for args in commands if args[0] == FFMPEG and args[-1].endswith(".jpg")]
+        assert "-skip_frame:v" in decodes[0]
+        # FFmpeg 8 refuses the file as it is, and the runner reads it again without the SEI, decoding every frame.
+        for again in decodes[1:]:
+            assert "-bsf:V:0" in again and "-skip_frame:v" not in again
+        assert len(decodes) <= 2
 
 
 class TestDetectionNeedsTheRefusal:
