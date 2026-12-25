@@ -101,9 +101,10 @@ class EmbyServer(EmbyishHealthClient):
         client uses the Media Preview Bridge plugin instead.
 
         Falls back to the base class's library-scoped search when the
-        exact-path query returns no hit, or an item at another path: an
-        Emby too old to know the ``Path`` filter ignores it and answers
-        with the first item of the whole library.
+        exact-path query returns no hit, or an item at another path
+        (:meth:`_is_asked_path`): an Emby too old to know the ``Path``
+        filter ignores it and answers with the first item of the whole
+        library.
         """
         if not remote_path:
             return None
@@ -129,7 +130,7 @@ class EmbyServer(EmbyishHealthClient):
             if items and isinstance(items[0], dict):
                 item_id = str(items[0].get("Id") or "")
                 found_path = str(items[0].get("Path") or "")
-                if item_id and _normalize_prefix(found_path) == _normalize_prefix(remote_path):
+                if item_id and self._is_asked_path(found_path, remote_path):
                     return item_id
         except NO_ANSWER_ERRORS as exc:
             raise ServerNoAnswerError(f"{type(exc).__name__}: {exc}") from exc
@@ -140,6 +141,23 @@ class EmbyServer(EmbyishHealthClient):
                 exc,
             )
         return super()._uncached_resolve_remote_path_to_item_id(remote_path)
+
+    def _is_asked_path(self, found_path: str, remote_path: str) -> bool:
+        """Whether ``found_path``, as Emby answered it, is the file at ``remote_path``.
+
+        Once a library folder has a "Shared network folder", Emby answers with the share's path for the items in it,
+        while still finding them by their own path.
+        """
+        found, asked = _normalize_prefix(found_path), _normalize_prefix(remote_path)
+        if found == asked:
+            return True
+        for folder in self._virtual_folders():
+            for info in (folder.get("LibraryOptions") or {}).get("PathInfos") or []:
+                share = _normalize_prefix(str(info.get("NetworkPath") or ""))
+                local = _normalize_prefix(str(info.get("Path") or ""))
+                if share and local and found.startswith(f"{share}/") and local + found[len(share) :] == asked:
+                    return True
+        return False
 
     def _trigger_path_refresh(self, server_view_path: str) -> bool:
         """Nudge Emby to scan a single server-view path.
