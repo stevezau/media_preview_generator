@@ -55,3 +55,22 @@ class TestQueueHoverDefer:
         expect(page.locator("#job-row-new-job .queue-job-title")).to_have_text("Library B")
         expect(page.locator("#job-row-old-job")).to_have_count(0)
         expect(page.locator("#jobQueue .job-row")).to_have_count(1)
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("path", ["/automation", "/settings", "/"])
+def test_reduced_motion_stops_pulses_and_smooth_scroll(authed_page: Page, app_url: str, path: str) -> None:
+    authed_page.emulate_media(reduced_motion="reduce")
+    authed_page.goto(f"{app_url}{path}")
+
+    assert authed_page.evaluate("getComputedStyle(document.documentElement).scrollBehavior") == "auto"
+    # A progress spinner keeps turning: a frozen one looks like a hang.
+    names = authed_page.evaluate("""() => ['ov-dot', 'spinner-border'].map((c) => {
+        const el = document.createElement('span');
+        el.className = c;
+        document.body.append(el);
+        const name = getComputedStyle(el).animationName;
+        el.remove();
+        return name;
+    })""")
+    assert names == ["none", "spinner-border"]

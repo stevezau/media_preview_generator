@@ -137,7 +137,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .dashboard-layout .dot.live { animation: none; }
     /* Motion (transform, width) stops; colour and background feedback on hover and filters stays. */
     .dashboard-layout *, .dashboard-layout *::before, .dashboard-layout *::after { transition-property: color, background-color, border-color, opacity, box-shadow !important; }
 }

@@ -542,11 +542,6 @@ html[data-bs-theme="dark"] .settings-page .settings-header { background: var(--p
     .settings-page { --settings-nav-h: 3.8rem; }
     html:has(.settings-page) { scroll-padding-top: 10.5rem; }
 }
-@media (prefers-reduced-motion: reduce) {
-    html { scroll-behavior: auto; }
-    .wg-skeleton span, #saveStatusIndicator[data-phase="saving"]::before { animation: none; }
-}
-
 @media (pointer: coarse) {
     label.day-chip { height: 44px; }
     .day-presets button { padding: 12px 6px; margin: -12px 0; }
