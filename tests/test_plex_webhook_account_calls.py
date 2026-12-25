@@ -109,6 +109,48 @@ def test_register_replaces_the_old_entry_and_leaves_others_as_stored(account):
     assert pwh.register("t", BASE, auth_token="NEW") == [other, f"{BASE}?token=NEW"]
 
 
+_STORED = "http://old-host:8080/api/webhooks/server/old-id"
+_REPLACED = [
+    "http://app:8080/api/webhooks/incoming?token=OLD",
+    "http://app:8080/api/webhooks/plex",
+    "http://old-host:8080/api/webhooks/incoming",
+    f"{_STORED}?token=OLD",
+    "http://old-host:8080/api/webhooks/server/abc",
+]
+_NOT_OURS = [
+    "http://app:8080/api/webhooks/server/another",
+    "http://app:8080/hook",
+    "http://elsewhere:8080/api/webhooks/incoming",
+    "https://app:8080/api/webhooks/plex",
+]
+
+
+def test_register_removes_every_earlier_entry_of_this_server_and_no_other(account):
+    account.urls = [*_REPLACED, *_NOT_OURS]
+
+    pwh.register("t", BASE, auth_token="NEW", previous=_STORED)
+
+    assert account.urls == [*_NOT_OURS, f"{BASE}?token=NEW"]
+
+
+def test_register_keeps_a_legacy_entry_another_server_stores(account):
+    theirs = "http://app:8080/api/webhooks/incoming?token=OLD"
+    account.urls = [theirs]
+
+    pwh.register("t", BASE, auth_token="NEW", keep=["http://app:8080/api/webhooks/incoming"])
+
+    assert account.urls == [theirs, f"{BASE}?token=NEW"]
+
+
+def test_unregister_removes_the_legacy_entries_on_the_same_host_and_nothing_else(account):
+    theirs = "http://app:8080/api/webhooks/incoming?token=s"
+    account.urls = [f"{BASE}?token=s", "http://app:8080/api/webhooks/plex", theirs, *_NOT_OURS]
+
+    pwh.unregister("t", BASE, keep=["http://app:8080/api/webhooks/incoming"])
+
+    assert account.urls == [theirs, *_NOT_OURS]
+
+
 def test_register_does_not_add_an_entry_that_is_already_there(account):
     current = f"{BASE}?token=NEW"
     account.urls = [f"{BASE}?token=OLD", current]

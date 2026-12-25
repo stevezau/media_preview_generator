@@ -728,7 +728,13 @@ def _reregister_plex_webhooks_after_secret_rotation(settings) -> list[str]:
     reregistered: list[str] = []
     try:
         from .. import plex_webhook_registration as pwh
-        from .api_plex_webhook import _plex_webhook_auth_token, listed_in_plex, server_token, stored_webhook_url
+        from .api_plex_webhook import (
+            _plex_webhook_auth_token,
+            listed_in_plex,
+            other_webhook_urls,
+            server_token,
+            stored_webhook_url,
+        )
 
         for entry in settings.get("media_servers") or []:
             if not isinstance(entry, dict) or (entry.get("type") or "").lower() != "plex":
@@ -739,14 +745,15 @@ def _reregister_plex_webhooks_after_secret_rotation(settings) -> list[str]:
                 continue
             new_auth = _plex_webhook_auth_token()
             name = entry.get("name") or entry.get("id")
+            keep = other_webhook_urls(entry)
             try:
-                if not listed_in_plex(token, public_url):
+                if not listed_in_plex(token, public_url, keep=keep):
                     logger.info("Plex webhook for {!r} isn't registered on plex.tv; leaving it unregistered", name)
                     continue
                 # No ``server_id=`` kwarg — the per-server path already
                 # encodes it; appending it as a query would land a
                 # redundant ``&server_id=`` on the URL plex.tv stores.
-                pwh.register(token, public_url, auth_token=new_auth)
+                pwh.register(token, public_url, auth_token=new_auth, keep=keep)
                 reregistered.append(str(name))
                 logger.info("Plex webhook re-registered for {!r} after secret rotation", name)
             except Exception:

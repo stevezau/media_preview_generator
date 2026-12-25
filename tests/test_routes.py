@@ -6067,7 +6067,7 @@ class TestPerServerPlexWebhook:
 
         seen = {}
 
-        def fake_register(token, url, auth_token=None, *, server_id=None):
+        def fake_register(token, url, auth_token=None, *, server_id=None, previous="", keep=()):
             seen["token"] = token
             seen["url"] = url
             seen["auth_token"] = auth_token
@@ -6121,7 +6121,7 @@ class TestPerServerPlexWebhook:
 
         seen = {}
 
-        def fake_register(token, url, auth_token=None, *, server_id=None):
+        def fake_register(token, url, auth_token=None, *, server_id=None, previous="", keep=()):
             seen["url"] = url
             return [url]
 
@@ -6148,7 +6148,7 @@ class TestPerServerPlexWebhook:
 
         seen = {}
 
-        def fake_register(token, url, auth_token=None, *, server_id=None):
+        def fake_register(token, url, auth_token=None, *, server_id=None, previous="", keep=()):
             seen["url"] = url
             return [url]
 

@@ -5704,7 +5704,9 @@ registered URL carries the webhook secret (or the access token when no secret is
 #### POST /api/settings/plex_webhook/register
 
 Registers the direct Plex webhook with the plex.tv account of a Plex server, using that server's token. The registered URL
-points at `/api/webhooks/server/{server_id}` and carries the webhook secret.
+points at `/api/webhooks/server/{server_id}` and carries the webhook secret. The server's earlier webhook entries are
+removed: its saved address, and `/api/webhooks/plex` and `/api/webhooks/incoming` on the old and new host. A URL another
+Plex server has saved stays.
 
 **Request:**
 
@@ -5727,7 +5729,8 @@ is saved on the server entry.
 
 #### POST /api/settings/plex_webhook/unregister
 
-Removes the direct Plex webhook from the server's plex.tv account. Optional `server_id` as above. Returns
+Removes the direct Plex webhook, and the server's legacy entries on the same host, from the server's plex.tv account.
+Optional `server_id` as above. Returns
 `{"success": true, "server_id": "...", "registered_in_plex": false}`.
 
 #### GET /api/settings/plex_webhook/status
