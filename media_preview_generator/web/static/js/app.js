@@ -4437,7 +4437,7 @@ async function checkConfigHealth() {
     });
     (data.media_mount_issues || []).forEach((m) => {
         const msg = {
-            empty: `The folder ${m.path} is empty inside the container. The share may not be mounted, or the container started before it was. Mount the share, then restart the container. Previews for files on it will fail as "missing on disk".`,
+            empty: `The folder ${m.path} is empty inside the container. The share may not be mounted, or the container started before it was. Mount the share, then restart the container. Files on it will show as Not found.`,
             missing: `The folder ${m.path} doesn't exist inside the container. Check the volume mount and the path mapping on the Servers page.`,
             not_answering: `The folder ${m.path} isn't answering. The share or disk behind it may be offline or stalled. Check it on the host. Jobs for files on it wait or fail until it answers.`,
         }[m.issue];
