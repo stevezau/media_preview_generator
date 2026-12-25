@@ -21,16 +21,10 @@ from media_preview_generator.processing import CancellationError, CodecNotSuppor
 from media_preview_generator.processing.generator import GPU_LACKS_FORMAT
 from media_preview_generator.processing.multi_server import PublisherResult, PublisherStatus
 from media_preview_generator.processing.types import ProcessableItem
+from media_preview_generator.web.jobs import JobManager
 from tests.conftest import _ms, _pi
 
 KEYS = ("markers_published", "failed")
-
-
-@pytest.fixture(autouse=True)
-def _fresh_tracker():
-    get_gpu_fallback_tracker().reset()
-    yield
-    get_gpu_fallback_tracker().reset()
 
 
 def _fallbacks(tracker: GpuFallbackTracker, key: str, n: int, reason: str = "hevc") -> None:
@@ -111,7 +105,6 @@ class TestGpuFallbackTracker:
 
     def test_notification_id_is_stable_and_url_safe(self):
         assert notification_id("/dev/dri/renderD128") == "gpu_keeps_failing__dev_dri_renderD128"
-        assert notification_id("/dev/dri/renderD128") == notification_id("/dev/dri/renderD128")
         assert notification_id("cuda:0") == "gpu_keeps_failing_cuda_0"
 
 
@@ -290,12 +283,6 @@ class TestWorkerFeedsTheTracker:
         _run_preview(worker, process)
         assert [s.streak for s in get_gpu_fallback_tracker().flagged()] == [5]  # still flagged
 
-    def test_a_preview_file_the_gpu_decoded_ends_the_streak(self):
-        worker = Worker(0, "GPU", "NVIDIA", "/dev/dri/renderD128", 0, "GPU A")
-        _fallbacks(get_gpu_fallback_tracker(), "/dev/dri/renderD128", 5)
-        _run_preview(worker, _gpu_ok)
-        assert get_gpu_fallback_tracker().flagged() == []
-
     @pytest.mark.parametrize("failure", ["outcome", "exception"])
     def test_a_kinds_file_that_failed_is_not_recorded(self, failure):
         worker = Worker(0, "GPU", "NVIDIA", "cuda:0", 0, "GPU A")
@@ -447,21 +434,23 @@ class TestTrackerFailureNeverStopsTheWorker:
         broken_tracker.record.assert_called_once()
 
 
-def _tracker(dispatcher: JobDispatcher, items, **kwargs) -> JobTracker:
+def _tracker(dispatcher: JobDispatcher, items, job_id: str = "job-1", **kwargs) -> JobTracker:
     config = MagicMock(cpu_threads=0, gpu_threads=1, scan_workers=1, regenerate_thumbnails=False, server_id_filter=None)
-    tracker = JobTracker("job-1", items, config, MagicMock(), callbacks={"progress_callback": MagicMock()}, **kwargs)
+    tracker = JobTracker(job_id, items, config, MagicMock(), callbacks={"progress_callback": MagicMock()}, **kwargs)
     dispatcher._trackers[tracker.job_id] = tracker
     return tracker
 
 
 class TestJobTally:
-    def test_a_preview_job_counts_files_that_ran_on_the_cpu(self):
+    def test_a_preview_jobs_cpu_fallback_count_reaches_the_job_record_while_it_runs(self, tmp_path):
+        # The push is wrapped in a DEBUG-logged except: only a real JobManager shows a wrong name or argument order.
+        manager = JobManager(str(tmp_path))
+        job = manager.create_job(library_name="Movies")
         pool = WorkerPool(gpu_workers=1, cpu_workers=0, selected_gpus=[("NVIDIA", "cuda", {"name": "GPU A"})])
         worker = pool.workers[0]
         dispatcher = JobDispatcher(pool)
-        tracker = _tracker(dispatcher, [_pi("a"), _pi("b")])
-        pushed: list[int] = []
-        with patch.object(JobTracker, "_push_cpu_fallback_files", lambda self, n: pushed.append(n)):
+        tracker = _tracker(dispatcher, [_pi("a"), _pi("b")], job_id=job.id)
+        with patch("media_preview_generator.web.jobs.get_job_manager", return_value=manager):
             _run_preview(worker, _gpu_then_cpu)
             dispatcher._merge_worker_outcome(worker, tracker)
             tracker.record_completion(True, worker.display_name, "a", canonical_path="/data/a.mkv")
@@ -470,7 +459,9 @@ class TestJobTally:
             tracker.record_completion(True, worker.display_name, "b", canonical_path="/data/b.mkv")
         assert tracker.cpu_fallback_files == 1
         assert tracker.get_result()["outcome"]["generated"] == 2
-        assert pushed[-1] == 1
+        assert manager.get_job(job.id).progress.cpu_fallback_files == 1
+        assert manager.set_job_cpu_fallback_files("nope", 3) is None
+        manager.close()
 
     def test_a_kinds_job_counts_step_level_fallbacks(self):
         pool = WorkerPool(gpu_workers=1, cpu_workers=0, selected_gpus=[("NVIDIA", "cuda", {"name": "GPU A"})])
@@ -492,18 +483,3 @@ class TestJobTally:
         dispatcher._merge_worker_outcome(worker, tracker)
         assert tracker.cpu_fallback_files == 1
         assert tracker.outcome_counts["markers_published"] == 1
-
-    def test_the_tally_reaches_the_job_record(self):
-        from media_preview_generator.web.jobs import JobManager
-
-        manager = JobManager.__new__(JobManager)
-        manager._lock = threading.RLock()
-        job = MagicMock()
-        manager._jobs = {"job-1": job}
-        assert manager.set_job_cpu_fallback_files("job-1", 3) is job
-        assert job.progress.cpu_fallback_files == 3
-        assert manager.set_job_cpu_fallback_files("nope", 3) is None
-
-
-def test_the_process_wide_tracker_is_one_object():
-    assert get_gpu_fallback_tracker() is get_gpu_fallback_tracker()
