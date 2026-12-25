@@ -23,8 +23,9 @@ still exist.
 
 from __future__ import annotations
 
-import os
+import shutil
 import time
+from pathlib import Path
 
 import pytest
 
@@ -40,28 +41,36 @@ from tests.integration.conftest import emby_server, movie_path, plex_server
 
 
 @pytest.fixture
-def dedup_registry(emby_credentials, plex_credentials, plex_legacy_config, media_root):
+def film(media_root, tmp_path) -> Path:
+    """A copy of the H264 test film: one test changes it, and the servers' copy must stay as generated."""
+    copy = movie_path(tmp_path)
+    copy.parent.mkdir(parents=True)
+    shutil.copyfile(movie_path(media_root), copy)
+    return copy
+
+
+@pytest.fixture
+def dedup_registry(emby_credentials, plex_credentials, plex_legacy_config, tmp_path):
     return ServerRegistry.from_settings(
         [
-            emby_server(emby_credentials, media_root),
-            plex_server(plex_credentials, media_root, plex_legacy_config.plex_config_folder),
+            emby_server(emby_credentials, tmp_path),
+            plex_server(plex_credentials, tmp_path, plex_legacy_config.plex_config_folder),
         ]
     )
 
 
 @pytest.fixture
-def emby_sidecar(media_root):
-    canonical = movie_path(media_root)
-    return canonical.parent / f"{canonical.stem}-320-5.bif"
+def emby_sidecar(film):
+    return film.parent / f"{film.stem}-320-5.bif"
 
 
 @pytest.fixture
-def dispatch(dedup_registry, plex_legacy_config, media_root):
-    """Dispatch the H264 movie to Emby and Plex."""
+def dispatch(dedup_registry, plex_legacy_config, film):
+    """Dispatch the film to Emby and Plex."""
 
     def run(**kwargs):
         return process_canonical_path(
-            canonical_path=str(movie_path(media_root)),
+            canonical_path=str(film),
             registry=dedup_registry,
             config=plex_legacy_config,
             gpu=None,
@@ -111,38 +120,26 @@ class TestLateWebhookFollowsSonarr:
 class TestSourceReplacedRegens:
     """Sonarr "quality upgrade" replaces the source → mtime+size mismatch → regen."""
 
-    def test_replaced_source_forces_regen_even_when_outputs_exist(
-        self, dispatch, emby_sidecar, media_root, ffmpeg_calls
-    ):
+    def test_replaced_source_forces_regen_even_when_outputs_exist(self, dispatch, emby_sidecar, film, ffmpeg_calls):
         """The source-changed branch of the journal: fingerprint mismatch → regen."""
-        source = movie_path(media_root)
-        original_bytes = source.read_bytes()
-        original_mtime = source.stat().st_mtime
-        try:
-            assert dispatch().status is MultiServerStatus.PUBLISHED
-            assert _meta_path_for(emby_sidecar).exists()
-            assert len(ffmpeg_calls) == 1
+        assert dispatch().status is MultiServerStatus.PUBLISHED
+        assert _meta_path_for(emby_sidecar).exists()
+        assert len(ffmpeg_calls) == 1
 
-            # Simulate a Sonarr quality upgrade: size differs and mtime advances.
-            with source.open("ab") as f:
-                f.write(b"\x00" * 1024)
-            time.sleep(1.1)  # ensure mtime granularity catches up
-            source.touch()
-            reset_frame_cache()
+        # Simulate a Sonarr quality upgrade: size differs and mtime advances.
+        with film.open("ab") as f:
+            f.write(b"\x00" * 1024)
+        time.sleep(1.1)  # ensure mtime granularity catches up
+        film.touch()
+        reset_frame_cache()
 
-            second = dispatch()
-            assert len(ffmpeg_calls) == 2, (
-                f"Source replaced — FFmpeg should have re-run; saw {len(ffmpeg_calls)} call(s)"
+        second = dispatch()
+        assert len(ffmpeg_calls) == 2, f"Source replaced — FFmpeg should have re-run; saw {len(ffmpeg_calls)} call(s)"
+        assert second.status is MultiServerStatus.PUBLISHED, second.message
+        for p in second.publishers:
+            assert p.status is PublisherStatus.PUBLISHED, (
+                f"{p.adapter_name} did not re-publish despite source change: {p.status}"
             )
-            assert second.status is MultiServerStatus.PUBLISHED, second.message
-            for p in second.publishers:
-                assert p.status is PublisherStatus.PUBLISHED, (
-                    f"{p.adapter_name} did not re-publish despite source change: {p.status}"
-                )
-        finally:
-            # Other tests share the fixture.
-            source.write_bytes(original_bytes)
-            os.utime(source, (original_mtime, original_mtime))
 
 
 @pytest.mark.integration

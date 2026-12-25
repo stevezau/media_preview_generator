@@ -16,6 +16,7 @@ mount. Webhooks arrive with the symlink path; the dispatcher must:
 
 from __future__ import annotations
 
+import shutil
 import struct
 from pathlib import Path
 
@@ -32,13 +33,16 @@ from tests.integration.conftest import BIF_MAGIC, emby_server, movie_path
 
 @pytest.fixture
 def symlinked_media(media_root: Path, tmp_path: Path):
-    """Create a library directory whose movie files are symlinks into media_root.
+    """A library directory whose movie is a symlink to a copy of the test film, which the tests may change.
 
     Returns ``(library_root, symlink_canonical_path)``.
     """
+    target = movie_path(tmp_path / "storage")
+    target.parent.mkdir(parents=True)
+    shutil.copyfile(movie_path(media_root), target)
     link_path = movie_path(tmp_path / "library")
     link_path.parent.mkdir(parents=True)
-    link_path.symlink_to(movie_path(media_root))
+    link_path.symlink_to(target)
     return tmp_path / "library", link_path
 
 
@@ -103,16 +107,9 @@ class TestSymlinkedSourcePath:
         # Journal claims fresh.
         assert outputs_fresh_for_source([sidecar], canonical) is True
 
-        # Replace the underlying file (simulate Sonarr swap).
-        real_target = link_path.resolve()
-        original = real_target.read_bytes()
-        try:
-            with real_target.open("ab") as f:
-                f.write(b"\x00" * 1024)  # change size + mtime
-            # Source no longer matches the journal.
-            assert outputs_fresh_for_source([sidecar], canonical) is False, (
-                "Journal should detect the underlying source change even via symlink"
-            )
-        finally:
-            # Restore so the source fixture isn't corrupted for other tests.
-            real_target.write_bytes(original)
+        # Change the underlying file (simulate a Sonarr swap): the link itself stays as it was.
+        with link_path.resolve().open("ab") as f:
+            f.write(b"\x00" * 1024)
+        assert outputs_fresh_for_source([sidecar], canonical) is False, (
+            "Journal should detect the underlying source change even via symlink"
+        )
