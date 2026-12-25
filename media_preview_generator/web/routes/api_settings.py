@@ -32,6 +32,7 @@ from ..config_backup import (
     write_full_backup,
 )
 from ..jobs import PRIORITY_FROM_LABEL, PRIORITY_HIGH, PRIORITY_LABELS, parse_priority
+from ..scheduler import is_schedules_document
 from . import api
 from ._helpers import (
     MEDIA_ROOT,
@@ -1607,8 +1608,7 @@ _BACKUP_FILES = ("settings.json", "schedules.json", "webhook_history.json", "set
 # as no schedules while their crons go on running.
 _BACKUP_SHAPES: dict[str, Callable[[Any], bool]] = {
     "settings.json": lambda data: isinstance(data, dict),
-    # Its schedules an object too: a load that meets anything else fails part way, as on a corrupt file.
-    "schedules.json": lambda data: isinstance(data, dict) and isinstance(data.get("schedules", {}), dict),
+    "schedules.json": is_schedules_document,
     "webhook_history.json": lambda data: isinstance(data, list),
     "setup_state.json": lambda data: isinstance(data, dict),
     # Without a token, the app would make a new one and every script holding the old one would stop working.
