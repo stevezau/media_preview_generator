@@ -522,7 +522,48 @@ class Worker:
         registry: "ServerRegistry",
         progress_callback: Callable[..., None] | None = None,
     ) -> None:
-        """Background-thread target for :meth:`assign_task`.
+        """Background-thread target for :meth:`assign_task`: run the file, then say the task is finished.
+
+        A raise outside the file's own handling (setting the run up) still ends the file as failed. A task assigned
+        with ``process_fn`` (a non-preview kind) runs :meth:`_process_custom_item`, any other
+        :meth:`_process_preview_item`.
+        """
+        with self._signals_finished():
+            try:
+                if self.process_fn is not None:
+                    self._process_custom_item(item, progress_callback)
+                else:
+                    self._process_preview_item(item, config, registry, progress_callback)
+            except Exception as exc:
+                self._fail_broken_task(item, exc)
+            finally:
+                # Like the dispatcher's check threads: a later thread reusing this ident mustn't log into this job.
+                unregister_job_thread()
+
+    def _fail_broken_task(self, item: ProcessableItem, exc: Exception) -> None:
+        """Count a task that raised as a failed file, unless it already has an outcome or went back to the queue.
+
+        Args:
+            item: The :class:`ProcessableItem`.
+            exc: What it raised.
+        """
+        with job_thread(self.current_job_id), failure_scope(self.current_job_id):
+            settled = self.completed + self.failed > self._pre_task_completed + self._pre_task_failed
+            if settled or self.last_task_requeue is not None or self.last_task_handed_off is not None:
+                log_failure("WARNING", f"{self.display_name}: an error after {item.canonical_path} was dealt with", exc)
+                return
+            attempt = self._failed_attempt(exc, self.media_file or item.canonical_path, logger)
+            self._count_outcome(ProcessingResult.FAILED.value, failed=True)
+            _notify_file_result(item.canonical_path, ProcessingResult.FAILED, attempt.error, self.display_name)
+
+    def _process_preview_item(
+        self,
+        item: ProcessableItem,
+        config: Config,
+        registry: "ServerRegistry",
+        progress_callback: Callable[..., None] | None = None,
+    ) -> None:
+        """Make one file's previews.
 
         Dispatches into ``process_canonical_path`` (the per-vendor publisher
         funnel) and translates its :class:`MultiServerResult` into the
@@ -530,18 +571,8 @@ class Worker:
         Handles GPU→CPU fallback on :class:`CodecNotSupportedError`: the file
         goes to another GPU first when one can take it
         (:meth:`_hand_off_to_another_gpu`), else this worker reruns it on its
-        CPU in place. A task assigned with ``process_fn`` (a non-preview kind) runs
-        :meth:`_process_custom_item` instead.
+        CPU in place.
         """
-        if self.process_fn is not None:
-            try:
-                self._process_custom_item(item, progress_callback)
-            finally:
-                # Like the dispatcher's check threads: a later thread reusing this ident mustn't log into this job.
-                unregister_job_thread()
-                self._signal_task_finished()
-            return
-
         from ..processing.multi_server import process_canonical_path
 
         # Lazy: the orchestrator imports this module at load time.
@@ -550,9 +581,7 @@ class Worker:
         # Register THIS worker thread under THIS job's id so the per-job
         # log handler captures only its own messages — not a sibling job
         # running concurrently.
-        # Listed first so it exits last: after the job thread is unregistered and the GPU tally recorded.
         with (
-            self._signals_finished(),
             job_thread(self.current_job_id),
             failure_scope(self.current_job_id),
             placed_on(self.placement),

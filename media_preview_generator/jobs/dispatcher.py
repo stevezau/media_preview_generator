@@ -22,7 +22,7 @@ from ..config import Config
 from ..job_kinds import JOB_KIND_PREVIEWS, ItemOutcome, KindHandlers, normalize_outcome
 from ..nodes.executor import REQUEUE_NODE_NOT_STARTED, REQUEUE_NODE_UNAVAILABLE, NodeRequeue
 from ..processing.generator import CodecNotSupportedError, ProcessingResult
-from ..utils import JOB_LOG_SKIP
+from ..utils import JOB_LOG_SKIP, redact_secrets
 from ..web.jobs import PRIORITY_NORMAL
 from .node_members import (
     checked_ready_since_drop,
@@ -1985,6 +1985,10 @@ class JobDispatcher:
 
         try:
             self._run_check(tracker, item)
+        except Exception as exc:
+            # A raise outside the check's own handling (its set-up, or recording the result) would drop the file: it
+            # is already off the queue, so the job would never finish.
+            self._fail_broken_check(tracker, item, exc)
         finally:
             # Mirror the processing worker's per-thread cleanup so this
             # short-lived check thread's ident doesn't linger in the per-job
@@ -1993,6 +1997,20 @@ class JobDispatcher:
             self._on_check_done(tracker.kind)
             with self._trackers_lock:
                 tracker.active_checks = max(0, tracker.active_checks - 1)
+
+    def _fail_broken_check(self, tracker: JobTracker, item: "ProcessableItem", exc: Exception) -> None:
+        """Count a file whose check raised as failed, with its Files-panel row.
+
+        Args:
+            tracker: The file's job.
+            item: The :class:`ProcessableItem`.
+            exc: What the check raised.
+        """
+        reason = redact_secrets(f"Couldn't check this file ({type(exc).__name__}: {exc})")
+        with logging_for_job(tracker.job_id):
+            logger.error("{}: {}. The file is marked failed.", item.canonical_path, reason)
+        if not tracker.done_event.is_set():
+            self._record_failed_item(tracker, item, CHECK_STAGE_WORKER_NAME, reason)
 
     def _on_check_done(self, kind: str = JOB_KIND_PREVIEWS) -> None:
         """Release one in-flight check slot (global and per-kind) and wake the dispatch loop.
