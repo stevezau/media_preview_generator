@@ -12,9 +12,9 @@ import tempfile
 import zipfile
 import zlib
 from typing import BinaryIO
-from urllib.parse import quote
 
 from ..markers.store import SCHEMA_VERSION, backup_database
+from ..sqlite_maintenance import open_readonly
 
 # In the order a restore puts them back. Settings first: the others are read against it. auth.json last, so a restore
 # that stops early keeps the token the script or browser in use already has.
@@ -89,7 +89,7 @@ def check_markers_db(path: str) -> None:
     """
     conn = None
     try:
-        conn = sqlite3.connect(f"file:{quote(path)}?mode=ro", uri=True)
+        conn = open_readonly(path)
         conn.execute("PRAGMA trusted_schema=OFF")
         healthy = conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()

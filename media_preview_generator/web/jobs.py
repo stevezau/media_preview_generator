@@ -27,7 +27,7 @@ from loguru import logger
 
 from ..job_kinds import JOB_KIND_PREVIEWS, JOB_KIND_VOICE, LEDGER_KINDS, parse_job_kind
 from ..shutdown import is_shutting_down
-from ..sqlite_maintenance import ensure_incremental_autovacuum, reclaim_space
+from ..sqlite_maintenance import add_missing_columns, ensure_incremental_autovacuum, reclaim_space
 from ..utils import redact_secrets
 from .job_gate import format_wait_message
 
@@ -608,10 +608,7 @@ class JobStorage:
             sqlite3.Error: The database couldn't be changed (locked, full or read-only).
         """
         with self._lock:
-            present = {row["name"] for row in self._conn.execute("PRAGMA table_info(jobs)")}
-            for name, definition in self._ADDED_COLUMNS.items():
-                if name not in present:
-                    self._conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
+            add_missing_columns(self._conn, "jobs", self._ADDED_COLUMNS)
             self._conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_parent_schedule_id ON jobs(parent_schedule_id)")
 
     def upsert(self, job: "Job") -> None:

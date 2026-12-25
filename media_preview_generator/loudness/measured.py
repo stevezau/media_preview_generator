@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from loguru import logger
 
 from ..results_versions import registry, store
+from ..sqlite_maintenance import add_missing_columns
 from .plex_db import MEASUREMENT_FIELDS, VERSION_FIELD
 from .undecodable import db_path
 
@@ -72,9 +73,7 @@ def fingerprint(fields: Mapping[str, str]) -> str | None:
 
 def _add_fingerprint_column(conn: sqlite3.Connection) -> None:
     """Give the table of a release from before fingerprints its column, so the one-time copy can read it."""
-    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({_LEGACY_TABLE})")}
-    if "fingerprint" not in columns:
-        conn.execute(f"ALTER TABLE {_LEGACY_TABLE} ADD COLUMN fingerprint TEXT")
+    add_missing_columns(conn, _LEGACY_TABLE, {"fingerprint": "TEXT"})
 
 
 def _connect(path: str | None) -> sqlite3.Connection:
