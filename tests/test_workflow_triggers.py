@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from scripts.node_release_check import node_module_files
+
 pytestmark = pytest.mark.tooling
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -89,6 +91,11 @@ class TestNodeWorkflows:
     def test_a_change_to_the_chapter_module_they_test_starts_them(self, name: str) -> None:
         filters = _triggers(_load(name))["pull_request"]["paths"]
         assert _watched("media_preview_generator/processing/chapters.py", filters)
+
+    @pytest.mark.parametrize("name", ["macos-node.yml", "windows-node.yml"])
+    def test_a_change_to_any_module_the_node_loads_starts_it(self, name: str) -> None:
+        filters = _triggers(_load(name))["pull_request"]["paths"]
+        assert [f for f in node_module_files() if not _watched(f, filters)] == []
 
 
 class TestDocsWorkflows:

@@ -64,6 +64,7 @@ def _stages() -> dict[str, str]:
 
 def test_the_model_is_fetched_in_its_own_stage_and_copied_to_app_models():
     stages = _stages()
+    assert "COPY scripts/model_fetch.py /tmp/model_fetch.py" in stages["model"]
     assert "COPY scripts/fetch_textdet_model.py /tmp/fetch_textdet_model.py" in stages["model"]
     assert "RUN python3 /tmp/fetch_textdet_model.py --out /models" in stages["model"]
     # An edit to the fetch script must not invalidate the dependency wheel cache the builder's Layer A keeps.
@@ -130,7 +131,7 @@ def _serve(monkeypatch, *, broken: str | None = None) -> tuple[bytes, bytes, lis
     names = ("ch_PP-OCRv5_rec_mobile.onnx", "korean_PP-OCRv5_rec_mobile.onnx")
     monkeypatch.setattr(fetch, "SCRIPT_MODELS", tuple((name, pin("script", script), len(script)) for name in names))
     served = {fetch.WHEEL_URL: wheel, fetch.REC_URL: rec} | {_script_url(name): script for name in names}
-    monkeypatch.setattr(fetch, "_download", lambda url: asked.append(url) or served[url])
+    monkeypatch.setattr(fetch, "download", lambda url: asked.append(url) or served[url])
     return model, rec, asked
 
 
@@ -158,7 +159,7 @@ def test_print_env_names_the_variables_the_helper_reads_and_downloads_nothing(tm
     from media_preview_generator.markers.credits import textdet_helper
 
     downloads: list[str] = []
-    monkeypatch.setattr(fetch, "_download", downloads.append)
+    monkeypatch.setattr(fetch, "download", downloads.append)
     assert fetch.main(["--out", str(tmp_path), "--print-env"]) == 0
     printed = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
     # Each variable points where the image's default does, with --out in place of /app/models.
@@ -182,40 +183,9 @@ def test_models_already_in_out_are_kept_and_only_the_rest_downloaded(tmp_path, m
     assert (tmp_path / "korean_PP-OCRv5_rec_mobile.onnx").read_bytes() == b"script-model-bytes"
 
 
-def test_models_are_written_through_a_temp_file(tmp_path, monkeypatch):
-    import os
-
+def test_every_model_is_written_atomically(tmp_path, monkeypatch):
     _serve(monkeypatch)
-    replaced = []
-    real_replace = os.replace
-    monkeypatch.setattr(
-        fetch.os, "replace", lambda src, dst: (replaced.append((str(src), str(dst))), real_replace(src, dst))
-    )
+    written: list[str] = []
+    monkeypatch.setattr(fetch, "write_atomic", lambda path, data: written.append(path.name))
     assert fetch.main(["--out", str(tmp_path)]) == 0
-    assert len(replaced) == 4
-    assert all(src == dst + ".tmp" for src, dst in replaced)
-    assert {Path(dst).name for _, dst in replaced} == {
-        "ch_PP-OCRv4_det_infer.onnx",
-        "latin_PP-OCRv5_rec_mobile.onnx",
-        "ch_PP-OCRv5_rec_mobile.onnx",
-        "korean_PP-OCRv5_rec_mobile.onnx",
-    }
-    assert list(tmp_path.glob("*.tmp")) == []
-
-
-def test_a_failed_write_leaves_no_tmp_file(tmp_path, monkeypatch):
-    def fail(*_args, **_kwargs):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(fetch.os, "replace", fail)
-    target = tmp_path / "model.onnx"
-    with pytest.raises(OSError, match="disk full"):
-        fetch._write_atomic(target, b"data")
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_a_good_write_replaces_the_file_and_leaves_no_tmp_file(tmp_path):
-    target = tmp_path / "model.onnx"
-    fetch._write_atomic(target, b"data")
-    assert [p.name for p in tmp_path.iterdir()] == ["model.onnx"]
-    assert target.read_bytes() == b"data"
+    assert written == [fetch.MODEL_FILE, fetch.REC_FILE] + [name for name, _, _ in fetch.SCRIPT_MODELS]

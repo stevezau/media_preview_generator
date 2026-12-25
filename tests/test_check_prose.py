@@ -75,6 +75,8 @@ def test_jinja_html_comments_and_style_are_ignored(tmp_path: Path) -> None:
 def test_default_set_covers_user_text_and_skips_the_docs_readme() -> None:
     found = {p.relative_to(check_prose.ROOT).as_posix() for p in check_prose.files([])}
     assert {"README.md", "docs/guides.md", "media_preview_generator/web/static/js/app.js"} <= found
+    assert {"AI_POLICY.md", "docker-compose.example.yml", "nodes/worker/docker-compose.yml"} <= found
+    assert "nodes/plex-db/docker-compose.yml" in found
     assert "media_preview_generator/web/templates/setup.html" in found
     assert "docs/README.md" not in found
 

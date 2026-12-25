@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -344,3 +345,59 @@ class TestCountLines:
         assert path.stat().st_size > module.UNTRACKED_CHUNK
 
         assert module.count_lines(path) == 20001
+
+
+def test_a_pull_request_counts_every_page_and_both_names_of_a_moved_file(monkeypatch):
+    module = review_paths_module()
+    rows = [["a.py", None, 1, 2], ["b.py", None, 0, 0], [f"{PKG}/config/x.py", f"{PKG}/output/x.py", 3, 0]]
+    listing = "".join(json.dumps(row) + "\n" for row in rows)
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, listing, "")
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+
+    changes = module.pull_request_changes(7)
+
+    assert "--paginate" in commands[0]
+    assert changes == [("a.py", 1, 2), ("b.py", 0, 0), (f"{PKG}/config/x.py", 3, 0), (f"{PKG}/output/x.py", 0, 0)]
+    assert "safety-review" in module.reviewers_for(changes)
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_a_pull_request_whose_files_cannot_be_read_lists_no_reviewers_and_fails(monkeypatch, code):
+    module = review_paths_module()
+
+    def run(command, **kwargs):
+        return subprocess.CompletedProcess(command, code, "", "")
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+
+    assert module.pull_request_changes(7) is None
+    assert module.main(["--pr", "7"]) == 1
+
+
+def test_every_module_that_writes_plex_s_database_is_a_safety_path():
+    module = review_paths_module()
+    writers = [
+        file.relative_to(REPO).as_posix() for file in (REPO / PKG).rglob("*.py") if "_begin_write(" in file.read_text()
+    ]
+
+    assert writers
+    assert [name for name in writers if not name.startswith(module.SAFETY_PATHS)] == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "CONTRIBUTING.md",
+        "DOCKERHUB_README.md",
+        "unraid-templates/media-preview-generator.xml",
+        "emby-plugin/README.md",
+        "jellyfin-plugin/README.md",
+    ],
+)
+def test_user_text_outside_docs_gets_a_docs_review(path):
+    assert "docs-review" in review_paths_module().reviewers_for([(path, 1, 0)])

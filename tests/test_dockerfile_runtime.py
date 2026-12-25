@@ -96,8 +96,6 @@ def _wrapper_starts(tmp_path: Path, mode: str) -> str:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     stubs = {
-        # Not tini/docker-init, so the init: true guard lets the script go on.
-        "ps": "echo s6-svscan",
         "gosu": 'shift; exec "$@"',
         "python3": 'echo "python3 $*"',
         "gunicorn": 'echo "gunicorn $*"',
@@ -147,7 +145,7 @@ def test_the_main_image_exposes_only_the_web_ui_port():
 
 # The image the app's is built on, and every label it sets (`docker image inspect`). The app's image inherits them, so
 # each one must be overridden or it describes linuxserver's FFmpeg image instead of this one (#428).
-_BASE_IMAGE = "linuxserver/ffmpeg:8.1.2-cli-ls73"
+_BASE_IMAGE = "linuxserver/ffmpeg:8.1.2-cli-ls76"
 _BASE_IMAGE_LABELS = (
     "build_version", "maintainer", "org.opencontainers.image.authors", "org.opencontainers.image.created",
     "org.opencontainers.image.description", "org.opencontainers.image.documentation",
@@ -290,3 +288,83 @@ def test_the_one_line_description_fits_docker_hub() -> None:
     # The release workflow copies this line to Docker Hub, which rejects more than 100 characters.
     description = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["description"]
     assert len(description) <= 100, f"{len(description)} characters"
+
+
+def _run_dri_by_path(tmp_path: Path) -> subprocess.CompletedProcess[str]:
+    """Run docker-init-dri-by-path.sh against folders under tmp_path, never the host's real /dev/dri."""
+    script = (ROOT / "docker-init-dri-by-path.sh").read_text()
+    script = script.replace("/dev/dri", f"{tmp_path}/dri").replace("/sys/class/drm", f"{tmp_path}/sys")
+    assert "/dev/dri" not in script
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+
+
+def _one_gpu(tmp_path: Path) -> None:
+    pci = tmp_path / "pci" / "0000:00:02.0"
+    pci.mkdir(parents=True)
+    (tmp_path / "dri").mkdir()
+    (tmp_path / "dri" / "renderD128").touch()
+    (tmp_path / "sys" / "renderD128").mkdir(parents=True)
+    (tmp_path / "sys" / "renderD128" / "device").symlink_to(pci)
+
+
+def test_the_by_path_step_links_each_gpu(tmp_path):
+    _one_gpu(tmp_path)
+
+    done = _run_dri_by_path(tmp_path)
+
+    assert done.returncode == 0, done.stderr
+    link = tmp_path / "dri" / "by-path" / "pci-0000:00:02.0-render"
+    assert os.readlink(link) == "../renderD128"
+
+
+@pytest.mark.parametrize("blocked", ["folder", "link"])
+def test_the_by_path_step_never_fails_the_gpu_permission_step_after_it(tmp_path, monkeypatch, blocked):
+    _one_gpu(tmp_path)
+    by_path = tmp_path / "dri" / "by-path"
+    if blocked == "folder":
+        by_path.touch()  # a file of that name, so mkdir fails
+    else:
+        stub = tmp_path / "bin" / "ln"
+        stub.parent.mkdir()
+        stub.write_text("#!/bin/sh\nexit 1\n")
+        stub.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{stub.parent}{os.pathsep}{os.environ['PATH']}")
+
+    done = _run_dri_by_path(tmp_path)
+
+    assert done.returncode == 0, done.stderr
+    assert "Intel OpenCL may not see this GPU" in done.stdout
+
+
+def test_the_image_pins_the_ffmpeg_the_macos_worker_and_ci_use():
+    [pinned] = re.findall(r"^ARG JELLYFIN_FFMPEG_VERSION=(\S+)$", MAIN.read_text(), re.MULTILINE)
+    worker = (ROOT / "nodes" / "macos" / "install-worker.sh").read_text()
+    assert f'readonly ffmpeg_version="{pinned}"' in worker
+    # CVE-2026-8461: nothing older than 8.1.2.
+    assert Version(pinned.split("-")[0]) >= Version("8.1.2")
+    assert '"jellyfin-ffmpeg8=${JELLYFIN_FFMPEG_VERSION}-noble"' in MAIN.read_text()
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    assert "s/^ARG JELLYFIN_FFMPEG_VERSION=//p" in ci
+    assert '"jellyfin-ffmpeg8=${version}-noble"' in ci
+
+
+@pytest.mark.parametrize("mode", ["", "node"])
+@pytest.mark.parametrize(("value", "mask"), [("002", "0002"), ("077", "0077"), ("", "0022"), ("not-a-mask", "0022")])
+def test_wrapper_starts_the_app_and_a_node_with_the_umask_asked_for(tmp_path, value, mask, mode):
+    script = (ROOT / "wrapper.sh").read_text().replace("\ncd /app\n", "\n", 1)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in {"gosu": 'shift; exec "$@"', "python3": "umask", "gunicorn": "umask"}.items():
+        stub = bin_dir / name
+        stub.write_text(f"#!/bin/sh\n{body}\n")
+        stub.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k not in ("MODE", "WEB_PORT", "DEV_RELOAD", "UMASK")}
+    done = subprocess.run(
+        ["bash", "-c", f"umask 022\n{script}"],
+        env={**env, "PATH": f"{bin_dir}{os.pathsep}{env['PATH']}", "MODE": mode, "UMASK": value},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    assert done.stdout.strip().splitlines()[-1] == mask

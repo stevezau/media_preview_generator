@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import http.client
 import json
 import random
 import re
@@ -686,6 +687,28 @@ class TestHttpGet:
 
         assert len(network.requests) == builder.HTTP_ATTEMPTS == 3
         assert network.sleeps == [2, 4]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(http.client.RemoteDisconnected("closed before the answer"), id="closed before the answer"),
+            pytest.param(TimeoutError("read timed out"), id="read timeout"),
+            pytest.param(http.client.IncompleteRead(b"half"), id="body cut short"),
+        ],
+    )
+    def test_a_connection_that_breaks_after_the_request_is_retried_then_raised(self, network, error) -> None:
+        class Broken(FakeResponse):
+            def read(self) -> bytes:
+                raise error
+
+        # IncompleteRead comes from read(); the others can also come from urlopen itself.
+        network.outcomes = [Broken(), FakeResponse(b"ok")]
+        assert builder.http_get(self.URL, {}) == (b"ok", None)
+
+        network.outcomes = [Broken() for _ in range(builder.HTTP_ATTEMPTS)]
+        with pytest.raises(type(error)):
+            builder.http_get(self.URL, {})
+        assert network.sleeps == [2, 2, 4]
 
     @pytest.mark.parametrize("url", ["http://github.com/x.zip", "file:///etc/passwd", "ftp://example.com/x"])
     def test_refuses_anything_but_https(self, network, url) -> None:

@@ -102,6 +102,11 @@ def event_file(
     return path
 
 
+def jobs(*reviewers: str) -> list[dict[str, object]]:
+    """select's review jobs for a diff that fits in one slice."""
+    return [{"reviewer": name, "slice": 1, "slices": 1} for name in reviewers]
+
+
 def select(capsys, base, head, event, base_ref="dev", owner="owner", repo="o/r") -> dict[str, object]:
     args = ai_review.parser().parse_args(
         ["select", "--base", base, "--head", head, "--base-ref", base_ref, "--event", str(event)]
@@ -118,7 +123,7 @@ class TestSelect:
 
         result = select(capsys, base, head, event_file(tmp_path, head_ref="dev"), base_ref="main")
 
-        assert result["reviewers"] == ["architecture-review"]
+        assert result["reviewers"] == jobs("architecture-review")
         assert result["mode"] == "review"
 
     def test_a_release_pull_request_is_exempt_from_the_gate_files_rule(self, repo, tmp_path, capsys):
@@ -136,7 +141,7 @@ class TestSelect:
             capsys, base, head, event_file(tmp_path, head_ref=head_ref, head_repo=head_repo), base_ref="main"
         )
 
-        assert result["reviewers"] == ["code-review"]
+        assert result["reviewers"] == jobs("code-review")
         assert result["gate_files"] == [".claude/settings.json"]
 
     def test_a_normal_pull_request_uses_the_review_paths_rules(self, repo, tmp_path, capsys):
@@ -146,7 +151,7 @@ class TestSelect:
 
         result = select(capsys, base, head, event_file(tmp_path))
 
-        assert result["reviewers"] == ["code-review", "safety-review", "docs-review", "architecture-review"]
+        assert result["reviewers"] == jobs("code-review", "safety-review", "docs-review", "architecture-review")
         assert result["gate_files"] == []
 
     def test_the_owner_adding_the_label_overrides(self, repo, tmp_path, capsys):
@@ -261,7 +266,7 @@ class TestAttributesComeFromTheBase:
 
         assert (f"{PKG}/config/big.py", 500, 0) in ai_review.changed_files(base, head)
         picked = select(capsys, base, head, event_file(tmp_path))
-        assert picked["reviewers"] == ["code-review", "architecture-review"]
+        assert picked["reviewers"] == jobs("code-review", "architecture-review")
 
     def test_the_patch_the_reviewers_read_has_the_lines(self, repo, tmp_path):
         base, head = self.hiding_change(repo)
@@ -305,7 +310,7 @@ class TestFilesGitCallsBinaryByContent:
 
         picked = select(capsys, base, head, event_file(tmp_path))
 
-        assert "architecture-review" in picked["reviewers"]
+        assert jobs("architecture-review")[0] in picked["reviewers"]
 
     def test_the_patch_has_the_lines_of_the_nul_file(self, repo, tmp_path):
         base, head = commit_bytes(repo, self.pair())
@@ -427,7 +432,7 @@ class TestNamesGitWouldQuote:
         result = select(capsys, base, head, event_file(tmp_path))
 
         assert result["gate_files"] == [".github/workflows/ü.yml"]
-        assert "code-review" in result["reviewers"]
+        assert jobs("code-review")[0] in result["reviewers"]
 
 
 class TestPrompt:
@@ -517,14 +522,14 @@ class TestPrompt:
     def test_a_private_directory_holding_only_the_placeholder_is_accepted(self, repo, tmp_path):
         out = tmp_path / "out"
         out.mkdir(mode=0o700)
-        (out / "code-review.2.json").write_text("{}")
+        (out / "code-review.1.2.json").write_text("{}")
 
         assert ai_review.prompt(self.one_change(repo, out)) == 0
 
         assert (out / "prompt.txt").is_file()
-        assert (out / "code-review.2.json").read_text() == "{}"
+        assert (out / "code-review.1.2.json").read_text() == "{}"
 
-    @pytest.mark.parametrize("extra", ["prompt.txt", "notes.txt", "code-review.x.json"])
+    @pytest.mark.parametrize("extra", ["prompt.txt", "notes.txt", "code-review.1.x.json", "code-review.2.json"])
     def test_a_private_directory_holding_anything_else_is_refused(self, repo, tmp_path, extra):
         out = tmp_path / "out"
         out.mkdir(mode=0o700)
@@ -536,7 +541,7 @@ class TestPrompt:
     def test_a_placeholder_that_is_a_symlink_is_refused(self, repo, tmp_path):
         out = tmp_path / "out"
         out.mkdir(mode=0o700)
-        (out / "code-review.2.json").symlink_to(tmp_path)
+        (out / "code-review.1.2.json").symlink_to(tmp_path)
 
         with pytest.raises(FileExistsError):
             ai_review.prompt(self.one_change(repo, out))
@@ -604,7 +609,7 @@ class TestPrompt:
 GOOD = {"severity": "med", "file": "a.py", "line": 3, "summary": "twice"}
 
 
-def write_result(directory: Path, reviewer: str, attempt: int = 1, **overrides) -> None:
+def write_result(directory: Path, reviewer: str, attempt: int = 1, number: int = 1, **overrides) -> None:
     result = {
         "is_error": False,
         "num_turns": 7,
@@ -614,7 +619,7 @@ def write_result(directory: Path, reviewer: str, attempt: int = 1, **overrides) 
     }
     result.update(overrides)
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / f"{reviewer}.{attempt}.json").write_text(json.dumps(result))
+    (directory / f"{reviewer}.{number}.{attempt}.json").write_text(json.dumps(result))
 
 
 class TestAggregate:
@@ -628,7 +633,7 @@ class TestAggregate:
         select_result="success",
         head="0123456789abcdef",
     ):
-        code = run_aggregate(tmp_path, json.dumps(list(reviewers)), json.dumps(list(gate)), mode, select_result, head)
+        code = run_aggregate(tmp_path, json.dumps(jobs(*reviewers)), json.dumps(list(gate)), mode, select_result, head)
         return code, capsys.readouterr().out
 
     def test_no_reviewers_passes(self, tmp_path, capsys):
@@ -658,7 +663,7 @@ class TestAggregate:
 
     def test_a_rerun_that_left_only_the_placeholder_does_not_inherit_the_older_pass(self, tmp_path, capsys):
         write_result(tmp_path / "results", "code-review", 1)
-        (tmp_path / "results" / "code-review.2.json").write_text("{}")
+        (tmp_path / "results" / "code-review.1.2.json").write_text("{}")
 
         code, _ = self.run(tmp_path, capsys)
 
@@ -686,11 +691,11 @@ class TestAggregate:
         assert "| code-review |" in summary and "| docs-review |" in summary
 
     @pytest.mark.parametrize(
-        "name", ["code-review.json", "code-review.x.json", "code-review.-1.json", "code-review.1.2.json"]
+        "name", ["code-review.1.json", "code-review.1.x.json", "code-review.1.-1.json", "code-review.1.1.2.json"]
     )
     def test_a_file_name_without_a_numeric_attempt_is_ignored(self, tmp_path, capsys, name):
         write_result(tmp_path / "results", "code-review", 1)
-        (tmp_path / "results" / "code-review.1.json").rename(tmp_path / "results" / name)
+        (tmp_path / "results" / "code-review.1.1.json").rename(tmp_path / "results" / name)
 
         code, _ = self.run(tmp_path, capsys)
 
@@ -705,7 +710,7 @@ class TestAggregate:
 
         assert code == 0
         summary = (tmp_path / "summary.md").read_text()
-        assert "| code-review | 0 | 1 | 1 | 7 | 11 | 22 | 33 | $0.12 |" in summary
+        assert "| code-review | 0 | 1 | 1 | 7 | 11 | 22 | ? | 33 | $0.12 |" in summary
         assert "twice" in summary
         assert "`note <b>@owner [x](u) & 'c' next`" in summary
         assert "Cost is the CLI's estimate." in summary
@@ -759,7 +764,7 @@ class TestAggregate:
         self.run(tmp_path, capsys)
 
         summary = (tmp_path / "summary.md").read_text()
-        assert "| code-review | 0 | 1 | 0 | ? | ? | ? | ? | ? |" in summary
+        assert "| code-review | 0 | 1 | 0 | ? | ? | ? | ? | ? | ? |" in summary
         assert "`a|b#c.py:3`" in summary
 
     @pytest.mark.parametrize(
@@ -812,7 +817,7 @@ class TestAggregate:
     def test_an_unreadable_result_fails(self, tmp_path, capsys):
         folder = tmp_path / "results"
         folder.mkdir(parents=True)
-        (folder / "code-review.1.json").write_text("{not json")
+        (folder / "code-review.1.1.json").write_text("{not json")
 
         assert self.run(tmp_path, capsys)[0] == 1
 
@@ -919,12 +924,12 @@ class TestVerify:
     def verify(self, tmp_path, monkeypatch, findings, cli: FakeCli, reviewer="code-review", model="sonnet"):
         write_result(tmp_path / "results", reviewer, structured_output={"findings": findings})
         monkeypatch.setattr(ai_review.subprocess, "run", cli)
-        argv = ["verify", "--reviewer", reviewer, "--attempt", "1", "--model", model]
+        argv = ["verify", "--reviewer", reviewer, "--slice", "1", "--attempt", "1", "--model", model]
         argv += ["--out", str(tmp_path / "results"), "--cli", "/gate/claude"]
         return ai_review.verify(ai_review.parser().parse_args(argv))
 
     def aggregate(self, tmp_path, capsys, reviewers=("code-review",)):
-        code = run_aggregate(tmp_path, json.dumps(list(reviewers)), "[]", "review", "success", "0123456789abcdef")
+        code = run_aggregate(tmp_path, json.dumps(jobs(*reviewers)), "[]", "review", "success", "0123456789abcdef")
         capsys.readouterr()
         return code
 
@@ -953,8 +958,8 @@ class TestVerify:
         reason = "@owner " + "x" * 400
         self.verify(tmp_path, monkeypatch, [HIGH], FakeCli(default=done(verdict_stdout(reason=reason))))
 
-        loaded = ai_review.load_result(tmp_path / "results" / "code-review.1.json")
-        text = (tmp_path / "results" / "code-review.1.json").read_text()
+        loaded = ai_review.load_result(tmp_path / "results" / "code-review.1.1.json")
+        text = (tmp_path / "results" / "code-review.1.1.json").read_text()
         self.aggregate(tmp_path, capsys)
         comment = (tmp_path / "comment.md").read_text()
 
@@ -983,7 +988,7 @@ class TestVerify:
 
         assert self.aggregate(tmp_path, capsys) == 1
         assert "Dropped after verification" not in (tmp_path / "summary.md").read_text()
-        assert "verification" not in json.loads((tmp_path / "results" / "code-review.1.json").read_text())
+        assert "verification" not in json.loads((tmp_path / "results" / "code-review.1.1.json").read_text())
 
     def test_only_ten_highs_per_job_are_verified_and_the_rest_stand(self, tmp_path, monkeypatch, capsys):
         findings = [{**HIGH, "summary": f"h{i}"} for i in range(12)]
@@ -992,9 +997,9 @@ class TestVerify:
         self.verify(tmp_path, monkeypatch, findings, cli)
 
         assert len(cli.calls) == 10
-        assert sorted(json.loads((tmp_path / "results" / "code-review.1.json").read_text())["verification"]) == sorted(
-            str(i) for i in range(10)
-        )
+        assert sorted(
+            json.loads((tmp_path / "results" / "code-review.1.1.json").read_text())["verification"]
+        ) == sorted(str(i) for i in range(10))
         assert self.aggregate(tmp_path, capsys) == 1
         assert (tmp_path / "summary.md").read_text().count("found a high-severity problem") == 2
 
@@ -1038,7 +1043,7 @@ class TestVerify:
         forged = {**HIGH, "verified": False, "reason": "fine"}
         write_result(tmp_path / "results", "code-review", structured_output={"findings": [forged]})
 
-        assert ai_review.load_result(tmp_path / "results" / "code-review.1.json") is None
+        assert ai_review.load_result(tmp_path / "results" / "code-review.1.1.json") is None
         assert self.aggregate(tmp_path, capsys) == 1
         write_result(
             tmp_path / "results", "code-review", structured_output={"findings": [HIGH], "verification": {"0": 1}}
@@ -1073,7 +1078,7 @@ class TestVerify:
 
         self.verify(tmp_path, monkeypatch, findings, cli)
 
-        verification = json.loads((tmp_path / "results" / "code-review.1.json").read_text())["verification"]
+        verification = json.loads((tmp_path / "results" / "code-review.1.1.json").read_text())["verification"]
         assert sorted(verification) == ["1", "2"]
         assert verification["1"]["confirmed"] is False and verification["2"]["confirmed"] is True
         assert self.aggregate(tmp_path, capsys) == 1
@@ -1099,7 +1104,7 @@ class TestVerify:
 
         self.verify(tmp_path, monkeypatch, findings, cli)
 
-        verification = json.loads((tmp_path / "results" / "code-review.1.json").read_text())["verification"]
+        verification = json.loads((tmp_path / "results" / "code-review.1.1.json").read_text())["verification"]
         assert list(verification) == ["1"]
         assert self.aggregate(tmp_path, capsys) == 1
         assert (tmp_path / "summary.md").read_text().count("found a high-severity problem") == 1
@@ -1120,25 +1125,25 @@ class TestVerify:
             tmp_path / "results", "code-review", structured_output={"findings": [med]}, verification=verification
         )
 
-        loaded = ai_review.load_result(tmp_path / "results" / "code-review.1.json")
+        loaded = ai_review.load_result(tmp_path / "results" / "code-review.1.1.json")
 
         assert loaded["findings"] == [med]
 
     def test_an_invalid_result_is_left_alone(self, tmp_path, monkeypatch):
         (tmp_path / "results").mkdir()
-        (tmp_path / "results" / "code-review.1.json").write_text("{}")
+        (tmp_path / "results" / "code-review.1.1.json").write_text("{}")
         cli = FakeCli()
         monkeypatch.setattr(ai_review.subprocess, "run", cli)
-        argv = ["verify", "--reviewer", "code-review", "--attempt", "1", "--model", "sonnet"]
+        argv = ["verify", "--reviewer", "code-review", "--slice", "1", "--attempt", "1", "--model", "sonnet"]
         argv += ["--out", str(tmp_path / "results"), "--cli", "c"]
 
         assert ai_review.verify(ai_review.parser().parse_args(argv)) == 0
         assert cli.calls == []
-        assert (tmp_path / "results" / "code-review.1.json").read_text() == "{}"
+        assert (tmp_path / "results" / "code-review.1.1.json").read_text() == "{}"
 
     @pytest.mark.parametrize(
         ("reviewer", "attempt", "result_path"),
-        [("../x", "1", "x.1.json"), ("code-review", "x", "results/code-review.x.json")],
+        [("../x", "1", "x.1.1.json"), ("code-review", "x", "results/code-review.1.x.json")],
         ids=["reviewer", "attempt"],
     )
     def test_a_reviewer_or_attempt_that_is_not_one_is_never_read(
@@ -1151,7 +1156,7 @@ class TestVerify:
         before = planted.read_text()
         cli = FakeCli()
         monkeypatch.setattr(ai_review.subprocess, "run", cli)
-        argv = ["verify", "--reviewer", reviewer, "--attempt", attempt, "--model", "sonnet"]
+        argv = ["verify", "--reviewer", reviewer, "--slice", "1", "--attempt", attempt, "--model", "sonnet"]
         argv += ["--out", str(tmp_path / "results"), "--cli", "c"]
 
         assert ai_review.verify(ai_review.parser().parse_args(argv)) == 0
@@ -1189,6 +1194,44 @@ class TestVerifyStep:
         verify_minutes = math.ceil(ai_review.MAX_VERIFY / ai_review.VERIFY_WORKERS) * ai_review.VERIFY_TIMEOUT_S / 60
 
         assert review["timeout-minutes"] + verify_minutes < job["timeout-minutes"]
+
+
+class TestReleaseGate:
+    def test_the_workflow_takes_the_gate_from_dev_under_the_same_condition_as_select(self):
+        expression = workflow()["env"]["GATE_SHA"]
+
+        bases = json.loads(re.search(r"fromJSON\('(\[.*?\])'\)", expression).group(1))
+        assert set(bases) == ai_review.RELEASE_BASES
+        assert f"github.event.pull_request.head.ref == '{ai_review.RELEASE_HEAD}'" in expression
+        assert "github.event.pull_request.head.repo.full_name == github.repository" in expression
+        assert "&& github.event.pull_request.head.sha || github.event.pull_request.base.sha" in expression
+
+    def test_every_gate_checkout_uses_that_commit(self):
+        refs = [
+            step["with"]["ref"]
+            for job in workflow()["jobs"].values()
+            for step in job["steps"]
+            if str(step.get("uses", "")).startswith("actions/checkout") and step["with"].get("path") == "gate"
+        ]
+
+        assert refs == ["${{ env.GATE_SHA }}"] * 4
+
+    def test_the_check_names_the_step_that_stopped_the_reviewer_and_still_fails(self, tmp_path, capsys):
+        (tmp_path / "results").mkdir()
+        (tmp_path / "results" / "code-review.1.1.json").write_text('{"failed_step": "install-cli"}')
+
+        code, _ = TestAggregate().run(tmp_path, capsys)
+
+        assert code == 1
+        assert "never started (the step `install-cli` failed)" in (tmp_path / "summary.md").read_text()
+
+    def test_every_step_before_the_review_has_an_id_the_placeholder_can_name(self):
+        steps = steps_of("review")
+        start = next(i for i, step in enumerate(steps) if step.get("name") == "Write the placeholder result")
+        end = next(i for i, step in enumerate(steps) if step.get("id") == "review")
+
+        for step in steps[start + 1 : end + 1]:
+            assert re.fullmatch(ai_review.AGENT_NAME, step["id"])
 
 
 class TestWorkflow:
@@ -1259,7 +1302,7 @@ class TestWorkflow:
                 assert ".ai-review" not in run
         runs = " ".join(step.get("run", "") for step in steps_of("review"))
         assert '--out "$RUNNER_TEMP/ai-review"' in runs
-        assert '< "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json"' in runs
+        assert '< "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/$REVIEWER.$SLICE.$ATTEMPT.json"' in runs
 
     def test_the_model_runs_in_the_head_checkout_with_the_working_files_outside_it(self):
         step = next(step for step in steps_of("review") if "CLAUDE_CODE_OAUTH_TOKEN" in step.get("env", {}))
@@ -1267,13 +1310,16 @@ class TestWorkflow:
         assert step["working-directory"] == "pr"
         assert '--add-dir "$RUNNER_TEMP/ai-review"' in step["run"]
         upload = steps_of("review")[-1]["with"]["path"]
-        assert upload == "${{ runner.temp }}/ai-review/${{ matrix.reviewer }}.${{ github.run_attempt }}.json"
+        assert (
+            upload
+            == "${{ runner.temp }}/ai-review/${{ matrix.reviewer }}.${{ matrix.slice }}.${{ github.run_attempt }}.json"
+        )
         assert step["env"]["ATTEMPT"] == "${{ github.run_attempt }}"
         assert "[0-9]" in step["run"]
 
     def test_artifact_names_carry_the_attempt_and_the_comment_is_fetched_by_exact_name(self):
         upload = steps_of("review")[-1]["with"]
-        assert upload["name"] == "ai-review-${{ matrix.reviewer }}-${{ github.run_attempt }}"
+        assert upload["name"] == "ai-review-${{ matrix.reviewer }}-${{ matrix.slice }}-${{ github.run_attempt }}"
         comment_upload = next(s for s in steps_of("ai-review") if "upload-artifact" in s.get("uses", ""))
         assert comment_upload["with"]["name"] == "comment-${{ github.run_attempt }}"
         assert comment_upload["with"]["path"] == "${{ runner.temp }}/ai-review/comment.${{ github.run_attempt }}.md"
@@ -1302,7 +1348,7 @@ class TestWorkflow:
 
         assert placeholder < first_checkout
         assert "mkdir -m 700" in run
-        assert '"$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json"' in run
+        assert '"$RUNNER_TEMP/ai-review/$REVIEWER.$SLICE.$ATTEMPT.json"' in run
         assert steps[placeholder]["env"]["ATTEMPT"] == "${{ github.run_attempt }}"
         assert steps[placeholder].get("if") is None
         assert steps[-1]["if"] == "always()"
@@ -1375,7 +1421,8 @@ class TestGateFromACopy:
             text=True,
         )
 
-        assert 'reviewers=["code-review", "safety-review"]' in picked  # only the gate copy's rules know only_in_gate/
+        # only the gate copy's rules know only_in_gate/
+        assert f"reviewers={json.dumps(jobs('code-review', 'safety-review'))}" in picked
         assert "GATE-COPY-MARKER" in (out / "prompt.txt").read_text()
         assert "only_in_gate/x" in (out / "diff.patch").read_text()
         assert os.path.isdir(out)
@@ -1431,3 +1478,158 @@ class TestSafetyReviewModel:
         assert ai_review.prompt(args) == 0
 
         assert "model=sonnet" in capsys.readouterr().out.splitlines()
+
+
+class TestDependabot:
+    """Dependabot pull requests are reviewed like any same-repo pull request; its gate-file bumps need the override."""
+
+    def test_dependabot_bump_of_dependency_files_selects_review_not_blocked(self, repo, tmp_path, capsys):
+        base, head = commit_files(repo, **{"pyproject.toml": "a = 1\n", "requirements.txt": "x==2\n"})
+
+        result = select(capsys, base, head, event_file(tmp_path, sender="dependabot[bot]"))
+
+        assert result["mode"] == "review"
+        assert result["reviewers"] == jobs("code-review")
+        assert result["gate_files"] == []
+
+    def test_dependabot_bump_of_a_workflow_or_issue_bot_lockfile_is_a_gate_file(self, repo, tmp_path, capsys):
+        base, head = commit_files(
+            repo, **{".github__workflows__ci.yml": "a: 1\n", "tools__issue-bot__package-lock.json": "{}\n"}
+        )
+
+        result = select(capsys, base, head, event_file(tmp_path, sender="dependabot[bot]"))
+
+        assert result["gate_files"] == [".github/workflows/ci.yml", "tools/issue-bot/package-lock.json"]
+
+
+def test_asking_whether_a_file_is_a_gate_file_leaves_sys_path_alone():
+    before = list(sys.path)
+
+    assert ai_review.is_gate_file("media_preview_generator/x.py") is False
+    assert ai_review.is_gate_file("sub/AGENTS.md") is True
+    assert sys.path == before
+
+
+def file_section(path: str, lines: int) -> str:
+    return f"diff --git a/{path} b/{path}\n+++ b/{path}\n" + "+x\n" * lines
+
+
+class TestSlices:
+    def test_a_patch_under_the_cap_is_one_unchanged_slice(self):
+        patch = file_section("a.py", 2) + file_section("b.py", 2)
+
+        assert ai_review.split_patch(patch) == [patch]
+        assert ai_review.split_patch("") == [""]
+
+    def test_a_large_patch_is_cut_between_files_and_loses_nothing(self, monkeypatch):
+        sections = [file_section(f"{name}.py", 20) for name in "abcde"]
+        monkeypatch.setattr(ai_review, "SLICE_BYTES", len(sections[0]) * 2)
+
+        assert ai_review.split_patch("".join(sections)) == [
+            sections[0] + sections[1],
+            sections[2] + sections[3],
+            sections[4],
+        ]
+
+    def test_a_file_over_the_cap_gets_a_slice_of_its_own(self, monkeypatch):
+        small, big = file_section("a.py", 1), file_section("b.py", 500)
+        monkeypatch.setattr(ai_review, "SLICE_BYTES", 200)
+
+        assert ai_review.split_patch(small + big + small) == [small, big, small]
+
+    def test_a_file_that_changes_type_stays_in_one_slice(self, monkeypatch):
+        twice = file_section("a", 30) * 2
+        monkeypatch.setattr(ai_review, "SLICE_BYTES", 100)
+
+        assert ai_review.split_patch(twice) == [twice]
+
+    def test_select_and_prompt_give_one_job_and_one_patch_per_slice(self, repo, tmp_path, capsys, monkeypatch):
+        monkeypatch.setattr(ai_review, "SLICE_BYTES", 200)
+        files = {f"{PKG}__config__{name}.py": "X = 1\n" * 40 for name in ("a", "b")}
+        base, head = commit_files(repo, **files)
+
+        picked = select(capsys, base, head, event_file(tmp_path))
+
+        assert picked["reviewers"] == [
+            {"reviewer": "code-review", "slice": 1, "slices": 2},
+            {"reviewer": "code-review", "slice": 2, "slices": 2},
+        ]
+        for number, name, other in ((1, "a", "b"), (2, "b", "a")):
+            out = tmp_path / f"out{number}"
+            args = ai_review.parser().parse_args(
+                ["prompt", "--agent", "code-review", "--slice", str(number), "--base", base, "--head", head]
+                + ["--pr", "7", "--out", str(out)]
+            )
+            assert ai_review.prompt(args) == 0
+            patch = (out / "diff.patch").read_text()
+            assert f"config/{name}.py" in patch and f"config/{other}.py" not in patch
+            assert len((out / "files.txt").read_text().split()) == 2
+            assert f"slice {number} of 2" in (out / "prompt.txt").read_text()
+
+    @pytest.mark.parametrize("number", [0, 2])
+    def test_a_slice_the_diff_does_not_have_is_refused(self, repo, tmp_path, number):
+        base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "code-review", "--slice", str(number), "--base", base, "--head", head]
+            + ["--pr", "7", "--out", str(tmp_path / "out")]
+        )
+
+        with pytest.raises(SystemExit):
+            ai_review.prompt(args)
+
+    @pytest.mark.parametrize("path", ["docs/llms-full.txt", "docs/Gemfile.lock", "tools/issue-bot/package-lock.json"])
+    def test_generated_files_and_lockfiles_are_listed_but_left_out_of_the_patch(self, repo, tmp_path, path):
+        base, head = commit_files(repo, **{path.replace("/", "__"): "GENERATED\n", "README.md": "words\n"})
+        out = tmp_path / "out"
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "7", "--out", str(out)]
+        )
+
+        ai_review.prompt(args)
+
+        assert "GENERATED" not in (out / "diff.patch").read_text()
+        assert "words" in (out / "diff.patch").read_text()
+        assert path in (out / "files.txt").read_text().split()
+
+    @pytest.mark.parametrize(("missing", "code"), [(None, 0), (2, 1)])
+    def test_every_slice_needs_its_own_valid_result(self, tmp_path, capsys, missing, code):
+        for number in (1, 2):
+            if number != missing:
+                write_result(tmp_path / "results", "code-review", number=number)
+        wanted = [{"reviewer": "code-review", "slice": n, "slices": 2} for n in (1, 2)]
+        argv = [
+            "aggregate",
+            *("--dir", str(tmp_path / "results")),
+            *("--reviewers", json.dumps(wanted)),
+            *("--mode", "review"),
+            *("--gate-files", "[]"),
+            *("--select-result", "success"),
+            *("--head", "0123456"),
+            *("--summary", str(tmp_path / "summary.md")),
+            *("--comment", str(tmp_path / "comment.md")),
+        ]
+
+        assert ai_review.aggregate(ai_review.parser().parse_args(argv)) == code
+        summary = (tmp_path / "summary.md").read_text()
+        assert "code\\-review (slice 1 of 2)" in summary or "code-review (slice 1 of 2)" in summary
+        assert ("(slice 2 of 2): no valid result" in summary) == (missing == 2)
+
+    def test_the_summary_shows_cache_write_tokens(self, tmp_path, capsys):
+        usage = {"input_tokens": 1, "output_tokens": 2, "cache_creation_input_tokens": 4444}
+        write_result(tmp_path / "results", "code-review", usage=usage)
+
+        TestAggregate().run(tmp_path, capsys)
+
+        summary = (tmp_path / "summary.md").read_text()
+        assert "Cache-write tokens" in summary and "| 4444 |" in summary
+
+    def test_the_workflow_runs_one_job_per_reviewer_and_slice(self):
+        review = workflow()["jobs"]["review"]
+        runs = " ".join(step.get("run", "") for step in steps_of("review"))
+
+        assert review["strategy"]["matrix"] == {"include": "${{ fromJSON(needs.select.outputs.reviewers) }}"}
+        assert review["strategy"]["max-parallel"] == 4
+        assert '--slice "$SLICE"' in runs
+        for step in steps_of("review"):
+            if "$SLICE" in step.get("run", ""):
+                assert step["env"]["SLICE"] == "${{ matrix.slice }}"

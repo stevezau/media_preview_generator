@@ -26,6 +26,7 @@ def _stages() -> dict[str, str]:
 
 def test_stage_fetches_pinned_model():
     stages = _stages()
+    assert "COPY scripts/model_fetch.py /tmp/model_fetch.py" in stages["voice-model"]
     assert "COPY scripts/fetch_voice_model.py /tmp/fetch_voice_model.py" in stages["voice-model"]
     assert "RUN python3 /tmp/fetch_voice_model.py --out /models" in stages["voice-model"]
     # An edit to the fetch script must not invalidate the dependency wheel cache the builder's Layer A keeps.
@@ -54,14 +55,14 @@ def test_print_env_names_the_variable_the_detector_reads_and_downloads_nothing(t
 
     assert fetch.ENV_FILES == {detector.MODEL_ENV: fetch.MODEL_FILE}
     downloads: list[str] = []
-    monkeypatch.setattr(fetch, "_download", downloads.append)
+    monkeypatch.setattr(fetch, "download", downloads.append)
     assert fetch.main(["--out", str(tmp_path), "--print-env"]) == 0
     assert capsys.readouterr().out.splitlines() == [f"{detector.MODEL_ENV}={tmp_path / fetch.MODEL_FILE}"]
     assert downloads == []
 
 
 def test_mismatch_fails_and_writes_nothing(tmp_path, monkeypatch):
-    monkeypatch.setattr(fetch, "_download", lambda url: b"not the model")
+    monkeypatch.setattr(fetch, "download", lambda url: b"not the model")
     with pytest.raises(SystemExit, match="sha256"):
         fetch.main(["--out", str(tmp_path)])
     assert list(tmp_path.iterdir()) == []
@@ -73,7 +74,7 @@ def test_verified_model_is_written(tmp_path, monkeypatch):
     data = b"model-bytes"
     monkeypatch.setattr(fetch, "MODEL_SHA256", hashlib.sha256(data).hexdigest())
     monkeypatch.setattr(fetch, "MODEL_SIZE", len(data))
-    monkeypatch.setattr(fetch, "_download", lambda url: data)
+    monkeypatch.setattr(fetch, "download", lambda url: data)
     assert fetch.main(["--out", str(tmp_path)]) == 0
     assert (tmp_path / "silero_vad_v4.onnx").read_bytes() == data
 
@@ -96,7 +97,7 @@ def test_a_model_already_in_out_is_kept_and_another_replaced(tmp_path, monkeypat
     monkeypatch.setattr(fetch, "MODEL_SHA256", hashlib.sha256(data).hexdigest())
     monkeypatch.setattr(fetch, "MODEL_SIZE", len(data))
     downloads: list[str] = []
-    monkeypatch.setattr(fetch, "_download", lambda url: downloads.append(url) or data)
+    monkeypatch.setattr(fetch, "download", lambda url: downloads.append(url) or data)
     (tmp_path / fetch.MODEL_FILE).write_bytes(data)
     assert fetch.main(["--out", str(tmp_path)]) == 0
     assert downloads == []
@@ -107,19 +108,14 @@ def test_a_model_already_in_out_is_kept_and_another_replaced(tmp_path, monkeypat
     assert (tmp_path / fetch.MODEL_FILE).read_bytes() == data
 
 
-def test_model_is_written_through_a_temp_file(tmp_path, monkeypatch):
+def test_the_model_is_written_atomically(tmp_path, monkeypatch):
     import hashlib
-    import os
 
     data = b"model-bytes"
     monkeypatch.setattr(fetch, "MODEL_SHA256", hashlib.sha256(data).hexdigest())
     monkeypatch.setattr(fetch, "MODEL_SIZE", len(data))
-    monkeypatch.setattr(fetch, "_download", lambda url: data)
-    replaced = []
-    real_replace = os.replace
-    monkeypatch.setattr(
-        fetch.os, "replace", lambda src, dst: (replaced.append((str(src), str(dst))), real_replace(src, dst))
-    )
+    monkeypatch.setattr(fetch, "download", lambda url: data)
+    written: list[tuple[Path, bytes]] = []
+    monkeypatch.setattr(fetch, "write_atomic", lambda path, content: written.append((path, content)))
     assert fetch.main(["--out", str(tmp_path)]) == 0
-    assert replaced == [(str(tmp_path / "silero_vad_v4.onnx.tmp"), str(tmp_path / "silero_vad_v4.onnx"))]
-    assert list(tmp_path.glob("*.tmp")) == []
+    assert written == [(tmp_path / fetch.MODEL_FILE, data)]

@@ -598,7 +598,8 @@ COMMENT_GATE = _normalized(
       (github.event.issue.state == 'open' || contains(github.event.issue.labels.*.name, 'stale')) &&
       github.event.comment.user.type != 'Bot') ||
     (github.event_name == 'issues' && github.event.action == 'edited' && github.event.changes.body &&
-      github.event.issue.state == 'open' && github.event.sender.login == github.event.issue.user.login)
+      github.event.issue.state == 'open' && github.event.sender.login == github.event.issue.user.login &&
+      github.event.issue.author_association != 'OWNER')
     """
 )
 

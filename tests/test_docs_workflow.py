@@ -199,7 +199,7 @@ class TestDocsOnlyChangesAreTested:
         assert "typecheck" in ci["jobs"]["test"]["needs"]
         assert "lint" not in ci["jobs"]["typecheck"].get("needs", [])
 
-    def test_ci_splits_unit_and_e2e_by_stored_durations(self) -> None:
+    def test_ci_splits_unit_by_count_and_e2e_by_stored_durations(self) -> None:
         # A stale or missing durations file only costs balance (unknown tests get the average, no file splits by
         # count), but a --splits/--group that disagrees with the matrix would silently skip tests.
         jobs = _load("ci.yml")["jobs"]

@@ -116,6 +116,13 @@ class TestDrift:
         with pytest.raises(LlmsFullError, match="no-such-page.md"):
             generate(_docs_copy_with(tmp_path, link))
 
+    @pytest.mark.parametrize(
+        "liquid", ["{% include tour.html %}", "[t]({{ '/faq/' | relative_url }})"], ids=["include", "output"]
+    )
+    def test_liquid_in_a_page_jekyll_renders_is_an_error(self, tmp_path: Path, liquid: str) -> None:
+        with pytest.raises(LlmsFullError, match="faq.md: Liquid"):
+            generate(_docs_copy_with(tmp_path, liquid))
+
     def test_a_page_without_a_description_is_an_error(self, tmp_path: Path) -> None:
         docs = _docs_copy(tmp_path)
         page = docs / "faq.md"

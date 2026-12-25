@@ -263,7 +263,8 @@ class TestValidators:
         assert issue_bot.valid_duplicates("12", number=41, vetted={12}) == []
 
     def test_kind_decides_the_first_label_and_two_labels_at_most(self):
-        assert issue_bot.valid_labels("bug", ["emby", "gpu", "wontfix"]) == ["bug", "gpu"]
+        assert issue_bot.valid_labels("bug", ["wontfix", "emby", "gpu"]) == ["bug", "emby"]
+        assert issue_bot.valid_labels("bug", ["remote nodes", "gpu"]) == ["bug", "remote nodes"]
         assert issue_bot.valid_labels("feature", []) == ["enhancement"]
         assert issue_bot.valid_labels("security", ["jellyfin"]) == ["jellyfin"]
         assert issue_bot.valid_labels(["bug"], "gpu") == []
@@ -690,6 +691,130 @@ class TestGhCommands:
         assert issue_bot.gh_commands(issue_bot.Actions(), repo="o/r", number=41) == []
 
 
+class TestPromptLimits:
+    def test_the_prompt_states_the_limits_the_schema_holds(self):
+        text = " ".join(issue_context.prompt("x", "y", []).split())
+
+        assert "topics: at most 1 of" in text
+        assert "duplicates: up to 3 numbers" in text
+
+    def test_no_more_than_the_candidate_limit_is_looked_up(self, monkeypatch):
+        looked_up: list[int] = []
+        monkeypatch.setattr(issue_bot, "_owner_took_part", lambda repo, n: looked_up.append(n) or True)
+
+        issue_bot._vetted_issues("o/r", 99, {"duplicates": [1, 2, 3, 4, 5]})
+
+        assert looked_up == [1, 2, 3]
+
+
+class TestMainSafetyInputs:
+    """main() joins the safety inputs: the tracked paths, the vetted duplicates, the owner and the author's reply."""
+
+    @staticmethod
+    def _run(monkeypatch, command, *, env=None, comments="", labels=(), events=""):
+        """Run one subcommand with gh faked by its arguments; returns the writing commands as (args, stdin)."""
+        issues = {
+            12: {"author_association": "OWNER"},
+            13: {"author_association": "NONE"},
+        }
+
+        def gh(*args):
+            url = args[1]
+            if args[0] == "issue":
+                return json.dumps(list(labels))
+            if url.endswith("?recursive=1"):
+                return "media_preview_generator/config/paths.py\nREADME.md\n"
+            if url.endswith("/events"):
+                return events
+            if url.endswith("/comments"):
+                return "" if re.search(r"issues/(12|13)/", url) else comments
+            if "--jq" in args:
+                return "reporter\n"
+            return json.dumps(issues[int(url.rsplit("/", 1)[1])])
+
+        ran: list[tuple[list[str], str | None]] = []
+        monkeypatch.setattr(issue_bot, "_gh", gh)
+        monkeypatch.setattr(issue_bot.subprocess, "run", lambda args, **kw: ran.append((args, kw.get("input"))))
+        for name in ("RESULT", "AUTHOR_ASSOCIATION", "ISSUE_AUTHOR", "AUTHOR_EDITED"):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in {"REPO": "o/r", "NUMBER": "41", **(env or {})}.items():
+            monkeypatch.setenv(name, value)
+        assert issue_bot.main(["issue_bot.py", command]) == 0
+        return ran
+
+    @staticmethod
+    def _edit(*flags):
+        return (["gh", "issue", "edit", "41", "-R", "o/r", *flags], None)
+
+    @staticmethod
+    def _comment(*parts):
+        return (["gh", "issue", "comment", "41", "-R", "o/r", "--body-file", "-"], issue_bot.compose(list(parts)))
+
+    RESULT = json.dumps(
+        {
+            "kind": "bug",
+            "likely_files": ["media_preview_generator/config/paths.py", "media_preview_generator/made_up.py"],
+            "missing_details": ["logs"],
+            "duplicates": [13, 12],
+        }
+    )
+
+    def test_a_strangers_bug_names_tracked_files_and_owner_issues_only(self, monkeypatch):
+        ran = self._run(monkeypatch, "new", env={"RESULT": self.RESULT, "AUTHOR_ASSOCIATION": "NONE"})
+
+        assert ran == [
+            self._edit("--add-label", "bug,waiting response"),
+            self._comment(
+                issue_bot.THANKS,
+                "The code most likely involved is `media_preview_generator/config/paths.py`.",
+                issue_bot.DETAILS_INTRO + "\n\n- " + issue_bot.MISSING_ASKS["logs"],
+                "This looks related to #12.",
+            ),
+        ]
+
+    def test_an_author_who_already_replied_is_asked_nothing(self, monkeypatch):
+        ran = self._run(
+            monkeypatch,
+            "new",
+            env={"RESULT": self.RESULT, "AUTHOR_ASSOCIATION": "NONE"},
+            comments="reporter\tUser\tNONE\t2026-01-02T09:00:00Z\n",
+        )
+
+        assert ran[0] == self._edit("--add-label", "bug,needs reply")
+        assert issue_bot.DETAILS_INTRO not in ran[1][1]
+
+    def test_the_owners_own_issue_gets_labels_only(self, monkeypatch):
+        ran = self._run(monkeypatch, "new", env={"RESULT": self.RESULT, "AUTHOR_ASSOCIATION": "OWNER"})
+
+        assert ran == [self._edit("--add-label", "bug")]
+
+    @pytest.mark.parametrize("result", ["not json", '["bug"]', ""])
+    def test_a_result_that_is_no_object_only_alerts_the_owner(self, monkeypatch, result):
+        ran = self._run(monkeypatch, "new", env={"RESULT": result, "AUTHOR_ASSOCIATION": "NONE"})
+
+        assert ran == [self._edit("--add-label", "needs reply")]
+
+    def test_the_authors_comment_moves_waiting_to_needs_reply(self, monkeypatch):
+        ran = self._run(
+            monkeypatch,
+            "comment",
+            env={"ISSUE_AUTHOR": "reporter"},
+            labels=["waiting response"],
+            comments="reporter\tUser\tNONE\t2026-01-02T09:00:00Z\n",
+            events="2026-01-01T10:00:00Z\n",
+        )
+
+        assert ran == [self._edit("--add-label", "needs reply", "--remove-label", "waiting response")]
+
+    def test_closing_clears_the_alert(self, monkeypatch):
+        ran = self._run(monkeypatch, "closed", labels=["bug", "needs reply"])
+
+        assert ran == [self._edit("--remove-label", "needs reply")]
+
+    def test_an_unknown_subcommand_touches_nothing(self):
+        assert issue_bot.main(["issue_bot.py", "merge"]) == 2
+
+
 class TestContext:
     """scripts/issue_context.py decides what the model sees and which answers it may give."""
 
@@ -702,6 +827,8 @@ class TestContext:
         assert props["missing_details"]["items"]["enum"] == list(issue_bot.MISSING_ASKS)
         assert set(issue_context.MISSING_NAMES) == set(issue_bot.MISSING_ASKS)
         assert props["likely_files"]["maxItems"] == 2 and props["docs_pages"]["maxItems"] == 2
+        assert props["topics"]["maxItems"] == 1
+        assert props["duplicates"]["maxItems"] == 3
         assert set(issue_context.SCHEMA["required"]) == set(props)
         assert issue_context.SCHEMA["additionalProperties"] is False
 

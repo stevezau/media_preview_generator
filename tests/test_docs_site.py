@@ -731,3 +731,31 @@ class TestDocsContent:
         assert f'href="{CONFIG.get("baseurl") or ""}/credits/"' in base
         if any(film.get("hdr") for film in FILMS if film["video"]):
             assert "Netflix" in base
+
+
+class TestComposeExample:
+    """docker-compose.example.yml, which users copy to install the app."""
+
+    PATH = DOCS_DIR.parent / "docker-compose.example.yml"
+
+    def test_one_service_starts_and_each_is_complete(self) -> None:
+        services = yaml.safe_load(self.PATH.read_text(encoding="utf-8"))["services"]
+        # The three share a container name and a port, so only one may start without a profile.
+        assert [name for name, service in services.items() if "profiles" not in service] == ["plex-previews-gpu"]
+        for name, service in services.items():
+            assert service["image"] == f"{CONFIG['docker_image']}:latest", name
+            assert service["ports"] == ["8080:8080"], name
+            volumes = {volume.split(":")[1]: volume.split(":")[2] for volume in service["volumes"]}
+            assert volumes["/plex"] == volumes["/config"] == "rw", name
+            assert {"/media", "/data/plex"} & set(volumes), name
+            assert ("devices" in service) == (name != "plex-previews-cpu"), name
+
+    def test_following_the_nvidia_comment_gives_a_valid_file(self) -> None:
+        text = self.PATH.read_text(encoding="utf-8")
+        block = re.search(r"(?:^    # deploy:\n)(?:^    #.*\n)+", text, re.MULTILINE).group(0)
+        text = text.replace(block, block.replace("    # ", "    "))
+        text = text.replace("    devices:\n      - /dev/dri:/dev/dri\n", "", 1)
+        service = yaml.safe_load(text)["services"]["plex-previews-gpu"]
+        assert "devices" not in service
+        (reservation,) = service["deploy"]["resources"]["reservations"]["devices"]
+        assert reservation == {"driver": "nvidia", "count": "all", "capabilities": ["gpu"]}
