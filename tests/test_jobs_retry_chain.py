@@ -30,7 +30,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from media_preview_generator.web.jobs import Job, JobManager, JobStatus, JobStorage
+from media_preview_generator.web.job_models import Job, JobStatus
+from media_preview_generator.web.job_storage import JobStorage
+from media_preview_generator.web.jobs import JobManager
 
 
 @pytest.fixture

@@ -6,14 +6,13 @@ The job runner only applies what ``start_job_async`` is handed, so ``source`` mu
 
 from __future__ import annotations
 
+import threading
 from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.web import webhooks as wh
-from media_preview_generator.web.webhooks import (
-    create_vendor_webhook_job,
-)
+from media_preview_generator.web import webhook_batching
+from media_preview_generator.web.webhook_batching import create_vendor_webhook_job
 
 pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = pytest.mark.usefixtures("clean_webhook_state", "no_early_scan", "previews_on_for_every_path")
@@ -49,13 +48,13 @@ def _fire_debounced(source: str, path: str, before_fire=None) -> None:
     ``before_fire`` runs between the two, while the batch is open and its timer has not fired.
     """
     with (
-        patch.object(wh, "_check_and_record_dedup", return_value=None),
-        patch.object(wh.threading, "Timer"),
+        patch.object(webhook_batching, "check_and_record_dedup", return_value=None),
+        patch.object(threading, "Timer"),
     ):
-        assert wh._schedule_webhook_job(source, "Some Show S01E01", path) is True
+        assert webhook_batching.schedule_webhook_job(source, "Some Show S01E01", path) is True
         if before_fire is not None:
             before_fire()
-        wh.fire_pending_batch_now(wh._debounce_key(source))
+        webhook_batching.fire_pending_batch_now(webhook_batching._debounce_key(source))
 
 
 class TestVendorWebhookJobCarriesSourceInOverrides:
@@ -67,7 +66,7 @@ class TestVendorWebhookJobCarriesSourceInOverrides:
 
     @pytest.mark.parametrize("source", ["plex", "emby", "jellyfin"])
     def test_source_appears_in_overrides_for_vendor_dispatch(self, source, captured_overrides):
-        with patch("media_preview_generator.web.webhooks._check_and_record_dedup", return_value=None):
+        with patch("media_preview_generator.web.webhook_batching.check_and_record_dedup", return_value=None):
             job_id = create_vendor_webhook_job(
                 source=source,
                 title=f"Test {source.title()} Item",
@@ -75,7 +74,7 @@ class TestVendorWebhookJobCarriesSourceInOverrides:
                 server_id=None,
             )
             assert job_id is not None
-            assert wh.fire_pending_batch_now(wh.find_pending_batch_key_for_job(job_id))
+            assert webhook_batching.fire_pending_batch_now(webhook_batching.find_pending_batch_key_for_job(job_id))
         assert job_id, "Webhook job creation should not be deduped under a fresh state"
         assert captured_overrides, "create_vendor_webhook_job MUST hand the job to start_job_async"
         last = captured_overrides[-1]
@@ -87,7 +86,7 @@ class TestVendorWebhookJobCarriesSourceInOverrides:
         Both surfaces (config + overrides) must carry it."""
         from media_preview_generator.web.jobs import get_job_manager
 
-        with patch("media_preview_generator.web.webhooks._check_and_record_dedup", return_value=None):
+        with patch("media_preview_generator.web.webhook_batching.check_and_record_dedup", return_value=None):
             job_id = create_vendor_webhook_job(
                 source="plex",
                 title="Test",
@@ -142,7 +141,7 @@ class TestWebhookJobsUseIncomingPriority:
         if configured is not None:
             get_settings_manager().set("incoming_job_priority", configured)
 
-        with patch("media_preview_generator.web.webhooks._check_and_record_dedup", return_value=None):
+        with patch("media_preview_generator.web.webhook_batching.check_and_record_dedup", return_value=None):
             job_id = create_vendor_webhook_job(
                 source="plex",
                 title="Test",
@@ -187,7 +186,7 @@ class TestWebhookJobsUseIncomingPriority:
         from media_preview_generator.web.jobs import get_job_manager
 
         def delete_the_batch_job():
-            batch_job_id = wh._pending_batches[wh._debounce_key("sonarr")]["job_id"]
+            batch_job_id = webhook_batching._pending_batches[webhook_batching._debounce_key("sonarr")]["job_id"]
             assert get_job_manager().delete_job(batch_job_id) is True
 
         _fire_debounced(
@@ -226,12 +225,14 @@ class TestWebhookJobsUseTheGlobalRetryPolicy:
     @pytest.mark.parametrize(("values", "expected"), CASES, ids=IDS)
     def test_vendor_webhook_job(self, values, expected, captured_overrides):
         self._configure(values)
-        with patch("media_preview_generator.web.webhooks._check_and_record_dedup", return_value=None):
+        with patch("media_preview_generator.web.webhook_batching.check_and_record_dedup", return_value=None):
             queued_vendor_id = create_vendor_webhook_job(
                 source="jellyfin", title="Test", canonical_path="/data/Movies/Q (2024)/Q (2024).mkv", server_id=None
             )
             assert queued_vendor_id is not None
-            assert wh.fire_pending_batch_now(wh.find_pending_batch_key_for_job(queued_vendor_id))
+            assert webhook_batching.fire_pending_batch_now(
+                webhook_batching.find_pending_batch_key_for_job(queued_vendor_id)
+            )
         assert self._retry(captured_overrides[-1]["overrides"]) == expected
 
     @pytest.mark.parametrize(("values", "expected"), CASES, ids=IDS)

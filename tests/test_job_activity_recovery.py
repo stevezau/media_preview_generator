@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from media_preview_generator.job_kinds import JOB_KINDS, LEDGER_KINDS
-from media_preview_generator.web import jobs
+from media_preview_generator.web import job_models, jobs
 
 
 @pytest.fixture
@@ -24,8 +24,8 @@ def test_long_running_task_with_no_file_completion_survives_restart(manager, mon
     original_start = (now - timedelta(days=2)).isoformat()
     job.started_at = original_start
     manager.start_job(job.id)
-    job.config[jobs.LAST_ACTIVE_AT] = (now - timedelta(hours=2)).isoformat()
-    monkeypatch.setattr(jobs, "_now", lambda: now)
+    job.config[job_models.LAST_ACTIVE_AT] = (now - timedelta(hours=2)).isoformat()
+    monkeypatch.setattr(job_models, "utc_now", lambda: now)
     manager._activity_tick()
     manager.close()
 
@@ -34,8 +34,8 @@ def test_long_running_task_with_no_file_completion_survives_restart(manager, mon
         revived = reopened.requeue_interrupted_jobs(max_age_minutes=60)
         assert [item.id for item in revived] == [job.id]
         assert revived[0].started_at == original_start
-        assert revived[0].config[jobs.LAST_ACTIVE_AT] == now.isoformat()
-        assert revived[0].status is jobs.JobStatus.PENDING
+        assert revived[0].config[job_models.LAST_ACTIVE_AT] == now.isoformat()
+        assert revived[0].status is job_models.JobStatus.PENDING
     finally:
         reopened.close()
 
@@ -45,13 +45,13 @@ def test_stale_heartbeat_and_recent_database_open_do_not_revive_job(manager):
     job = manager.create_job(kind="loudness")
     manager.start_job(job.id)
     job.started_at = old
-    job.config[jobs.LAST_ACTIVE_AT] = old
+    job.config[job_models.LAST_ACTIVE_AT] = old
     manager._persist_job(job)
     manager.close()
     reopened = jobs.JobManager(manager.config_dir)
     try:
         assert reopened.requeue_interrupted_jobs(max_age_minutes=60) == []
-        assert reopened.get_job(job.id).status is jobs.JobStatus.FAILED
+        assert reopened.get_job(job.id).status is job_models.JobStatus.FAILED
     finally:
         reopened.close()
 
@@ -62,7 +62,7 @@ def test_legacy_running_job_uses_only_recent_nonfuture_own_log(manager, log_age,
     job = manager.create_job(kind="loudness")
     manager.start_job(job.id)
     job.started_at = (now - timedelta(days=2)).isoformat()
-    job.config.pop(jobs.LAST_ACTIVE_AT)
+    job.config.pop(job_models.LAST_ACTIVE_AT)
     manager.add_log(job.id, "INFO - Still processing the current file")
     path = os.path.join(manager._job_logs_dir, f"{job.id}.log")
     stamp = now.timestamp() - log_age
@@ -80,14 +80,14 @@ def test_heartbeat_does_not_change_pending_terminal_pause_or_retry_deadline(mana
     now = datetime.now(UTC)
     running = manager.create_job(kind="loudness")
     manager.start_job(running.id)
-    running.config[jobs.LAST_ACTIVE_AT] = (now - timedelta(seconds=61)).isoformat()
+    running.config[job_models.LAST_ACTIVE_AT] = (now - timedelta(seconds=61)).isoformat()
     pending = manager.create_job(config={"scheduled_at": (now + timedelta(hours=2)).isoformat()})
     paused = manager.create_job(config={"pause_reasons": ["manual"]})
     paused.paused = True
     terminal = manager.create_job()
-    terminal.status = jobs.JobStatus.COMPLETED
+    terminal.status = job_models.JobStatus.COMPLETED
     manager._running_job_ids.add(terminal.id)  # A stale set entry must not resurrect terminal work.
-    monkeypatch.setattr(jobs, "_now", lambda: now)
+    monkeypatch.setattr(job_models, "utc_now", lambda: now)
     persist = Mock(wraps=manager._persist_job)
     monkeypatch.setattr(manager, "_persist_job", persist)
 
@@ -95,12 +95,12 @@ def test_heartbeat_does_not_change_pending_terminal_pause_or_retry_deadline(mana
     manager._activity_tick()
 
     persist.assert_called_once_with(running)
-    assert jobs.LAST_ACTIVE_AT not in pending.config
-    assert jobs.LAST_ACTIVE_AT not in paused.config
-    assert jobs.LAST_ACTIVE_AT not in terminal.config
+    assert job_models.LAST_ACTIVE_AT not in pending.config
+    assert job_models.LAST_ACTIVE_AT not in paused.config
+    assert job_models.LAST_ACTIVE_AT not in terminal.config
     assert pending.config["scheduled_at"] == (now + timedelta(hours=2)).isoformat()
     assert paused.paused and paused.config["pause_reasons"] == ["manual"]
-    assert terminal.status is jobs.JobStatus.COMPLETED
+    assert terminal.status is job_models.JobStatus.COMPLETED
 
 
 def test_late_tick_after_close_never_writes_or_schedules(manager, monkeypatch):
@@ -136,7 +136,7 @@ def test_revival_keeps_saved_counts_and_deadline_until_validation(manager, kind)
     job.paused = True
     job.started_at = (datetime.now(UTC) - timedelta(days=2)).isoformat()
     due = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
-    job.progress = jobs.JobProgress(
+    job.progress = job_models.JobProgress(
         percent=50,
         processed_items=1,
         total_items=2,
@@ -163,7 +163,7 @@ def test_revival_keeps_saved_counts_and_deadline_until_validation(manager, kind)
 @pytest.mark.parametrize("kind", [kind for kind in JOB_KINDS if kind not in LEDGER_KINDS])
 def test_revival_of_an_unparked_job_without_a_ledger_starts_its_progress_again(manager, kind):
     job = manager.create_job(kind=kind)
-    job.progress = jobs.JobProgress(percent=50, processed_items=1, total_items=2)
+    job.progress = job_models.JobProgress(percent=50, processed_items=1, total_items=2)
     manager._interrupted_jobs = [job]
 
     assert manager.requeue_interrupted_jobs() == [job]
@@ -171,7 +171,7 @@ def test_revival_of_an_unparked_job_without_a_ledger_starts_its_progress_again(m
     assert (job.progress.percent, job.progress.processed_items, job.progress.total_items) == (0, 0, 0)
 
 
-@pytest.mark.parametrize("key", [jobs.SLOT_WAIT_SINCE, jobs.LAST_ACTIVE_AT])
+@pytest.mark.parametrize("key", [job_models.SLOT_WAIT_SINCE, job_models.LAST_ACTIVE_AT])
 @pytest.mark.parametrize(("minutes_ago", "revived"), [(30, True), (-60, False)], ids=["past", "future"])
 def test_only_a_saved_time_that_has_passed_extends_a_jobs_age(manager, key, minutes_ago, revived):
     now = datetime.now(UTC)

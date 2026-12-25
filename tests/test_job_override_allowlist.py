@@ -17,7 +17,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.web.app import create_app
-from media_preview_generator.web.jobs import JobStatus, get_job_manager
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import get_job_manager
 
 TOKEN = "test-token-12345678"
 REAL_FFMPEG = "/usr/bin/ffmpeg"

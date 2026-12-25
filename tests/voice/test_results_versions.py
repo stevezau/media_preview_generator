@@ -7,7 +7,8 @@ import pytest
 from media_preview_generator.results_versions import actions, registry, report, state
 from media_preview_generator.voice import job as voice_job
 from media_preview_generator.voice import written
-from media_preview_generator.web.jobs import JobStatus, get_job_manager
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.helpers.results_versions import _entry
 

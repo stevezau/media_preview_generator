@@ -11,17 +11,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.job_kinds import PRIORITY_HIGH, PRIORITY_LOW, PRIORITY_NORMAL
 from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.jobs.job_tracker import JobTracker
 from media_preview_generator.jobs.worker import WorkerPool
-from media_preview_generator.web.jobs import (
-    PRIORITY_HIGH,
-    PRIORITY_LOW,
-    PRIORITY_NORMAL,
-    Job,
-    JobManager,
-    parse_priority,
-)
+from media_preview_generator.web.job_models import Job, parse_priority
+from media_preview_generator.web.jobs import JobManager
 from tests.conftest import _pi
 
 
@@ -322,7 +317,7 @@ class TestIncomingJobPriority:
         yield manager
 
     def test_defaults_to_high_when_unset(self, settings):
-        from media_preview_generator.web.jobs import incoming_job_priority
+        from media_preview_generator.web.job_models import incoming_job_priority
 
         assert incoming_job_priority() == PRIORITY_HIGH
 
@@ -340,7 +335,7 @@ class TestIncomingJobPriority:
         ],
     )
     def test_reads_the_configured_value(self, settings, stored, expected):
-        from media_preview_generator.web.jobs import incoming_job_priority
+        from media_preview_generator.web.job_models import incoming_job_priority
 
         settings.set("incoming_job_priority", stored)
         assert incoming_job_priority() == expected

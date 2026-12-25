@@ -224,7 +224,8 @@ def execute_schedule_stop(schedule_id: str) -> None:
     values. The normal job pause mechanism freezes active processing;
     unlike worker-group reductions, this is not a drain operation.
     """
-    from .jobs import get_job_manager, holdable_schedule_jobs
+    from .job_models import holdable_schedule_jobs
+    from .jobs import get_job_manager
 
     manager = get_schedule_manager()
     schedule = manager.get_schedule(schedule_id) if manager else None
@@ -319,7 +320,8 @@ def _settle_stop_paused_jobs(
         warning: The WARNING, with places for the schedule's name and id and the job's id and name.
         warn_any_pause: Also warn about a job paused by hand.
     """
-    from .jobs import get_job_manager, holdable_schedule_jobs, job_pause_reasons
+    from .job_models import holdable_schedule_jobs, job_pause_reasons
+    from .jobs import get_job_manager
 
     try:
         job_manager = get_job_manager()
@@ -421,7 +423,8 @@ def _find_covering_scan(
     Returns:
         The covering job, or None when the tick has to run. Every library must be covered; there is no partial skip.
     """
-    from .jobs import JobStatus, get_job_manager, job_pause_reasons
+    from .job_models import JobStatus, job_pause_reasons
+    from .jobs import get_job_manager
 
     for job in get_job_manager().get_all_jobs():
         if job.kind != kind or job.status not in (JobStatus.PENDING, JobStatus.RUNNING):
@@ -495,7 +498,8 @@ def _unfinished_schedule_job(schedule_id: str, kind: str) -> Any:
     A job whose own run is done and only its retry chain is left doesn't hold the schedule back, and neither does a
     Check servers job.
     """
-    from .jobs import JobStatus, get_job_manager, is_live_retry_chain
+    from .job_models import JobStatus, is_live_retry_chain
+    from .jobs import get_job_manager
 
     return next(
         (
@@ -560,11 +564,11 @@ def _start_scheduled_intro_credits_job(
     """
     with _KIND_JOB_TICK_LOCK:
         try:
-            from ..job_kinds import JOB_KIND_INTRO_CREDITS
+            from ..job_kinds import JOB_KIND_INTRO_CREDITS, PRIORITY_LOW
             from ..markers.ownership import marker_libraries
             from ..markers.triggers import create_intro_credits_job
             from ..servers.registry import saved_server_configs
-            from .jobs import PRIORITY_LOW, parse_priority
+            from .job_models import parse_priority
             from .settings_manager import get_settings_manager
 
             unfinished = _unfinished_schedule_job(schedule_id, JOB_KIND_INTRO_CREDITS)
@@ -661,7 +665,8 @@ def _start_scheduled_audio_job(
     """
     with _KIND_JOB_TICK_LOCK:
         try:
-            from .jobs import PRIORITY_LOW, parse_priority
+            from ..job_kinds import PRIORITY_LOW
+            from .job_models import parse_priority
 
             unfinished = _unfinished_schedule_job(schedule_id, spec.kind)
             if unfinished is not None:
@@ -718,7 +723,8 @@ def resume_orphaned_check_servers_jobs() -> None:
     stop tick that will never come, and ``unfinished_reconcile_job`` would keep returning it.
     """
     from ..markers.reconcile import unfinished_reconcile_job
-    from .jobs import PAUSED_BY_SCHEDULE, get_job_manager
+    from .job_models import PAUSED_BY_SCHEDULE
+    from .jobs import get_job_manager
 
     job = unfinished_reconcile_job()
     if job is None or not job.paused or not (job.config or {}).get(PAUSED_BY_SCHEDULE):
@@ -872,7 +878,8 @@ def execute_scheduled_job(
     # Match kind and scan mode; clear only this schedule's hold so manual
     # pauses remain independent.
     try:
-        from .jobs import PAUSED_BY_SCHEDULE, JobStatus, get_job_manager, holdable_schedule_jobs
+        from .job_models import PAUSED_BY_SCHEDULE, JobStatus, holdable_schedule_jobs
+        from .jobs import get_job_manager
 
         job_manager = get_job_manager()
         resumed = []
@@ -1060,7 +1067,8 @@ def _start_scheduled_previews_job(
     cfg["schedule_scope"] = signature
     # The tick creates each ticked job type itself (execute_scheduled_job), so this scan queues no follow-ups.
     cfg["follow_up_kinds"] = []
-    from .jobs import JobStatus, get_job_manager
+    from .job_models import JobStatus
+    from .jobs import get_job_manager
 
     # Library ids without a server belong to the one server that has them all, as in Start new job; the job is pinned
     # there so it publishes nowhere else. The scope above keeps the schedule's own server, so a job queued earlier

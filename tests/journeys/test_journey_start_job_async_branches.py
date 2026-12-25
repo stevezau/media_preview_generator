@@ -15,7 +15,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.jobs.worker import resolve_per_item_regenerate
-from media_preview_generator.web.jobs import JobManager, JobStatus, get_job_manager
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import JobManager, get_job_manager
 from media_preview_generator.web.routes.job_runner import start_job_async
 
 from .waiting import patch_job_runner_sleep

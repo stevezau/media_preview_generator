@@ -10,7 +10,7 @@ from flask import Response, jsonify, request, session
 from loguru import logger
 
 from ...config import split_library_selectors
-from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LABELS, JOB_KINDS
+from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LABELS, JOB_KINDS, PRIORITY_NORMAL
 from ...job_sources import source_label, source_words
 from ...markers.external_ids import EPISODE_CODE_RE
 from ...results_versions.registry import HEAD_WARNING_KEY, redo_scope
@@ -26,18 +26,11 @@ from ..auth import (
     validate_token,
 )
 from ..job_details import chain_attempts
+from ..job_models import RETRY_STATE_CONFIG_KEYS, TERMINAL_STATUSES, JobStatus, is_user_visible_job, job_pause_reasons
 from ..job_scope import resolve_job_server, set_library_scope
 from ..job_start import failed_unless_started
-from ..jobs import (
-    PRIORITY_NORMAL,
-    RETRY_STATE_CONFIG_KEYS,
-    TERMINAL_STATUSES,
-    JobStatus,
-    chapter_artifact_statuses,
-    get_job_manager,
-    is_user_visible_job,
-    job_pause_reasons,
-)
+from ..job_storage import chapter_artifact_statuses
+from ..jobs import get_job_manager
 from ..scheduler import fold_regenerate_alias
 from ..settings_manager import saved_server_labels
 from . import api
@@ -62,7 +55,7 @@ from .job_runner import LibrarySelectionError, resolve_library_names, start_job_
 
 if TYPE_CHECKING:
     from ...markers.reconcile import ReconcileQueued
-    from ..jobs import Job
+    from ..job_models import Job
 
 
 def _parse_worker_request(data: dict) -> tuple[str, int]:
@@ -369,7 +362,7 @@ def get_jobs() -> Any:
         if not include_attempts:
             # Hide retry firings — they're visible only via the chain
             # Job's modal Attempts dropdown. The visibility rule lives
-            # in ``jobs.is_user_visible_job`` so the Job Statistics KPI
+            # in ``job_models.is_user_visible_job`` so the Job Statistics KPI
             # tile (``JobManager.get_stats``) and this list stay in lock-step.
             all_jobs = [j for j in all_jobs if is_user_visible_job(j)]
 
@@ -1084,7 +1077,7 @@ def fire_webhook_now(job_id):
             in-memory dict — the user just needs to refresh).
         500 when the batch's job couldn't be started; the job is then failed and its log says why.
     """
-    from ..webhooks import find_pending_batch_key_for_job, fire_pending_batch_now
+    from ..webhook_batching import find_pending_batch_key_for_job, fire_pending_batch_now
 
     job_manager = get_job_manager()
     job = job_manager.get_job(job_id)
@@ -1387,7 +1380,7 @@ def get_job_logs(job_id):
         limit: Max lines to return (default: all). Capped at 5000. 0 asks for the line count alone.
         last: Return only the last N lines (legacy; ignored if offset is set).
     """
-    from ..jobs import LOG_RETENTION_CLEARED_MESSAGE
+    from ..job_logs import LOG_RETENTION_CLEARED_MESSAGE
 
     job_manager = get_job_manager()
     job = job_manager.get_job(job_id)

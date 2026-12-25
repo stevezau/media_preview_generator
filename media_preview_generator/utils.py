@@ -810,7 +810,7 @@ def atomic_json_save_with_backup(filepath: str, data: Any, *, permissions: int |
 
     Designed for the small, hand-editable JSON files this app owns
     (settings.json, schedules.json, webhook_history.json, setup_state.json).
-    For high-write-rate state, prefer SQLite (see web/jobs.py).
+    For high-write-rate state, prefer SQLite (see web/job_storage.py).
 
     Args:
         filepath: Destination file path.

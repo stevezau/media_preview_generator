@@ -18,6 +18,7 @@ from loguru import logger
 from ...config import VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
 from ...config.limits import DEFAULT_SERVER_TIMEOUT, SETTING_INT_RANGES, VALID_LOG_LEVELS
 from ...config.validation import PlexFolderLayout, plex_folder_layout
+from ...job_kinds import PRIORITY_HIGH
 from ...jobs import routing
 from ...markers.settings import mask_global
 from ...processing.retry_queue import DEFAULT_RETRY_COUNT
@@ -35,7 +36,7 @@ from ..config_backup import (
     extract_full_backup,
     write_full_backup,
 )
-from ..jobs import PRIORITY_FROM_LABEL, PRIORITY_HIGH, PRIORITY_LABELS, parse_priority
+from ..job_models import PRIORITY_FROM_LABEL, PRIORITY_LABELS, parse_priority
 from ..state_files import read_state_file
 from . import api
 from ._helpers import (
@@ -1707,7 +1708,7 @@ def _put_back(name: str, src_path: str, live: str, settings: Any) -> tuple[bool,
     from contextlib import nullcontext
 
     from ..scheduler import get_schedule_manager
-    from ..webhooks import load_history_from_disk
+    from ..webhook_history import load_history_from_disk
 
     # settings.json too: its pre-v4 upgrade creates a schedule, under this same order.
     schedules = get_schedule_manager() if name in ("schedules.json", "settings.json") else None

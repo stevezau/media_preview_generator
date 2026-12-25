@@ -1604,7 +1604,7 @@ function scheduleLibraryLabel(schedule) {
 const JOB_KIND_INTRO_CREDITS = 'intro_credits';
 const JOB_KIND_LOUDNESS = 'loudness';
 const JOB_KIND_VOICE = 'voice';
-// Match web.jobs.is_user_visible_job: retry attempts belong to their visible chain's lifecycle.
+// Match web.job_models.is_user_visible_job: retry attempts belong to their visible chain's lifecycle.
 function _isUserVisibleJob(job) {
     const cfg = job && job.config || {};
     return !(cfg.is_retry && !cfg.is_retry_chain);

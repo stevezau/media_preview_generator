@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.web.jobs import JobManager, JobStatus, get_job_manager
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import JobManager, get_job_manager
 from media_preview_generator.web.routes.api_jobs import _BULK_CANCEL_MAX
 
 URL = "/api/jobs/cancel-bulk"

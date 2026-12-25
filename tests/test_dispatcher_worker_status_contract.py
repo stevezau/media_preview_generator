@@ -14,7 +14,8 @@ from media_preview_generator.jobs.dispatch_progress import FALLBACK_SHOWN_AFTER_
 from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.jobs.worker_naming import cpu_worker_label
-from media_preview_generator.web.jobs import JobManager, WorkerStatus
+from media_preview_generator.web.job_models import WorkerStatus
+from media_preview_generator.web.jobs import JobManager
 from tests.helpers.pools import counted_pool
 
 

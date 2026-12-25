@@ -26,11 +26,12 @@ from typing import Any, NamedTuple
 from loguru import logger
 
 from ..filesystem import disk_identity
-from ..job_kinds import JOB_KIND_INTRO_CREDITS
+from ..job_kinds import JOB_KIND_INTRO_CREDITS, PRIORITY_LOW
 from ..processing.types import ProcessableItem
 from ..servers.base import ServerConfig
 from ..utils import log_swallowed
-from ..web.jobs import PRIORITY_LOW, Job, get_job_manager, is_live_retry_chain
+from ..web.job_models import Job, is_live_retry_chain
+from ..web.jobs import get_job_manager
 from .models import MarkerType
 from .models import utcnow as _utcnow
 from .outcomes import NOT_IN_LIBRARY, ServerStatus

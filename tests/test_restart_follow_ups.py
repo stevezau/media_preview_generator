@@ -18,13 +18,15 @@ import pytest
 import media_preview_generator.web.jobs as jobs_mod
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
 from media_preview_generator.jobs import admission
-from media_preview_generator.web.jobs import JobManager, JobStatus
+from media_preview_generator.web import job_models
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import JobManager
 from tests.helpers.restart import boot_requeue, resume_all
 
 EPISODE = "/data/tv/Show/Season 01/Show - S01E01.mkv"
 SCAN = "media_preview_generator.jobs.orchestrator._run_recently_added_multi_server"
 FULL_SCAN = "media_preview_generator.jobs.orchestrator._run_full_scan_multi_server"
-# The config key a runner writes when a job that never started begins waiting for a slot (web.jobs.SLOT_WAIT_SINCE).
+# The config key a runner writes when a job that never started begins waiting for a slot (``SLOT_WAIT_SINCE``).
 SLOT_WAIT_KEY = "slot_wait_since"
 
 
@@ -290,7 +292,7 @@ class TestRunnersRecordWhenASlotWaitBegins:
             def now(cls, tz=None):
                 return clock["now"]
 
-        monkeypatch.setattr(jobs_mod, "_now", lambda: clock["now"])
+        monkeypatch.setattr(job_models, "utc_now", lambda: clock["now"])
         monkeypatch.setattr(jr_mod, "datetime", Clock)
         jm = jobs_mod.get_job_manager()
         job = jm.create_job(library_name="Sonarr: S01E01", config={"source": "sonarr", "webhook_paths": [EPISODE]})

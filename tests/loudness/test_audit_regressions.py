@@ -8,7 +8,7 @@ from xml.etree.ElementTree import Element
 import pytest
 
 from media_preview_generator.loudness import job, resume
-from media_preview_generator.web.jobs import JobStatus
+from media_preview_generator.web.job_models import JobStatus
 
 from .conftest import Lifecycle
 

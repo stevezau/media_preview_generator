@@ -15,7 +15,8 @@ from media_preview_generator.jobs.job_tracker import JobTracker
 from media_preview_generator.jobs.worker import Worker
 from media_preview_generator.processing.multi_server import process_canonical_path
 from media_preview_generator.processing.publish_results import MultiServerStatus, PublisherResult, PublisherStatus
-from media_preview_generator.web.jobs import JobManager, JobStorage
+from media_preview_generator.web.job_storage import JobStorage
+from media_preview_generator.web.jobs import JobManager
 from tests.conftest import _ms, _pi
 from tests.helpers.fake_ffmpeg import run_with_fake_ffmpeg
 from tests.helpers.multi_server import emby_registry as _registry

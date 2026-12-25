@@ -19,8 +19,8 @@ from .models import MarkerType
 from .outcomes import FileOutcome
 from .source_counts import DecidedByTally
 
-# A retry's config key: ``ChainResults.without`` its files. ``web.jobs.RETRY_STATE_CONFIG_KEYS`` lists it, so running
-# the job again never inherits it.
+# A retry's config key: ``ChainResults.without`` its files. ``web.job_models.RETRY_STATE_CONFIG_KEYS`` lists it, so
+# running the job again never inherits it.
 CHAIN_BASELINE = "retry_baseline"
 
 # File outcomes whose markers a run doesn't count in "Decided by" (``pipeline`` counts a file unless it failed; no

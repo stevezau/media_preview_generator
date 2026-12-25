@@ -181,11 +181,11 @@ class TestWebhookContactStatus:
 
     @pytest.fixture(autouse=True)
     def _fresh_contact(self):
-        from media_preview_generator.web import webhooks
+        from media_preview_generator.web import webhook_history
 
-        webhooks._server_contact.clear()
+        webhook_history._server_contact.clear()
         yield
-        webhooks._server_contact.clear()
+        webhook_history._server_contact.clear()
 
     @staticmethod
     def _contact(client, vendor: str, server_id: str) -> dict:
@@ -199,7 +199,7 @@ class TestWebhookContactStatus:
         assert self._contact(client, "emby", "emby-1") == {"accepted": None, "rejected": None}
 
     def test_emby_test_button_counts_as_working_and_lands_in_history(self, client):
-        from media_preview_generator.web import webhooks
+        from media_preview_generator.web import webhook_history
 
         resp = client.post(
             "/api/webhooks/server/emby-1", json=self._EMBY_TEST, headers={"X-Auth-Token": "the-webhook-secret-456"}
@@ -209,7 +209,7 @@ class TestWebhookContactStatus:
         contact = self._contact(client, "emby", "emby-1")
         assert contact["accepted"]["detail"] == "test ping"
         assert contact["rejected"] is None
-        latest = list(webhooks.webhook_history)[-1]
+        latest = list(webhook_history.webhook_history)[-1]
         assert (latest["event_type"], latest["status"], latest["server_id"]) == ("Test", "test", "emby-1")
 
     def test_secret_in_url_is_accepted(self, client):
@@ -248,10 +248,12 @@ class TestWebhookContactStatus:
         assert self._contact(client, "emby", "emby-1")["rejected"]["detail"].startswith("the request couldn't be read")
 
     def test_unknown_server_id_records_nothing(self, client):
-        from media_preview_generator.web import webhooks
+        from media_preview_generator.web import webhook_history
 
         client.post("/api/webhooks/server/not-a-server", json=self._EMBY_TEST, headers={"X-Auth-Token": "wrong"})
-        assert webhooks._server_contact == {}, "requests to ids that aren't configured servers must not add entries"
+        assert webhook_history._server_contact == {}, (
+            "requests to ids that aren't configured servers must not add entries"
+        )
 
     @pytest.mark.parametrize(
         "payload",
@@ -261,7 +263,7 @@ class TestWebhookContactStatus:
         ],
     )
     def test_test_ping_is_recorded_without_creating_a_job(self, client, payload, monkeypatch):
-        from media_preview_generator.web import webhook_router, webhooks
+        from media_preview_generator.web import webhook_history, webhook_router
 
         def _must_not_resolve(**_kwargs):
             raise AssertionError("a test ping must not be resolved into a job")
@@ -272,7 +274,7 @@ class TestWebhookContactStatus:
         )
         assert resp.status_code == 202
         assert self._contact(client, "emby", "emby-1")["accepted"]["detail"] == "test ping"
-        latest = list(webhooks.webhook_history)[-1]
+        latest = list(webhook_history.webhook_history)[-1]
         assert (latest["source"], latest["server_type"], latest["status"]) == ("emby", "emby", "test")
 
     def test_ignored_request_still_shows_it_arrived_and_why(self, client):

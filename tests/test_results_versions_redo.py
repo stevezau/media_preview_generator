@@ -6,7 +6,8 @@ from datetime import datetime
 import pytest
 
 from media_preview_generator.results_versions import actions, registry, report, state
-from media_preview_generator.web.jobs import JobManager, JobStatus
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import JobManager
 
 
 @pytest.fixture

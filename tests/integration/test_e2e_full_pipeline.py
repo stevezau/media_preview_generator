@@ -70,7 +70,8 @@ class TestRealFFmpegPipeline:
 
 def _wait_for_job(job_id: str, timeout_s: float = 180):
     """The job once it has finished, however it finished."""
-    from media_preview_generator.web.jobs import JobStatus, get_job_manager
+    from media_preview_generator.web.job_models import JobStatus
+    from media_preview_generator.web.jobs import get_job_manager
 
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -114,7 +115,7 @@ class TestWebhookToPublishedFile:
     """The whole chain, one live server type at a time."""
 
     def test_emby_gets_its_sidecar(self, emby_credentials, media_root, run_webhook_job):
-        from media_preview_generator.web.jobs import JobStatus
+        from media_preview_generator.web.job_models import JobStatus
 
         canonical = movie_path(media_root)
 
@@ -128,7 +129,7 @@ class TestWebhookToPublishedFile:
         self, emby_credentials, jellyfin_credentials, media_root, run_webhook_job
     ):
         """Emby and Jellyfin both own the file; the Job from Jellyfin's URL must keep that pin."""
-        from media_preview_generator.web.jobs import JobStatus
+        from media_preview_generator.web.job_models import JobStatus
 
         canonical = movie_path(media_root)
         servers = [emby_server(emby_credentials, media_root), jellyfin_server(jellyfin_credentials, media_root)]
@@ -142,7 +143,7 @@ class TestWebhookToPublishedFile:
 
     @pytest.mark.real_plex_server
     def test_plex_gets_its_bundle(self, plex_credentials, media_root, tmp_path, run_webhook_job):
-        from media_preview_generator.web.jobs import JobStatus
+        from media_preview_generator.web.job_models import JobStatus
 
         plex_config = tmp_path / "plex_config"
         # The Job refuses a Plex config folder without Plex's Media folder.

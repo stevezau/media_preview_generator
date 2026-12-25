@@ -6,7 +6,7 @@ import pytest
 
 from media_preview_generator.job_kinds import JOB_KIND_PREVIEWS
 from media_preview_generator.jobs import admission
-from media_preview_generator.web.jobs import Job, JobStatus
+from media_preview_generator.web.job_models import Job, JobStatus
 from media_preview_generator.web.routes import job_runner as preview_runner
 
 
@@ -34,7 +34,7 @@ def test_start_job_async_rechecks_terminal_or_deleted_job_before_spawning(curren
     monkeypatch.setattr(preview_runner, "get_job_manager", lambda: jm)
     job_id = f"job-reread-{current_status}"
     with (
-        patch("media_preview_generator.web.webhooks.ensure_pending_webhook", return_value=False) as debounce,
+        patch("media_preview_generator.web.webhook_batching.ensure_pending_webhook", return_value=False) as debounce,
         patch.object(admission, "threading") as threading_mod,
     ):
         try:

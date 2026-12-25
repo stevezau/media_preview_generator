@@ -22,7 +22,8 @@ from ..servers.ownership import (
     library_index,
     webhook_path_candidates,
 )
-from .jobs import Job, JobManager, JobStatus, is_user_visible_job
+from .job_models import Job, JobStatus, is_user_visible_job
+from .jobs import JobManager
 
 
 def _chapter_warning_dismissed(job: Job) -> bool:

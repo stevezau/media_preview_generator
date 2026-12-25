@@ -513,7 +513,7 @@ class TestRestart:
     def test_a_revived_scan_runs_again_over_the_window_it_was_created_for(self, app):
         """Revival runs it through the preview runner again: before, that runner refused it as a webhook job without
         paths and it ended green having done nothing. Its window still starts where the scheduled run's did."""
-        from media_preview_generator.web.jobs import JobStatus
+        from media_preview_generator.web.job_models import JobStatus
 
         gate = MagicMock()
         gate.acquire.return_value = False  # the restart comes while it waits for a slot

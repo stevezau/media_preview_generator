@@ -6,8 +6,9 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
+from media_preview_generator.job_kinds import PRIORITY_LOW, PRIORITY_NORMAL
 from media_preview_generator.jobs import admission
-from media_preview_generator.web.jobs import PRIORITY_LOW, PRIORITY_NORMAL, JobStatus
+from media_preview_generator.web.job_models import JobStatus
 from tests.helpers.job_gate_waiter import Waiter
 
 

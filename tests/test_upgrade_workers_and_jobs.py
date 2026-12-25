@@ -16,7 +16,8 @@ from media_preview_generator.upgrade import (
     _StepUnfinished,
     run_migrations,
 )
-from media_preview_generator.web.jobs import JobManager, JobStatus, is_user_visible_job
+from media_preview_generator.web.job_models import JobStatus, is_user_visible_job
+from media_preview_generator.web.jobs import JobManager
 from media_preview_generator.web.settings_manager import SettingsManager
 from media_preview_generator.worker_groups import configured_group_totals, groups_from_legacy
 

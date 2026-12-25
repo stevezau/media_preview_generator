@@ -5,7 +5,8 @@ from datetime import UTC, datetime
 import pytest
 
 from media_preview_generator.web.job_details import job_has_chapter_warning
-from media_preview_generator.web.jobs import Job, JobManager, JobStatus, get_job_manager
+from media_preview_generator.web.job_models import Job, JobStatus
+from media_preview_generator.web.jobs import JobManager, get_job_manager
 
 SHARED_FLASK_APP = "api_token"
 

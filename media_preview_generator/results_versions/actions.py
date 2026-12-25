@@ -12,7 +12,7 @@ from .registry import FEATURES, REDO_MARKER
 from .report import build_report
 
 if TYPE_CHECKING:
-    from ..web.jobs import Job
+    from ..web.job_models import Job
 
 _redo_lock = threading.Lock()
 
@@ -25,7 +25,8 @@ def _files_left_waiting(job: Job) -> bool:
 
 def _retry_chain_fell_short(head_id: str) -> bool:
     """Whether the job a retry belongs to failed files of its own, was cancelled or ended with an error or warning."""
-    from ..web.jobs import JobStatus, get_job_manager
+    from ..web.job_models import JobStatus
+    from ..web.jobs import get_job_manager
 
     head = get_job_manager().get_job(head_id)
     if head is None:
@@ -48,7 +49,7 @@ def mark_redone_if_clean(job: Job) -> None:
     Args:
         job: Any job; one without the redo marker, or one that failed, was cancelled or warned, changes nothing.
     """
-    from ..web.jobs import JobStatus
+    from ..web.job_models import JobStatus
 
     key = (job.config or {}).get(REDO_MARKER)
     if key not in FEATURES or job.status != JobStatus.COMPLETED or job.error or _files_left_waiting(job):
@@ -66,7 +67,8 @@ def mark_redone_if_clean(job: Job) -> None:
 
 
 def _live_redo_job_id(key: str, ignore: tuple[str | None, ...] = ()) -> str | None:
-    from ..web.jobs import JobStatus, get_job_manager
+    from ..web.job_models import JobStatus
+    from ..web.jobs import get_job_manager
 
     for job in get_job_manager().get_all_jobs():
         if job.id in ignore:
@@ -77,7 +79,7 @@ def _live_redo_job_id(key: str, ignore: tuple[str | None, ...] = ()) -> str | No
 
 
 def _start_job(key: str, title: str) -> str:
-    from ..web.jobs import PRIORITY_LOW
+    from ..job_kinds import PRIORITY_LOW
 
     if key in ("previews", "chapter_thumbnails"):
         from ..web.routes.api_jobs import create_scan_job

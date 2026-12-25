@@ -79,7 +79,8 @@ class TestCancelRunningJob:
 
     @pytest.mark.real_job_async
     def test_cancel_propagates_to_cancel_check_and_terminates_job_as_cancelled(self, app):
-        from media_preview_generator.web.jobs import JobStatus, get_job_manager
+        from media_preview_generator.web.job_models import JobStatus
+        from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.routes.job_runner import start_job_async
 
         # Used by the test to know that the orchestrator started running

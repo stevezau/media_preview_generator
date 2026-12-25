@@ -51,23 +51,16 @@ from ..servers.ownership import apply_path_mappings
 from ..utils import normalise_server_path
 from .routes._helpers import param_to_bool
 from .settings_manager import ServerLabels, get_settings_manager
-from .webhooks import (
-    Grouping,
-    Resolution,
-    add_history_entry,
-    authenticate_webhook,
+from .webhook_arr import Grouping, Resolution, read_radarr_event, read_sonarr_event, resolve_arr_event
+from .webhook_batching import validate_webhook_delay
+from .webhook_history import add_history_entry, record_server_contact
+from .webhook_plex import (
     match_sending_server,
     plex_payload_field,
-    queue_webhook_files,
-    read_radarr_event,
-    read_sonarr_event,
-    record_server_contact,
-    resolve_arr_event,
     resolve_plex_files_from_rating_key,
     sent_by_another_plex,
-    validate_webhook_delay,
-    webhooks_bp,
 )
+from .webhooks import authenticate_webhook, queue_webhook_files, webhooks_bp
 
 # The server type behind each vendor payload kind.
 _VENDOR_TYPES = {"plex": ServerType.PLEX, "emby": ServerType.EMBY, "jellyfin": ServerType.JELLYFIN}
@@ -151,7 +144,7 @@ def _match_registry_server(
     kind: str,
     server_id_hint: str | None,
 ) -> tuple[MediaServer | None, ServerConfig | None]:
-    """The live ``MediaServer`` a vendor payload came from (:func:`.webhooks.match_sending_server`).
+    """The live ``MediaServer`` a vendor payload came from (:func:`.webhook_plex.match_sending_server`).
 
     Returns ``(None, None)`` for another kind of payload, or when no one server can be meant.
     """
@@ -682,7 +675,7 @@ def _dispatch_resolved(
 
 
 def _job_result(kind: str, canonical_path: str, job_id: str | None, file_count: int = 1) -> dict[str, Any]:
-    """One job's part of the answer, from what :func:`.webhooks.create_vendor_webhook_job` returned."""
+    """One job's part of the answer, from what :func:`.webhook_batching.create_vendor_webhook_job` returned."""
     if job_id is None:
         return {
             "status": "ignored_duplicate",

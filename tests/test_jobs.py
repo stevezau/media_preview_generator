@@ -20,13 +20,9 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.jobs.checkpoints import write_checkpoint
-from media_preview_generator.web.jobs import (
-    LOG_RETENTION_CLEARED_MESSAGE,
-    Job,
-    JobManager,
-    JobProgress,
-    JobStatus,
-)
+from media_preview_generator.web.job_logs import LOG_RETENTION_CLEARED_MESSAGE
+from media_preview_generator.web.job_models import Job, JobProgress, JobStatus
+from media_preview_generator.web.jobs import JobManager
 from tests.helpers.job_history import keep_history_days
 from tests.helpers.waiting import wait_for
 
@@ -87,7 +83,7 @@ class TestJobLogPersistence:
         assert content.count("\n") == 2
 
     def test_a_log_line_carries_the_containers_local_time_like_app_log(self, config_dir, utc_plus_10):
-        import media_preview_generator.web.jobs as jobs_mod
+        from media_preview_generator.web import job_models
 
         class FixedClock(datetime):
             @classmethod
@@ -98,7 +94,7 @@ class TestJobLogPersistence:
         os.makedirs(config_dir, exist_ok=True)
         jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Test")
-        with patch.object(jobs_mod, "datetime", FixedClock):
+        with patch.object(job_models, "datetime", FixedClock):
             jm.add_log(job.id, "INFO - Intro & Credits job started")
         assert jm.get_logs(job.id) == ["[2026-09-24 10:05:07] INFO - Intro & Credits job started"]
 
@@ -108,7 +104,7 @@ class TestJobLogPersistence:
         ids=["aware", "naive-read-as-utc"],
     )
     def test_log_clock_turns_a_stored_utc_time_into_local_time(self, utc_plus_10, moment):
-        from media_preview_generator.web.jobs import log_clock
+        from media_preview_generator.web.job_models import log_clock
 
         assert log_clock(moment) == "2026-09-25 09:59:59"
 
@@ -1767,7 +1763,7 @@ class TestLogAppendsDoNotHoldTheManagerLock:
     def test_the_manager_lock_is_free_while_a_line_is_written(self, config_dir):
         import threading
 
-        import media_preview_generator.web.jobs as jobs_mod
+        from media_preview_generator.web import job_logs
 
         jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Lib")
@@ -1780,7 +1776,7 @@ class TestLogAppendsDoNotHoldTheManagerLock:
                 release.wait(5)
             return real_open(path, *args, **kwargs)
 
-        with patch.object(jobs_mod, "open", slow_open, create=True):
+        with patch.object(job_logs, "open", slow_open, create=True):
             writer = threading.Thread(target=jm.add_log, args=(job.id, "INFO - line"))
             writer.start()
             assert writing.wait(5)
@@ -1821,7 +1817,7 @@ class TestJobLogSink:
         return SimpleNamespace(record={"level": SimpleNamespace(name=level), "message": text})
 
     def test_lines_arrive_in_order_and_a_direct_line_waits_for_them(self, config_dir):
-        from media_preview_generator.web.jobs import JobLogSink
+        from media_preview_generator.web.job_logs import JobLogSink
 
         jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Lib")
@@ -1834,7 +1830,7 @@ class TestJobLogSink:
         sink.stop()
 
     def test_stop_returns_once_every_line_is_in(self, config_dir):
-        from media_preview_generator.web.jobs import JobLogSink, _job_log_sinks
+        from media_preview_generator.web.job_logs import JobLogSink, _job_log_sinks
 
         jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Lib")
@@ -1848,7 +1844,7 @@ class TestJobLogSink:
     def test_a_cancel_logging_under_the_manager_lock_does_not_wait_for_the_sink(self, config_dir):
         import threading
 
-        from media_preview_generator.web.jobs import JobLogSink
+        from media_preview_generator.web.job_logs import JobLogSink
 
         jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Lib")
@@ -1867,7 +1863,7 @@ class TestJobLogSink:
     def test_removing_the_loguru_handler_drains_stops_and_unregisters_it(self, config_dir):
         from loguru import logger as loguru_logger
 
-        from media_preview_generator.web.jobs import JobLogSink, _job_log_sinks
+        from media_preview_generator.web.job_logs import JobLogSink, _job_log_sinks
 
         jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Lib")
@@ -1886,7 +1882,7 @@ class TestJobLogSink:
         assert job.id not in _job_log_sinks
 
     def test_waiting_on_a_stopped_sink_returns_at_once(self, config_dir):
-        from media_preview_generator.web.jobs import JobLogSink
+        from media_preview_generator.web.job_logs import JobLogSink
 
         jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Lib")
@@ -1897,7 +1893,7 @@ class TestJobLogSink:
         assert time.monotonic() - started < 1
 
     def test_a_direct_line_during_the_stop_lands_after_the_queued_ones(self, config_dir, monkeypatch):
-        from media_preview_generator.web.jobs import JobLogSink
+        from media_preview_generator.web.job_logs import JobLogSink
 
         jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Lib")

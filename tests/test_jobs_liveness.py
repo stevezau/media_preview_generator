@@ -9,7 +9,7 @@ import pytest
 
 from media_preview_generator.utils import parse_utc
 from media_preview_generator.web import app as app_mod
-from media_preview_generator.web import jobs
+from media_preview_generator.web import job_models, jobs
 
 
 @pytest.fixture(autouse=True)
@@ -23,7 +23,7 @@ def _stopped_running_job(config_dir, activity):
     job = first.create_job()
     first.start_job(job.id)
     job.started_at = (activity - timedelta(hours=5)).isoformat()
-    job.config[jobs.LAST_ACTIVE_AT] = activity.isoformat()
+    job.config[job_models.LAST_ACTIVE_AT] = activity.isoformat()
     first._persist_job(job)
     # created_at is fixed when the job is made; back-date it so the test's fake clock isn't before it.
     first._storage._conn.execute("UPDATE jobs SET created_at = ? WHERE id = ?", (job.started_at, job.id))
@@ -37,7 +37,7 @@ def _write_alive(config_dir, when):
 
 
 def _reopen(config_dir, monkeypatch, now):
-    monkeypatch.setattr(jobs, "_now", lambda: now)
+    monkeypatch.setattr(job_models, "utc_now", lambda: now)
     return jobs.JobManager(str(config_dir))
 
 
@@ -86,7 +86,7 @@ def test_liveness_file_written_on_open_and_by_write_liveness(tmp_path, monkeypat
     try:
         assert (tmp_path / "last_alive").read_text() == now.isoformat()
         later = now + timedelta(minutes=3)
-        monkeypatch.setattr(jobs, "_now", lambda: later)
+        monkeypatch.setattr(job_models, "utc_now", lambda: later)
         manager.write_liveness()
         assert (tmp_path / "last_alive").read_text() == later.isoformat()
         assert manager.previous_alive_at is None
@@ -99,7 +99,7 @@ def test_activity_tick_writes_liveness_with_no_running_jobs(tmp_path, monkeypatc
     manager = _reopen(tmp_path, monkeypatch, now)
     try:
         later = now + timedelta(minutes=2)
-        monkeypatch.setattr(jobs, "_now", lambda: later)
+        monkeypatch.setattr(job_models, "utc_now", lambda: later)
         manager._activity_tick()
         assert (tmp_path / "last_alive").read_text() == later.isoformat()
     finally:
@@ -160,7 +160,7 @@ def test_stale_liveness_file_does_not_revive_jobs_beyond_max_age(tmp_path, monke
     for job, activity in ((old, newest - timedelta(hours=10)), (new, newest)):
         first.start_job(job.id)
         job.started_at = (activity - timedelta(hours=5)).isoformat()
-        job.config[jobs.LAST_ACTIVE_AT] = activity.isoformat()
+        job.config[job_models.LAST_ACTIVE_AT] = activity.isoformat()
         first._persist_job(job)
         first._storage._conn.execute("UPDATE jobs SET created_at = ? WHERE id = ?", (job.started_at, job.id))
         first._storage._conn.commit()
@@ -178,7 +178,7 @@ def test_stale_liveness_file_does_not_revive_jobs_beyond_max_age(tmp_path, monke
 
 @pytest.mark.parametrize(
     ("hours_old_at_stop", "status"),
-    [(2, jobs.JobStatus.PENDING), (30, jobs.JobStatus.FAILED)],
+    [(2, job_models.JobStatus.PENDING), (30, job_models.JobStatus.FAILED)],
     ids=["outage-does-not-age-a-chain", "older-than-a-day-before-the-stop"],
 )
 def test_the_chain_age_cap_counts_only_time_the_app_was_running(tmp_path, monkeypatch, hours_old_at_stop, status):
@@ -202,7 +202,7 @@ def test_the_chain_age_cap_counts_only_time_the_app_was_running(tmp_path, monkey
 
         judged = manager.get_job(chain.id)
         assert judged.status is status
-        assert (">24h" in (judged.error or "")) is (status is jobs.JobStatus.FAILED)
+        assert (">24h" in (judged.error or "")) is (status is job_models.JobStatus.FAILED)
     finally:
         manager.close()
 
@@ -212,7 +212,7 @@ def test_leave_for_revive_keeps_a_running_job_revivable_and_logs_why(tmp_path):
     job = manager.create_job()
     manager.start_job(job.id)
     manager.leave_for_revive(job.id)
-    assert manager.get_job(job.id).status is jobs.JobStatus.RUNNING
+    assert manager.get_job(job.id).status is job_models.JobStatus.RUNNING
     assert any("app is stopping" in line for line in manager.get_logs(job.id))
     manager.close()
     restored = jobs.JobManager(str(tmp_path))
@@ -228,7 +228,7 @@ def test_leave_for_revive_ignores_a_finished_job(tmp_path):
     manager.start_job(job.id)
     manager.complete_job(job.id)
     manager.leave_for_revive(job.id)
-    assert manager.get_job(job.id).status is jobs.JobStatus.COMPLETED
+    assert manager.get_job(job.id).status is job_models.JobStatus.COMPLETED
     manager.close()
 
 

@@ -8,6 +8,7 @@ from flask import current_app, jsonify, request
 from loguru import logger
 from werkzeug.exceptions import HTTPException
 
+from ...job_kinds import PRIORITY_NORMAL
 from ...library_health.runner import CATCH_UP_MAX_FILES, get_runner
 from ...quiet_hours import DAYS
 from ...scan_filters import FILTER_CONFIG_KEYS, normalize_scan_filter_config
@@ -21,7 +22,6 @@ from ..builtin_jobs import (
     validate_builtin_update,
 )
 from ..config_health import probe_config_health
-from ..jobs import PRIORITY_NORMAL
 from ..scheduler import (
     ScheduleSaveError,
     get_schedule_manager,

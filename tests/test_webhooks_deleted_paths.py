@@ -14,10 +14,7 @@ Coverage matrix per .claude/rules/testing.md:
 
 from __future__ import annotations
 
-from media_preview_generator.web.webhooks import (
-    _extract_radarr_deleted_paths,
-    _extract_sonarr_deleted_paths,
-)
+from media_preview_generator.web.webhook_arr import _extract_radarr_deleted_paths, _extract_sonarr_deleted_paths
 
 # ---------------------------------------------------------------------------
 # Radarr

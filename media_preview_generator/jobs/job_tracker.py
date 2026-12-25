@@ -11,9 +11,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from loguru import logger
 
 from ..config import Config
-from ..job_kinds import JOB_KIND_PREVIEWS, ItemOutcome, KindHandlers, normalize_outcome
+from ..job_kinds import JOB_KIND_PREVIEWS, PRIORITY_NORMAL, ItemOutcome, KindHandlers, normalize_outcome
 from ..processing.generator import CodecNotSupportedError, ProcessingResult
-from ..web.jobs import PRIORITY_NORMAL
 from .routing import Requirement
 
 if TYPE_CHECKING:

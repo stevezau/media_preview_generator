@@ -46,7 +46,9 @@ from ..scan_filters import pick_filter_config
 from ..shutdown import is_shutting_down
 from ..utils import redact_secrets, redacted_traceback
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
-from ..web.jobs import RUNNER_STATE_CONFIG_KEYS, TERMINAL_STATUSES, JobLogSink, JobStatus, get_job_manager
+from ..web.job_logs import JobLogSink
+from ..web.job_models import RUNNER_STATE_CONFIG_KEYS, TERMINAL_STATUSES, JobStatus
+from ..web.jobs import get_job_manager
 from ..web.routes.job_runner import build_selected_gpus, fit_pool_to_settings, restart_if_resume_was_missed
 from ..web.settings_manager import get_settings_manager
 from . import chain

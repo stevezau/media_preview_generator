@@ -18,7 +18,8 @@ from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
 from media_preview_generator.web import jobs
 from media_preview_generator.web.job_gate import JobGate
-from media_preview_generator.web.jobs import JobManager, JobStatus
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import JobManager
 from tests.helpers.pools import counted_pool
 from tests.helpers.waiting import wait_for
 from tests.markers.fakes import FakeRegistry, server_config

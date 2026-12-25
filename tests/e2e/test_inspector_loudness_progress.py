@@ -16,7 +16,7 @@ from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.loudness import job
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web.app import socketio
-from media_preview_generator.web.jobs import JobStatus
+from media_preview_generator.web.job_models import JobStatus
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.helpers.pools import counted_groups
 

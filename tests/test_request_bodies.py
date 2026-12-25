@@ -6,7 +6,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.web.jobs import PRIORITY_HIGH, get_job_manager
+from media_preview_generator.job_kinds import PRIORITY_HIGH
+from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.helpers.sign_in import sign_in
 

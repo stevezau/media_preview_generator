@@ -211,7 +211,8 @@ def __test_reset() -> Any:
 
     # 7. Drop webhook debounce timers, batches and dedup tables so one test's pending webhook can't fire in the next.
     try:
-        from ..webhooks import history_lock, reset_webhook_debounce, webhook_history
+        from ..webhook_batching import reset_webhook_debounce
+        from ..webhook_history import history_lock, webhook_history
 
         reset_webhook_debounce()
         with history_lock:

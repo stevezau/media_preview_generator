@@ -37,7 +37,8 @@ from ..nodes.protocol import APP_INSTANCE_HEADER
 from ..shutdown import on_shutdown
 from ..utils import get_config_dir, parse_bool
 from .auth import log_token_on_startup, validate_proxy_auth_config
-from .jobs import JobStatus, get_job_manager
+from .job_models import JobStatus
+from .jobs import get_job_manager
 from .scheduler import get_schedule_manager
 
 # Global SocketIO instance
@@ -70,9 +71,9 @@ def run_scheduled_job(
         parent_schedule_id: The schedule that spawned this job, so its stop time can pause the job and its next start
             tick can resume it.
     """
+    from ..job_kinds import PRIORITY_NORMAL
     from .job_scope import set_library_scope
     from .job_start import failed_unless_started
-    from .jobs import PRIORITY_NORMAL
     from .settings_manager import saved_server_labels
 
     job_config = dict(config or {})
@@ -888,7 +889,8 @@ def create_app(config_dir: str | None = None) -> Flask:
     # uses for its sub-modules.
     from . import webhook_router  # noqa: F401  (module side effects)
     from .routes import api, limiter, main, register_socketio_handlers
-    from .webhooks import load_history_from_disk, webhooks_bp
+    from .webhook_history import load_history_from_disk
+    from .webhooks import webhooks_bp
 
     app.register_blueprint(main)
     app.register_blueprint(api)

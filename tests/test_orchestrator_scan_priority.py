@@ -12,9 +12,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.job_kinds import PRIORITY_HIGH, PRIORITY_LOW, PRIORITY_NORMAL
 from media_preview_generator.jobs import orchestrator
 from media_preview_generator.processing.types import ProcessableItem
-from media_preview_generator.web.jobs import PRIORITY_HIGH, PRIORITY_LOW, PRIORITY_NORMAL
 from media_preview_generator.web.settings_manager import get_settings_manager
 
 MODULE = "media_preview_generator.jobs.orchestrator"

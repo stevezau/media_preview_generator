@@ -32,18 +32,18 @@ from ...scan_filters import FILTER_CONFIG_KEYS
 from ...shutdown import is_shutting_down
 from ...utils import parse_utc
 from ..job_gate import format_wait_message, release_slot
-from ..job_start import failed_unless_started
-from ..jobs import (
+from ..job_logs import JobLogSink
+from ..job_models import (
     RUNNER_STATE_CONFIG_KEYS,
     TERMINAL_STATUSES,
-    JobLogSink,
     JobStatus,
     WorkerStatus,
-    get_job_manager,
     incoming_job_priority,
     is_live_retry_chain,
     parse_priority,
 )
+from ..job_start import failed_unless_started
+from ..jobs import get_job_manager
 
 _recently_added_creation_lock = threading.RLock()
 
@@ -1060,7 +1060,7 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
 
         start_voice_job_async(job_id, config_overrides)
         return
-    from ..webhooks import ensure_pending_webhook
+    from ..webhook_batching import ensure_pending_webhook
 
     if ensure_pending_webhook(job_id):
         return

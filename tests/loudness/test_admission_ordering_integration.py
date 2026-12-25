@@ -11,7 +11,7 @@ from media_preview_generator.jobs import dispatcher as dispatcher_module
 from media_preview_generator.loudness import job
 from media_preview_generator.loudness.job import start_loudness_job_async
 from media_preview_generator.web import job_gate
-from media_preview_generator.web.jobs import JobStatus
+from media_preview_generator.web.job_models import JobStatus
 from media_preview_generator.web.routes import api_jobs
 from tests.helpers.waiting import wait_for
 

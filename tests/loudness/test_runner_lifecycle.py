@@ -19,7 +19,7 @@ from media_preview_generator.jobs.worker import is_job_thread_for
 from media_preview_generator.loudness import job
 from media_preview_generator.markers.job_runner import FILES_SEALED
 from media_preview_generator.servers.base import ServerConfig, ServerType
-from media_preview_generator.web.jobs import Job, JobStatus
+from media_preview_generator.web.job_models import Job, JobStatus
 from media_preview_generator.web.routes import job_runner as web_job_runner
 
 from .conftest import Lifecycle

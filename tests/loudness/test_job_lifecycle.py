@@ -12,7 +12,8 @@ from media_preview_generator.loudness import job
 from media_preview_generator.markers import job_runner as shared_runner
 from media_preview_generator.servers.base import Library
 from media_preview_generator.web import jobs
-from media_preview_generator.web.jobs import JobManager, JobStatus, is_user_visible_job
+from media_preview_generator.web.job_models import JobStatus, is_user_visible_job
+from media_preview_generator.web.jobs import JobManager
 from tests.helpers.waiting import wait_for
 
 from .conftest import Lifecycle

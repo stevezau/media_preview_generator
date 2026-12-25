@@ -28,7 +28,7 @@ def manager(tmp_path, monkeypatch):
         "media_preview_generator.web.settings_manager.get_settings_manager",
         lambda: SimpleNamespace(processing_paused=False),
     )
-    monkeypatch.setattr("media_preview_generator.web.webhooks.ensure_pending_webhook", lambda _: False)
+    monkeypatch.setattr("media_preview_generator.web.webhook_batching.ensure_pending_webhook", lambda _: False)
     yield jm
     for job in jm.get_all_jobs():
         admission._inflight_jobs.discard(job.id)

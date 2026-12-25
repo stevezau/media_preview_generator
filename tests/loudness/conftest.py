@@ -18,7 +18,7 @@ from media_preview_generator.loudness import job, measured, undecodable
 from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.plex_db import codec, locks
 from media_preview_generator.results_versions import registry
-from media_preview_generator.web.jobs import Job
+from media_preview_generator.web.job_models import Job
 from tests.audio_jobs import lifecycle as audio_lifecycle
 from tests.audio_jobs.lifecycle import AudioLifecycle, lifecycle_env, wire_audio_job
 from tests.loudness.job_helpers import FF, _cfg

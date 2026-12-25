@@ -12,9 +12,9 @@ from flask import jsonify, request
 from loguru import logger
 
 from ...config.limits import DEFAULT_SERVER_TIMEOUT
+from ...job_kinds import PRIORITY_LOW
 from ...scan_filters import FILTER_CONFIG_KEYS, normalize_scan_filter_config, pick_filter_config
 from ..auth import api_token_required
-from ..jobs import PRIORITY_LOW
 from . import api
 from ._helpers import (
     MEDIA_ROOT,

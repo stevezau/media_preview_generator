@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.job_kinds import PRIORITY_LOW
 from media_preview_generator.library_health import runner as runner_module
 from media_preview_generator.library_health.markers_db import path_key
 from media_preview_generator.library_health.models import (
@@ -810,7 +811,7 @@ def test_start_files_job_splits_into_jobs_of_a_thousand(monkeypatch):
     assert all(o["server_id"] == "p" and o["force_generate"] is False for _id, o in started)
     assert started[2][1]["webhook_item_id_hints"] == {"/m/2000": {"p": "2000"}}
     first = manager.create_job.call_args_list[0].kwargs
-    assert (first["server_id"], first["server_type"], first["priority"]) == ("p", "plex", jobs_module.PRIORITY_LOW)
+    assert (first["server_id"], first["server_type"], first["priority"]) == ("p", "plex", PRIORITY_LOW)
     assert first["library_name"] == "Chapter thumbnails after Plex re-read: 1,000 files"
     # Saved with the job, so a job revived after a restart keeps its item ids and its server.
     assert first["config"]["webhook_item_id_hints"]["/m/0"] == {"p": "0"}
@@ -996,9 +997,10 @@ def test_catch_up_skips_a_server_whose_check_failed(store, monkeypatch):
     ids=["pending", "running", "finished", "other-server", "other-library", "not-a-catch-up"],
 )
 def test_catch_up_in_progress_looks_for_a_live_job_of_that_library(monkeypatch, status, server_id, config, expected):
+    from media_preview_generator.web import job_models
     from media_preview_generator.web import jobs as jobs_module
 
-    job = SimpleNamespace(server_id=server_id, status=jobs_module.JobStatus(status), config=config)
+    job = SimpleNamespace(server_id=server_id, status=job_models.JobStatus(status), config=config)
     monkeypatch.setattr(jobs_module, "get_job_manager", lambda: SimpleNamespace(get_all_jobs=lambda: [job]))
 
     assert runner_module.catch_up_in_progress(_cfg("a"), "1") is expected
@@ -1006,6 +1008,7 @@ def test_catch_up_in_progress_looks_for_a_live_job_of_that_library(monkeypatch, 
 
 def test_a_catch_up_is_found_by_its_library_not_by_the_job_name(monkeypatch):
     """Another library of the same name on the server is not held back; the started one is, until it finishes."""
+    from media_preview_generator.web import job_models
     from media_preview_generator.web import jobs as jobs_module
 
     created = []
@@ -1015,7 +1018,7 @@ def test_a_catch_up_is_found_by_its_library_not_by_the_job_name(monkeypatch):
             job = SimpleNamespace(
                 id="j1",
                 server_id=kwargs["server_id"],
-                status=jobs_module.JobStatus.RUNNING,
+                status=job_models.JobStatus.RUNNING,
                 library_name=library_name,
                 config=kwargs["config"],
             )
@@ -1044,5 +1047,5 @@ def test_a_catch_up_is_found_by_its_library_not_by_the_job_name(monkeypatch):
     assert [job.library_name for job in created] == ["Catch-up for TV Shows: 1 file"]
     assert runner_module.catch_up_in_progress(cfg, "1") is True
     assert runner_module.catch_up_in_progress(cfg, "2") is False
-    created[0].status = jobs_module.JobStatus.COMPLETED
+    created[0].status = job_models.JobStatus.COMPLETED
     assert runner_module.catch_up_in_progress(cfg, "1") is False

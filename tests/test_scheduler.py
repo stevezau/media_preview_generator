@@ -724,7 +724,7 @@ class TestExecuteScheduleStop:
 
     def test_pauses_only_jobs_from_this_schedule(self, scheduler_manager, monkeypatch):
         from media_preview_generator.web import scheduler as sched_mod
-        from media_preview_generator.web.jobs import JobStatus
+        from media_preview_generator.web.job_models import JobStatus
 
         # Build a fake JobManager whose get_all_jobs returns three jobs:
         # one running from this schedule, one running from a sibling
@@ -1643,7 +1643,7 @@ class TestExecuteScheduledIntroCreditsJob:
 
     @pytest.mark.parametrize("status", ["pending", "running"])
     def test_unfinished_job_from_the_last_run_is_not_started_again(self, scheduler_manager, env, status):
-        from media_preview_generator.web.jobs import JobStatus
+        from media_preview_generator.web.job_models import JobStatus
         from media_preview_generator.web.scheduler import execute_scheduled_job
 
         schedule = self._schedule(scheduler_manager)
@@ -1678,7 +1678,7 @@ class TestExecuteScheduledIntroCreditsJob:
         ],
     )
     def test_other_jobs_do_not_block_a_new_run(self, scheduler_manager, env, other):
-        from media_preview_generator.web.jobs import JobStatus
+        from media_preview_generator.web.job_models import JobStatus
         from media_preview_generator.web.scheduler import execute_scheduled_job
 
         schedule = self._schedule(scheduler_manager)
@@ -1696,7 +1696,7 @@ class TestExecuteScheduledIntroCreditsJob:
     def test_paused_job_from_this_schedule_is_resumed_instead_only_when_its_stop_time_paused_it(
         self, scheduler_manager, env, job_type, kind, by_stop_time
     ):
-        from media_preview_generator.web.jobs import JobStatus
+        from media_preview_generator.web.job_models import JobStatus
         from media_preview_generator.web.scheduler import execute_scheduled_job
 
         schedule = self._schedule(scheduler_manager)
@@ -1735,7 +1735,7 @@ class TestExecuteScheduledIntroCreditsJob:
         ("job_type", "paused_kind"), [("intro_credits", "previews"), ("full_library", "intro_credits")]
     )
     def test_paused_job_of_the_other_kind_is_not_resumed(self, scheduler_manager, env, job_type, paused_kind):
-        from media_preview_generator.web.jobs import JobStatus
+        from media_preview_generator.web.job_models import JobStatus
         from media_preview_generator.web.scheduler import execute_scheduled_job
 
         schedule = self._schedule(scheduler_manager)
@@ -2116,7 +2116,7 @@ class TestExecuteScheduledMultiKind:
         assert schedule["last_run"] is None
 
     def test_a_loudness_job_of_this_schedule_still_unfinished_is_not_started_again(self, scheduler_manager, env):
-        from media_preview_generator.web.jobs import JobStatus
+        from media_preview_generator.web.job_models import JobStatus
         from media_preview_generator.web.scheduler import execute_scheduled_job
 
         schedule = scheduler_manager.create_schedule(name="multi", cron_expression="0 3 * * *", config={})
@@ -2166,7 +2166,7 @@ class TestExecuteScheduledMultiKind:
     def test_a_stop_time_pause_is_resumed_for_any_ticked_kind_and_the_tick_queues_nothing_else(
         self, scheduler_manager, env, config, paused_kind, resumes
     ):
-        from media_preview_generator.web.jobs import JobStatus
+        from media_preview_generator.web.job_models import JobStatus
 
         schedule = scheduler_manager.create_schedule(name="multi", cron_expression="0 3 * * *", config=config)
         env.jobs.append(
@@ -2195,7 +2195,7 @@ class TestExecuteScheduledMultiKind:
                     assert queued.kwargs["parent_schedule_id"] == schedule["id"]
 
     def test_recently_added_resumes_its_paused_scan(self, scheduler_manager, env):
-        from media_preview_generator.web.jobs import JobStatus
+        from media_preview_generator.web.job_models import JobStatus
         from media_preview_generator.web.scheduler import execute_scheduled_job
 
         config = {"job_kinds": ["loudness"], "job_type": "recently_added"}

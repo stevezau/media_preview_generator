@@ -8,7 +8,8 @@ import pytest
 
 from media_preview_generator.jobs.dispatcher import JobDispatcher, reset_dispatcher
 from media_preview_generator.web.auth import load_auth_config
-from media_preview_generator.web.jobs import RETRY_STATE_CONFIG_KEYS, JobStatus, get_job_manager
+from media_preview_generator.web.job_models import RETRY_STATE_CONFIG_KEYS, JobStatus
+from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.routes import api_jobs
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.helpers.pools import counted_pool
@@ -260,8 +261,8 @@ def test_start_now_says_whether_the_batch_was_gone_or_its_job_failed_to_start(cl
     job = get_job_manager().create_job(library_name="Sonarr: Show")
 
     with (
-        patch("media_preview_generator.web.webhooks.find_pending_batch_key_for_job", return_value="sonarr"),
-        patch("media_preview_generator.web.webhooks.fire_pending_batch_now", return_value=started_now),
+        patch("media_preview_generator.web.webhook_batching.find_pending_batch_key_for_job", return_value="sonarr"),
+        patch("media_preview_generator.web.webhook_batching.fire_pending_batch_now", return_value=started_now),
     ):
         response = client.post(f"/api/jobs/{job.id}/fire-webhook-now")
 

@@ -5,7 +5,8 @@ from __future__ import annotations
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from media_preview_generator.web.jobs import Job, JobManager, JobProgress
+from media_preview_generator.web.job_models import Job, JobProgress
+from media_preview_generator.web.jobs import JobManager
 
 
 def test_concurrent_duplicate_paths_remove_one_slot_at_a_time(tmp_path) -> None:

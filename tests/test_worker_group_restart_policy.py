@@ -11,7 +11,8 @@ from media_preview_generator.jobs.checkpoints import read_checkpoint, write_chec
 from media_preview_generator.web import jobs as jobs_mod
 from media_preview_generator.web import settings_manager as settings_mod
 from media_preview_generator.web.app import _requeue_interrupted_on_startup
-from media_preview_generator.web.jobs import JobManager, JobStatus
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import JobManager
 
 
 def restart(tmp_path, monkeypatch, before, enabled, global_hold):

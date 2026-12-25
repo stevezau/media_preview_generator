@@ -7,7 +7,7 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.markers import triggers
-from media_preview_generator.web.jobs import JobStatus
+from media_preview_generator.web.job_models import JobStatus
 from media_preview_generator.web.scheduler import ScheduleManager, execute_scheduled_job
 
 PLEX = {

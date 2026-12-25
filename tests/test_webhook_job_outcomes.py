@@ -2,15 +2,17 @@
 
 import io
 import json
+import threading
 from unittest.mock import patch
 
 import pytest
 from loguru import logger
 
-import media_preview_generator.web.webhooks as wh
 from media_preview_generator.servers.registry import saved_server_configs
+from media_preview_generator.web import webhook_arr, webhook_batching, webhook_history
 from media_preview_generator.web.job_details import job_library_scope
-from media_preview_generator.web.jobs import JobStatus, get_job_manager
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
 
 TOKEN = "test-token-12345678"
@@ -43,8 +45,8 @@ def _reset_state() -> None:
     reset_settings_manager()
     with jobs_mod.job_lock:
         jobs_mod.job_manager = None
-    wh.webhook_history.clear()
-    wh.reset_webhook_debounce()
+    webhook_history.webhook_history.clear()
+    webhook_batching.reset_webhook_debounce()
 
 
 @pytest.fixture(autouse=True)
@@ -52,7 +54,7 @@ def app(shared_flask_app):
     _reset_state()
     get_settings_manager().set("media_servers", [_server("plex-a", "plex")])
     get_job_manager()  # it starts timers of its own on first use
-    with patch.object(wh.threading, "Timer"), patch.object(wh, "_kick_early_scan"):
+    with patch.object(threading, "Timer"), patch.object(webhook_batching, "_kick_early_scan"):
         yield shared_flask_app
     _reset_state()
 
@@ -66,7 +68,7 @@ def client(app):
 def follow_ups(monkeypatch) -> list[str]:
     """The ids the Intro & Credits and loudness queueing returns; empty means nothing was queued."""
     queued: list[str] = []
-    monkeypatch.setattr(wh, "_queue_webhook_jobs", lambda *args, **kwargs: list(queued))
+    monkeypatch.setattr(webhook_batching, "queue_webhook_jobs", lambda *args, **kwargs: list(queued))
     return queued
 
 
@@ -89,11 +91,11 @@ def _jobs() -> list:
 
 
 def _history(status: str) -> list[dict]:
-    return [entry for entry in wh.webhook_history if entry["status"] == status]
+    return [entry for entry in webhook_history.webhook_history if entry["status"] == status]
 
 
 def _fire(source: str = "sonarr", server_id: str | None = None) -> None:
-    wh._execute_webhook_job(wh._debounce_key(source, server_id))
+    webhook_batching._execute_webhook_job(webhook_batching._debounce_key(source, server_id))
 
 
 def _sonarr(file_id: int = 1, event_path: str = EPISODE, download_id: str = "dl-1") -> dict:
@@ -131,9 +133,11 @@ class TestLibraryScope:
 
 class TestHistory:
     def test_a_vendor_webhook_job_gets_a_triggered_entry_with_its_files_and_server(self, follow_ups, started):
-        job_id = wh.create_vendor_webhook_job("plex", EPISODE, server_id="plex-a", server_id_filter="plex-a")
+        job_id = webhook_batching.create_vendor_webhook_job(
+            "plex", EPISODE, server_id="plex-a", server_id_filter="plex-a"
+        )
 
-        wh._execute_webhook_job(f"vendor:{job_id}")
+        webhook_batching._execute_webhook_job(f"vendor:{job_id}")
 
         (entry,) = _history("triggered")
         assert (entry["job_id"], entry["server_name"], entry["files_preview"], entry["path_count"]) == (
@@ -156,8 +160,8 @@ class TestHistory:
     def test_every_entry_of_a_url_that_names_a_server_carries_it(self, client, follow_ups, url, body):
         client.post(f"/api/webhooks/{url}?server_id=plex-a", json=body, headers=AUTH)
 
-        assert wh.webhook_history
-        assert {entry.get("server_id") for entry in wh.webhook_history} == {"plex-a"}
+        assert webhook_history.webhook_history
+        assert {entry.get("server_id") for entry in webhook_history.webhook_history} == {"plex-a"}
 
     @pytest.mark.parametrize("enabled", [True, False])
     def test_plex_playback_events_are_not_stored(self, client, enabled):
@@ -166,11 +170,11 @@ class TestHistory:
         resp = client.post("/api/webhooks/plex", json={"event": "media.play"}, headers=AUTH)
 
         assert resp.status_code == 200
-        assert list(wh.webhook_history) == []
+        assert list(webhook_history.webhook_history) == []
 
     def test_a_history_that_cannot_be_saved_is_a_warning(self, log_lines):
         with patch("media_preview_generator.utils.atomic_json_save_with_backup", side_effect=OSError("disk full")):
-            wh.add_history_entry("custom", "Test", "", "test")
+            webhook_history.add_history_entry("custom", "Test", "", "test")
 
         assert any(line.startswith("WARNING Couldn't save the webhook history") for line in log_lines)
 
@@ -184,12 +188,12 @@ class TestResend:
         for _ in range(2):
             client.post(f"/api/webhooks/sonarr{query}", json=_sonarr(), headers=AUTH)
 
-        assert [entry["status"] for entry in wh.webhook_history] == ["ignored", "ignored"]
+        assert [entry["status"] for entry in webhook_history.webhook_history] == ["ignored", "ignored"]
 
     def test_a_vendor_delivery_that_got_no_job_is_looked_at_again(self, follow_ups):
         get_settings_manager().set("media_servers", [_server("plex-a", "plex", previews=False)])
 
-        results = [wh.create_vendor_webhook_job("plex", EPISODE) for _ in range(2)]
+        results = [webhook_batching.create_vendor_webhook_job("plex", EPISODE) for _ in range(2)]
 
         assert results == ["", ""]
 
@@ -212,8 +216,8 @@ class TestReplacedFile:
     def test_only_a_new_file_id_gets_a_second_job(self, client, follow_ups, started, url, second_id, jobs):
         for file_id in (1, second_id):
             client.post(f"/api/webhooks/{url}", json=_sonarr(file_id), headers=AUTH)
-            for key in list(wh._pending_batches):
-                wh._execute_webhook_job(key)
+            for key in list(webhook_batching._pending_batches):
+                webhook_batching._execute_webhook_job(key)
 
         assert len(_jobs()) == jobs
 
@@ -234,7 +238,7 @@ class TestEarlyRefresh:
     def test_an_unknown_server_id_refreshes_whoever_owns_the_file(self, client, follow_ups):
         client.post("/api/webhooks/sonarr?server_id=deleted", json=_sonarr(), headers=AUTH)
 
-        (call,) = wh._kick_early_scan.call_args_list
+        (call,) = webhook_batching._kick_early_scan.call_args_list
         assert call.args[1] is None
 
     def test_a_custom_webhook_sends_one_refresh_per_folder(self, client, follow_ups):
@@ -242,7 +246,7 @@ class TestEarlyRefresh:
 
         client.post("/api/webhooks/custom", json={"file_paths": paths}, headers=AUTH)
 
-        (call,) = wh._kick_early_scan.call_args_list
+        (call,) = webhook_batching._kick_early_scan.call_args_list
         assert (call.args[0], *call.args[3:]) == ("/data/tv/a/1.mkv", "/data/tv/b/3.mkv")
 
 
@@ -275,9 +279,9 @@ class TestStartFailure:
 
     def test_a_vendor_job_that_cannot_start_is_failed(self, follow_ups, started):
         started.side_effect = RuntimeError("can't start new thread")
-        job_id = wh.create_vendor_webhook_job("plex", EPISODE)
+        job_id = webhook_batching.create_vendor_webhook_job("plex", EPISODE)
 
-        wh._execute_webhook_job(f"vendor:{job_id}")
+        webhook_batching._execute_webhook_job(f"vendor:{job_id}")
 
         assert get_job_manager().get_job(job_id).status == JobStatus.FAILED
 
@@ -306,7 +310,7 @@ class TestPreviewsPin:
             ],
         )
 
-        wh.create_vendor_webhook_job(source, EPISODE, server_id=sender, server_id_filter=url_pin)
+        webhook_batching.create_vendor_webhook_job(source, EPISODE, server_id=sender, server_id_filter=url_pin)
 
         assert bool(_jobs()) is preview_job
 
@@ -330,7 +334,7 @@ class TestPayloads:
         ],
     )
     def test_a_null_relative_path_names_no_file(self, body):
-        extract = wh._extract_radarr_file_path if "movie" in body else wh._extract_sonarr_file_path
+        extract = webhook_arr._extract_radarr_file_path if "movie" in body else webhook_arr._extract_sonarr_file_path
 
         assert extract(body) == ""
 

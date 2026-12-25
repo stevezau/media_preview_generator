@@ -221,12 +221,8 @@ def seed_jobs(config_dir: str | Path) -> dict[str, Any]:
     """
     # Imported lazily so importing this module doesn't drag in the whole
     # web app just to read fixture data.
-    from media_preview_generator.web.jobs import (
-        Job,
-        JobProgress,
-        JobStatus,
-        JobStorage,
-    )
+    from media_preview_generator.web.job_models import Job, JobProgress, JobStatus
+    from media_preview_generator.web.job_storage import JobStorage
 
     db_path = str(Path(config_dir) / "jobs.db")
     storage = JobStorage(db_path)

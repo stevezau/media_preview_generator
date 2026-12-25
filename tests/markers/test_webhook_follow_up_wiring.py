@@ -11,7 +11,7 @@ import pytest
 
 from media_preview_generator.markers import triggers
 from media_preview_generator.processing.types import ProcessableItem
-from media_preview_generator.web import webhooks as wh
+from media_preview_generator.web import webhook_batching
 from media_preview_generator.web.settings_manager import get_settings_manager
 
 SONARR_PATH = "/data/TV Shows/Show (2023)/Season 02/Show - S02E04.mkv"
@@ -48,10 +48,10 @@ def _isolate_settings(tmp_path, monkeypatch):
 
 def _schedule(source, path, **kwargs):
     with (
-        patch.object(wh, "_check_and_record_dedup", return_value=None),
-        patch("media_preview_generator.web.webhooks.threading.Timer", MagicMock()),
+        patch.object(webhook_batching, "check_and_record_dedup", return_value=None),
+        patch("threading.Timer", MagicMock()),
     ):
-        return wh._schedule_webhook_job(source, "Show S02E04", path, **kwargs)
+        return webhook_batching.schedule_webhook_job(source, "Show S02E04", path, **kwargs)
 
 
 @pytest.mark.parametrize(
@@ -71,7 +71,7 @@ def test_a_sender_webhook_queues_its_jobs_on_arrival_with_the_preview_pin(source
     with patch(SUBMIT_JOBS, return_value=["ic-1"]) as submit:
         assert _schedule(source, SONARR_PATH, **({"server_id": server_id} if server_id else {})) is True
     submit.assert_called_once_with(paths=[SONARR_PATH], source=source, pin=pin, item_id_hints=None, delay_s=60)
-    (batch,) = wh._pending_batches.values()
+    (batch,) = webhook_batching._pending_batches.values()
     assert batch["server_id_pin"] == pin  # the preview job publishes where its Intro & Credits job does
 
 
@@ -86,10 +86,10 @@ def test_each_file_a_batch_takes_queues_its_own_jobs():
 
 def test_a_duplicate_sender_webhook_queues_nothing():
     with (
-        patch.object(wh, "_check_and_record_dedup", return_value=12),
+        patch.object(webhook_batching, "check_and_record_dedup", return_value=12),
         patch(SUBMIT_JOBS) as submit,
     ):
-        assert wh._schedule_webhook_job("sonarr", "Show", SONARR_PATH) is False
+        assert webhook_batching.schedule_webhook_job("sonarr", "Show", SONARR_PATH) is False
     submit.assert_not_called()
 
 
@@ -105,10 +105,10 @@ def test_a_duplicate_sender_webhook_queues_nothing():
 )
 def test_a_vendor_webhook_hands_its_item_ids_and_pin_to_its_jobs(hints, server_id_filter, expected_hints, pin):
     with (
-        patch.object(wh, "_check_and_record_dedup", return_value=None),
+        patch.object(webhook_batching, "check_and_record_dedup", return_value=None),
         patch(SUBMIT_JOBS, return_value=[]) as submit,
     ):
-        job_id = wh.create_vendor_webhook_job(
+        job_id = webhook_batching.create_vendor_webhook_job(
             source="jellyfin",
             title="Foo",
             canonical_path="/data/Movies/Foo.mkv",
@@ -123,19 +123,19 @@ def test_a_vendor_webhook_hands_its_item_ids_and_pin_to_its_jobs(hints, server_i
 
 def test_the_vendor_jobs_use_the_sanitised_source():
     with (
-        patch.object(wh, "_check_and_record_dedup", return_value=None),
+        patch.object(webhook_batching, "check_and_record_dedup", return_value=None),
         patch(SUBMIT_JOBS, return_value=[]) as submit,
     ):
-        wh.create_vendor_webhook_job(source="  JellyFin ", canonical_path="/data/Movies/Foo.mkv")
+        webhook_batching.create_vendor_webhook_job(source="  JellyFin ", canonical_path="/data/Movies/Foo.mkv")
     assert submit.call_args.kwargs["source"] == "jellyfin"
 
 
 def test_a_duplicate_vendor_webhook_creates_no_job():
     with (
-        patch.object(wh, "_check_and_record_dedup", return_value=12),
+        patch.object(webhook_batching, "check_and_record_dedup", return_value=12),
         patch(SUBMIT_JOBS) as submit,
     ):
-        assert wh.create_vendor_webhook_job(source="plex", canonical_path="/data/Movies/Foo.mkv") is None
+        assert webhook_batching.create_vendor_webhook_job(source="plex", canonical_path="/data/Movies/Foo.mkv") is None
     submit.assert_not_called()
 
 
@@ -211,7 +211,7 @@ class TestPreviewsWanted:
     )
     def test_previews_wanted(self, servers, pin, wanted):
         get_settings_manager().set("media_servers", servers)
-        assert wh._previews_wanted(self.PATH, pin) is wanted
+        assert webhook_batching.previews_wanted(self.PATH, pin) is wanted
 
 
 class TestWhyNoJob:
@@ -219,12 +219,12 @@ class TestWhyNoJob:
 
     def test_a_library_with_every_feature_off(self):
         get_settings_manager().set("media_servers", [_library_server("a", previews=False)])
-        assert wh._why_no_job(self.PATH, None) == (
+        assert webhook_batching.why_no_job(self.PATH, None) == (
             "Previews, Intro & Credits, loudness analysis and voice activity are all off for its library"
         )
 
     def test_no_library_holds_the_file_and_the_path_mapping_hint_follows(self):
         get_settings_manager().set("media_servers", [_library_server("a", previews=True, remote="/media/tv")])
-        reason = wh._why_no_job("/data/tv/Show/Season 01/Show - S01E01.mkv", None)
+        reason = webhook_batching.why_no_job("/data/tv/Show/Season 01/Show - S01E01.mkv", None)
         assert reason.startswith("no library on your servers holds /data/tv/Show/Season 01/Show - S01E01.mkv. ")
         assert "/media/tv" in reason  # the hint names the library folder the sender's path should map to

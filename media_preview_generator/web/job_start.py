@@ -9,7 +9,8 @@ from contextlib import contextmanager
 
 from loguru import logger
 
-from .jobs import JobStatus, get_job_manager
+from .job_models import JobStatus
+from .jobs import get_job_manager
 
 
 def fail_unstarted_job(job_id: str, exc: Exception) -> None:

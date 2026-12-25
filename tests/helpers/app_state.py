@@ -11,7 +11,7 @@ def reset_app_state() -> None:
     """
     from media_preview_generator.library_health.store import reset_health_store
     from media_preview_generator.markers.store import reset_marker_store
-    from media_preview_generator.web import jobs, scheduler, webhooks
+    from media_preview_generator.web import jobs, scheduler, webhook_batching, webhook_history
     from media_preview_generator.web.notifications import reset_session
     from media_preview_generator.web.routes import clear_gpu_cache
     from media_preview_generator.web.settings_manager import reset_settings_manager
@@ -20,9 +20,9 @@ def reset_app_state() -> None:
         if scheduler.schedule_manager is not None:
             scheduler.schedule_manager.stop()
             scheduler.schedule_manager = None
-    webhooks.reset_webhook_debounce()
-    with webhooks.history_lock:
-        webhooks.webhook_history.clear()
+    webhook_batching.reset_webhook_debounce()
+    with webhook_history.history_lock:
+        webhook_history.webhook_history.clear()
     with jobs.job_lock:
         if jobs.job_manager is not None:
             jobs.job_manager.close()

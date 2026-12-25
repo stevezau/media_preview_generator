@@ -69,7 +69,10 @@ def test_schedule_webhook_job_clamps_webhook_delay(stored, expected, app):
     for hours or fire instantly. Server-side belt-and-suspenders clamp to
     ``[1, 3600]`` seconds; non-numeric / missing falls back to the default 60.
     """
+    import threading
+
     import media_preview_generator.web.webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     settings = wh.get_settings_manager()
     settings.set("webhook_delay", stored)
@@ -90,12 +93,12 @@ def test_schedule_webhook_job_clamps_webhook_delay(stored, expected, app):
     fake_job = MagicMock()
     fake_job.id = "test-job-id"
 
-    with patch.object(wh.threading, "Timer", _FakeTimer):
-        with patch.object(wh, "get_job_manager") as mock_jm:
+    with patch.object(threading, "Timer", _FakeTimer):
+        with patch.object(webhook_batching, "get_job_manager") as mock_jm:
             mock_jm.return_value.create_job.return_value = fake_job
-            with patch.object(wh, "_resolve_webhook_server_context", return_value=(None, None, None)):
-                with patch.object(wh, "_kick_early_scan"):
-                    wh._schedule_webhook_job("sonarr", "Test Title", "/data/test.mkv")
+            with patch.object(webhook_batching, "resolve_webhook_server_context", return_value=(None, None, None)):
+                with patch.object(webhook_batching, "_kick_early_scan"):
+                    webhook_batching.schedule_webhook_job("sonarr", "Test Title", "/data/test.mkv")
 
     assert captured.get("delay") == expected, (
         f"webhook_delay stored={stored!r} should clamp to {expected}, got {captured.get('delay')!r}"
@@ -104,7 +107,7 @@ def test_schedule_webhook_job_clamps_webhook_delay(stored, expected, app):
 
 def test_clean_title_from_basename():
     """_clean_title_from_basename collapses raw filenames to a Sonarr-style title."""
-    from media_preview_generator.web.webhooks import _clean_title_from_basename as f
+    from media_preview_generator.web.webhook_batching import clean_title_from_basename as f
 
     # Episode with year + dash separators (most common Sonarr layout)
     assert f("Margarita (2024) - S02E01 - TBA [AMZN WEBDL-1080p][EAC3 5.1][ES][h264].mkv") == "Margarita S02E01"
@@ -124,7 +127,7 @@ def test_clean_title_from_basename():
 
 def test_format_sonarr_episode_title():
     """_format_sonarr_episode_title adds SxxExx from episodes to series title."""
-    from media_preview_generator.web.webhooks import _format_sonarr_episode_title
+    from media_preview_generator.web.webhook_arr import _format_sonarr_episode_title
 
     assert _format_sonarr_episode_title("Show Name", []) == "Show Name"
     assert _format_sonarr_episode_title("Show Name", None) == "Show Name"
@@ -153,7 +156,7 @@ def test_format_sonarr_episode_title():
 # ---------------------------------------------------------------------------
 
 
-@patch("media_preview_generator.web.webhooks._schedule_webhook_job")
+@patch("media_preview_generator.web.webhooks.schedule_webhook_job")
 def test_radarr_webhook_download_event(mock_schedule, client):
     """POST valid Radarr Download payload → 202 and schedules job with file path."""
     payload = {
@@ -169,7 +172,7 @@ def test_radarr_webhook_download_event(mock_schedule, client):
     mock_schedule.assert_called_once_with("radarr", "Inception", "/movies/Inception (2010)/Inception.mkv")
 
 
-@patch("media_preview_generator.web.webhooks._schedule_webhook_job")
+@patch("media_preview_generator.web.webhooks.schedule_webhook_job")
 def test_sonarr_webhook_download_event(mock_schedule, client):
     """POST valid Sonarr Download payload → 202 and schedules job with file path."""
     payload = {
@@ -185,7 +188,7 @@ def test_sonarr_webhook_download_event(mock_schedule, client):
     mock_schedule.assert_called_once_with("sonarr", "Breaking Bad", "/tv/Breaking Bad/Season 01/S01E01.mkv")
 
 
-@patch("media_preview_generator.web.webhooks._schedule_webhook_job")
+@patch("media_preview_generator.web.webhooks.schedule_webhook_job")
 def test_sonarr_webhook_download_with_episode_info_includes_season_episode_in_title(mock_schedule, client):
     """Sonarr payload with episodes[] → title includes SxxExx in webhook and history."""
     payload = {
@@ -240,7 +243,7 @@ def test_custom_webhook_test_event(client):
     assert "configured successfully" in data["message"]
 
 
-@patch("media_preview_generator.web.webhooks._schedule_webhook_job")
+@patch("media_preview_generator.web.webhooks.schedule_webhook_job")
 def test_custom_webhook_single_file_path(mock_schedule, client):
     """POST with file_path string → 202 and schedules one job."""
     payload = {"file_path": "/media/movies/Movie (2024)/Movie.mkv"}
@@ -254,7 +257,7 @@ def test_custom_webhook_single_file_path(mock_schedule, client):
     )
 
 
-@patch("media_preview_generator.web.webhooks._schedule_webhook_job")
+@patch("media_preview_generator.web.webhooks.schedule_webhook_job")
 def test_custom_webhook_multiple_file_paths(mock_schedule, client):
     """POST with file_paths array → 202 and schedules each distinct path once."""
     payload = {
@@ -280,7 +283,7 @@ def test_custom_webhook_multiple_file_paths(mock_schedule, client):
     assert sources_sent == {"custom"}, f"All calls must be source='custom'; got {sources_sent!r}"
 
 
-@patch("media_preview_generator.web.webhooks._schedule_webhook_job")
+@patch("media_preview_generator.web.webhooks.schedule_webhook_job")
 def test_custom_webhook_with_title(mock_schedule, client):
     """POST with optional title uses it as display label."""
     payload = {
@@ -292,7 +295,7 @@ def test_custom_webhook_with_title(mock_schedule, client):
     mock_schedule.assert_called_once_with("custom", "My Show S01E01", os.path.normpath("/tv/Show/S01E01.mkv"))
 
 
-@patch("media_preview_generator.web.webhooks._schedule_webhook_job")
+@patch("media_preview_generator.web.webhooks.schedule_webhook_job")
 def test_custom_webhook_deduplicates_paths(mock_schedule, client):
     """POST with duplicate paths in file_path + file_paths → schedules only unique paths."""
     payload = {
@@ -336,7 +339,7 @@ def test_custom_webhook_empty_file_paths_array_returns_400(client):
     assert resp.status_code == 400
 
 
-@patch("media_preview_generator.web.webhooks._schedule_webhook_job")
+@patch("media_preview_generator.web.webhooks.schedule_webhook_job")
 def test_custom_webhook_disabled(mock_schedule, client, app):
     """When webhook_enabled is False → 200 with disabled message."""
     from media_preview_generator.web.settings_manager import get_settings_manager
@@ -466,7 +469,7 @@ def test_webhook_basic_auth_password_as_token(client):
 # ---------------------------------------------------------------------------
 
 
-@patch("media_preview_generator.web.webhooks._schedule_webhook_job")
+@patch("media_preview_generator.web.webhooks.schedule_webhook_job")
 def test_webhook_disabled(mock_schedule, client, app):
     """When webhook_enabled is False → 200 with disabled message."""
     from media_preview_generator.web.settings_manager import get_settings_manager
@@ -556,7 +559,7 @@ def test_webhook_clear_history(authed_client):
 # ---------------------------------------------------------------------------
 
 
-@patch("media_preview_generator.web.webhooks.threading.Timer")
+@patch("threading.Timer")
 def test_webhook_debounce(mock_timer_cls, client):
     """Two rapid webhooks for same source should cancel the first timer."""
     first_timer, second_timer = MagicMock(), MagicMock()
@@ -637,12 +640,12 @@ def test_sonarr_download_malformed_episode_file_payload_is_ignored(client):
 
 def test_execute_webhook_job_batches_paths(webhook_mocks):
     """Debounced execution should pass batched webhook paths in one job."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
-    wh._schedule_webhook_job("radarr", "Movie A", "/movies/A.mkv")
-    wh._schedule_webhook_job("radarr", "Movie B", "/movies/B.mkv")
+    webhook_batching.schedule_webhook_job("radarr", "Movie A", "/movies/A.mkv")
+    webhook_batching.schedule_webhook_job("radarr", "Movie B", "/movies/B.mkv")
 
-    wh._execute_webhook_job(wh._debounce_key("radarr"))
+    webhook_batching._execute_webhook_job(webhook_batching._debounce_key("radarr"))
 
     webhook_mocks.start.assert_called_once()
     config_overrides = webhook_mocks.start.call_args.args[1]
@@ -658,22 +661,22 @@ def test_execute_webhook_job_batches_paths(webhook_mocks):
 )
 def test_execute_webhook_job_names_the_job_after_the_title_or_the_file_count(webhook_mocks, episodes, shown):
     """At dispatch the job row is named after the one file's title, or the number of files."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     for number in range(1, episodes + 1):
-        wh._schedule_webhook_job(
+        webhook_batching.schedule_webhook_job(
             "sonarr", f"Murder at the Post Office S01E{number:02d}", f"/tv/Murder/Season 01/S01E{number:02d}.mkv"
         )
     webhook_mocks.jobs.update_job_library_name.reset_mock()
 
-    wh._execute_webhook_job(wh._debounce_key("sonarr"))
+    webhook_batching._execute_webhook_job(webhook_batching._debounce_key("sonarr"))
 
     webhook_mocks.jobs.update_job_library_name.assert_called_once_with("batch-job", shown)
 
 
 def test_webhook_payload_path_in_job_config_for_mapping(webhook_mocks, client):
     """Path extracted from Radarr payload is passed in job config for mapping-aware resolution."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     webhook_mocks.values["webhook_enabled"] = True
     payload_path = "/data/Movies/Test Movie (2024)/Test Movie.mkv"
@@ -688,7 +691,7 @@ def test_webhook_payload_path_in_job_config_for_mapping(webhook_mocks, client):
     resp = client.post("/api/webhooks/radarr", json=payload, headers=_auth_headers())
     assert resp.status_code == 202
 
-    wh._execute_webhook_job(wh._debounce_key("radarr"))
+    webhook_batching._execute_webhook_job(webhook_batching._debounce_key("radarr"))
 
     webhook_mocks.start.assert_called_once()
     config_overrides = webhook_mocks.start.call_args.args[1]
@@ -697,11 +700,11 @@ def test_webhook_payload_path_in_job_config_for_mapping(webhook_mocks, client):
 
 def test_triggered_history_entry_includes_batch_metadata(webhook_mocks, authed_client):
     """Triggered webhook batch adds history entry with job_id, path_count, and files_preview."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
-    wh._schedule_webhook_job("sonarr", "Show", "/tv/Show/S01E01.mkv")
-    wh._schedule_webhook_job("sonarr", "Show", "/tv/Show/S01E02.mkv")
-    wh._execute_webhook_job(wh._debounce_key("sonarr"))
+    webhook_batching.schedule_webhook_job("sonarr", "Show", "/tv/Show/S01E01.mkv")
+    webhook_batching.schedule_webhook_job("sonarr", "Show", "/tv/Show/S01E02.mkv")
+    webhook_batching._execute_webhook_job(webhook_batching._debounce_key("sonarr"))
 
     resp = authed_client.get("/api/webhooks/history", headers=_auth_headers())
     assert resp.status_code == 200
@@ -724,11 +727,11 @@ def _seed_dispatch(source: str, server_id: str, path: str, age_s: float = 0) -> 
     """Record a dispatch of ``path`` ``age_s`` seconds ago; returns its dedup key."""
     from datetime import datetime
 
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     key = (source, server_id, os.path.normpath(path).replace("\\", "/"), "")
-    with wh._pending_lock:
-        wh._recent_dispatches[key] = datetime.now(UTC).timestamp() - age_s
+    with webhook_batching.pending_lock:
+        webhook_batching._recent_dispatches[key] = datetime.now(UTC).timestamp() - age_s
     return key
 
 
@@ -736,41 +739,41 @@ def test_schedule_webhook_job_dedupes_within_ttl(webhook_mocks, app):
     """A second call with the same (source, path) during the TTL window
     should be dropped without starting a new timer, and should log a
     'deduped' history entry."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching, webhook_history
 
     _seed_dispatch("sonarr", "", "/tv/Show/S01E01.mkv")
 
-    result = wh._schedule_webhook_job("sonarr", "Show", "/tv/Show/S01E01.mkv")
+    result = webhook_batching.schedule_webhook_job("sonarr", "Show", "/tv/Show/S01E01.mkv")
 
     assert result is False
     webhook_mocks.timer.assert_not_called()
-    assert wh._pending_batches.get(wh._debounce_key("sonarr")) is None
-    assert any(e.get("source") == "sonarr" and e.get("status") == "deduped" for e in wh.webhook_history)
+    assert webhook_batching._pending_batches.get(webhook_batching._debounce_key("sonarr")) is None
+    assert any(e.get("source") == "sonarr" and e.get("status") == "deduped" for e in webhook_history.webhook_history)
 
 
 def test_schedule_webhook_job_allows_dispatch_after_ttl(webhook_mocks, app):
     """Entries older than _RECENT_DISPATCH_TTL_SECONDS should be pruned
     and no longer block new dispatches."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
-    key = _seed_dispatch("sonarr", "", "/tv/Show/S01E01.mkv", age_s=wh._RECENT_DISPATCH_TTL_SECONDS + 5)
-    stale_ts = wh._recent_dispatches[key]
+    key = _seed_dispatch("sonarr", "", "/tv/Show/S01E01.mkv", age_s=webhook_batching._RECENT_DISPATCH_TTL_SECONDS + 5)
+    stale_ts = webhook_batching._recent_dispatches[key]
 
-    result = wh._schedule_webhook_job("sonarr", "Show", "/tv/Show/S01E01.mkv")
+    result = webhook_batching.schedule_webhook_job("sonarr", "Show", "/tv/Show/S01E01.mkv")
 
     assert result is True
     webhook_mocks.timer.assert_called_once()
     # The stale entry was pruned and replaced with one recorded at schedule time.
-    assert wh._recent_dispatches[key] > stale_ts
+    assert webhook_batching._recent_dispatches[key] > stale_ts
 
 
 def test_schedule_webhook_job_dedup_is_per_source(webhook_mocks, app):
     """A recent dispatch for ('plex', path) must not block ('sonarr', path)."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     _seed_dispatch("plex", "", "/tv/Show/S01E01.mkv")
 
-    result = wh._schedule_webhook_job("sonarr", "Show", "/tv/Show/S01E01.mkv")
+    result = webhook_batching.schedule_webhook_job("sonarr", "Show", "/tv/Show/S01E01.mkv")
 
     assert result is True
     webhook_mocks.timer.assert_called_once()
@@ -778,11 +781,11 @@ def test_schedule_webhook_job_dedup_is_per_source(webhook_mocks, app):
 
 def test_schedule_webhook_job_per_server_dedup_is_independent(webhook_mocks, app):
     """A dispatch scoped to one server must not block the same path on another server."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     _seed_dispatch("sonarr", "p1", "/tv/Show/S01E01.mkv")
 
-    result = wh._schedule_webhook_job("sonarr", "Show", "/tv/Show/S01E01.mkv", server_id="e1")
+    result = webhook_batching.schedule_webhook_job("sonarr", "Show", "/tv/Show/S01E01.mkv", server_id="e1")
 
     assert result is True
     webhook_mocks.timer.assert_called_once()
@@ -790,37 +793,37 @@ def test_schedule_webhook_job_per_server_dedup_is_independent(webhook_mocks, app
 
 def test_schedule_webhook_job_per_server_keeps_separate_batches(webhook_mocks, app):
     """Two server-scoped webhooks for the same source land in separate batches."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
-    wh._schedule_webhook_job("sonarr", "Show", "/tv/Show/S01E01.mkv", server_id="p1")
-    wh._schedule_webhook_job("sonarr", "Show", "/tv/Show/S01E01.mkv", server_id="e1")
+    webhook_batching.schedule_webhook_job("sonarr", "Show", "/tv/Show/S01E01.mkv", server_id="p1")
+    webhook_batching.schedule_webhook_job("sonarr", "Show", "/tv/Show/S01E01.mkv", server_id="e1")
 
-    p1_key = wh._debounce_key("sonarr", "p1")
-    e1_key = wh._debounce_key("sonarr", "e1")
+    p1_key = webhook_batching._debounce_key("sonarr", "p1")
+    e1_key = webhook_batching._debounce_key("sonarr", "e1")
     assert p1_key != e1_key
-    assert wh._pending_batches[p1_key]["server_id"] == "p1"
-    assert wh._pending_batches[e1_key]["server_id"] == "e1"
+    assert webhook_batching._pending_batches[p1_key]["server_id"] == "p1"
+    assert webhook_batching._pending_batches[e1_key]["server_id"] == "e1"
 
 
 def test_duplicate_after_dispatch_is_dropped_end_to_end(webhook_mocks, app):
     """End-to-end: fire a batch, then a second 'retry' webhook for the same
     path. The second call must be dropped (no new timer, no second job)."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
-    wh._schedule_webhook_job("plex", "Show S01E01", "/tv/Show/S01E01.mkv")
-    wh._execute_webhook_job(wh._debounce_key("plex"))
+    webhook_batching.schedule_webhook_job("plex", "Show S01E01", "/tv/Show/S01E01.mkv")
+    webhook_batching._execute_webhook_job(webhook_batching._debounce_key("plex"))
     assert webhook_mocks.start.call_count == 1
 
     webhook_mocks.timer.reset_mock()
-    result = wh._schedule_webhook_job("plex", "Show S01E01", "/tv/Show/S01E01.mkv")
+    result = webhook_batching.schedule_webhook_job("plex", "Show S01E01", "/tv/Show/S01E01.mkv")
     assert result is False
     webhook_mocks.timer.assert_not_called()
     assert webhook_mocks.start.call_count == 1
 
 
-@patch("media_preview_generator.web.webhooks._schedule_webhook_job")
-@patch("media_preview_generator.web.webhooks._resolve_plex_webhook_paths_and_title")
-@patch("media_preview_generator.web.webhooks._plex_url_sender", return_value=(None, False))
+@patch("media_preview_generator.web.webhooks.schedule_webhook_job")
+@patch("media_preview_generator.web.webhooks.resolve_plex_webhook_paths_and_title")
+@patch("media_preview_generator.web.webhooks.plex_url_sender", return_value=(None, False))
 def test_plex_library_new_schedules_all_paths_regardless_of_return_value(
     mock_sender, mock_resolve_paths, mock_schedule, client
 ):
@@ -859,7 +862,7 @@ def test_plex_library_new_schedules_all_paths_regardless_of_return_value(
 )
 def test_an_upgrade_webhook_passes_the_replaced_files_to_the_job(webhook_mocks, client, source, file_key, replaced):
     """``deletedFiles`` reaches the job so the replaced file's previews are cleaned up."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     webhook_mocks.values["webhook_enabled"] = True
     payload = {"eventType": "Download", file_key: {"path": "/media/new.mkv"}}
@@ -868,7 +871,7 @@ def test_an_upgrade_webhook_passes_the_replaced_files_to_the_job(webhook_mocks, 
 
     resp = client.post(f"/api/webhooks/{source}", json=payload, headers=_auth_headers())
     assert resp.status_code == 202
-    wh._execute_webhook_job(wh._debounce_key(source))
+    webhook_batching._execute_webhook_job(webhook_batching._debounce_key(source))
 
     overrides = webhook_mocks.start.call_args.args[1]
     assert overrides["webhook_deleted_paths"] == (["/media/old.mkv"] if replaced else [])
@@ -908,17 +911,17 @@ def test_create_vendor_webhook_job_regenerate_propagates_force_generate(mock_sta
     ``process_canonical_path(regenerate=...)``. The chain
     is ``regenerate → force_generate → regenerate_thumbnails → process_canonical_path``.
     """
-    import media_preview_generator.web.webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     with app.app_context():
-        job_id = wh.create_vendor_webhook_job(
+        job_id = webhook_batching.create_vendor_webhook_job(
             source="plex",
             canonical_path="/data/movies/Foo.mkv",
             item_id_by_server={"plex-1": "12345"},
             regenerate=True,
         )
         assert job_id is not None
-        assert wh.fire_pending_batch_now(wh.find_pending_batch_key_for_job(job_id))
+        assert webhook_batching.fire_pending_batch_now(webhook_batching.find_pending_batch_key_for_job(job_id))
 
     assert job_id, "job should have been created"
     assert mock_start.call_count == 1
@@ -936,14 +939,14 @@ def test_create_vendor_webhook_job_regenerate_propagates_force_generate(mock_sta
 @patch("media_preview_generator.web.routes.start_job_async")
 def test_starting_a_waiting_webhook_job_only_drops_its_wait_keys(mock_start, app):
     """Another thread may write a config key (a pause reason) while the job waits; starting it must keep it."""
-    import media_preview_generator.web.webhooks as wh
+    from media_preview_generator.web import webhook_batching
     from media_preview_generator.web.jobs import get_job_manager
 
     with app.app_context():
-        job_id = wh.create_vendor_webhook_job(source="plex", canonical_path="/data/movies/Foo.mkv")
+        job_id = webhook_batching.create_vendor_webhook_job(source="plex", canonical_path="/data/movies/Foo.mkv")
         get_job_manager().merge_job_config(job_id, {"slot_wait_since": "2026-10-04T00:00:00+00:00"})
 
-        wh._start_ready_webhook_job(job_id)
+        webhook_batching._start_ready_webhook_job(job_id)
 
     started = mock_start.call_args.args[1]
     assert started["slot_wait_since"] == "2026-10-04T00:00:00+00:00"
@@ -956,18 +959,18 @@ def test_create_vendor_webhook_job_dedupes_within_ttl(mock_start, app):
     """Same ``(source, server_id, path)`` within TTL → second call returns
     ``None`` and creates no job. Plex repeats ``library.new`` after
     metadata refresh — without dedup we'd spawn 2-4 Jobs per file."""
-    import media_preview_generator.web.webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     with app.app_context():
-        first = wh.create_vendor_webhook_job(
+        first = webhook_batching.create_vendor_webhook_job(
             source="plex",
             canonical_path="/data/x.mkv",
             item_id_by_server={"plex-1": "k1"},
             server_id="plex-1",
         )
         assert first is not None
-        assert wh.fire_pending_batch_now(wh.find_pending_batch_key_for_job(first))
-        second = wh.create_vendor_webhook_job(
+        assert webhook_batching.fire_pending_batch_now(webhook_batching.find_pending_batch_key_for_job(first))
+        second = webhook_batching.create_vendor_webhook_job(
             source="plex",
             canonical_path="/data/x.mkv",
             item_id_by_server={"plex-1": "k1"},
@@ -988,24 +991,24 @@ def test_create_vendor_webhook_job_does_NOT_dedup_across_sources(mock_start, app
     silently re-tagged sources (e.g. both stamped as ``plex``) wouldn't
     pass just because the call_count happens to be 2.
     """
-    import media_preview_generator.web.webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     with app.app_context():
-        plex_job = wh.create_vendor_webhook_job(
+        plex_job = webhook_batching.create_vendor_webhook_job(
             source="plex",
             canonical_path="/data/x.mkv",
             item_id_by_server={"plex-1": "k1"},
             server_id="plex-1",
         )
         assert plex_job is not None
-        assert wh.fire_pending_batch_now(wh.find_pending_batch_key_for_job(plex_job))
-        sonarr_job = wh.create_vendor_webhook_job(
+        assert webhook_batching.fire_pending_batch_now(webhook_batching.find_pending_batch_key_for_job(plex_job))
+        sonarr_job = webhook_batching.create_vendor_webhook_job(
             source="sonarr",
             canonical_path="/data/x.mkv",
             server_id=None,
         )
         assert sonarr_job is not None
-        assert wh.fire_pending_batch_now(wh.find_pending_batch_key_for_job(sonarr_job))
+        assert webhook_batching.fire_pending_batch_now(webhook_batching.find_pending_batch_key_for_job(sonarr_job))
 
     assert plex_job is not None
     assert sonarr_job is not None
@@ -1033,11 +1036,11 @@ def test_create_vendor_webhook_job_does_NOT_dedup_across_sources(mock_start, app
 def test_create_vendor_webhook_job_uses_clean_title_when_title_omitted(mock_start, app):
     """Without a payload title (the usual Plex/Emby/Jellyfin case) the Job row shows the cleaned basename, as
     Sonarr/Radarr rows do, not the raw filename."""
-    import media_preview_generator.web.webhooks as wh
+    from media_preview_generator.web import webhook_batching
     from media_preview_generator.web.jobs import get_job_manager
 
     with app.app_context():
-        job_id = wh.create_vendor_webhook_job(
+        job_id = webhook_batching.create_vendor_webhook_job(
             source="plex",
             canonical_path="/data/movies/Margarita (2024) - S02E01 - TBA [AMZN].mkv",
             item_id_by_server={"plex-1": "12345"},
@@ -1057,11 +1060,11 @@ def test_create_vendor_webhook_job_uses_clean_title_for_movie_basename(mock_star
     non-episode branch of _clean_title_from_basename so a regression
     that fixed only the SxxEyy path can't slip through silently.
     """
-    import media_preview_generator.web.webhooks as wh
+    from media_preview_generator.web import webhook_batching
     from media_preview_generator.web.jobs import get_job_manager
 
     with app.app_context():
-        job_id = wh.create_vendor_webhook_job(
+        job_id = webhook_batching.create_vendor_webhook_job(
             source="plex",
             canonical_path="/data/movies/Inception (2010) [imdb-tt1375666].mkv",
             item_id_by_server={"plex-1": "1"},
@@ -1079,11 +1082,11 @@ def test_create_vendor_webhook_job_uses_explicit_title_when_provided(mock_start,
     Metadata payload), it takes precedence over the basename helper. The
     fallback is only for callers that have no title to give.
     """
-    import media_preview_generator.web.webhooks as wh
+    from media_preview_generator.web import webhook_batching
     from media_preview_generator.web.jobs import get_job_manager
 
     with app.app_context():
-        job_id = wh.create_vendor_webhook_job(
+        job_id = webhook_batching.create_vendor_webhook_job(
             source="plex",
             canonical_path="/data/movies/raw_filename.mkv",
             title="Pretty Movie Title from Plex Metadata",
@@ -1103,11 +1106,11 @@ def test_create_vendor_webhook_job_clean_title_used_when_title_is_empty_string(m
     Catches a regression that special-cased only ``title is None`` but
     accidentally passed the empty string through to library_name.
     """
-    import media_preview_generator.web.webhooks as wh
+    from media_preview_generator.web import webhook_batching
     from media_preview_generator.web.jobs import get_job_manager
 
     with app.app_context():
-        job_id = wh.create_vendor_webhook_job(
+        job_id = webhook_batching.create_vendor_webhook_job(
             source="plex",
             canonical_path="/data/tv/The Show - S01E10 - Pilot.mkv",
             title="",  # empty string, not None
@@ -1124,17 +1127,17 @@ def test_create_vendor_webhook_job_clean_title_used_when_title_is_empty_string(m
 def test_create_vendor_webhook_job_handles_unicode_path(mock_start, app):
     """Unicode in canonical_path must round-trip cleanly through
     the dedup key + Job creation + override serialisation."""
-    import media_preview_generator.web.webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     unicode_path = "/data/Margarita (2024) [imdb-tt33145195]/Season 02/Margarita - S02E01 — Año Nuevo.mkv"
     with app.app_context():
-        job_id = wh.create_vendor_webhook_job(
+        job_id = webhook_batching.create_vendor_webhook_job(
             source="plex",
             canonical_path=unicode_path,
             item_id_by_server={"plex-1": "12345"},
         )
         assert job_id is not None
-        assert wh.fire_pending_batch_now(wh.find_pending_batch_key_for_job(job_id))
+        assert webhook_batching.fire_pending_batch_now(webhook_batching.find_pending_batch_key_for_job(job_id))
 
     assert job_id, "unicode path must produce a job"
     overrides = mock_start.call_args.args[1]
@@ -1149,16 +1152,18 @@ def test_create_vendor_webhook_job_empty_hint_dict_treated_as_no_hint(mock_start
     "no hint" and falls through to library-prefix matching). An empty
     dict in the override would falsy-test as no-op anyway, but the
     explicit absence keeps the Job config clean."""
-    import media_preview_generator.web.webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     with app.app_context():
-        queued_vendor_id = wh.create_vendor_webhook_job(
+        queued_vendor_id = webhook_batching.create_vendor_webhook_job(
             source="plex",
             canonical_path="/data/x.mkv",
             item_id_by_server={},
         )
         assert queued_vendor_id is not None
-        assert wh.fire_pending_batch_now(wh.find_pending_batch_key_for_job(queued_vendor_id))
+        assert webhook_batching.fire_pending_batch_now(
+            webhook_batching.find_pending_batch_key_for_job(queued_vendor_id)
+        )
 
     overrides = mock_start.call_args.args[1]
     assert "webhook_item_id_hints" not in overrides, "empty hint dict must not produce a hints override"
@@ -1169,16 +1174,18 @@ def test_create_vendor_webhook_job_filters_falsy_hint_keys(mock_start, app):
     """Hint dict with empty server_id or item_id values must
     be filtered out so the orchestrator's hint short-circuit doesn't
     receive garbage entries."""
-    import media_preview_generator.web.webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     with app.app_context():
-        queued_vendor_id = wh.create_vendor_webhook_job(
+        queued_vendor_id = webhook_batching.create_vendor_webhook_job(
             source="plex",
             canonical_path="/data/x.mkv",
             item_id_by_server={"": "k1", "plex-1": "", "valid-sid": "valid-id"},
         )
         assert queued_vendor_id is not None
-        assert wh.fire_pending_batch_now(wh.find_pending_batch_key_for_job(queued_vendor_id))
+        assert webhook_batching.fire_pending_batch_now(
+            webhook_batching.find_pending_batch_key_for_job(queued_vendor_id)
+        )
 
     overrides = mock_start.call_args.args[1]
     hints = overrides.get("webhook_item_id_hints")
@@ -1192,12 +1199,12 @@ def test_create_vendor_webhook_job_server_id_filter_pins_publishers(mock_start, 
     """``/api/webhooks/server/<id>`` callers pass ``server_id_filter`` —
     that becomes ``overrides["server_id"]`` which job_runner translates
     into ``Config.server_id_filter`` so the dispatcher pins publishers."""
-    import media_preview_generator.web.webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     # Different values for ``server_id`` (the originating server) and ``server_id_filter`` (the publish pin), so the
     # test can tell which one reaches ``overrides["server_id"]``.
     with app.app_context():
-        queued_vendor_id = wh.create_vendor_webhook_job(
+        queued_vendor_id = webhook_batching.create_vendor_webhook_job(
             source="jellyfin",
             canonical_path="/data/y.mkv",
             item_id_by_server={"jelly-1": "j1"},
@@ -1205,7 +1212,9 @@ def test_create_vendor_webhook_job_server_id_filter_pins_publishers(mock_start, 
             server_id_filter="jelly-1",
         )
         assert queued_vendor_id is not None
-        assert wh.fire_pending_batch_now(wh.find_pending_batch_key_for_job(queued_vendor_id))
+        assert webhook_batching.fire_pending_batch_now(
+            webhook_batching.find_pending_batch_key_for_job(queued_vendor_id)
+        )
 
     overrides = mock_start.call_args.args[1]
     assert overrides.get("server_id") == "jelly-1", (
@@ -1230,13 +1239,13 @@ class TestExtractSonarrFilePathPayloadMatrix:
     """
 
     def test_standard_episode_file_path(self):
-        from media_preview_generator.web.webhooks import _extract_sonarr_file_path
+        from media_preview_generator.web.webhook_arr import _extract_sonarr_file_path
 
         payload = {"episodeFile": {"path": "/tv/Show/S01E01.mkv"}}
         assert _extract_sonarr_file_path(payload) == "/tv/Show/S01E01.mkv"
 
     def test_series_path_plus_relative_path(self):
-        from media_preview_generator.web.webhooks import _extract_sonarr_file_path
+        from media_preview_generator.web.webhook_arr import _extract_sonarr_file_path
 
         payload = {
             "series": {"path": "/tv/Show"},
@@ -1247,13 +1256,13 @@ class TestExtractSonarrFilePathPayloadMatrix:
 
     def test_sportarr_flat_file_path(self):
         """Sportarr sends a flat ``filePath``."""
-        from media_preview_generator.web.webhooks import _extract_sonarr_file_path
+        from media_preview_generator.web.webhook_arr import _extract_sonarr_file_path
 
         payload = {"filePath": "/sports/Match.mkv", "eventTitle": "Match Day"}
         assert _extract_sonarr_file_path(payload) == "/sports/Match.mkv"
 
     def test_empty_payload_returns_empty_string(self):
-        from media_preview_generator.web.webhooks import _extract_sonarr_file_path
+        from media_preview_generator.web.webhook_arr import _extract_sonarr_file_path
 
         assert _extract_sonarr_file_path({}) == ""
 
@@ -1263,7 +1272,7 @@ class TestExtractSonarrFilePathPayloadMatrix:
         path (the standard Sonarr shape) — otherwise a Sonarr deployment
         that someday adds the Sportarr key would silently switch shapes.
         """
-        from media_preview_generator.web.webhooks import _extract_sonarr_file_path
+        from media_preview_generator.web.webhook_arr import _extract_sonarr_file_path
 
         payload = {
             "episodeFile": {"path": "/tv/Real/S01E01.mkv"},
@@ -1276,7 +1285,7 @@ class TestWebhookContentTypeForceParse:
     """Webhook senders often POST JSON with a wrong Content-Type (``text/plain``, form-urlencoded, or none), so the
     body is parsed regardless of it."""
 
-    @patch("media_preview_generator.web.webhooks._schedule_webhook_job")
+    @patch("media_preview_generator.web.webhooks.schedule_webhook_job")
     def test_radarr_with_wrong_content_type_still_parses_json(self, mock_schedule, client):
         """Radarr POST with Content-Type=text/plain — body is valid JSON.
 
@@ -1310,7 +1319,7 @@ class TestWebhookContentTypeForceParse:
         # with positional (source, title, file_path).
         assert mock_schedule.call_args.args[2] == "/movies/PT/PT.mkv"
 
-    @patch("media_preview_generator.web.webhooks._schedule_webhook_job")
+    @patch("media_preview_generator.web.webhooks.schedule_webhook_job")
     def test_custom_with_form_urlencoded_content_type(self, mock_schedule, client):
         """Custom POST with form-urlencoded Content-Type — body is JSON."""
         body = json.dumps({"file_path": "/media/Movie.mkv"})
@@ -1442,11 +1451,13 @@ class TestWebhookAuthHeaderPrecedence:
     ids=["test-event", "queued", "unknown-server"],
 )
 def test_a_history_entry_says_whether_it_was_meant_for_every_server(client, app, path, body):
-    import media_preview_generator.web.webhooks as wh
+    from media_preview_generator.web import webhook_history
 
     client.post(f"/api/webhooks/{path}", json=body, headers=_auth_headers())
 
-    assert {entry["server_id"] for entry in wh.webhook_history} == {"gone" if path == "server/gone" else "all"}
+    assert {entry["server_id"] for entry in webhook_history.webhook_history} == {
+        "gone" if path == "server/gone" else "all"
+    }
 
 
 class TestWebhookHistoryDiskRoundTrip:
@@ -1454,14 +1465,14 @@ class TestWebhookHistoryDiskRoundTrip:
     ``load_history_from_disk`` reads it back in order, capped at ``_HISTORY_MAX``."""
 
     def test_add_entry_writes_file_and_load_rehydrates_deque(self, tmp_path, monkeypatch):
-        import media_preview_generator.web.webhooks as wh
+        from media_preview_generator.web import webhook_history
 
         # Point the persistence at a fresh tmp config dir for isolation (the path is read per call).
         monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
 
-        wh.webhook_history.clear()
-        wh.add_history_entry("radarr", "Download", "Movie A", "queued")
-        wh.add_history_entry("sonarr", "Download", "Show S01E01", "queued")
+        webhook_history.webhook_history.clear()
+        webhook_history.add_history_entry("radarr", "Download", "Movie A", "queued")
+        webhook_history.add_history_entry("sonarr", "Download", "Show S01E01", "queued")
 
         history_file = tmp_path / "webhook_history.json"
         assert history_file.exists(), "add_history_entry must persist to disk"
@@ -1478,11 +1489,11 @@ class TestWebhookHistoryDiskRoundTrip:
             assert "T" in entry["timestamp"] and entry["timestamp"].endswith("+00:00")
 
         # Now blow away the in-memory deque and rehydrate from disk.
-        wh.webhook_history.clear()
-        assert len(wh.webhook_history) == 0
-        wh.load_history_from_disk()
+        webhook_history.webhook_history.clear()
+        assert len(webhook_history.webhook_history) == 0
+        webhook_history.load_history_from_disk()
 
-        rehydrated = list(wh.webhook_history)
+        rehydrated = list(webhook_history.webhook_history)
         assert len(rehydrated) == 2
         assert [e["source"] for e in rehydrated] == ["radarr", "sonarr"], (
             "Load-from-disk must preserve append order so the UI shows "
@@ -1495,7 +1506,7 @@ class TestWebhookHistoryDiskRoundTrip:
         truncated on load. Otherwise an ever-growing webhook_history.json
         would slowly leak memory until the deque was overwritten.
         """
-        import media_preview_generator.web.webhooks as wh
+        from media_preview_generator.web import webhook_history
 
         monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
 
@@ -1507,35 +1518,35 @@ class TestWebhookHistoryDiskRoundTrip:
                 "title": f"Movie {i}",
                 "status": "queued",
             }
-            for i in range(wh._HISTORY_MAX + 50)  # 50 over the cap
+            for i in range(webhook_history._HISTORY_MAX + 50)  # 50 over the cap
         ]
         (tmp_path / "webhook_history.json").write_text(json.dumps(oversized))
 
-        wh.webhook_history.clear()
-        wh.load_history_from_disk()
+        webhook_history.webhook_history.clear()
+        webhook_history.load_history_from_disk()
 
-        assert len(wh.webhook_history) == wh._HISTORY_MAX, (
-            f"Load must cap the deque at {wh._HISTORY_MAX}; got {len(wh.webhook_history)}"
+        assert len(webhook_history.webhook_history) == webhook_history._HISTORY_MAX, (
+            f"Load must cap the deque at {webhook_history._HISTORY_MAX}; got {len(webhook_history.webhook_history)}"
         )
         # Tail-truncation: the LAST _HISTORY_MAX entries must be kept,
         # not the first. Catches a regression that does ``entries[:cap]``
         # and silently loses recent events on every restart.
-        kept = list(wh.webhook_history)
+        kept = list(webhook_history.webhook_history)
         assert kept[0]["title"] == f"Movie {50}", (
             "After truncation, the oldest kept entry must be index 50 (skipping the first 50 over the cap)."
         )
-        assert kept[-1]["title"] == f"Movie {wh._HISTORY_MAX + 49}"
+        assert kept[-1]["title"] == f"Movie {webhook_history._HISTORY_MAX + 49}"
 
     def test_load_silently_no_ops_when_file_missing(self, tmp_path, monkeypatch):
         """Fresh install: no webhook_history.json exists → load must
         not raise and the deque must remain empty."""
-        import media_preview_generator.web.webhooks as wh
+        from media_preview_generator.web import webhook_history
 
         monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
 
-        wh.webhook_history.clear()
-        wh.load_history_from_disk()  # must not raise
-        assert len(wh.webhook_history) == 0
+        webhook_history.webhook_history.clear()
+        webhook_history.load_history_from_disk()  # must not raise
+        assert len(webhook_history.webhook_history) == 0
 
     @pytest.mark.parametrize(
         ("content", "warns"),
@@ -1544,14 +1555,14 @@ class TestWebhookHistoryDiskRoundTrip:
     )
     def test_load_starts_empty_when_the_file_is_unreadable(self, tmp_path, monkeypatch, loguru_caplog, content, warns):
         """The app loads the history while starting, so a damaged file must not stop it."""
-        import media_preview_generator.web.webhooks as wh
+        from media_preview_generator.web import webhook_history
 
         monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
         (tmp_path / "webhook_history.json").write_bytes(content)
 
-        wh.load_history_from_disk()  # must not raise
+        webhook_history.load_history_from_disk()  # must not raise
 
-        assert len(wh.webhook_history) == 0
+        assert len(webhook_history.webhook_history) == 0
         assert ("Couldn't load the saved webhook history" in loguru_caplog.text) is warns
 
 
@@ -1665,8 +1676,8 @@ def _sonarr_import_complete_payload(numbers: list[int]) -> dict:
 def _no_timer_threads():
     """Real batching, without the debounce Timer thread or the early scan-nudge thread."""
     with (
-        patch("media_preview_generator.web.webhooks.threading.Timer", return_value=MagicMock()),
-        patch("media_preview_generator.web.webhooks._kick_early_scan"),
+        patch("threading.Timer", return_value=MagicMock()),
+        patch("media_preview_generator.web.webhook_batching._kick_early_scan"),
     ):
         yield
 
@@ -1678,16 +1689,16 @@ class TestSonarrImportComplete:
 
     @staticmethod
     def _batch_paths(source: str = "sonarr", server_id: str | None = None) -> set[str]:
-        import media_preview_generator.web.webhooks as wh
+        from media_preview_generator.web import webhook_batching
 
-        batch = wh._pending_batches.get(wh._debounce_key(source, server_id)) or {}
+        batch = webhook_batching._pending_batches.get(webhook_batching._debounce_key(source, server_id)) or {}
         return set(batch.get("file_paths") or set())
 
     @staticmethod
     def _statuses() -> list[str]:
-        import media_preview_generator.web.webhooks as wh
+        from media_preview_generator.web import webhook_history
 
-        return [entry["status"] for entry in wh.webhook_history]
+        return [entry["status"] for entry in webhook_history.webhook_history]
 
     def test_import_complete_is_dropped_quietly_when_its_files_were_already_queued(self, client):
         with patch("media_preview_generator.web.webhooks.logger") as mock_logger:
@@ -1722,7 +1733,7 @@ class TestSonarrImportComplete:
     def test_import_complete_queues_only_the_files_no_per_file_event_queued(self, client):
         client.post("/api/webhooks/sonarr", json=_sonarr_on_import_payload(1), headers=_auth_headers())
 
-        with patch("media_preview_generator.web.webhooks._schedule_webhook_job", return_value=True) as mock_schedule:
+        with patch("media_preview_generator.web.webhooks.schedule_webhook_job", return_value=True) as mock_schedule:
             resp = client.post(
                 "/api/webhooks/sonarr", json=_sonarr_import_complete_payload([1, 2]), headers=_auth_headers()
             )
@@ -1736,7 +1747,7 @@ class TestSonarrImportComplete:
         )
 
     def test_import_complete_forwards_the_server_pin(self, client):
-        with patch("media_preview_generator.web.webhooks._schedule_webhook_job", return_value=True) as mock_schedule:
+        with patch("media_preview_generator.web.webhooks.schedule_webhook_job", return_value=True) as mock_schedule:
             client.post(
                 "/api/webhooks/sonarr?server_id=plex-b",
                 json=_sonarr_import_complete_payload([2]),
@@ -1751,14 +1762,14 @@ class TestSonarrImportComplete:
     @staticmethod
     def _age_webhook_memory(seconds: float) -> None:
         """Move every dedup and per-file-event timestamp ``seconds`` into the past, and let the batch fire."""
-        import media_preview_generator.web.webhooks as wh
+        from media_preview_generator.web import webhook_batching
 
-        with wh._pending_lock:
-            for key in list(wh._recent_dispatches):
-                wh._recent_dispatches[key] -= seconds
-            for key in list(wh._import_file_events):
-                wh._import_file_events[key] -= seconds
-            wh._pending_batches.clear()
+        with webhook_batching.pending_lock:
+            for key in list(webhook_batching._recent_dispatches):
+                webhook_batching._recent_dispatches[key] -= seconds
+            for key in list(webhook_batching._import_file_events):
+                webhook_batching._import_file_events[key] -= seconds
+            webhook_batching._pending_batches.clear()
 
     def test_a_slow_import_isnt_queued_again_when_import_complete_comes_after_the_dedup_window(self, client):
         """Per-file events 5 minutes apart, Import Complete at +15 minutes: the first file's 10-minute dedup entry has
@@ -1799,13 +1810,13 @@ class TestSonarrImportComplete:
         season5 = _sonarr_episode_file(4)
         season5["path"] = season5["path"].replace("Season 04/", "Season 05/").replace("S04E04", "S05E01")
         payload["episodeFiles"].append(season5)
-        import media_preview_generator.web.webhooks as wh
+        from media_preview_generator.web import webhook_batching
 
-        with patch.object(wh, "_kick_early_scan") as kick:
+        with patch.object(webhook_batching, "_kick_early_scan") as kick:
             resp = client.post("/api/webhooks/sonarr?server_id=plex-a", json=payload, headers=_auth_headers())
 
         assert resp.status_code == 202
-        job_id = wh._pending_batches[wh._debounce_key("sonarr", "plex-a")]["job_id"]
+        job_id = webhook_batching._pending_batches[webhook_batching._debounce_key("sonarr", "plex-a")]["job_id"]
         # One call, so one thread, with a path per folder. "plex-a" isn't configured: refresh whoever owns them.
         assert [c.args for c in kick.call_args_list] == [
             (_sonarr_episode_file(1)["path"], None, job_id, season5["path"])
@@ -1863,7 +1874,10 @@ class TestWebhookBatchMaxWait:
 
     @pytest.fixture()
     def timers(self, app):
+        import threading
+
         import media_preview_generator.web.webhooks as wh
+        from media_preview_generator.web import webhook_batching
 
         wh.get_settings_manager().set("webhook_delay", 120)
         created: list[float] = []
@@ -1873,75 +1887,76 @@ class TestWebhookBatchMaxWait:
             return MagicMock()
 
         with (
-            patch.object(wh.threading, "Timer", side_effect=_timer),
-            patch.object(wh, "_kick_early_scan"),
-            patch.object(wh, "_resolve_webhook_server_context", return_value=(None, None, None)),
+            patch.object(threading, "Timer", side_effect=_timer),
+            patch.object(webhook_batching, "_kick_early_scan"),
+            patch.object(webhook_batching, "resolve_webhook_server_context", return_value=(None, None, None)),
         ):
             yield created
 
     @staticmethod
     def _age_batch(seconds: float) -> dict:
         """Pretend the pending sonarr batch opened ``seconds`` ago."""
-        import media_preview_generator.web.webhooks as wh
+        from media_preview_generator.web import webhook_batching
 
-        batch = wh._pending_batches[wh._debounce_key("sonarr")]
+        batch = webhook_batching._pending_batches[webhook_batching._debounce_key("sonarr")]
         batch["opened_at"] -= seconds
         return batch
 
     @staticmethod
     def _job_config(batch: dict) -> dict:
-        import media_preview_generator.web.webhooks as wh
+        from media_preview_generator.web.jobs import get_job_manager
 
-        return wh.get_job_manager().get_job(batch["job_id"]).config
+        return get_job_manager().get_job(batch["job_id"]).config
 
     def test_webhook_merging_early_restarts_the_full_delay(self, timers):
-        import media_preview_generator.web.webhooks as wh
+        from media_preview_generator.web import webhook_batching
 
-        wh._schedule_webhook_job("sonarr", "Show S01E01", "/tv/Show/S01E01.mkv")
+        webhook_batching.schedule_webhook_job("sonarr", "Show S01E01", "/tv/Show/S01E01.mkv")
         self._age_batch(30)
-        wh._schedule_webhook_job("sonarr", "Show S01E02", "/tv/Show/S01E02.mkv")
+        webhook_batching.schedule_webhook_job("sonarr", "Show S01E02", "/tv/Show/S01E02.mkv")
 
         assert timers == [120, 120]
 
     def test_webhook_near_the_cap_only_waits_until_the_cap(self, timers):
-        import media_preview_generator.web.webhooks as wh
+        from media_preview_generator.web import webhook_batching
+        from media_preview_generator.web.jobs import get_job_manager
 
-        wh._schedule_webhook_job("sonarr", "Show S01E01", "/tv/Show/S01E01.mkv")
-        batch = self._age_batch(wh._WEBHOOK_BATCH_MAX_WAIT_SECONDS - 50)
-        wh._schedule_webhook_job("sonarr", "Show S01E02", "/tv/Show/S01E02.mkv")
+        webhook_batching.schedule_webhook_job("sonarr", "Show S01E01", "/tv/Show/S01E01.mkv")
+        batch = self._age_batch(webhook_batching._WEBHOOK_BATCH_MAX_WAIT_SECONDS - 50)
+        webhook_batching.schedule_webhook_job("sonarr", "Show S01E02", "/tv/Show/S01E02.mkv")
 
         assert timers[0] == 120
         assert timers[1] == pytest.approx(50, abs=1)
-        cap = batch["opened_at"] + wh._WEBHOOK_BATCH_MAX_WAIT_SECONDS
+        cap = batch["opened_at"] + webhook_batching._WEBHOOK_BATCH_MAX_WAIT_SECONDS
         assert batch["fire_at"] == pytest.approx(cap, abs=1)
         from datetime import datetime
 
         stored_fire_at = datetime.fromisoformat(self._job_config(batch)["webhook_fire_at"]).timestamp()
         assert stored_fire_at == pytest.approx(cap, abs=1), "the row's countdown must show the capped time"
-        logs = " ".join(wh.get_job_manager().get_logs(batch["job_id"]))
+        logs = " ".join(get_job_manager().get_logs(batch["job_id"]))
         assert "waits at most 10 minutes from its first webhook" in logs
 
     def test_webhook_after_the_cap_fires_the_batch_at_once(self, timers):
         """The Timer at the cap may not have run yet when the next webhook arrives; the batch must not wait again."""
-        import media_preview_generator.web.webhooks as wh
+        from media_preview_generator.web import webhook_batching
 
-        wh._schedule_webhook_job("sonarr", "Show S01E01", "/tv/Show/S01E01.mkv")
-        self._age_batch(wh._WEBHOOK_BATCH_MAX_WAIT_SECONDS + 5)
-        wh._schedule_webhook_job("sonarr", "Show S01E02", "/tv/Show/S01E02.mkv")
+        webhook_batching.schedule_webhook_job("sonarr", "Show S01E01", "/tv/Show/S01E01.mkv")
+        self._age_batch(webhook_batching._WEBHOOK_BATCH_MAX_WAIT_SECONDS + 5)
+        webhook_batching.schedule_webhook_job("sonarr", "Show S01E02", "/tv/Show/S01E02.mkv")
 
         assert timers[1] == 0
 
     def test_webhook_after_the_batch_fired_starts_a_new_batch(self, timers):
-        import media_preview_generator.web.webhooks as wh
+        from media_preview_generator.web import webhook_batching
 
-        wh._schedule_webhook_job("sonarr", "Show S01E01", "/tv/Show/S01E01.mkv")
-        first = self._age_batch(wh._WEBHOOK_BATCH_MAX_WAIT_SECONDS)
+        webhook_batching.schedule_webhook_job("sonarr", "Show S01E01", "/tv/Show/S01E01.mkv")
+        first = self._age_batch(webhook_batching._WEBHOOK_BATCH_MAX_WAIT_SECONDS)
         with patch("media_preview_generator.web.routes.start_job_async") as mock_start:
-            wh._execute_webhook_job(wh._debounce_key("sonarr"))
-        wh._schedule_webhook_job("sonarr", "Show S01E02", "/tv/Show/S01E02.mkv")
+            webhook_batching._execute_webhook_job(webhook_batching._debounce_key("sonarr"))
+        webhook_batching.schedule_webhook_job("sonarr", "Show S01E02", "/tv/Show/S01E02.mkv")
 
         assert mock_start.call_args.args[1]["webhook_paths"] == ["/tv/Show/S01E01.mkv"]
-        second = wh._pending_batches[wh._debounce_key("sonarr")]
+        second = webhook_batching._pending_batches[webhook_batching._debounce_key("sonarr")]
         assert second["job_id"] != first["job_id"]
         assert second["file_paths"] == {"/tv/Show/S01E02.mkv"}
         assert timers == [120, 120]
@@ -1983,21 +1998,24 @@ class TestUntrustedInputHandling:
     @pytest.mark.parametrize(
         "make",
         [
-            lambda wh: wh._schedule_webhook_job("sonarr", "Show S01E01", "/tv/Show/S01E01.mkv"),
+            lambda wh: wh.schedule_webhook_job("sonarr", "Show S01E01", "/tv/Show/S01E01.mkv"),
             lambda wh: wh.create_vendor_webhook_job(source="plex", canonical_path="/tv/Show/S01E01.mkv"),
         ],
         ids=["dedicated-url", "vendor"],
     )
     def test_failed_job_creation_does_not_block_the_senders_retry(self, app, make):
-        import media_preview_generator.web.webhooks as wh
+        import threading
 
-        with patch.object(wh, "get_job_manager") as get_jm, patch.object(wh.threading, "Timer"):
+        import media_preview_generator.web.webhooks as wh
+        from media_preview_generator.web import webhook_batching
+
+        with patch.object(webhook_batching, "get_job_manager") as get_jm, patch.object(threading, "Timer"):
             get_jm.return_value.create_job.side_effect = RuntimeError("db down")
             with pytest.raises(RuntimeError):
                 make(wh)
 
-            assert wh._recent_dispatches == {}
-            assert not wh._pending_batches
+            assert webhook_batching._recent_dispatches == {}
+            assert not webhook_batching._pending_batches
 
             get_jm.return_value.create_job.side_effect = None
             get_jm.return_value.create_job.return_value.id = "retried"
@@ -2005,27 +2023,28 @@ class TestUntrustedInputHandling:
             assert get_jm.return_value.create_job.call_count == 2
 
     def test_failure_resolving_server_context_does_not_block_the_senders_retry(self, app):
-        import media_preview_generator.web.webhooks as wh
+        from media_preview_generator.web import webhook_batching
 
-        with patch.object(wh, "_resolve_webhook_server_context", side_effect=RuntimeError("boom")):
+        with patch.object(webhook_batching, "resolve_webhook_server_context", side_effect=RuntimeError("boom")):
             with pytest.raises(RuntimeError):
-                wh._schedule_webhook_job("sonarr", "Show S01E01", "/tv/Show/S01E01.mkv")
+                webhook_batching.schedule_webhook_job("sonarr", "Show S01E01", "/tv/Show/S01E01.mkv")
 
-        assert wh._recent_dispatches == {}
+        assert webhook_batching._recent_dispatches == {}
 
     def test_duplicate_download_is_reported_as_duplicate_not_missing_path(self, client):
         import media_preview_generator.web.webhooks as wh
+        from media_preview_generator.web import webhook_history
 
         payload = {"eventType": "Download", "movie": {"title": "Film"}, "movieFile": {"path": "/movies/Film.mkv"}}
-        with patch.object(wh, "_schedule_webhook_job", return_value=False):
+        with patch.object(wh, "schedule_webhook_job", return_value=False):
             resp = client.post("/api/webhooks/radarr", json=payload, headers=_auth_headers())
 
         assert resp.status_code == 200
         assert "already started one" in resp.get_json()["message"]
-        assert not any(e["status"] == "ignored_no_path" for e in wh.webhook_history)
+        assert not any(e["status"] == "ignored_no_path" for e in webhook_history.webhook_history)
 
     def test_payload_without_path_is_reported_as_missing_path(self, client):
-        import media_preview_generator.web.webhooks as wh
+        from media_preview_generator.web import webhook_history
 
         resp = client.post(
             "/api/webhooks/radarr",
@@ -2036,24 +2055,25 @@ class TestUntrustedInputHandling:
         assert resp.status_code == 200
         assert resp.get_json()["success"] is True
         assert "no file path" in resp.get_json()["message"]
-        assert any(e["status"] == "ignored_no_path" for e in wh.webhook_history)
+        assert any(e["status"] == "ignored_no_path" for e in webhook_history.webhook_history)
 
 
-@patch("media_preview_generator.web.webhooks.threading.Timer")
+@patch("threading.Timer")
 @patch("media_preview_generator.web.routes.start_job_async")
 def test_batch_timer_does_not_dispatch_while_shutting_down(mock_start_job, mock_timer_cls, app):
     """A stop in progress dispatches nothing: the job stays PENDING and the next start revives it."""
-    from media_preview_generator.web import webhooks as wh
-    from media_preview_generator.web.jobs import JobStatus, get_job_manager
+    from media_preview_generator.web import webhook_batching
+    from media_preview_generator.web.job_models import JobStatus
+    from media_preview_generator.web.jobs import get_job_manager
 
     mock_timer_cls.return_value = MagicMock(daemon=True)
-    wh._schedule_webhook_job("radarr", "Movie A", "/movies/A.mkv")
-    key = wh._debounce_key("radarr")
-    job_id = wh._pending_batches[key]["job_id"]
+    webhook_batching.schedule_webhook_job("radarr", "Movie A", "/movies/A.mkv")
+    key = webhook_batching._debounce_key("radarr")
+    job_id = webhook_batching._pending_batches[key]["job_id"]
 
-    with patch.object(wh, "is_shutting_down", return_value=True):
-        wh._execute_webhook_job(key)
+    with patch.object(webhook_batching, "is_shutting_down", return_value=True):
+        webhook_batching._execute_webhook_job(key)
 
     mock_start_job.assert_not_called()
     assert get_job_manager().get_job(job_id).status is JobStatus.PENDING
-    assert key in wh._pending_batches
+    assert key in webhook_batching._pending_batches

@@ -5,7 +5,8 @@ from __future__ import annotations
 import pytest
 
 from media_preview_generator.jobs.orchestrator import merge_chain_publishers_best_per_path
-from media_preview_generator.web.jobs import JobManager, JobStatus
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import JobManager
 from media_preview_generator.web.routes.job_runner import _chapter_completion_warning
 
 

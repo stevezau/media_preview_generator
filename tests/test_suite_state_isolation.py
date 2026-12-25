@@ -29,7 +29,14 @@ from media_preview_generator.inspector import lookups
 from media_preview_generator.library_health import store as health_store
 from media_preview_generator.markers import store as marker_store
 from media_preview_generator.servers import plex_scheduled_jobs
-from media_preview_generator.web import jobs, notifications, scheduler, settings_manager, webhooks
+from media_preview_generator.web import (
+    jobs,
+    notifications,
+    scheduler,
+    settings_manager,
+    webhook_batching,
+    webhook_history,
+)
 from media_preview_generator.web.routes import _helpers
 
 left_behind = {}
@@ -40,11 +47,11 @@ TABLES = [
     plex_client._partial_scan_sent_at,
     plex_scheduled_jobs._cache,
     lookups._silent,
-    webhooks._pending_timers,
-    webhooks._pending_batches,
-    webhooks._recent_dispatches,
-    webhooks._import_file_events,
-    webhooks.webhook_history,
+    webhook_batching._pending_timers,
+    webhook_batching._pending_batches,
+    webhook_batching._recent_dispatches,
+    webhook_batching._import_file_events,
+    webhook_history.webhook_history,
     notifications._SESSION_DISMISSED,
 ]
 
@@ -75,7 +82,7 @@ def test_first_leaves_everything_behind(tmp_path, monkeypatch):
     left_behind["timer"].start()
     for table in TABLES:
         if isinstance(table, dict):
-            table["left"] = left_behind["timer"] if table is webhooks._pending_timers else time.monotonic()
+            table["left"] = left_behind["timer"] if table is webhook_batching._pending_timers else time.monotonic()
         elif isinstance(table, set):
             table.add("left")
         else:

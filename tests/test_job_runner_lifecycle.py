@@ -16,7 +16,8 @@ from loguru import logger
 
 from media_preview_generator.web.app import create_app, run_scheduled_job
 from media_preview_generator.web.job_gate import reset_job_gate
-from media_preview_generator.web.jobs import JobStatus, get_job_manager
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.routes import job_runner
 from media_preview_generator.web.routes.job_runner import start_job_async
 from media_preview_generator.web.settings_manager import get_settings_manager

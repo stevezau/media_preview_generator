@@ -216,7 +216,8 @@ def _reset_webhook_and_notification_state() -> None:
     """Drop webhook debounce timers, dedup history and session-dismissed notifications, as ``/api/__test/reset``
     does."""
     from media_preview_generator.web.notifications import reset_session
-    from media_preview_generator.web.webhooks import history_lock, reset_webhook_debounce, webhook_history
+    from media_preview_generator.web.webhook_batching import reset_webhook_debounce
+    from media_preview_generator.web.webhook_history import history_lock, webhook_history
 
     reset_webhook_debounce()
     with history_lock:

@@ -18,7 +18,8 @@ from media_preview_generator.web.job_details import (
     job_library_scope,
     scope_library_names,
 )
-from media_preview_generator.web.jobs import Job, JobManager, JobProgress
+from media_preview_generator.web.job_models import Job, JobProgress
+from media_preview_generator.web.jobs import JobManager
 
 SHARED_FLASK_APP = "api_token"
 
@@ -560,7 +561,8 @@ class TestCompiledLibraryScope:
 
 class TestActiveJobsFilter:
     def test_active_preserves_running_paused_and_retry_heads_with_history_accessible(self, app, auth_headers):
-        from media_preview_generator.web.jobs import JobStatus, get_job_manager
+        from media_preview_generator.web.job_models import JobStatus
+        from media_preview_generator.web.jobs import get_job_manager
 
         manager = get_job_manager()
         active = []
@@ -594,7 +596,8 @@ class TestActiveJobsFilter:
         assert {row["id"] for row in body["jobs"]} == {entry.id for entry in [*active, child]}
 
     def test_active_filter_precedes_pagination_and_combines_with_kind(self, app, auth_headers):
-        from media_preview_generator.web.jobs import JobStatus, get_job_manager
+        from media_preview_generator.web.job_models import JobStatus
+        from media_preview_generator.web.jobs import get_job_manager
 
         manager = get_job_manager()
         for _ in range(4):

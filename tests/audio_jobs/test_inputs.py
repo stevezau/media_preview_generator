@@ -11,7 +11,8 @@ import pytest
 
 from media_preview_generator.audio_jobs import inputs
 from media_preview_generator.loudness import job
-from media_preview_generator.web.jobs import RETRY_STATE_CONFIG_KEYS, JobManager, JobStatus
+from media_preview_generator.web.job_models import RETRY_STATE_CONFIG_KEYS, JobStatus
+from media_preview_generator.web.jobs import JobManager
 from tests.loudness.conftest import Lifecycle, lifecycle  # noqa: F401 - fixture
 
 

@@ -23,7 +23,7 @@ from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.scan_filters import ScanFilters
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
-from media_preview_generator.web.jobs import JobStatus
+from media_preview_generator.web.job_models import JobStatus
 from media_preview_generator.web.routes import _helpers
 from media_preview_generator.web.routes import job_runner as preview_runner
 from tests.helpers.pools import counted_pool
@@ -448,7 +448,7 @@ class TestRun:
         ids=["pause-all", "schedule-stop-time", "job-paused-by-hand", "both", "running"],
     )
     def test_what_freezes_a_running_files_ffmpeg(self, env, all_paused, job_paused, by_schedule, frozen):
-        from media_preview_generator.web.jobs import PAUSED_BY_SCHEDULE
+        from media_preview_generator.web.job_models import PAUSED_BY_SCHEDULE
 
         self._run()
         freeze_check = env.ctx.freeze_check
@@ -954,7 +954,7 @@ class TestRun:
         env.jm.complete_job.assert_not_called()
 
     def test_a_job_with_a_follows_label_never_waits_for_the_job_it_names(self, env, monkeypatch):
-        from media_preview_generator.web.jobs import JobStatus
+        from media_preview_generator.web.job_models import JobStatus
 
         env.job.config = {"follows_job_id": "prev-1"}
         preview = MagicMock(status=JobStatus.RUNNING, progress=SimpleNamespace(retry_eta=None))
@@ -1626,7 +1626,8 @@ class TestRestart:
     @pytest.mark.parametrize("kind", [JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS])
     @pytest.mark.parametrize("by_schedule", [False, True], ids=["by-hand", "by-stop-time"])
     def test_requeue_after_restart_keeps_each_kinds_owned_pause(self, tmp_path, kind, by_schedule):
-        from media_preview_generator.web.jobs import JobManager, JobStatus
+        from media_preview_generator.web.job_models import JobStatus
+        from media_preview_generator.web.jobs import JobManager
 
         config_dir = str(tmp_path)
         before = JobManager(config_dir=config_dir)
@@ -1646,7 +1647,8 @@ class TestRestart:
 
     def test_a_job_its_stop_time_paused_is_held_paused_as_the_stop_times_after_a_restart(self, tmp_path, monkeypatch):
         # Real JobManager: the revived job is loaded paused, and the hold's stop-time pause must still take.
-        from media_preview_generator.web.jobs import JobManager, JobStatus
+        from media_preview_generator.web.job_models import JobStatus
+        from media_preview_generator.web.jobs import JobManager
 
         before = JobManager(config_dir=str(tmp_path))
         job = before.create_job(library_name="Backfill", kind=JOB_KIND_INTRO_CREDITS, config={"libraries": []})
@@ -1670,6 +1672,7 @@ class TestRestart:
 
     def test_startup_revival_runs_each_intro_credits_job_once_and_creates_no_jobs(self, tmp_path, monkeypatch):
         from media_preview_generator.web import app as app_mod
+        from media_preview_generator.web import webhook_batching
         from media_preview_generator.web.jobs import JobManager
 
         config_dir = str(tmp_path)
@@ -1702,10 +1705,9 @@ class TestRestart:
         sm.get.side_effect = lambda key, default=None: default
         # webhooks is first imported lazily inside this run; importing it now stops its module-level
         # ``get_settings_manager`` binding the stub for the rest of the session (later webhook tests got 401s).
-        from media_preview_generator.web import webhooks
 
         monkeypatch.setattr("media_preview_generator.web.settings_manager.get_settings_manager", lambda *a: sm)
-        monkeypatch.setattr(webhooks, "get_settings_manager", lambda *a: sm)
+        monkeypatch.setattr(webhook_batching, "get_settings_manager", lambda *a: sm)
         runs = []
         started = []
 
@@ -3355,7 +3357,7 @@ class TestLeftoverJobsAfterRestart:
         self, tmp_path, monkeypatch, auto_requeue, age_hours
     ):
         from media_preview_generator.markers import triggers
-        from media_preview_generator.web.jobs import JobStatus
+        from media_preview_generator.web.job_models import JobStatus
         from media_preview_generator.web.scheduler import _start_scheduled_intro_credits_job
 
         after, sm, start, (scheduled_id, follow_up_id, preview_id) = self._boot(
@@ -3392,7 +3394,7 @@ class TestLeftoverJobsAfterRestart:
         assert new_follow_up is not None
 
     def test_revived_jobs_are_not_failed(self, tmp_path, monkeypatch):
-        from media_preview_generator.web.jobs import JobStatus
+        from media_preview_generator.web.job_models import JobStatus
 
         after, _sm, start, (scheduled_id, follow_up_id, preview_id) = self._boot(
             tmp_path, monkeypatch, auto_requeue=True, age_hours=0
@@ -3405,7 +3407,7 @@ class TestStartAsync:
     @pytest.fixture(autouse=True)
     def existing_job(self, monkeypatch):
         jm = MagicMock()
-        from media_preview_generator.web.jobs import Job
+        from media_preview_generator.web.job_models import Job
 
         jm.get_job.side_effect = lambda job_id: Job(id=job_id, kind=JOB_KIND_INTRO_CREDITS)
         monkeypatch.setattr(job_runner, "get_job_manager", lambda: jm)
@@ -3482,7 +3484,8 @@ class TestStartAsync:
             jm.merge_job_config.assert_called_once_with("start-5", updated)
 
     def test_a_key_another_thread_writes_while_the_overrides_merge_is_kept(self, tmp_path, monkeypatch):
-        from media_preview_generator.web.jobs import PAUSED_BY_SCHEDULE, JobManager
+        from media_preview_generator.web.job_models import PAUSED_BY_SCHEDULE
+        from media_preview_generator.web.jobs import JobManager
 
         jm = JobManager(config_dir=str(tmp_path))
         job = jm.create_job(library_name="A", kind=JOB_KIND_INTRO_CREDITS, config={"libraries": [], "force": False})

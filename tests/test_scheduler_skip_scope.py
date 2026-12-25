@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.web import scheduler
-from media_preview_generator.web.jobs import JobStatus
+from media_preview_generator.web.job_models import JobStatus
 
 _INTRO = {"source": "manual"}
 _TWO_SERVERS = [{"server_id": "plex-1", "library_id": "1"}, {"server_id": "plex-2", "library_id": "2"}]

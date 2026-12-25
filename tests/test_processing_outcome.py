@@ -15,7 +15,8 @@ import pytest
 
 from media_preview_generator.jobs.worker import Worker
 from media_preview_generator.processing.generator import ProcessingResult
-from media_preview_generator.web.jobs import JobManager, JobProgress
+from media_preview_generator.web.job_models import JobProgress
+from media_preview_generator.web.jobs import JobManager
 from tests.conftest import _ms, _pi
 
 

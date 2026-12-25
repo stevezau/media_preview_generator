@@ -589,7 +589,7 @@ def _dispatch_processable_items(
     """
     import uuid
 
-    from ..web.jobs import PRIORITY_NORMAL
+    from ..job_kinds import PRIORITY_NORMAL
     from .dispatcher import get_or_create_dispatcher
 
     empty = {r.value: 0 for r in ProcessingResult}

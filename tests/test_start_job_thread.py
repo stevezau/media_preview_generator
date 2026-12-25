@@ -10,7 +10,8 @@ from media_preview_generator.audio_jobs.runner import start_kind_job_async
 from media_preview_generator.jobs import admission
 from media_preview_generator.loudness.job import LOUDNESS_KIND
 from media_preview_generator.markers.job_runner import start_intro_credits_job_async
-from media_preview_generator.web.jobs import JobStatus, get_job_manager
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.routes.job_runner import start_job_async
 
 STARTS = {

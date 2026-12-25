@@ -11,7 +11,7 @@ from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.loudness import job as loudness_job
 from media_preview_generator.markers import job_runner as markers_runner
 from media_preview_generator.markers import triggers
-from media_preview_generator.web import jobs
+from media_preview_generator.web import job_models, jobs
 
 
 @pytest.fixture
@@ -36,7 +36,7 @@ def _start_that_checks_the_manager_lock(jm: jobs.JobManager) -> MagicMock:
     return MagicMock(side_effect=start)
 
 
-def _retries(jm: jobs.JobManager, head_id: str) -> list[jobs.Job]:
+def _retries(jm: jobs.JobManager, head_id: str) -> list[job_models.Job]:
     return [
         job
         for job in jm.get_all_jobs()
@@ -73,7 +73,7 @@ def test_audio_retry_that_cant_be_started_is_failed_and_reported(manager, settin
         audio_runner._queue_retry(head, dict(head.config), ["/m/a.mkv"], {}, spec=loudness_job.LOUDNESS_KIND)
 
     (retry,) = _retries(manager, head.id)
-    assert retry.status is jobs.JobStatus.FAILED
+    assert retry.status is job_models.JobStatus.FAILED
     assert "no threads" in retry.error
     assert not manager.get_job(head.id).config.get("is_retry_chain"), "the head was told a retry is coming"
 

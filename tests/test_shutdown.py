@@ -17,7 +17,8 @@ from media_preview_generator.jobs.file_results import notify_file_result, set_fi
 from media_preview_generator.jobs.worker import Worker
 from media_preview_generator.processing.generator import ProcessingResult, record_failure
 from media_preview_generator.web.app import create_app
-from media_preview_generator.web.jobs import JobManager, JobStatus
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import JobManager
 from tests.conftest import _ms, _pi
 from tests.helpers.waiting import wait_for
 

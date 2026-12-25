@@ -6,7 +6,8 @@ from media_preview_generator.job_kinds import (
     JOB_KIND_PREVIEWS,
     parse_job_kind,
 )
-from media_preview_generator.web.jobs import JobManager, JobStorage
+from media_preview_generator.web.job_storage import JobStorage
+from media_preview_generator.web.jobs import JobManager
 
 
 def test_parse_job_kind_defaults_to_previews():

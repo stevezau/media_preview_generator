@@ -14,7 +14,7 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.web import scheduler as sched_mod
-from media_preview_generator.web.jobs import JobStatus
+from media_preview_generator.web.job_models import JobStatus
 from media_preview_generator.web.scheduler import ScheduleManager, ScheduleSaveError, execute_scheduled_job
 
 UNREADABLE = [b"{not valid json", b'{"schedules": null}', b'{"schedules": []}', b"[]", b"\xff\xfe\x00garbage"]

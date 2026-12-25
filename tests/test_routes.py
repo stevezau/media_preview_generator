@@ -1283,7 +1283,8 @@ class TestJobsAPI:
 
         The idle rows count from 1, as the dispatcher's slots do, so the cards don't change key when real rows arrive.
         """
-        from media_preview_generator.web.jobs import Job, JobStatus, get_job_manager
+        from media_preview_generator.web.job_models import Job, JobStatus
+        from media_preview_generator.web.jobs import get_job_manager
 
         _save_test_worker_group(count=3)
 
@@ -3697,7 +3698,8 @@ class TestReprocessJob:
         """A Re-run of a retry-chain head must be able to complete: with ``is_retry_chain`` copied onto it,
         ``complete_job`` would leave it running for good (issue #242).
         """
-        from media_preview_generator.web.jobs import JobStatus, get_job_manager
+        from media_preview_generator.web.job_models import JobStatus
+        from media_preview_generator.web.jobs import get_job_manager
 
         old_id = make_job(library_name="The Neighborhood").id
 
@@ -6510,15 +6512,15 @@ class TestBackupRestore:
         events, and the next webhook must add to them, not write the replaced ones back."""
         from collections import deque
 
-        from media_preview_generator.web import webhooks
+        from media_preview_generator.web import webhook_history
 
-        monkeypatch.setattr(webhooks, "webhook_history", deque(maxlen=webhooks._HISTORY_MAX))
-        webhooks.add_history_entry(source="sonarr", event_type="Download", title="Kept", status="queued")
-        live = str(webhooks._history_file_path())
+        monkeypatch.setattr(webhook_history, "webhook_history", deque(maxlen=webhook_history._HISTORY_MAX))
+        webhook_history.add_history_entry(source="sonarr", event_type="Download", title="Kept", status="queued")
+        live = str(webhook_history._history_file_path())
         backup = "webhook_history.json.20260101-100000.bak"
         with open(live) as src, open(os.path.join(os.path.dirname(live), backup), "w") as dst:
             dst.write(src.read())
-        webhooks.add_history_entry(source="sonarr", event_type="Download", title="Oops", status="queued")
+        webhook_history.add_history_entry(source="sonarr", event_type="Download", title="Oops", status="queued")
 
         resp = client.post(
             "/api/settings/backups/restore",
@@ -6529,7 +6531,7 @@ class TestBackupRestore:
         assert resp.status_code == 200, resp.get_json()
         events = client.get("/api/webhooks/history", headers=_api_headers()).get_json()["events"]
         assert [e["title"] for e in events] == ["Kept"]
-        webhooks.add_history_entry(source="sonarr", event_type="Download", title="Next", status="queued")
+        webhook_history.add_history_entry(source="sonarr", event_type="Download", title="Next", status="queued")
         with open(live) as f:
             assert [e["title"] for e in json.load(f)] == ["Kept", "Next"]
 
@@ -7239,11 +7241,11 @@ class TestBackupRestore:
         over it, and the restore answered that it was restored."""
         from collections import deque
 
-        from media_preview_generator.web import webhooks
+        from media_preview_generator.web import webhook_history
 
-        monkeypatch.setattr(webhooks, "webhook_history", deque(maxlen=webhooks._HISTORY_MAX))
-        webhooks.add_history_entry(source="sonarr", event_type="Download", title="Kept", status="queued")
-        live = str(webhooks._history_file_path())
+        monkeypatch.setattr(webhook_history, "webhook_history", deque(maxlen=webhook_history._HISTORY_MAX))
+        webhook_history.add_history_entry(source="sonarr", event_type="Download", title="Kept", status="queued")
+        live = str(webhook_history._history_file_path())
         with open(live) as f:
             before = f.read()
         backup = "webhook_history.json.20260101-100000.bak"
@@ -7486,7 +7488,8 @@ class TestQueueDiscoveryContracts:
         assert stats["running"] == 2 and stats["completed"] == 1
 
     def test_worker_api_uses_actual_job_identity_and_live_pause_without_another_callback(self, client):
-        from media_preview_generator.web.jobs import WorkerStatus, get_job_manager
+        from media_preview_generator.web.job_models import WorkerStatus
+        from media_preview_generator.web.jobs import get_job_manager
 
         manager = get_job_manager()
         preview = manager.create_job(library_name="Movies", kind="previews")

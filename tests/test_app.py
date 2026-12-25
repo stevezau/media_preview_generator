@@ -25,7 +25,7 @@ from media_preview_generator.web.app import (
     run_scheduled_job,
     validate_timezone_setting,
 )
-from media_preview_generator.web.jobs import Job, JobStatus
+from media_preview_generator.web.job_models import Job, JobStatus
 from tests.helpers.plex_tv import FakeAccount
 
 _REAL_PREWARM = _app_module._prewarm_caches
@@ -150,7 +150,8 @@ class TestRunScheduledJob:
     """Test module-level scheduled job callback."""
 
     def test_a_scheduled_job_that_cannot_start_is_failed(self, shared_job_manager_dir):
-        from media_preview_generator.web.jobs import JobStatus, get_job_manager
+        from media_preview_generator.web.job_models import JobStatus
+        from media_preview_generator.web.jobs import get_job_manager
 
         with patch(
             "media_preview_generator.web.routes.start_job_async", side_effect=RuntimeError("can't start new thread")
@@ -229,7 +230,8 @@ class TestRunScheduledJob:
             os.environ,
             {"CONFIG_DIR": config_dir, "WEB_AUTH_TOKEN": "test-token-12345678"},
         ):
-            from media_preview_generator.web.jobs import PRIORITY_NORMAL, get_job_manager
+            from media_preview_generator.job_kinds import PRIORITY_NORMAL
+            from media_preview_generator.web.jobs import get_job_manager
 
             app = create_app(config_dir=config_dir)
             with app.app_context():

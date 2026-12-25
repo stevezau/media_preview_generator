@@ -29,7 +29,8 @@ from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.plex_db import errors
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
-from media_preview_generator.web.jobs import JobManager, JobStatus, is_user_visible_job
+from media_preview_generator.web.job_models import JobStatus, is_user_visible_job
+from media_preview_generator.web.jobs import JobManager
 from media_preview_generator.web.routes import job_runner as preview_runner
 from media_preview_generator.web.settings_manager import get_settings_manager
 from media_preview_generator.worker_groups import groups_from_legacy

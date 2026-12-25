@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import pytest
 
-from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
+from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, PRIORITY_HIGH
 from media_preview_generator.markers import triggers
 from media_preview_generator.markers.outcomes import ServerStatus
-from media_preview_generator.web.jobs import PRIORITY_HIGH, get_job_manager
+from media_preview_generator.web.jobs import get_job_manager
 from tests.markers.fakes import publish_row as _row
 from tests.markers.fakes import save_markers as _save
 

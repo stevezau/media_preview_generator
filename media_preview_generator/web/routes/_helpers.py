@@ -18,7 +18,7 @@ from loguru import logger
 from ...gpu.ffmpeg_capabilities import FFmpegNoAnswerError, no_answer_wait_s
 from ...utils import log_failure as log_failure  # the route modules import it from here
 from ...utils import redact_secrets
-from ..jobs import PRIORITY_FROM_LABEL, PRIORITY_LABELS
+from ..job_models import PRIORITY_FROM_LABEL, PRIORITY_LABELS
 from ..sign_in_limits import limit_failed_sign_ins as limit_failed_sign_ins  # the route modules import
 from ..sign_in_limits import limiter as limiter  # these from here
 from ..sign_in_limits import note_failed_sign_in as note_failed_sign_in
@@ -143,7 +143,7 @@ def read_json_object(*, may_be_empty: bool = False, needs: str = "") -> dict:
 def read_priority(data: dict, default: int) -> int:
     """The body's ``priority`` (1, 2, 3, high, normal or low); a JSON 400 for anything else.
 
-    ``web.jobs.parse_priority`` reads stored values and falls back to Normal; a caller asking for a priority that
+    ``web.job_models.parse_priority`` reads stored values and falls back to Normal; a caller asking for a priority that
     doesn't exist has to hear about it.
 
     Args:

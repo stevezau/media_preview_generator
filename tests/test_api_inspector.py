@@ -475,7 +475,8 @@ def test_file_shows_the_pending_job_started_for_it(authed_client, servers, film)
 
 
 def test_file_prefers_the_running_job_working_on_it(authed_client, servers, film):
-    from media_preview_generator.web.jobs import JobStatus, get_job_manager
+    from media_preview_generator.web.job_models import JobStatus
+    from media_preview_generator.web.jobs import get_job_manager
 
     manager = get_job_manager()
     manager.create_job(library_name="Queued", config={"file_paths": [film]})

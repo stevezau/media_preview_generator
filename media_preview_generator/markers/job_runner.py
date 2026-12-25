@@ -38,16 +38,9 @@ from ..servers.base import ServerConfig
 from ..shutdown import is_shutting_down
 from ..utils import log_swallowed, parse_utc, redact_secrets, redacted_traceback
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
-from ..web.jobs import (
-    PAUSED_BY_SCHEDULE,
-    RUNNER_STATE_CONFIG_KEYS,
-    TERMINAL_STATUSES,
-    JobLogSink,
-    JobStatus,
-    WorkerStatus,
-    get_job_manager,
-    wait_for_job_log,
-)
+from ..web.job_logs import JobLogSink, wait_for_job_log
+from ..web.job_models import PAUSED_BY_SCHEDULE, RUNNER_STATE_CONFIG_KEYS, TERMINAL_STATUSES, JobStatus, WorkerStatus
+from ..web.jobs import get_job_manager
 from ..web.routes.job_runner import (
     build_selected_gpus,
     fit_pool_to_settings,

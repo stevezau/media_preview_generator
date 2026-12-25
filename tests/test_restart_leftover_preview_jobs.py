@@ -12,7 +12,8 @@ import os
 from datetime import UTC, datetime, timedelta
 
 import media_preview_generator.web.jobs as jobs_mod
-from media_preview_generator.web.jobs import JobManager, JobStatus
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import JobManager
 from tests.helpers.restart import boot_requeue, resume_all
 
 

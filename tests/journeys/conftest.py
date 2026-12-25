@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.web import webhooks as wh
+from media_preview_generator.web import webhook_batching
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.routes import job_runner
 from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
@@ -132,10 +132,10 @@ def delay_flow(plex_emby_app) -> Iterator[SimpleNamespace]:
     settings.set("webhook_delay", 300)
     with (
         plex_emby_app.app_context(),
-        patch.object(wh, "datetime", Clock),
+        patch.object(webhook_batching, "datetime", Clock),
         patch.object(job_runner, "datetime", Clock),
-        patch.object(wh, "threading", SimpleNamespace(Timer=make_timer)),
-        patch.object(wh, "_kick_early_scan") as scans,
+        patch.object(webhook_batching, "threading", SimpleNamespace(Timer=make_timer)),
+        patch.object(webhook_batching, "_kick_early_scan") as scans,
         patch("media_preview_generator.web.routes.start_job_async", side_effect=job_runner.start_job_async) as start,
         patch(
             "media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}
@@ -150,4 +150,4 @@ def delay_flow(plex_emby_app) -> Iterator[SimpleNamespace]:
             start=start,
             settings=settings,
         )
-        wh.reset_webhook_debounce()
+        webhook_batching.reset_webhook_debounce()

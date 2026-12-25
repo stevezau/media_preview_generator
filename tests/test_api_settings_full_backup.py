@@ -170,11 +170,11 @@ class TestRestore:
     def test_restore_replaces_and_reloads_each_file(self, post, config_dir, monkeypatch, name):
         from collections import deque
 
-        from media_preview_generator.web import webhooks
+        from media_preview_generator.web import webhook_history
         from media_preview_generator.web.scheduler import get_schedule_manager
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        monkeypatch.setattr(webhooks, "webhook_history", deque(maxlen=webhooks._HISTORY_MAX))
+        monkeypatch.setattr(webhook_history, "webhook_history", deque(maxlen=webhook_history._HISTORY_MAX))
         schedule = {"id": "s1", "name": "Restored", "enabled": False, "trigger_type": "interval", "trigger_value": "60"}
         history = [{"timestamp": "2026-01-01T00:00:00+00:00", "source": "sonarr", "title": "Restored"}]
         contents = {
@@ -203,7 +203,7 @@ class TestRestore:
         if name == "schedules.json":
             assert [s["name"] for s in get_schedule_manager().get_all_schedules()] == ["Restored"]
         if name == "webhook_history.json":
-            assert list(webhooks.webhook_history) == history
+            assert list(webhook_history.webhook_history) == history
 
     def test_every_file_a_backup_can_hold_is_put_back_in_order(self, post):
         entries = {name: _backup_entries()[name] for name in reversed(config_backup.FULL_BACKUP_JSON_FILES)}

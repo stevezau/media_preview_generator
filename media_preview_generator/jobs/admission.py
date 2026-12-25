@@ -13,7 +13,8 @@ from ..job_kinds import JOB_KIND_PREVIEWS
 from ..utils import parse_utc
 
 if TYPE_CHECKING:
-    from ..web.jobs import Job, JobManager
+    from ..web.job_models import Job
+    from ..web.jobs import JobManager
 
 # Jobs that have a runner thread, so a resume or auto-resume during a long library scan doesn't start a second one.
 _inflight_jobs: set[str] = set()
@@ -26,7 +27,7 @@ def _future(raw: object) -> bool:
 
 
 def _policy(manager: JobManager, job_id: str, preflight_complete: bool) -> tuple[int, bool] | None:
-    from ..web.jobs import JobStatus
+    from ..web.job_models import JobStatus
     from ..web.settings_manager import get_settings_manager
 
     job = manager.get_job(job_id)
@@ -58,7 +59,7 @@ def _policy(manager: JobManager, job_id: str, preflight_complete: bool) -> tuple
 def prepare_admissions(manager: JobManager, jobs: Iterable[Job]) -> None:
     """Register the whole recovered batch before any of its threads can race."""
     from ..web.job_gate import get_job_gate
-    from ..web.jobs import JobStatus
+    from ..web.job_models import JobStatus
 
     gate = get_job_gate()
     for job in jobs:
@@ -123,7 +124,7 @@ def start_job_thread(
     Raises:
         BaseException: The place in the start order or the thread couldn't be taken; nothing stays claimed.
     """
-    from ..web.jobs import TERMINAL_STATUSES
+    from ..web.job_models import TERMINAL_STATUSES
 
     with _inflight_lock:
         if job_id in _inflight_jobs:

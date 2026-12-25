@@ -12,10 +12,9 @@ from typing import TYPE_CHECKING, Any, cast, overload
 from loguru import logger
 
 from ..config import Config
-from ..job_kinds import JOB_KIND_PREVIEWS, KindHandlers
+from ..job_kinds import JOB_KIND_PREVIEWS, PRIORITY_NORMAL, KindHandlers
 from ..nodes.executor import NodeRequeue
 from ..utils import JOB_LOG_SKIP
-from ..web.jobs import PRIORITY_NORMAL
 from .dispatch_checks import CheckMixin
 from .dispatch_claim import ClaimMixin
 from .dispatch_progress import ProgressMixin

@@ -108,7 +108,7 @@ def test_real_preview_runner_waits_only_remaining_time_and_persists_deadline(
 
 @pytest.mark.parametrize("action", ["cancel", "fire-now", "pause"])
 def test_retry_countdown_preserves_cancel_fire_now_and_global_pause(job_runner_app, monkeypatch, action):
-    from media_preview_generator.web.jobs import JobStatus
+    from media_preview_generator.web.job_models import JobStatus
     from media_preview_generator.web.settings_manager import get_settings_manager
 
     manager = get_job_manager()
@@ -218,7 +218,7 @@ def test_a_pause_that_moves_the_retry_moves_the_visible_jobs_countdown(job_runne
 
 def test_a_due_retry_waiting_to_start_says_so_on_the_visible_job(job_runner_app, monkeypatch):
     from media_preview_generator.web.job_gate import format_wait_message, get_job_gate
-    from media_preview_generator.web.jobs import JobStatus
+    from media_preview_generator.web.job_models import JobStatus
 
     manager = get_job_manager()
     head, entry = _waiting_chain(manager, NOW - timedelta(seconds=1))

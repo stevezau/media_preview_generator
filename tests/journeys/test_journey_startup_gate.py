@@ -180,7 +180,8 @@ class TestStartupGate:
         — by the time its acquire() is called, the slots are already gone and it enters the "Queued:" state
         deterministically.
         """
-        from media_preview_generator.web.jobs import JobStatus, get_job_manager
+        from media_preview_generator.web.job_models import JobStatus
+        from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.routes.job_runner import start_job_async
 
         _set_slots(monkeypatch, 2)
@@ -257,7 +258,8 @@ class TestStartupGate:
         as waiters. After hog releases, admission order must be 1 → 2 → 3
         (NOT FIFO). This is the "Sonarr webhook jumps the scheduled
         full-scan" behaviour the plan explicitly called out."""
-        from media_preview_generator.web.jobs import PRIORITY_NORMAL, get_job_manager
+        from media_preview_generator.job_kinds import PRIORITY_NORMAL
+        from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.routes.job_runner import start_job_async
 
         PRIORITY_HIGH = 1
@@ -323,7 +325,8 @@ class TestStartupGate:
         """Jobs of one priority are admitted oldest first: the gate queues by ``(created_at, job_id)`` within a
         priority. The test above covers distinct priorities.
         """
-        from media_preview_generator.web.jobs import PRIORITY_NORMAL, get_job_manager
+        from media_preview_generator.job_kinds import PRIORITY_NORMAL
+        from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.routes.job_runner import start_job_async
 
         _set_slots(monkeypatch, 1)
@@ -370,7 +373,8 @@ class TestStartupGate:
         """A cancel request for a job queued at the gate makes its runner end it, without taking or freeing a slot,
         and the job queued behind it is the next one admitted."""
         from media_preview_generator.web.job_gate import get_job_gate
-        from media_preview_generator.web.jobs import JobStatus, get_job_manager
+        from media_preview_generator.web.job_models import JobStatus
+        from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.routes.job_runner import start_job_async
 
         _set_slots(monkeypatch, 1)
@@ -434,7 +438,8 @@ class TestStartupGate:
         """An exception in run_processing fails the job and gives the slot back. Without the release in the runner's
         ``finally``, one crashed job would wedge the cap for good."""
         from media_preview_generator.web.job_gate import get_job_gate
-        from media_preview_generator.web.jobs import JobStatus, get_job_manager
+        from media_preview_generator.web.job_models import JobStatus
+        from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.routes.job_runner import start_job_async
 
         _set_slots(monkeypatch, 1)

@@ -7,7 +7,7 @@ import pytest
 
 from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.loudness import job
-from media_preview_generator.web.jobs import JobStatus
+from media_preview_generator.web.job_models import JobStatus
 from tests.loudness.conftest import Lifecycle, lifecycle  # noqa: F401 - fixture
 
 

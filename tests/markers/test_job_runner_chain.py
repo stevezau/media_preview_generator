@@ -19,7 +19,8 @@ from media_preview_generator.markers.models import MarkerType
 from media_preview_generator.markers.outcomes import FILE_BUSY, NOT_IN_LIBRARY, PLEX_DB_BUSY, PLEX_PASS_UNKNOWN
 from media_preview_generator.markers.source_counts import DecidedByTally
 from media_preview_generator.processing.types import ProcessableItem
-from media_preview_generator.web.jobs import JobManager, JobStatus
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import JobManager
 
 # The fixture replaces the module's starter, which its retries are started with.
 START_JOB = job_runner.start_intro_credits_job_async
@@ -298,7 +299,7 @@ class TestHowAChainEnds:
 
     def test_running_the_job_again_inherits_nothing_of_its_chain(self, world):
         from media_preview_generator.markers.job_results import CHAIN_BASELINE
-        from media_preview_generator.web.jobs import RETRY_STATE_CONFIG_KEYS
+        from media_preview_generator.web.job_models import RETRY_STATE_CONFIG_KEYS
 
         world.files = {"/m/a.mkv": WRITTEN, "/m/b.mkv": NOT_INDEXED}
         head = world.run(world.job(world.files))

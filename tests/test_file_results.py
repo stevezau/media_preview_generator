@@ -85,7 +85,7 @@ class TestFileResultRecording:
         """
         import time
 
-        import media_preview_generator.web.jobs as jobs_mod
+        from media_preview_generator.web import job_models
 
         class FixedClock(datetime):
             @classmethod
@@ -100,7 +100,7 @@ class TestFileResultRecording:
                 jm = JobManager(config_dir=config_dir)
                 job = jm.create_job(library_name="Test")
                 patched.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 1)
-                with patch.object(jobs_mod, "datetime", FixedClock):
+                with patch.object(job_models, "datetime", FixedClock):
                     jm.record_file_result(job.id, "/media/a.mkv", "generated")
                     jm.record_file_result(job.id, "/media/b.mkv", "generated")
                     jm.add_log(job.id, "INFO - x")

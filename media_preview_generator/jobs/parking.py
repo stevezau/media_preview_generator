@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from ..web.jobs import JobStatus
+from ..web.job_models import JobStatus
 from .checkpoints import delete_checkpoint, write_checkpoint
 from .group_runtime import capacity_wait_message, refresh_worker_groups
 

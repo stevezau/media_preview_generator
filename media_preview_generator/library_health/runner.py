@@ -508,8 +508,9 @@ def start_files_job(
         title: What the jobs are for; each job's name is this and its number of files.
         catch_up_library_id: The library a catch-up is for, so :func:`catch_up_in_progress` finds its jobs.
     """
+    from ..job_kinds import PRIORITY_LOW
     from ..web.job_start import failed_unless_started
-    from ..web.jobs import PRIORITY_LOW, get_job_manager
+    from ..web.jobs import get_job_manager
     from ..web.routes.job_runner import start_job_async
 
     jobs: list[dict[str, str]] = []
@@ -545,7 +546,8 @@ def start_files_job(
 
 def catch_up_in_progress(cfg: ServerConfig, library_id: str) -> bool:
     """Whether an earlier catch-up job for this server's library is still queued or running."""
-    from ..web.jobs import JobStatus, get_job_manager
+    from ..web.job_models import JobStatus
+    from ..web.jobs import get_job_manager
 
     return any(
         job.server_id == cfg.id

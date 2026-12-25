@@ -13,7 +13,8 @@ from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_P
 from media_preview_generator.loudness import job as loudness_job
 from media_preview_generator.markers import triggers
 from media_preview_generator.voice import job as voice_job
-from media_preview_generator.web.jobs import JobManager, JobStatus
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import JobManager
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.markers.fakes import server_entry
 

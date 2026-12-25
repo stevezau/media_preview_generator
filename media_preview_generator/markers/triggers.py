@@ -11,7 +11,14 @@ from typing import Any, cast
 
 from loguru import logger
 
-from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LABELS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE
+from ..job_kinds import (
+    JOB_KIND_INTRO_CREDITS,
+    JOB_KIND_LABELS,
+    JOB_KIND_LOUDNESS,
+    JOB_KIND_VOICE,
+    PRIORITY_HIGH,
+    PRIORITY_NORMAL,
+)
 from ..join_delay import joined_start_in_s, max_join_wait_s
 from ..processing.types import ProcessableItem
 from ..results_versions.registry import REDO_MARKER
@@ -20,15 +27,8 @@ from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import webhook_path_candidates
 from ..servers.registry import saved_server_configs
 from ..utils import parse_utc
-from ..web.jobs import (
-    PRIORITY_HIGH,
-    PRIORITY_NORMAL,
-    Job,
-    JobManager,
-    get_job_manager,
-    incoming_job_priority,
-    is_live_retry_chain,
-)
+from ..web.job_models import Job, incoming_job_priority, is_live_retry_chain
+from ..web.jobs import JobManager, get_job_manager
 from ..web.settings_manager import get_settings_manager
 from .audio.season import season_group, season_videos
 from .external_ids import ids_from_path, season_label

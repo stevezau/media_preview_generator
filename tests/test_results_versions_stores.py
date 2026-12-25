@@ -11,7 +11,7 @@ import pytest
 from media_preview_generator.loudness import measured
 from media_preview_generator.results_versions import actions, registry, report, state
 from media_preview_generator.voice import written
-from media_preview_generator.web.jobs import JobStatus
+from media_preview_generator.web.job_models import JobStatus
 
 STORES = {"loudness": measured, "voice": written}
 

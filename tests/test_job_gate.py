@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from media_preview_generator.web.jobs import PRIORITY_HIGH, PRIORITY_LOW, PRIORITY_NORMAL
+from media_preview_generator.job_kinds import PRIORITY_HIGH, PRIORITY_LOW, PRIORITY_NORMAL
 from tests.helpers.waiting import wait_for
 
 

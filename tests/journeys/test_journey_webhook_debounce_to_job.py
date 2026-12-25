@@ -208,7 +208,7 @@ class TestDisabledWebhookQueuesNothing:
     def test_disabled_webhook_creates_no_job(self, app_immediate):
         from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.settings_manager import get_settings_manager
-        from media_preview_generator.web.webhooks import _pending_batches, _pending_timers
+        from media_preview_generator.web.webhook_batching import _pending_batches, _pending_timers
 
         get_settings_manager().set("webhook_enabled", False)
 
@@ -246,7 +246,7 @@ class TestFireNowWithoutABatch:
 
     def test_job_without_pending_batch_returns_404(self, app_debounced):
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.webhooks import reset_webhook_debounce
+        from media_preview_generator.web.webhook_batching import reset_webhook_debounce
 
         client = app_debounced.test_client()
         with app_debounced.app_context():

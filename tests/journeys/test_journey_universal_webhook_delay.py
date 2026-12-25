@@ -11,8 +11,7 @@ import pytest
 from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.plex import PlexServer
-from media_preview_generator.web import jobs
-from media_preview_generator.web import webhooks as wh
+from media_preview_generator.web import job_models, jobs, webhook_batching
 from media_preview_generator.web.app import _requeue_interrupted_on_startup
 from media_preview_generator.web.routes import job_runner
 
@@ -112,7 +111,7 @@ def test_all_router_payloads_wait_then_forward_real_config(vendor_flow, provider
     assert result["kind"] == provider
     assert result["canonical_path"] == _PATH
     job = jobs.get_job_manager().get_job(result["job_id"])
-    assert job.status == jobs.JobStatus.PENDING
+    assert job.status == job_models.JobStatus.PENDING
     assert job.config["webhook_paths"] == [_PATH]
     assert job.config["webhook_debounce_pending"] is True
     assert datetime.fromisoformat(job.config["webhook_fire_at"]) == flow.clock.now + timedelta(seconds=expected)
@@ -125,7 +124,7 @@ def test_all_router_payloads_wait_then_forward_real_config(vendor_flow, provider
     flow.timers[-1].fire()
     assert flow.run.call_count == 1
     _assert_dispatch(flow, provider, scoped)
-    assert job.status == jobs.JobStatus.COMPLETED
+    assert job.status == job_models.JobStatus.COMPLETED
 
 
 @pytest.mark.parametrize("provider", _PROVIDERS)
@@ -213,7 +212,7 @@ def test_restart_recovers_vendor_wait_and_all_dispatch_fields(vendor_flow, tmp_p
     assert response.status_code == 202
     job_id = response.get_json()["job_id"]
     original_config = dict(jobs.get_job_manager().get_job(job_id).config)
-    wh.reset_webhook_debounce()
+    webhook_batching.reset_webhook_debounce()
     flow.clock.now += timedelta(seconds=10)
     reloaded = jobs.JobManager(config_dir=str(tmp_path / "config"))
     monkeypatch.setattr(jobs, "job_manager", reloaded)
@@ -285,7 +284,7 @@ def test_paused_vendor_deadline_finalizes_then_resume_uses_current_config(vendor
     flow.clock.now += timedelta(seconds=30)
     flow.timers[-1].fire()
     flow.run.assert_not_called()
-    assert job.status == jobs.JobStatus.PENDING
+    assert job.status == job_models.JobStatus.PENDING
     assert not job.config.get("webhook_debounce_pending")
     flow.settings.processing_paused = False
     job_runner.start_job_async(job.id, stale_config)

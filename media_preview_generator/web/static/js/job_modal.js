@@ -1306,7 +1306,7 @@ function _fileOutcomeMeta(key) {
 }
 
 // The list is capped under the outcome, or under one of these two groups for files whose chapter thumbnails didn't all
-// work (jobs.py, _file_result_bucket), which no file carries as its outcome.
+// work (job_file_results.py, _file_result_bucket), which no file carries as its outcome.
 var _CHAPTER_BUCKET_LABELS = { chapter_incomplete: 'Chapters incomplete', chapter_skipped: 'Chapters skipped' };
 
 function _truncatedOutcomeLabel(outcome) {

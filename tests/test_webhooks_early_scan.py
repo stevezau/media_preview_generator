@@ -38,9 +38,9 @@ def _deliver(wh, source: str, title: str, path: str) -> list[str | None]:
 
 def test_fresh_batch_creates_job_at_webhook_receipt_not_at_debounce_fire(webhook_mocks):
     """``_schedule_webhook_job`` creates the Job, so the early refresh has a job log to write to."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
-    wh._schedule_webhook_job("radarr", "Test Movie", "/movies/test.mkv")
+    webhook_batching.schedule_webhook_job("radarr", "Test Movie", "/movies/test.mkv")
 
     webhook_mocks.jobs.create_job.assert_called_once()
     call = webhook_mocks.jobs.create_job.call_args
@@ -52,10 +52,10 @@ def test_fresh_batch_creates_job_at_webhook_receipt_not_at_debounce_fire(webhook
 
 def test_batch_merge_updates_existing_job_does_not_create_a_second(webhook_mocks):
     """A second webhook joining the same debounce batch updates the existing Job."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
-    wh._schedule_webhook_job("sonarr", "Show S01E01", "/tv/show/s01e01.mkv")
-    wh._schedule_webhook_job("sonarr", "Show S01E02", "/tv/show/s01e02.mkv")
+    webhook_batching.schedule_webhook_job("sonarr", "Show S01E01", "/tv/show/s01e01.mkv")
+    webhook_batching.schedule_webhook_job("sonarr", "Show S01E02", "/tv/show/s01e02.mkv")
 
     webhook_mocks.jobs.create_job.assert_called_once()
     # Library_name flips to "N files" once paths > 1.
@@ -99,10 +99,10 @@ def test_dedup_skip_does_not_create_job_or_fire_scan(webhook_mocks):
 
 def test_execute_uses_existing_batch_job_does_not_call_create_job(webhook_mocks):
     """When the debounce timer fires, the Job is looked up, not re-created."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
-    wh._schedule_webhook_job("radarr", "Movie", "/m/x.mkv")
-    wh._execute_webhook_job(wh._debounce_key("radarr"))
+    webhook_batching.schedule_webhook_job("radarr", "Movie", "/m/x.mkv")
+    webhook_batching._execute_webhook_job(webhook_batching._debounce_key("radarr"))
 
     webhook_mocks.jobs.create_job.assert_called_once()
     webhook_mocks.jobs.get_job.assert_called_with("batch-job")
@@ -111,16 +111,16 @@ def test_execute_uses_existing_batch_job_does_not_call_create_job(webhook_mocks)
 
 def test_execute_does_not_recreate_job_if_existing_was_deleted(webhook_mocks):
     """Deleting a waiting job prevents its timer from recreating or dispatching it."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     webhook_mocks.jobs.get_job.return_value = None
 
-    wh._schedule_webhook_job("radarr", "Movie", "/m/x.mkv")
-    wh._execute_webhook_job(wh._debounce_key("radarr"))
+    webhook_batching.schedule_webhook_job("radarr", "Movie", "/m/x.mkv")
+    webhook_batching._execute_webhook_job(webhook_batching._debounce_key("radarr"))
 
     webhook_mocks.jobs.create_job.assert_called_once()
     webhook_mocks.start.assert_not_called()
-    assert wh._debounce_key("radarr") not in wh._pending_batches
+    assert webhook_batching._debounce_key("radarr") not in webhook_batching._pending_batches
 
 
 # ---------------------------------------------------------------------------
@@ -142,12 +142,12 @@ def _drain_thread(name_prefix: str) -> None:
             t.join(timeout=0.1)
 
 
-@patch("media_preview_generator.web.webhooks.get_settings_manager")
-@patch("media_preview_generator.web.webhooks.get_job_manager")
+@patch("media_preview_generator.web.webhook_batching.get_settings_manager")
+@patch("media_preview_generator.web.webhook_batching.get_job_manager")
 def test_kick_early_scan_calls_trigger_refresh_and_logs_to_job(mock_job_mgr, mock_settings):
     """The daemon thread fires ``trigger_refresh(item_id=None, remote_path=...)``
     on each owning server and logs success/failure to the Job."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     fake_server = MagicMock()
     fake_server.name = "PlexLocal"
@@ -169,7 +169,7 @@ def test_kick_early_scan_calls_trigger_refresh_and_logs_to_job(mock_job_mgr, moc
             return_value=("/data/movies/test.mkv", [fake_match]),
         ),
     ):
-        wh._kick_early_scan("/movies/test.mkv", server_id_filter=None, job_id="job-1")
+        webhook_batching._kick_early_scan("/movies/test.mkv", server_id_filter=None, job_id="job-1")
         _drain_thread("early-scan-")
 
     fake_server.trigger_refresh.assert_called_once()
@@ -181,11 +181,11 @@ def test_kick_early_scan_calls_trigger_refresh_and_logs_to_job(mock_job_mgr, moc
     assert any("INFO - Early library refresh sent to PlexLocal" in c.args[1] for c in log_calls), log_calls
 
 
-@patch("media_preview_generator.web.webhooks.get_settings_manager")
-@patch("media_preview_generator.web.webhooks.get_job_manager")
+@patch("media_preview_generator.web.webhook_batching.get_settings_manager")
+@patch("media_preview_generator.web.webhook_batching.get_job_manager")
 def test_kick_early_scan_logs_when_no_owners(mock_job_mgr, mock_settings):
     """If no configured server owns the path, the helper logs a skip and exits cleanly."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     fake_registry = MagicMock()
     fake_registry.configs.return_value = []
@@ -198,7 +198,7 @@ def test_kick_early_scan_logs_when_no_owners(mock_job_mgr, mock_settings):
             return_value=("/orphan/x.mkv", []),
         ),
     ):
-        wh._kick_early_scan("/orphan/x.mkv", server_id_filter=None, job_id="job-no-owners")
+        webhook_batching._kick_early_scan("/orphan/x.mkv", server_id_filter=None, job_id="job-no-owners")
         _drain_thread("early-scan-")
 
     log_calls = mock_job_mgr.return_value.add_log.call_args_list
@@ -206,10 +206,10 @@ def test_kick_early_scan_logs_when_no_owners(mock_job_mgr, mock_settings):
 
 
 @pytest.mark.parametrize("pin", [None, "emby-1"])
-@patch("media_preview_generator.web.webhooks.get_settings_manager")
-@patch("media_preview_generator.web.webhooks.get_job_manager")
+@patch("media_preview_generator.web.webhook_batching.get_settings_manager")
+@patch("media_preview_generator.web.webhook_batching.get_job_manager")
 def test_kick_early_scan_gives_each_server_the_file_under_its_own_mount(mock_job_mgr, mock_settings, pin, tmp_path):
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     servers, entries = {}, []
     for server_id, kind in (("plex-1", "plex"), ("emby-1", "emby")):
@@ -231,7 +231,7 @@ def test_kick_early_scan_gives_each_server_the_file_under_its_own_mount(mock_job
     registry.get.side_effect = servers.get
 
     with patch("media_preview_generator.servers.registry.ServerRegistry.from_settings", return_value=registry):
-        wh._kick_early_scan("/data/x.mkv", server_id_filter=pin, job_id="job-mounts")
+        webhook_batching._kick_early_scan("/data/x.mkv", server_id_filter=pin, job_id="job-mounts")
         _drain_thread("early-scan-")
 
     for server_id, server in servers.items():
@@ -243,11 +243,11 @@ def test_kick_early_scan_gives_each_server_the_file_under_its_own_mount(mock_job
             server.trigger_refresh.assert_not_called()
 
 
-@patch("media_preview_generator.web.webhooks.get_settings_manager")
-@patch("media_preview_generator.web.webhooks.get_job_manager")
+@patch("media_preview_generator.web.webhook_batching.get_settings_manager")
+@patch("media_preview_generator.web.webhook_batching.get_job_manager")
 def test_kick_early_scan_respects_server_id_filter(mock_job_mgr, mock_settings):
     """server_id_filter narrows the scan to a single pinned server."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     plex_server = MagicMock()
     plex_server.name = "Plex"
@@ -271,18 +271,18 @@ def test_kick_early_scan_respects_server_id_filter(mock_job_mgr, mock_settings):
             return_value=("/data/x.mkv", [match_plex, match_emby]),
         ),
     ):
-        wh._kick_early_scan("/data/x.mkv", server_id_filter="plex-1", job_id="job-pinned")
+        webhook_batching._kick_early_scan("/data/x.mkv", server_id_filter="plex-1", job_id="job-pinned")
         _drain_thread("early-scan-")
 
     plex_server.trigger_refresh.assert_called_once()
     emby_server.trigger_refresh.assert_not_called()
 
 
-@patch("media_preview_generator.web.webhooks.get_settings_manager")
-@patch("media_preview_generator.web.webhooks.get_job_manager")
+@patch("media_preview_generator.web.webhook_batching.get_settings_manager")
+@patch("media_preview_generator.web.webhook_batching.get_job_manager")
 def test_kick_early_scan_swallows_per_server_failures(mock_job_mgr, mock_settings):
     """A failing trigger_refresh on one server must not abort the rest of the fan-out."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     good_server = MagicMock()
     good_server.name = "Good"
@@ -307,7 +307,7 @@ def test_kick_early_scan_swallows_per_server_failures(mock_job_mgr, mock_setting
             return_value=("/data/x.mkv", [match_bad, match_good]),
         ),
     ):
-        wh._kick_early_scan("/data/x.mkv", server_id_filter=None, job_id="job-fanout")
+        webhook_batching._kick_early_scan("/data/x.mkv", server_id_filter=None, job_id="job-fanout")
         _drain_thread("early-scan-")
 
     good_server.trigger_refresh.assert_called_once()
@@ -317,17 +317,17 @@ def test_kick_early_scan_swallows_per_server_failures(mock_job_mgr, mock_setting
     assert any("INFO - Early library refresh sent to Good" in m for m in log_calls), log_calls
 
 
-@patch("media_preview_generator.web.webhooks.get_settings_manager")
-@patch("media_preview_generator.web.webhooks.get_job_manager")
+@patch("media_preview_generator.web.webhook_batching.get_settings_manager")
+@patch("media_preview_generator.web.webhook_batching.get_job_manager")
 def test_kick_early_scan_logs_an_error_before_any_server_is_reached(mock_job_mgr, mock_settings):
     """A failure while loading the servers is written to the job log."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     with patch(
         "media_preview_generator.servers.registry.ServerRegistry.from_settings",
         side_effect=RuntimeError("bad server list"),
     ):
-        wh._kick_early_scan("/data/x.mkv", server_id_filter=None, job_id="job-broken")
+        webhook_batching._kick_early_scan("/data/x.mkv", server_id_filter=None, job_id="job-broken")
         _drain_thread("early-scan-")
 
     mock_job_mgr.return_value.add_log.assert_called_once_with(
@@ -343,9 +343,9 @@ def test_kick_early_scan_logs_an_error_before_any_server_is_reached(mock_job_mgr
 
 def test_fresh_batch_persists_webhook_paths_in_job_config(webhook_mocks):
     """``create_job`` receives ``webhook_paths``, so a requeue after a restart still has the paths."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
-    wh._schedule_webhook_job("sonarr", "Show S01E01", "/tv/show/s01e01.mkv")
+    webhook_batching.schedule_webhook_job("sonarr", "Show S01E01", "/tv/show/s01e01.mkv")
 
     config = webhook_mocks.jobs.create_job.call_args.kwargs["config"]
     assert config["webhook_paths"] == ["/tv/show/s01e01.mkv"]
@@ -353,11 +353,11 @@ def test_fresh_batch_persists_webhook_paths_in_job_config(webhook_mocks):
 
 def test_batch_merge_persists_full_webhook_paths_list(webhook_mocks):
     """A merge saves every path the batch has gathered, not only the basenames and the count."""
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
-    wh._schedule_webhook_job("sonarr", "Show S01E01", "/tv/s01e01.mkv")
-    wh._schedule_webhook_job("sonarr", "Show S01E02", "/tv/s01e02.mkv")
-    wh._schedule_webhook_job("sonarr", "Show S01E03", "/tv/s01e03.mkv")
+    webhook_batching.schedule_webhook_job("sonarr", "Show S01E01", "/tv/s01e01.mkv")
+    webhook_batching.schedule_webhook_job("sonarr", "Show S01E02", "/tv/s01e02.mkv")
+    webhook_batching.schedule_webhook_job("sonarr", "Show S01E03", "/tv/s01e03.mkv")
 
     last_update_config = webhook_mocks.jobs.merge_job_config.call_args_list[-1].args[1]
     assert sorted(last_update_config["webhook_paths"]) == [
@@ -367,10 +367,10 @@ def test_batch_merge_persists_full_webhook_paths_list(webhook_mocks):
     ]
 
 
-@patch("media_preview_generator.web.webhooks.get_settings_manager")
-@patch("media_preview_generator.web.webhooks.get_job_manager")
+@patch("media_preview_generator.web.webhook_batching.get_settings_manager")
+@patch("media_preview_generator.web.webhook_batching.get_job_manager")
 def test_kick_early_scan_does_not_say_sent_when_no_request_went_out(mock_job_mgr, mock_settings):
-    from media_preview_generator.web import webhooks as wh
+    from media_preview_generator.web import webhook_batching
 
     server = MagicMock()
     server.name = "PlexLocal"
@@ -387,7 +387,7 @@ def test_kick_early_scan_does_not_say_sent_when_no_request_went_out(mock_job_mgr
             return_value=("/data/x.mkv", [MagicMock(server_id="plex")]),
         ),
     ):
-        wh._kick_early_scan("/data/x.mkv", server_id_filter=None, job_id="job-unsent")
+        webhook_batching._kick_early_scan("/data/x.mkv", server_id_filter=None, job_id="job-unsent")
         _drain_thread("early-scan-")
 
     lines = [c.args[1] for c in mock_job_mgr.return_value.add_log.call_args_list]

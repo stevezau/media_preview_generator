@@ -19,7 +19,8 @@ from media_preview_generator.servers.base import Library, ServerConfig, ServerTy
 from media_preview_generator.servers.registry import ServerRegistry
 from media_preview_generator.web import jobs
 from media_preview_generator.web.job_gate import JobGate
-from media_preview_generator.web.jobs import Job, JobManager
+from media_preview_generator.web.job_models import Job
+from media_preview_generator.web.jobs import JobManager
 from tests.helpers.pools import counted_pool
 
 

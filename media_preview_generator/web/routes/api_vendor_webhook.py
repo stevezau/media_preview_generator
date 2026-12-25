@@ -20,7 +20,8 @@ from flask import jsonify, request
 
 from ..auth import setup_or_auth_required
 from ..settings_manager import saved_server
-from ..webhooks import get_server_contact, stored_webhook_secret
+from ..webhook_history import get_server_contact
+from ..webhooks import stored_webhook_secret
 from . import api
 
 _PLUGIN_INSTRUCTIONS = {

@@ -15,7 +15,8 @@ from media_preview_generator.markers import job_runner, triggers
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.servers.base import ServerType
-from media_preview_generator.web.jobs import JobManager, JobStatus
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import JobManager
 from tests.helpers.waiting import wait_for
 from tests.markers.audio.helpers import SEASON_RAW, Audio
 from tests.markers.audio.season_helpers import _Chapters, _evidence, _intro_decision, _write, season_context

@@ -4,21 +4,22 @@ A file loads them with ``pytest_plugins = ["tests.helpers.webhook_fixtures"]``
 and opts in with ``pytest.mark.usefixtures``.
 """
 
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.web import webhooks as wh
-from media_preview_generator.web.jobs import JobStatus
+from media_preview_generator.web import webhook_batching, webhook_history
+from media_preview_generator.web.job_models import JobStatus
 from media_preview_generator.web.settings_manager import reset_settings_manager
 
 
 def _clear_webhook_state() -> None:
     reset_settings_manager()
-    wh.reset_webhook_debounce()
-    with wh.history_lock:
-        wh.webhook_history.clear()
+    webhook_batching.reset_webhook_debounce()
+    with webhook_history.history_lock:
+        webhook_history.webhook_history.clear()
 
 
 @pytest.fixture
@@ -33,7 +34,7 @@ def clean_webhook_state():
 def no_early_scan():
     """Keep scheduling a webhook from starting the early-refresh thread, which can outlive the test."""
     # Not monkeypatch: its undo runs after other fixtures' patches of the same name and would put their mock back.
-    with patch.object(wh, "_kick_early_scan"):
+    with patch.object(webhook_batching, "_kick_early_scan"):
         yield
 
 
@@ -50,10 +51,10 @@ def webhook_mocks():
     job.id = "batch-job"
     job.status = JobStatus.PENDING
     with (
-        patch.object(wh.threading, "Timer", return_value=MagicMock(daemon=True)) as timer,
-        patch.object(wh, "_kick_early_scan") as kick,
-        patch.object(wh, "get_job_manager") as get_jobs,
-        patch.object(wh, "get_settings_manager") as get_settings,
+        patch.object(threading, "Timer", return_value=MagicMock(daemon=True)) as timer,
+        patch.object(webhook_batching, "_kick_early_scan") as kick,
+        patch.object(webhook_batching, "get_job_manager") as get_jobs,
+        patch.object(webhook_batching, "get_settings_manager") as get_settings,
         patch("media_preview_generator.web.routes.start_job_async") as start,
     ):
         jobs = get_jobs.return_value

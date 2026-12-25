@@ -20,7 +20,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.web import webhooks as wh
+from media_preview_generator.web import webhook_history
 from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -229,7 +229,7 @@ def world(shared_flask_app, clean_webhook_state, monkeypatch):
     settings.set("webhook_delay", 60)
     settings.set("webhook_retry_count", 3)
     settings.set("webhook_retry_delay", 45)
-    wh._server_contact.clear()
+    webhook_history._server_contact.clear()
     plex = MagicMock()
     plex.fetchItem.side_effect = _fetch_item
     monkeypatch.setattr("media_preview_generator.plex_client.plex_server", lambda *a, **kw: plex)
@@ -280,7 +280,7 @@ def _job_view(job, seen: _Recorder) -> dict:
 
 
 def _history() -> list[dict]:
-    return [{k: v for k, v in entry.items() if k != "timestamp"} for entry in wh.webhook_history]
+    return [{k: v for k, v in entry.items() if k != "timestamp"} for entry in webhook_history.webhook_history]
 
 
 def _deliver(client, seen: _Recorder, address: str, payload: str, query: str = "") -> dict:
@@ -305,7 +305,8 @@ def _outcome(client, seen: _Recorder, deliveries: list[tuple[str, str, str]]) ->
     at_receipt = _history()
     contact = {
         server["id"]: {
-            outcome: entry and entry["detail"] for outcome, entry in wh.get_server_contact(server["id"]).items()
+            outcome: entry and entry["detail"]
+            for outcome, entry in webhook_history.get_server_contact(server["id"]).items()
         }
         for server in _SERVERS
     }

@@ -592,7 +592,7 @@ class TestGetConfigDir:
         from media_preview_generator.library_health.markers_db import markers_db_path
         from media_preview_generator.loudness import plex_db, undecodable
         from media_preview_generator.voice import written
-        from media_preview_generator.web import webhooks
+        from media_preview_generator.web import webhook_history
 
         monkeypatch.setenv("CONFIG_DIR", " ")
 
@@ -601,7 +601,7 @@ class TestGetConfigDir:
             plex_db.write_log_path(),
             undecodable.db_path(),
             written.db_path(),
-            str(webhooks._history_file_path()),
+            str(webhook_history._history_file_path()),
         ]
 
         assert paths == [

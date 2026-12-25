@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.web import webhooks as wh
+from media_preview_generator.web import webhook_batching, webhook_history
 from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -540,7 +540,7 @@ class TestPerServerFallback:
     def test_a_delivery_to_an_unconfigured_server_isnt_listed_as_sent_to_every_server(self, client, auth_headers, case):
         _seed_servers([])
         get_settings_manager().set("webhook_enabled", case != "webhooks off")
-        wh.webhook_history.clear()
+        webhook_history.webhook_history.clear()
 
         client.post(
             "/api/webhooks/server/nope",
@@ -548,7 +548,7 @@ class TestPerServerFallback:
             data=json.dumps({"path": "/x.mkv"}) if case == "webhooks off" else "not json",
         )
 
-        assert [row.get("server_id") for row in wh.webhook_history] == ["nope"]
+        assert [row.get("server_id") for row in webhook_history.webhook_history] == ["nope"]
 
     def test_per_server_url_pins_dispatch_to_one_server(self, client, auth_headers):
         """Posting to /api/webhooks/server/<id> must scope dispatch to
@@ -927,12 +927,12 @@ class TestMasterSwitchGatesRouter:
     ):
         _seed_servers([_server("emby-1", "emby", "/data/tv", server_identity="emby-own-id")])
         get_settings_manager().set("webhook_enabled", False)
-        wh.webhook_history.clear()
+        webhook_history.webhook_history.clear()
 
         response = client.post(url, headers=auth_headers, json=body)
 
         assert response.get_json()["reason"] == "webhooks disabled"
-        assert [row["status"] for row in wh.webhook_history] == rows
+        assert [row["status"] for row in webhook_history.webhook_history] == rows
 
     def test_job_created_when_webhooks_enabled(self, client, auth_headers):
         _seed_servers([self._EMBY])
@@ -1048,7 +1048,7 @@ def test_a_webhook_path_cannot_climb_out_of_a_library(client, auth_headers, sent
 
     stored = [p for job in get_job_manager().get_all_jobs() for p in job.config.get("webhook_paths") or []]
     assert [p for p in stored if p.startswith("/media/movies")] == []
-    queued = [p for batch in wh._pending_batches.values() for p in batch.get("file_paths") or []]
+    queued = [p for batch in webhook_batching._pending_batches.values() for p in batch.get("file_paths") or []]
     assert set(stored + queued) <= {opened}
 
 
@@ -1086,7 +1086,7 @@ class TestSonarrAndRadarrOnTheRouterUrls:
         assert response.status_code == 202
         assert response.get_json()["reason"] == f"Ignored event: {event['eventType']}"
         assert _queued_jobs() == []
-        assert list(wh.webhook_history)[-1]["status"] == "ignored"
+        assert list(webhook_history.webhook_history)[-1]["status"] == "ignored"
 
     def test_import_complete_queues_each_file_the_per_file_events_did_not(self, client, auth_headers, url):
         series = {"title": "Show", "path": "/data/tv/Show"}
@@ -1193,20 +1193,20 @@ class TestDeliveriesThatQueueNothing:
         response = _post(client, auth_headers, url, body)
 
         assert response.status_code == status_code
-        assert list(wh.webhook_history)[-1]["status"] == history
+        assert list(webhook_history.webhook_history)[-1]["status"] == history
         if status_code >= 400:
             assert response.get_json()["error"]
 
     @pytest.mark.parametrize("url", _ARR_URLS)
     def test_playback_is_left_out_of_the_history(self, client, auth_headers, url):
-        wh.webhook_history.clear()
+        webhook_history.webhook_history.clear()
 
         _post(client, auth_headers, url, {"Event": "playback.start", "Server": {"Id": "emby-own-id"}})
 
-        assert list(wh.webhook_history) == []
+        assert list(webhook_history.webhook_history) == []
 
     def test_embys_test_on_the_universal_url_marks_its_server_as_working(self, client, auth_headers):
-        wh._server_contact.clear()
+        webhook_history._server_contact.clear()
 
         _post(
             client,
@@ -1215,14 +1215,14 @@ class TestDeliveriesThatQueueNothing:
             {"Event": "system.webhooktest", "Server": {"Id": "emby-own-id"}},
         )
 
-        assert wh.get_server_contact("emby-1")["accepted"]["detail"] == "test ping"
+        assert webhook_history.get_server_contact("emby-1")["accepted"]["detail"] == "test ping"
 
     def test_a_repeated_delivery_is_listed_as_a_duplicate(self, client, auth_headers):
         body = {"path": "/data/tv/a.mkv"}
         _post(client, auth_headers, "/api/webhooks/incoming", body)
         _post(client, auth_headers, "/api/webhooks/incoming", body)
 
-        assert list(wh.webhook_history)[-1]["status"] == "deduped"
+        assert list(webhook_history.webhook_history)[-1]["status"] == "deduped"
 
 
 @pytest.mark.parametrize(

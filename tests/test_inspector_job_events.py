@@ -9,7 +9,7 @@ tests in ``tests/e2e/test_inspector_behaviours.py``.
 from __future__ import annotations
 
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
-from media_preview_generator.web.jobs import Job, JobProgress
+from media_preview_generator.web.job_models import Job, JobProgress
 
 
 def test_an_intro_credits_job_reports_the_kind_the_page_checks() -> None:

@@ -2,7 +2,7 @@
 
 import threading
 
-from media_preview_generator.web.jobs import PRIORITY_NORMAL
+from media_preview_generator.job_kinds import PRIORITY_NORMAL
 
 
 class Waiter:

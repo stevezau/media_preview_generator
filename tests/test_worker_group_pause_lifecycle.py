@@ -5,7 +5,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.web import scheduler
-from media_preview_generator.web.jobs import JobManager, JobStatus
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import JobManager
 
 
 @pytest.fixture

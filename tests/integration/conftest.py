@@ -349,7 +349,7 @@ def _reset_webhook_dedup():
     Without it, a second test posting the same file within the dedup window is silently dropped as a duplicate of the
     first.
     """
-    from media_preview_generator.web.webhooks import reset_webhook_debounce
+    from media_preview_generator.web.webhook_batching import reset_webhook_debounce
 
     reset_webhook_debounce()
     yield

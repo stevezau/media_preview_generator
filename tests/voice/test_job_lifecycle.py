@@ -21,7 +21,8 @@ from media_preview_generator.markers.publishers.base import Capability, PublishE
 from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.voice import job
 from media_preview_generator.web import jobs
-from media_preview_generator.web.jobs import JobManager, JobStatus, is_user_visible_job
+from media_preview_generator.web.job_models import JobStatus, is_user_visible_job
+from media_preview_generator.web.jobs import JobManager
 from tests.audio_jobs import lifecycle as audio_lifecycle
 from tests.audio_jobs.lifecycle import AudioLifecycle, lifecycle_env, wire_audio_job
 from tests.voice.conftest import execute, query

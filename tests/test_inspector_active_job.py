@@ -6,7 +6,8 @@ import os
 
 import pytest
 
-from media_preview_generator.web.jobs import JobStatus, WorkerStatus, get_job_manager
+from media_preview_generator.web.job_models import JobStatus, WorkerStatus
+from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.routes import api_inspector, api_markers
 from media_preview_generator.web.settings_manager import get_settings_manager
 

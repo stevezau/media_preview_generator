@@ -12,7 +12,7 @@ from loguru import logger
 from media_preview_generator.loudness.job import LOUDNESS_KIND
 from media_preview_generator.voice.job import VOICE_KIND
 from media_preview_generator.web import scheduler
-from media_preview_generator.web.jobs import JobStatus
+from media_preview_generator.web.job_models import JobStatus
 
 KINDS = [
     pytest.param(

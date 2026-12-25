@@ -18,7 +18,7 @@ from media_preview_generator.jobs.checkpoints import item_descriptor, write_chec
 from media_preview_generator.loudness import job, resume
 from media_preview_generator.loudness.resume import CompletionLedger
 from media_preview_generator.processing.types import ProcessableItem
-from media_preview_generator.web.jobs import Job, JobStatus
+from media_preview_generator.web.job_models import Job, JobStatus
 from tests.conftest import CTIME_ONLY_CHANGES, RECORDED_SOURCE_CHANGES, change_ctime_only, change_source
 from tests.helpers.waiting import wait_for
 

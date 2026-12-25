@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.web import jobs
+from media_preview_generator.web import job_models, jobs, webhook_arr, webhook_batching
 from media_preview_generator.web import webhooks as wh
 from media_preview_generator.web.app import _requeue_interrupted_on_startup
 from media_preview_generator.web.routes import job_runner
@@ -121,12 +121,12 @@ def test_restart_restores_remaining_wait_paths_pin_and_deleted_paths(
     delay_flow, tmp_path, monkeypatch, remaining: int, server_id: str | None
 ) -> None:
     flow = delay_flow
-    assert wh._schedule_webhook_job(
+    assert webhook_batching.schedule_webhook_job(
         "sonarr", "Show", "/data/show/one.mkv", server_id=server_id, deleted_paths=["/data/show/old.mkv"], delay=30
     )
     original = jobs.get_job_manager().get_all_jobs()[0]
     original_config = dict(original.config)
-    wh.reset_webhook_debounce()
+    webhook_batching.reset_webhook_debounce()
     flow.scans.reset_mock()
     flow.clock.now += timedelta(seconds=30 - remaining)
     reloaded = jobs.JobManager(config_dir=str(tmp_path / "config"))
@@ -147,8 +147,8 @@ def test_restart_restores_remaining_wait_paths_pin_and_deleted_paths(
 
 def _deliver(title: str, *, delay: int, replaced: str) -> list[str | None]:
     """One Sonarr delivery of the same file, as its address would queue it."""
-    found = wh.Resolution(files=[("/data/show/one.mkv", {})], title=title, deleted_paths=[replaced])
-    return wh.queue_webhook_files("sonarr", found, grouping=wh.Grouping.BATCHED, delay=delay)
+    found = webhook_arr.Resolution(files=[("/data/show/one.mkv", {})], title=title, deleted_paths=[replaced])
+    return wh.queue_webhook_files("sonarr", found, grouping=webhook_arr.Grouping.BATCHED, delay=delay)
 
 
 def test_same_path_after_dedup_ttl_resets_delay_and_merges_deleted_paths(delay_flow) -> None:
@@ -213,7 +213,7 @@ def test_restart_preserves_longest_delay_and_original_batch_age(delay_flow, tmp_
     opened = flow.clock.now
     assert _post(flow, "sonarr", "?delay=3600&server_id=plex-1").status_code == 202
     original = jobs.get_job_manager().get_all_jobs()[0]
-    wh.reset_webhook_debounce()
+    webhook_batching.reset_webhook_debounce()
     flow.clock.now += timedelta(seconds=100)
     reloaded = jobs.JobManager(config_dir=str(tmp_path / "config"))
     monkeypatch.setattr(jobs, "job_manager", reloaded)
@@ -265,7 +265,7 @@ def test_resume_uses_finalized_config_after_snapshot_races_timer(delay_flow) -> 
     flow.timers[-1].fire()
     flow.run.assert_not_called()
     flow.start.assert_not_called()
-    assert job.status == jobs.JobStatus.PENDING
+    assert job.status == job_models.JobStatus.PENDING
     assert not job.config.get("webhook_debounce_pending")
     flow.settings.processing_paused = False
     job_runner.start_job_async(job.id, stale_snapshot)
@@ -288,7 +288,7 @@ def test_cancelled_or_deleted_job_is_not_recreated_by_timer(delay_flow, action: 
     flow.clock.now += timedelta(seconds=30)
     timer.fire()
     flow.run.assert_not_called()
-    assert not wh._pending_batches
+    assert not webhook_batching._pending_batches
     assert len(manager.get_all_jobs()) == (1 if action == "cancel" else 0)
 
 
@@ -300,8 +300,8 @@ def test_fire_now_runs_once_and_stale_timer_does_not_dispatch_again(delay_flow) 
     response = flow.client.post(f"/api/jobs/{job.id}/fire-webhook-now", headers=_HEADERS)
     assert response.status_code == 202
     assert flow.run.call_count == 1
-    assert not wh._pending_batches
-    assert not wh._pending_timers
+    assert not webhook_batching._pending_batches
+    assert not webhook_batching._pending_timers
     config = flow.run.call_args.args[0]
     assert config.webhook_paths == ["/data/show/one.mkv"]
     assert config.webhook_source == "sonarr"
@@ -338,25 +338,27 @@ def test_fire_now_does_not_claim_replacement_after_job_lookup(delay_flow) -> Non
     _post(flow, "sonarr", "?delay=30")
     manager = jobs.get_job_manager()
     old_job = manager.get_all_jobs()[0]
-    find_pending = wh.find_pending_batch_key_for_job
+    find_pending = webhook_batching.find_pending_batch_key_for_job
 
     def replace_after_lookup(job_id: str) -> str:
         key = find_pending(job_id)
         assert key is not None
         manager.cancel_job(job_id)
-        assert wh._schedule_webhook_job("sonarr", "Replacement", "/data/show/two.mkv", delay=60)
+        assert webhook_batching.schedule_webhook_job("sonarr", "Replacement", "/data/show/two.mkv", delay=60)
         return key
 
     with (
-        patch.object(wh, "find_pending_batch_key_for_job", side_effect=replace_after_lookup),
-        patch.object(wh, "fire_pending_batch_now", wraps=wh.fire_pending_batch_now) as claim,
+        patch.object(webhook_batching, "find_pending_batch_key_for_job", side_effect=replace_after_lookup),
+        patch.object(
+            webhook_batching, "fire_pending_batch_now", wraps=webhook_batching.fire_pending_batch_now
+        ) as claim,
     ):
         response = flow.client.post(f"/api/jobs/{old_job.id}/fire-webhook-now", headers=_HEADERS)
     assert response.status_code == 404
-    claim.assert_called_once_with(wh._debounce_key("sonarr"), job_id=old_job.id)
+    claim.assert_called_once_with(webhook_batching._debounce_key("sonarr"), job_id=old_job.id)
     flow.run.assert_not_called()
     new_job = next(job for job in manager.get_all_jobs() if job.id != old_job.id)
-    assert new_job.status == jobs.JobStatus.PENDING
+    assert new_job.status == job_models.JobStatus.PENDING
     assert new_job.config["webhook_paths"] == ["/data/show/two.mkv"]
     assert new_job.config["webhook_debounce_pending"] is True
     assert not flow.timers[-1].cancelled

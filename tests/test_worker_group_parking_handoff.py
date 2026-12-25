@@ -10,7 +10,8 @@ from loguru import logger
 
 from media_preview_generator.jobs import parking
 from media_preview_generator.jobs.checkpoints import read_checkpoint
-from media_preview_generator.web.jobs import JobManager, JobStatus
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import JobManager
 from tests.helpers.worker_groups import group, member
 
 
