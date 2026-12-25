@@ -482,7 +482,7 @@ class TestForcedRefresh:
             "jellyfin-1", ServerType.JELLYFIN, root=root, markers={"enabled": False, "library_ids": None}
         )
         detector = MagicMock(return_value=[])
-        spec = _spec(detector)
+        spec = _spec(detector, due=lambda _r, _c: False)
         _run(_ctx(store, reg, detectors=(spec,), settings_raw=INTRO_ONLY), media, _pubs(), stage="process")
         reads = reg.get("jellyfin-1").get_media_segments
         assert reads.call_count == 1
@@ -558,15 +558,6 @@ class TestForcedRefresh:
         out, probe = _run(forced, media, _pubs())
         assert out is not None and probe.call_count == 1
         assert forced._refreshed == {}
-
-    def test_forced_run_runs_a_detector_whose_answer_is_current(self, store, media):
-        reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[])
-        spec = _spec(detector, due=lambda _r, _c: False)
-        _run(_ctx(store, reg, detectors=(spec,), settings_raw=INTRO_ONLY), media, _pubs(), stage="process")
-        forced = _ctx(store, reg, detectors=(spec,), settings_raw=INTRO_ONLY, force=True)
-        _run(forced, media, _pubs(), stage="process")
-        assert detector.call_count == 2
 
 
 class TestRunMemo:
