@@ -32,7 +32,7 @@ def test_version_at_least_refuses(version):
     assert _at_least(version) != 0
 
 
-@pytest.mark.parametrize(("version", "installs"), [("5.5.0", False), ("5.5.1", True)])
+@pytest.mark.parametrize(("version", "installs"), [("5.5.0", False), ("5.6.0", True)])
 def test_the_installer_refuses_an_older_app(version, installs):
     text = INSTALLER.read_text(encoding="utf-8")
     minimum = re.search(r'^readonly min_version="[^"]+"\n', text, re.M)

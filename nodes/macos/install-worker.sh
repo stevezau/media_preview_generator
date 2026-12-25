@@ -87,7 +87,7 @@ readonly ffmpeg_dir="$ffmpeg_root/$ffmpeg_version"
 # The oldest app this installer can set up: its fetch scripts and node identity match what the installer expects, and
 # it has the VideoToolbox Dolby Vision Profile 5 path. This installer replaces the conda FFmpeg, libplacebo and
 # MoltenVK that 5.5.0 and older use for Profile 5, so those apps would lose it.
-readonly min_version="5.5.1"
+readonly min_version="5.6.0"
 
 # version_at_least <X.Y.Z> <minimum X.Y.Z>
 version_at_least() {
