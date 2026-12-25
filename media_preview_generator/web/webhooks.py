@@ -654,11 +654,8 @@ def create_vendor_webhook_job(
             "webhook_retry_count": retry_count,
             "webhook_retry_delay": retry_delay,
             # Source pill (sonarr/radarr/sportarr/plex/emby/jellyfin/...)
-            # MUST appear in overrides so the job runner's _apply_overrides
-            # pass copies it onto Config.webhook_source — without that, the
-            # worker hands None to process_canonical_path and any spawned
-            # retry-chain row falls back to the raw filename + has no
-            # source pill.
+            # The job runner copies it onto Config.webhook_source (_apply_job_config): a retry job takes its source
+            # pill and title from there.
             "source": safe_source,
         }
         if hints:
