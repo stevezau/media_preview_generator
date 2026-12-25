@@ -108,7 +108,7 @@ def validate_plex_config(
 
 
 def validate_processing_config(
-    plex_bif_frame_interval: int,
+    thumbnail_interval: int,
     thumbnail_quality: int,
     plex_timeout: int,
     tonemap_algorithm: str,
@@ -117,7 +117,7 @@ def validate_processing_config(
     """Validate processing configuration parameters.
 
     Args:
-        plex_bif_frame_interval: Frame interval in seconds
+        thumbnail_interval: Frame interval in seconds
         thumbnail_quality: Thumbnail quality (1-10)
         plex_timeout: Plex API timeout in seconds
         tonemap_algorithm: HDR-to-SDR tone mapping algorithm name
@@ -125,7 +125,7 @@ def validate_processing_config(
 
     """
     for key, value, name, unit in (
-        ("thumbnail_interval", plex_bif_frame_interval, "preview interval", " seconds"),
+        ("thumbnail_interval", thumbnail_interval, "preview interval", " seconds"),
         ("thumbnail_quality", thumbnail_quality, "thumbnail quality", ""),
         ("plex_timeout", plex_timeout, "Plex timeout", " seconds"),
     ):

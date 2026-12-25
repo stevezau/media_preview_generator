@@ -74,7 +74,7 @@ class TestPreviewFrames:
         assert seen["ffmpeg_threads_override"] == 2
         assert seen["cancel_check"] == ctx.cancel_check and seen["pause_check"] == ctx.pause_check
         config = seen["config"]
-        assert (config.plex_bif_frame_interval, config.tonemap_algorithm, config.thumbnail_quality) == (5, "hable", 4)
+        assert (config.thumbnail_interval, config.tonemap_algorithm, config.thumbnail_quality) == (5, "hable", 4)
         assert (config.ffmpeg_threads, config.log_level, config.ffmpeg_path) == (3, "DEBUG", "/node/ffmpeg")
         assert config.server_display_name is None
         assert result["generate_images"] == [True, 2, True, 1.5, "2.0x", ""]

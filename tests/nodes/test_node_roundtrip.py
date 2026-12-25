@@ -361,7 +361,7 @@ class TestATempFolderThatFillsMidTask:
         media = write_file(str(tmp_path / "data" / "Movie.mkv"), b"0123456789")
         frames = tmp_path / "app-frames"
         frames.mkdir()
-        config = SimpleNamespace(plex_bif_frame_interval=10, tonemap_algorithm="hable", thumbnail_quality=4,
+        config = SimpleNamespace(thumbnail_interval=10, tonemap_algorithm="hable", thumbnail_quality=4,
                                  ffmpeg_threads=2, log_level="INFO", server_display_name=None)  # fmt: skip
         client = _client(url)
         set_registry(identity_registry(client))

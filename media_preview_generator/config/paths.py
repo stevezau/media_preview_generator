@@ -4,10 +4,9 @@ The path-mapping layer translates between a file's path inside Plex
 (``/media/movies/foo.mkv``) and its path on the local filesystem where
 this tool can read it (``/data/movies/foo.mkv``). Different deployment
 topologies (NAS-as-Plex, Docker bind mounts, mergefs unions) need
-different mapping shapes. ``normalize_path_mappings`` turns them into
-``[{plex_prefix, local_prefix, webhook_prefixes?}]`` rows; the resolvers
-here also take raw per-server rows, whose server prefix is
-``remote_prefix`` or legacy ``plex_prefix``.
+different mapping shapes. A mapping row is
+``{plex_prefix, local_prefix, webhook_prefixes?}``; the resolvers here also
+take per-server rows, whose server prefix is ``remote_prefix``.
 
 Also holds ``split_library_selectors`` which sorts user-provided library
 strings into IDs vs. titles.
@@ -89,58 +88,6 @@ def legacy_settings_to_path_mappings(plex_mapping: str, local_mapping: str) -> l
         {"plex_prefix": plex_root, "local_prefix": local_root, "webhook_prefixes": []}
         for plex_root, local_root in pairs
     ]
-
-
-def normalize_path_mappings(settings: dict[str, Any]) -> list[dict[str, Any]]:
-    """Build path_mappings list from settings (new format or legacy).
-
-    New format: settings["path_mappings"] is a list of dicts with keys
-    ``remote_prefix`` (or legacy ``plex_prefix``) and ``local_prefix``,
-    plus optional ``webhook_prefixes`` (list of strings).
-    Legacy: settings has plex_videos_path_mapping and plex_local_videos_path_mapping
-    (semicolon-separated); converted to mapping rows with empty webhook_prefixes.
-
-    The output always uses the legacy ``plex_prefix`` key. The resolvers
-    in this module also accept raw per-server rows (either key), because
-    ``MediaServer`` and ``PlexServer`` pass ``settings.json`` rows through
-    without normalising them.
-
-    Args:
-        settings: Dict from settings.json or equivalent (e.g. ui_settings).
-
-    Returns:
-        List of mapping dicts: {"plex_prefix", "local_prefix", "webhook_prefixes"}.
-
-    """
-    raw = settings.get("path_mappings")
-    if isinstance(raw, list) and len(raw) > 0:
-        out = []
-        for row in raw:
-            if not isinstance(row, dict):
-                continue
-            # Accept either the modern ``remote_prefix`` (per-server
-            # multi-vendor schema) or the legacy ``plex_prefix``. Without
-            # this, an entry written by the multi-server code path would
-            # be silently dropped here on its way into the legacy
-            # resolver.
-            plex = (row.get("remote_prefix") or row.get("plex_prefix") or "").strip()
-            local = (row.get("local_prefix") or "").strip()
-            if not plex or not local:
-                continue
-            web = row.get("webhook_prefixes")
-            if isinstance(web, list):
-                web = [s.strip() for s in web if s and str(s).strip()]
-            else:
-                web = []
-            out.append({"plex_prefix": plex, "local_prefix": local, "webhook_prefixes": web})
-        if out:
-            return out
-    # Legacy
-    plex_str = (settings.get("plex_videos_path_mapping") or "").strip()
-    local_str = (settings.get("plex_local_videos_path_mapping") or "").strip()
-    if plex_str and local_str:
-        return legacy_settings_to_path_mappings(plex_str, local_str)
-    return []
 
 
 # A drive letter ("D:", "D:\Media", "D:/Media") or a UNC share ("\\nas\media"): a path on a Windows server.
@@ -320,7 +267,7 @@ def detect_unhealthy_media_mounts(path_mappings: list[dict[str, Any]]) -> list[d
     almost always a mount problem worth surfacing.
 
     Args:
-        path_mappings: List from :func:`normalize_path_mappings`.
+        path_mappings: Mapping rows.
 
     Returns:
         List of issue dicts; empty when every distinct local_prefix is

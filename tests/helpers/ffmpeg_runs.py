@@ -182,7 +182,7 @@ def _ffmpeg_script(attempts: list[tuple], output_folder: str, calls: list):
 
 def make_ffmpeg_run(mock_config, tmp_path):
     """The ``ffmpeg_run`` fixture: previews one file for real, with only the FFmpeg boundary replaced."""
-    mock_config.plex_bif_frame_interval = INTERVAL_S
+    mock_config.thumbnail_interval = INTERVAL_S
 
     def _generate(
         attempts,
@@ -408,7 +408,7 @@ def _runner_kwargs(tmp_path):
     """Minimal kwargs to instantiate the runner — only the bits the SUT touches."""
     config = SimpleNamespace(
         ffmpeg_path="/usr/bin/ffmpeg",
-        plex_bif_frame_interval=10,
+        thumbnail_interval=10,
         thumbnail_quality=4,
         log_level="INFO",
         ffmpeg_threads=1,

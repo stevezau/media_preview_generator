@@ -139,7 +139,7 @@ def _op_error(
 class PreviewConfig:
     """Every config value ``generate_images`` (and ``ffmpeg_runner``) reads; the FFmpeg is the node's own."""
 
-    plex_bif_frame_interval: int
+    thumbnail_interval: int
     tonemap_algorithm: str
     thumbnail_quality: int
     ffmpeg_threads: int
@@ -163,7 +163,7 @@ def preview_frames(ctx: TaskContext, node_path: str, params: dict) -> dict:
     )
 
     config = PreviewConfig(
-        plex_bif_frame_interval=int(params["frame_interval"]),
+        thumbnail_interval=int(params["frame_interval"]),
         tonemap_algorithm=_choice(params, "tonemap_algorithm", VALID_TONEMAP_ALGORITHMS),
         thumbnail_quality=int(params["thumbnail_quality"]),
         ffmpeg_threads=int(params["ffmpeg_threads"]),

@@ -58,7 +58,6 @@ def captured_run(tmp_path):
         return {"outcome": {}}
 
     config = MagicMock()
-    config.path_mappings = []
     config.tmp_folder = str(tmp_path)
     config.ffmpeg_path = REAL_FFMPEG
     config.sort_by = "newest"

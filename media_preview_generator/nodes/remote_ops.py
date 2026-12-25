@@ -145,7 +145,7 @@ def generate_images(
 
     server_name = getattr(config, "server_display_name", None)
     params = {
-        "frame_interval": int(config.plex_bif_frame_interval),
+        "frame_interval": int(config.thumbnail_interval),
         "tonemap_algorithm": str(config.tonemap_algorithm),
         "thumbnail_quality": int(config.thumbnail_quality),
         "ffmpeg_threads": int(config.ffmpeg_threads),

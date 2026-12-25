@@ -270,7 +270,15 @@ def get_libraries():
       * (no params) — list libraries across every enabled configured server,
         tagged with ``server_id`` / ``server_name`` / ``server_type``. A server
         that can't be listed is reported in ``errors``.
+
+    ``url`` or ``token`` in the query is refused: answering would list other servers than the one the caller named.
     """
+    if "url" in request.args or "token" in request.args:
+        error = (
+            "This address takes no url or token. Use server_id for a saved server, or POST /api/plex/libraries "
+            "to read one that isn't saved."
+        )
+        return jsonify({"error": error, "libraries": []}), 400
     server_id_arg = (request.args.get("server_id") or "").strip()
     if server_id_arg:
         libs, err, status = _libraries_for_configured_server(server_id_arg)

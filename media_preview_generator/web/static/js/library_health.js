@@ -83,12 +83,12 @@
     function renderSide() {
         const data = state.data;
         const running = !!(data && data.running);
+        const checked = servers().filter(function (s) { return s.checked_at; });
         let html = `<button type="button" class="btn btn-primary" data-action="check"${running ? ' disabled' : ''}>`
             + (running
                 ? '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>Checking…'
-                : '<i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Check again')
+                : '<i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>' + (checked.length ? 'Check again' : 'Check now'))
             + '</button>';
-        const checked = servers().filter(function (s) { return s.checked_at; });
         if (checked.length) {
             const newest = checked.reduce(function (a, b) { return b.checked_at > a.checked_at ? b : a; });
             html += `<span class="lh-when">Last checked <b>${escapeHtml(whenText(newest.checked_at))}</b> · took ${newest.duration_s < 1 ? 'under 1' : n(Math.round(newest.duration_s))} s</span>`;

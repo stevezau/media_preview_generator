@@ -88,7 +88,7 @@ def _make_config(tmp_folder: str) -> MagicMock:
     single deterministic frame at t=0.
     """
     c = MagicMock()
-    c.plex_bif_frame_interval = 2
+    c.thumbnail_interval = 2
     c.thumbnail_quality = 4
     c.tmp_folder = tmp_folder
     c.ffmpeg_path = FFMPEG

@@ -685,7 +685,6 @@ class TestRealEndToEndMultiServerFullScan:
         config = scan_config(
             working_tmp_folder=str(tmp_path / "work"),
             tmp_folder=str(tmp_path / "frames"),
-            plex_bif_frame_interval=10,
             thumbnail_interval=10,
             thumbnail_quality=4,
             tonemap_algorithm="hable",

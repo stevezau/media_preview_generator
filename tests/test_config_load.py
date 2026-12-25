@@ -127,13 +127,13 @@ class TestFrameInterval:
     def test_extraction_and_label_agree(self, saved, expected):
         get_settings_manager().apply_changes(saved)
 
-        assert load_config().plex_bif_frame_interval == expected
+        assert load_config().thumbnail_interval == expected
         assert resolve_frame_interval() == expected
 
     def test_extraction_and_label_agree_when_only_the_variable_is_set(self, monkeypatch):
         monkeypatch.setenv("PLEX_BIF_FRAME_INTERVAL", "5")
 
-        assert resolve_frame_interval() == load_config().plex_bif_frame_interval
+        assert resolve_frame_interval() == load_config().thumbnail_interval
 
     def test_the_label_is_never_zero(self):
         """load_config refuses 0, but the Inspector and Library Health divide by the label without it."""

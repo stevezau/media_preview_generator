@@ -326,7 +326,7 @@ def mismatch_covered_by_mappings(
     Args:
         webhook_pfx: Webhook-side prefix detected from the unmatched webhook path.
         plex_pfx: Plex-side prefix detected from the unmatched webhook path.
-        path_mappings: List from normalize_path_mappings().
+        path_mappings: Path-mapping rows.
 
     Returns:
         True if an existing mapping already covers this prefix pair.

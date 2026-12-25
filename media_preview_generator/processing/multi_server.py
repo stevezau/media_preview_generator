@@ -679,7 +679,7 @@ def _frame_extraction_key(config: Config) -> tuple[int, int, str]:
     ``generate_images`` feeds into FFmpeg that change the JPGs; the scale is
     fixed at 320x240.
     """
-    return (config.plex_bif_frame_interval, config.thumbnail_quality, config.tonemap_algorithm)
+    return (config.thumbnail_interval, config.thumbnail_quality, config.tonemap_algorithm)
 
 
 def _try_reuse_existing_bif(
@@ -2175,7 +2175,7 @@ def _process_canonical_path_previews(
                 unpack_dest,
                 _probe_bundle,
                 resolve_item_id,
-                frame_interval_ms=config.plex_bif_frame_interval * 1000,
+                frame_interval_ms=config.thumbnail_interval * 1000,
             )
             if recovered:
                 if _source_changed():
@@ -2441,7 +2441,7 @@ def _process_canonical_path_previews(
             publishers=results,
             frame_count=frame_count,
             message=_with_folder_reasons(with_cut_short_note(summary, status, cut_short_s), unusable),
-            slow_path_interval=int(config.plex_bif_frame_interval) if took_slow_path else None,
+            slow_path_interval=int(config.thumbnail_interval) if took_slow_path else None,
             cut_short_s=cut_short_s,
         )
     finally:

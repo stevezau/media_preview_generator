@@ -505,7 +505,7 @@ def get_config():
             "plex_token": "****" if config.plex_token else "",
             "plex_config_folder": config.plex_config_folder or "",
             "plex_verify_ssl": config.plex_verify_ssl,
-            "thumbnail_interval": config.plex_bif_frame_interval,
+            "thumbnail_interval": config.thumbnail_interval,
             "thumbnail_quality": config.thumbnail_quality,
             "regenerate_thumbnails": config.regenerate_thumbnails,
             "gpu_config": config.gpu_config,

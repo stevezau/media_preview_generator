@@ -32,7 +32,7 @@ from tests.helpers.generate_images import generate_images_result
 from tests.helpers.multi_server import emby_registry, populate_frames, seed_canonical_file
 
 _DURATION_S = 100  # length of the fake video the FFmpeg stand-ins "extract" from
-_SETTING_LABEL = {"plex_bif_frame_interval": "interval", "thumbnail_quality": "quality", "tonemap_algorithm": "tonemap"}
+_SETTING_LABEL = {"thumbnail_interval": "interval", "thumbnail_quality": "quality", "tonemap_algorithm": "tonemap"}
 # (interval seconds, JPEG quality, tone-map algorithm) — the settings that change the extracted frames.
 _EXTRACTION_KEY = (10, 4, "hable")
 
@@ -719,12 +719,12 @@ class TestDispatcherIntegration:
         def _gen(video_file, output_folder, gpu, gpu_device_path, config, *args, **kwargs):
             calls.append(
                 {
-                    "interval": config.plex_bif_frame_interval,
+                    "interval": config.thumbnail_interval,
                     "quality": config.thumbnail_quality,
                     "tonemap": config.tonemap_algorithm,
                 }
             )
-            count = _DURATION_S // config.plex_bif_frame_interval
+            count = _DURATION_S // config.thumbnail_interval
             populate_frames(Path(output_folder), count)
             return generate_images_result(count)
 
@@ -733,7 +733,7 @@ class TestDispatcherIntegration:
     @pytest.mark.parametrize(
         ("attr", "before", "after"),
         [
-            pytest.param("plex_bif_frame_interval", 10, 5, id="interval"),
+            pytest.param("thumbnail_interval", 10, 5, id="interval"),
             pytest.param("thumbnail_quality", 4, 2, id="quality"),
             pytest.param("tonemap_algorithm", "hable", "mobius", id="tonemap"),
         ],
@@ -742,7 +742,7 @@ class TestDispatcherIntegration:
         self, mock_config, tmp_path, attr, before, after, set_frame_interval
     ):
         mock_config.working_tmp_folder = str(tmp_path / "tmp" / "job")
-        mock_config.plex_bif_frame_interval = 10
+        mock_config.thumbnail_interval = 10
         mock_config.thumbnail_quality = 4
         mock_config.tonemap_algorithm = "hable"
         setattr(mock_config, attr, before)
@@ -755,7 +755,7 @@ class TestDispatcherIntegration:
             "media_preview_generator.processing.multi_server.generate_images",
             side_effect=self._recording_generate_images(calls),
         ):
-            set_frame_interval(mock_config.plex_bif_frame_interval)
+            set_frame_interval(mock_config.thumbnail_interval)
             r1 = process_canonical_path(
                 canonical_path=str(media),
                 registry=emby_registry(tmp_path, media_root=media_root),
@@ -766,8 +766,8 @@ class TestDispatcherIntegration:
             # The Emby sidecar name holds the interval. Quality and tone map aren't in the name, so drop the
             # published BIF to make the second dispatch publish again.
             setattr(mock_config, attr, after)
-            new_interval = mock_config.plex_bif_frame_interval
-            if attr != "plex_bif_frame_interval":
+            new_interval = mock_config.thumbnail_interval
+            if attr != "thumbnail_interval":
                 (media.parent / "Test (2024)-320-10.bif").unlink()
 
             set_frame_interval(new_interval)
@@ -796,7 +796,7 @@ class TestDispatcherIntegration:
 
     def test_cache_hits_when_extraction_settings_unchanged(self, mock_config, tmp_path):
         mock_config.working_tmp_folder = str(tmp_path / "tmp" / "job")
-        mock_config.plex_bif_frame_interval = 10
+        mock_config.thumbnail_interval = 10
         mock_config.thumbnail_quality = 4
         mock_config.tonemap_algorithm = "hable"
         media_root = tmp_path / "data" / "movies"

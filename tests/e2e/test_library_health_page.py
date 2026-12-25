@@ -76,6 +76,7 @@ class TestLibraryHealthPage:
         expect(card).to_contain_text("Off for this library")
         expect(card.get_by_role("link", name="Change in Servers")).to_have_attribute("href", "/servers")
         expect(authed_page.locator("#lhSide")).to_contain_text("Last checked")
+        expect(authed_page.locator("#lhSide").get_by_role("button", name="Check again")).to_be_visible()
         expect(authed_page.get_by_role("button", name="3 not showing in Plex")).to_be_visible()
         expect(authed_page.get_by_role("progressbar")).to_have_count(0)
         # Each info button says which column or setting it is about.
@@ -265,6 +266,7 @@ class TestLibraryHealthPage:
         empty = authed_page.locator(".lh-empty")
         expect(empty).to_contain_text("No media servers set up yet")
         expect(empty.get_by_role("link", name="Set up a server")).to_have_attribute("href", "/servers")
+        expect(authed_page.locator("#lhSide").get_by_role("button", name="Check now")).to_be_visible()
 
     @pytest.mark.parametrize(
         ("first", "other", "held_url", "answer", "said"),

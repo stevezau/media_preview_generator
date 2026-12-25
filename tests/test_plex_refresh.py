@@ -119,7 +119,6 @@ def test_hintless_notification_scans_then_analyzes_only_when_indexed(mock_config
     mock_config.plex_url = "http://plex:32400"
     mock_config.plex_token = "test-token"
     mock_config.plex_verify_ssl = True
-    mock_config.path_mappings = []
     server = PlexServer(plex_server_config(mock_config))
     plex = MagicMock()
     plex.library.sections.return_value = [SimpleNamespace(key="1", METADATA_TYPE="movie")]
@@ -408,7 +407,6 @@ def no_sleep():
 
 class TestAnalyzeIsConfirmed:
     def _server(self, mock_config, fake):
-        mock_config.path_mappings = []
         server = PlexServer(plex_server_config(mock_config))
         server._plex = fake
         return server

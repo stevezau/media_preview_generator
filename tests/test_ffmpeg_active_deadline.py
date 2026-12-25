@@ -86,7 +86,7 @@ def managed_process(tmp_path, monkeypatch):
     # The fake PID may belong to a real process on this machine.
     monkeypatch.setattr(ffmpeg_runner, "_bytes_read", lambda _pid: None)
     config = SimpleNamespace(
-        ffmpeg_path="ffmpeg", ffmpeg_threads=1, thumbnail_quality=4, log_level="INFO", plex_bif_frame_interval=10
+        ffmpeg_path="ffmpeg", ffmpeg_threads=1, thumbnail_quality=4, log_level="INFO", thumbnail_interval=10
     )
     kwargs = dict(
         video_file="/synthetic/damaged.mkv",

@@ -4,6 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
+# Top-level values seeded from the environment for the Setup Wizard to offer; nothing reads them once it's finished.
+WIZARD_SEED_KEYS = ("plex_config_folder", "plex_verify_ssl", "path_mappings", "exclude_paths")
+
+# Server ``output`` keys nothing reads: the preview width is fixed and the thumbnail interval is global.
+UNREAD_OUTPUT_KEYS = ("width", "webhook_enabled", "frame_interval")
+
 
 def whole_number_setting(value: Any) -> int | None:
     """``value`` as a whole number, or None when it isn't a number."""

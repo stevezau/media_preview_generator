@@ -228,7 +228,7 @@ def on_node():
 class PreviewConfigStub:
     """The settings ``remote_ops.generate_images`` reads."""
 
-    plex_bif_frame_interval = 5
+    thumbnail_interval = 5
     tonemap_algorithm = "hable"
     thumbnail_quality = 4
     ffmpeg_threads = 2

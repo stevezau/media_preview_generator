@@ -1285,7 +1285,7 @@ class TestOwnersAfterASiblingMountRebind:
         Image.new("RGB", (320, 180), (10, 20, 30)).save(frame, "JPEG")
         write_bif(emby_bif, jpegs=[frame.getvalue()] * 3)
         write_meta([emby_bif], str(media_file), publisher="emby_sidecar")
-        mock_config.plex_bif_frame_interval = 10
+        mock_config.thumbnail_interval = 10
 
         with patch("media_preview_generator.processing.multi_server.generate_images") as generate:
             result = process_canonical_path(
@@ -1328,7 +1328,7 @@ class TestOwnersAfterASiblingMountRebind:
         Image.new("RGB", (320, 180), (10, 20, 30)).save(frame, "JPEG")
         write_bif(emby_bif, jpegs=[frame.getvalue()] * 3)
         write_meta([emby_bif], str(media_file), publisher="emby_sidecar")
-        mock_config.plex_bif_frame_interval = 10
+        mock_config.thumbnail_interval = 10
 
         with patch("media_preview_generator.processing.multi_server.generate_images") as generate:
             result = process_canonical_path(
@@ -1433,7 +1433,7 @@ class TestCrossServerBifReuse:
             Image.new("RGB", (320, 180), (10, 20, 30)).save(buf, "JPEG", quality=70)
             real_frames.append(buf.getvalue())
         write_bif(existing_bif, jpegs=real_frames)
-        mock_config.plex_bif_frame_interval = 10
+        mock_config.thumbnail_interval = 10
         set_frame_interval(10)
         # Force the source mtime to NOT be newer than the BIF; otherwise
         # outputs_fresh_for_source can return False on systems where
@@ -1544,7 +1544,7 @@ class TestCrossServerBifReuse:
 
         from PIL import Image
 
-        mock_config.plex_bif_frame_interval = 5
+        mock_config.thumbnail_interval = 5
         media_root = tmp_path / "data" / "movies"
         media_file = _seed_canonical_file(media_root / "Test (2024)")
         buf = BytesIO()
@@ -1599,8 +1599,8 @@ class TestCrossServerBifReuse:
         calls: list[dict] = []
 
         def fake_generate_images(video_file, output_folder, gpu, gpu_device_path, config, *args, **kwargs):
-            calls.append({"video_file": video_file, "interval": config.plex_bif_frame_interval})
-            count = self._DURATION_S // config.plex_bif_frame_interval
+            calls.append({"video_file": video_file, "interval": config.thumbnail_interval})
+            count = self._DURATION_S // config.thumbnail_interval
             _populate_frames(output_folder, count=count)
             return generate_images_result(count)
 

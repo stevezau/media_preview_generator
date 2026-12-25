@@ -224,7 +224,6 @@ class TestServerIdSurvivesIntoConfigServerIdFilter:
     ):
         captured = []
         mock_config = MagicMock()
-        mock_config.path_mappings = []
         mock_config.tmp_folder = str(tmp_path)
         mock_config.server_id_filter = None
 

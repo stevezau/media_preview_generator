@@ -575,12 +575,14 @@ class TestCreateServer:
         assert existing["url"] == "http://emby"
 
 
-class TestCreateServerStoresNoFrameInterval:
-    """Every server's previews are taken at the global ``thumbnail_interval``, so a server stores none of its own."""
+class TestCreateServerStoresNoUnreadOutputKey:
+    """A server stores none of the ``output`` keys nothing reads: the interval and width are not per server."""
 
     @pytest.mark.parametrize("server_type", ["plex", "emby", "jellyfin"])
-    @pytest.mark.parametrize("posted", [{}, {"frame_interval": 3}], ids=["none-posted", "one-posted"])
-    def test_a_new_server_stores_no_frame_interval(self, client, auth_headers, tmp_path, server_type, posted):
+    @pytest.mark.parametrize(
+        "posted", [{}, {"frame_interval": 3, "width": 480, "webhook_enabled": True}], ids=["none-posted", "posted"]
+    )
+    def test_a_new_server_stores_no_key_nothing_reads(self, client, auth_headers, tmp_path, server_type, posted):
         get_settings_manager().update({"thumbnail_interval": 5})
         output = dict(posted)
         if server_type == "plex":
@@ -601,7 +603,7 @@ class TestCreateServerStoresNoFrameInterval:
         assert response.status_code == 201, response.get_data(as_text=True)
         servers = get_settings_manager().get("media_servers")
         created = next(s for s in servers if s["id"] == response.get_json()["id"])
-        assert "frame_interval" not in created["output"]
+        assert not {"frame_interval", "width", "webhook_enabled"} & created["output"].keys()
 
 
 def _off_media_entry(output: dict) -> dict:
