@@ -159,7 +159,7 @@ def node_rows() -> list[dict]:
 
     try:
         views = get_registry().views()
-    except Exception as exc:  # noqa: BLE001 - a registry failure must not break the Workers page
+    except Exception as exc:  # A registry failure must not break the Workers page
         logger.warning("Could not list nodes for the worker groups page ({})", exc)
         return []
     return [
@@ -369,7 +369,7 @@ def _member_on_non_worker_node(groups: object, saved: list[dict]) -> str | None:
                 continue
             try:
                 view = get_registry().view(node_id)
-            except Exception as exc:  # noqa: BLE001 - an unreadable registry proves nothing; the save itself decides
+            except Exception as exc:  # An unreadable registry proves nothing; the save itself decides
                 logger.debug("Could not read node {} for a worker group save ({})", node_id, exc)
                 continue
             if view is not None and view.roles and ROLE_WORKER not in view.roles:
