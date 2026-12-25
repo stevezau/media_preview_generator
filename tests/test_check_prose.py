@@ -29,6 +29,28 @@ def test_padding_words_are_flagged(tmp_path: Path) -> None:
     assert _check(tmp_path, "page.md", "It works out of the box.\n") == ["1: padding word 'out of the box'"]
 
 
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [("Turn it on on the node.", "on on"), ("Open the the page.", "the the"), ("It is turned On on.", "On on")],
+)
+def test_a_doubled_word_is_flagged(tmp_path: Path, text: str, found: str) -> None:
+    assert _check(tmp_path, "page.md", text + "\n") == [f"1: doubled word '{found}'"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<a class="btn btn--primary">Save</a>',
+        "Run `a` b b-roll.",
+        "Set media media_path, or path path/to.",
+        "Call print print(x).",
+        "Two  spaces  spaces.",
+    ],
+)
+def test_markup_and_code_are_no_doubled_word(tmp_path: Path, text: str) -> None:
+    assert _check(tmp_path, "page.md", text + "\n") == []
+
+
 def test_markdown_code_is_ignored(tmp_path: Path) -> None:
     text = "Run `a — b` here.\n\n```\nx — y\n```\n"
     assert _check(tmp_path, "page.md", text) == []

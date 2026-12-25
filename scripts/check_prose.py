@@ -4,7 +4,7 @@ Usage: python scripts/check_prose.py [paths...]   (no paths: the default set bel
 
 Covers the README and other repo pages, the docs site, the Docker Hub and Unraid text, the app's templates and
 JS, and Python string literals (docstrings and comments excluded). Catches only what a regex can: dashes used as
-punctuation and a short list of padding words. The rest of `.claude/rules/writing.md` needs a reader.
+punctuation, a short list of padding words and a word typed twice. The rest of `.claude/rules/writing.md` needs a reader.
 
 A line containing `prose-ok` is skipped: use it only for strings code must keep matching, such as a reason
 stored by an older version.
@@ -60,6 +60,9 @@ PADDING = re.compile(
     r"|under the hood|out of the box)\b",
     re.IGNORECASE,
 )
+# "on on": one literal space, and nothing around the pair that makes it markup or code ("btn btn--primary",
+# blanked Markdown code), which a plain \b(\w+)\s+\1\b reports by the thousand.
+DOUBLED = re.compile(r"(?<![\w\-.$/#])([A-Za-z]{2,}) \1(?![\w\-(=:/])", re.IGNORECASE)
 FENCE = re.compile(r"^\s*(```|~~~)")
 SKIP_MARK = "prose-ok"
 
@@ -148,6 +151,8 @@ def check(path: Path) -> list[str]:
             problems.append(f"{number}: dash used as punctuation")
         for match in PADDING.finditer(line):
             problems.append(f"{number}: padding word '{match.group()}'")
+        for match in DOUBLED.finditer(line):
+            problems.append(f"{number}: doubled word '{match.group()}'")
     return problems
 
 
