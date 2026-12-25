@@ -1727,6 +1727,8 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                     chain_partly = 0
                     # Per partly failed file, the servers it failed on.
                     failed_servers: dict[str, list[str]] = {}
+                    # Files that got their output on every server they have.
+                    done_paths: list[str] = []
                     for fr in job_manager.get_file_results(_retry_scan_target, dedup_by_path=True):
                         file_path = fr.get("file")
                         if not file_path:
@@ -1738,6 +1740,8 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                             ]
                         if fr.get("outcome") in SUCCESS_OUTCOME_KEYS:
                             chain_successes += 1
+                            if fr.get("outcome") != "partly_failed":
+                                done_paths.append(file_path)
                         elif fr.get("outcome") == "failed":
                             chain_failed += 1
                         if fr.get("outcome") == "skipped_file_not_found":
@@ -1890,8 +1894,11 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                         if unregistered_paths:
                             retry_async_config["awaiting_registration"] = unregistered_paths
                         if asks_to_regenerate(retry_async_config):
-                            if waiting_only:
-                                retry_async_config["regenerated_paths"] = waiting_only
+                            # A sent path can stand for several files (each server's folder for it): the ones that are
+                            # done are checked, not made again.
+                            done = [path for path in done_paths if input_by_canonical.get(path, path) in paths]
+                            if waiting_only or done:
+                                retry_async_config["regenerated_paths"] = list(dict.fromkeys([*waiting_only, *done]))
                             if regenerate_only_on:
                                 retry_async_config["regenerate_only_on"] = regenerate_only_on
                         # Thread server_id through so the retry's worker
