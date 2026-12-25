@@ -308,6 +308,8 @@ Processing options → Frame cache across servers**.
 | `ttl_minutes` | `60` | How long frames stay in the cache. Minimum 1. |
 | `max_cache_disk_mb` | `2048` | Disk cap for the cache in MB. Oldest entries go first. Minimum 64. |
 
+A `POST /api/settings` can name some of these keys in `frame_reuse`. The others keep their value.
+
 Frames are reused only when they were extracted with the current thumbnail interval, quality and HDR tone-mapping
 settings. After you change one, the next job extracts fresh frames. Previews already on disk need **Regenerate**.
 
