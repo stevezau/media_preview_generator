@@ -1,5 +1,6 @@
 """Chapter recovery must prove index damage and bind every reused frame to its source."""
 
+import errno
 import io
 import json
 import struct
@@ -186,7 +187,10 @@ def test_probe_deadline_kills_and_bounds_reaping_without_classifying_corruption(
     proc = MagicMock()
     proc.poll.return_value = None
     monkeypatch.setattr(recovery.subprocess, "Popen", MagicMock(return_value=proc))
-    monkeypatch.setattr(recovery.time, "monotonic", MagicMock(side_effect=[0, 6]))
+    # The module's own clock: patching time.monotonic would hand the two values to every thread in the process.
+    monkeypatch.setattr(
+        recovery, "time", SimpleNamespace(monotonic=MagicMock(side_effect=[0, 6]), sleep=lambda _s: None)
+    )
     assert recovery.inspect_seek_index(str(path), fingerprint, [1000]) is None
     proc.kill.assert_called_once_with()
     proc.wait.assert_called_once_with(timeout=1)
@@ -297,7 +301,10 @@ def test_timed_out_index_process_has_deferred_reaper_when_kernel_holds_it(tmp_pa
     proc.poll.return_value = None
     proc.wait.side_effect = recovery.subprocess.TimeoutExpired("probe", 1)
     monkeypatch.setattr(recovery.subprocess, "Popen", MagicMock(return_value=proc))
-    monkeypatch.setattr(recovery.time, "monotonic", MagicMock(side_effect=[0, 6]))
+    # The module's own clock: patching time.monotonic would hand the two values to every thread in the process.
+    monkeypatch.setattr(
+        recovery, "time", SimpleNamespace(monotonic=MagicMock(side_effect=[0, 6]), sleep=lambda _s: None)
+    )
     thread = MagicMock()
     factory = MagicMock(return_value=thread)
     monkeypatch.setattr(recovery, "threading", SimpleNamespace(Thread=factory))
@@ -450,3 +457,44 @@ def test_the_child_process_reports_the_damage_it_finds(tmp_path, monkeypatch, de
     result = recovery.inspect_seek_index(str(path), fingerprint, [1000])
 
     assert (expected in result) if expected else result is None
+
+
+@pytest.mark.parametrize("refused_by", ["ffmpeg", "staging_folder", "manifest"])
+def test_a_refused_plex_folder_ends_the_file_at_once_and_is_tried_again(bound_bif, monkeypatch, refused_by):
+    plan, _bif, _output = bound_bif
+    plan.target = SimpleNamespace(
+        chapters=[SimpleNamespace(index=i, start_ms=i * 1000, end_ms=(i + 1) * 1000, thumb_url="") for i in (1, 2, 3)],
+        bundle_hash=plan.target.bundle_hash,
+    )
+    plan.profile = {}
+    plan.manifest_path = plan.folder / "chapter-thumbnails.mpg.json"
+    monkeypatch.setattr(chapters, "inspect_seek_index", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        MediaInfo,
+        "parse",
+        lambda _: SimpleNamespace(
+            video_tracks=[SimpleNamespace(duration=6000, transfer_characteristics=None, hdr_format=None)]
+        ),
+    )
+    line = "[out#0/image2 @ 0x1] Task finished with error code: -28 (No space left on device)"
+    runner = MagicMock(return_value=lambda **kw: (228, 0, "", [line]))
+    monkeypatch.setattr(chapters, "create_ffmpeg_runner", runner)
+    if refused_by == "staging_folder":
+        staging = MagicMock(side_effect=OSError(errno.EROFS, "Read-only file system", str(plan.folder / ".mpg-x")))
+        monkeypatch.setattr(chapters.tempfile, "TemporaryDirectory", staging)
+    elif refused_by == "manifest":
+        monkeypatch.setattr(
+            chapters, "extract_chapter_frame", lambda _v, _s, staged, *a, **kw: staged.write_bytes(b"x")
+        )
+        monkeypatch.setattr(chapters, "_revision", lambda _path: "sha")
+        monkeypatch.setattr(chapters, "_write_manifest", MagicMock(side_effect=OSError(errno.ENOSPC, "full")))
+    write_manifest = MagicMock(wraps=chapters._write_manifest)
+    monkeypatch.setattr(chapters, "_write_manifest", write_manifest)
+
+    result = chapters.publish_chapters(plan, SimpleNamespace(ffmpeg_threads=2, tonemap_algorithm="hable"))
+
+    assert (result.status, result.total, result.retryable) == ("failed", 3, False)
+    assert "Couldn't write chapter thumbnails to the Plex config folder" in result.message
+    assert runner.call_count == (1 if refused_by == "ffmpeg" else 0)
+    assert write_manifest.call_count == (1 if refused_by == "manifest" else 0)
+    assert not any(call.kwargs.get("failed") for call in write_manifest.call_args_list)

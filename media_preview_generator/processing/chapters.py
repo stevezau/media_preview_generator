@@ -36,12 +36,21 @@ from .ffmpeg_runner import (
     ACTIVE_TIMEOUT_LINE,
     DIAGNOSTIC_LIMIT_LINE,
     STALL_WATCHDOG_LINE,
+    OutputFolder,
     create_ffmpeg_runner,
     has_hevc_parameter_failure,
     is_matroska_corruption_line,
 )
 from .filter_chain import build_hdr10_zscale_chain
-from .generator import CancellationError, read_media_info
+from .generator import (
+    _FOLDER_WRITE_TEXT,
+    FOLDER_PERMISSION_ERRNOS,
+    FOLDER_WRITE_ERRNOS,
+    CancellationError,
+    _folder_write_errno,
+    folder_write_fix,
+    read_media_info,
+)
 from .hdr_detection import track_dynamic_range
 
 if TYPE_CHECKING:
@@ -57,6 +66,10 @@ _END_SLACK_MS = 2000
 _STEP_BACK_MS = 1000
 # A chapter this much after the reported end is outside the video however its times were rounded.
 _ROUNDING_MARGIN_MS = 1000
+# What one seek may take and print: a damaged file can stall or repeat one complaint without end.
+_SEEK_TIME_LIMIT_S = 300
+_SEEK_STDERR_LIMIT_BYTES = 4 * 1024 * 1024
+_SEEK_LINE_LIMIT_CHARS = 8192
 _LOCKS = tuple(threading.Lock() for _ in range(64))
 
 
@@ -107,6 +120,38 @@ class ChapterDiagnosticFloodError(ChapterExtractionStalledError):
 
     cause = "diagnostic_flood"
     repeatable_reason = "FFmpeg produced excessive diagnostic output"
+
+
+class ChapterFolderError(RuntimeError):
+    """The Plex config folder refused a write. No chapter of the file can be written until that is fixed."""
+
+    def __init__(self, code: int) -> None:
+        super().__init__(
+            f"Couldn't write chapter thumbnails to the Plex config folder: {_FOLDER_WRITE_TEXT[code][0]}. "
+            f"{folder_write_fix(code)}, then run the job again."
+        )
+
+
+def _refused_bundle_write(exc: OSError, folder: Path) -> ChapterFolderError | None:
+    """The folder error ``exc`` stands for, None when it isn't the chapter folder refusing a write.
+
+    A full, over-quota or read-only disk only fails a write. A permission error can also come from reading the video,
+    so it counts only for a path in ``folder`` or one of the folders above it.
+    """
+    if exc.errno not in FOLDER_WRITE_ERRNOS:
+        return None
+    if exc.errno in FOLDER_PERMISSION_ERRNOS:
+        refused = Path(os.fsdecode(exc.filename)) if exc.filename else None
+        if refused is None or not (refused.is_relative_to(folder) or folder.is_relative_to(refused)):
+            return None
+    return ChapterFolderError(exc.errno)
+
+
+def _check_folder_write(returncode: int, stderr: list[str], folder: Path) -> None:
+    """Raise ``ChapterFolderError`` when FFmpeg's run failed because ``folder`` refused its image."""
+    code = _folder_write_errno(returncode, stderr, str(folder)) if returncode != 0 else None
+    if code is not None:
+        raise ChapterFolderError(code)
 
 
 # In the order a manifest with several recorded causes is judged.
@@ -768,10 +813,15 @@ def extract_chapter_frame(
         fps_filter="null",
         hdr10_zscale_chain=tonemap,
         chapter_output=str(output),
-        active_timeout_s=300,
+        active_timeout_s=_SEEK_TIME_LIMIT_S,
+        stderr_limit_bytes=_SEEK_STDERR_LIMIT_BYTES,
+        line_limit_chars=_SEEK_LINE_LIMIT_CHARS,
+        save_stopped_run_log=True,
+        output_folder_info=OutputFolder("the Plex config folder", lost="This chapter has no new image."),
     )
     rc, _, _, stderr = runner_from(chapter_start_ms=start_ms)(use_skip=False)
     _check_fatal_extraction(rc, stderr, start_ms)
+    _check_folder_write(rc, stderr, output.parent)
     stderr_text = "\n".join(stderr).lower()
     premature_end = "file ended prematurely" in stderr_text
     no_frame = _no_frame(rc, stderr_text, output)
@@ -800,6 +850,7 @@ def extract_chapter_frame(
                 raise CancellationError("Chapter extraction cancelled")
             rc, _, _, stderr = runner_from(chapter_start_ms=fallback_ms)(use_skip=False)
             _check_fatal_extraction(rc, stderr, fallback_ms)
+            _check_folder_write(rc, stderr, output.parent)
             stderr_text = "\n".join(stderr).lower()
             premature_end = "file ended prematurely" in stderr_text
             no_frame = _no_frame(rc, stderr_text, output)
@@ -989,7 +1040,7 @@ def publish_chapters(
                     _write_manifest(plan, images)
             except CancellationError:
                 raise
-            except ChapterSeekError:
+            except (ChapterSeekError, ChapterFolderError):
                 failed += 1
                 processed += 1
                 raise
@@ -999,6 +1050,10 @@ def publish_chapters(
                 images[str(chapter.index)] = {"start_ms": chapter.start_ms, "end_ms": chapter.end_ms, "past_end": True}
                 _write_manifest(plan, images)
             except (OSError, ValueError, RuntimeError) as exc:
+                if isinstance(exc, OSError) and _refused_bundle_write(exc, plan.folder):
+                    failed += 1
+                    processed += 1
+                    raise
                 errors.append(exc)
                 if not isinstance(exc, UnsupportedChapterFormatError):
                     failed += 1
@@ -1052,6 +1107,8 @@ def publish_chapters(
     except CancellationError:
         raise
     except (PublishError, OSError, ValueError, RuntimeError) as exc:
+        if isinstance(exc, OSError):
+            exc = _refused_bundle_write(exc, plan.folder) or exc
         outcome = _failure(exc, len(images), total)
         reason = _repeatable_reason(exc)
         if reason:

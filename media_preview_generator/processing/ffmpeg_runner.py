@@ -32,6 +32,8 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
@@ -65,8 +67,19 @@ STALL_WATCHDOG_LINE = "[media_preview_generator] FFmpeg stopped making progress 
 ACTIVE_TIMEOUT_LINE = "[media_preview_generator] FFmpeg exceeded its active attempt time limit"
 PROCESS_EXIT_PENDING_LINE = "[media_preview_generator] FFmpeg did not exit after termination; cleanup is pending"
 DIAGNOSTIC_LIMIT_LINE = "[media_preview_generator] FFmpeg exceeded the chapter diagnostic output limit"
-_CHAPTER_STDERR_LIMIT = 4 * 1024 * 1024
-_CHAPTER_READ_LIMIT = 64 * 1024
+# For a run with a stderr cap: how much is read at a time, how many of the last lines are kept, and how many lines that
+# decide the run's verdict are kept besides them (this module's own marker lines are always kept).
+_CAPPED_READ_BYTES = 64 * 1024
+_CAPPED_KEPT_LINES = 256
+_CAPPED_STICKY_LINES = 12
+# How long a stopped FFmpeg may take to exit before it is left to a reaper thread. One blocked in the kernel on a dead
+# mount can't die until the read returns.
+_EXIT_WAIT_S = 5
+# FFmpeg keeps printing status lines while a read hangs, so only an advance of these counts as progress.
+_STATUS_LINE_RE = re.compile(r"^frame=\s*(\d+).*?\btime=\s*(\S+)")
+# Bytes FFmpeg has to read before they count as progress on their own (a slow disk, minutes between two thumbnails).
+# More than the trickle a GPU driver's threads read, far less than decoding one thumbnail's worth of video takes.
+_PROGRESS_READ_BYTES = 1024 * 1024
 _MATROSKA_CONTEXT = re.compile(r"^\[(?:in#\d+/)?matroska(?:,webm)?(?:\s+@[^\]]*)?\]\s*(.*)$", re.IGNORECASE)
 _EBML_CORRUPTION = re.compile(
     r"^(?:0x[0-9a-f]+ at pos \d+(?: \(0x[0-9a-f]+\))? invalid as first byte of an EBML number"
@@ -140,6 +153,351 @@ def _signal_name(returncode: int) -> str:
         return f"signal {number}"
 
 
+@dataclass(frozen=True)
+class OutputFolder:
+    """How the failure message names the folder a run writes its images to.
+
+    Attributes:
+        name: The folder, e.g. ``the working folder``.
+        other_fix: What to do besides fixing the folder itself, worded to follow "or "; empty for nothing else.
+        lost: What happens to the images of a run the folder refused, as a sentence.
+    """
+
+    name: str
+    other_fix: str = ""
+    lost: str = "None of them are kept."
+
+
+def _bytes_read(pid: int) -> int | None:
+    """Bytes the process has read so far (``rchar``); None where the system doesn't say.
+
+    Only Linux has ``/proc``. On a macOS node the stall watchdog goes by FFmpeg's ``frame=`` and ``time=`` alone.
+    """
+    try:
+        fields = Path(f"/proc/{pid}/io").read_bytes().split()
+        return int(fields[fields.index(b"rchar:") + 1])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+class _ManagedFfmpeg:
+    """One FFmpeg process: start it, follow its stderr, pause it, and stop and collect it.
+
+    Every run is stopped when it is cancelled or makes no progress for the stall limit, and no stop waits more than
+    ``_EXIT_WAIT_S`` for the process to exit. The other limits are off unless the caller sets them.
+
+    Attributes:
+        lines: The stderr lines kept so far.
+        stopped_by: Why this class stopped the process: ``stall``, ``time_limit``, ``output_limit``, ``caller``
+            (``run``'s ``on_line`` asked) or None.
+    """
+
+    def __init__(
+        self,
+        video_file: str,
+        *,
+        cancel_check: Callable[[], bool] | None,
+        pause_check: Callable[[], bool] | None,
+        stall_limit_s: float,
+        stall_advice: str,
+        active_timeout_s: float | None,
+        stderr_limit_bytes: int | None,
+        line_limit_chars: int | None,
+    ) -> None:
+        self._video_file = video_file
+        self._cancel_check = cancel_check
+        self._pause_check = pause_check
+        self._stall_limit_s = stall_limit_s
+        self._stall_advice = stall_advice
+        self._active_timeout_s = active_timeout_s
+        self._stderr_limit_bytes = stderr_limit_bytes
+        self._line_limit_chars = line_limit_chars
+        self.lines: Any = deque(maxlen=_CAPPED_KEPT_LINES) if stderr_limit_bytes is not None else []
+        self._sticky: list[str] = []
+        self.stopped_by: str | None = None
+        self._proc: subprocess.Popen | None = None
+        self._log_path = ""
+        self._reader: Any = None
+        self._unfinished_line = ""
+        self._last_progress = 0.0
+        self._last_status: tuple[str, ...] | None = None
+        self._read_bytes: int | None = None
+        self._paused = False
+
+    @property
+    def returncode(self) -> int | None:
+        """The exit code; SIGKILL's for a killed process that hasn't exited yet."""
+        assert self._proc is not None
+        if self._proc.returncode is None and PROCESS_EXIT_PENDING_LINE in self.kept_lines():
+            return -signal.SIGKILL
+        return self._proc.returncode
+
+    @property
+    def exit_code_seen(self) -> int | None:
+        """The exit code the process has actually reported; None while it hasn't exited."""
+        assert self._proc is not None
+        return self._proc.returncode
+
+    def kept_lines(self) -> list[str]:
+        """The kept stderr lines, the ones that decide the verdict first when the run's stderr was capped."""
+        if self._stderr_limit_bytes is None:
+            return self.lines
+        return self._sticky + [line for line in self.lines if line not in self._sticky]
+
+    def run(
+        self,
+        args: list[str],
+        env: dict | None,
+        *,
+        on_start: Callable[[], None],
+        on_line: Callable[[str], str | None],
+    ) -> None:
+        """Run the command to its end, or until something here stops it.
+
+        Args:
+            args: The FFmpeg command.
+            env: Its environment; None to inherit this process's.
+            on_start: Called once the process exists.
+            on_line: Called with each stderr line. A returned string stops the run and is kept as its last line.
+
+        Raises:
+            CancellationError: ``cancel_check`` returned True; the process has been stopped.
+        """
+        from .generator import CancellationError
+
+        # A node's temp folder can be swept away under a running task; FFmpeg's log must not fail the file for it.
+        os.makedirs(scratch_dir(), exist_ok=True)
+        self._log_path = os.path.join(
+            scratch_dir(),
+            f"{FFMPEG_LOG_PREFIX}{os.getpid()}_{threading.get_ident()}_{time.time_ns()}.log",
+        )
+        stderr_fh = open(self._log_path, "w", encoding="utf-8")
+        try:
+            run_args, preexec = dies_with_caller(args)
+            # No stdin: FFmpeg reads keys from a terminal, where a stray "q" ends the run.
+            self._proc = subprocess.Popen(
+                run_args,
+                stdin=subprocess.DEVNULL,
+                stderr=stderr_fh,
+                stdout=subprocess.DEVNULL,
+                env=env,
+                preexec_fn=preexec,
+            )
+            on_start()
+            self._follow(on_line)
+            # Process any remaining data
+            try:
+                for line in self._read_new(process_exited=True):
+                    self._remember(line)
+                    on_line(line)
+            except OSError:
+                pass
+        except BaseException as exc:
+            # A raising callback must not leave FFmpeg running (or SIGSTOPped by a pause).
+            # CancellationError is raised only after the process has already been stopped.
+            if not isinstance(exc, CancellationError) and self._proc is not None and self._proc.poll() is None:
+                self._kill()
+            raise
+        finally:
+            # Ensure stderr file handle is always closed
+            stderr_fh.close()
+            if self._reader is not None:
+                self._reader.close()
+            try:
+                os.remove(self._log_path)
+            except OSError:
+                pass
+
+    def _follow(self, on_line: Callable[[str], str | None]) -> None:
+        """Poll the running process until it exits or is stopped."""
+        from .generator import CancellationError
+
+        proc = self._proc
+        assert proc is not None
+        self._last_progress = time.time()
+        self._read_bytes = _bytes_read(proc.pid)
+        time.sleep(0.02)
+        active_elapsed = 0.0
+        active_tick = time.monotonic() if self._active_timeout_s is not None else 0.0
+        while proc.poll() is None:
+            if self._active_timeout_s is not None:
+                now_tick = time.monotonic()
+                if not self._paused:
+                    active_elapsed += max(0.0, now_tick - active_tick)
+                active_tick = now_tick
+            if self._cancel_check and self._cancel_check():
+                logger.info("Cancellation requested, terminating FFmpeg for {}", self._video_file)
+                # If we were paused, resume first so SIGTERM can be delivered.
+                if self._paused:
+                    self._resume()
+                self._terminate()
+                raise CancellationError(f"Processing cancelled for {self._video_file}")
+
+            # Hard-pause via SIGSTOP/SIGCONT: freezes the FFmpeg process in place without losing work, so Pause all
+            # halts in-flight FFmpeg at once. The stall clock is frozen too.
+            if self._pause_check and self._pause_check():
+                if not self._paused:
+                    try:
+                        proc.send_signal(signal.SIGSTOP)
+                        self._paused = True
+                        self._last_progress = time.time()  # freeze stall clock
+                        logger.info(
+                            "FFmpeg paused for {} (PID {}) because Pause all is active",
+                            self._video_file,
+                            proc.pid,
+                        )
+                    except (ProcessLookupError, OSError):
+                        pass
+                time.sleep(0.2)
+                continue
+            if self._paused and self._resume():
+                self._last_progress = time.time()  # restart stall clock
+                logger.info("FFmpeg resumed for {} (PID {})", self._video_file, proc.pid)
+            if self._active_timeout_s is not None and active_elapsed >= self._active_timeout_s:
+                logger.warning(
+                    "FFmpeg exceeded its {}s active attempt limit for {}", self._active_timeout_s, self._video_file
+                )
+                self._stop_for("time_limit", ACTIVE_TIMEOUT_LINE)
+                return
+            try:
+                new_lines = self._read_new()
+            except OSError:
+                new_lines = []
+            verdict = None
+            progressed = False
+            for line in new_lines:
+                self._remember(line)
+                verdict = on_line(line) or verdict
+                progressed = self._is_progress(line) or progressed
+            if self._has_read_on():
+                progressed = True
+            if progressed:
+                self._last_progress = time.time()
+            if self._stderr_limit_bytes is not None and os.path.getsize(self._log_path) > self._stderr_limit_bytes:
+                logger.warning("FFmpeg exceeded its chapter diagnostic output limit for {}", self._video_file)
+                self._stop_for("output_limit", DIAGNOSTIC_LIMIT_LINE)
+                return
+            if verdict is not None:
+                self.stopped_by = "caller"
+                self._terminate()
+                self.lines.append(verdict)
+                return
+            if time.time() - self._last_progress > self._stall_limit_s:
+                logger.warning(
+                    "FFmpeg stopped making progress for {}s on {} and was stopped. " + JOB_CONTINUES + " {}",
+                    self._stall_limit_s,
+                    self._video_file,
+                    self._stall_advice,
+                )
+                self._stop_for("stall", STALL_WATCHDOG_LINE)
+                return
+            time.sleep(0.05)
+
+    def _is_progress(self, line: str) -> bool:
+        """Whether the line shows FFmpeg getting on: any line but a status line whose frame and time stand still."""
+        status = _STATUS_LINE_RE.match(line)
+        if status is None:
+            return True
+        if status.groups() == self._last_status:
+            return False
+        self._last_status = status.groups()
+        return True
+
+    def _has_read_on(self) -> bool:
+        """Whether FFmpeg has read enough since this last said so to count as progress."""
+        assert self._proc is not None
+        total = _bytes_read(self._proc.pid)
+        if total is None:
+            return False
+        if self._read_bytes is None:
+            self._read_bytes = total
+        if total - self._read_bytes < _PROGRESS_READ_BYTES:
+            return False
+        self._read_bytes = total
+        return True
+
+    def _remember(self, line: str) -> None:
+        self.lines.append(line)
+        if self._stderr_limit_bytes is None:
+            return
+        own_line = line in {
+            STALL_WATCHDOG_LINE,
+            ACTIVE_TIMEOUT_LINE,
+            PROCESS_EXIT_PENDING_LINE,
+            DIAGNOSTIC_LIMIT_LINE,
+        }
+        if not (own_line or is_matroska_corruption_line(line) or hevc_parameter_error_kind(line) is not None):
+            return
+        if line not in self._sticky and (own_line or len(self._sticky) < _CAPPED_STICKY_LINES):
+            self._sticky.append(line)
+
+    def _read_new(self, *, process_exited: bool = False) -> list[str]:
+        """The lines FFmpeg has added to its stderr file since the last call, stripped, blank ones dropped.
+
+        Reads on from where the last call stopped (the file can reach tens of MB). A line FFmpeg is still writing is
+        held back until its newline arrives, or the process has exited.
+        """
+        if self._reader is None:
+            if not os.path.exists(self._log_path):
+                return []
+            # errors="replace": FFmpeg can emit non-UTF-8 bytes in stderr (e.g. file paths or stream metadata in
+            # Latin-1).
+            self._reader = open(self._log_path, encoding="utf-8", errors="replace")
+        if self._stderr_limit_bytes is not None:
+            if process_exited:
+                size = os.path.getsize(self._log_path)
+                if size - self._reader.tell() > _CAPPED_READ_BYTES:
+                    self._remember(DIAGNOSTIC_LIMIT_LINE)
+                    self._reader.seek(size - _CAPPED_READ_BYTES)
+                    self._unfinished_line = ""
+            raw_lines = self._reader.read(_CAPPED_READ_BYTES).splitlines(keepends=True)
+        else:
+            raw_lines = self._reader.readlines()
+        if self._unfinished_line:
+            raw_lines = [self._unfinished_line + (raw_lines[0] if raw_lines else ""), *raw_lines[1:]]
+            self._unfinished_line = ""
+        if raw_lines and not process_exited and not raw_lines[-1].endswith("\n"):
+            *raw_lines, self._unfinished_line = raw_lines
+            self._unfinished_line = self._unfinished_line[: self._line_limit_chars]
+        raw_lines = [line[: self._line_limit_chars] for line in raw_lines]
+        return [line for line in (raw.strip() for raw in raw_lines) if line]
+
+    def _resume(self) -> bool:
+        assert self._proc is not None
+        try:
+            self._proc.send_signal(signal.SIGCONT)
+        except (ProcessLookupError, OSError):
+            return False
+        self._paused = False
+        return True
+
+    def _stop_for(self, reason: str, marker: str) -> None:
+        self.stopped_by = reason
+        self._kill()
+        self._remember(marker)
+
+    def _terminate(self) -> None:
+        """Ask FFmpeg to exit, and kill it if it doesn't."""
+        assert self._proc is not None
+        self._proc.terminate()
+        try:
+            self._proc.wait(timeout=_EXIT_WAIT_S)
+        except subprocess.TimeoutExpired:
+            self._kill()
+
+    def _kill(self) -> None:
+        """Kill FFmpeg and collect it, leaving one that can't exit yet to a reaper thread."""
+        proc = self._proc
+        assert proc is not None
+        proc.kill()
+        try:
+            proc.wait(timeout=_EXIT_WAIT_S)
+        except subprocess.TimeoutExpired:
+            logger.warning("FFmpeg did not exit after termination for {}; cleanup is pending", self._video_file)
+            self._remember(PROCESS_EXIT_PENDING_LINE)
+            threading.Thread(target=proc.wait, name=f"ffmpeg-reap-{proc.pid}", daemon=True).start()
+
+
 def create_ffmpeg_runner(
     *,
     video_file: str,
@@ -161,6 +519,10 @@ def create_ffmpeg_runner(
     chapter_start_ms: int | None = None,
     chapter_output: str | None = None,
     active_timeout_s: float | None = None,
+    stderr_limit_bytes: int | None = None,
+    line_limit_chars: int | None = None,
+    save_stopped_run_log: bool = False,
+    output_folder_info: OutputFolder | None = None,
     last_command: list[str] | None = None,
     turn: str | None = None,
     keyframes_low_delay: bool = False,
@@ -187,6 +549,12 @@ def create_ffmpeg_runner(
     next keyframe, and in an AVI without PTS the held picture takes that keyframe's timestamp, so every thumbnail is
     one keyframe late. Keyframe-only decode has no B-frames to reorder, so releasing each picture at once is safe; a
     full decode with this flag would output B-frames out of order.
+
+    ``active_timeout_s`` limits the time a run may take, pauses left out. ``stderr_limit_bytes`` stops a run that
+    prints more than that and keeps only the end of its stderr, plus the lines that decide its verdict.
+    ``line_limit_chars`` cuts longer lines. ``save_stopped_run_log`` writes the failure log for a run stopped at a
+    limit or by the stall watchdog too. All are off for previews, whose stderr the retry cascade reads whole.
+    ``output_folder_info`` names the folder in the message for a refused write; the working folder when None.
     """
     # Import at factory-call time to avoid a circular dependency at module
     # load (orchestrator imports create_ffmpeg_runner from here). Runs
@@ -196,7 +564,6 @@ def create_ffmpeg_runner(
         FFMPEG_STALL_TIMEOUT_SEC,
         NO_DECODER_PHRASE,
         STRIP_H264_SEI_BSF,
-        CancellationError,
         _clean_output_images,
         _crash_signal,
         _diagnose_ffmpeg_exit_code,
@@ -567,296 +934,103 @@ def create_ffmpeg_runner(
                     "FFmpeg libplacebo path: injecting Vulkan env overrides {} into subprocess", vulkan_overrides
                 )
 
-        # Use file polling approach for non-blocking, high-frequency progress monitoring
-        thread_id = threading.get_ident()
-        # A node's temp folder can be swept away under a running task; FFmpeg's log must not fail the file for it.
-        os.makedirs(scratch_dir(), exist_ok=True)
-        output_file = os.path.join(
-            scratch_dir(),
-            f"{FFMPEG_LOG_PREFIX}{os.getpid()}_{thread_id}_{time.time_ns()}.log",
-        )
-        stderr_fh = open(output_file, "w", encoding="utf-8")
-        proc = None
-        stderr_reader = None
-        try:
-            run_args, preexec = dies_with_caller(args)
-            proc = subprocess.Popen(
-                run_args,
-                stderr=stderr_fh,
-                stdout=subprocess.DEVNULL,
-                env=ffmpeg_env,
-                preexec_fn=preexec,
-            )
+        # Track progress
+        total_duration: float | None = None
+        speed_local = "0.0x"
+        wrote_frame = False
 
+        def speed_capture_callback(
+            progress_percent: float,
+            current_duration: float,
+            total_duration_param: float | None,
+            speed_value: str | None,
+            remaining_time: float | None = None,
+            frame: int = 0,
+            fps: float = 0,
+            q: float = 0,
+            size: int = 0,
+            time_str: str = "00:00:00.00",
+            bitrate: float = 0,
+        ) -> None:
+            nonlocal speed_local
+            if speed_value and speed_value != "0.0x":
+                speed_local = speed_value
+            if progress_callback:
+                progress_callback(
+                    progress_percent,
+                    current_duration,
+                    total_duration_param,
+                    speed_value,
+                    remaining_time,
+                    frame,
+                    fps,
+                    q,
+                    size,
+                    time_str,
+                    bitrate,
+                    media_file=video_file,
+                )
+
+        def on_start() -> None:
             # Signal that FFmpeg process has started
             if progress_callback:
                 progress_callback(0, 0, 0, "0.0x", media_file=video_file)
 
-            # Track progress
-            total_duration: float | None = None
-            speed_local = "0.0x"
-            ffmpeg_output_lines: Any = deque(maxlen=256) if active_timeout_s is not None else []
-            sticky_diagnostics: list[str] = []
-            last_progress_time = time.time()
-            stalled = False
-            gpu_cant_decode = False
-            wrote_frame = False
-            unfinished_line = ""
+        def on_line(line: str) -> str | None:
+            nonlocal total_duration, wrote_frame
+            total_duration = parse_ffmpeg_progress_line(line, total_duration, speed_capture_callback)
+            progress = _PROGRESS_FRAME_RE.match(line)
+            if progress and int(progress.group(1)) > 0:
+                wrote_frame = True
+            elif hw_decode_active and not wrote_frame and GPU_CANT_DECODE_VERDICT in line:
+                # One verdict before any frame is enough: all 68 failed production runs that printed it wrote no
+                # frame, and FFmpeg itself ends a run at the first such failure for a decoder with a software path.
+                logger.info("The GPU can't decode the video of {}. Stopping the GPU run here.", video_file)
+                return GPU_CANT_DECODE_LINE
+            return None
 
-            def remember(line: str) -> None:
-                ffmpeg_output_lines.append(line)
-                if active_timeout_s is not None and (
-                    is_matroska_corruption_line(line)
-                    or hevc_parameter_error_kind(line) is not None
-                    or line
-                    in {STALL_WATCHDOG_LINE, ACTIVE_TIMEOUT_LINE, PROCESS_EXIT_PENDING_LINE, DIAGNOSTIC_LIMIT_LINE}
-                ):
-                    if line not in sticky_diagnostics and (
-                        len(sticky_diagnostics) < 12 or line.startswith("[media_preview_generator]")
-                    ):
-                        sticky_diagnostics.append(line)
+        stall_advice = (
+            "Likely causes are a slow disk or network share, a stuck hardware decoder or a damaged file. If it keeps "
+            f"happening on the same file, turn hardware acceleration off in {gpu_settings_hint()}."
+            if gpu
+            else "Likely causes are a slow disk or network share, or a damaged file."
+        )
+        ffmpeg = _ManagedFfmpeg(
+            video_file,
+            cancel_check=cancel_check,
+            pause_check=pause_check,
+            stall_limit_s=FFMPEG_STALL_TIMEOUT_SEC,
+            stall_advice=stall_advice,
+            active_timeout_s=active_timeout_s,
+            stderr_limit_bytes=stderr_limit_bytes,
+            line_limit_chars=line_limit_chars,
+        )
+        ffmpeg.run(args, ffmpeg_env, on_start=on_start, on_line=on_line)
+        stalled = ffmpeg.stopped_by in {"stall", "time_limit", "output_limit"}
+        gpu_cant_decode = ffmpeg.stopped_by == "caller"
+        ffmpeg_output_lines = ffmpeg.kept_lines()
+        returncode = ffmpeg.returncode
 
-            def reap_killed_process() -> None:
-                """A blocked mount must not hold a chapter worker after SIGKILL."""
-                if active_timeout_s is None:
-                    proc.wait()
-                    return
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    logger.warning("FFmpeg did not exit after termination for {}; cleanup is pending", video_file)
-                    remember(PROCESS_EXIT_PENDING_LINE)
-                    threading.Thread(target=proc.wait, name=f"ffmpeg-reap-{proc.pid}", daemon=True).start()
-
-            def read_new_stderr(*, process_exited: bool = False) -> list[str]:
-                """The lines FFmpeg has added to its stderr file since the last call, stripped, blank ones dropped.
-
-                Reads on from where the last call stopped (the file can reach tens of MB). A line FFmpeg is still
-                writing is held back until its newline arrives, or the process has exited.
-                """
-                nonlocal stderr_reader, unfinished_line
-                if stderr_reader is None:
-                    if not os.path.exists(output_file):
-                        return []
-                    # errors="replace": FFmpeg can emit non-UTF-8 bytes in stderr (e.g. file
-                    # paths or stream metadata in Latin-1). Strict decode crashed the runner
-                    # mid-loop, surfaced as a misleading "corrupt video file" error to users.
-                    stderr_reader = open(output_file, encoding="utf-8", errors="replace")
-                if active_timeout_s is not None:
-                    if process_exited:
-                        size = os.path.getsize(output_file)
-                        if size - stderr_reader.tell() > _CHAPTER_READ_LIMIT:
-                            remember(DIAGNOSTIC_LIMIT_LINE)
-                            stderr_reader.seek(size - _CHAPTER_READ_LIMIT)
-                            unfinished_line = ""
-                    raw_lines = stderr_reader.read(_CHAPTER_READ_LIMIT).splitlines(keepends=True)
-                else:
-                    raw_lines = stderr_reader.readlines()
-                if unfinished_line:
-                    raw_lines = [unfinished_line + (raw_lines[0] if raw_lines else ""), *raw_lines[1:]]
-                    unfinished_line = ""
-                if raw_lines and not process_exited and not raw_lines[-1].endswith("\n"):
-                    *raw_lines, unfinished_line = raw_lines
-                    if active_timeout_s is not None:
-                        unfinished_line = unfinished_line[:8192]
-                if active_timeout_s is not None:
-                    raw_lines = [line[:8192] for line in raw_lines]
-                return [line for line in (raw.strip() for raw in raw_lines) if line]
-
-            def speed_capture_callback(
-                progress_percent: float,
-                current_duration: float,
-                total_duration_param: float | None,
-                speed_value: str | None,
-                remaining_time: float | None = None,
-                frame: int = 0,
-                fps: float = 0,
-                q: float = 0,
-                size: int = 0,
-                time_str: str = "00:00:00.00",
-                bitrate: float = 0,
-            ) -> None:
-                nonlocal speed_local
-                if speed_value and speed_value != "0.0x":
-                    speed_local = speed_value
-                if progress_callback:
-                    progress_callback(
-                        progress_percent,
-                        current_duration,
-                        total_duration_param,
-                        speed_value,
-                        remaining_time,
-                        frame,
-                        fps,
-                        q,
-                        size,
-                        time_str,
-                        bitrate,
-                        media_file=video_file,
-                    )
-
-            time.sleep(0.02)
-            paused_locally = False
-            active_elapsed = 0.0
-            active_tick = time.monotonic() if active_timeout_s is not None else 0.0
-            while proc.poll() is None:
-                if active_timeout_s is not None:
-                    now_tick = time.monotonic()
-                    if not paused_locally:
-                        active_elapsed += max(0.0, now_tick - active_tick)
-                    active_tick = now_tick
-                if cancel_check and cancel_check():
-                    logger.info("Cancellation requested, terminating FFmpeg for {}", video_file)
-                    # If we were paused, resume first so SIGTERM can be delivered.
-                    if paused_locally:
-                        try:
-                            proc.send_signal(signal.SIGCONT)
-                        except (ProcessLookupError, OSError):
-                            pass
-                        paused_locally = False
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        reap_killed_process()
-                    raise CancellationError(f"Processing cancelled for {video_file}")
-
-                # Hard-pause via SIGSTOP/SIGCONT — freezes the FFmpeg process
-                # in place without losing work. When pause_check returns True
-                # we suspend the subprocess; when it flips back to False we
-                # resume. This is the live-halt behaviour that existed before
-                # the multi-server refactor: clicking Pause stops in-flight
-                # FFmpeg immediately rather than waiting for the current item
-                # to complete. SIGSTOP also stops the kernel from advancing
-                # the stall-detection clock, so a 30-min pause won't trip the
-                # FFMPEG_STALL_TIMEOUT_SEC kill below.
-                if pause_check and pause_check():
-                    if not paused_locally:
-                        try:
-                            proc.send_signal(signal.SIGSTOP)
-                            paused_locally = True
-                            last_progress_time = time.time()  # freeze stall clock
-                            logger.info(
-                                "FFmpeg paused for {} (PID {}) because Pause all is active",
-                                video_file,
-                                proc.pid,
-                            )
-                        except (ProcessLookupError, OSError):
-                            pass
-                    time.sleep(0.2)
-                    continue
-                if paused_locally:
-                    try:
-                        proc.send_signal(signal.SIGCONT)
-                        paused_locally = False
-                        last_progress_time = time.time()  # restart stall clock
-                        logger.info("FFmpeg resumed for {} (PID {})", video_file, proc.pid)
-                    except (ProcessLookupError, OSError):
-                        pass
-                if active_timeout_s is not None and active_elapsed >= active_timeout_s:
-                    logger.warning("FFmpeg exceeded its {}s active attempt limit for {}", active_timeout_s, video_file)
-                    stalled = True
-                    proc.kill()
-                    reap_killed_process()
-                    remember(ACTIVE_TIMEOUT_LINE)
-                    break
-                try:
-                    new_lines = read_new_stderr()
-                except OSError:
-                    new_lines = []
-                for line in new_lines:
-                    remember(line)
-                    total_duration = parse_ffmpeg_progress_line(line, total_duration, speed_capture_callback)
-                    progress = _PROGRESS_FRAME_RE.match(line)
-                    if progress and int(progress.group(1)) > 0:
-                        wrote_frame = True
-                    elif hw_decode_active and not wrote_frame and GPU_CANT_DECODE_VERDICT in line:
-                        gpu_cant_decode = True
-                if new_lines:
-                    last_progress_time = time.time()
-                if active_timeout_s is not None and os.path.getsize(output_file) > _CHAPTER_STDERR_LIMIT:
-                    logger.warning("FFmpeg exceeded its chapter diagnostic output limit for {}", video_file)
-                    stalled = True
-                    proc.kill()
-                    reap_killed_process()
-                    remember(DIAGNOSTIC_LIMIT_LINE)
-                    break
-                if gpu_cant_decode:
-                    # One verdict before any frame is enough: all 68 failed production runs that printed it wrote no
-                    # frame, and FFmpeg itself ends a run at the first such failure for a decoder with a software path.
-                    logger.info(
-                        "The GPU can't decode the video of {}. Stopping the GPU run here.",
-                        video_file,
-                    )
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait()
-                    ffmpeg_output_lines.append(GPU_CANT_DECODE_LINE)
-                    break
-                if time.time() - last_progress_time > FFMPEG_STALL_TIMEOUT_SEC:
-                    logger.warning(
-                        "FFmpeg stopped making progress for {}s on {} and was killed. The file is marked failed. "
-                        + JOB_CONTINUES
-                        + " Likely causes are a slow disk or network share, a stuck hardware decoder or a damaged file. "
-                        "If it keeps happening on the same file, turn hardware acceleration off in {}.",
-                        FFMPEG_STALL_TIMEOUT_SEC,
-                        video_file,
-                        gpu_settings_hint(),
-                    )
-                    stalled = True
-                    proc.kill()
-                    reap_killed_process()
-                    remember(STALL_WATCHDOG_LINE)
-                    break
-                time.sleep(0.05)
-
-            # Process any remaining data
-            try:
-                for line in read_new_stderr(process_exited=True):
-                    remember(line)
-                    total_duration = parse_ffmpeg_progress_line(line, total_duration, speed_capture_callback)
-            except OSError:
-                pass
-        except BaseException as exc:
-            # A raising callback must not leave FFmpeg running (or SIGSTOPped by a pause).
-            # CancellationError is raised only after the loop has already stopped the process.
-            if not isinstance(exc, CancellationError) and proc is not None and proc.poll() is None:
-                proc.kill()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    pass
-            raise
-        finally:
-            # Ensure stderr file handle is always closed
-            stderr_fh.close()
-            if stderr_reader is not None:
-                stderr_reader.close()
-            try:
-                os.remove(output_file)
-            except OSError:
-                pass
-
-        if active_timeout_s is not None:
-            ffmpeg_output_lines = sticky_diagnostics + [
-                line for line in ffmpeg_output_lines if line not in sticky_diagnostics
-            ]
-            if stalled or (
-                proc.returncode == 0
+        if save_stopped_run_log and (
+            stalled
+            or (
+                returncode == 0
                 and (DIAGNOSTIC_LIMIT_LINE in ffmpeg_output_lines or has_hevc_parameter_failure(ffmpeg_output_lines))
-            ):
-                # Controller stops still need their bounded decoder evidence.
-                # Keep the stop marker so SIGKILL is not mistaken for an OOM.
-                _save_ffmpeg_failure_log(video_file, proc.returncode, _without_metadata_tags(ffmpeg_output_lines))
+            )
+        ):
+            # Controller stops still need their bounded decoder evidence.
+            # Keep the stop marker so SIGKILL is not mistaken for an OOM.
+            _save_ffmpeg_failure_log(video_file, ffmpeg.exit_code_seen, _without_metadata_tags(ffmpeg_output_lines))
+        if output_folder_info is None:
+            name, move = working_folder_hint(getattr(config, "tmp_folder", None))
+            folder_info = OutputFolder(name, move)
+        else:
+            folder_info = output_folder_info
         # A chapter seek past the last video frame fails to open the encoder ("No filtered frames"). That is
         # not a crash: the chapter caller retries just before the end or reports the chapter itself.
         chapter_without_frame = (
             chapter_start_ms is not None
-            and proc.returncode != 0
+            and returncode != 0
             and any("No filtered frames" in line for line in ffmpeg_output_lines)
             and not any("File ended prematurely" in line for line in ffmpeg_output_lines)
         )
@@ -865,42 +1039,40 @@ def create_ffmpeg_runner(
                 "No video frame at {:.3f}s in {} (exit code {}); the chapter step handles it.",
                 cast(int, chapter_start_ms) / 1000,
                 video_file,
-                proc.returncode,
+                returncode,
             )
         # A normal hand-off to the CPU, the same on every try: no error lines, stderr dump or failure log.
         gpu_lacks_decoder = not stalled and _gpu_lacks_the_decoder(
-            proc.returncode, ffmpeg_output_lines, hwaccel_in(args), ffmpeg_output_lines
+            returncode, ffmpeg_output_lines, hwaccel_in(args), ffmpeg_output_lines
         )
         if gpu_lacks_decoder:
             logger.info(
                 "The GPU can't decode the video of {} (FFmpeg exit code {}). Another GPU or the CPU makes its "
                 "thumbnails instead.",
                 video_file,
-                proc.returncode,
+                returncode,
             )
         # A normal rerun too: the caller reads the video again without its SEI, so this run is no failure yet.
-        side_data_twice = (
-            not stalled and not read_without_sei and h264_side_data_twice(proc.returncode, ffmpeg_output_lines)
-        )
+        side_data_twice = not stalled and not read_without_sei and h264_side_data_twice(returncode, ffmpeg_output_lines)
         if side_data_twice:
             logger.info(
                 "{} is a 3D video FFmpeg can't read as it is: its 3D layout is stored twice (FFmpeg exit code {}). "
                 "Reading it again without the video stream's copy, which is slower.",
                 video_file,
-                proc.returncode,
+                returncode,
             )
         # Error logging (skip generic failure log when we stopped FFmpeg ourselves; already logged above)
         if (
-            proc.returncode != 0
+            returncode != 0
             and not stalled
             and not gpu_cant_decode
             and not gpu_lacks_decoder
             and not side_data_twice
             and not chapter_without_frame
         ):
-            exit_diagnosis = _diagnose_ffmpeg_exit_code(proc.returncode, ffmpeg_output_lines, output_folder)
+            exit_diagnosis = _diagnose_ffmpeg_exit_code(returncode, ffmpeg_output_lines, output_folder)
             no_decoder = exit_diagnosis == "no_decoder"
-            refused = _folder_write_errno(proc.returncode, ffmpeg_output_lines, output_folder)
+            refused = _folder_write_errno(returncode, ffmpeg_output_lines, output_folder)
             # A node hands such a file back to the queue: its temp folder is the node's state, which its card and bell
             # say, not a failed file, so one warning and no stderr lines. Its own rule, so the two can't disagree.
             handed_back = False
@@ -910,18 +1082,18 @@ def create_ffmpeg_runner(
                 handed_back = blames_temp_folder(node_temp_root(), refused, output_folder)
             if refused is not None:
                 # The folder's, not the file's or the GPU's: no hardware or codec advice.
-                folder, move = working_folder_hint(getattr(config, "tmp_folder", None))
                 fix = folder_write_fix(refused)
+                if folder_info.other_fix:
+                    fix = f"{fix}, or {folder_info.other_fix}"
                 (logger.warning if handed_back else logger.error)(
-                    "FFmpeg couldn't write thumbnails for {} to {} {}: {} (exit code {}). None of them are kept. "
-                    "{}, or {}. " + JOB_CONTINUES,
+                    "FFmpeg couldn't write thumbnails for {} to {} {}: {} (exit code {}). {} {}. " + JOB_CONTINUES,
                     video_file,
-                    folder,
+                    folder_info.name,
                     output_folder,
                     _FOLDER_WRITE_TEXT[refused][0],
-                    proc.returncode,
+                    returncode,
+                    folder_info.lost,
                     fix,
-                    move,
                 )
             elif no_decoder:
                 # The file's only failure line: the caller neither reruns it nor logs it again.
@@ -937,7 +1109,7 @@ def create_ffmpeg_runner(
                     "acceleration, damaged file, full disk). "
                     "If this keeps happening on the same file, turn hardware acceleration off in {}.",
                     video_file,
-                    proc.returncode,
+                    returncode,
                     exit_diagnosis,
                     gpu_settings_hint(),
                 )
@@ -945,7 +1117,7 @@ def create_ffmpeg_runner(
             # How this run ended and its last stderr lines go to the job log step by step (the app log shows them at
             # DEBUG only): the app log's one ERROR for a failed file comes from the caller that knows the final outcome.
             # A full quota's exit code (134) is also a wrapper shell's SIGABRT: the write failure was said above.
-            crash = _crash_signal(proc.returncode) if refused is None else None
+            crash = _crash_signal(returncode) if refused is None else None
             if crash is not None:
                 per_file_logger.info(
                     "FFmpeg crashed on {} ({}, exit code {}). A crash like this comes from the file itself (damaged "
@@ -953,44 +1125,43 @@ def create_ffmpeg_runner(
                     "lines below usually show where.",
                     video_file,
                     crash.name,
-                    proc.returncode,
+                    returncode,
                 )
-            elif _is_signal_killed(proc.returncode) and _signal_name(proc.returncode) == "SIGKILL":
+            elif _is_signal_killed(returncode) and _signal_name(returncode) == "SIGKILL":
                 per_file_logger.info(
                     "FFmpeg was killed with SIGKILL (exit code {}) while processing {}. This is usually the "
                     "out-of-memory killer: the system or the container ran out of memory. Check container memory "
                     "limits and free RAM. If memory was fine, someone force-stopped the process.",
-                    proc.returncode,
+                    returncode,
                     video_file,
                 )
-            elif _is_signal_killed(proc.returncode):
+            elif _is_signal_killed(returncode):
                 per_file_logger.info(
                     "FFmpeg was stopped by {} (exit code {}) while processing {}: something outside this file "
                     "stopped it, such as the container stopping or restarting, or someone ending the process.",
-                    _signal_name(proc.returncode),
-                    proc.returncode,
+                    _signal_name(returncode),
+                    returncode,
                     video_file,
                 )
-            elif refused is None and _io_cut_off(proc.returncode, ffmpeg_output_lines):
+            elif refused is None and _io_cut_off(returncode, ffmpeg_output_lines):
                 # Exit 251 with a GPU error in the stderr is the GPU's, not a disk's: the stderr lines below say so.
                 # One the folder refused (it couldn't create a frame file) was said above.
-                folder, _move = working_folder_hint()
                 per_file_logger.info(
                     "FFmpeg hit an I/O error on {}: reading the video from its disk or network share, or writing "
                     "thumbnails to {} ({}, exists: {}), failed. Check that disk or share, and that "
                     "{} isn't full and is writable.",
                     video_file,
-                    folder,
+                    folder_info.name,
                     output_folder,
                     os.path.isdir(output_folder),
-                    folder,
+                    folder_info.name,
                 )
             elif exit_diagnosis == "high_exit_non_signal":
                 per_file_logger.info(
                     "FFmpeg crashed with an unusual exit code ({}) while processing {}. "
                     "Likely causes are an FFmpeg bug, a broken hardware acceleration "
                     "driver or a malformed video file. The lines below should explain.",
-                    proc.returncode,
+                    returncode,
                     video_file,
                 )
             if no_decoder:
@@ -1014,26 +1185,6 @@ def create_ffmpeg_runner(
                 for line in tail:
                     per_file_logger.info("  {}", line)
 
-            # Check for permission-related errors in FFmpeg output
-            # FFmpeg outputs "Permission denied" in messages like "av_interleaved_write_frame(): Permission denied"
-            # We use lowercase for case-insensitive matching
-            permission_keywords = ["permission denied", "access denied"]
-            permission_errors = []
-            for line in ffmpeg_output_lines:
-                line_lower = line.lower()
-                for keyword in permission_keywords:
-                    if keyword in line_lower:
-                        permission_errors.append(line.strip())
-                        break
-
-            # Log permission errors at INFO level so users can see them without DEBUG
-            if permission_errors:
-                logger.info("Permission error detected while processing {}:", video_file)
-                for error_line in permission_errors[:3]:  # Show up to 3 permission error lines
-                    logger.info("  {}", error_line)
-                if len(permission_errors) > 3:
-                    logger.info("  ... and {} more permission-related error(s)", len(permission_errors) - 3)
-
             # Log full FFmpeg output at DEBUG level for detailed troubleshooting.
             # When config.log_level=DEBUG, FFmpeg itself is invoked with
             # -loglevel debug (see ffmpeg_loglevel above), so these lines
@@ -1044,7 +1195,7 @@ def create_ffmpeg_runner(
                 logger.debug("  {:3d}: {}", i + 1, line)
 
             # Save full FFmpeg stderr to a per-file log for post-mortem debugging
-            _save_ffmpeg_failure_log(video_file, proc.returncode, ffmpeg_output_lines)
+            _save_ffmpeg_failure_log(video_file, ffmpeg.exit_code_seen, ffmpeg_output_lines)
 
         end_local = time.time()
         seconds_local = round(end_local - start_local, 1)
@@ -1053,11 +1204,6 @@ def create_ffmpeg_runner(
             calculated_speed = total_duration / seconds_local
             speed_local = f"{calculated_speed:.0f}x"
 
-        returncode = (
-            -signal.SIGKILL
-            if proc.returncode is None and PROCESS_EXIT_PENDING_LINE in ffmpeg_output_lines
-            else proc.returncode
-        )
         if side_data_twice:
             read_without_sei = True
             if chapter_output is None:

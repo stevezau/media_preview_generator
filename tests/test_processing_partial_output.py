@@ -864,6 +864,8 @@ class TestTheRunnersFailureLines:
         said = [line.split("|", 1)[0] for line in outcome.warnings if "couldn't write thumbnails" in line]
         stderr_dumps = [line for line in outcome.job_log if "stderr lines" in line]
         if node and handed_back:
+            # No line of FFmpeg's stderr at all: the one warning names the reason itself.
+            assert not any("@ 0x" in line for line in outcome.job_log), outcome.job_log
             assert (said, stderr_dumps) == (["WARNING"], []), outcome.warnings
             assert not any(line.startswith("ERROR|") for line in outcome.warnings), outcome.warnings
         else:
