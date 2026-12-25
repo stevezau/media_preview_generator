@@ -67,8 +67,7 @@ fixture (see _data/tour.yml). Every <img> carries width/height at half its 2x ca
           <h3 class="tour-step__title">{{ s.title }}</h3>
           <p class="tour-step__body">{{ s.body }}</p>
         </div>
-        {%- assign strip_height = s.width | times: 0.6 %}
-        <figure class="tour-panel{% if s.height > strip_height %} tour-panel--tall{% endif %}">
+        <figure class="tour-panel">
           <div class="frame frame--chrome">
             <div class="frame__bar">
               <span class="frame__title">{{ site.demo_host }}{{ s.path }}</span>
