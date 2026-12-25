@@ -152,6 +152,25 @@ def created(monkeypatch):
 
 @pytest.fixture
 def media(tmp_path):
+    folder = tmp_path / "media" / "tv" / "Rick and Morty (2013) {tvdb-275274}" / "Season 01"
+    folder.mkdir(parents=True)
+    f = folder / "Rick and Morty (2013) - S01E01 - Pilot.mkv"
+    f.write_bytes(b"x" * 100)
+    return str(f)
+
+
+@pytest.fixture
+def ambiguous(tmp_path):
+    """A show folder with only a tmdb id and a file without SxxEyy: the path alone reads as a movie."""
+    folder = tmp_path / "media" / "tv" / "Some Show (2020) {tmdb-1234}"
+    folder.mkdir(parents=True)
+    f = folder / "Some Show - Pilot.mkv"
+    f.write_bytes(b"x" * 100)
+    return str(f)
+
+
+@pytest.fixture
+def media_root(tmp_path):
     """A ``media/tv/Show/S01E01.mkv`` tree, plus a file outside it."""
     root = tmp_path.resolve() / "media"
     (root / "tv" / "Show").mkdir(parents=True)
@@ -161,19 +180,19 @@ def media(tmp_path):
 
 
 @pytest.fixture
-def episode(media):
-    return str(media / "tv" / "Show" / "S01E01.mkv")
+def episode(media_root):
+    return str(media_root / "tv" / "Show" / "S01E01.mkv")
 
 
 @pytest.fixture
-def servers(app, media):
+def servers(app, media_root):
     """Plex, Jellyfin and Emby over ``media/tv``, Intro & Credits on for all three."""
     from media_preview_generator.web.settings_manager import get_settings_manager
 
     entries = [
-        editor_server("plex-1", "plex", media),
-        editor_server("jf-1", "jellyfin", media),
-        editor_server("emby-1", "emby", media),
+        editor_server("plex-1", "plex", media_root),
+        editor_server("jf-1", "jellyfin", media_root),
+        editor_server("emby-1", "emby", media_root),
     ]
     get_settings_manager().set("media_servers", entries)
     return entries

@@ -90,9 +90,6 @@ from tests.markers.pipeline_helpers import (
     detector_answer,
 )
 
-# pipeline_helpers fixtures, shared by name (an import of them reads as unused to the linter).
-media = pipeline_helpers.media
-
 T = MarkerType
 TEXT_CREDITS = Candidate(T.CREDITS, 1_291_000, None, Source.CREDITS_TEXT)
 PLEX_CREDITS = {"type": "credits", "start_ms": 1_290_000, "end_ms": DUR, "final": True}

@@ -88,9 +88,6 @@ from tests.markers.pipeline_helpers import (
 )
 from tests.markers.test_external_ids import EXTRA_SUFFIXES, EXTRAS_FOLDERS
 
-# Fixtures live in pipeline_helpers; a name bound here is what pytest finds (an import reads as redefined).
-media, ambiguous = pipeline_helpers.media, pipeline_helpers.ambiguous
-
 
 @pytest.fixture
 def clocked_store(tmp_path):

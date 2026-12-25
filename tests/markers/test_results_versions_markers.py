@@ -181,20 +181,20 @@ def _sources_without(*off: str) -> dict:
         "one-file-excluded",
     ],
 )
-def test_the_settings_line_counts_what_a_redo_reads(app, store, media, monkeypatch, markers, server, count):
+def test_the_settings_line_counts_what_a_redo_reads(app, store, media_root, monkeypatch, markers, server, count):
     from media_preview_generator.markers.audio.season import SEASON_AUDIO_ANSWER_VERSION
     from media_preview_generator.results_versions import report
     from media_preview_generator.web.settings_manager import get_settings_manager
 
-    folder = media / "tv" / "Show"
+    folder = media_root / "tv" / "Show"
     _file(store, str(folder / "a.mkv"), Source.CREDITS_TEXT, detector.CREDITS_TEXT_VERSION - 1)
     _file(store, str(folder / "b.mkv"), Source.SEASON_AUDIO, SEASON_AUDIO_ANSWER_VERSION - 1)
-    elsewhere = media / "removed library"
+    elsewhere = media_root / "removed library"
     elsewhere.mkdir()
     _file(store, str(elsewhere / "c.mkv"), Source.CREDITS_TEXT, detector.CREDITS_TEXT_VERSION - 1)
     monkeypatch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: os.path.dirname(store.db_path))
     get_settings_manager().set("markers", markers)
-    get_settings_manager().set("media_servers", [{**editor_server("jf-1", "jellyfin", media), **server}])
+    get_settings_manager().set("media_servers", [{**editor_server("jf-1", "jellyfin", media_root), **server}])
 
     assert report._count_older("intro_credits") == count
 

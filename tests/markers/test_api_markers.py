@@ -20,7 +20,7 @@ SHARED_FLASK_APP = "signed_in"
 
 
 @pytest.fixture
-def media(tmp_path):
+def media_root(tmp_path):
     root = tmp_path.resolve() / "media"
     (root / "tv" / "Show").mkdir(parents=True)
     (root / "movies" / "Film").mkdir(parents=True)
@@ -31,7 +31,7 @@ def media(tmp_path):
 
 
 @pytest.fixture
-def servers(app, media, tmp_path):
+def servers(app, media_root, tmp_path):
     from media_preview_generator.web.settings_manager import get_settings_manager
 
     entries = [
@@ -43,7 +43,7 @@ def servers(app, media, tmp_path):
             "url": "http://127.0.0.1:9",
             "auth": {"method": "token", "token": PLEX_TOKEN},
             "libraries": [{"id": "1", "name": "TV Shows", "remote_paths": ["/data/tv"]}],
-            "path_mappings": [{"remote_prefix": "/data/tv", "local_prefix": str(media / "tv")}],
+            "path_mappings": [{"remote_prefix": "/data/tv", "local_prefix": str(media_root / "tv")}],
             "output": {"plex_config_folder": str(tmp_path / "plexcfg")},
             "markers": {
                 "enabled": False,
@@ -62,7 +62,9 @@ def servers(app, media, tmp_path):
             "enabled": True,
             "url": "http://127.0.0.1:9",
             "auth": {"method": "api_key", "api_key": JF_KEY},
-            "libraries": [{"id": "m", "name": "Movies", "remote_paths": [str(media / "movies")], "enabled": False}],
+            "libraries": [
+                {"id": "m", "name": "Movies", "remote_paths": [str(media_root / "movies")], "enabled": False}
+            ],
         },
         {
             "id": "emby-1",
@@ -371,10 +373,10 @@ def item_calls(monkeypatch):
     return calls
 
 
-def test_item_by_path(client, servers, media, item_calls):
+def test_item_by_path(client, servers, media_root, item_calls):
     from media_preview_generator.markers.store import get_marker_store
 
-    episode = str(media / "tv" / "Show" / "S01E01.mkv")
+    episode = str(media_root / "tv" / "Show" / "S01E01.mkv")
     resp = _secret_free(client.get("/api/markers/item", query_string={"path": f" {episode} "}, headers=_api_headers()))
     assert resp.status_code == 200
     assert resp.get_json() == {"known": False, "canonical_path": episode, "note": "token ****"}
@@ -384,8 +386,8 @@ def test_item_by_path(client, servers, media, item_calls):
     assert call["store"] is get_marker_store()
 
 
-def test_item_in_a_library_with_previews_off_is_allowed(client, servers, media, item_calls):
-    film = str(media / "movies" / "Film" / "Film.mkv")
+def test_item_in_a_library_with_previews_off_is_allowed(client, servers, media_root, item_calls):
+    film = str(media_root / "movies" / "Film" / "Film.mkv")
     resp = client.get("/api/markers/item", query_string={"path": film}, headers=_api_headers())
     assert resp.status_code == 200
     assert item_calls[0]["path"] == film
@@ -404,21 +406,23 @@ def test_item_in_a_library_with_previews_off_is_allowed(client, servers, media, 
         "",
     ],
 )
-def test_item_path_outside_every_library_is_400(client, servers, media, tmp_path, item_calls, path):
-    raw = path.format(media=media, tmp=tmp_path.resolve())
+def test_item_path_outside_every_library_is_400(client, servers, media_root, tmp_path, item_calls, path):
+    raw = path.format(media=media_root, tmp=tmp_path.resolve())
     resp = client.get("/api/markers/item", query_string={"path": raw} if raw else {}, headers=_api_headers())
     assert resp.status_code == 400
     assert resp.get_json()["error"]
     assert item_calls == []
 
 
-def test_item_path_outside_the_media_root_is_400(client, servers, media, tmp_path, item_calls, monkeypatch):
+def test_item_path_outside_the_media_root_is_400(client, servers, media_root, tmp_path, item_calls, monkeypatch):
     from media_preview_generator.web.routes import api_markers
 
     (tmp_path / "elsewhere").mkdir()
     monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(tmp_path / "elsewhere"))
     resp = client.get(
-        "/api/markers/item", query_string={"path": str(media / "tv" / "Show" / "S01E01.mkv")}, headers=_api_headers()
+        "/api/markers/item",
+        query_string={"path": str(media_root / "tv" / "Show" / "S01E01.mkv")},
+        headers=_api_headers(),
     )
     assert resp.status_code == 400
     assert item_calls == []
@@ -445,9 +449,9 @@ def resolve_calls(monkeypatch):
 @pytest.mark.parametrize(
     ("server_id", "client_class"), [("plex-1", "PlexServer"), ("jf-1", "JellyfinServer"), ("emby-1", "EmbyServer")]
 )
-def test_item_by_server_item(client, servers, media, item_calls, resolve_calls, server_id, client_class):
+def test_item_by_server_item(client, servers, media_root, item_calls, resolve_calls, server_id, client_class):
     calls, answers = resolve_calls
-    episode = str(media / "tv" / "Show" / "S01E01.mkv")
+    episode = str(media_root / "tv" / "Show" / "S01E01.mkv")
     answers[(server_id, "42")] = episode
     resp = client.get(
         "/api/markers/item", query_string={"server_id": server_id, "item_id": "42"}, headers=_api_headers()
@@ -469,9 +473,11 @@ def test_item_by_server_item_resolving_to_nothing_is_404(client, servers, item_c
 
 
 @pytest.mark.parametrize("server_id", ["plex-1", "jf-1", "emby-1"])
-def test_item_by_server_item_forwards_the_version_clicked(client, servers, media, item_calls, resolve_calls, server_id):
+def test_item_by_server_item_forwards_the_version_clicked(
+    client, servers, media_root, item_calls, resolve_calls, server_id
+):
     calls, answers = resolve_calls
-    answers[(server_id, "42")] = str(media / "tv" / "Show" / "S01E01.mkv")
+    answers[(server_id, "42")] = str(media_root / "tv" / "Show" / "S01E01.mkv")
     version_file = "/media/tv/Show/S01E01 - 2160p.mkv"
 
     resp = client.get(
@@ -572,21 +578,21 @@ def test_item_by_server_item_checks_the_item_id_shape(
     assert item_calls == []
 
 
-def test_item_payload_crash_is_a_json_error_without_details(client, servers, media, monkeypatch):
+def test_item_payload_crash_is_a_json_error_without_details(client, servers, media_root, monkeypatch):
     from media_preview_generator.markers import inspect
 
     def boom(canonical_path, *, registry, store):
         raise RuntimeError(f"db locked at {canonical_path} token={PLEX_TOKEN}")
 
     monkeypatch.setattr(inspect, "item_payload", boom)
-    episode = str(media / "tv" / "Show" / "S01E01.mkv")
+    episode = str(media_root / "tv" / "Show" / "S01E01.mkv")
     resp = _secret_free(client.get("/api/markers/item", query_string={"path": episode}, headers=_api_headers()))
     assert resp.status_code == 500
     assert resp.get_json() == {"error": "Couldn't build the Intro & Credits data for this file"}
     assert episode not in resp.get_data(as_text=True)
 
 
-def test_one_failing_server_still_returns_the_other_rows(client, servers, media, monkeypatch):
+def test_one_failing_server_still_returns_the_other_rows(client, servers, media_root, monkeypatch):
     from media_preview_generator.markers import inspect
     from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
     from media_preview_generator.markers.store import MarkerStore
@@ -595,7 +601,7 @@ def test_one_failing_server_still_returns_the_other_rows(client, servers, media,
     from media_preview_generator.web.settings_manager import get_settings_manager
 
     entries = [dict(e) for e in servers]
-    entries[1]["libraries"] = [{"id": "t", "name": "TV", "remote_paths": [str(media / "tv")]}]
+    entries[1]["libraries"] = [{"id": "t", "name": "TV", "remote_paths": [str(media_root / "tv")]}]
     entries[1]["markers"] = {"enabled": True, "library_ids": None}
     get_settings_manager().set("media_servers", entries)
     publisher = MagicMock()
@@ -615,7 +621,7 @@ def test_one_failing_server_still_returns_the_other_rows(client, servers, media,
     from media_preview_generator.markers.models import FileIdentity
     from media_preview_generator.markers.store import get_marker_store
 
-    episode = str(media / "tv" / "Show" / "S01E01.mkv")
+    episode = str(media_root / "tv" / "Show" / "S01E01.mkv")
     get_marker_store().upsert_file(FileIdentity(episode, 1, 1), duration_ms=1_000_000, season_key=None, is_movie=False)
 
     resp = _secret_free(client.get("/api/markers/item", query_string={"path": episode}, headers=_api_headers()))
@@ -634,8 +640,8 @@ def test_one_failing_server_still_returns_the_other_rows(client, servers, media,
 # --------------------------------------------------------------------------- redetect
 
 
-def test_redetect_creates_a_forced_high_priority_single_file_job(client, servers, media, created):
-    episode = str(media / "tv" / "Show" / "S01E01.mkv")
+def test_redetect_creates_a_forced_high_priority_single_file_job(client, servers, media_root, created):
+    episode = str(media_root / "tv" / "Show" / "S01E01.mkv")
     resp = client.post("/api/markers/item/redetect", json={"path": episode}, headers=_api_headers())
     assert resp.status_code == 202
     assert resp.get_json() == {"job_id": "job-123"}
@@ -650,14 +656,14 @@ def test_redetect_creates_a_forced_high_priority_single_file_job(client, servers
     ]
 
 
-def test_redetect_clicked_again_while_queued_returns_the_same_job(client, servers, media, tmp_path, monkeypatch):
+def test_redetect_clicked_again_while_queued_returns_the_same_job(client, servers, media_root, tmp_path, monkeypatch):
     from media_preview_generator.markers import triggers
     from media_preview_generator.web.jobs import JobManager
 
     jm = JobManager(config_dir=str(tmp_path / "jobs"))
     monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
     monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
-    body = {"path": str(media / "tv" / "Show" / "S01E01.mkv")}
+    body = {"path": str(media_root / "tv" / "Show" / "S01E01.mkv")}
 
     first = client.post("/api/markers/item/redetect", json=body, headers=_api_headers())
     second = client.post("/api/markers/item/redetect", json=body, headers=_api_headers())
@@ -678,9 +684,9 @@ def test_redetect_clicked_again_while_queued_returns_the_same_job(client, server
         {},
     ],
 )
-def test_redetect_invalid_path_is_400(client, servers, media, tmp_path, created, body):
+def test_redetect_invalid_path_is_400(client, servers, media_root, tmp_path, created, body):
     if isinstance(body.get("path"), str):
-        body = {"path": body["path"].format(media=media, tmp=tmp_path.resolve())}
+        body = {"path": body["path"].format(media=media_root, tmp=tmp_path.resolve())}
     resp = client.post("/api/markers/item/redetect", json=body, headers=_api_headers())
     assert resp.status_code == 400
     assert created == []
@@ -701,9 +707,11 @@ def unwritable_config(monkeypatch):
     )
 
 
-def test_redetect_refuses_when_config_is_unwritable(client, servers, media, created, unwritable_config):
+def test_redetect_refuses_when_config_is_unwritable(client, servers, media_root, created, unwritable_config):
     resp = client.post(
-        "/api/markers/item/redetect", json={"path": str(media / "tv" / "Show" / "S01E01.mkv")}, headers=_api_headers()
+        "/api/markers/item/redetect",
+        json={"path": str(media_root / "tv" / "Show" / "S01E01.mkv")},
+        headers=_api_headers(),
     )
     assert resp.status_code == 503
     assert created == []
@@ -721,19 +729,19 @@ def season_calls(monkeypatch):
     return calls
 
 
-def test_season_payload_for_an_episode(client, servers, media, season_calls):
-    episode = str(media / "tv" / "Show" / "S01E01.mkv")
+def test_season_payload_for_an_episode(client, servers, media_root, season_calls):
+    episode = str(media_root / "tv" / "Show" / "S01E01.mkv")
     resp = client.get("/api/markers/season", query_string={"path": episode}, headers=_api_headers())
     assert (resp.status_code, resp.get_json()) == (200, {"episodes": []})
     ((path, kwargs),) = season_calls
     assert path == episode and set(kwargs) == {"registry", "store"}
 
 
-def test_season_payload_never_carries_the_servers_credentials(client, servers, media, monkeypatch):
+def test_season_payload_never_carries_the_servers_credentials(client, servers, media_root, monkeypatch):
     from media_preview_generator.markers import inspect
 
     monkeypatch.setattr(inspect, "season_payload", lambda path, **kw: {"message": f"token={PLEX_TOKEN}"})
-    episode = str(media / "tv" / "Show" / "S01E01.mkv")
+    episode = str(media_root / "tv" / "Show" / "S01E01.mkv")
     resp = _secret_free(client.get("/api/markers/season", query_string={"path": episode}, headers=_api_headers()))
     assert resp.get_json() == {"message": "token=****"}
 
@@ -742,8 +750,8 @@ def test_season_payload_never_carries_the_servers_credentials(client, servers, m
     ("relative", "error"),
     [("../secret.mkv", "That path isn't a file in any server library."), ("movies/Film/Film.mkv", "Not a TV episode")],
 )
-def test_season_refuses_other_paths(client, servers, media, season_calls, relative, error):
-    resp = client.get("/api/markers/season", query_string={"path": str(media / relative)}, headers=_api_headers())
+def test_season_refuses_other_paths(client, servers, media_root, season_calls, relative, error):
+    resp = client.get("/api/markers/season", query_string={"path": str(media_root / relative)}, headers=_api_headers())
     assert (resp.status_code, resp.get_json()) == (400, {"error": error})
     assert season_calls == []
 
@@ -754,19 +762,19 @@ def test_season_without_a_path_is_400(client, servers, season_calls):
     assert season_calls == []
 
 
-def test_season_payload_crash_is_a_json_error_without_details(client, servers, media, monkeypatch):
+def test_season_payload_crash_is_a_json_error_without_details(client, servers, media_root, monkeypatch):
     from media_preview_generator.markers import inspect
 
     monkeypatch.setattr(inspect, "season_payload", MagicMock(side_effect=RuntimeError(f"db at {PLEX_TOKEN}")))
     resp = _secret_free(
-        client.get("/api/markers/season", query_string={"path": str(media / "tv" / "Show" / "S01E01.mkv")}, headers=_api_headers())
+        client.get("/api/markers/season", query_string={"path": str(media_root / "tv" / "Show" / "S01E01.mkv")}, headers=_api_headers())
     )  # fmt: skip
     assert (resp.status_code, resp.get_json()) == (500, {"error": "Couldn't build the Season view for this file"})
 
 
-def test_season_publish_queues_a_normal_priority_job_for_the_seasons_episodes(client, servers, media, created):
+def test_season_publish_queues_a_normal_priority_job_for_the_seasons_episodes(client, servers, media_root, created):
     # A flat show folder: Publish for an S01 episode sends S01's episodes, not S02's or the folder.
-    show = media / "tv" / "Show"
+    show = media_root / "tv" / "Show"
     for name in ("S01E02.mkv", "S02E01.mkv", "S02E02.mkv"):
         (show / name).write_bytes(b"x")
     resp = client.post("/api/markers/season/publish", json={"path": str(show / "S01E02.mkv")}, headers=_api_headers())
@@ -791,16 +799,16 @@ def test_season_publish_queues_a_normal_priority_job_for_the_seasons_episodes(cl
     ],
     ids=["movie", "outside-libraries", "no-path", "not-an-object"],
 )
-def test_season_publish_refuses_other_bodies(client, servers, media, tmp_path, created, body, error):
-    paths = {"MOVIE": str(media / "movies" / "Film" / "Film.mkv"), "SECRET": str(tmp_path / "secret.mkv")}
+def test_season_publish_refuses_other_bodies(client, servers, media_root, tmp_path, created, body, error):
+    paths = {"MOVIE": str(media_root / "movies" / "Film" / "Film.mkv"), "SECRET": str(tmp_path / "secret.mkv")}
     if isinstance(body, dict) and "path" in body:
         body = {"path": paths[body["path"]]}
     resp = client.post("/api/markers/season/publish", json=body, headers=_api_headers())
     assert (resp.status_code, resp.get_json(), created) == (400, {"error": error}, [])
 
 
-def test_season_publish_refuses_when_config_is_unwritable(client, servers, media, created, unwritable_config):
-    body = {"path": str(media / "tv" / "Show" / "S01E01.mkv")}
+def test_season_publish_refuses_when_config_is_unwritable(client, servers, media_root, created, unwritable_config):
+    body = {"path": str(media_root / "tv" / "Show" / "S01E01.mkv")}
     resp = client.post("/api/markers/season/publish", json=body, headers=_api_headers())
     assert resp.status_code == 503
     assert created == []

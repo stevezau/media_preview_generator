@@ -24,13 +24,11 @@ from media_preview_generator.markers.publishers.base import (
 )
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.servers.base import ServerType
-from tests.markers import pipeline_helpers
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import CHAPTERS_BOTH, _ctx, _probe, _registry, _rows, _run
 
 INTRO = Marker(MarkerType.INTRO, 5_000, 35_000, (Source.USER.value,))
 BUSY = "Another Intro & Credits task is still publishing this item; "
-media = pipeline_helpers.media
 # Long enough that a publish which waits for the lock without a bound is told apart from one that gave up.
 HELD_S = 5.0
 

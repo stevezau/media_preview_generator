@@ -39,9 +39,6 @@ from tests.markers.pipeline_helpers import (
     detector_answer,
 )
 
-# pipeline_helpers fixtures, shared by name (an import of them reads as unused to the linter).
-media = pipeline_helpers.media
-
 T = MarkerType
 AUDIO_INTRO = Candidate(T.INTRO, 126_000, 158_000, Source.SEASON_AUDIO, 1.0, "2/2")
 HINT_INTRO = Candidate(T.INTRO, 126_000, 158_000, Source.SEASON_AUDIO_PREVIOUS, 1.0, "4/4")

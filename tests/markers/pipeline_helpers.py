@@ -6,8 +6,6 @@ import os
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.decide import FileLimits
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
@@ -21,7 +19,7 @@ from tests.markers.fakes import FakeClient, FakeRegistry, server_config
 T = MarkerType
 DUR = 1_321_472
 # What every write for ``media`` carries as the file's limits.
-EPISODE_LIMITS = FileLimits(DUR, 100)  # the 100-byte file the media fixture writes
+EPISODE_LIMITS = FileLimits(DUR, 100)  # the 100-byte file the media fixture (conftest) writes
 # A file replaced by another cut (another length): nothing of the file it replaced carries over.
 NEW_CUT = DUR + 2_000
 NO_DATA = LookupResult("no_data")
@@ -61,25 +59,6 @@ SOURCE_ORDER = (
     "server_markers",
     "server_markers_imported",
 )
-
-
-@pytest.fixture
-def media(tmp_path):
-    folder = tmp_path / "media" / "tv" / "Rick and Morty (2013) {tvdb-275274}" / "Season 01"
-    folder.mkdir(parents=True)
-    f = folder / "Rick and Morty (2013) - S01E01 - Pilot.mkv"
-    f.write_bytes(b"x" * 100)
-    return str(f)
-
-
-@pytest.fixture
-def ambiguous(tmp_path):
-    """A show folder with only a tmdb id and a file without SxxEyy: the path alone reads as a movie."""
-    folder = tmp_path / "media" / "tv" / "Some Show (2020) {tmdb-1234}"
-    folder.mkdir(parents=True)
-    f = folder / "Some Show - Pilot.mkv"
-    f.write_bytes(b"x" * 100)
-    return str(f)
 
 
 def _probe(chapters=(), duration=DUR):

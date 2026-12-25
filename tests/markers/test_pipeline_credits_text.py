@@ -26,7 +26,6 @@ from tests.markers.fakes import ready_publisher, server_config
 from tests.markers.pipeline_helpers import DUR, _clients, _ctx, _probe, _registry, _run
 from tests.markers.pipeline_helpers import _rows as _rows_by_server
 
-media = pipeline_helpers.media
 T = MarkerType
 START_S = 1_290.25
 
@@ -536,9 +535,6 @@ def movie(tmp_path):
     f = folder / "Heat (1995).mkv"
     f.write_bytes(b"x" * 100)
     return str(f)
-
-
-ambiguous = pipeline_helpers.ambiguous
 
 
 class TestCreditsWindow:

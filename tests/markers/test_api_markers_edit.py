@@ -172,10 +172,10 @@ class TestSaveRefusals:
         resp = _save(client, episode, [{"type": "preview", "start_ms": 1_300_000, "end_ms": 1_310_000}])
         assert resp.status_code == 200
 
-    def test_no_server_with_intro_and_credits_on_is_refused(self, app, client, media, known, episode):
+    def test_no_server_with_intro_and_credits_on_is_refused(self, app, client, media_root, known, episode):
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        get_settings_manager().set("media_servers", [_server("plex-1", "plex", media, markers=False)])
+        get_settings_manager().set("media_servers", [_server("plex-1", "plex", media_root, markers=False)])
         resp = _save(client, episode, [{"type": "intro", "start_ms": 0, "end_ms": 5_000}])
         assert resp.status_code == 409
         assert resp.get_json()["reason"] == "no_marker_owner"
@@ -361,12 +361,13 @@ class TestSaveStoresAndPublishes:
         assert (row["server_id"], row["result"], row["message"]) == ("jf-1", "failed", message)
 
     def test_a_server_with_intro_and_credits_off_is_still_reported_as_off(
-        self, client, media, known, episode, published
+        self, client, media_root, known, episode, published
     ):
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         get_settings_manager().set(
-            "media_servers", [_server("plex-1", "plex", media), _server("jf-1", "jellyfin", media, markers=False)]
+            "media_servers",
+            [_server("plex-1", "plex", media_root), _server("jf-1", "jellyfin", media_root, markers=False)],
         )
         published.rows = [
             _row("plex-1", "plex", "markers_skipped", "Can't reach this server"),
