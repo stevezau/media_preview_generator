@@ -109,7 +109,7 @@ html {
 .automation-page .section-card .note { margin-bottom: 0; }
 .automation-page .note strong { display: block; }
 .automation-page .note p { margin: 0; color: var(--muted); font-size: 13px; }
-.automation-page .upgrade-caveat { border-left-width: 1px; background: var(--inset); }
+.automation-page .upgrade-caveat { border-left-width: 1px; background: var(--inset); font-size: 14px; }
 .automation-page .upgrade-caveat .tile { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
 .automation-page .info { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border-radius: var(--radius-ctl); background: var(--run-soft); color: var(--run); font-size: 13px; }
 .automation-page .info a { color: inherit; text-decoration: underline; }
