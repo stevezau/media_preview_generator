@@ -101,13 +101,8 @@ STOP_POLL_S = 0.2
 
 def _setup_logging() -> None:
     level = os.environ.get("LOG_LEVEL", "INFO").strip().upper() or "INFO"
-    try:
-        from ...logging_config import setup_logging
-    except ImportError:
-        # The slim Plex database builds carry no Rich; plain stderr is all their docker logs need.
-        logger.remove()
-        logger.add(sys.stderr, level=level, diagnose=False)
-        return
+    from ...logging_config import setup_logging
+
     setup_logging(log_level=level)
 
 
