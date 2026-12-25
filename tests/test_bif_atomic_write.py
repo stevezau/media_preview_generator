@@ -14,6 +14,8 @@ import errno
 import os
 import stat
 import struct
+import time
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -22,6 +24,7 @@ import pytest
 
 from media_preview_generator.processing import generator
 from media_preview_generator.processing.generator import generate_bif
+from tests.helpers.skips import posix_not_root
 
 
 def _frames(folder, count: int) -> str:
@@ -80,7 +83,7 @@ class TestAtomicReplace:
         assert sorted(os.listdir(out_dir)) == ["index-sd.bif"]
         assert _image_count(bif) == 3
 
-    @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+    @posix_not_root
     def test_leftover_temp_the_process_cant_open_is_replaced(self, tmp_path, config):
         """A leftover owned by another user (an earlier root run) must not block the write."""
         out_dir = tmp_path / "Indexes"
@@ -116,6 +119,63 @@ class TestAtomicReplace:
         assert os.path.basename(a).startswith(".")
         assert a == generator._bif_temp_path(str(tmp_path / "Show" / "A-320-10.bif"))
         assert a != b
+
+
+def _unique_temp(bif, *, mtime: float) -> str:
+    """A temp as a write names it, last written at ``mtime``."""
+    path = generator._bif_temp_path(str(bif)).removesuffix(".bif-tmp") + f".{uuid.uuid4().hex}.bif-tmp"
+    with open(path, "wb") as fh:
+        fh.write(b"half a bif")
+    os.utime(path, (mtime, mtime))
+    return path
+
+
+class TestCrashLeftovers:
+    """A killed process can't clean up its own temp, and nothing but the next write removes it from a Plex bundle."""
+
+    def _publish(self, tmp_path, config) -> None:
+        generate_bif(str(tmp_path / "Indexes" / "index-sd.bif"), _frames(tmp_path / "frames", 2), config)
+
+    @pytest.fixture
+    def bif(self, tmp_path):
+        (tmp_path / "Indexes").mkdir()
+        return tmp_path / "Indexes" / "index-sd.bif"
+
+    def test_a_temp_from_before_this_process_started_is_removed(self, tmp_path, config, bif):
+        """The interrupted file starts again right after a restart, while its leftover is still young."""
+        _unique_temp(bif, mtime=generator._PROCESS_STARTED - 5)
+
+        self._publish(tmp_path, config)
+
+        assert os.listdir(bif.parent) == ["index-sd.bif"]
+
+    def test_a_temp_untouched_for_an_hour_is_removed(self, tmp_path, config, bif, monkeypatch):
+        monkeypatch.setattr(generator, "_PROCESS_STARTED", time.time() - 3 * 3600)
+        _unique_temp(bif, mtime=time.time() - 3601)
+
+        self._publish(tmp_path, config)
+
+        assert os.listdir(bif.parent) == ["index-sd.bif"]
+
+    def test_a_temp_another_worker_may_be_writing_is_kept(self, tmp_path, config, bif, monkeypatch):
+        monkeypatch.setattr(generator, "_PROCESS_STARTED", time.time() - 3 * 3600)
+        writing = _unique_temp(bif, mtime=time.time() - 3500)
+
+        self._publish(tmp_path, config)
+
+        assert sorted(os.listdir(bif.parent)) == sorted(["index-sd.bif", os.path.basename(writing)])
+
+    def test_another_targets_temp_and_a_folder_of_that_name_are_kept(self, tmp_path, config, bif):
+        other = _unique_temp(bif.with_name("other.bif"), mtime=0)
+        folder = _unique_temp(bif, mtime=0)
+        os.remove(folder)
+        os.mkdir(folder)
+        os.utime(folder, (0, 0))
+
+        self._publish(tmp_path, config)
+
+        kept = ["index-sd.bif", os.path.basename(other), os.path.basename(folder)]
+        assert sorted(os.listdir(bif.parent)) == sorted(kept)
 
 
 class TestModeAndOwnerKept:

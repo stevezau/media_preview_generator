@@ -33,6 +33,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -3296,12 +3297,18 @@ def _cleanup_temp_directory(tmp_path: str) -> None:
         )
 
 
-def _bif_temp_path(bif_filename: str) -> str:
-    """Return the legacy fixed staging path for crash-leftover cleanup.
+# A write updates its temp file's mtime as it goes and finishes in seconds. A temp of the same target untouched for
+# this long, or since before this process started (a restart cuts a write off and starts that file again at once),
+# was left behind by an interrupted write.
+_STALE_BIF_TEMP_SECONDS = 3600
+_PROCESS_STARTED = time.time()
 
-    New writes add a unique suffix so concurrent publishers of a shared Plex
-    bundle cannot remove or replace one another's staging file. Both names
-    stay short even when an Emby sidecar approaches the filesystem limit.
+
+def _bif_temp_path(bif_filename: str) -> str:
+    """Return the fixed temp path for a BIF, the stem every write adds its own unique part to.
+
+    The unique part keeps concurrent publishers of a shared Plex bundle from removing or replacing one another's
+    temp file. The names stay short even when an Emby sidecar approaches the filesystem limit.
 
     Args:
         bif_filename: The BIF's final path.
@@ -3312,6 +3319,42 @@ def _bif_temp_path(bif_filename: str) -> str:
     folder, name = os.path.split(bif_filename)
     digest = hashlib.sha1(name.encode("utf-8", "surrogateescape"), usedforsecurity=False).hexdigest()[:16]
     return os.path.join(folder, f".{digest}.bif-tmp")
+
+
+def _remove_leftover_temps(bif_filename: str) -> None:
+    """Remove the temp files interrupted writes of this BIF left beside it.
+
+    Nothing else removes them from a Plex bundle. Only regular files named like this target's temps are touched:
+    another target's, and a young one another worker may be writing, stay. The fixed name without a unique part is
+    one no write uses, so it goes whatever its age.
+
+    Args:
+        bif_filename: The BIF's final path.
+    """
+    fixed_name = _bif_temp_path(bif_filename)
+    with contextlib.suppress(OSError):
+        os.remove(fixed_name)
+    stem = os.path.basename(fixed_name).removesuffix(".bif-tmp")
+    unique_name = re.compile(re.escape(stem) + r"\.[0-9a-f]{32}\.bif-tmp")
+    stale_before = max(time.time() - _STALE_BIF_TEMP_SECONDS, _PROCESS_STARTED)
+    try:
+        with os.scandir(os.path.dirname(fixed_name) or ".") as entries:
+            temps = [entry for entry in entries if unique_name.fullmatch(entry.name)]
+    except OSError as exc:
+        logger.debug("Couldn't look for leftover temp files beside {}: {}", bif_filename, exc)
+        return
+    for temp in temps:
+        try:
+            info = temp.stat(follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode) or info.st_mtime >= stale_before:
+                continue
+            os.remove(temp.path)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            logger.debug("Couldn't remove the leftover temp file {}: {}", temp.path, exc)
+            continue
+        logger.info("Removed {}, left by an interrupted preview write", temp.path)
 
 
 def _keep_owner_and_mode(new_file: str, replaced_file: str) -> None:
@@ -3402,12 +3445,8 @@ def generate_bif(
 
     # Written beside the target and renamed over it once complete, so a crash or error part-way never leaves a
     # short BIF where Plex/Emby read it.
-    legacy_tmp_filename = _bif_temp_path(bif_filename)
-    # Clean the fixed name used by older releases. New workers use independent
-    # names even when two source paths produce the same content-addressed bundle.
-    with contextlib.suppress(FileNotFoundError, PermissionError):
-        os.remove(legacy_tmp_filename)
-    tmp_filename = f"{legacy_tmp_filename.removesuffix('.bif-tmp')}.{uuid.uuid4().hex}.bif-tmp"
+    _remove_leftover_temps(bif_filename)
+    tmp_filename = f"{_bif_temp_path(bif_filename).removesuffix('.bif-tmp')}.{uuid.uuid4().hex}.bif-tmp"
     try:
         # Exclusive creation retains normal 0666/umask permissions.
         f = open(tmp_filename, "xb")
