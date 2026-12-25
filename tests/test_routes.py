@@ -8,7 +8,9 @@ Uses Flask's test client with an in-memory config dir.
 
 import json
 import os
+import re
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -602,6 +604,25 @@ class TestTokenEndpoints:
 
         assert load_auth_config()["token"] == "supersecret-12345"
 
+    @pytest.mark.parametrize("token", [123456789012, ["newtoken123"]], ids=["number", "list"])
+    def test_set_custom_token_rejects_what_is_not_text(self, client, monkeypatch, token):
+        monkeypatch.setattr("media_preview_generator.web.auth.is_token_env_controlled", lambda: False)
+
+        resp = client.post("/api/token/set", headers=_api_headers(), json={"token": token, "confirm_token": token})
+
+        assert resp.status_code == 400
+        assert resp.get_json()["error"] == "Token must be text."
+
+    def test_set_custom_token_answers_no_more_of_a_short_token_than_the_logs_show(self, client, monkeypatch):
+        monkeypatch.setattr("media_preview_generator.web.auth.is_token_env_controlled", lambda: False)
+
+        resp = client.post(
+            "/api/token/set", headers=_api_headers(), json={"token": " nine-char ", "confirm_token": "nine-char"}
+        )
+
+        assert resp.status_code == 200, resp.get_json()
+        assert resp.get_json()["token"] == "****"
+
     def test_set_custom_token_rejects_mismatch(self, client, monkeypatch):
         # Keep WEB_AUTH_TOKEN in env (auth still works) but lie about
         # env-control so the endpoint reaches its real validation paths.
@@ -956,6 +977,51 @@ class TestJobsAPI:
         # The stored server_id and the override the dispatcher pins the run with are set separately.
         overrides = mock_start.call_args[0][1]
         assert overrides.get("server_id") == "plex-B", overrides
+
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            ("plex_token", "evil-token"),
+            ("plex_url", "http://evil.example"),
+            ("plex_config_folder", "/tmp/evil"),
+            ("ffmpeg_path", "/tmp/evil"),
+            ("path_mappings", [{"plex_prefix": "/evil", "local_prefix": "/exfil"}]),
+            ("webhook_paths", ["/etc/passwd"]),
+        ],
+    )
+    def test_create_job_drops_a_config_key_outside_the_allow_list(self, client, key, value):
+        """A caller can't swap credentials, mappings or binaries, or name files that skipped path validation.
+
+        The saved config is checked too: restart revival and Re-run replay it.
+        """
+        from media_preview_generator.web.jobs import get_job_manager
+
+        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
+            resp = client.post(
+                "/api/jobs",
+                headers=_api_headers(),
+                json={"library_name": "Movies", "config": {key: value, "sort_by": "oldest"}},
+            )
+
+        assert resp.status_code == 201
+        job_id, overrides = mock_start.call_args.args
+        assert job_id == resp.get_json()["id"]
+        assert key not in overrides
+        assert overrides["sort_by"] == "oldest"
+        assert key not in get_job_manager().get_job(job_id).config
+
+    def test_create_job_saves_regenerate_thumbnails_under_its_one_name(self, client):
+        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
+            resp = client.post(
+                "/api/jobs",
+                headers=_api_headers(),
+                json={"library_name": "Movies", "config": {"regenerate_thumbnails": True}},
+            )
+
+        assert resp.status_code == 201
+        _job_id, overrides = mock_start.call_args.args
+        assert overrides["force_generate"] is True
+        assert "regenerate_thumbnails" not in overrides
 
     def test_get_specific_job(self, client, make_job):
         job_id = make_job(library_name="TV").id
@@ -1574,6 +1640,26 @@ class TestJobsAPI:
         assert get_settings_manager().worker_groups[0]["members"][0]["count"] == 2
         assert get_settings_manager().cpu_threads == 2
         reconcile.assert_called_once_with(get_settings_manager())
+
+    @pytest.mark.parametrize("query", ["offset=-1", "limit=-1", "last=-2", "limit=ten"])
+    def test_job_logs_refuse_a_line_number_below_zero(self, client, make_job, query):
+        job_id = make_job(library_name="x").id
+
+        response = client.get(f"/api/jobs/{job_id}/logs?{query}", headers=_api_headers())
+
+        assert response.status_code == 400
+        assert response.get_json()["error"] == f"{query.split('=')[0]} must be a whole number of 0 or more"
+
+    def test_job_logs_with_a_limit_of_zero_answer_the_line_count_alone(self, client, make_job):
+        from media_preview_generator.web.jobs import get_job_manager
+
+        job_id = make_job(library_name="x").id
+        get_job_manager().add_log(job_id, "INFO - one line")
+
+        body = client.get(f"/api/jobs/{job_id}/logs?limit=0", headers=_api_headers()).get_json()
+
+        assert body["logs"] == []
+        assert body["total_lines"] >= 1
 
     def test_job_logs_for_an_unknown_job_return_404(self, client):
         assert client.get("/api/jobs/nonexistent-job-id/logs", headers=_api_headers()).status_code == 404
@@ -2913,6 +2999,20 @@ class TestSystemAPI:
         assert data["running_job"] is None
         assert data["pending_jobs"] == 0
 
+    @pytest.mark.parametrize("url", ["/api/system/status", "/api/system/rescan-gpus"])
+    def test_a_failed_gpu_check_says_so_instead_of_only_finding_none(self, client, url):
+        failing = RuntimeError("libcuda.so.1 is missing")
+        with patch("media_preview_generator.gpu.detect.detect_all_gpus", side_effect=failing):
+            send = client.post if url.endswith("rescan-gpus") else client.get
+            resp = send(url, headers=_api_headers())
+
+        data = resp.get_json()
+        assert (resp.status_code, data["gpus"], data["gpu_check_unfinished"]) == (200, [], "")
+        assert data["gpu_check_error"] == (
+            "The GPU check failed: RuntimeError: libcuda.so.1 is missing. The Logs page has the details. "
+            "Use Rescan GPUs to try again."
+        )
+
     def test_get_config(self, client):
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -3002,7 +3102,7 @@ class TestSystemAPI:
         live = MagicMock()
         live.test_connection.return_value = ConnectionResult(ok=True, server_id="srv-uuid-1")
 
-        with patch("media_preview_generator.web.routes.api_servers._instantiate_for_probe", return_value=live):
+        with patch("media_preview_generator.servers.registry.ServerRegistry.build_server", return_value=live):
             resp = client.get("/api/system/media-servers", headers=_api_headers())
 
         assert resp.status_code == 200
@@ -3018,16 +3118,43 @@ class TestSystemAPI:
 
     def test_media_servers_status_uses_30s_cache(self, client):
         from media_preview_generator.web.routes import api_system
+        from media_preview_generator.web.settings_manager import get_settings_manager
 
+        entries = [{"id": "p1", "name": "X", "type": "plex"}]
+        get_settings_manager().set("media_servers", entries)
         with api_system._media_server_status_lock:
             api_system._media_server_status_cache.update(
-                result=[{"id": "p1", "status": "connected", "name": "X", "type": "plex"}], fetched_at=time.time()
+                result=[{"id": "p1", "status": "connected", "name": "X", "type": "plex"}],
+                entries=entries,
+                fetched_at=time.time(),
             )
 
         body = client.get("/api/system/media-servers", headers=_api_headers()).get_json()
 
         assert body["cached"] is True
         assert body["servers"][0]["id"] == "p1"
+
+    def test_a_server_added_renamed_or_deleted_shows_at_once(self, client):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        def rows() -> list[str]:
+            body = client.get("/api/system/media-servers", headers=_api_headers()).get_json()
+            return [row["name"] for row in body["servers"]]
+
+        def save(*names: str) -> None:
+            get_settings_manager().set(
+                "media_servers",
+                [{"id": "e1", "name": name, "type": "emby", "enabled": False} for name in names],
+            )
+
+        save()
+        assert rows() == []
+        save("Added")
+        assert rows() == ["Added"]
+        save("Renamed")
+        assert rows() == ["Renamed"]
+        save()
+        assert rows() == []
 
     @pytest.mark.parametrize(
         ("auth_rejected", "message", "status"),
@@ -3058,7 +3185,7 @@ class TestSystemAPI:
         live = MagicMock()
         live.test_connection.return_value = ConnectionResult(ok=False, message=message, auth_rejected=auth_rejected)
 
-        with patch("media_preview_generator.web.routes.api_servers._instantiate_for_probe", return_value=live):
+        with patch("media_preview_generator.servers.registry.ServerRegistry.build_server", return_value=live):
             resp = client.get("/api/system/media-servers", headers=_api_headers())
 
         row = resp.get_json()["servers"][0]
@@ -4193,6 +4320,68 @@ class TestLogHistoryAPI:
         # 20 entries on disk and limit=5: has_more is what offers the "older logs" button.
         assert data["has_more"] is True, data
 
+    @staticmethod
+    def _entry(second, level="INFO"):
+        return {"ts": f"2026-03-22 09:10:{second:02d}.000", "level": level, "msg": f"line{second}"}
+
+    def _write_rotated(self, tmp_path):
+        """app.log plus two rotated files, the older one compressed: seconds 1-9, newest in app.log."""
+        import gzip as _gzip
+        import json as _json
+
+        live = str(tmp_path / "logs" / "app.log")
+        self._write_log(live, [self._entry(7), self._entry(8), self._entry(9)])
+        newer = str(tmp_path / "logs" / "app.2026-03-22_09-10-06_000000.log")
+        self._write_log(newer, [self._entry(4), self._entry(5, "ERROR"), self._entry(6)])
+        with _gzip.open(tmp_path / "logs" / "app.2026-03-22_09-10-03_000000.log.gz", "wt") as f:
+            for second in (1, 2, 3):
+                f.write(_json.dumps(self._entry(second, "ERROR" if second == 2 else "INFO")) + "\n")
+        return live
+
+    def _page_back(self, client, path, query):
+        pages, before = [], ""
+        with patch("media_preview_generator.web.routes.api_system.get_app_log_path", return_value=path):
+            while True:
+                data = client.get(
+                    "/api/logs/history", headers=_api_headers(), query_string={**query, "before": before}
+                ).get_json()
+                pages.append(([line["msg"] for line in data["lines"]], data["has_more"]))
+                if not data["has_more"]:
+                    return pages
+                before = data["oldest_ts"]
+
+    def test_log_history_pages_back_through_rotated_files(self, app, authed_client, tmp_path):
+        live = self._write_rotated(tmp_path)
+
+        assert self._page_back(authed_client, live, {"limit": 4}) == [
+            (["line6", "line7", "line8", "line9"], True),
+            (["line2", "line3", "line4", "line5"], True),
+            (["line1"], False),
+        ]
+
+    def test_log_history_finds_matching_lines_older_than_app_log(self, app, authed_client, tmp_path):
+        live = self._write_rotated(tmp_path)
+
+        assert self._page_back(authed_client, live, {"limit": 1, "level": "ERROR"}) == [
+            (["line5"], True),
+            (["line2"], False),
+        ]
+
+    def test_log_history_keeps_one_timestamp_together_in_a_rotated_file(self, app, authed_client, tmp_path):
+        import gzip as _gzip
+        import json as _json
+
+        live = str(tmp_path / "logs" / "app.log")
+        self._write_log(live, [self._entry(9)])
+        rows = [self._entry(1), *[{**self._entry(2), "msg": f"same{i}"} for i in range(3)]]
+        with _gzip.open(tmp_path / "logs" / "app.2026-03-22_09-10-03_000000.log.gz", "wt") as f:
+            f.writelines(_json.dumps(row) + "\n" for row in rows)
+
+        assert self._page_back(authed_client, live, {"limit": 2}) == [
+            (["same0", "same1", "same2", "line9"], True),
+            (["line1"], False),
+        ]
+
 
 # ---------------------------------------------------------------------------
 # Libraries API
@@ -4260,6 +4449,8 @@ class TestLibrariesAPI:
             Library(id="1", name="Movies", enabled=True, kind="movie", remote_paths=()),
             Library(id="2", name="TV", enabled=False, kind="episode", remote_paths=()),
             Library(id="3", name="Audiobooks", enabled=False, kind="track", remote_paths=()),
+            # Made on the server after the last refresh: a scan leaves it out, so the picker does too.
+            Library(id="4", name="New", enabled=True, kind="movie", remote_paths=()),
         ]
         fake_registry = MagicMock()
         fake_registry.get.return_value = fake_server
@@ -4280,6 +4471,7 @@ class TestLibrariesAPI:
         assert "1" in ids, f"enabled library 'Movies' (id=1) must be in response; got {ids!r}"
         assert "2" not in ids, f"disabled library 'TV' (id=2) must be filtered; got {ids!r}"
         assert "3" not in ids, f"disabled library 'Audiobooks' (id=3) must be filtered; got {ids!r}"
+        assert "4" not in ids, f"a library not in the saved list must be filtered; got {ids!r}"
 
     def test_get_libraries_no_config(self, client):
         """Libraries endpoint with no Plex AND no other media servers returns
@@ -4464,9 +4656,11 @@ class TestPlexTestConnection:
 
     @patch("requests.get")
     def test_plex_test_invalid_json_returns_not_plex_message(self, mock_get, client):
+        import requests
+
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()
-        mock_response.json.side_effect = ValueError("not json")
+        mock_response.json.side_effect = requests.exceptions.JSONDecodeError("Expecting value", "<html>", 0)
         mock_get.return_value = mock_response
 
         from media_preview_generator.web.settings_manager import get_settings_manager
@@ -7582,6 +7776,9 @@ class TestQueueDiscoveryContracts:
             ("previews", "recently_added", "Recently Added"),
             ("previews", "scheduled_recently_added", "Scheduled scan"),
             ("previews", "version_rerun", "App update"),
+            ("previews", "inspector_season", "Inspector season"),
+            ("intro_credits", "results_versions", "redo of older results"),
+            ("intro_credits", "radarr", "Radarr import"),
             ("previews", "manual", "Previews"),
             ("intro_credits", "manual", "Intro & Credits"),
             ("loudness", "manual", "Plex loudness"),
@@ -7598,6 +7795,16 @@ class TestQueueDiscoveryContracts:
         assert response.status_code == 200
         assert [job["id"] for job in response.get_json()["jobs"]] == [wanted.id]
         assert response.get_json()["total"] == 1
+
+    def test_search_names_each_source_as_its_row_badge_does(self):
+        """The server can't read app.js's map, so the two are compared here."""
+        from media_preview_generator.web.routes.api_jobs import _SOURCE_LABELS
+
+        app_js = (Path(__file__).parents[1] / "media_preview_generator/web/static/js/app.js").read_text()
+        table = app_js.split("const TRIGGER_SOURCES = {", 1)[1].split("\n};", 1)[0]
+        badges = dict(re.findall(r"^\s+(\w+):\s*\{[^}]*?label: '([^']*)'", table, re.MULTILINE))
+
+        assert badges == _SOURCE_LABELS
 
     def test_status_and_query_combine_without_changing_statistics(self, client):
         from media_preview_generator.web.jobs import get_job_manager
@@ -7924,6 +8131,18 @@ class TestSettingsValueBounds:
         resp = client.post("/api/settings", headers=_api_headers(), json=payload)
         assert resp.status_code == 400
 
+    @pytest.mark.parametrize("value", ["false", "true", 0, 1, None])
+    def test_a_frame_cache_switch_that_is_not_true_or_false_is_a_400(self, client, value):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        before = get_settings_manager().get("frame_reuse")
+
+        resp = client.post("/api/settings", headers=_api_headers(), json={"frame_reuse": {"enabled": value}})
+
+        assert resp.status_code == 400
+        assert resp.get_json()["error"] == "frame_reuse enabled must be true or false"
+        assert get_settings_manager().get("frame_reuse") == before
+
     def test_non_numeric_frame_reuse_is_a_400(self, client):
         resp = client.post("/api/settings", headers=_api_headers(), json={"frame_reuse": {"ttl_minutes": "soon"}})
         assert resp.status_code == 400
@@ -8041,7 +8260,7 @@ class TestPlexPinCheck:
         ("method", "path", "plextv_call", "error"),
         [
             ("POST", "/api/plex/auth/pin", "requests.post", "Couldn't start Plex sign-in"),
-            ("GET", "/api/plex/auth/pin/12345", "requests.get", "Couldn't check Plex sign-in"),
+            ("POST", "/api/plex/auth/pin/12345", "requests.get", "Couldn't check Plex sign-in"),
         ],
     )
     def test_plex_tv_being_unreachable_is_reported(self, client, method, path, plextv_call, error):
@@ -8064,22 +8283,47 @@ class TestPlexPinCheck:
 
     def test_an_authenticated_pin_returns_the_token_the_wizard_saves(self, client, monkeypatch):
         """The multi-server wizard stores this token on the new server entry; without it the saved server has none."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        get_settings_manager().set("setup_complete", False)
         self._stub_plextv(monkeypatch, "secret-plex-token-from-plextv")
 
-        resp = client.get("/api/plex/auth/pin/12345", headers=_api_headers())
+        resp = client.post("/api/plex/auth/pin/12345", headers=_api_headers())
 
         assert resp.status_code == 200
         data = resp.get_json()
         assert data["authenticated"] is True
         assert data["auth_token"] == "secret-plex-token-from-plextv"
+        assert get_settings_manager().plex_token == "secret-plex-token-from-plextv"
+
+    def test_signing_in_after_setup_hands_the_token_back_without_saving_it(self, client, monkeypatch):
+        """Adding another server, or closing the dialog, must not replace the token the app already uses."""
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        assert get_settings_manager().plex_token == "secret-plex-token-from-plextv"
+        get_settings_manager().set("plex_token", "the-first-account")
+        self._stub_plextv(monkeypatch, "another-account")
+
+        resp = client.post("/api/plex/auth/pin/12345", headers=_api_headers())
+
+        assert resp.get_json()["auth_token"] == "another-account"
+        assert get_settings_manager().plex_token == "the-first-account"
+
+    def test_another_site_cannot_run_the_pin_check_in_a_signed_in_browser(self, authed_client, monkeypatch):
+        """The check can store a token, so it is a POST: the CSRF check covers it."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        get_settings_manager().set("setup_complete", False)
+        self._stub_plextv(monkeypatch, "someone-elses-token")
+        monkeypatch.setitem(authed_client.application.config, "WTF_CSRF_ENABLED", True)
+
+        assert authed_client.get("/api/plex/auth/pin/12345").status_code == 405
+        assert authed_client.post("/api/plex/auth/pin/12345", json={}).status_code == 400
+        assert get_settings_manager().plex_token != "someone-elses-token"
 
     def test_a_pin_plex_tv_has_not_authenticated_yet_returns_a_null_token(self, client, monkeypatch):
         self._stub_plextv(monkeypatch, None)
 
-        resp = client.get("/api/plex/auth/pin/12345", headers=_api_headers())
+        resp = client.post("/api/plex/auth/pin/12345", headers=_api_headers())
 
         assert resp.status_code == 200
         data = resp.get_json()

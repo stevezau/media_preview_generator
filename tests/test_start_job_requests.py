@@ -9,7 +9,7 @@ import pytest
 
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.servers.ownership import server_owns_path
-from media_preview_generator.web.jobs import get_job_manager
+from media_preview_generator.web.jobs import JobStatus, get_job_manager
 from media_preview_generator.web.routes import api_jobs, api_markers
 from media_preview_generator.web.routes._helpers import PATH_OUTSIDE_MEDIA_ROOT, SERVER_NOT_FOUND
 from media_preview_generator.web.settings_manager import get_settings_manager
@@ -23,8 +23,20 @@ def client(shared_flask_app):
     get_settings_manager().set(
         "media_servers",
         [
-            {"id": "plex", "type": "plex", "name": "Plex", "enabled": True, "libraries": [{"id": "1", "name": "TV"}]},
-            {"id": "jf", "type": "jellyfin", "name": "Jellyfin", "enabled": True, "libraries": []},
+            {
+                "id": "plex",
+                "type": "plex",
+                "name": "Plex",
+                "enabled": True,
+                "libraries": [{"id": "1", "name": "TV"}, {"id": "2", "name": "Movies"}],
+            },
+            {
+                "id": "jf",
+                "type": "jellyfin",
+                "name": "Jellyfin",
+                "enabled": True,
+                "libraries": [{"id": "9", "name": "TV"}],
+            },
         ],
     )
     client = shared_flask_app.test_client()
@@ -52,6 +64,67 @@ def episode(tmp_path, monkeypatch) -> Path:
     monkeypatch.setattr(api_jobs, "MEDIA_ROOT", str(tmp_path))
     monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(tmp_path))
     return library / "Show" / "S01E01.mkv"
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/api/jobs", {}),
+        ("/api/jobs/manual", {"file_paths": ["/media/TV/ep.mkv"]}),
+        ("/api/jobs/{finished}/reprocess", {}),
+    ],
+    ids=["scan", "files", "re-run"],
+)
+def test_a_new_job_that_cant_be_started_is_failed_with_the_reason(client, path, body):
+    manager = get_job_manager()
+    if "{finished}" in path:
+        finished = manager.create_job(library_name="TV")
+        manager.start_job(finished.id)
+        manager.complete_job(finished.id)
+        path = path.format(finished=finished.id)
+
+    with patch.object(api_jobs, "_start_job_async", side_effect=RuntimeError("can't start new thread")):
+        response = client.post(path, json=body)
+
+    assert response.status_code == 201
+    job = manager.get_job(response.get_json()["id"])
+    assert job.status == JobStatus.FAILED
+    assert job.error == "Couldn't start this job: RuntimeError: can't start new thread. Reprocess the job."
+
+
+class TestLibraryNames:
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"library_names": ["Films"]},
+            {"library_names": ["TV", "Films"]},
+            {"config": {"selected_libraries": ["Films"]}},
+            {"library_names": ["Movies"], "server_id": "jf"},
+        ],
+        ids=["unknown", "one-unknown", "in-config", "not-on-the-pinned-server"],
+    )
+    def test_a_name_no_server_of_the_job_has_is_refused(self, client, started, body):
+        response = client.post("/api/jobs", json=body)
+
+        assert response.status_code == 400
+        assert response.get_json()["error"].startswith("No library named ")
+        assert started == []
+        assert get_job_manager().get_all_jobs() == []
+
+    def test_names_given_in_config_limit_the_job(self, client, started):
+        response = client.post("/api/jobs", json={"config": {"selected_libraries": ["TV"]}})
+
+        assert response.status_code == 201
+        ((_job_id, overrides),) = started
+        assert overrides["selected_libraries"] == ["TV"]
+
+    @pytest.mark.parametrize("key", ["selected_libraries", "selected_library_ids"])
+    def test_a_selection_in_config_that_isnt_a_list_is_refused(self, client, started, key):
+        response = client.post("/api/jobs", json={"config": {key: "TV"}})
+
+        assert response.status_code == 400
+        assert response.get_json() == {"error": f"{key} must be a list of text values"}
+        assert started == []
 
 
 class TestTheServerARequestNames:
@@ -128,6 +201,14 @@ class TestAFileBehindASymlinkedFolder:
         (job,) = get_job_manager().get_all_jobs()
         assert job.config["file_paths"] == [str(episode)]
         assert self._owned(job.config["file_paths"][0], episode)
+
+    @pytest.mark.parametrize("path", ["/api/jobs/manual", "/api/markers/jobs", "/api/loudness/jobs", "/api/voice/jobs"])
+    def test_a_relative_path_is_refused(self, client, started, path):
+        response = client.post(path, json={"file_paths": ["TV/ep.mkv"]})
+
+        assert response.status_code == 400
+        assert response.get_json()["error"] == f"{PATH_OUTSIDE_MEDIA_ROOT} (TV/ep.mkv)"
+        assert get_job_manager().get_all_jobs() == []
 
     @pytest.mark.parametrize("path", ["/api/jobs/manual", "/api/markers/jobs", "/api/loudness/jobs", "/api/voice/jobs"])
     def test_a_link_out_of_the_media_folder_is_refused(self, client, started, episode, monkeypatch, path):

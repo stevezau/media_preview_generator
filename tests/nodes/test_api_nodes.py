@@ -429,8 +429,19 @@ class TestListAndProbe:
         body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "****", "id": node_id}).get_json()
         assert body["ok"] is True and body["info"]["already_added"] is None
 
-    def test_probe_of_a_node_on_another_node_protocol_names_both_versions(self, client, nodes, monkeypatch):
-        node = {"id": "uid-1", "name": "nuc", "version": "9.10.0", "protocols": [2], "roles": ["worker"]}
+    @pytest.mark.parametrize(
+        ("protocols", "roles", "advice"),
+        [
+            ([2], ["worker"], "Update this app to 9.10.0."),
+            ([0], ["worker"], "Update the node to 9.9.9."),
+            ([2], ["plex_db"], "Update this app."),
+        ],
+        ids=["node-newer", "node-older", "database-node"],
+    )
+    def test_probe_of_a_node_on_another_node_protocol_says_which_side_to_update(
+        self, client, nodes, monkeypatch, protocols, roles, advice
+    ):
+        node = {"id": "uid-1", "name": "nuc", "version": "9.10.0", "protocols": protocols, "roles": roles}
 
         class OtherProtocol:
             def info(self):
@@ -441,8 +452,19 @@ class TestListAndProbe:
         monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: pinged.append(url) or ("connected", "1"))
         body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
         assert body["ok"] is False and body["error"]["kind"] == "protocol"
-        assert body["error"]["node_version"] == "9.10.0" and "9.10.0" in body["error"]["message"]
+        assert body["error"]["node_version"] == "9.10.0"
+        assert body["error"]["message"].startswith("This node")
+        assert body["error"]["message"].endswith(advice)
         assert pinged == []
+
+    def test_probe_answers_a_nodes_text_as_one_line(self, client, nodes):
+        answer = _info()
+        answer["node"]["name"] = "nuc\n2026-01-01 ERROR forged"
+        nodes("http://nuc:9494").info_answer = answer
+
+        body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
+
+        assert body["info"]["node"]["name"] == "nuc\\n2026-01-01 ERROR forged"
 
 
 class _FakePool:
@@ -958,6 +980,26 @@ class TestTestAccess:
         lib = body["libraries"][0]
         assert (lib["library"], lib["app_root"], lib["checked"], lib["ok"]) == ("Movies", str(movies), 1, True)
         assert reg.get_registry().details(node_id).access_result == body
+
+    @pytest.mark.parametrize(
+        ("facts", "outcome"),
+        [
+            ({"checked": 1, "ok": True}, "ok"),
+            ({"checked": 1, "ok": False}, "failed"),
+            ({"checked": 0, "ok": False, "unreadable": True}, "unreadable"),
+            ({"checked": 0, "ok": False, "mapped": False}, "unmapped"),
+            ({"checked": 0, "ok": False, "empty": True}, "empty"),
+            ({"checked": 0, "ok": False}, "skipped"),
+        ],
+    )
+    def test_every_library_says_what_was_found(self, client, nodes, monkeypatch, facts, outcome):
+        node_id = _add(client).get_json()["id"]
+        result = {"libraries": [{"library": "Movies", **facts}]}
+        monkeypatch.setattr(api_nodes, "run_test_access", lambda *args, **kwargs: result)
+
+        body = client.post(f"/api/nodes/{node_id}/test-access", json={}).get_json()
+
+        assert [lib["outcome"] for lib in body["libraries"]] == [outcome]
 
     def test_unsaved_mappings_are_tested_but_not_remembered(self, client, nodes, tmp_path):
         _library(tmp_path)

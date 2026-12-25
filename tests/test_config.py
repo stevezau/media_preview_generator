@@ -1069,7 +1069,6 @@ class TestLoadConfig:
 
         assert work.is_dir()
         assert config.tmp_folder == str(work)
-        assert config.tmp_folder_created_by_us is True
 
     def test_load_config_ffmpeg_not_found(self, plex_install, monkeypatch):
         monkeypatch.setattr("media_preview_generator.config.resolve_ffmpeg_path", lambda: None)
@@ -1248,7 +1247,6 @@ class TestThumbnailIntervalAlias:
             cpu_threads=1,
             ffmpeg_threads=2,
             tmp_folder="/tmp",
-            tmp_folder_created_by_us=False,
             ffmpeg_path="/usr/bin/ffmpeg",
             log_level="INFO",
         )

@@ -564,6 +564,25 @@ class TestEditPayloads:
 # ---------------------------------------------------------------------------
 
 
+class TestEditTestConnectionSendsWhatIsOnScreen:
+    def test_the_typed_url_switch_and_credential_are_posted(self, authed_page: Page, app_url: str) -> None:
+        server = _server("emby")
+        _mock_api(authed_page, [server])
+        _open_edit(authed_page, app_url, server["id"])
+        test_url = f"**/api/servers/{server['id']}/test-connection"
+        authed_page.locator("#editServerUrl").fill("http://new.lan:8096")
+        with authed_page.expect_request(test_url) as sent:
+            authed_page.locator("#editTestConnectionBtn").click()
+        assert sent.value.post_data_json == {"url": "http://new.lan:8096", "verify_ssl": True}
+
+        authed_page.locator("#editCredToggle").click()
+        authed_page.locator("label[for='editReauthEmbyKey']").click()
+        authed_page.locator("#editReauthEmbyApiKey").fill("k")
+        with authed_page.expect_request(test_url) as sent:
+            authed_page.locator("#editTestConnectionBtn").click()
+        assert sent.value.post_data_json["auth"] == {"method": "api_key", "api_key": "k"}
+
+
 class TestEditSignInFollowsVerifySsl:
     """Signing in again from Edit server uses the Verify SSL certificate switch in the same window (#471)."""
 

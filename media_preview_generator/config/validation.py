@@ -357,29 +357,22 @@ def validate_processing_thread_totals(ui_settings: dict[str, Any]) -> tuple[bool
     return True, ""
 
 
-def _validate_paths(tmp_folder: str, validation_errors: list) -> bool:
+def _validate_paths(tmp_folder: str, validation_errors: list) -> None:
     """Validate path configuration and create tmp folder if needed.
 
     Args:
         tmp_folder: Temporary folder path
         validation_errors: List to append validation errors
-
-    Returns:
-        True when this call created the folder. What is wrong with it is appended to ``validation_errors``.
-
     """
-    tmp_folder_created_by_us = False
-
     # Handle tmp_folder: create if missing
     if not os.path.exists(tmp_folder):
         # Create the directory
         try:
             os.makedirs(tmp_folder, exist_ok=True)
-            tmp_folder_created_by_us = True
             logger.debug("Created TMP_FOLDER: {}", tmp_folder)
         except OSError as e:
             validation_errors.append(f"Couldn't create the temp folder ({tmp_folder}): {e}")
-            return tmp_folder_created_by_us
+            return
 
     # Validate tmp_folder is writable
     if os.path.exists(tmp_folder) and not os.access(tmp_folder, os.W_OK):
@@ -397,5 +390,3 @@ def _validate_paths(tmp_folder: str, validation_errors: list) -> bool:
             # AttributeError: os.statvfs doesn't exist on Windows
             # OSError: Cannot access the folder for other reasons
             logger.debug("Cannot check disk space for TMP_FOLDER ({}) - skipping disk space check", tmp_folder)
-
-    return tmp_folder_created_by_us

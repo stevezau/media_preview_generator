@@ -70,6 +70,22 @@ class TestEmbyIsAskedOnlyForANote:
 
         assert supported.called is asked
 
+    def test_a_server_no_client_could_be_built_for_is_not_asked(self, monkeypatch):
+        supported = MagicMock(return_value=True)
+        monkeypatch.setattr(emby, "native_credits_supported", supported)
+        registry = MagicMock()
+        registry.get.return_value = None
+
+        api_markers._editor_server_row(
+            _publish_row("emby", "published"),
+            saved=[_marker(MarkerType.CREDITS)],
+            duration_ms=60_000,
+            enabled_ids=set(),
+            registry=registry,
+        )
+
+        supported.assert_not_called()
+
 
 class TestNodeAccessWithHandWrittenRows:
     def test_an_incomplete_saved_row_is_skipped(self, client, monkeypatch):

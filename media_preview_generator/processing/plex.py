@@ -19,7 +19,7 @@ from typing import Any
 from loguru import logger
 
 from ..plex_client import retry_plex_call
-from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig, ServerType
+from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
 from ..servers.plex import PLEX_VIDEO_TYPE_IDS, PlexServer, listing_row
 from ..utils import to_utc_naive
 from ._shared import _MediaServerProcessor, previews_library_ids
@@ -29,10 +29,6 @@ from .types import ProcessableItem
 
 class PlexProcessor(_MediaServerProcessor):
     vendor_name = "Plex"
-
-    def _make_client(self, server_config: ServerConfig) -> MediaServer:
-        """Return a :class:`PlexServer` instance bound to ``server_config``."""
-        return PlexServer(server_config)
 
     def scan_recently_added(
         self,

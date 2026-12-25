@@ -88,7 +88,7 @@ class TestPasswordAuthFailures:
         assert response.status_code == 200
         body = response.get_json()
         assert body["ok"] is False
-        assert body["message"] == "rejected the username/password (401)"
+        assert body["message"] == body["error"] == "rejected the username/password (401)"
 
     @pytest.mark.parametrize("missing", ["url", "username"])
     def test_missing_field_400(self, client, auth_headers, vendor, helper, result_class, missing):
@@ -98,7 +98,8 @@ class TestPasswordAuthFailures:
         response = client.post(f"/api/servers/auth/{vendor}/password", headers=auth_headers, json=body)
 
         assert response.status_code == 400
-        assert response.get_json() == {"ok": False, "message": f"{missing} is required"}
+        said = f"{missing} is required"
+        assert response.get_json() == {"ok": False, "message": said, "error": said}
 
 
 class TestJellyfinQuickConnect:
@@ -130,6 +131,7 @@ class TestJellyfinQuickConnect:
         body = response.get_json()
         assert body["ok"] is False
         assert "Quick Connect" in body["message"]
+        assert body["error"] == body["message"]
 
     def test_poll_pending(self, client, auth_headers, monkeypatch):
         monkeypatch.setattr(

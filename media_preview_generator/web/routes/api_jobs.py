@@ -4,16 +4,19 @@ import math
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from flask import Response, jsonify, request, session
 from loguru import logger
 
+from ...config import split_library_selectors
 from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LABELS, JOB_KINDS
 from ...markers.external_ids import EPISODE_CODE_RE
+from ...markers.job_sources import source_words
 from ...results_versions.registry import redo_scope
 from ...scan_filters import FILTER_CONFIG_KEYS, normalize_scan_filter_config
 from ..auth import (
+    TokenNotSavedError,
     api_token_required,
     get_auth_method,
     is_authenticated,
@@ -23,17 +26,19 @@ from ..auth import (
     validate_token,
 )
 from ..job_details import chain_attempts
+from ..job_scope import resolve_job_server, set_library_scope
+from ..job_start import failed_unless_started
 from ..jobs import (
-    PAUSED_BY_SCHEDULE,
     PRIORITY_NORMAL,
     RETRY_STATE_CONFIG_KEYS,
-    SLOT_WAIT_SINCE,
+    TERMINAL_STATUSES,
     JobStatus,
     chapter_artifact_statuses,
     get_job_manager,
     is_user_visible_job,
     job_pause_reasons,
 )
+from ..scheduler import fold_regenerate_alias
 from ..settings_manager import saved_server_labels
 from . import api
 from ._helpers import (
@@ -42,6 +47,7 @@ from ._helpers import (
     SERVER_NOT_FOUND,
     _ensure_gpu_cache,
     _param_to_bool,
+    api_error,
     limit_failed_sign_ins,
     limiter,
     log_failure,
@@ -52,29 +58,26 @@ from ._helpers import (
     require_writable_config,
     user_path_within,
 )
-from .job_runner import _start_job_async
+from ._request import int_arg
+from .job_runner import LibrarySelectionError, _resolve_library_names, _start_job_async
 
 if TYPE_CHECKING:
     from ...markers.reconcile import ReconcileQueued
     from ..jobs import Job
 
 
-def _parse_worker_request(data: dict) -> tuple[str, int] | tuple[None, tuple]:
-    """Parse worker_type + count from a worker-scaling request body.
-
-    Returns ``(worker_type, count)`` on success, or ``(None, (error_body, status))``
-    on validation failure.
-    """
+def _parse_worker_request(data: dict) -> tuple[str, int]:
+    """``(worker_type, count)`` from a worker-scaling request body; a JSON 400 for one that can't be used."""
     worker_type = str(data.get("worker_type", "CPU")).upper()
     raw_count = data.get("count", 1)
     try:
         count = int(raw_count)
     except (TypeError, ValueError, OverflowError):
-        return None, ({"error": f"count must be an integer (got {raw_count!r})"}, 400)
+        refuse(f"count must be an integer (got {raw_count!r})")
     if count <= 0:
-        return None, ({"error": "count must be greater than 0"}, 400)
+        refuse("count must be greater than 0")
     if worker_type not in {"GPU", "CPU"}:
-        return None, ({"error": "Invalid worker_type"}, 400)
+        refuse("Invalid worker_type")
     return worker_type, count
 
 
@@ -90,82 +93,6 @@ def _requested_server(server_id: str | None) -> tuple[str | None, str | None, st
     if not labels:
         refuse(SERVER_NOT_FOUND)
     return labels["server_id"], labels["server_name"], labels["server_type"]
-
-
-def _infer_server_from_library_id(library_id: str) -> tuple[str | None, str | None, str | None]:
-    """Find the configured media server that owns ``library_id``.
-
-    Returns (server_id, server_name, server_type) or (None, None, None)
-    when the id matches no configured library OR when two or more
-    enabled servers share the same library id (Plex assigns library
-    ids sequentially per-server starting at "1", so multi-Plex installs
-    almost always have id collisions, and picking the first match would
-    scan the wrong server).
-
-    Used to attribute a job to its server when the caller sends only
-    library ids, so it must refuse rather than guess when it can't
-    disambiguate.
-
-    Disabled servers don't compete for the id — they're off-air and
-    can't satisfy a job either way.
-    """
-    if not library_id:
-        return None, None, None
-    needle = str(library_id)
-    try:
-        from ..settings_manager import get_settings_manager
-
-        raw = get_settings_manager().get("media_servers") or []
-    except Exception:
-        return None, None, None
-    if not isinstance(raw, list):
-        return None, None, None
-    matches: list[dict] = []
-    for entry in raw:
-        if not isinstance(entry, dict) or not entry.get("enabled", True):
-            continue
-        for lib in entry.get("libraries") or []:
-            if isinstance(lib, dict) and str(lib.get("id") or "") == needle:
-                matches.append(entry)
-                break  # one library match per server is enough
-    if len(matches) != 1:
-        # Zero matches → unknown id. Multiple → ambiguous (multi-Plex
-        # id collision); refuse to guess so the caller / UI is forced
-        # to pass server_id explicitly.
-        return None, None, None
-    entry = matches[0]
-    return (
-        entry.get("id"),
-        entry.get("name") or entry.get("id"),
-        (entry.get("type") or "").lower() or None,
-    )
-
-
-def _infer_server_from_library_ids(
-    library_ids: list[str],
-) -> tuple[str | None, str | None, str | None]:
-    """Infer a single-server scope from a list of selected library ids.
-
-    If every ``library_id`` in the list maps to the same configured
-    server, return that server's attribution tuple so the caller can
-    pin the dispatch. Returns ``(None, None, None)`` when the list is
-    empty, when any id is unknown, or when the ids span multiple
-    servers (mixed selection → unpinned peer-equal dispatch is the
-    correct fall-back behaviour).
-
-    Without this, picking several libraries of one Plex server would leave ``server_id`` unset, and the
-    multi-server dispatcher would publish every file to Emby and Jellyfin too.
-    """
-    if not library_ids:
-        return None, None, None
-    first = _infer_server_from_library_id(library_ids[0])
-    if not first[0]:
-        return None, None, None
-    for lid in library_ids[1:]:
-        sid, _, _ = _infer_server_from_library_id(lid)
-        if sid != first[0]:
-            return None, None, None
-    return first
 
 
 @api.route("/auth/status")
@@ -224,12 +151,16 @@ def _token_env_controlled_response() -> tuple[Response, int] | None:
 def api_regenerate_token():
     """Replace the access token and answer with the new one, the only time it is shown.
 
-    The session is cleared, so every open tab has to sign in with it. 409 when ``WEB_AUTH_TOKEN`` sets the token.
+    The session is cleared, so every open tab has to sign in with it. 409 when ``WEB_AUTH_TOKEN`` sets the token, 500
+    when the new one can't be saved (the old one stays, and so does the session).
     """
     refused = _token_env_controlled_response()
     if refused is not None:
         return refused
-    new_token = regenerate_token()
+    try:
+        new_token = regenerate_token()
+    except TokenNotSavedError as e:
+        return api_error(str(e), 500, success=False)
     session.clear()
     response = jsonify({"success": True, "token": new_token})
     response.headers["Cache-Control"] = "no-store"
@@ -259,11 +190,16 @@ def api_set_token():
         return refused
 
     data = read_json_object()
-    new_token = data.get("token")
+    new_token = data.get("token") or ""
+    confirm_token = data.get("confirm_token") or ""
 
     if not new_token:
         return jsonify({"success": False, "error": "Access token is required."}), 400
-    if new_token != data.get("confirm_token"):
+    # Compared without the spaces around them, which the saved token loses. Anything but text is left as it is,
+    # for set_auth_token to refuse.
+    if isinstance(new_token, str) and isinstance(confirm_token, str):
+        new_token, confirm_token = new_token.strip(), confirm_token.strip()
+    if new_token != confirm_token:
         return jsonify({"success": False, "error": "Access tokens do not match."}), 400
 
     result = set_auth_token(new_token)
@@ -271,7 +207,7 @@ def api_set_token():
         return jsonify(result), 400
 
     session.clear()
-    return jsonify({"success": True, "token": mask_token(new_token.strip())})
+    return jsonify({"success": True, "token": mask_token(new_token)})
 
 
 # ============================================================================
@@ -324,26 +260,28 @@ def _job_rows(
     return rows
 
 
-# What a job's saved ``source`` is called in the Jobs search; the badge on the row (app.js) uses the same names.
+# The name on a job row's source badge (TRIGGER_SOURCES in app.js), for the Jobs search to match.
 _SOURCE_LABELS = {
+    "radarr": "Radarr",
+    "sonarr": "Sonarr",
+    "sportarr": "Sportarr",
+    "tdarr": "Tdarr",
     "plex": "Plex Direct",
-    "emby": "Emby Webhook",
-    "jellyfin": "Jellyfin Webhook",
-    "custom": "Custom Webhook",
+    "emby": "Emby webhook",
+    "jellyfin": "Jellyfin webhook",
+    "custom": "Custom webhook",
     "scheduled": "Scheduled",
     "schedule": "Scheduled",
-    "recently_added": "Recently Added",
+    "recently_added": "Recently added",
     "scheduled_recently_added": "Scheduled scan",
+    "manual": "Manual",
+    "inspector": "Inspector",
+    "inspector_season": "Inspector season",
+    "reconcile": "Check servers",
+    "results_versions": "Redo older results",
     "theintrodb_recheck": "TheIntroDB recheck",
     "version_rerun": "App update",
     "library_health": "Library Health",
-    "manual": "Manual",
-    "inspector": "Inspector",
-    "inspector_season": "Inspector",
-    "reconcile": "Check servers",
-    "results_versions": "Redo older results",
-    "retry": "Retry",
-    "verify": "Check",
 }
 
 
@@ -378,13 +316,15 @@ def _filter_jobs_by_query(
     for job in jobs:
         cfg = job.config or {}
         labels = [job.id, job.library_name, job.server_name, job.server_type, job.kind]
-        labels.extend((JOB_KIND_LABELS.get(job.kind, ""), _SOURCE_LABELS.get(cast(str, cfg.get("source")), "")))
+        # Its badge name and the words its job log uses for it.
+        source = str(cfg.get("source") or "")
+        labels.extend((JOB_KIND_LABELS.get(job.kind, ""), _SOURCE_LABELS.get(source, ""), source_words(source)))
         if job.id not in scopes:
             scopes[job.id] = job_library_scope(job, configs, path_cache, index=index)
         for pair in scopes[job.id]:
             labels.extend((pair["server_name"], pair["library_name"]))
         labels.append(server_names.get(job.server_id, ""))
-        labels.extend(cfg.get(key, "") for key in ("source", "webhook_source", "title"))
+        labels.extend(cfg.get(key, "") for key in ("source", "title"))
         for pair in cfg.get("libraries") or []:
             if isinstance(pair, dict):
                 labels.append(server_names.get(str(pair.get("server_id") or ""), ""))
@@ -518,7 +458,7 @@ def get_jobs() -> Any:
             key=lambda j: (j.priority, j.created_at or ""),
         )
         terminal = sorted(
-            (j for j in all_jobs if j.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED)),
+            (j for j in all_jobs if j.status in TERMINAL_STATUSES),
             key=lambda j: j.completed_at or j.created_at or "",
             reverse=True,
         )
@@ -692,6 +632,27 @@ def _text_list(data: dict, field: str) -> list[str]:
     return values
 
 
+def _refuse_unknown_library_names(scope: dict, server_id: str | None) -> None:
+    """A JSON 400 for a library name no saved server has; the job would fail on it once started.
+
+    Args:
+        scope: The new job's config, whose library ids win over its names.
+        server_id: The server the job is pinned to, if any.
+    """
+    from ..settings_manager import get_settings_manager
+
+    ids, _ = split_library_selectors(scope.get("selected_library_ids"))
+    if ids:
+        return
+    ids, titles = split_library_selectors(scope.get("selected_libraries"))
+    servers = get_settings_manager().get("media_servers") or []
+    if titles and servers:
+        try:
+            _resolve_library_names(ids, titles, servers, server_id)
+        except LibrarySelectionError as e:
+            refuse(str(e))
+
+
 def _create_scan_job(
     data: dict,
     raw_config: dict,
@@ -707,13 +668,10 @@ def _create_scan_job(
     server's own libraries.
     """
     priority = read_priority(data, PRIORITY_NORMAL)
-    server_id, server_name, server_type = _requested_server(requested_server_id)
-
-    # With no server_id but libraries from a single server, infer it so the Jobs row gets a server chip and
-    # publishing is scoped to that server (otherwise the multi-server fan-out also publishes to Emby/Jellyfin
-    # servers owning the same files). Library ids spanning several servers stay unpinned.
-    if not server_id and library_ids:
-        server_id, server_name, server_type = _infer_server_from_library_ids(library_ids)
+    if requested_server_id:
+        server_id, server_name, server_type = _requested_server(requested_server_id)
+    else:
+        server_id, server_name, server_type = resolve_job_server(None, library_ids)
 
     # Job.library_id is a display field — keep it for the single-library case
     # so the existing UI shows the ID, otherwise leave it None and let
@@ -735,22 +693,21 @@ def _create_scan_job(
         "selected_library_ids",
     }
     config_overrides = {k: v for k, v in raw_config.items() if k in _ALLOWED_OVERRIDES}
+    fold_regenerate_alias(config_overrides)
     if "redo_older" in config_overrides:
         config_overrides["redo_older"] = redo_scope(config_overrides["redo_older"])
     dropped = sorted(str(k) for k in raw_config if k not in _ALLOWED_OVERRIDES)
     if dropped:
         logger.warning("New job: ignored config key(s) a job can't set: {!r}", dropped)
-    if picks:
-        config_overrides["libraries"] = picks
-    elif library_ids:
-        config_overrides["selected_library_ids"] = library_ids
-    elif library_names:
-        config_overrides["selected_libraries"] = library_names
-    else:
-        config_overrides["selected_libraries"] = []
+    for key in ("selected_libraries", "selected_library_ids"):
+        _text_list(config_overrides, key)
+    set_library_scope(config_overrides, picks=picks, library_ids=library_ids, library_names=library_names)
     if server_id:
         # Pin the dispatcher to this server only — handled in job_runner.
         config_overrides["server_id"] = server_id
+
+    if not picks:
+        _refuse_unknown_library_names(config_overrides, server_id)
 
     job_manager = get_job_manager()
     job = job_manager.create_job(
@@ -763,7 +720,8 @@ def _create_scan_job(
         server_type=server_type,
     )
 
-    _start_job_async(job.id, config_overrides)
+    with failed_unless_started(job.id):
+        _start_job_async(job.id, config_overrides)
     return job
 
 
@@ -830,7 +788,8 @@ def create_manual_job() -> Any:
         server_name=server_name,
         server_type=server_type,
     )
-    _start_job_async(job.id, config_overrides)
+    with failed_unless_started(job.id):
+        _start_job_async(job.id, config_overrides)
 
     return jsonify(job.to_dict()), 201
 
@@ -1160,6 +1119,7 @@ def fire_webhook_now(job_id):
         404 when the Job exists but has no live pending batch (already
             fired, never had one, or container restart cleared the
             in-memory dict — the user just needs to refresh).
+        500 when the batch's job couldn't be started; the job is then failed and its log says why.
     """
     from ..webhooks import _fire_pending_batch_now, find_pending_batch_key_for_job
 
@@ -1183,12 +1143,15 @@ def fire_webhook_now(job_id):
             404,
         )
 
-    if not _fire_pending_batch_now(debounce_key, job_id=job_id):
+    started = _fire_pending_batch_now(debounce_key, job_id=job_id)
+    if started is None:
         # Race: another caller fired between the lookup and the
         # cancel. Return 404 so the frontend re-fetches.
         return jsonify({"error": "Batch already fired"}), 404
+    if not started:
+        return api_error("Couldn't start the job. Its log on the Dashboard says why.", 500)
 
-    job_manager.add_log(job_id, "INFO - Webhook batch started by you (Fire now)")
+    job_manager.add_log(job_id, "INFO - Webhook batch started by you (Start now)")
     return jsonify({"fired": True, "job_id": job_id, "debounce_key": debounce_key}), 202
 
 
@@ -1287,7 +1250,6 @@ def pause_processing():
     job_manager = get_job_manager()
     sm.processing_paused = True
     job_manager.emit_processing_paused_changed(True)
-    logger.info("Global processing paused")
     return jsonify({"paused": True})
 
 
@@ -1314,12 +1276,9 @@ def _clear_manual_pause() -> list[str]:
 
     sm = get_settings_manager()
     job_manager = get_job_manager()
-    was_manual = "manual" in sm.processing_pause_reasons
     prepare_admissions(job_manager, job_manager.get_pending_jobs())
     sm.processing_paused = False
     job_manager.emit_processing_paused_changed(sm.processing_paused)
-    if was_manual:
-        logger.info("Manual global pause cleared")
     if not sm.processing_paused:
         start_pending_jobs()
     return sm.processing_pause_reasons
@@ -1396,11 +1355,8 @@ def _scale_group_member_for_request(data: dict, worker_type: str, delta: int):
 def add_workers_global():
     """Add workers to the worker group member with this resource (not scoped to any job)."""
     data = read_json_object(may_be_empty=True)
-    parsed_type, parsed_count = _parse_worker_request(data)
-    if parsed_type is None:
-        body, status = parsed_count
-        return jsonify(body), status
-    return _scale_group_member_for_request(data, parsed_type, parsed_count)
+    worker_type, count = _parse_worker_request(data)
+    return _scale_group_member_for_request(data, worker_type, count)
 
 
 @api.route("/workers/remove", methods=["POST"])
@@ -1408,11 +1364,8 @@ def add_workers_global():
 def remove_workers_global():
     """Remove workers from the worker group member with this resource (not scoped to any job)."""
     data = read_json_object(may_be_empty=True)
-    parsed_type, parsed_count = _parse_worker_request(data)
-    if parsed_type is None:
-        body, status = parsed_count
-        return jsonify(body), status
-    return _scale_group_member_for_request(data, parsed_type, -parsed_count)
+    worker_type, count = _parse_worker_request(data)
+    return _scale_group_member_for_request(data, worker_type, -count)
 
 
 def _get_shared_worker_pool():
@@ -1466,9 +1419,9 @@ def remove_job_workers(job_id):
 def get_job_logs(job_id):
     """Get logs for a specific job with optional offset/limit pagination.
 
-    Query params:
+    Query params, each a whole number of 0 or more (400 otherwise):
         offset: 0-based line index to start from (default 0).
-        limit: Max lines to return (default: all). Capped at 5000.
+        limit: Max lines to return (default: all). Capped at 5000. 0 asks for the line count alone.
         last: Return only the last N lines (legacy; ignored if offset is set).
     """
     from ..jobs import LOG_RETENTION_CLEARED_MESSAGE
@@ -1478,9 +1431,11 @@ def get_job_logs(job_id):
     if not job:
         return jsonify({"error": "Job not found"}), 404
 
-    offset = request.args.get("offset", type=int)
-    limit = request.args.get("limit", type=int)
-    last_n = request.args.get("last", type=int)
+    asked = {name: int_arg(name, 0) for name in ("offset", "limit", "last") if request.args.get(name)}
+    for name, value in asked.items():
+        if value is None or value < 0:
+            return api_error(f"{name} must be a whole number of 0 or more", 400)
+    offset, limit, last_n = asked.get("offset"), asked.get("limit"), asked.get("last")
 
     if offset is not None or limit is not None:
         result = job_manager.get_logs_paginated(
@@ -1812,7 +1767,6 @@ def _per_run_config_keys() -> tuple[str, ...]:
 
     What the job is asked to do (its files, libraries, filters, ``verify``, a results version redo) is kept.
     """
-    from ...markers.job_runner import FILES_SEALED
     from ...markers.reconcile import LISTING_CONFIG_KEY
 
     return (
@@ -1821,24 +1775,8 @@ def _per_run_config_keys() -> tuple[str, ...]:
         "is_retry_attempt",
         "parent_chain_id",
         "chain_attempt",
-        "force_fire_now",
-        # What the old run already did or listed: a Re-run does and lists it again.
-        "regenerated_paths",
-        "file_counts_from_retry",
+        # What the old Check servers run listed: a Re-run lists it again.
         LISTING_CONFIG_KEY,
-        # The old run's read of its files. Copied, a re-run webhook follow-up would not take the episodes that arrive
-        # while it waits, and a re-run Season job would not count as waiting.
-        FILES_SEALED,
-        PAUSED_BY_SCHEDULE,
-        # A restart must age the new job from its own wait for a slot.
-        SLOT_WAIT_SINCE,
-        "chapter_warning_dismissed",
-        "webhook_debounce_pending",
-        "webhook_delay_mode",
-        "webhook_fire_at",
-        "webhook_server_id",
-        "webhook_batch_opened_at",
-        "webhook_batch_max_wait",
     )
 
 
@@ -1909,7 +1847,8 @@ def reprocess_job(job_id):
         kind=job.kind,
     )
     if not get_settings_manager().processing_paused:
-        _start_job_async(new_job.id, new_job.config)
+        with failed_unless_started(new_job.id):
+            _start_job_async(new_job.id, new_job.config)
         return jsonify(new_job.to_dict()), 201
     # Re-run is the user asking for it to run, so it clears Pause all. That starts every waiting job, this one too.
     held = _clear_manual_pause()
@@ -1952,7 +1891,7 @@ def clear_jobs():
             job = job_manager.get_job(job_id)
             if job is None:
                 skipped.append({"id": job_id, "reason": "not_found"})
-            elif job.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED):
+            elif job.status in TERMINAL_STATUSES:
                 skipped.append({"id": job_id, "reason": "retry_in_progress"})
             else:
                 skipped.append({"id": job_id, "reason": f"not_finished ({job.status.value})"})

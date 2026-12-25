@@ -376,7 +376,6 @@ def live_config(tmp_path: Path) -> MagicMock:
     config.tmp_folder = str(tmp_path / "tmp")
     config.working_tmp_folder = str(tmp_path / "tmp")
     Path(config.working_tmp_folder).mkdir(parents=True, exist_ok=True)
-    config.tmp_folder_created_by_us = False
     config.ffmpeg_path = "/usr/bin/ffmpeg"
     config.ffmpeg_threads = 2
     config.tonemap_algorithm = "hable"

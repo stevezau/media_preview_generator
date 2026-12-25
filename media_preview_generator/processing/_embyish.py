@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from loguru import logger
 
@@ -29,9 +29,6 @@ from .types import ProcessableItem
 
 class _EmbyishProcessor(_MediaServerProcessor):
     """Adds the shared Emby/Jellyfin recently-added scan to the base."""
-
-    def _make_client(self, server_config: ServerConfig) -> EmbyApiClient:  # pragma: no cover - overridden
-        raise NotImplementedError
 
     def scan_recently_added(
         self,
@@ -47,7 +44,7 @@ class _EmbyishProcessor(_MediaServerProcessor):
         Raises:
             LibrariesNotListedError: After the last library, when any of them couldn't be listed in full.
         """
-        client: EmbyApiClient = self._make_client(server_config)
+        client = cast(EmbyApiClient, self._make_client(server_config))
         params: dict[str, Any] = {
             "IncludeItemTypes": "Movie,Episode",
             "Recursive": "true",

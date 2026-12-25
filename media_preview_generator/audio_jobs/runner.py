@@ -45,7 +45,7 @@ from ..scan_filters import pick_filter_config
 from ..shutdown import is_shutting_down
 from ..utils import redact_secrets, redacted_traceback
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
-from ..web.jobs import RUNNER_STATE_CONFIG_KEYS, JobLogSink, JobStatus, get_job_manager
+from ..web.jobs import RUNNER_STATE_CONFIG_KEYS, TERMINAL_STATUSES, JobLogSink, JobStatus, get_job_manager
 from ..web.routes.job_runner import _build_selected_gpus, fit_pool_to_settings, restart_if_resume_was_missed
 from ..web.settings_manager import get_settings_manager
 from . import chain
@@ -528,7 +528,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
         if completion_ledger is not None:
             completion_ledger.close()
             # Only a job that can still resume needs its ledger; a stop leaves the job RUNNING for revival.
-            if job.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED):
+            if job.status in TERMINAL_STATUSES:
                 try:
                     delete_ledger(jm.config_dir, job_id)
                 except OSError as exc:

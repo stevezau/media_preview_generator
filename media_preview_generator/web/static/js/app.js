@@ -3164,7 +3164,7 @@ function _renderJobLibraryList(libs, prefix = 'job') {
 // current tick state — same per-checkbox data-server-id values that
 // startNewJob collapses into the request's ``server_id`` field. This is
 // the authoritative scope computation; the backend's
-// ``_infer_server_from_library_ids`` is a refusing fallback for clients
+// ``infer_server_from_library_ids`` is a refusing fallback for clients
 // that don't send server_id (see issue #244).
 function _updateJobScopeBadge(prefix = 'job') {
     MediaScanFilters.refresh(prefix);

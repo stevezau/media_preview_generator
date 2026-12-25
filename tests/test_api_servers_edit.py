@@ -11,7 +11,6 @@ from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web import plex_webhook_registration
-from media_preview_generator.web.routes import api_servers
 from media_preview_generator.web.settings_manager import get_settings_manager
 
 SHARED_FLASK_APP = True
@@ -47,7 +46,7 @@ def probe(monkeypatch):
     live = MagicMock()
     live.test_connection.return_value = ConnectionResult(ok=True, server_id="new-id", message="ok")
     build = MagicMock(return_value=live)
-    monkeypatch.setattr(api_servers, "_instantiate_for_probe", build)
+    monkeypatch.setattr(ServerRegistry, "build_server", build)
     build.live = live
     return build
 
@@ -356,6 +355,8 @@ class TestPlexOnlyRoutes:
     @pytest.mark.parametrize(
         ("url", "body", "message"),
         [
+            ("plex-loudness-analysis", {}, "Loudness analysis only applies to Plex."),
+            ("plex-loudness-library-analysis", {"library_ids": ["1"]}, "Loudness analysis only applies to Plex."),
             ("plex-voice-activity", {}, "Voice activity only applies to Plex."),
             ("plex-voice-library-activity", {"library_ids": ["1"]}, "Voice activity only applies to Plex."),
             ("plex-scheduled-jobs", {}, "Scheduled jobs only apply to Plex."),
@@ -412,7 +413,7 @@ class TestJellyfinOutputStatus:
         self, client, auth_headers, tmp_path, monkeypatch
     ):
         live = MagicMock(offmedia_trickplay_root="moved/trickplay")
-        monkeypatch.setattr(api_servers, "_instantiate_for_probe", lambda _cfg: live)
+        monkeypatch.setattr(ServerRegistry, "build_server", staticmethod(lambda _cfg: live))
         output = {"save_with_media": False, "jellyfin_config_folder": str(tmp_path)}
 
         status = self._ask(client, auth_headers, output, path="/m/Film.mkv", item_id=self.ITEM)
@@ -424,11 +425,3 @@ class TestJellyfinOutputStatus:
 
         assert status["needs_item_id"] is False
         assert "jellyfin_config_folder" in status["message"]
-
-
-def test_probe_clients_come_from_the_registry_factory(monkeypatch):
-    build = MagicMock(return_value="client")
-    monkeypatch.setattr(ServerRegistry, "_build_server", build)
-
-    assert api_servers._instantiate_for_probe("cfg") == "client"
-    build.assert_called_once_with("cfg")

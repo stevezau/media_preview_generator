@@ -375,7 +375,7 @@ class TestPreviewsTickPin:
         manager = make()
         _fake_jobs(monkeypatch, [])
         monkeypatch.setattr(
-            "media_preview_generator.web.routes.api_jobs._infer_server_from_library_ids",
+            "media_preview_generator.web.job_scope.infer_server_from_library_ids",
             lambda ids: (owner, None, None),
         )
         sid = _nightly(manager, library_ids=["1", "2"])["id"]

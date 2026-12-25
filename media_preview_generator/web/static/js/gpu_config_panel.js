@@ -3,6 +3,8 @@
 //
 // Callers must supply:
 //   - <div id="gpuConfigList"></div>          (the panel mounts here)
+//   - global function markDirty()              (called when a field changes; optional)
+//   - <div id="gpuDetecting"></div>            (hidden once loadGpuPanel has filled the panel)
 // Callers read the values back with collectGpuConfig(), the shape /api/settings expects in gpu_config[].
 
 // Vendor mark for the small caption under the GPU name. Uses the shared
@@ -48,4 +50,62 @@ function renderGpuCheckUnfinished(message) {
     if (!message) return;
     document.getElementById('gpuConfigList').insertAdjacentHTML('beforeend',
         `<div class="hint-line"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><span>${escapeHtml(message)}</span></div>`);
+}
+
+// In place of the panel, when there is no GPU to show.
+function _renderNoGpus(message, failed) {
+    document.getElementById('gpuConfigList').innerHTML =
+        `<div class="hint-line${failed ? ' hint-bad' : ''}"><i class="bi ${failed ? 'bi-x-circle' : 'bi-exclamation-triangle'}" aria-hidden="true"></i>` +
+        `<span>${escapeHtml(message)}</span></div>`;
+}
+
+// Why an answer's GPU list isn't the whole truth: the check failed, or FFmpeg hasn't answered yet.
+function _gpuCheckTrouble(data) {
+    return data.gpu_check_error || data.gpu_check_unfinished || '';
+}
+
+// First fill of the panel from a GET /api/system/status answer. noGpuText is what the page says when the check
+// ran and found no GPU.
+async function loadGpuPanel(statusPromise, savedConfig, noGpuText) {
+    try {
+        const data = await statusPromise;
+        if (data.gpus && data.gpus.length > 0) {
+            renderGpuConfigPanel(data.gpus, savedConfig);
+            renderGpuCheckUnfinished(data.gpu_check_unfinished);
+        } else {
+            _renderNoGpus(_gpuCheckTrouble(data) || noGpuText, Boolean(data.gpu_check_error));
+        }
+    } catch (error) {
+        _renderNoGpus(`Couldn't detect GPUs: ${error.message} Check the Logs page, then use Rescan GPUs.`, true);
+    }
+    document.getElementById('gpuDetecting').classList.add('d-none');
+}
+
+// The Rescan GPUs button. A rescan that finds nothing or fails leaves the GPUs on screen, with their typed values.
+async function rescanGpuPanel(button, noGpuText) {
+    const label = button.innerHTML;
+    button.disabled = true;
+    button.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-label="Scanning"></span>';
+    try {
+        const data = await apiPost('/api/system/rescan-gpus');
+        const trouble = _gpuCheckTrouble(data);
+        if (data.gpus && data.gpus.length > 0) {
+            renderGpuConfigPanel(data.gpus, collectGpuConfig());
+            renderGpuCheckUnfinished(data.gpu_check_unfinished);
+            const failed = data.gpus.filter(gpu => gpu.status === 'failed').length;
+            const working = data.gpus.length - failed;
+            const found = failed > 0 ? `${working} working, ${failed} failed` : `Detected ${working} GPU(s)`;
+            showToast('GPU rescan', trouble || found, trouble || failed > 0 ? 'warning' : 'success');
+        } else {
+            if (!document.querySelector('#gpuConfigList .gpu-row')) {
+                _renderNoGpus(trouble || noGpuText, Boolean(data.gpu_check_error));
+            }
+            showToast('GPU rescan', trouble || 'No GPUs found', 'warning');
+        }
+        window.WorkerGroups.refreshHardware();
+    } catch (error) {
+        showFailure('rescan the GPUs', error);
+    }
+    button.disabled = false;
+    button.innerHTML = label;
 }

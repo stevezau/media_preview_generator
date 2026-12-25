@@ -22,6 +22,7 @@ from ..jobs import PRIORITY_FROM_LABEL, PRIORITY_LABELS
 from ..sign_in_limits import limit_failed_sign_ins as limit_failed_sign_ins  # the route modules import
 from ..sign_in_limits import limiter as limiter  # these from here
 from ..sign_in_limits import note_failed_sign_in as note_failed_sign_in
+from ._paths import clean_absolute_path
 
 # One wording per failure, reused by every route that can hit it.
 SERVER_NOT_FOUND = "Server not found. Check the Servers page."
@@ -41,7 +42,7 @@ PLEX_DATA_ROOT = os.path.realpath(os.environ.get("PLEX_DATA_ROOT", "/"))
 MEDIA_ROOT = os.path.realpath(os.environ.get("MEDIA_ROOT", "/"))
 
 # GPU detection cache (GPUs don't change at runtime).
-# Detection runs once on first access; call clear_gpu_cache() to force re-scan.
+# Detection runs once on first access; call rescan_gpu_cache() to force a re-scan.
 _gpu_cache: dict = {"result": None}
 _gpu_cache_lock = threading.Lock()
 # Held for a whole detection run so concurrent callers share one run instead of probing the same GPUs twice.
@@ -106,9 +107,14 @@ def _param_to_bool(value, default: bool) -> bool:
     return str(value).strip().lower() in ("true", "1", "yes")
 
 
+def api_error(error: str, status: int, **extra: object) -> tuple[Response, int]:
+    """The one shape of a failed answer: ``{"error": error}``, plus the ``extra`` keys a page or caller reads."""
+    return jsonify({**extra, "error": error}), status
+
+
 def refuse(message: str, status: int = 400) -> NoReturn:
     """End this request with ``{"error": message}``."""
-    abort(make_response(jsonify({"error": message}), status))
+    abort(make_response(api_error(message, status)))
 
 
 def read_json_object(*, may_be_empty: bool = False, needs: str = "") -> dict:
@@ -171,6 +177,44 @@ def resolve_plex_credentials(url: str | None, token: str | None, settings) -> tu
     return url, token
 
 
+def get_media_servers() -> list[dict]:
+    """Read the persisted ``media_servers`` array as a list (default empty)."""
+    from ..settings_manager import get_settings_manager
+
+    raw = get_settings_manager().get("media_servers") or []
+    return list(raw) if isinstance(raw, list) else []
+
+
+def save_media_servers(servers: list[dict]) -> None:
+    """Atomically persist ``servers`` back into settings."""
+    from ..settings_manager import get_settings_manager
+
+    get_settings_manager().set("media_servers", servers)
+
+
+def update_server_entry(server_id: str, mutate: Callable[[dict], None]) -> dict | None:
+    """Apply ``mutate`` to the saved entry for ``server_id`` and persist it, all under the settings lock.
+
+    The entry is re-read inside the lock, so a slow network call made beforehand never overwrites a concurrent edit
+    with a stale copy.
+
+    Returns:
+        The updated entry, or ``None`` when the server no longer exists.
+    """
+    from ..settings_manager import get_settings_manager
+
+    with get_settings_manager().locked():
+        servers = get_media_servers()
+        for i, entry in enumerate(servers):
+            if isinstance(entry, dict) and entry.get("id") == server_id:
+                updated = dict(entry)
+                mutate(updated)
+                servers[i] = updated
+                save_media_servers(servers)
+                return updated
+    return None
+
+
 def _safe_resolve_within(user_path: str, allowed_root: str) -> str | None:
     """Resolve a user-provided path and verify it stays within *allowed_root*.
 
@@ -199,15 +243,16 @@ def _safe_resolve_within(user_path: str, allowed_root: str) -> str | None:
 
 
 def user_path_within(user_path: str, allowed_root: str) -> str | None:
-    """A user's path to work on, made absolute, with its symlinks kept; None when it leaves *allowed_root*.
+    """A user's absolute path to work on, normalised, with its symlinks kept; None when it leaves *allowed_root*.
 
+    A relative path is refused: it would name something under the app's own working folder.
     ``_safe_resolve_within`` makes the check, on the path the links lead to. The path itself is returned as it was
     given because libraries are matched by folder: a show folder that links to another disk is in its library, and
     the place it links to is in none.
     """
-    if _safe_resolve_within(user_path, allowed_root) is None:
+    absolute = clean_absolute_path(user_path)
+    if absolute is None or _safe_resolve_within(absolute, allowed_root) is None:
         return None
-    absolute = os.path.abspath(user_path)
     # POSIX keeps two leading slashes, and "//media/TV" is in no library either.
     return absolute[1:] if absolute.startswith("//") else absolute
 
@@ -268,6 +313,16 @@ def gpu_check_unfinished() -> str:
 def gpu_check_problem() -> str:
     """Why the last detection doesn't say which GPUs there are: FFmpeg's silence or an error. Empty when it does."""
     return gpu_check_unfinished() or _gpu_check_error
+
+
+def gpu_check_error() -> str:
+    """What to tell the user when the last detection ended in an error; empty when it didn't."""
+    if gpu_check_unfinished() or not _gpu_check_error:
+        return ""
+    return (
+        f"The GPU check failed: {redact_secrets(_gpu_check_error)}. The Logs page has the details. "
+        "Use Rescan GPUs to try again."
+    )
 
 
 def _note_unanswered_detection(reason: str) -> None:

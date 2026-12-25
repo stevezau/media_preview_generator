@@ -11,7 +11,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import math
 from datetime import UTC, datetime
 from typing import Any
 
@@ -20,11 +19,9 @@ from loguru import logger
 
 from ...nodes import protocol
 from ...nodes.client import (
-    UNREACHABLE_RATE_LIMITED,
     NodeAuthError,
     NodeError,
     NodeProtocolError,
-    NodeRateLimitedError,
     NodeRequestError,
     NodeStalledError,
     NodeTimeoutError,
@@ -32,7 +29,15 @@ from ...nodes.client import (
 )
 from ...nodes.mappings import default_mappings_for, library_roots, run_test_access
 from ...nodes.readiness import cached_file_checks, node_readiness, to_fix
-from ...nodes.registry import NodeDetails, app_version, get_registry, legacy_ping, make_client
+from ...nodes.registry import (
+    NodeDetails,
+    app_version,
+    get_registry,
+    legacy_ping,
+    library_outcome,
+    make_client,
+    other_protocol,
+)
 from ...nodes.settings import (
     KEY_MASK,
     find_node,
@@ -73,36 +78,9 @@ def _used_by(node_id: str) -> dict[str, list[dict[str, str]]]:
     return node_users(node_id, sm.get("worker_groups"), sm.get("media_servers"))
 
 
-def _finite(value: object) -> int | float | None:
-    """A number a node sent, or None when it isn't a finite one (a ``NaN`` would make the answer invalid JSON), or is
-    a whole number too big for a float."""
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return None
-    try:
-        return value if math.isfinite(value) else None
-    except OverflowError:  # isfinite turns a whole number into a float first
-        return None
-
-
-def _node_sent(value: object, depth: int = 0) -> Any:
-    """A JSON value a node sent, made safe to pass on to the browser.
-
-    Text is cut to :data:`NODE_TEXT_MAX` characters, lists and objects to :data:`NODE_LIST_MAX` entries and
-    :data:`NODE_DEPTH_MAX` levels; anything that isn't text, a finite number, a bool or null becomes null.
-    """
-    if value is None or isinstance(value, bool):
-        return value
-    if isinstance(value, int | float):
-        return _finite(value)
-    if isinstance(value, str):
-        return value[:NODE_TEXT_MAX]
-    if depth >= NODE_DEPTH_MAX:
-        return None
-    if isinstance(value, dict):
-        return {str(k)[:NODE_TEXT_MAX]: _node_sent(v, depth + 1) for k, v in list(value.items())[:NODE_LIST_MAX]}
-    if isinstance(value, list | tuple):
-        return [_node_sent(v, depth + 1) for v in value[:NODE_LIST_MAX]]
-    return None
+def _node_sent(value: object) -> Any:
+    """A JSON value a node sent, made safe to pass on to the browser (:func:`protocol.relayed_json`)."""
+    return protocol.relayed_json(value, text_max=NODE_TEXT_MAX, entries_max=NODE_LIST_MAX, depth_max=NODE_DEPTH_MAX)
 
 
 def _edit_tag(record: dict) -> str:
@@ -132,7 +110,7 @@ def _node_row(record: dict, details: NodeDetails | None) -> dict[str, Any]:
         "legacy": bool(view.legacy) if view else False,
         "platform": _node_sent(details.platform) if details else {},
         "gpus": [_node_sent(dict(g)) for g in details.gpus] if details else [],
-        "cpu": {key: _finite(cpu.get(key)) for key in ("cores", "load1", "ram_total", "ram_available")},
+        "cpu": {key: protocol.finite_number(cpu.get(key)) for key in ("cores", "load1", "ram_total", "ram_available")},
         "busy": details.busy if details else 0,
         "last_seen": view.last_seen if view else None,
         "checking": bool(view.checking) if view else False,
@@ -275,13 +253,9 @@ def _probe(url: str, key: str) -> dict[str, Any]:
         return _probe_error(protocol.KIND_REQUEST, str(exc))
     except NodeProtocolError as exc:
         if exc.node is not None:
-            node_version = str(exc.node.get("version") or "")[:NODE_TEXT_MAX] or "unknown"
-            answer = _probe_error(
-                protocol.KIND_PROTOCOL,
-                f"This node runs version {node_version} and this app runs {app_version()}, and they don't speak the "
-                "same node protocol. Update the older one so both run the same version.",
-            )
-            answer["error"]["node_version"] = node_version
+            block = _node_sent(exc.node)
+            answer = _probe_error(protocol.KIND_PROTOCOL, other_protocol("This node", block, app_version())[0])
+            answer["error"]["node_version"] = str(block.get("version") or "") or "unknown"
             return answer
         not_a_node = _not_a_node(exc)
         if exc.app_instance and not_a_node is not None:
@@ -305,7 +279,7 @@ def _probe(url: str, key: str) -> dict[str, Any]:
             },
         }
     except NodeError as exc:
-        reason = UNREACHABLE_RATE_LIMITED if isinstance(exc, NodeRateLimitedError) else getattr(exc, "reason", "")
+        reason = getattr(exc, "reason", "")
         answer = _probe_error(KIND_UNREACHABLE, str(exc), reason)
         answer["error"]["advice"] = unreachable_advice(
             reason, url, connected=isinstance(exc, NodeTimeoutError), stalled=isinstance(exc, NodeStalledError)
@@ -632,6 +606,9 @@ def test_node_access(node_id: str):
     except NodeError as exc:
         return jsonify({"error": f"Couldn't ask {record.get('name')}: {exc}"}), 502
     result["media_setup"] = _media_setup(sm.get("media_servers") or [])
+    # The page sorts and words the libraries by this, so it can't disagree with the node's status.
+    for library in result["libraries"]:
+        library["outcome"] = library_outcome(library)
     # The registry keeps a test of rows not saved yet aside, for when exactly those rows are saved.
     get_registry().record_access_result(node_id, result, tested_mappings=rows, tested_url=record["url"])
     return jsonify(result)

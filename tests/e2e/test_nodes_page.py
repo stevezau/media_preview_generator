@@ -270,7 +270,9 @@ def _library(name: str, app_root: str, ok: bool, node_root: str, **extra) -> dic
         }
         for i in range(3)
     ]
-    return {"server": "Home", "library": name, "app_root": app_root, "checked": 3, "ok": ok, "files": files, **extra}
+    outcome = "ok" if ok else "failed"
+    result = {"server": "Home", "library": name, "app_root": app_root, "checked": 3, "ok": ok, "files": files}
+    return {**result, "outcome": outcome, **extra}
 
 
 def _open_nodes(page: Page, app_url: str, nodes: list[dict], path: str = "/nodes") -> NodesApi:
@@ -1633,7 +1635,8 @@ class TestNodeDialog:
         _open_node(authed_page, "n-tower")
         pane = _node_tab(authed_page, "media")
         empty = {"server": "Home", "library": "Kids", "app_root": "/data/Movies/Kids", "checked": 0, "ok": False,
-                 "files": [], "error": "No video files found near the top of /data/Movies/Kids", "empty": True}  # fmt: skip
+                 "files": [], "error": "No video files found near the top of /data/Movies/Kids", "empty": True,
+                 "outcome": "empty"}  # fmt: skip
         api.test_answers = [{"libraries": [_library("Movies", "/data/Movies", True, "/mnt/nas/Movies"), empty]}]
 
         pane.locator(".nd-test").click()
@@ -1671,7 +1674,7 @@ class TestNodeDialog:
         pane = _node_tab(authed_page, "media")
         skipped = [
             {"server": "Home", "library": f"Synth {i}", "app_root": f"/media/synth{i}", "checked": 0, "ok": False,
-             "files": [], "error": f"This app can't open /media/synth{i}"}
+             "files": [], "error": f"This app can't open /media/synth{i}", "outcome": "skipped"}
             for i in range(3)
         ]  # fmt: skip
         # A second folder of the same library is one more result, not one more library.
@@ -1693,6 +1696,23 @@ class TestNodeDialog:
         expect(note.locator("a")).to_have_attribute("href", "/servers")
         expect(results).not_to_contain_text("Synth 0: no files to test")
 
+    def test_a_folder_this_app_cant_read_inside_a_library_is_a_failure(self, authed_page: Page, app_url: str) -> None:
+        api = _open_nodes(authed_page, app_url, _four_nodes())
+        _open_node(authed_page, "n-tower")
+        pane = _node_tab(authed_page, "media")
+        reason = "This app can't open /data/Movies/Disk 2"
+        unreadable = {"server": "Home", "library": "Disk 2", "app_root": "/data/Movies/Disk 2", "checked": 0,
+                      "ok": False, "files": [], "error": reason, "unreadable": True, "outcome": "unreadable"}  # fmt: skip
+        api.test_answers = [{"libraries": [_library("Movies", "/data/Movies", True, "/mnt/nas/Movies"), unreadable]}]
+
+        pane.locator(".nd-test").click()
+
+        results = pane.locator(".nd-map-results")
+        expect(results.locator('.nd-fail[data-library="Disk 2"]')).to_contain_text(reason)
+        expect(results.locator(".nd-skipped")).to_have_count(0)
+        expect(results.locator(".sm-vmsg.ok")).to_have_count(0)
+        expect(pane.locator(".nd-chip-slot").first).to_contain_text("✗ Disk 2")
+
     def test_a_library_with_no_mapping_row_is_a_note_not_a_failure(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
         _open_node(authed_page, "n-tower")
@@ -1700,6 +1720,7 @@ class TestNodeDialog:
         unmapped = {
             "server": "Home", "library": "Anime", "app_root": "/data/Anime", "mapped": False, "checked": 0,
             "ok": False, "files": [], "error": "Not mapped on tower. Other workers take its files.",
+            "outcome": "unmapped",
         }  # fmt: skip
         api.test_answers = [{"libraries": [_library("Movies", "/data/Movies", True, "/mnt/nas/Movies"), unmapped]}]
         pane.locator(".nd-test").click()

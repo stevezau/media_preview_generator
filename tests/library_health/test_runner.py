@@ -852,6 +852,21 @@ def test_each_episode_of_a_shared_file_gets_its_own_job(monkeypatch):
     assert [o["webhook_paths"] for _id, o in started] == [["/m/e1-e2", "/m/solo"], ["/m/e1-e2"]]
 
 
+def test_a_job_that_cant_be_started_is_failed_and_the_others_still_start(monkeypatch):
+    manager, _started, _jobs = _capture_jobs(monkeypatch)
+    cfg = SimpleNamespace(id="p", name="Plex", type=ServerType.PLEX)
+    start = MagicMock(side_effect=[RuntimeError("can't start new thread"), None])
+    monkeypatch.setattr("media_preview_generator.web.routes.job_runner._start_job_async", start)
+    failed = MagicMock()
+    monkeypatch.setattr("media_preview_generator.web.job_start.fail_unstarted_job", failed)
+
+    runner_module.start_files_job(cfg, [("/m/e1-e2", "41"), ("/m/e1-e2", "42")], "Restore")
+
+    assert start.call_count == 2 == manager.create_job.call_count
+    assert str(failed.call_args.args[1]) == "can't start new thread"
+    failed.assert_called_once_with(start.call_args_list[0].args[0], failed.call_args.args[1])
+
+
 def test_failed_library_carries_the_waiting_count_too(store, monkeypatch, plex_server):
     good = _good_two_libraries()
     good.libraries[0].cells[Feature.PREVIEWS].waiting = 3

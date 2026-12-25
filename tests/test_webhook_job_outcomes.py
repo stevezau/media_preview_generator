@@ -259,6 +259,28 @@ class TestStartFailure:
         assert "can't start new thread" in job.error
         assert _history("error")[0]["job_id"] == job.id
 
+    def test_start_now_on_the_job_row_says_the_job_could_not_be_started(self, client, follow_ups, started):
+        started.side_effect = RuntimeError("can't start new thread")
+        client.post("/api/webhooks/sonarr", json=_sonarr(), headers=AUTH)
+        (job,) = _jobs()
+
+        resp = client.post(f"/api/jobs/{job.id}/fire-webhook-now", headers=AUTH)
+
+        assert resp.status_code == 500
+        assert resp.get_json()["error"] == "Couldn't start the job. Its log on the Dashboard says why."
+        assert not any("started by you" in line for line in get_job_manager().get_logs(job.id))
+
+    def test_start_now_on_the_job_row_says_so_in_the_job_log(self, client, follow_ups, started):
+        client.post("/api/webhooks/sonarr", json=_sonarr(), headers=AUTH)
+        (job,) = _jobs()
+
+        resp = client.post(f"/api/jobs/{job.id}/fire-webhook-now", headers=AUTH)
+
+        assert resp.status_code == 202
+        assert any(
+            line.endswith("Webhook batch started by you (Start now)") for line in get_job_manager().get_logs(job.id)
+        )
+
     def test_a_vendor_job_that_cannot_start_is_failed(self, follow_ups, started):
         started.side_effect = RuntimeError("can't start new thread")
         job_id = wh.create_vendor_webhook_job("plex", EPISODE)

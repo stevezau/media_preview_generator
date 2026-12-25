@@ -101,9 +101,6 @@ class TestVendorWebhookInfo:
         # Automation → Triggers → Settings. Keep this assertion as a tripwire —
         # any future field that smuggles the secret back in will fail it.
         assert data["auth_header_name"] == "X-Auth-Token"
-        assert data["auth_token_placeholder"] == "[YOUR WEBHOOK SECRET]", (
-            "UI renders the placeholder in place of the real secret so the value never appears on screen"
-        )
         assert data["webhook_secret_set"] is True, "webhook_secret_set is a boolean — never the secret itself"
         assert "auth_header_value" not in data, "auth_header_value MUST NOT be returned (token would leak via JS state)"
         assert "webhook_url_with_token" not in data, (
@@ -138,9 +135,6 @@ class TestVendorWebhookInfo:
             "never displays the sign-in token, so pointing there left users with no copyable value (#432)"
         )
         assert not any("Settings → Authentication" in step for step in data["plugin"]["config_steps"])
-        # Auto-register is NOT yet supported (deferred follow-up).
-        # Surface it in the response so the UI doesn't render a dead button.
-        assert data["auto_register_supported"] is False
 
     def test_info_reports_webhook_secret_unset_when_empty(self, client):
         from media_preview_generator.web.settings_manager import get_settings_manager

@@ -169,98 +169,30 @@ class TestVendorExtractionToggle:
         assert body["results"]["1"] == "ok"
         assert "401" in body["results"]["2"]
 
-    def test_targeted_skipped_library_returns_ok_false(self, client, auth_headers):
-        """When the caller targets one library and the backend SKIPS it
-        (Plex's custom-agent sections raise 400 from editAdvanced — the
-        ``set_vendor_extraction`` method catches that and records the
-        result as ``"skipped: custom agent (toggle manually in Plex UI)"``),
-        the API MUST report ``ok=false`` with the per-library reason
-        surfaced in ``error``.
-
-        A skipped library is not an error, so counting errors alone would
-        show a green "Setting updated" toast over an unchanged row.
-        """
+    @pytest.mark.parametrize(
+        ("library_ids", "results", "reason"),
+        [
+            (["6"], {"6": "error: 400 Bad Request"}, "error: 400 Bad Request"),
+            (["1", "6"], {"1": "ok", "6": "error: 400 Bad Request"}, "error: 400 Bad Request"),
+            (["6"], {}, "library 6 not found on server"),
+            (None, {"1": "ok", "6": "error: 400 Bad Request"}, None),
+        ],
+    )
+    def test_a_library_that_was_not_changed_returns_ok_false(self, client, auth_headers, library_ids, results, reason):
+        """A library the user asked to change and that did not change must not read as "Setting updated"."""
         _seed_plex_server()
         from media_preview_generator.servers.plex import PlexServer
 
-        skipped_reason = "skipped: custom agent (toggle manually in Plex UI)"
-        with patch.object(
-            PlexServer,
-            "set_vendor_extraction",
-            return_value={"6": skipped_reason},
-        ) as mock_set:
-            response = client.post(
-                "/api/servers/plex-1/vendor-extraction",
-                json={"scan_extraction": False, "library_ids": ["6"]},
-                headers=auth_headers,
-            )
+        body = {"scan_extraction": False, **({"library_ids": library_ids} if library_ids else {})}
+        with patch.object(PlexServer, "set_vendor_extraction", return_value=results) as mock_set:
+            response = client.post("/api/servers/plex-1/vendor-extraction", json=body, headers=auth_headers)
 
-        mock_set.assert_called_once_with(scan_extraction=False, library_ids=["6"])
-        body = response.get_json()
-        # The HTTP layer succeeded — the call reached the backend.
-        # But the targeted toggle did NOT actually apply, so ok=false.
-        assert body["ok"] is False, f"Targeted toggle that produced 0 successes must report ok=false. Got body={body!r}"
-        assert body["ok_count"] == 0
-        assert body["skipped_count"] == 1
-        assert body["error_count"] == 0
-        # The per-library reason is surfaced so the toast can tell the
-        # user WHY (typically: custom-agent library — toggle manually).
-        assert skipped_reason in (body.get("error") or ""), body
-
-    def test_targeted_partial_success_returns_ok_false_with_unfulfilled_reason(self, client, auth_headers):
-        """Two libraries targeted; one ok, one skipped → ok=false because
-        one of the requested toggles didn't apply. The skipped reason for
-        the unfulfilled library is surfaced in ``error``.
-        """
-        _seed_plex_server()
-        from media_preview_generator.servers.plex import PlexServer
-
-        skipped_reason = "skipped: custom agent (toggle manually in Plex UI)"
-        with patch.object(
-            PlexServer,
-            "set_vendor_extraction",
-            return_value={"1": "ok", "6": skipped_reason},
-        ) as mock_set:
-            response = client.post(
-                "/api/servers/plex-1/vendor-extraction",
-                json={"scan_extraction": False, "library_ids": ["1", "6"]},
-                headers=auth_headers,
-            )
-
-        mock_set.assert_called_once_with(scan_extraction=False, library_ids=["1", "6"])
-        body = response.get_json()
-        assert body["ok"] is False
-        assert body["ok_count"] == 1
-        assert body["skipped_count"] == 1
-        assert skipped_reason in (body.get("error") or ""), body
-
-    def test_serverwide_skipped_still_reports_ok_true(self, client, auth_headers):
-        """Server-wide call (no ``library_ids``) where some libraries got
-        skipped and others got ``ok`` is still a partial-success — keep
-        ``ok=true`` so the "Fix all" CTA doesn't read as fully-failed when
-        the user toggled what they could. Custom-agent libraries are
-        surfaced separately as a Manual row on the readiness card.
-        """
-        _seed_plex_server()
-        from media_preview_generator.servers.plex import PlexServer
-
-        with patch.object(
-            PlexServer,
-            "set_vendor_extraction",
-            return_value={"1": "ok", "6": "skipped: custom agent (toggle manually in Plex UI)"},
-        ):
-            response = client.post(
-                "/api/servers/plex-1/vendor-extraction",
-                json={"scan_extraction": False},
-                headers=auth_headers,
-            )
-
-        body = response.get_json()
-        assert body["ok"] is True
-        assert body["ok_count"] == 1
-        assert body["skipped_count"] == 1
-        # No `error` field on the server-wide partial-success path.
-        assert "error" not in body or not body["error"]
+        mock_set.assert_called_once_with(**body)
+        answer = response.get_json()
+        assert answer["ok"] is False, answer
+        assert answer["ok_count"] == sum(1 for v in results.values() if v == "ok")
+        assert answer.get("error") == reason
+        assert "skipped_count" not in answer
 
     def test_invalid_body_returns_400(self, client, auth_headers):
         _seed_jellyfin_server()

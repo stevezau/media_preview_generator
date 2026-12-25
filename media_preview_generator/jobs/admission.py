@@ -123,21 +123,15 @@ def start_job_thread(
     Raises:
         BaseException: The place in the start order or the thread couldn't be taken; nothing stays claimed.
     """
-    from ..web.jobs import JobStatus
+    from ..web.jobs import TERMINAL_STATUSES
 
-    job: Job | None = last_seen
     with _inflight_lock:
         if job_id in _inflight_jobs:
             logger.info("Skipping duplicate start of job {}: already in flight", job_id)
             return
         # Read under the lock: a run that just ended has left the set, and its job must not run again.
-        try:
-            job = manager.get_job(job_id)
-        except Exception as exc:
-            # A failed read is unknown, unlike a missing job: the runner reports the error, unless the job was
-            # already finished when last read.
-            logger.debug("Could not re-read job {} before starting its thread: {}", job_id, exc)
-        if job is None or job.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED):
+        job = manager.get_job(job_id)
+        if job is None or job.status in TERMINAL_STATUSES:
             return
         _inflight_jobs.add(job_id)
 

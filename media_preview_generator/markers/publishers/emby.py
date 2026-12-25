@@ -70,8 +70,7 @@ def _keeps_credits_end(info: object) -> bool:
 
 def native_credits_supported(server: Any) -> bool:
     """Whether the server's last Bridge ping says it keeps a credits end; False when that isn't known."""
-    getter = getattr(server, "get_bridge_info_cached", None)
-    return _keeps_credits_end(getter() if callable(getter) else None)
+    return _keeps_credits_end(server.get_bridge_info_cached())
 
 
 def credits_note(markers: Iterable[Marker], duration_ms: int | None, *, native: bool = False) -> str:

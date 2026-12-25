@@ -508,6 +508,7 @@ def start_files_job(
         title: What the jobs are for; each job's name is this and its number of files.
         catch_up_library_id: The library a catch-up is for, so :func:`catch_up_in_progress` finds its jobs.
     """
+    from ..web.job_start import failed_unless_started
     from ..web.jobs import PRIORITY_LOW, get_job_manager
     from ..web.routes.job_runner import _start_job_async
 
@@ -538,7 +539,8 @@ def start_files_job(
             server_name=cfg.name,
             server_type=cfg.type.value,
         )
-        _start_job_async(job.id, config)
+        with failed_unless_started(job.id):
+            _start_job_async(job.id, config)
 
 
 def catch_up_in_progress(cfg: ServerConfig, library_id: str) -> bool:

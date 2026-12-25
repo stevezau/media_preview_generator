@@ -641,7 +641,14 @@ def mock_system_status(page: Page, gpus: list[dict] | None = None) -> None:
     def handler(route: Route) -> None:
         _fulfill_json(
             route,
-            {"gpus": gpus, "gpu_check_unfinished": "", "gpu_stats": [], "running_job": None, "pending_jobs": 0},
+            {
+                "gpus": gpus,
+                "gpu_check_unfinished": "",
+                "gpu_check_error": "",
+                "gpu_stats": [],
+                "running_job": None,
+                "pending_jobs": 0,
+            },
         )
 
     page.route("**/api/system/status", handler)
@@ -655,7 +662,7 @@ def mock_system_rescan_gpus(page: Page, gpus: list[dict] | None = None) -> list[
 
     def handler(route: Route) -> None:
         called.append(True)
-        _fulfill_json(route, {"gpus": gpus, "gpu_check_unfinished": ""})
+        _fulfill_json(route, {"gpus": gpus, "gpu_check_unfinished": "", "gpu_check_error": ""})
 
     page.route("**/api/system/rescan-gpus", handler)
     return called

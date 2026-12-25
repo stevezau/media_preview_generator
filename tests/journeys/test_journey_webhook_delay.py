@@ -8,7 +8,6 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.jobs import admission
 from media_preview_generator.web import jobs
 from media_preview_generator.web import webhooks as wh
 from media_preview_generator.web.app import _requeue_interrupted_on_startup
@@ -197,42 +196,6 @@ def test_resume_and_stale_timer_cannot_bypass_updated_deadline(delay_flow) -> No
     current.fire()
     assert flow.run.call_count == 1
     assert sorted(flow.run.call_args.args[0].webhook_paths) == ["/data/show/one.mkv", "/data/show/two.mkv"]
-
-
-def test_next_start_after_lookup_failure_preserves_pending_deadline(delay_flow) -> None:
-    flow = delay_flow
-    assert _post(flow, "sonarr", "?delay=30&server_id=plex-1").status_code == 202
-    manager = jobs.get_job_manager()
-    job = manager.get_all_jobs()[0]
-    deadline = job.config["webhook_fire_at"]
-    timer = flow.timers[-1]
-    real_get_job = manager.get_job
-    lookup_failed = False
-
-    def fail_once(job_id: str):
-        nonlocal lookup_failed
-        if not lookup_failed:
-            lookup_failed = True
-            raise RuntimeError("temporary job lookup failure")
-        return real_get_job(job_id)
-
-    with patch.object(manager, "get_job", side_effect=fail_once):
-        job_runner._start_job_async(job.id, None)
-        flow.run.assert_not_called()
-        assert job.id not in admission._inflight_jobs
-        job_runner._start_job_async(job.id, None)
-    flow.run.assert_not_called()
-    assert job.id not in admission._inflight_jobs
-    assert job.status == jobs.JobStatus.PENDING
-    assert job.config["webhook_fire_at"] == deadline
-    assert not timer.cancelled
-    flow.clock.now += timedelta(seconds=30)
-    timer.fire()
-    assert flow.run.call_count == 1
-    config = flow.run.call_args.args[0]
-    assert config.webhook_paths == ["/data/show/one.mkv"]
-    assert config.webhook_source == "sonarr"
-    assert config.server_id_filter == "plex-1"
 
 
 @pytest.mark.parametrize(

@@ -1,12 +1,17 @@
 """System, health, config, library, and log-history API routes."""
 
+import copy
+import glob
+import gzip
 import json as _json
 import os
 import pathlib
 import re as _re
 import threading
 import time
-from collections.abc import Iterator
+import zlib
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 from flask import current_app, jsonify, request
@@ -19,6 +24,7 @@ from ..jobs import get_job_manager
 from . import api
 from ._helpers import (
     _ensure_gpu_cache,
+    gpu_check_error,
     gpu_check_unfinished,
     read_json_object,
     rescan_gpu_cache,
@@ -215,7 +221,13 @@ def rescan_gpus():
 
         clear_vulkan_check_cache()
         gpus = rescan_gpu_cache()
-        return jsonify({"gpus": gpus_with_vulkan(gpus), "gpu_check_unfinished": gpu_check_unfinished()})
+        return jsonify(
+            {
+                "gpus": gpus_with_vulkan(gpus),
+                "gpu_check_unfinished": gpu_check_unfinished(),
+                "gpu_check_error": gpu_check_error(),
+            }
+        )
     except Exception:
         logger.exception(
             "GPU re-scan failed. "
@@ -245,6 +257,7 @@ def get_system_status():
         resp = {
             "gpus": gpus,
             "gpu_check_unfinished": gpu_check_unfinished(),
+            "gpu_check_error": gpu_check_error(),
             "gpu_stats": [],
             "running_job": running_job.to_dict() if running_job else None,
             "pending_jobs": job_manager.get_stats()["pending"],
@@ -331,17 +344,19 @@ def dismiss_config_health_warning():
         return jsonify({"error": f"'{kind}' is not a dismissible advisory"}), 400
 
     settings = get_settings_manager()
-    dismissed = settings.get(DISMISSED_WARNINGS_SETTING, [])
-    if not isinstance(dismissed, list):
-        dismissed = []
-    if kind not in dismissed:
-        dismissed = [*dismissed, kind]
-        settings.set(DISMISSED_WARNINGS_SETTING, dismissed)
-        logger.info("Config-health advisory '{}' dismissed by the user", kind)
+    with settings.locked():
+        dismissed = settings.get(DISMISSED_WARNINGS_SETTING, [])
+        if not isinstance(dismissed, list):
+            dismissed = []
+        if kind not in dismissed:
+            dismissed = [*dismissed, kind]
+            settings.set(DISMISSED_WARNINGS_SETTING, dismissed)
+            logger.info("Config-health advisory '{}' dismissed by the user", kind)
     return jsonify({"ok": True, "dismissed": dismissed})
 
 
-_media_server_status_cache: dict = {"result": None, "fetched_at": 0.0}
+# ``entries`` is the server list that was probed: an answer is only reused while the saved list still equals it.
+_media_server_status_cache: dict = {"result": None, "entries": None, "fetched_at": 0.0}
 _media_server_status_lock = threading.Lock()
 _MEDIA_SERVER_STATUS_TTL = 30  # seconds
 
@@ -354,9 +369,8 @@ def _probe_media_server_entry(entry: dict) -> dict:
     "disabled" | "misconfigured"). Errors are caught and surfaced via
     ``status`` + ``error`` so a single bad server can't break the dashboard.
     """
-    from ...servers import server_config_from_dict
+    from ...servers import ServerRegistry, server_config_from_dict
     from ...utils import redact_secrets
-    from .api_servers import _instantiate_for_probe
 
     summary = {
         "id": str(entry.get("id") or ""),
@@ -378,7 +392,7 @@ def _probe_media_server_entry(entry: dict) -> dict:
         return summary
 
     try:
-        live = _instantiate_for_probe(cfg)
+        live = ServerRegistry.build_server(cfg)
     except Exception as exc:
         summary["status"] = "misconfigured"
         summary["error"] = redact_secrets(str(exc))
@@ -409,22 +423,24 @@ def get_media_servers_status() -> Any:
     """Per-server reachability summary for the dashboard.
 
     Returns one row per configured ``media_servers`` entry, each tagged
-    with a status string the UI maps to a coloured badge. Cached for 30s
+    with a status string the UI maps to a coloured badge. Cached for 30s, or until a saved server changes,
     so a busy dashboard doesn't open a TCP connection per refresh; the
     settings UI can call ``/api/servers/<id>/test-connection`` for an
     immediate probe.
     """
     from ..settings_manager import get_settings_manager
 
+    raw = get_settings_manager().get("media_servers") or []
+    # A copy: what was probed must not change when the stored list does.
+    entries = copy.deepcopy([e for e in raw if isinstance(e, dict)]) if isinstance(raw, list) else []
+
     now = time.time()
     with _media_server_status_lock:
         cached = _media_server_status_cache["result"]
+        probed = _media_server_status_cache["entries"]
         fetched = _media_server_status_cache["fetched_at"]
-        if cached is not None and (now - fetched) < _MEDIA_SERVER_STATUS_TTL:
+        if cached is not None and probed == entries and (now - fetched) < _MEDIA_SERVER_STATUS_TTL:
             return jsonify({"servers": cached, "cached": True, "ttl": _MEDIA_SERVER_STATUS_TTL})
-
-    raw = get_settings_manager().get("media_servers") or []
-    entries = [e for e in raw if isinstance(e, dict)] if isinstance(raw, list) else []
 
     # Probe servers in parallel so N offline servers don't each consume
     # the full timeout serially (cold-cache 3-server probe was 90s with
@@ -440,6 +456,7 @@ def get_media_servers_status() -> Any:
 
     with _media_server_status_lock:
         _media_server_status_cache["result"] = summaries
+        _media_server_status_cache["entries"] = entries
         _media_server_status_cache["fetched_at"] = time.time()
 
     return jsonify({"servers": summaries, "cached": False, "ttl": _MEDIA_SERVER_STATUS_TTL})
@@ -477,8 +494,6 @@ def get_config():
             "plex_token": "****" if config.plex_token else "",
             "plex_config_folder": config.plex_config_folder or "",
             "plex_verify_ssl": config.plex_verify_ssl,
-            "plex_local_videos_path_mapping": config.plex_local_videos_path_mapping or "",
-            "plex_videos_path_mapping": config.plex_videos_path_mapping or "",
             "thumbnail_interval": config.plex_bif_frame_interval,
             "thumbnail_quality": config.thumbnail_quality,
             "regenerate_thumbnails": config.regenerate_thumbnails,
@@ -689,10 +704,54 @@ def _parse_log_entry(raw: str) -> dict | None:
     return entry
 
 
+def _iter_rotated_lines(path: str) -> Iterator[str]:
+    """Yield the lines of one rotated log, first to last, as a stream. Stops at whatever can't be read."""
+    try:
+        with (gzip.open if path.endswith(".gz") else open)(path, "rt", encoding="utf-8", errors="replace") as f:
+            yield from f
+    except (OSError, EOFError, zlib.error):
+        return
+
+
+def _rotated_logs_newest_first(app_log: str) -> list[str]:
+    """The rotated files of app.log, newest first. Their names carry the time each one was rotated."""
+    stem = glob.escape(os.path.splitext(app_log)[0])
+    plain = glob.glob(f"{stem}.*.log")
+    # While a file is being compressed both exist: the plain one is the complete one.
+    compressed = [path for path in glob.glob(f"{stem}.*.log.gz") if path.removesuffix(".gz") not in plain]
+    return sorted(plain + compressed, reverse=True)
+
+
+def _newest_of(entries: Iterator[dict], limit: int) -> Iterator[dict]:
+    """The newest *limit* entries of an oldest-first stream, with all that share the oldest one's timestamp, newest
+    first; then one older entry, if there is one, so the caller can tell. Holds no more than that in memory."""
+    kept: deque[dict] = deque()
+    older = None
+    for entry in entries:
+        kept.append(entry)
+        while len(kept) > limit and kept[0]["ts"] != kept[-limit]["ts"]:
+            older = kept.popleft()
+    yield from reversed(kept)
+    if older is not None:
+        yield older
+
+
+def _iter_history(wanted: Callable[[dict], bool], limit: int) -> Iterator[dict]:
+    """The log entries *wanted* accepts, newest first, from app.log and then its rotated files."""
+
+    def matching(lines: Iterable[str]) -> Iterator[dict]:
+        return (entry for entry in map(_parse_log_entry, lines) if entry is not None and wanted(entry))
+
+    app_log = get_app_log_path()
+    yield from matching(_iter_lines_newest_first(app_log))
+    for path in _rotated_logs_newest_first(app_log):
+        yield from _newest_of(matching(_iter_rotated_lines(path)), limit)
+
+
 @api.route("/logs/history")
 @setup_or_auth_required
 def get_log_history() -> Any:
-    """Return log entries from the persistent app.log file, newest page first.
+    """Return log entries from app.log and its rotated files, newest page first.
 
     Query params:
         limit: Entries to return (default 500, max 2000). A page also takes every further entry that shares its
@@ -717,16 +776,14 @@ def get_log_history() -> Any:
 
     min_level_val = LEVEL_ORDER.get(min_level, 0)
 
+    def wanted(entry: dict) -> bool:
+        if min_level_val and LEVEL_ORDER.get(entry["level"], 0) < min_level_val:
+            return False
+        return not before or entry["ts"] < before
+
     newest_first: list[dict] = []
     has_more = False
-    for raw in _iter_lines_newest_first(get_app_log_path()):
-        entry = _parse_log_entry(raw)
-        if entry is None:
-            continue
-        if min_level_val and LEVEL_ORDER.get(entry["level"], 0) < min_level_val:
-            continue
-        if before and entry["ts"] >= before:
-            continue
+    for entry in _iter_history(wanted, limit):
         if len(newest_first) >= limit and entry["ts"] != newest_first[-1]["ts"]:
             has_more = True
             break

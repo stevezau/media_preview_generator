@@ -614,8 +614,10 @@
             const seen = files.filter((f) => f.ok).length;
             const title = [lib.server, lib.app_root].filter(Boolean).join(' · ');
             const name = libraryLabel(lib);
-            if (!checked) return pill('off', `${name}: no files to test`, { title });
-            return pill(lib.ok ? 'ok' : 'bad', `${lib.ok ? '✓' : '✗'} ${name} ${seen}/${checked}`, { title });
+            if (lib.outcome === 'empty') return pill('off', `${name}: no files to test`, { title });
+            const ok = lib.outcome === 'ok';
+            const count = checked ? ` ${seen}/${checked}` : '';
+            return pill(ok ? 'ok' : 'bad', `${ok ? '✓' : '✗'} ${name}${count}`, { title });
         }
 
         function failureCard(lib, index) {
@@ -685,8 +687,8 @@
             }
             // A library this app couldn't sample itself was never asked about: not the node's problem, so they all
             // share one collapsed note instead of a chip and a red card each.
-            const unmapped = libraries.filter((lib) => lib.mapped === false);
-            const skipped = libraries.filter((lib) => lib.mapped !== false && !Number(lib.checked) && lib.empty !== true && !!lib.error);
+            const unmapped = libraries.filter((lib) => lib.outcome === 'unmapped');
+            const skipped = libraries.filter((lib) => lib.outcome === 'skipped');
             const loose = [];
             libraries.forEach((lib) => {
                 if (skipped.includes(lib) || unmapped.includes(lib)) return;
@@ -695,7 +697,7 @@
                 else loose.push(libraryChip(lib));
             });
             // A library with no video yet has nothing to test; its chip says so and it isn't a failure.
-            const passed = (lib) => lib.ok || lib.empty === true || skipped.includes(lib) || unmapped.includes(lib);
+            const passed = (lib) => ['ok', 'empty', 'skipped', 'unmapped'].includes(lib.outcome);
             const failures = libraries.map((lib, i) => (passed(lib) ? '' : failureCard(lib, i))).join('');
             const allOk = libraries.every(passed) && skipped.length + unmapped.length < libraries.length;
             const okText = skipped.length ? 'The node sees every library it was asked about, same files.' : 'The node sees every library, same files.';

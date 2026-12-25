@@ -4,6 +4,8 @@ Only for new jobs: resume and restart call ``_start_job_async`` themselves and r
 Pending and try it again.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from loguru import logger
@@ -19,6 +21,16 @@ def fail_unstarted_job(job_id: str, exc: Exception) -> None:
         manager.complete_job(job_id, error=f"Couldn't start this job: {type(exc).__name__}: {exc}. Reprocess the job.")
 
 
+@contextmanager
+def failed_unless_started(job_id: str) -> Iterator[None]:
+    """Mark a job that was just created as failed when the code starting it raises; the error is logged, not raised."""
+    try:
+        yield
+    except Exception as exc:
+        logger.exception("Couldn't start job {}. It is marked as failed; reprocess it once the cause is fixed.", job_id)
+        fail_unstarted_job(job_id, exc)
+
+
 def start_new_job(job_id: str, config: dict[str, Any]) -> bool:
     """Start a job that was just created; mark it failed when it can't be started.
 
@@ -27,10 +39,7 @@ def start_new_job(job_id: str, config: dict[str, Any]) -> bool:
     """
     from .routes import _start_job_async
 
-    try:
+    with failed_unless_started(job_id):
         _start_job_async(job_id, config)
-    except Exception as exc:
-        logger.exception("Couldn't start job {}. It is marked as failed; reprocess it once the cause is fixed.", job_id)
-        fail_unstarted_job(job_id, exc)
-        return False
-    return True
+        return True
+    return False

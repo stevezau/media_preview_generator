@@ -294,6 +294,18 @@ class TestTokenRoutesWhenTheSaveFails:
         assert auth.validate_token(old)
         assert signed_in_client.get("/api/jobs").status_code == 200
 
+    def test_regenerate_answers_the_reason_and_keeps_the_session(self, signed_in_client, unwritable):
+        old = auth.get_auth_token()
+
+        resp = signed_in_client.post("/api/token/regenerate")
+
+        assert resp.status_code == 500
+        body = resp.get_json()
+        assert body["success"] is False
+        assert "Couldn't save the access token" in body["error"] and "Read-only file system" in body["error"]
+        assert auth.validate_token(old)
+        assert signed_in_client.get("/api/jobs").status_code == 200
+
 
 class TestTokenText:
     def test_spaces_around_a_new_token_are_dropped(self, auth_file):

@@ -637,7 +637,6 @@ def mock_config(tmp_path):
         cpu_threads=1,
         ffmpeg_threads=2,
         tmp_folder=str(tmp_path / "tmp"),
-        tmp_folder_created_by_us=False,
         ffmpeg_path="/usr/bin/ffmpeg",
         log_level="INFO",
         routing_rules={"dolby_vision": False, "hdr": False},  # tests that route files switch rules on

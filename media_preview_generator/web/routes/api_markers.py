@@ -29,6 +29,7 @@ from ._helpers import (
     require_writable_config,
     user_path_within,
 )
+from ._paths import library_roots
 from .api_bif import _validate_path_under_any_server
 from .api_jobs import _check_servers_answer, _requested_server
 
@@ -226,26 +227,11 @@ def _without_secrets(value: Any, registry: Any) -> Any:
     return scrub(value) if secrets else value
 
 
-def _library_roots(registry: Any) -> list[str]:
-    """Local folders of every library on every enabled server, whatever the library's preview opt-in."""
-    from ...servers.ownership import library_local_folders
-
-    roots: list[str] = []
-    for cfg in registry.configs():
-        if not cfg.enabled:
-            continue
-        for lib in cfg.libraries:
-            for remote in lib.remote_paths:
-                if (remote or "").strip():
-                    roots.extend(r for r in library_local_folders(remote, cfg.path_mappings or []) if (r or "").strip())
-    return roots
-
-
 def _library_file(path: object, registry: Any) -> str | None:
     """A file inside a server library (and the media root), normalised; None for anything else."""
     if not isinstance(path, str) or not path.strip():
         return None
-    safe = _validate_path_under_any_server(path, _library_roots(registry))
+    safe = _validate_path_under_any_server(path, library_roots(registry))
     if safe is None or not os.path.isfile(safe) or _safe_resolve_within(safe, MEDIA_ROOT) is None:
         return None
     return safe
@@ -568,6 +554,7 @@ def marker_item_remove_server_markers():
         503 when the config directory isn't writable.
     """
     from ...markers import inspect
+    from ...markers.pipeline import PUBLISH_NOW_DB_WAIT_S
     from ...markers.publishers.factory import publisher_for
     from ...markers.store import get_marker_store
     from ...markers.triggers import submit_redetect
@@ -584,7 +571,8 @@ def marker_item_remove_server_markers():
     targets = inspect.own_marker_targets(safe, registry=registry, store=get_marker_store(), server_id=server_id)
     rows = []
     for target in targets:
-        rows.append(_remove_row(target, publisher_for(target.server, target.cfg, ui_details=False)))
+        publisher = publisher_for(target.server, target.cfg, ui_details=False, db_timeout_s=PUBLISH_NOW_DB_WAIT_S)
+        rows.append(_remove_row(target, publisher))
     if rows and all(row.get("error") for row in rows):
         # Nothing was removed and every server said why not: a failure, whatever the reason.
         return jsonify({"error": " ".join(row["message"] for row in rows), "results": rows}), 409
@@ -735,7 +723,9 @@ def _editor_server_row(
         m.type is MarkerType.CREDITS for m in saved
     )
     if server_type is ServerType.EMBY and took_credits:
-        native = registry is not None and native_credits_supported(registry.get(row["server_id"]))
+        # None when there's no registry or no client could be built for this server: what it keeps isn't known.
+        server = registry.get(row["server_id"]) if registry is not None else None
+        native = server is not None and native_credits_supported(server)
         # On legacy Emby an edited credits END is accepted but published start-only, and any Emby shows one credits
         # span, so the editor says what Emby will do with it. `can_show` is type-level and can't carry this.
         note = credits_note(saved, duration_ms, native=native)

@@ -267,6 +267,13 @@ class TestPathOwners:
         response = client.get("/api/servers/owners", headers=auth_headers)
         assert response.status_code == 400
 
+    @pytest.mark.parametrize("url", ["/api/servers/owners", "/api/servers/any/output-status"])
+    def test_400_when_path_is_relative(self, client, auth_headers, url):
+        response = client.get(url, headers=auth_headers, query_string={"path": "data/movies/Foo.mkv"})
+
+        assert response.status_code == 400
+        assert response.get_json() == {"error": "path must be an absolute path"}
+
 
 class TestRefreshLibraries:
     def test_404_when_server_missing(self, client, auth_headers):
@@ -1100,6 +1107,64 @@ class TestDeleteServer:
         assert response.status_code == 404
 
 
+class TestSavedServerConnectionAsTyped:
+    ENTRY = {
+        "id": "emby-1",
+        "type": "emby",
+        "name": "Emby",
+        "enabled": True,
+        "url": "http://emby:8096",
+        "verify_ssl": True,
+        "auth": {"method": "api_key", "api_key": "saved-key"},
+    }
+
+    @pytest.fixture
+    def probed(self, monkeypatch):
+        from media_preview_generator.servers import ConnectionResult
+        from media_preview_generator.servers.emby import EmbyServer
+
+        seen: list[tuple[str, bool, dict]] = []
+
+        def fake_test(server):
+            seen.append((server._config.url, server._config.verify_ssl, dict(server._config.auth)))
+            return ConnectionResult(ok=True, server_id="abc", server_name="Emby", version="4.9", message="OK")
+
+        monkeypatch.setattr(EmbyServer, "test_connection", fake_test)
+        _seed_media_servers([dict(self.ENTRY)])
+        return seen
+
+    @pytest.mark.parametrize(
+        ("body", "tested"),
+        [
+            (None, ("http://emby:8096", True, "saved-key")),
+            ({"url": "http://emby:8096", "verify_ssl": False}, ("http://emby:8096", False, "saved-key")),
+            ({"auth": {"method": "api_key", "api_key": "typed"}}, ("http://emby:8096", True, "typed")),
+            ({"url": "http://new:8096", "auth": {"api_key": "typed"}}, ("http://new:8096", True, "typed")),
+        ],
+    )
+    def test_what_is_on_screen_is_tested_and_not_stored(self, client, auth_headers, probed, body, tested):
+        response = client.post("/api/servers/emby-1/test-connection", headers=auth_headers, json=body)
+
+        assert response.status_code == 200, response.get_json()
+        assert [(url, ssl, auth["api_key"]) for url, ssl, auth in probed] == [tested]
+        assert get_settings_manager().get("media_servers") == [self.ENTRY]
+
+    @pytest.mark.parametrize(
+        ("body", "reason"),
+        [
+            ({"url": "emby:8096"}, "Include the scheme and host"),
+            ({"url": "http://elsewhere:8096"}, "A saved token is only sent to the address it was saved with."),
+            ({"verify_ssl": "no"}, "verify_ssl must be true or false"),
+        ],
+    )
+    def test_a_body_that_cannot_be_tested_is_400(self, client, auth_headers, probed, body, reason):
+        response = client.post("/api/servers/emby-1/test-connection", headers=auth_headers, json=body)
+
+        assert response.status_code == 400
+        assert reason in response.get_json()["error"]
+        assert probed == []
+
+
 class TestTestConnection:
     def test_emby_test_connection_succeeds(self, client, auth_headers, monkeypatch):
         from media_preview_generator.servers import ConnectionResult
@@ -1152,6 +1217,7 @@ class TestTestConnection:
         body = response.get_json()
         assert body["ok"] is False
         assert "refused" in body["message"]
+        assert body["error"] == body["message"]
 
     def test_test_connection_does_not_persist(self, client, auth_headers, monkeypatch):
         from media_preview_generator.servers import ConnectionResult
@@ -1183,7 +1249,9 @@ class TestTestConnection:
             json={"type": "emby"},  # no name / url
         )
         assert response.status_code == 400
-        assert response.get_json()["ok"] is False
+        body = response.get_json()
+        assert body["ok"] is False
+        assert body["error"] == body["message"] != ""
 
     def test_url_without_scheme_is_rejected_with_friendly_error(self, client, auth_headers):
         """A bare hostname is refused with a hint naming the address and the scheme to add, not the raw ``requests``
@@ -1682,6 +1750,24 @@ class TestHealthCheckApplySetSchema:
         assert resp.status_code == 400
         assert "doesn't change the setting" in resp.get_json()["error"]
 
+    @pytest.mark.parametrize("value", ["false", 0, None], ids=["text", "number", "null"])
+    def test_set_schema_refuses_a_value_that_is_not_a_boolean(self, client, auth_headers, monkeypatch, value):
+        from media_preview_generator.servers.jellyfin import JellyfinServer
+
+        self._seed_jelly()
+        applied = []
+        monkeypatch.setattr(JellyfinServer, "apply_flag_values", lambda self, targets: applied.append(targets))
+
+        response = client.post(
+            "/api/servers/jelly-1/health-check/apply",
+            headers=auth_headers,
+            json={"set": [{"flag": "EnableTrickplayImageExtraction", "value": value}]},
+        )
+
+        assert response.status_code == 400
+        assert response.get_json()["error"] == "set[0] requires 'value' to be true or false"
+        assert applied == []
+
     def test_legacy_flags_schema_still_works(self, client, auth_headers, monkeypatch):
         """Existing callers that post {'flags': [...]} MUST keep working —
         'flags' delegates to apply_recommended_settings, not apply_flag_values."""
@@ -1707,6 +1793,25 @@ class TestHealthCheckApplySetSchema:
         )
         assert response.status_code == 200
         assert captured["flags"] == ["EnableRealtimeMonitor"]
+
+    @pytest.mark.parametrize(
+        ("results", "error"),
+        [
+            ({"m:EnableRealtimeMonitor": "ok", "t:EnableRealtimeMonitor": "error: 403 Forbidden"}, "403 Forbidden"),
+            ({"_global": "Jellyfin didn't answer."}, "Jellyfin didn't answer."),
+        ],
+    )
+    def test_a_failed_change_says_why(self, client, auth_headers, monkeypatch, results, error):
+        """The page shows ``error``; without it a failed change reads as "HTTP 200"."""
+        from media_preview_generator.servers.jellyfin import JellyfinServer
+
+        self._seed_jelly()
+        monkeypatch.setattr(JellyfinServer, "apply_recommended_settings", lambda self, flags=None: results)
+        monkeypatch.setattr(JellyfinServer, "check_plugin_installed", lambda self: {"installed": True})
+
+        response = client.post("/api/servers/jelly-1/health-check/apply", headers=auth_headers, json={})
+
+        assert response.get_json() == {"ok": False, "results": results, "error": error}
 
     def test_empty_body_still_fixes_everything(self, client, auth_headers, monkeypatch):
         """Legacy 'fix all' — empty body delegates to apply_recommended_settings(flags=None)."""
@@ -2071,7 +2176,7 @@ class TestDisabledServerGates:
     bookmarked URL, or a third-party automation can wake a paused
     server.
 
-    Bug-blind guard: each test asserts that ``_instantiate_for_probe``
+    Bug-blind guard: each test asserts that ``build_server``
     is NEVER called, not just that the response shape looks right. A
     future change that removes the gate but happens to return the same
     JSON shape would still fail these tests.
@@ -2111,7 +2216,7 @@ class TestDisabledServerGates:
 
     @pytest.fixture
     def probe_spy(self, monkeypatch):
-        """Replace _instantiate_for_probe with a recording spy.
+        """Replace build_server with a recording spy.
 
         Any call to the spy is a regression — the disabled gate must
         run before any live client is built. Tests assert ``spy.calls``
@@ -2125,13 +2230,13 @@ class TestDisabledServerGates:
             def __call__(self, cfg):
                 self.calls.append(cfg)
                 raise AssertionError(
-                    "_instantiate_for_probe was called for a disabled server — "
+                    "build_server was called for a disabled server — "
                     "the disabled-gate short-circuit is missing on this route."
                 )
 
         spy = Spy()
         monkeypatch.setattr(
-            "media_preview_generator.web.routes.api_servers._instantiate_for_probe",
+            "media_preview_generator.servers.registry.ServerRegistry.build_server",
             spy,
         )
         return spy
@@ -2262,7 +2367,7 @@ class TestDisabledServerGates:
         """Sanity-check the opposite cell: enabled servers DO get probed.
 
         Without this, a regression that gates regardless of state would
-        pass every test above. Asserts ``_instantiate_for_probe`` IS
+        pass every test above. Asserts ``build_server`` IS
         called when the server is enabled.
         """
         _seed_media_servers(

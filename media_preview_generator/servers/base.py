@@ -732,7 +732,7 @@ class MediaServer(ABC):
             {
                 "extracting_count": int,   # libraries where the server IS generating
                 "stopped_count":  int,     # libraries where it ISN'T (recommended state)
-                "skipped_count":  int,     # libraries we couldn't audit (custom agents, etc.)
+                "skipped_count":  int,     # libraries whose setting couldn't be read
                 "total":          int,
             }
 

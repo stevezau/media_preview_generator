@@ -34,6 +34,7 @@ from ...utils import parse_utc
 from ..job_gate import format_wait_message, release_slot
 from ..jobs import (
     RUNNER_STATE_CONFIG_KEYS,
+    TERMINAL_STATUSES,
     JobLogSink,
     JobStatus,
     WorkerStatus,
@@ -42,6 +43,7 @@ from ..jobs import (
     is_live_retry_chain,
     parse_priority,
 )
+from ..scheduler import asks_to_regenerate
 
 _recently_added_creation_lock = threading.RLock()
 
@@ -1024,13 +1026,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
         config_overrides = {
             key: value for key, value in config_overrides.items() if key not in RUNNER_STATE_CONFIG_KEYS
         }
-    try:
-        queued = get_job_manager().get_job(job_id)
-    except Exception as exc:
-        # Without its saved state we cannot safely select a runner or honor a
-        # webhook deadline. Leave it pending for a later resume/recovery call.
-        logger.error("Could not read job {} before starting; leaving it unchanged: {}", job_id, exc)
-        return
+    queued = get_job_manager().get_job(job_id)
     if queued is None:
         return
     # A retry head summarizes its children; its original scope must never run again.
@@ -1849,9 +1845,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         for key in ("force_generate", "regenerate_thumbnails", "webhook_deleted_paths", "redo_older"):
                             if job_config.get(key):
                                 retry_async_config[key] = job_config[key]
-                        if regenerated_paths and (
-                            retry_async_config.get("force_generate") or retry_async_config.get("regenerate_thumbnails")
-                        ):
+                        if regenerated_paths and asks_to_regenerate(retry_async_config):
                             retry_async_config["regenerated_paths"] = regenerated_paths
                         # Thread server_id through so the retry's worker
                         # builds Config from the right per-server view.
@@ -2233,7 +2227,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                 clear_failures()
                 _job_scope.close()
                 settled_job = job_manager.get_job(job_id)
-                if settled_job and settled_job.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED):
+                if settled_job and settled_job.status in TERMINAL_STATUSES:
                     job_manager.clear_pause_flag(job_id)
                     job_manager.clear_cancellation_flag(job_id)
                 job_manager.clear_active_worker_pool(job_id)

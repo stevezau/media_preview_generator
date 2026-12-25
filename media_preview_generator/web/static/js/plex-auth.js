@@ -34,7 +34,7 @@ class PlexAuth {
      * @returns {Promise<{authenticated: boolean, auth_token: string|null}>}
      */
     async checkPin(pinId) {
-        return apiGet(`/api/plex/auth/pin/${pinId}`);
+        return apiPost(`/api/plex/auth/pin/${pinId}`);
     }
 
     /**
@@ -93,11 +93,8 @@ class PlexAuth {
 
                     if (result.authenticated) {
                         this.cleanup();
-                        // Resolve with the auth_token (not the boolean): the
-                        // "Add Plex Server" wizard stores it as the server's
-                        // auth.token, and the setup wizard lists servers with
-                        // it and saves it with the one picked. Falls back to
-                        // the boolean when the answer carries no token.
+                        // The token itself: the app saves it only during setup, so the caller sends it with its
+                        // server list request and puts it on the server it saves.
                         resolve(result.auth_token || result.authenticated);
                         return;
                     }

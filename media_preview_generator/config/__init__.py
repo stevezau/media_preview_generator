@@ -96,7 +96,6 @@ class Config:
 
     # System paths
     tmp_folder: str
-    tmp_folder_created_by_us: bool
     ffmpeg_path: str
 
     # Logging
@@ -183,8 +182,6 @@ class Config:
     # A scan that picked libraries on several servers: each server's library ids (server id -> ids). None = the
     # job is pinned to one server or scans every library.
     library_ids_by_server: dict[str, list[str]] | None = None
-    # Exclude paths: list of {"value": str, "type": "path"|"regex"}; path = prefix, regex = found anywhere in the path
-    exclude_paths: list[dict[str, str]] | None = None
     # When a job is pinned to one configured media-server (via the Schedules
     # picker, manual scan, or per-server webhook URL), the dispatcher drops
     # publishers from every other server. None = legacy "publish to every
@@ -547,7 +544,6 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
     path_mappings = normalize_path_mappings(ui_settings)
     if not path_mappings and (plex_videos_path_mapping or plex_local_videos_path_mapping):
         path_mappings = legacy_settings_to_path_mappings(plex_videos_path_mapping, plex_local_videos_path_mapping)
-    exclude_paths = normalize_exclude_paths(ui_settings.get("exclude_paths"))
 
     plex_bif_frame_interval = _global_frame_interval(ui_settings.get)
     thumbnail_quality = get_value("thumbnail_quality", 4, int)
@@ -692,7 +688,7 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
         ffmpeg_threads,
         validation_errors,
     )
-    tmp_folder_created_by_us = _validate_paths(tmp_folder, validation_errors)
+    _validate_paths(tmp_folder, validation_errors)
 
     # Handle missing parameters (show help)
     if missing_params:
@@ -733,7 +729,6 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
         plex_local_videos_path_mapping=plex_local_videos_path_mapping,
         plex_videos_path_mapping=plex_videos_path_mapping,
         path_mappings=path_mappings,
-        exclude_paths=exclude_paths,
         plex_bif_frame_interval=plex_bif_frame_interval,
         thumbnail_quality=thumbnail_quality,
         tonemap_algorithm=tonemap_algorithm,
@@ -747,7 +742,6 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
         worker_groups=worker_groups,
         scan_workers=scan_workers,
         tmp_folder=tmp_folder,
-        tmp_folder_created_by_us=tmp_folder_created_by_us,
         ffmpeg_path=ffmpeg_path,
         log_level=log_level,
         plex_library_ids=plex_library_ids,

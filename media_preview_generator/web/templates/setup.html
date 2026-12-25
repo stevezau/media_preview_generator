@@ -1377,9 +1377,9 @@ document.addEventListener('DOMContentLoaded', function() {
     // Step 4: Processing options
     // =========================================================================
 
-    // Step 4 reuses the same per-GPU panel as /settings (one card per detected
-    // GPU with enable toggle / Workers / FFmpeg Threads). renderGpuConfigPanel +
-    // collectGpuConfig come from static/js/gpu_config_panel.js.
+    // Step 4 has the same per-GPU panel as /settings, with its load and rescan, from static/js/gpu_config_panel.js.
+    const NO_GPU_TEXT = 'No GPU found. Set up a CPU worker group below.';
+
     async function loadOptions() {
         // Next saves every control here, so it stays off until the saved values are on screen.
         const next = document.getElementById('step4Next');
@@ -1396,45 +1396,11 @@ document.addEventListener('DOMContentLoaded', function() {
             showSetupResumeMessage(`Couldn't load the saved options: ${error.message} Go back and try again.`, true);
             window._gpuConfig = [];
         }
-        try {
-            const data = await apiGet('/api/system/status');
-            document.getElementById('gpuDetecting').classList.add('d-none');
-            if (data.gpus && data.gpus.length > 0) {
-                renderGpuConfigPanel(data.gpus, window._gpuConfig);
-                renderGpuCheckUnfinished(data.gpu_check_unfinished);
-            } else {
-                document.getElementById('gpuConfigList').innerHTML =
-                    '<div class="alert alert-warning mb-0">' +
-                    '<i class="bi bi-exclamation-triangle me-2"></i>' +
-                    escapeHtml(data.gpu_check_unfinished || 'No GPU found. Set up a CPU worker group below.') + '</div>';
-            }
-        } catch (error) {
-            document.getElementById('gpuDetecting').classList.add('d-none');
-            document.getElementById('gpuConfigList').innerHTML =
-                '<div class="alert alert-danger mb-0">' +
-                `<i class="bi bi-x-circle me-2"></i>Couldn't detect GPUs: ${escapeHtml(error.message)} Use Rescan GPUs.</div>`;
-        }
+        await loadGpuPanel(apiGet('/api/system/status'), window._gpuConfig, NO_GPU_TEXT);
     }
 
-    document.getElementById('gpuRescanBtn').addEventListener('click', async function() {
-        const btn = this;
-        btn.disabled = true;
-        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Scanning…';
-        try {
-            const data = await apiPost('/api/system/rescan-gpus');
-            if (data.gpus && data.gpus.length > 0) {
-                renderGpuConfigPanel(data.gpus, collectGpuConfig());
-                renderGpuCheckUnfinished(data.gpu_check_unfinished);
-            } else {
-                // The list on screen stays: an empty answer can also mean the check failed.
-                showToast('GPU rescan', data.gpu_check_unfinished || 'No GPUs found', 'warning');
-            }
-            window.WorkerGroups.refreshHardware();
-        } catch (error) {
-            showFailure('rescan the GPUs', error);
-        }
-        btn.disabled = false;
-        btn.innerHTML = '<i class="bi bi-arrow-clockwise me-1"></i>Rescan GPUs';
+    document.getElementById('gpuRescanBtn').addEventListener('click', function() {
+        rescanGpuPanel(this, NO_GPU_TEXT);
     });
 
     // Quality slider value display

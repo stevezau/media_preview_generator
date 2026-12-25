@@ -71,27 +71,15 @@ def run_scheduled_job(
         parent_schedule_id: The schedule that spawned this job, so its stop time can pause the job and its next start
             tick can resume it.
     """
+    from .job_scope import resolve_job_server, set_library_scope
     from .job_start import start_new_job
     from .jobs import PRIORITY_NORMAL
-    from .settings_manager import saved_server_labels
 
     job_config = dict(config or {})
     library_ids = [library_id] if library_id else list(job_config.get("selected_library_ids") or [])
-    # A deleted server keeps its pin: the job then says no enabled server matches, where an unpinned one would scan
-    # every server.
-    labels = saved_server_labels(server_id)
-    server_name, server_type = labels.get("server_name"), labels.get("server_type")
+    server_id, server_name, server_type = resolve_job_server(server_id, library_ids)
 
-    # The job runner applies every scope key it finds, so the job gets exactly one: an empty selected_libraries beside
-    # picked ids would widen the scan to every library.
-    if library_id:
-        job_config.pop("selected_library_ids", None)
-        job_config["selected_libraries"] = [library_id]
-    elif library_ids or job_config.get("libraries"):
-        job_config.pop("selected_libraries", None)
-    else:
-        job_config.pop("selected_library_ids", None)
-        job_config["selected_libraries"] = []
+    set_library_scope(job_config, library_names=[library_id] if library_id else None)
     if server_id:
         job_config["server_id"] = server_id
 

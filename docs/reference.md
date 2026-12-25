@@ -344,7 +344,7 @@ These are not copied to settings.json and stay in effect:
 | `FLASK_SECRET_KEY` | Auto-generated | The session signing key. Saved to `/config/flask_secret.key` when not set. Set it only to keep a fixed key across rebuilds. |
 | `LOG_FORMAT` | `pretty` | Log output format. `json` writes one JSON object per line, for log shippers such as Loki or Datadog. |
 | `PLEX_DATA_ROOT` | `/` | Limits where Plex config folders can be validated. Set it to, for example, `/plex` to refuse anything outside that folder. |
-| `MEDIA_ROOT` | `/` | Same as `PLEX_DATA_ROOT`, for media paths (manual jobs, the Inspector, the file picker). |
+| `MEDIA_ROOT` | `/` | Same as `PLEX_DATA_ROOT`, for media paths (manual jobs, the Inspector, media folder checks). The folder picker still lists other folders. |
 | `RATELIMIT_STORAGE_URL` | `memory://` | Backend for rate-limit counters. The in-memory default suits a single container. |
 | `REQUESTS_CA_BUNDLE` | Built-in list | A certificate file the app trusts for https instead of its built-in list, for example a [node behind https](guides.md#a-node-behind-a-reverse-proxy) or a Plex, Emby or Jellyfin server with your own certificate. The server's address must be a name or IP the certificate covers. Keep the public authorities in it: it applies to every https connection. |
 | `CONFIG_BACKUP_KEEP` | `10` | Snapshots kept per config file, until you set it in **Settings → Backups**. 1-100. |
@@ -1310,7 +1310,7 @@ configured). A bad value returns `400` with `error` and saves nothing. The accep
 | Method | Endpoint | Description |
 |---|---|---|
 | POST | `/api/plex/auth/pin` | Create a Plex sign-in PIN. Returns `{"id": 12345, "code": "ABCD1234", "auth_url": "https://app.plex.tv/auth#?clientID=...&code=ABCD1234"}`. |
-| GET | `/api/plex/auth/pin/{id}` | Whether the PIN was approved: `{"authenticated": true, "auth_token": "..."}` or `{"authenticated": false, "auth_token": null}`. |
+| POST | `/api/plex/auth/pin/{id}` | Whether the PIN was approved: `{"authenticated": true, "auth_token": "..."}` or `{"authenticated": false, "auth_token": null}`. Until setup is finished, an approved token is also saved. |
 | GET | `/api/plex/servers` | The user's Plex servers (below). |
 | GET, POST | `/api/plex/libraries` | Libraries from a Plex server (below). |
 | POST | `/api/plex/test` | Test a Plex connection. Body `{"url": "...", "token": "..."}`. Returns `{"success": true, "server_name": "...", "error": null}` or `{"success": false, "error": "..."}`. |
@@ -1421,7 +1421,7 @@ plain `reason`, `version`, `roles`, `legacy` (a Plex database node that only ans
 | POST | `/api/nodes/check` | Check every node that is on, in the background. `202` at once. Each row's `checking` is `true` until its check ends. |
 | POST | `/api/nodes/{id}/check` | Check it in the background. `202` at once. Its row's `checking` is `true` until the check ends. |
 | POST | `/api/nodes/{id}/rescan-gpus` | Ask it to detect its GPUs again. Answers with the fresh row. |
-| POST | `/api/nodes/{id}/test-access` | Sample every enabled library and ask the node to find each file, with its saved `path_mappings` or posted ones. |
+| POST | `/api/nodes/{id}/test-access` | Sample every enabled library and ask the node to find each file, with its saved `path_mappings` or posted ones. Each library has an `outcome`: `ok`, `failed`, `unreadable`, `unmapped`, `empty` or `skipped`. |
 | GET | `/api/nodes/{id}/suggested-mappings` | Rows to pre-fill for a node with none saved: one per library folder, the same path on the node. |
 | GET | `/api/nodes/{id}/health` | Its Setup Health. |
 | GET | `/api/nodes/{id}/log` | Its last `lines` (1-2000, default 200) log lines, oldest first, as `{time, level, message}`. |
@@ -1541,8 +1541,8 @@ Other accepted fields:
   `redo_older` (a list of `previews` and `chapter_thumbnails`: redo only what an earlier version of this app made) and
   the [media filters](#per-job-media-filters). Other keys are dropped with a warning and aren't saved with the job.
 
-**Response:** `201` with the created job object (the shape of `GET /api/jobs/{id}`). `400` for an invalid filter, before a
-job is created. `503` when the config folder isn't writable.
+**Response:** `201` with the created job object (the shape of `GET /api/jobs/{id}`). `400` for an invalid filter or a
+library name that no server the job runs on has, before a job is created. `503` when the config folder isn't writable.
 
 For example, process movies added in the last 30 days and released in 2020 or later:
 
@@ -1691,9 +1691,9 @@ start and stop times.
 | Method | Endpoint | Auth | Description |
 |--------|----------|------|-------------|
 | GET | `/api/health` | No | Health check. |
-| GET | `/api/system/status` | Yes | `gpus`, `gpu_check_unfinished` (why the GPUs aren't known yet, empty otherwise), `gpu_stats`, `running_job` and `pending_jobs`. |
+| GET | `/api/system/status` | Yes | `gpus`, `gpu_check_unfinished` (why the GPUs aren't known yet, empty otherwise), `gpu_check_error` (why the last check failed, empty otherwise), `gpu_stats`, `running_job` and `pending_jobs`. |
 | GET | `/api/system/config` | Yes | Current configuration. |
-| GET | `/api/libraries` | Yes | Libraries across every enabled server, each tagged with `server_id`, `server_name` and `server_type`. `?server_id=` limits it to one server. `?url=&token=` lists a Plex server that isn't saved yet (setup wizard). |
+| GET | `/api/libraries` | Yes | Libraries across every enabled server, each tagged with `server_id`, `server_name` and `server_type`. `?server_id=` limits it to one server. `?url=&token=&verify_ssl=` lists the Plex server at that address instead (the saved token is only sent to the saved address). |
 
 ### Multi-media-server endpoints
 
@@ -2094,7 +2094,8 @@ Clears all webhook history. Returns `{"success": true}`.
 
 ### Error responses
 
-Errors return a JSON object with an `error` message. Some add fields such as `reason`, `hint` or `success: false`.
+Errors return a JSON object with an `error` message. Some add fields such as `message`, `reason`, `hint`, `ok: false` or
+`success: false`. A connection test or a sign-in to a server that fails answers `200` with `ok: false` and `error`.
 
 ```json
 {"error": "Error message"}
@@ -2244,7 +2245,7 @@ What an upgrade can redo ([After an upgrade, will files be redone?](faq.md#after
 
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/api/servers/{id}/test-connection` | Test a saved server's connection again. |
+| POST | `/api/servers/{id}/test-connection` | Test a saved server's connection again. An optional body `{url, verify_ssl, auth}` is tested over the saved values and not stored. A new scheme, host or port needs its token or sign-in in `auth`. |
 | PATCH | `/api/servers/{id}/enabled` | Turn a server on or off without deleting it. Body `{"enabled": true\|false}`. Returns `{"server_id", "enabled"}`. |
 | POST | `/api/servers/{id}/vendor-extraction` | Turn the server's own preview generation during its scans off or on. Body `{"scan_extraction": true\|false}`. |
 | POST | `/api/servers/{id}/scheduled-trickplay` | Emby and Jellyfin. Turn the scheduled trickplay task off or on. Body `{"enabled": true\|false}`. |
@@ -2280,7 +2281,7 @@ What an upgrade can redo ([After an upgrade, will files be redone?](faq.md#after
 | GET | `/api/system/vulkan/debug` | Plain-text diagnostic bundle to attach to GitHub issues (Dolby Vision Profile 5 troubleshooting). |
 | GET | `/api/system/config-health` | Whether the config folder is writable, plus advisories and unhealthy media mounts (used by the Dashboard banner). |
 | POST | `/api/system/config-health/dismiss` | Dismiss one non-fatal config-health advisory for good. |
-| POST | `/api/system/rescan-gpus` | Probe all GPUs again (refreshes the `gpu_config` candidate list). Returns `gpus` and `gpu_check_unfinished`. |
+| POST | `/api/system/rescan-gpus` | Probe all GPUs again (refreshes the `gpu_config` candidate list). Returns `gpus`, `gpu_check_unfinished` and `gpu_check_error`. |
 | GET | `/api/system/version` | `current_version`, `latest_version` (`null` when GitHub can't be reached), `update_available` and `install_type`. |
 | GET | `/api/system/browse` | Folder picker: lists sub-folders of `?path=` (default `/`). `?include_files=1` also returns video files (each entry has `is_dir`). `?show_hidden=1` includes dot entries. System folders (`/proc`, `/sys`, and so on) are denied. |
 | GET | `/api/system/notifications` | The notification list (health checks, deprecations, warnings). |
@@ -2289,7 +2290,7 @@ What an upgrade can redo ([After an upgrade, will files be redone?](faq.md#after
 | POST | `/api/system/notifications/reset-dismissed` | Clear all permanent dismissals. |
 | GET | `/api/system/whats-new` | Release notes since the version you last saw: `{has_new, entries}`. |
 | POST | `/api/system/whats-new/dismiss` | Mark the current version's notes as seen. |
-| GET | `/api/logs/history` | Saved log history: `?limit=` (default 500, max 2000), `?level=` (minimum level) and `?before=` (an ISO-8601 timestamp, to page back). |
+| GET | `/api/logs/history` | Saved log history: `?limit=` (default 500, max 2000), `?level=` (minimum level) and `?before=` (an ISO-8601 timestamp, to page back). Reads `app.log` and its rotated files; `has_more` says whether an older matching line exists. |
 
 ---
 
@@ -2311,6 +2312,10 @@ These endpoints are also limited on every call, per client address:
 | `GET /api/bif/search`, `GET /api/bif/servers/{id}/search` | 10 per minute |
 
 Dashboard polling endpoints have no limit. A request over the limit gets `429`.
+
+Wrong access tokens and webhook secrets are also counted together, whether they arrive at sign-in, in a header or at a
+webhook. After 20 from one address, that address gets `429` with `Retry-After` for a few seconds, even with the right
+token. It can then try one every 3 seconds. Signed-in browsers are never held back.
 
 ---
 

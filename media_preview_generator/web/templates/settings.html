@@ -1057,7 +1057,7 @@ let _savedSettings = null;
 // Loads the stored settings, then turns autosave on. Until that works, the page shows its HTML defaults, which
 // must never be saved over the stored values.
 async function loadSettingsForm(gpuPromise) {
-    // The GPU check can fail before the settings answer; renderGpuFromFetch still sees the failure.
+    // The GPU check can fail before the settings answer; loadGpuPanel still sees the failure.
     gpuPromise.catch(() => {});
     const failure = await loadSettings();
     _showSettingsLoadFailure(failure);
@@ -1075,7 +1075,7 @@ async function loadSettingsForm(gpuPromise) {
             skipSelectors: SETTINGS_NOT_AUTOSAVED,
         });
     }
-    await renderGpuFromFetch(gpuPromise);
+    await loadGpuPanel(gpuPromise, window._gpuConfig || [], NO_GPU_TEXT);
     _savedSettings = { ..._savedSettings, gpu_config: collectGpuConfig() };
     _rememberNumberFields();
 }
@@ -1497,59 +1497,17 @@ async function loadMarkersLocalSources() {
     }
 }
 
+const NO_GPU_TEXT = 'No GPU detected. CPU processing will be used.';
+
 function fetchGpuStatus() {
     return apiGet('/api/system/status');
 }
 
-async function renderGpuFromFetch(gpuPromise) {
-    try {
-        const data = await gpuPromise;
-        document.getElementById('gpuDetecting').classList.add('d-none');
+// The GPU panel, its first load and its rescan live in static/js/gpu_config_panel.js (loaded above), shared with
+// the setup wizard.
 
-        if (data.gpus && data.gpus.length > 0) {
-            renderGpuConfigPanel(data.gpus, window._gpuConfig || []);
-            renderGpuCheckUnfinished(data.gpu_check_unfinished);
-        } else {
-            document.getElementById('gpuConfigList').innerHTML =
-                '<div class="hint-line"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i>' +
-                `<span>${escapeHtml(data.gpu_check_unfinished || 'No GPU detected. CPU processing will be used.')}</span></div>`;
-        }
-    } catch (error) {
-        document.getElementById('gpuDetecting').classList.add('d-none');
-        document.getElementById('gpuConfigList').innerHTML =
-            '<div class="hint-line hint-bad"><i class="bi bi-x-circle" aria-hidden="true"></i>' +
-            `<span>Couldn't detect GPUs: ${escapeHtml(error.message)} Check the Logs page, then use Rescan GPUs.</span></div>`;
-    }
-}
-
-// renderGpuConfigPanel / collectGpuConfig
-// live in static/js/gpu_config_panel.js (loaded above) so the setup wizard
-// can reuse the same per-GPU panel instead of inventing its own widgets.
-
-async function rescanGPUs() {
-    const btn = document.getElementById('gpuRescanBtn');
-    btn.disabled = true;
-    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
-    try {
-        const data = await apiPost('/api/system/rescan-gpus');
-        if (data.gpus && data.gpus.length > 0) {
-            renderGpuConfigPanel(data.gpus, collectGpuConfig());
-            renderGpuCheckUnfinished(data.gpu_check_unfinished);
-            const ok = data.gpus.filter(g => g.status !== 'failed').length;
-            const failed = data.gpus.filter(g => g.status === 'failed').length;
-            const msg = data.gpu_check_unfinished ? data.gpu_check_unfinished : failed > 0
-                ? `${ok} working, ${failed} failed`
-                : `Detected ${ok} GPU(s)`;
-            showToast('GPU rescan', msg, data.gpu_check_unfinished || failed > 0 ? 'warning' : 'success');
-        } else {
-            showToast('GPU rescan', data.gpu_check_unfinished || 'No GPUs detected', 'warning');
-        }
-        window.WorkerGroups.refreshHardware();
-    } catch (error) {
-        showFailure('rescan GPUs', error);
-    }
-    btn.disabled = false;
-    btn.innerHTML = '<i class="bi bi-arrow-clockwise"></i>';
+function rescanGPUs() {
+    rescanGpuPanel(document.getElementById('gpuRescanBtn'), NO_GPU_TEXT);
 }
 
 async function loadVersionInfo() {

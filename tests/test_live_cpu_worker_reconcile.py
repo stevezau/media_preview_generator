@@ -6,6 +6,7 @@ validation and concurrent saves while GPU detection remains outside locks.
 
 from __future__ import annotations
 
+import sys
 import threading
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -690,15 +691,15 @@ class TestWorkersApiConcurrency:
         pool = _live_pool(app, cpu=2)
         request_threads: set[int] = set()
         both_read = threading.Barrier(2)
-        real_get = SettingsManager.get
+        real_read = SettingsManager.worker_groups.fget
 
-        def get_then_wait_for_the_other_request(self, key, default=None):
-            # Each request reads the saved count, then waits until the other has read it too. Without a lock both
-            # read 2 and both save 3. With one, the second request can't read until the first has saved 3.
-            value = real_get(self, key, default)
-            if key == "worker_groups" and threading.get_ident() in request_threads:
+        def read_then_wait_for_the_other_request(self):
+            # Each request reads the groups it is about to change, then waits until the other has read them too.
+            # Without a lock both read 2 and both save 3. With one, the second can't read until the first has saved 3.
+            value = real_read(self)
+            if threading.get_ident() in request_threads and sys._getframe(1).f_code.co_name == "scale_saved_group":
                 try:
-                    both_read.wait(timeout=0.3)
+                    both_read.wait(timeout=1)
                 except threading.BrokenBarrierError:
                     pass
             return value
@@ -709,7 +710,7 @@ class TestWorkersApiConcurrency:
             request_threads.add(threading.get_ident())
             responses.append(_scale(app, "add", "CPU", 1).status_code)
 
-        with patch.object(SettingsManager, "get", get_then_wait_for_the_other_request):
+        with patch.object(SettingsManager, "worker_groups", property(read_then_wait_for_the_other_request)):
             threads = [threading.Thread(target=add_one) for _ in range(2)]
             for t in threads:
                 t.start()

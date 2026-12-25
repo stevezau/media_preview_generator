@@ -29,6 +29,7 @@ from ...servers.jellyfin_auth import (
 )
 from ..auth import setup_or_auth_required
 from . import api
+from ._helpers import api_error
 from ._request import json_object
 
 
@@ -52,7 +53,7 @@ def _sign_in_step(fields: tuple[str, ...], run: Callable[..., Any]) -> Any:
     for key in ("url", *fields):
         value, err = _required_string(payload, key)
         if value is None:
-            return jsonify({"ok": False, "message": err}), 400
+            return api_error(err, 400, ok=False, message=err)
         values[key] = value
     url = values.pop("url")
     verify_ssl = payload.get("verify_ssl", True)
@@ -63,17 +64,16 @@ def _sign_in_step(fields: tuple[str, ...], run: Callable[..., Any]) -> Any:
 
 
 def _auth_result_response(result: JellyfinAuthResult) -> Any:
-    """The answer the wizard reads the new access token from."""
-    return jsonify(
-        {
-            "ok": result.ok,
-            "access_token": result.access_token,
-            "user_id": result.user_id,
-            "server_id": result.server_id,
-            "server_name": result.server_name,
-            "message": result.message,
-        }
-    )
+    """The answer the wizard reads the new access token from. A refused sign-in is a 200 with ``ok`` false."""
+    body = {
+        "ok": result.ok,
+        "access_token": result.access_token,
+        "user_id": result.user_id,
+        "server_id": result.server_id,
+        "server_name": result.server_name,
+        "message": result.message,
+    }
+    return jsonify(body) if result.ok else api_error(result.message, 200, **body)
 
 
 def _password_auth(authenticate: Callable[..., JellyfinAuthResult]) -> Any:
@@ -140,7 +140,7 @@ def jellyfin_quick_connect_initiate():
     def initiate(_payload: dict, **kwargs: Any) -> Any:
         initiation, message = initiate_quick_connect(**kwargs)
         if initiation is None:
-            return jsonify({"ok": False, "message": message}), 200
+            return api_error(message, 200, ok=False, message=message)
         return jsonify({"ok": True, "code": initiation.code, "secret": initiation.secret, "message": message})
 
     return _sign_in_step((), initiate)

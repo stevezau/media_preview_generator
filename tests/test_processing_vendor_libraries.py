@@ -11,9 +11,9 @@ from media_preview_generator.servers.base import Library, MediaItem, ServerConfi
 @pytest.mark.parametrize(
     ("server_type", "client_class_path"),
     [
-        (ServerType.PLEX, "media_preview_generator.processing.plex.PlexServer"),
-        (ServerType.EMBY, "media_preview_generator.processing.emby.EmbyServer"),
-        (ServerType.JELLYFIN, "media_preview_generator.processing.jellyfin.JellyfinServer"),
+        (ServerType.PLEX, "media_preview_generator.servers.plex.PlexServer"),
+        (ServerType.EMBY, "media_preview_generator.servers.emby.EmbyServer"),
+        (ServerType.JELLYFIN, "media_preview_generator.servers.jellyfin.JellyfinServer"),
     ],
 )
 def test_items_of_every_enabled_library_are_listed_in_library_order(server_type, client_class_path):

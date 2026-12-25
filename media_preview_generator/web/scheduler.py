@@ -107,9 +107,7 @@ def _quiet_hours_recompute_and_apply(*, drain: bool = True) -> None:
             logger.opt(exception=True).debug(
                 "Could not emit processing_paused_changed on quiet-hours flip",
             )
-        if effective:
-            logger.info("Pause schedule: processing paused, jobs wait until it ends")
-        elif drain:
+        if not effective and drain:
             # Start the PENDING backlog the same way the manual/auto resume
             # paths do — otherwise jobs revived PENDING-while-paused at boot
             # (pause now survives restarts) sit forever when a quiet window
@@ -131,10 +129,18 @@ def _quiet_hours_resume() -> None:
     _quiet_hours_recompute_and_apply()
 
 
-def _asks_to_regenerate(config: dict | None) -> bool:
+def asks_to_regenerate(config: dict | None) -> bool:
     """Whether a previews job config rebuilds existing previews (``regenerate_thumbnails`` is the other name)."""
     cfg = config or {}
     return bool(cfg.get("force_generate") or cfg.get("regenerate_thumbnails"))
+
+
+def fold_regenerate_alias(config: dict) -> None:
+    """Turn ``regenerate_thumbnails`` in a config just read from a request into ``force_generate``, in place."""
+    if "regenerate_thumbnails" in config:
+        regenerate = asks_to_regenerate(config)
+        del config["regenerate_thumbnails"]
+        config["force_generate"] = regenerate
 
 
 def normalize_schedule_config(config: dict | None) -> dict:
@@ -157,10 +163,7 @@ def normalize_schedule_config(config: dict | None) -> dict:
 
     result = dict(config or {})
     result.pop("reconcile", None)
-    if "regenerate_thumbnails" in result:
-        regenerate = _asks_to_regenerate(result)
-        del result["regenerate_thumbnails"]
-        result["force_generate"] = regenerate
+    fold_regenerate_alias(result)
     job_type = str(result.get("job_type") or "full_library")
     if "job_kinds" in result:
         requested = result["job_kinds"]
@@ -427,7 +430,7 @@ def _find_covering_scan(
         if job.parent_schedule_id == schedule_id or "schedule" in job_pause_reasons(job):
             continue
         cfg = job.config or {}
-        if force and not _asks_to_regenerate(cfg):
+        if force and not asks_to_regenerate(cfg):
             continue
         scope = _scan_scope(job)
         if scope is None:
@@ -521,9 +524,9 @@ def _pin_server_for_libraries(
     """
     if server_id or not library_ids:
         return server_id
-    from .routes.api_jobs import _infer_server_from_library_ids
+    from .job_scope import infer_server_from_library_ids
 
-    inferred = _infer_server_from_library_ids(library_ids)[0]
+    inferred = infer_server_from_library_ids(library_ids)[0]
     if not inferred:
         logger.warning(
             "Schedule {}: libraries {} don't belong to exactly one enabled media server, so its {} job wasn't started. "
@@ -974,7 +977,7 @@ def execute_scheduled_job(
                     preview_cfg,
                     priority,
                     server_id,
-                    force=_asks_to_regenerate(cfg) or bool(cfg.get("force")),
+                    force=asks_to_regenerate(cfg),
                 )
             elif kind == JOB_KIND_INTRO_CREDITS:
                 queued |= _start_scheduled_intro_credits_job(
@@ -1063,9 +1066,9 @@ def _start_scheduled_previews_job(
     # still matches it.
     pinned_server_id = server_id
     if not pinned_server_id and library_ids and "libraries" not in cfg:
-        from .routes.api_jobs import _infer_server_from_library_ids
+        from .job_scope import infer_server_from_library_ids
 
-        pinned_server_id = _infer_server_from_library_ids(library_ids)[0]
+        pinned_server_id = infer_server_from_library_ids(library_ids)[0]
     if pinned_server_id:
         kwargs["server_id"] = pinned_server_id
 

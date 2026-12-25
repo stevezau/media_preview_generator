@@ -12,7 +12,7 @@ from collections.abc import Iterable
 
 from ...servers import ServerRegistry
 from ...servers.base import ServerConfig
-from ...servers.ownership import apply_path_mappings
+from ...servers.ownership import library_local_folders
 from ...utils import sanitize_path
 
 
@@ -59,7 +59,7 @@ def server_library_roots(cfg: ServerConfig) -> list[str]:
         for library in cfg.libraries
         for remote in library.remote_paths
         if (remote or "").strip()
-        for local in apply_path_mappings(remote, cfg.path_mappings)
+        for local in library_local_folders(remote, cfg.path_mappings or [])
         if (local or "").strip()
     ]
 

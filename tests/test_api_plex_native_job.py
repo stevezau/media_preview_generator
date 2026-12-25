@@ -17,6 +17,7 @@ from loguru import logger
 
 from media_preview_generator.loudness import guard as loudness_guard
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
+from media_preview_generator.servers import ServerRegistry
 from media_preview_generator.voice import guard as voice_guard
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.helpers.worker_groups import cpu_group, window
@@ -83,11 +84,10 @@ def ready_writer(monkeypatch, kind):
 @pytest.fixture
 def live(monkeypatch, kind):
     """The client the per-library route writes through."""
-    from media_preview_generator.web.routes import api_servers
 
     server = MagicMock()
     getattr(server, kind.library_setter).return_value = None
-    monkeypatch.setattr(api_servers, "_instantiate_for_probe", lambda cfg: server)
+    monkeypatch.setattr(ServerRegistry, "build_server", lambda cfg: server)
     return server
 
 

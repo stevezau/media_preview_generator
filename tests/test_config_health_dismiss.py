@@ -15,6 +15,7 @@ Two things are pinned here:
 
 from __future__ import annotations
 
+import threading
 from unittest.mock import patch
 
 import pytest
@@ -121,6 +122,45 @@ class TestDismissEndpoint:
         resp = client.post("/api/system/config-health/dismiss", json={"kind": kind}, headers=_headers())
         assert resp.status_code == 200
         assert kind in get_settings_manager().get("dismissed_config_warnings", [])
+
+    def test_the_list_is_read_and_written_under_the_settings_lock(self, client, monkeypatch):
+        """Without it, a dismissal saved between the read and the write is lost."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        settings = get_settings_manager()
+        held: list[bool] = []
+
+        def another_thread_can_take_the_lock() -> bool:
+            taken: list[bool] = []
+
+            def attempt() -> None:
+                taken.append(settings._lock.acquire(blocking=False))
+                if taken[0]:
+                    settings._lock.release()
+
+            thread = threading.Thread(target=attempt)
+            thread.start()
+            thread.join()
+            return taken[0]
+
+        real_get, real_set = settings.get, settings.set
+
+        def get(key, default=None):
+            if key == "dismissed_config_warnings":
+                held.append(not another_thread_can_take_the_lock())
+            return real_get(key, default)
+
+        def set_(key, value):
+            held.append(not another_thread_can_take_the_lock())
+            real_set(key, value)
+
+        monkeypatch.setattr(settings, "get", get)
+        monkeypatch.setattr(settings, "set", set_)
+
+        resp = client.post("/api/system/config-health/dismiss", json={"kind": "low_space"}, headers=_headers())
+
+        assert resp.status_code == 200
+        assert held == [True, True]
 
     def test_dismissing_is_idempotent(self, client):
         for _ in range(2):

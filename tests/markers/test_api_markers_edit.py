@@ -13,6 +13,7 @@ from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.decide import DecisionStatus
 from media_preview_generator.markers.models import Marker, MarkerType
 from media_preview_generator.markers.outcomes import ServerStatus
+from media_preview_generator.markers.pipeline import PUBLISH_NOW_DB_WAIT_S
 from media_preview_generator.markers.publishers.emby import (
     CREDITS_BEFORE_END_NOTE,
     ONE_CREDITS_SPAN_NOTE,
@@ -732,14 +733,20 @@ def removal(monkeypatch):
         targets = []
         publishers = {}
         asked = []
+        built_with = []
 
     def fake_targets(path, *, registry, store, server_id=None):
         Setup.asked.append(server_id)
         return Setup.targets
 
-    Setup.targets, Setup.publishers, Setup.asked = [], {}, []
+    Setup.targets, Setup.publishers, Setup.asked, Setup.built_with = [], {}, [], []
     monkeypatch.setattr(inspect, "own_marker_targets", fake_targets)
-    monkeypatch.setattr(factory, "publisher_for", lambda server, cfg, **kw: Setup.publishers[cfg.id])
+
+    def publisher_for(server, cfg, **kwargs):
+        Setup.built_with.append(kwargs)
+        return Setup.publishers[cfg.id]
+
+    monkeypatch.setattr(factory, "publisher_for", publisher_for)
 
     def add(sid, name, answer, *, previous=None, has_record=True):
         cfg = type("Cfg", (), {"id": sid, "name": name})()
@@ -798,6 +805,8 @@ class TestRemoveServerMarkersRoute:
         assert pub.calls == [{"item_id": "item-plex-1", "types": [T.INTRO], "previous": sent}]
         assert removal.asked == ["plex-1"]
         assert [c["path"] for c in redetects] == [episode]
+        # The request waits on it, so a busy Plex database holds a web thread no longer than the Inspector's publish.
+        assert [kw["db_timeout_s"] for kw in removal.built_with] == [PUBLISH_NOW_DB_WAIT_S]
 
     def test_a_record_of_sending_nothing_still_removes_and_queues_a_job(
         self, client, servers, known, removal, redetects, episode

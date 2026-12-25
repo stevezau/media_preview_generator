@@ -89,6 +89,23 @@ class TestPerGpuPanel:
         expect(button).to_be_enabled()
         assert called == [True]
 
+    def test_a_failed_gpu_check_is_shown_instead_of_no_gpu_found(self, wizard_page: Page, app_url_wizard: str) -> None:
+        # An empty panel stands for a first check that found nothing.
+        _open_step4(wizard_page, app_url_wizard)
+        wizard_page.evaluate("document.getElementById('gpuConfigList').innerHTML = ''")
+        wizard_page.route(
+            "**/api/system/rescan-gpus",
+            lambda route: route.fulfill(
+                json={"gpus": [], "gpu_check_unfinished": "", "gpu_check_error": "The GPU check failed: boom."}
+            ),
+        )
+
+        wizard_page.locator("#gpuRescanBtn").click()
+
+        panel = wizard_page.locator("#gpuConfigList")
+        expect(panel).to_contain_text("The GPU check failed: boom.")
+        expect(panel).not_to_contain_text("No GPU found")
+
 
 @pytest.mark.e2e
 class TestWorkerGroupSave:
