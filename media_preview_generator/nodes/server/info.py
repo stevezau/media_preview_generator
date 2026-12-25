@@ -24,6 +24,7 @@ from loguru import logger
 from ...gpu import vulkan_check
 from ...gpu.ffmpeg_capabilities import FFmpegNoAnswerError, dv5_uses_cuda
 from ...gpu.vulkan_check import clear_vulkan_check_cache, diagnose_nvidia_environment, log_vulkan_warnings
+from ..temp_problem import TempProblem
 from . import nodelog
 from .tasks import probe_temp_folder
 
@@ -459,14 +460,15 @@ class WorkerInfo:
         """Why the last GPU detection failed, or None when it worked."""
         return self._gpu_error
 
-    def _note_temp_problem(self, problem: str | None) -> None:
+    def _note_temp_problem(self, found: TempProblem | None) -> None:
         """Log the temp folder's problem when it appears or changes, and when it is gone.
 
         The app holds a node with one, and the node's own log is where someone setting it up looks first.
 
         Args:
-            problem: What the temp folder's check found, or None when it can be used.
+            found: What the temp folder's check found, or None when it can be used.
         """
+        problem = found.message if found is not None else None
         with self._temp_lock:
             if problem == self._temp_logged:
                 return
@@ -476,7 +478,7 @@ class WorkerInfo:
         else:
             logger.info("The node's temp folder {} can be used again", self._temp_root)
 
-    def block(self, *, busy: int, filled: str | None = None) -> dict[str, Any]:
+    def block(self, *, busy: int, filled: TempProblem | None = None) -> dict[str, Any]:
         """The ``worker`` block of /v1/info.
 
         Args:
@@ -513,7 +515,12 @@ class WorkerInfo:
                 "ram_total": ram_total,
                 "ram_available": ram_available,
             },  # fmt: skip
-            "temp": {"path": self._temp_root, "free_bytes": free_bytes, "problem": temp_problem},
+            "temp": {
+                "path": self._temp_root,
+                "free_bytes": free_bytes,
+                "problem": temp_problem.message if temp_problem else None,
+                "problem_kind": temp_problem.kind if temp_problem else None,
+            },  # fmt: skip
             "busy": busy,
             **ffmpeg,
             "gpu_error": gpu_error,

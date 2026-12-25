@@ -473,7 +473,12 @@ class TestStates:
         # Every start there would be refused, so a "ready" node would take each file and give it straight back.
         info = _info()
         problem = "The node can't write to its temp folder /node-tmp (Permission denied)"
-        info["worker"]["temp"] = {"path": "/node-tmp", "free_bytes": 10**9, "problem": problem}
+        info["worker"]["temp"] = {
+            "path": "/node-tmp",
+            "free_bytes": 10**9,
+            "problem": problem,
+            "problem_kind": "permission",
+        }
         h.client().default_info = info
 
         view = h.registry.check_now("n1")
@@ -484,27 +489,31 @@ class TestStates:
         assert h.registry.capacity("n1") == reg.NodeCapacity(False, False, "node's temp folder can't be used")
 
     @pytest.mark.parametrize(
-        ("problem", "advice"),
+        ("cause", "advice"),
         [
             (errno.EROFS, "Mount it writable (not read-only)"),
             (errno.ENOSPC, "Free up space there"),
             (errno.EDQUOT, "Free up space there"),
-            ("The node's temp folder /node-tmp filled up while working on a file (300 MB free)", "Free up space there"),
             (errno.EACCES, "Let the node's user write to it (in Docker, check PUID and PGID)"),
             (errno.EPERM, "Let the node's user write to it (in Docker, check PUID and PGID)"),
             (errno.ENOENT, "Create or mount that folder"),
             (errno.EIO, "Set NODE_TEMP_DIR on the node to a folder it can write to."),
         ],
-        ids=["read-only", "full", "over-quota", "filled-by-a-task", "permission", "not-permitted", "missing", "other"],
+        ids=["read-only", "full", "over-quota", "permission", "not-permitted", "missing", "other"],
     )
-    def test_the_temp_folder_advice_fits_its_cause(self, h, problem, advice):
-        # "Free up space there" was the advice for every cause, a read-only or unwritable folder too.
+    def test_the_temp_folder_advice_fits_its_cause(self, h, cause, advice):
+        # "Free up space there" was the advice for every cause, a read-only or unwritable folder too. The node names
+        # the cause: the app used to guess it from the sentence, which the OS words in the node's own language.
         from media_preview_generator.nodes.server.tasks import temp_folder_problem
 
-        if isinstance(problem, int):
-            problem = temp_folder_problem("/node-tmp", OSError(problem, os.strerror(problem)))
+        found = temp_folder_problem("/node-tmp", OSError(cause, "l'erreur dans la langue du systeme"))
         info = _info()
-        info["worker"]["temp"] = {"path": "/node-tmp", "free_bytes": 10**9, "problem": problem}
+        info["worker"]["temp"] = {
+            "path": "/node-tmp",
+            "free_bytes": 10**9,
+            "problem": found.message,
+            "problem_kind": found.kind,
+        }
         h.client().default_info = info
 
         reason = h.registry.check_now("n1").reason

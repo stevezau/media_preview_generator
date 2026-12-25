@@ -16,6 +16,7 @@ from loguru import logger
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.protocol import OpError
 from media_preview_generator.nodes.server import tasks
+from media_preview_generator.nodes.temp_problem import TempProblem
 from media_preview_generator.utils import node_temp_root
 from tests.markers.fakes import SettableClock
 
@@ -282,7 +283,6 @@ class TestTempFolder:
     def test_ffmpeg_refused_the_temp_folder_by_permission_holds_the_node_with_the_puid_advice(
         self, make_table, media, monkeypatch, code
     ):
-        from media_preview_generator.nodes.registry import _temp_folder_advice
         from media_preview_generator.processing.generator import _FOLDER_WRITE_TEXT, WorkingFolderError
 
         def refused(*_args, **_kwargs):
@@ -301,7 +301,8 @@ class TestTempFolder:
         message = state["error"]["message"]
         assert message.startswith(f"The node can't write to its temp folder {table.temp_root} ("), message
         assert "twice its frames' size" not in message
-        assert "check PUID and PGID" in _temp_folder_advice(message, table.temp_root), message
+        # The check the app runs next names the cause the PUID/PGID advice goes by.
+        assert tasks.temp_folder_problem(table.temp_root, PermissionError(code, "refused")).kind == "permission"
 
     @pytest.mark.parametrize("code", [errno.EACCES, errno.EPERM], ids=["no-permission", "not-permitted"])
     def test_a_permission_error_in_a_temp_folder_the_node_can_write_is_the_files(self, make_table, media, code):
@@ -350,7 +351,8 @@ class TestTempFolder:
 
         problem = tasks.probe_temp_folder(str(blocker / "node-tmp"))
 
-        assert problem is not None and problem.startswith("The node can't write to its temp folder")
+        assert problem is not None and problem.message.startswith("The node can't write to its temp folder")
+        assert problem.kind == "other"  # a file stands where a folder should be
         assert tasks.probe_temp_folder(str(tmp_path / "fine")) is None
         assert os.listdir(tmp_path / "fine") == []
 
@@ -398,8 +400,9 @@ class TestATempFolderThatFilledUp:
 
         _finished(table, table.start(_spec(media, "test.fills")))
 
-        assert table.filled_problem() == f"The node's temp folder {table.temp_root} filled up while working on a file " \
-            "(4 MB free)"  # fmt: skip
+        assert table.filled_problem() == TempProblem(
+            f"The node's temp folder {table.temp_root} filled up while working on a file (4 MB free)", "full"
+        )
 
     def test_it_reads_full_until_the_folder_has_more_room_than_the_task_had(self, make_table, media, free):
         table = self._table(make_table)
@@ -473,7 +476,9 @@ class TestATempFolderThatFilledUp:
         running = table.start(_spec(media, "test.fits"))
         _finished(table, table.start(_spec(media, "test.fills")))
 
-        assert table.filled_problem() == f"The node's temp folder {table.temp_root} filled up while working on a file"
+        assert table.filled_problem() == TempProblem(
+            f"The node's temp folder {table.temp_root} filled up while working on a file", "full"
+        )
         gate.set()
         _finished(table, running)
         assert table.filled_problem() is None

@@ -279,6 +279,7 @@ class TestATempFolderTheNodeCantWrite:
         problem = _client(node[0]).info()["worker"]["temp"]["problem"]
 
         assert problem == f"The node can't write to its temp folder {read_only_temp} (Permission denied)"
+        assert _client(node[0]).info()["worker"]["temp"]["problem_kind"] == "permission"
 
     def test_a_writable_temp_folder_has_no_problem(self, node):
         assert _client(node[0]).info()["worker"]["temp"]["problem"] is None
@@ -324,6 +325,7 @@ class TestATempFolderThatFillsMidTask:
 
         temp = client.info()["worker"]["temp"]
         assert temp["problem"] == f"The node's temp folder {temp['path']} filled up while working on a file (4 MB free)"
+        assert temp["problem_kind"] == "full"
 
     def test_ffmpeg_filling_it_sends_no_frames_and_the_file_goes_back_in_the_queue(self, node, tmp_path, monkeypatch):
         # The node's real preview op: FFmpeg stopped with "No space left on device" (exit 228) after 2 of the 44
