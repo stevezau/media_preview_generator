@@ -3760,17 +3760,18 @@ function formatDate(dateStr) {
 function formatRelativeTime(dateStr) {
     if (!dateStr) return '<span class="text-muted">—</span>';
     const date = new Date(dateStr);
-    const now = Date.now();
-    const diffSec = Math.round((now - date.getTime()) / 1000);
-    let label;
-    if (diffSec < 5) label = 'just now';
-    else if (diffSec < 60) label = `${diffSec}s ago`;
-    else if (diffSec < 3600) label = `${Math.round(diffSec / 60)} min ago`;
-    else if (diffSec < 86400) label = `${Math.round(diffSec / 3600)} h ago`;
-    else if (diffSec < 86400 * 7) label = `${Math.round(diffSec / 86400)} d ago`;
-    else label = date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-    const abs = date.toLocaleString();
-    return `<span class="text-nowrap" title="${escapeHtml(abs)}">${label}</span>`;
+    return `<span class="text-nowrap" title="${escapeHtml(date.toLocaleString())}">${relativeTimeText(date.getTime())}</span>`;
+}
+
+// How long ago a moment (epoch milliseconds) was, as every page words it: "5 min ago", the date after a week.
+function relativeTimeText(epochMs) {
+    const diffSec = Math.round((Date.now() - epochMs) / 1000);
+    if (diffSec < 5) return 'just now';
+    if (diffSec < 60) return `${diffSec}s ago`;
+    if (diffSec < 3600) return `${Math.round(diffSec / 60)} min ago`;
+    if (diffSec < 86400) return `${Math.round(diffSec / 3600)} h ago`;
+    if (diffSec < 86400 * 7) return `${Math.round(diffSec / 86400)} d ago`;
+    return new Date(epochMs).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
 // A delayed Intro & Credits verify job checks replaced files again; it isn't a retry of a failure.

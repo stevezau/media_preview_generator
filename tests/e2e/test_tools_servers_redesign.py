@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from playwright.sync_api import Page, Route, expect
 
@@ -140,6 +142,18 @@ class TestWebhookActivity:
         expect(pill.locator(f"i.bi-{icon}")).to_have_count(1)
         if status == "deduped":
             expect(pill).to_have_text("Duplicate")
+
+    def test_time_cell_shows_the_date_after_a_week_and_the_full_time_on_hover(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        event = {"timestamp": "2020-03-05T12:00:00Z", "source": "sonarr", "status": "queued", "title": "Old"}
+        authed_page.route("**/api/webhooks/history", lambda route: _fulfill_json(route, {"events": [event]}))
+        authed_page.goto(f"{app_url}/webhook-activity")
+
+        stamp = authed_page.locator("#historyBody td.wh-time span")
+        expect(stamp).not_to_contain_text("ago")
+        expect(stamp).to_contain_text("5")
+        expect(stamp).to_have_attribute("title", re.compile("2020"))
 
     def test_outcome_tab_filters_and_syncs_hidden_select_when_clicked(self, authed_page: Page, app_url: str) -> None:
         _history(authed_page, ["triggered", "triggered", "queued", "error"])

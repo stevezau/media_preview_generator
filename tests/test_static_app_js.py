@@ -135,3 +135,25 @@ def test_the_pager_draws_buttons_that_cannot_be_reached_when_they_lead_nowhere()
     assert 'aria-current="page"' in buttons[1]
     assert not any(" disabled" in b for b in buttons[1:])
     assert "<a " not in _pager(1, 3)
+
+
+@pytest.mark.parametrize(
+    ("seconds_ago", "text"),
+    [(0, "just now"), (30, "30s ago"), (600, "10 min ago"), (7200, "2 h ago"), (3 * 86400, "3 d ago")],
+)
+def test_a_past_moment_is_worded_one_way(seconds_ago: int, text: str) -> None:
+    snippet = f"""
+{_function("relativeTimeText")}
+console.log(JSON.stringify(relativeTimeText(Date.now() - {seconds_ago} * 1000)));
+"""
+    assert _run(snippet) == text
+
+
+def test_a_moment_over_a_week_old_is_worded_as_its_date() -> None:
+    snippet = f"""
+{_function("relativeTimeText")}
+console.log(JSON.stringify(relativeTimeText(Date.UTC(2020, 2, 5, 12))));
+"""
+    assert _run(snippet) == _run(
+        "console.log(JSON.stringify(new Date(Date.UTC(2020, 2, 5, 12)).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })))"
+    )

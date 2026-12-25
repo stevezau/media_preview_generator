@@ -180,33 +180,16 @@ function _scheduleNextRunLabel(dt) {
 // "in 20 minutes", "tomorrow": how far off a run is. formatDate can't say this about the future.
 function _formatRelativeToNow(dt) {
     const diffMs = dt.getTime() - Date.now();
-    const absMs = Math.abs(diffMs);
-    const past = diffMs < 0;
+    if (diffMs < 0) return relativeTimeText(dt.getTime());
+    if (diffMs < 45 * 1000) return 'any moment now';
 
-    if (absMs < 45 * 1000) return past ? 'just now' : 'any moment now';
-
-    const mins = Math.round(absMs / 60000);
-    if (mins < 60) {
-        const unit = mins === 1 ? 'minute' : 'minutes';
-        return past ? mins + ' ' + unit + ' ago' : 'in ' + mins + ' ' + unit;
-    }
+    const mins = Math.round(diffMs / 60000);
+    if (mins < 60) return 'in ' + mins + ' ' + (mins === 1 ? 'minute' : 'minutes');
 
     const hours = Math.round(mins / 60);
-    if (hours < 24) {
-        const unit = hours === 1 ? 'hour' : 'hours';
-        return past ? 'about ' + hours + ' ' + unit + ' ago' : 'in about ' + hours + ' ' + unit;
-    }
+    if (hours < 24) return 'in about ' + hours + ' ' + (hours === 1 ? 'hour' : 'hours');
 
     // 24h+ — prefer day-anchored wording ("tomorrow", "Saturday", "in 2 weeks")
-    if (past) {
-        const days = Math.round(hours / 24);
-        if (days === 1) return 'yesterday';
-        if (days < 7) return days + ' days ago';
-        if (days < 14) return '1 week ago';
-        if (days < 30) return Math.round(days / 7) + ' weeks ago';
-        return days + ' days ago';
-    }
-
     const dayDiff = _dayDiff(dt);
     // Late today, seen just after midnight: over 23.5 hours away but not another day.
     if (dayDiff < 1) return 'in about ' + hours + ' hours';

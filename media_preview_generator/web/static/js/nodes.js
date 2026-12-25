@@ -124,15 +124,10 @@
         return `${Math.round(n / 1e6)} MB`;
     }
 
+    // ``seconds`` is epoch seconds; nothing for a moment that never happened.
     function ago(seconds) {
         const t = Number(seconds);
-        if (!t) return '';
-        const s = Math.max(0, Math.round(Date.now() / 1000 - t));
-        if (s < 60) return `${s} s ago`;
-        if (s < 3600) return `${Math.round(s / 60)} min ago`;
-        if (s < 86400) return `${Math.round(s / 3600)} h ago`;
-        const days = Math.round(s / 86400);
-        return `${days} ${days === 1 ? 'day' : 'days'} ago`;
+        return t ? relativeTimeText(t * 1000) : '';
     }
 
     // busy is how many files the node is running right now.
