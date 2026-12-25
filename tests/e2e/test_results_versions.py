@@ -23,22 +23,30 @@ def _card(*, previews: bool = True, intro: bool = True) -> dict:
     if intro:
         sections.append(
             {
-                "label": "Intro & Credits",
                 "text": f"Intro & Credits: finds credits that start earlier. {_INTRO_LINE}",
                 "buttons": [
-                    {"label": "Redo them", "post": "/api/results-versions/intro_credits/redo"},
-                    {"label": "Keep", "post": "/api/results-versions/intro_credits/keep"},
+                    {
+                        "label": "Redo them",
+                        "post": "/api/results-versions/intro_credits/redo",
+                        "done": {"title": "Job started", "text": "Redo older Intro & Credits is on the Dashboard."},
+                        "failed": "start the redo",
+                    },
+                    {"label": "Keep", "post": "/api/results-versions/intro_credits/keep", "failed": "keep the results"},
                 ],
             }
         )
     if previews:
         sections.append(
             {
-                "label": "Previews",
                 "text": _PREVIEWS_LINE,
                 "buttons": [
-                    {"label": "Redo them", "post": "/api/results-versions/previews/redo"},
-                    {"label": "Keep", "post": "/api/results-versions/previews/keep"},
+                    {
+                        "label": "Redo them",
+                        "post": "/api/results-versions/previews/redo",
+                        "done": {"title": "Job started", "text": "Redo older previews is on the Dashboard."},
+                        "failed": "start the redo",
+                    },
+                    {"label": "Keep", "post": "/api/results-versions/previews/keep", "failed": "keep the results"},
                 ],
             }
         )
@@ -55,6 +63,7 @@ def _card(*, previews: bool = True, intro: bool = True) -> dict:
                 "dismissable": True,
                 "permanent_dismissable": False,
                 "dismiss_title": "Same as Keep for every feature in this card",
+                "dismissed_text": "Older results are kept.",
             }
         ]
     }

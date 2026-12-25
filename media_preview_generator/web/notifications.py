@@ -615,8 +615,7 @@ _NODE_CARD_TEXT = {
     ),
     "access_problem": (
         "{name} can't see your media",
-        "Its workers are paused until it can see your media again (checked every 5 minutes). Run Test access and fix "
-        "its folder mappings.",
+        "Its workers are paused until it can see your media again. Run Test access and fix its folder mappings.",
         "Test access",
         # The Media tab, with Test access started.
         "media/test",
@@ -762,10 +761,17 @@ def _build_results_versions_notification() -> dict[str, Any] | None:
         sections.append(
             {
                 "text": text,
-                "label": row.label.lower(),
                 "buttons": [
-                    {"label": "Redo them", "post": f"{base}/redo"},
-                    {"label": "Keep", "post": f"{base}/keep"},
+                    {
+                        "label": "Redo them",
+                        "post": f"{base}/redo",
+                        "done": {
+                            "title": "Job started",
+                            "text": f"Redo older {row.label.lower()} is on the Dashboard.",
+                        },
+                        "failed": "start the redo",
+                    },
+                    {"label": "Keep", "post": f"{base}/keep", "failed": "keep the results"},
                 ],
             }
         )
@@ -779,6 +785,7 @@ def _build_results_versions_notification() -> dict[str, Any] | None:
         "sections": sections,
         "dismissable": True,
         "dismiss_title": "Same as Keep for every feature in this card",
+        "dismissed_text": "Older results are kept.",
         "source": "results_versions",
     }
 

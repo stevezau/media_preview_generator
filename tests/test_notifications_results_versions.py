@@ -68,10 +68,20 @@ def test_card_lists_two_pending_features_with_both_buttons(world):
         "4,812 files were read by an earlier version of Intro & Credits.",
     ]
     assert card["sections"][0]["buttons"] == [
-        {"label": "Redo them", "post": "/api/results-versions/previews/redo"},
-        {"label": "Keep", "post": "/api/results-versions/previews/keep"},
+        {
+            "label": "Redo them",
+            "post": "/api/results-versions/previews/redo",
+            "done": {"title": "Job started", "text": "Redo older previews is on the Dashboard."},
+            "failed": "start the redo",
+        },
+        {"label": "Keep", "post": "/api/results-versions/previews/keep", "failed": "keep the results"},
     ]
-    assert card["sections"][1]["buttons"][1] == {"label": "Keep", "post": "/api/results-versions/intro_credits/keep"}
+    assert card["sections"][1]["buttons"][1] == {
+        "label": "Keep",
+        "post": "/api/results-versions/intro_credits/keep",
+        "failed": "keep the results",
+    }
+    assert card["dismissed_text"] == "Older results are kept."
 
 
 def test_section_text_without_improvement_is_just_the_line(world):
