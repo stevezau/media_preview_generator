@@ -345,7 +345,7 @@ class TestPlexProcessorRecentlyAdded:
             klass.return_value = instance
             plex_obj = MagicMock()
             plex_obj.library.sections.return_value = [section]
-            instance._connect.return_value = plex_obj
+            instance.connect.return_value = plex_obj
             section.search.return_value = [item]
 
             results = list(proc.scan_recently_added(cfg, lookback_hours=1))
@@ -375,7 +375,7 @@ class TestPlexProcessorRecentlyAdded:
         section.search.return_value = [item]
 
         with patch("media_preview_generator.processing.plex.PlexServer") as klass:
-            klass.return_value._connect.return_value.library.sections.return_value = [section]
+            klass.return_value.connect.return_value.library.sections.return_value = [section]
             items = list(PlexProcessor().scan_recently_added(cfg, lookback_hours=1))
 
         assert [i.canonical_path for i in items] == ["/l/Multi - 2160p.mkv", "/l/Multi - 1080p.mkv"]
@@ -406,7 +406,7 @@ class TestPlexProcessorRecentlyAdded:
         with patch("media_preview_generator.processing.plex.PlexServer") as klass:
             plex_obj = MagicMock()
             plex_obj.library.sections.return_value = [section]
-            klass.return_value._connect.return_value = plex_obj
+            klass.return_value.connect.return_value = plex_obj
             (item,) = PlexProcessor().scan_recently_added(_config("srv-plex", ServerType.PLEX), lookback_hours=1)
 
         assert item.original_title == expected
@@ -441,7 +441,7 @@ class TestPlexRecentlyAddedPhotoLibraries:
         clip.locations = ["/r/phone/IMG_0001.mp4"]
 
         with patch("media_preview_generator.processing.plex.PlexServer") as klass:
-            plex_obj = klass.return_value._connect.return_value
+            plex_obj = klass.return_value.connect.return_value
             plex_obj.library.sections.return_value = [photos]
             plex_obj.fetchItems.return_value = [clip]
             before = int(time.time()) - 3600
@@ -467,7 +467,7 @@ class TestPlexRecentlyAddedPhotoLibraries:
         monkeypatch.setattr("media_preview_generator.plex_client.time.sleep", lambda *_: None)
         try:
             with patch("media_preview_generator.processing.plex.PlexServer") as klass:
-                plex_obj = klass.return_value._connect.return_value
+                plex_obj = klass.return_value.connect.return_value
                 plex_obj.library.sections.return_value = [self._section("5", "photo"), movies]
                 plex_obj.fetchItems.side_effect = RuntimeError("boom")
                 assert list(PlexProcessor().scan_recently_added(self._CONFIG, lookback_hours=1)) == []
@@ -488,7 +488,7 @@ class TestPlexRecentlyAddedPhotoLibraries:
         movies.search.return_value = []
         config = replace(_config("srv-plex", ServerType.PLEX), libraries=saved)
         with patch("media_preview_generator.processing.plex.PlexServer") as klass:
-            plex_obj = klass.return_value._connect.return_value
+            plex_obj = klass.return_value.connect.return_value
             plex_obj.library.sections.return_value = [self._section("5", "photo"), movies]
             assert list(PlexProcessor().scan_recently_added(config, lookback_hours=1)) == []
 
@@ -527,7 +527,7 @@ class TestRecentlyAddedSkipsPreviewsOffLibraries:
             sections.append(section)
 
         with patch("media_preview_generator.processing.plex.PlexServer") as klass:
-            klass.return_value._connect.return_value.library.sections.return_value = sections
+            klass.return_value.connect.return_value.library.sections.return_value = sections
             list(PlexProcessor().scan_recently_added(cfg, lookback_hours=1, library_ids=library_ids))
 
         assert [s.key for s in sections if s.search.called] == walked

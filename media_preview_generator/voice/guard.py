@@ -102,7 +102,7 @@ class VoicePlexDb(LocalVoiceDb, LoudnessPlexDb):
             report = self.file_checks(deadline=deadline)
             if not report.ready:
                 return report
-            with self._database(read_only=True, deadline=deadline) as conn:
+            with self.database(read_only=True, deadline=deadline) as conn:
                 check_schema(conn)
             with self._blobs_database(read_only=True, deadline=deadline) as conn:
                 check_blobs_schema(conn)
@@ -151,7 +151,7 @@ def _ask_plex(server: Any, key: str) -> Any:
     from plexapi.exceptions import PlexApiException
 
     try:
-        answer = server._connect().query(key)
+        answer = server.connect().query(key)
     except (OSError, PlexApiException, ElementTree.ParseError) as exc:  # requests' errors are OSErrors
         raise _not_answered(type(exc).__name__) from exc
     if answer is None:  # plexapi's answer to an empty body

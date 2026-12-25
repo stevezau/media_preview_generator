@@ -184,7 +184,7 @@ def plex_file(
     key = str(item_id or find_item_id(server, path, matches)).rstrip("/").rsplit("/", 1)[-1]
     if not (key.isascii() and key.isdigit()):
         raise PlexFileError("Plex doesn't list this file yet.")
-    metadata = server._connect().query(f"/library/metadata/{key}")
+    metadata = server.connect().query(f"/library/metadata/{key}")
     items = [item for item in metadata.findall("Video") if item.get("ratingKey") == key]
     if len(items) != 1:
         raise PlexFileError("Plex returned no single item for this file.")

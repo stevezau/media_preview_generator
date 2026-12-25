@@ -6,9 +6,7 @@ import sqlite3
 
 import pytest
 
-from media_preview_generator.library_health import plex_rows
-
-from .plex_fixture import build_plex_db
+from .plex_fixture import build_plex_db, read_rows
 
 _SHORT, _LONG = 100, 900
 
@@ -42,7 +40,7 @@ def _rows(path, hide: str | None) -> dict:
         if hide is not None:
             with conn:
                 conn.execute(hide)
-        return plex_rows.read_rows(conn, [1], want_markers=False, want_chapters=True)
+        return read_rows(conn, [1], want_markers=False, want_chapters=True)
     finally:
         conn.close()
 

@@ -107,10 +107,10 @@ def _writes(log: list[str]) -> list[str]:
 @contextlib.contextmanager
 def _committed_once_the_publisher_asks_for_the_lock(locker: sqlite3.Connection):
     """Commit ``locker``'s open write (another program holding Plex's write lock) as soon as the publisher asks for
-    that lock (``LocalPlexDb._begin_write``): after the publisher's read before the lock, and before it holds the lock,
+    that lock (``LocalPlexDb.begin_write``): after the publisher's read before the lock, and before it holds the lock,
     however slow the machine. A timer let a slow start read after the commit, so the lock was never waited for."""
     asked = threading.Event()
-    begin_write = LocalPlexDb._begin_write
+    begin_write = LocalPlexDb.begin_write
 
     def asking(conn, deadline):
         asked.set()
@@ -122,7 +122,7 @@ def _committed_once_the_publisher_asks_for_the_lock(locker: sqlite3.Connection):
         locker.close()
 
     committer = threading.Thread(target=commit, daemon=True)
-    with patch.object(LocalPlexDb, "_begin_write", staticmethod(asking)):
+    with patch.object(LocalPlexDb, "begin_write", staticmethod(asking)):
         committer.start()
         try:
             yield
@@ -2446,7 +2446,7 @@ class TestLockTimeouts:
         db = _make_db(folder)
         pub = _publisher(tmp_path, folder)
         inside, release = threading.Event(), threading.Event()
-        real_begin = plex_db.LocalPlexDb._begin_write
+        real_begin = plex_db.LocalPlexDb.begin_write
 
         # Only the write connection is exclusive; the read before it is shared and wouldn't keep a second writer out.
         def paused_begin(conn, deadline):
@@ -2454,7 +2454,7 @@ class TestLockTimeouts:
             inside.set()
             release.wait(10)
 
-        monkeypatch.setattr(plex_db.LocalPlexDb, "_begin_write", staticmethod(paused_begin))
+        monkeypatch.setattr(plex_db.LocalPlexDb, "begin_write", staticmethod(paused_begin))
         writer = threading.Thread(target=_write_one, args=(pub, [INTRO]))
         writer.start()
         assert inside.wait(5)
@@ -2464,7 +2464,7 @@ class TestLockTimeouts:
     def _deadlines_passed_on(monkeypatch):
         """Every (thread, deadline) handed to a wait for this process's lock or for Plex's write lock."""
         passed: list[tuple[str, float]] = []
-        real_hold, real_begin = plex_db._holding_db_lock, LocalPlexDb._begin_write
+        real_hold, real_begin = plex_db._holding_db_lock, LocalPlexDb.begin_write
 
         def holding(db_path, deadline, **kwargs):
             passed.append((threading.current_thread().name, deadline))
@@ -2475,7 +2475,7 @@ class TestLockTimeouts:
             real_begin(conn, deadline)
 
         monkeypatch.setattr(plex_db, "_holding_db_lock", holding)
-        monkeypatch.setattr(LocalPlexDb, "_begin_write", staticmethod(begin))
+        monkeypatch.setattr(LocalPlexDb, "begin_write", staticmethod(begin))
         return passed
 
     def test_calls_waiting_on_the_database_lock_give_up_after_the_timeout(self, tmp_path, monkeypatch):
@@ -2701,13 +2701,13 @@ class TestBusyThroughTheRealLockProbe:
                 results[item_id] = exc
 
         asking_plex = threading.Event()
-        real_begin = LocalPlexDb._begin_write
+        real_begin = LocalPlexDb.begin_write
 
         def begin(conn, deadline):
             asking_plex.set()
             real_begin(conn, deadline)
 
-        monkeypatch.setattr(LocalPlexDb, "_begin_write", staticmethod(begin))
+        monkeypatch.setattr(LocalPlexDb, "begin_write", staticmethod(begin))
         locker = sqlite3.connect(db, isolation_level=None, check_same_thread=False)
         locker.execute("BEGIN IMMEDIATE")
         try:
@@ -2886,14 +2886,14 @@ class TestLockSerialisation:
             return original(self, **kwargs)
 
         monkeypatch.setattr(LocalPlexDb, "_connect", failing_once)
-        with pytest.raises(sqlite3.OperationalError), database._database(read_only=True, deadline=time.monotonic() + 5):
+        with pytest.raises(sqlite3.OperationalError), database.database(read_only=True, deadline=time.monotonic() + 5):
             pass
         assert plex_db.shm_lock_held_elsewhere(str(db)) is False  # runs; no holder in this test
 
     def test_probe_inside_our_own_open_connection_is_refused(self, tmp_path):
         folder = tmp_path / "Plex Media Server"
         db = _make_db(folder, journal_mode="wal")
-        with LocalPlexDb(lambda: str(db))._database(read_only=True, deadline=time.monotonic() + 5):
+        with LocalPlexDb(lambda: str(db)).database(read_only=True, deadline=time.monotonic() + 5):
             with pytest.raises(RuntimeError, match="open connection"):
                 plex_db.shm_lock_held_elsewhere(str(db))
 
@@ -3411,7 +3411,7 @@ class TestReadBackMany:
         pub = _publisher(tmp_path, folder)
         opened, local_checks, schema_checks = [], [], []
         real_database, real_local, real_schema = (
-            LocalPlexDb._database,
+            LocalPlexDb.database,
             PlexMarkerPublisher._local_checks,
             (LocalPlexDb._check_schema),
         )
@@ -3420,7 +3420,7 @@ class TestReadBackMany:
             opened.append(kwargs["read_only"])
             return real_database(self, **kwargs)
 
-        monkeypatch.setattr(LocalPlexDb, "_database", counting_database)
+        monkeypatch.setattr(LocalPlexDb, "database", counting_database)
         monkeypatch.setattr(
             PlexMarkerPublisher, "_local_checks", lambda self, **kw: local_checks.append(1) or real_local(self, **kw)
         )
@@ -3471,7 +3471,7 @@ class TestReadBackMany:
         _make_db(folder)
         pub = _publisher(tmp_path, folder)
         _write_one(pub, [INTRO])
-        real_database = LocalPlexDb._database
+        real_database = LocalPlexDb.database
         opened = []
 
         def busy_after_the_first(self, **kwargs):
@@ -3481,7 +3481,7 @@ class TestReadBackMany:
                                    state=Capability.UNREACHABLE)  # fmt: skip
             return real_database(self, **kwargs)
 
-        monkeypatch.setattr(LocalPlexDb, "_database", busy_after_the_first)
+        monkeypatch.setattr(LocalPlexDb, "database", busy_after_the_first)
         assert pub.shows_many(self._items(["7", "8", "9"])) == {"7": Shown.OURS, "8": None, "9": None}
         assert len(opened) == 2
 
@@ -3544,7 +3544,7 @@ class TestReadBackMany:
                 raise PublishError("Another task is still using this Plex database",
                                    state=Capability.UNREACHABLE)  # fmt: skip
 
-            monkeypatch.setattr(LocalPlexDb, "_database", busy)
+            monkeypatch.setattr(LocalPlexDb, "database", busy)
         assert pub.item_missing(item_id) is missing
 
     def test_a_write_waiting_for_the_database_gets_it_between_items(self, tmp_path, monkeypatch):
@@ -3552,7 +3552,7 @@ class TestReadBackMany:
         db = _make_db(folder)
         reader, writer = _publisher(tmp_path, folder), _publisher(tmp_path, folder)
         real_shown = LocalPlexDb._shown_in
-        real_begin = LocalPlexDb._begin_write
+        real_begin = LocalPlexDb.begin_write
         reading = threading.Event()
         read, read_when_the_write_got_the_lock = [], []
 
@@ -3567,7 +3567,7 @@ class TestReadBackMany:
             read_when_the_write_got_the_lock.append(len(read))
 
         monkeypatch.setattr(LocalPlexDb, "_shown_in", slow)
-        monkeypatch.setattr(LocalPlexDb, "_begin_write", staticmethod(begin))
+        monkeypatch.setattr(LocalPlexDb, "begin_write", staticmethod(begin))
         items = self._items(range(1, 101))
         thread = threading.Thread(target=reader.shows_many, args=(items,))
         thread.start()

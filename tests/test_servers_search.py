@@ -644,7 +644,7 @@ class TestPlexSearchBoyRegression:
         plex_mock.search.return_value = [the_boys_show, wonder_boys]
 
         with (
-            patch.object(type(server), "_connect", return_value=plex_mock),
+            patch.object(type(server), "connect", return_value=plex_mock),
             patch(
                 "media_preview_generator.plex_client._extract_item_locations",
                 return_value=["/data/TV/The Boys/Season 02/The Boys S02E03.mkv"],
@@ -660,7 +660,7 @@ class TestPlexSearchBoyRegression:
 
     def test_empty_query_returns_empty_without_connecting(self):
         server = self._plex_server()
-        with patch.object(type(server), "_connect") as conn:
+        with patch.object(type(server), "connect") as conn:
             results = server.search_items("", limit=10)
         assert results == []
         conn.assert_not_called()
@@ -698,7 +698,7 @@ class TestPlexSearchBoyRegression:
         plex_mock.search.return_value = [the_boys_show]
 
         with (
-            patch.object(type(server), "_connect", return_value=plex_mock),
+            patch.object(type(server), "connect", return_value=plex_mock),
             patch(
                 "media_preview_generator.plex_client._extract_item_locations",
                 side_effect=lambda obj: (
@@ -744,7 +744,7 @@ class TestPlexSearchBoyRegression:
         plex_mock.search.return_value = [show]
 
         with (
-            patch.object(type(server), "_connect", return_value=plex_mock),
+            patch.object(type(server), "connect", return_value=plex_mock),
             patch(
                 "media_preview_generator.plex_client._extract_item_locations",
                 return_value=["/data/TV/x.mkv"],

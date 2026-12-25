@@ -104,7 +104,7 @@ class TestPlexLibraryHidingMarkers:
             )
 
         conn.query.side_effect = query
-        return server, patch.object(PlexServer, "_connect", return_value=conn)
+        return server, patch.object(PlexServer, "connect", return_value=conn)
 
     @pytest.mark.parametrize(("intro", "credits"), [("0", "1"), ("1", "0"), ("0", "0")])
     def test_a_setting_off_is_unknown_not_none(self, intro, credits):

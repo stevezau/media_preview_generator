@@ -134,8 +134,8 @@ class LocalVoiceDb(LocalPlexDb):
             failure = DatabaseBusyError if report.details.get("db_busy") else PublishError
             raise failure(report.message, state=report.state)
         with (
-            LocalPlexDb._database(self, read_only=False, deadline=deadline) as library,
-            self.blobs._database(read_only=False, deadline=deadline) as blobs,
+            LocalPlexDb.database(self, read_only=False, deadline=deadline) as library,
+            self.blobs.database(read_only=False, deadline=deadline) as blobs,
         ):
             for conn in (library, blobs):
                 self._require_wal(conn)
@@ -153,7 +153,7 @@ class LocalVoiceDb(LocalPlexDb):
             if not report.ready:
                 failure = DatabaseBusyError if report.details.get("db_busy") else PublishError
                 raise failure(report.message, state=report.state)
-        with self.blobs._database(read_only=read_only, deadline=deadline) as conn:
+        with self.blobs.database(read_only=read_only, deadline=deadline) as conn:
             self._require_wal(conn)
             yield conn
 
@@ -390,7 +390,7 @@ def read_parts(db: LocalVoiceDb, plex_paths: list[str], *, deadline: float) -> t
         return [], False
     marks = ",".join("?" * len(plex_paths))
     try:
-        with db._database(read_only=True, deadline=deadline) as conn:
+        with db.database(read_only=True, deadline=deadline) as conn:
             _check_schema_for_read(db, conn)
             parts = _parts(conn, f"mp.file IN ({marks})", plex_paths)
     except sqlite3.Error as exc:
@@ -483,7 +483,7 @@ def _swap_blob(blobs: sqlite3.Connection, db: LocalVoiceDb, part_id: int, blob: 
     Raises:
         DatabaseBusyError: Plex kept ``blobs.db``'s write lock past ``deadline``; nothing was changed.
     """
-    db._begin_write(blobs, deadline)
+    db.begin_write(blobs, deadline)
     try:
         previous = _blob_row(blobs, part_id)
         blobs.execute(
@@ -509,7 +509,7 @@ def _restore_blob(
     """Put the replaced blob row back, or delete ours when there was none. Runs on the open ``blobs.db`` connection
     with no new checks. A failure is logged, not raised: the error that made the write fail is the one to report."""
     try:
-        db._begin_write(blobs, time.monotonic() + WORKER_BUSY_TIMEOUT_S)
+        db.begin_write(blobs, time.monotonic() + WORKER_BUSY_TIMEOUT_S)
         try:
             now = _blob_row(blobs, part_id)
             if now is not None and now[1] == ours:
@@ -557,7 +557,7 @@ def _begin_library_write(db: LocalVoiceDb, library: sqlite3.Connection, deadline
     held_before = getattr(_thread_state, "holding", None)
     _thread_state.holding = _db_lock(db._path() or "")  # the library is open, so its path is known
     try:
-        db._begin_write(library, deadline)
+        db.begin_write(library, deadline)
     finally:
         _thread_state.holding = held_before
 
@@ -615,7 +615,7 @@ def _read_back(db: LocalVoiceDb, part_id: int, blob: bytes, deadline: float) -> 
         row = _blob_row(conn, part_id)
     if row is None or row[1] != blob:
         return "Plex's database doesn't hold the voice activity blob just written"
-    with db._database(read_only=True, deadline=deadline) as conn:
+    with db.database(read_only=True, deadline=deadline) as conn:
         mark = conn.execute("SELECT extra_data FROM media_parts WHERE id = ?", (part_id,)).fetchone()
         if mark is None or not mark_done(mark_of(mark[0])):
             return "Plex's database doesn't show the voice activity mark just written"
@@ -664,7 +664,7 @@ def write_part(
     """
     _check_blob(blob, expected)
     try:
-        with db._database(read_only=True, deadline=deadline) as conn:
+        with db.database(read_only=True, deadline=deadline) as conn:
             _check_schema_for_read(db, conn)
             current = _same_part(_read_part(conn, part_id), expected)
         with db._blobs_database(read_only=True, deadline=deadline) as conn:

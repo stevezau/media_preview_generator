@@ -103,12 +103,12 @@ def read_library_prefs(server: PlexServer, sections: list[Any] | None = None) ->
     ``sections`` are the server's library sections when the caller already listed them.
     """
     from ..plex_client import retry_plex_call
-    from .plex import _pref_bool
+    from .plex import pref_bool
 
     wanted = {job.library_pref for job in PLEX_JOBS if job.library_pref}
     libraries: dict[str, dict[str, bool] | None] = {}
     if sections is None:
-        sections = retry_plex_call(server._connect().library.sections, max_retries=0)
+        sections = retry_plex_call(server.connect().library.sections, max_retries=0)
     for section in sections:
         section_type = str(getattr(section, "type", "") or "")
         if section_type == PHOTO_LIBRARY_KIND:
@@ -118,7 +118,7 @@ def read_library_prefs(server: PlexServer, sections: list[Any] | None = None) ->
             continue
         switches: dict[str, bool] = {}
         for setting in retry_plex_call(section.settings, max_retries=0):
-            value = _pref_bool(getattr(setting, "value", None))
+            value = pref_bool(getattr(setting, "value", None))
             if getattr(setting, "id", None) in wanted and value is not None:
                 switches[setting.id] = value
         libraries[str(section.key)] = switches
@@ -137,7 +137,7 @@ def plex_library_state(
     from ..plex_client import retry_plex_call
 
     try:
-        sections = retry_plex_call(server._connect().library.sections, max_retries=0)
+        sections = retry_plex_call(server.connect().library.sections, max_retries=0)
     except Exception as exc:
         logger.debug("Plex library list unavailable for {} ({})", server.id, type(exc).__name__)
         return list(selected), None

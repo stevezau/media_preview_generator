@@ -82,7 +82,7 @@ def _full_scan(
             sections.append(section)
         connection = MagicMock()
         connection.library.sections.return_value = sections
-        monkeypatch.setattr(client, "_connect", lambda: connection)
+        monkeypatch.setattr(client, "connect", lambda: connection)
     else:
         monkeypatch.setattr("media_preview_generator.servers._embyish._LIST_ITEMS_PAGE_SIZE", 2)
 

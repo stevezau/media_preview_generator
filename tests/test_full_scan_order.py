@@ -67,7 +67,7 @@ def test_full_scan_submits_requested_order(
             sections.append(section)
         connection = MagicMock()
         connection.library.sections.return_value = sections
-        monkeypatch.setattr(client, "_connect", lambda: connection)
+        monkeypatch.setattr(client, "connect", lambda: connection)
     else:
         monkeypatch.setattr("media_preview_generator.servers._embyish._LIST_ITEMS_PAGE_SIZE", 2)
 
@@ -157,7 +157,7 @@ def test_a_file_in_two_plex_libraries_is_sent_once_naming_no_item(monkeypatch: p
         sections.append(section)
     connection = MagicMock()
     connection.library.sections.return_value = sections
-    monkeypatch.setattr(client, "_connect", lambda: connection)
+    monkeypatch.setattr(client, "connect", lambda: connection)
     registry = MagicMock()
     registry.configs.return_value = [server_cfg]
     config = SimpleNamespace(sort_by=None, plex_library_ids=None)

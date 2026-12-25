@@ -75,7 +75,7 @@ def conn():
         MagicMock(key="1", type="movie", title="Movies"),
         MagicMock(key="2", type="show", title="TV Shows"),
     ]
-    with patch("media_preview_generator.servers.plex.PlexServer._connect", return_value=connection):
+    with patch("media_preview_generator.servers.plex.PlexServer.connect", return_value=connection):
         yield connection
 
 

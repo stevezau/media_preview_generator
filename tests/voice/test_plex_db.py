@@ -288,7 +288,7 @@ def test_identity_change_leaves_previous_blob(plex, had_blob, monkeypatch):
         _add_blob(plex, make_blob(speech=(0,)))
     original_rows = _blob_rows(plex)
     expected = _read(plex)
-    begin = plex.db._begin_write
+    begin = plex.db.begin_write
     begun = []
 
     def begin_after_a_rescan(conn, deadline):
@@ -298,7 +298,7 @@ def test_identity_change_leaves_previous_blob(plex, had_blob, monkeypatch):
             execute(plex.lib, "UPDATE media_parts SET size = 1 WHERE id = 1")
         begin(conn, deadline)
 
-    monkeypatch.setattr(plex.db, "_begin_write", begin_after_a_rescan)
+    monkeypatch.setattr(plex.db, "begin_write", begin_after_a_rescan)
     with pytest.raises(SourceChangedError):
         _write(plex, make_blob(speech=(7,)), expected=expected)
     assert _blob_rows(plex) == original_rows

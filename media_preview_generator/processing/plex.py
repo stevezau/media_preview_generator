@@ -51,7 +51,7 @@ class PlexProcessor(_MediaServerProcessor):
         """
         client = PlexServer(server_config)
         try:
-            plex = client._connect()  # noqa: SLF001 — sibling-module access by design
+            plex = client.connect()
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "Could not connect to Plex server {!r} for recently-added scan: {}. This job finds no items.",

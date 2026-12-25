@@ -42,7 +42,7 @@ def _voice_node_answer() -> MagicMock:
 
 def _server(machine: str = "plex-a") -> MagicMock:
     server = MagicMock()
-    server._connect.return_value.query.return_value = Element(
+    server.connect.return_value.query.return_value = Element(
         "MediaContainer", machineIdentifier=machine, version="1.43.6.11212-abc123"
     )
     return server

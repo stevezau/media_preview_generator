@@ -82,7 +82,7 @@ _IDENTITY_SUBSTITUTIONS = (
     (r'"friendlyName"\s*:\s*"[^"]+"', '"friendlyName":"FAKE_PLEX_NAME"'),
     (r'machineIdentifier="[^"]+"', 'machineIdentifier="FAKE_PLEX_MID"'),
     (r'friendlyName="[^"]+"', 'friendlyName="FAKE_PLEX_NAME"'),
-    # Plex's ``GET /`` root identity response (every ``plex.query``/``_connect()``
+    # Plex's ``GET /`` root identity response (every ``plex.query``/``connect()``
     # call triggers this) carries the recording account's plex.tv email in
     # ``myPlexUsername`` — real PII, not a server fingerprint.
     (r'"myPlexUsername"\s*:\s*"[^"]*"', '"myPlexUsername":"plex-user@example.invalid"'),

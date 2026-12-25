@@ -7,10 +7,12 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from typing import cast
 
 from loguru import logger
 
 from ..servers.base import ServerConfig, ServerType
+from ..servers.plex import PlexServer
 from ..servers.registry import ServerRegistry
 from . import embyish as embyish_counter
 from . import plex as plex_counter
@@ -392,7 +394,9 @@ class HealthRunner:
         step = "Asking Plex to re-read"
         total = len(item_ids)
         self._report(step, 0, total)
-        plex = server._connect()  # type: ignore[attr-defined]
+        plex_server = cast(PlexServer, server)
+        # Connected here, so a Plex that can't be reached fails the job instead of counting one failure per item.
+        plex_server.connect()
         failures = 0
         sent: list[str] = []
         unrestored: list[str] = []
@@ -410,7 +414,7 @@ class HealthRunner:
                 failures += 1
             else:
                 try:
-                    plex.query(f"/library/metadata/{item_id}/analyze", method=plex._session.put)
+                    plex_server.analyze_item(item_id)
                     sent.append(item_id)
                     unrestored.append(item_id)
                 except Exception as exc:

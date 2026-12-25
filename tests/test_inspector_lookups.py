@@ -172,7 +172,7 @@ def _plex(files: list[str], *, rating_keys: tuple[str, ...] = ("42",), listed: s
             ET.SubElement(media, "Part", id=str(n), file=file)
     server = MagicMock()
     server.resolve_remote_path_to_item_id.return_value = listed
-    server._connect.return_value.query.return_value = root
+    server.connect.return_value.query.return_value = root
     return server
 
 
@@ -198,7 +198,7 @@ class TestPlexFile:
 
         assert self._find(server, item_id).item_id == "42"
         server.resolve_remote_path_to_item_id.assert_not_called()
-        server._connect.return_value.query.assert_called_once_with("/library/metadata/42")
+        server.connect.return_value.query.assert_called_once_with("/library/metadata/42")
 
     @pytest.mark.parametrize(
         ("server", "reason"),

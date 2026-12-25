@@ -58,7 +58,7 @@ def test_real_worker_paths_drive_live_inspector(
         with sqlite3.connect(env.database) as conn:
             return str(conn.execute("SELECT media_item_id FROM media_parts WHERE file=?", (path,)).fetchone()[0])
 
-    client._connect = lambda: SimpleNamespace(query=query)
+    client.connect = lambda: SimpleNamespace(query=query)
     client.resolve_remote_path_to_item_id = resolve
     client.get_bundle_metadata = lambda item_id: []
     # Simulate Plex's external listing response; enumeration and canonical-path resolution stay real.
@@ -69,7 +69,7 @@ def test_real_worker_paths_drive_live_inspector(
         key="1", title="Movies", locations=[str(env.media)], METADATA_TYPE="movie", search=lambda **kwargs: movies
     )
     monkeypatch.setattr(
-        PlexServer, "_connect", lambda self: SimpleNamespace(library=SimpleNamespace(sections=lambda: [section]))
+        PlexServer, "connect", lambda self: SimpleNamespace(library=SimpleNamespace(sections=lambda: [section]))
     )
     monkeypatch.setattr(api_inspector, "_registry", lambda **kwargs: registry)
     monkeypatch.setattr(api_markers, "_registry", lambda **kwargs: registry)

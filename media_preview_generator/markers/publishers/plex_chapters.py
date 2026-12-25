@@ -414,7 +414,7 @@ class LocalChapters:
         """Check readiness without requiring a chapter or marker tag to exist."""
         try:
             self._guard(machine_identifier, version, deadline)
-            with self.database._database(read_only=True, deadline=deadline) as conn:
+            with self.database.database(read_only=True, deadline=deadline) as conn:
                 self._schema(conn)
         except PublishError as exc:
             return report_of_failure(exc, Capability.UNREACHABLE)
@@ -519,7 +519,7 @@ class LocalChapters:
         if not checked:
             self._guard(machine_identifier, version, deadline)
         try:
-            with self.database._database(read_only=True, deadline=deadline) as conn:
+            with self.database.database(read_only=True, deadline=deadline) as conn:
                 if not checked:
                     self._schema(conn)
                     _remember_database_checked(key)
@@ -610,8 +610,8 @@ class LocalChapters:
         self._guard(target.machine_identifier, version, deadline)
         seen = self._images(target, revisions, deadline=deadline)
         try:
-            with self.database._database(read_only=False, deadline=deadline) as conn:
-                self.database._begin_write(conn, deadline)
+            with self.database.database(read_only=False, deadline=deadline) as conn:
+                self.database.begin_write(conn, deadline)
                 try:
                     self._identity(target.machine_identifier, version)
                     self._schema(conn)
@@ -713,7 +713,7 @@ def _server_identity(server: Any, plex: Any, *, reuse_recent: bool) -> tuple[str
 
 def _context(server: Any, server_config: Any = None, *, reuse_recent: bool = False) -> tuple[Any, str, str, Any]:
     try:
-        plex = server._connect()
+        plex = server.connect()
         machine, version = _server_identity(server, plex, reuse_recent=reuse_recent)
     except Exception as exc:
         with _recent_lock, contextlib.suppress(TypeError):
@@ -934,7 +934,7 @@ def verify_chapters(server: Any, target: ChapterTarget, revisions: dict[int, str
             couldn't be read back.
     """
     try:
-        plex = server._connect()
+        plex = server.connect()
         if plex.query("/identity").get("machineIdentifier") != target.machine_identifier:
             raise ChapterError(_SERVER_CHANGED, code=ChapterCode.SOURCE_CHANGED)
         result = plex.query(f"/library/metadata/{target.rating_key}?includeChapters=1")

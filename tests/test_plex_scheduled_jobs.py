@@ -92,7 +92,7 @@ def _plex_server(prefs, sections, server_id="plex-1"):
     server = MagicMock()
     server.id = server_id
     server._fetch_prefs.return_value = [{"id": k, "value": v} for k, v in prefs.items()]
-    server._connect.return_value.library.sections.return_value = sections
+    server.connect.return_value.library.sections.return_value = sections
     return server
 
 

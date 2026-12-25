@@ -253,6 +253,6 @@ class TestNodeOfAnInvalidPlexBlock:
     def test_chapter_thumbnails_are_registered_through_the_node(self, node, change, tmp_path, monkeypatch):
         monkeypatch.setattr(plex_chapters, "node_refusal", lambda *_args: None)  # the node was heard from
         server = MagicMock()
-        server._connect.return_value.query.return_value = {"machineIdentifier": "plex-a", "version": "1.43.4.12345-abc"}
+        server.connect.return_value.query.return_value = {"machineIdentifier": "plex-a", "version": "1.43.4.12345-abc"}
         backend = plex_chapters._context(server, self._config(change, tmp_path))[0]
         assert isinstance(backend, AgentClient)

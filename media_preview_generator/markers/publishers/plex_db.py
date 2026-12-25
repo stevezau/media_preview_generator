@@ -326,7 +326,7 @@ class _DatabaseLock:
 _path_locks: dict[object, _DatabaseLock] = {}
 _path_locks_guard = threading.Lock()
 # Per thread: lock keys of databases this thread has a connection open to (see shm_lock_held_elsewhere), and the
-# database lock it holds (``holding``, see ``_begin_write``).
+# database lock it holds (``holding``, see ``begin_write``).
 _thread_state = threading.local()
 
 
@@ -1628,7 +1628,7 @@ class LocalPlexDb(PlexDatabase):
         return sqlite3.connect(uri, uri=True, timeout=timeout, isolation_level=None)
 
     @contextlib.contextmanager
-    def _database(self, *, read_only: bool, deadline: float) -> Iterator[sqlite3.Connection]:
+    def database(self, *, read_only: bool, deadline: float) -> Iterator[sqlite3.Connection]:
         """A connection that lives entirely under the database's process lock (see ``_db_lock``).
 
         Read-only connections hold it shared and may overlap; read-write ones hold it exclusively.
@@ -1874,7 +1874,7 @@ class LocalPlexDb(PlexDatabase):
             READY, or the problem's own capability state and message (never raises).
         """
         try:
-            with self._database(read_only=True, deadline=deadline) as conn:
+            with self.database(read_only=True, deadline=deadline) as conn:
                 self._check_schema(conn)
                 self._check_library_marker_versions(conn)
                 self._marker_tag_id(conn)
@@ -1899,7 +1899,7 @@ class LocalPlexDb(PlexDatabase):
             PublishError: The database couldn't be read, or isn't the tested schema.
         """
         try:
-            with self._database(read_only=True, deadline=deadline) as conn:
+            with self.database(read_only=True, deadline=deadline) as conn:
                 self._check_schema_for_read(conn)
                 tag_id = self._marker_tag_id(conn)
                 parts = self._item_parts(conn, rating_key)
@@ -1928,7 +1928,7 @@ class LocalPlexDb(PlexDatabase):
             PublishError: Nothing was written (one transaction).
         """
         try:
-            with self._database(read_only=True, deadline=deadline) as conn:
+            with self.database(read_only=True, deadline=deadline) as conn:
                 snapshot = self._item_parts(conn, request.rating_key)
                 same_files = _same_files(snapshot, request.parts)
                 if same_files:
@@ -1937,7 +1937,7 @@ class LocalPlexDb(PlexDatabase):
                 changed = False
                 written: set[int] = set()
             else:
-                with self._database(read_only=False, deadline=deadline) as conn:
+                with self.database(read_only=False, deadline=deadline) as conn:
                     changed, plan, siblings, written = self._write_item(conn, deadline, request)
         except sqlite3.Error as exc:
             raise publish_error_from_sqlite(exc) from exc
@@ -1972,14 +1972,14 @@ class LocalPlexDb(PlexDatabase):
                 "Plex's. Nothing was removed."
             )
         try:
-            with self._database(read_only=True, deadline=deadline) as conn:
+            with self.database(read_only=True, deadline=deadline) as conn:
                 snapshot = self._item_parts(conn, request.rating_key)
                 if _same_files(snapshot, request.parts):
                     plan, removed = self._removal_plan(conn, request, snapshot)
                     if not removed:
                         return frozenset()
-            with self._database(read_only=False, deadline=deadline) as conn:
-                self._begin_write(conn, deadline)
+            with self.database(read_only=False, deadline=deadline) as conn:
+                self.begin_write(conn, deadline)
                 try:
                     self._check_schema(conn)
                     fresh = self._item_parts(conn, request.rating_key)
@@ -2067,7 +2067,7 @@ class LocalPlexDb(PlexDatabase):
                 time.sleep(READ_BACK_PAUSE_S)  # the lock was just released: a waiting write takes it now
             opened = True
             try:
-                with self._database(read_only=True, deadline=time.monotonic() + timeout_s) as conn:
+                with self.database(read_only=True, deadline=time.monotonic() + timeout_s) as conn:
                     if tag_id is None:
                         self._check_schema_for_read(conn)
                         tag_id = self._marker_tag_id(conn)
@@ -2101,7 +2101,7 @@ class LocalPlexDb(PlexDatabase):
             PublishError: The database couldn't be read.
         """
         try:
-            with self._database(read_only=True, deadline=deadline) as conn:
+            with self.database(read_only=True, deadline=deadline) as conn:
                 return self._item_exists(conn, rating_key)
         except sqlite3.Error as exc:
             raise publish_error_from_sqlite(exc) from exc
@@ -2281,7 +2281,7 @@ class LocalPlexDb(PlexDatabase):
         )
 
     @staticmethod
-    def _begin_write(conn: sqlite3.Connection, deadline: float) -> None:
+    def begin_write(conn: sqlite3.Connection, deadline: float) -> None:
         """``BEGIN IMMEDIATE``, with this process's database lock marked as waiting for another program's write lock
         meanwhile (``_DatabaseLock``).
 
@@ -2330,7 +2330,7 @@ class LocalPlexDb(PlexDatabase):
         # BEGIN IMMEDIATE can wait the rest of the call's deadline — exactly while Plex is writing, often to this item.
         # Everything we merge is re-read after it, or Plex's fresh extra_data keys would be overwritten from a stale
         # read.
-        self._begin_write(conn, deadline)
+        self.begin_write(conn, deadline)
         try:
             self._check_schema(conn)
             tag_id = self._marker_tag_id(conn)

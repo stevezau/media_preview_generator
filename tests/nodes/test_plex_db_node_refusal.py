@@ -153,7 +153,7 @@ def test_loudness(node, tmp_path, monkeypatch, enabled, refused):
     monkeypatch.setattr("requests.Session.post", sent)
     monkeypatch.setattr("requests.Session.get", sent)
     server = MagicMock()
-    server._connect.return_value.query.return_value = Element(
+    server.connect.return_value.query.return_value = Element(
         "MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123"
     )
     cfg = _cfg(tmp_path)
@@ -216,7 +216,7 @@ class TestLoudnessWithoutANode:
         node(enabled=True)
         get_settings_manager().set("nodes", [])
         server = MagicMock()
-        server._connect.return_value.query.return_value = Element(
+        server.connect.return_value.query.return_value = Element(
             "MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123"
         )
         report = loudness_capability(server, _cfg(tmp_path))
@@ -257,7 +257,7 @@ class TestTurnedOffAfterTheDatabaseWasOpened:
     def test_loudness(self, node, nothing_sent, tmp_path):
         node(enabled=True)
         server = MagicMock()
-        server._connect.return_value.query.return_value = Element(
+        server.connect.return_value.query.return_value = Element(
             "MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123"
         )
         db = create_loudness_db(_cfg(tmp_path), server)
@@ -379,7 +379,7 @@ class TestServerRepointedAfterTheDatabaseWasOpened:
     @staticmethod
     def _loudness_server() -> MagicMock:
         server = MagicMock()
-        server._connect.return_value.query.return_value = Element(
+        server.connect.return_value.query.return_value = Element(
             "MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123"
         )
         return server

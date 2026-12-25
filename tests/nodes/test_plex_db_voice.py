@@ -80,7 +80,7 @@ def node(folder, tmp_path):
 
 def _plex() -> MagicMock:
     server = MagicMock()
-    server._connect.return_value.query.return_value = Element(
+    server.connect.return_value.query.return_value = Element(
         "MediaContainer", machineIdentifier=MACHINE, version=VERSION
     )
     return server

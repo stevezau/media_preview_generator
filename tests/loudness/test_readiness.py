@@ -137,7 +137,7 @@ def _plex_state(switches, music, extra_sections=()):
         sections.append(MagicMock(key="9", type="artist"))
     sections.extend(MagicMock(key=key, type=kind) for key, kind in extra_sections)
     server = MagicMock()
-    server._connect.return_value.library.sections.return_value = sections
+    server.connect.return_value.library.sections.return_value = sections
     patcher = patch("media_preview_generator.servers.plex_scheduled_jobs.read_library_prefs")
     return server, patcher, switches
 
@@ -202,7 +202,7 @@ def test_a_photo_library_does_not_count_as_another_library():
 
 def test_unreadable_library_list_offers_no_action():
     server, patcher, switches = _plex_state({"1": {"enableLoudnessAnalysis": True}}, False)
-    server._connect.return_value.library.sections.side_effect = RuntimeError("down")
+    server.connect.return_value.library.sections.side_effect = RuntimeError("down")
     section, row = _row(server, patcher, switches)
     assert row["ok"] is False and section["ok"] is False
     assert row["actions"] == {}
@@ -212,7 +212,7 @@ def test_unreadable_library_list_offers_no_action():
 def test_libraries_are_listed_once():
     server, patcher, switches = _plex_state({"1": {"enableLoudnessAnalysis": True}}, True)
     _row(server, patcher, switches)
-    server._connect.return_value.library.sections.assert_called_once()
+    server.connect.return_value.library.sections.assert_called_once()
 
 
 @pytest.mark.parametrize("switches", [RuntimeError("down"), {}, {"1": {}, "2": {}}])

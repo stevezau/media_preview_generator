@@ -276,7 +276,7 @@ class TestRefreshSaysWhatArrivedOff:
             response.json.return_value = folders
             return response
 
-        monkeypatch.setattr(PlexServer, "_connect", answer)
+        monkeypatch.setattr(PlexServer, "connect", answer)
         for cls in (EmbyServer, JellyfinServer):
             monkeypatch.setattr(cls, "_request", answer)
 

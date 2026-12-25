@@ -130,9 +130,9 @@ def _plex_server(*extra_sections, sections_error=None):
     server = MagicMock()
     sections = [MagicMock(key="1", type="movie"), *(MagicMock(key=key, type=kind) for key, kind in extra_sections)]
     if sections_error:
-        server._connect.return_value.library.sections.side_effect = sections_error
+        server.connect.return_value.library.sections.side_effect = sections_error
     else:
-        server._connect.return_value.library.sections.return_value = sections
+        server.connect.return_value.library.sections.return_value = sections
     return server
 
 

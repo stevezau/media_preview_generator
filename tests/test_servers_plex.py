@@ -34,7 +34,7 @@ def plex_wrapper(mock_config):
 
 @pytest.fixture
 def plex_server_under_test(mock_config):
-    """A :class:`PlexServer` whose ``_connect`` is a ``MagicMock``.
+    """A :class:`PlexServer` whose ``connect`` is a ``MagicMock``.
 
     ``retry_plex_call`` is patched to call straight through so tests can
     drive ``conn.query`` directly without exercising the real retry/backoff
@@ -42,7 +42,7 @@ def plex_server_under_test(mock_config):
     already covered elsewhere).
     """
     server = PlexServer(mock_config, server_id="plex-test", name="Test Plex")
-    server._connect = MagicMock()
+    server.connect = MagicMock()
     with patch("media_preview_generator.plex_client.retry_plex_call", side_effect=lambda f, *a, **k: f(*a, **k)):
         yield server
 
@@ -65,7 +65,7 @@ class TestConstruction:
             connect.assert_not_called()
 
     def test_connect_is_thread_safe_under_concurrent_cold_hits(self, mock_config):
-        """N parallel workers cold-hitting ``_connect`` MUST establish
+        """N parallel workers cold-hitting ``connect`` MUST establish
         exactly ONE underlying ``plexapi.PlexServer`` — task #50.
 
         Pre-fix the lazy ``if self._plex is None: self._plex = …``
@@ -75,7 +75,7 @@ class TestConstruction:
         as N "Connecting to Plex…" log lines firing within
         milliseconds of each other on multi-file webhook batches.
 
-        Pin: across 16 concurrent ``_connect`` calls, the underlying
+        Pin: across 16 concurrent ``connect`` calls, the underlying
         ``plex_client.plex_server`` builder runs exactly once.
         """
         import threading
@@ -92,13 +92,13 @@ class TestConstruction:
 
         def slow_build(_config):
             # Simulate the real ~300ms TLS+probe cost so all threads
-            # are guaranteed to be inside ``_connect`` together.
+            # are guaranteed to be inside ``connect`` together.
             ready.wait(timeout=2)
             call_count["n"] += 1
             return sentinel
 
         with patch("media_preview_generator.plex_client.plex_server", side_effect=slow_build):
-            threads = [threading.Thread(target=lambda: results.append(wrapper._connect())) for _ in range(16)]
+            threads = [threading.Thread(target=lambda: results.append(wrapper.connect())) for _ in range(16)]
             for t in threads:
                 t.start()
             ready.set()
@@ -1494,7 +1494,7 @@ class TestPlexSetVendorExtraction:
 
     @staticmethod
     def _two_video_libraries(server):
-        conn = server._connect.return_value
+        conn = server.connect.return_value
         conn.library.sections.return_value = [MagicMock(key="1", type="movie"), MagicMock(key="2", type="show")]
         return conn
 
@@ -1527,7 +1527,7 @@ class TestPlexSetVendorExtraction:
         assert results == {"1": "error: (400) bad_request", "2": "ok"}
 
     def test_a_library_list_that_cant_be_read_writes_nothing(self, plex_server_under_test):
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.library.sections.side_effect = RuntimeError("unauthorized")
 
         results = plex_server_under_test.set_vendor_extraction(scan_extraction=False)
@@ -1878,7 +1878,7 @@ class TestGetExternalIds:
             '<MediaContainer><Directory type="show"><Guid id="imdb://tt2861424"/><Guid id="tmdb://60625"/>'
             '<Guid id="tvdb://275274"/></Directory></MediaContainer>'
         )
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.query.side_effect = [episode, show]
         ids = plex_server_under_test.get_external_ids("/library/metadata/123")
         assert ids == {
@@ -1902,7 +1902,7 @@ class TestGetExternalIds:
             '<Guid id="tmdb://862"/>'
             '<Guid id="imdb://tt0114709"/></Video></MediaContainer>'
         )
-        plex_server_under_test._connect.return_value.query.return_value = movie
+        plex_server_under_test.connect.return_value.query.return_value = movie
         # The movie's own title and year come with its ids (the Intro & Credits job log names it by them).
         assert plex_server_under_test.get_external_ids("862") == {
             "kind": "movie",
@@ -1917,7 +1917,7 @@ class TestGetExternalIds:
         }
 
     def test_query_failure_returns_none(self, plex_server_under_test):
-        plex_server_under_test._connect.return_value.query.side_effect = RuntimeError("down")
+        plex_server_under_test.connect.return_value.query.side_effect = RuntimeError("down")
         assert plex_server_under_test.get_external_ids("1") is None
 
     def test_grandparent_query_failure_keeps_season_episode_but_no_ids(self, plex_server_under_test):
@@ -1931,7 +1931,7 @@ class TestGetExternalIds:
             '<MediaContainer><Video type="episode" parentIndex="1" index="3" grandparentRatingKey="99">'
             '<Guid id="imdb://tt5555555"/></Video></MediaContainer>'
         )
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.query.side_effect = [episode, RuntimeError("show down")]
         ids = plex_server_under_test.get_external_ids("123")
         assert ids == {
@@ -1955,7 +1955,7 @@ class TestGetExternalIds:
             '<Guid id="imdb://tt5555555"/></Video></MediaContainer>'
         )
         empty_show = self._xml("<MediaContainer></MediaContainer>")
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.query.side_effect = [episode, empty_show]
         ids = plex_server_under_test.get_external_ids("123")
         assert ids == {
@@ -1979,7 +1979,7 @@ class TestGetExternalIds:
             '<MediaContainer><Video type="episode" parentIndex="1" index="3">'
             '<Guid id="imdb://tt5555555"/></Video></MediaContainer>'
         )
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.query.return_value = episode
         ids = plex_server_under_test.get_external_ids("1")
         assert ids == {
@@ -2000,7 +2000,7 @@ class TestGetExternalIds:
         item itself) reports NO ids at all, not just kind="unknown" with the
         node's own guids still leaking through."""
         node = self._xml('<MediaContainer><Directory type="show"><Guid id="tmdb://1"/></Directory></MediaContainer>')
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.query.return_value = node
         ids = plex_server_under_test.get_external_ids("5")
         assert ids == {"kind": "unknown", "tmdb": None, "imdb": None, "tvdb": None, "season": None, "episode": None}
@@ -2012,7 +2012,7 @@ class TestGetExternalIds:
             '<MediaContainer><Video type="movie"><Guid id="tmdb://862"/><Guid id="tvdb://999"/>'
             "</Video></MediaContainer>"
         )
-        plex_server_under_test._connect.return_value.query.return_value = movie
+        plex_server_under_test.connect.return_value.query.return_value = movie
         ids = plex_server_under_test.get_external_ids("1")
         assert ids["tvdb"] is None
         assert ids["tmdb"] == "862"
@@ -2020,12 +2020,12 @@ class TestGetExternalIds:
     def test_empty_item_id_returns_none_without_query(self, plex_server_under_test):
         assert plex_server_under_test.get_external_ids("") is None
         assert plex_server_under_test.get_external_ids(None) is None
-        plex_server_under_test._connect.return_value.query.assert_not_called()
+        plex_server_under_test.connect.return_value.query.assert_not_called()
 
     def test_missing_parent_and_index_become_none(self, plex_server_under_test):
         episode = self._xml('<MediaContainer><Video type="episode" grandparentRatingKey="99"></Video></MediaContainer>')
         show = self._xml('<MediaContainer><Directory type="show"><Guid id="tvdb://1"/></Directory></MediaContainer>')
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.query.side_effect = [episode, show]
         ids = plex_server_under_test.get_external_ids("1")
         assert ids["season"] is None
@@ -2041,7 +2041,7 @@ class TestPlexMarkerHelpers:
 
     def test_plex_pass_is_read_fresh_from_the_server_root(self, plex_server_under_test):
         # plexapi's myPlexSubscription attribute is frozen at connect time; a claim or lapse must show up.
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.myPlexSubscription = True
         conn.query.side_effect = [self._root("1"), self._root("0")]
         assert plex_server_under_test.get_server_status()["plex_pass"] is True
@@ -2051,7 +2051,7 @@ class TestPlexMarkerHelpers:
     def test_server_status_reads_pass_and_version_from_one_root_query(self, plex_server_under_test):
         import xml.etree.ElementTree as ET
 
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.query.return_value = ET.fromstring(
             '<MediaContainer myPlexSubscription="1" version="1.43.4.10903-e5521bd8c" friendlyName="lab"/>'
         )
@@ -2061,11 +2061,11 @@ class TestPlexMarkerHelpers:
     @pytest.mark.parametrize("failure", ["connect", "query", "empty"])
     def test_server_status_unreachable(self, plex_server_under_test, failure):
         if failure == "connect":
-            plex_server_under_test._connect.side_effect = RuntimeError("down")
+            plex_server_under_test.connect.side_effect = RuntimeError("down")
         elif failure == "query":
-            plex_server_under_test._connect.return_value.query.side_effect = RuntimeError("down")
+            plex_server_under_test.connect.return_value.query.side_effect = RuntimeError("down")
         else:
-            plex_server_under_test._connect.return_value.query.return_value = None
+            plex_server_under_test.connect.return_value.query.return_value = None
         assert plex_server_under_test.get_server_status() is None
 
     def test_get_markers_parses_served_markers(self, plex_server_under_test):
@@ -2077,21 +2077,21 @@ class TestPlexMarkerHelpers:
             '<Marker type="credits" startTimeOffset="1294044" endTimeOffset="1322272" final="1"/>'
             '<Marker type="bookmark" startTimeOffset="5" endTimeOffset="6"/></Video></MediaContainer>'
         )
-        plex_server_under_test._connect.return_value.query.return_value = xml
+        plex_server_under_test.connect.return_value.query.return_value = xml
         assert plex_server_under_test.get_markers("7") == [
             {"type": "intro", "start_ms": 990, "end_ms": 29306, "final": False},
             {"type": "credits", "start_ms": 1156521, "end_ms": 1186521, "final": False},
             {"type": "credits", "start_ms": 1294044, "end_ms": 1322272, "final": True},
         ]
         assert (
-            plex_server_under_test._connect.return_value.query.call_args.args[0]
+            plex_server_under_test.connect.return_value.query.call_args.args[0]
             == "/library/metadata/7?includeMarkers=1"
         )
 
     def test_get_markers_accepts_a_metadata_key(self, plex_server_under_test):
         import xml.etree.ElementTree as ET
 
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.query.return_value = ET.fromstring('<MediaContainer><Video ratingKey="7"/></MediaContainer>')
         assert plex_server_under_test.get_markers("/library/metadata/7") == []
         assert conn.query.call_args.args[0] == "/library/metadata/7?includeMarkers=1"
@@ -2099,7 +2099,7 @@ class TestPlexMarkerHelpers:
     def test_get_markers_returns_none_when_plex_fails_or_has_no_item(self, plex_server_under_test):
         import xml.etree.ElementTree as ET
 
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.query.side_effect = RuntimeError("down")
         assert plex_server_under_test.get_markers("7") is None
         conn.query.side_effect = None
@@ -2139,7 +2139,7 @@ class TestPlexMarkerHelpers:
     )
     def test_get_markers_is_unknown_while_the_items_library_hides_a_type(self, plex_server_under_test, prefs):
         # Plex leaves out every marker of a type, ours included, while the library's own setting for it is off.
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         self._library_reads(conn, self.ITEM_IN_TV, {"2": prefs})
 
         assert plex_server_under_test.get_markers("7", unknown_if_hidden=True) is None
@@ -2158,7 +2158,7 @@ class TestPlexMarkerHelpers:
         ids=["both-on", "movie-library-without-intro", "older-plex-without-either"],
     )
     def test_get_markers_answers_while_the_library_shows_every_type(self, plex_server_under_test, prefs):
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         self._library_reads(conn, self.ITEM_IN_TV, {"2": prefs})
 
         assert plex_server_under_test.get_markers("7", unknown_if_hidden=True) == [
@@ -2167,7 +2167,7 @@ class TestPlexMarkerHelpers:
 
     def test_get_markers_as_served_never_reads_the_library(self, plex_server_under_test):
         # What clients see: a hidden type is simply not there.
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         self._library_reads(conn, self.ITEM_IN_TV, {"2": {"enableIntroMarkerGeneration": "0"}})
 
         assert plex_server_under_test.get_markers("7") == [
@@ -2184,14 +2184,14 @@ class TestPlexMarkerHelpers:
         ids=["library-prefs-unreadable", "no-library-on-the-item"],
     )
     def test_get_markers_is_unknown_when_the_library_cant_be_read(self, plex_server_under_test, markers_xml, prefs):
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         self._library_reads(conn, markers_xml, {"2": prefs})
 
         assert plex_server_under_test.get_markers("7", unknown_if_hidden=True) is None
 
     def test_each_librarys_settings_are_read_once_per_client(self, plex_server_under_test):
         # One client serves one job's run: every item of a library shares one read of its settings.
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         in_movies = self.ITEM_IN_TV.replace('librarySectionID="2"', 'librarySectionID="1"')
         on = {"enableIntroMarkerGeneration": "1", "enableCreditsMarkerGeneration": "1"}
         self._library_reads(conn, self.ITEM_IN_TV, {"1": on, "2": on})
@@ -2205,7 +2205,7 @@ class TestPlexMarkerHelpers:
 
     def test_a_failed_settings_read_is_asked_again_by_the_next_item(self, plex_server_under_test):
         # Only an answer is kept: one failed read mustn't leave the library unknown for the rest of the job.
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         self._library_reads(conn, self.ITEM_IN_TV, {"2": RuntimeError("500")})
         assert plex_server_under_test.get_markers("7", unknown_if_hidden=True) is None
 
@@ -2222,7 +2222,7 @@ class TestPlexMarkerHelpers:
         import threading
         import xml.etree.ElementTree as ET
 
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         workers = 6
         started = threading.Barrier(workers)
         library_reads: list[str] = []
@@ -2262,7 +2262,7 @@ class TestPlexMarkerHelpers:
             '<Media id="3"><Part id="31" file="/tv/unknown.mkv"/></Media>'
             "</Video></MediaContainer>"
         )
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.query.return_value = xml
         assert plex_server_under_test.get_part_durations("/library/metadata/777") == [1_444_574, 1_384_574, None]
         assert conn.query.call_args.args[0] == "/library/metadata/777"
@@ -2277,7 +2277,7 @@ class TestPlexMarkerHelpers:
             '<Media id="2"><Part id="21" file="/tv/unknown.mkv"/></Media>'
             "</Video></MediaContainer>"
         )
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.query.return_value = xml
         durations: dict = {}
         markers = plex_server_under_test.get_markers("777", part_durations=durations)
@@ -2310,7 +2310,7 @@ class TestPlexMarkerHelpers:
     ):
         import xml.etree.ElementTree as ET
 
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.query.return_value = ET.fromstring(
             f'<MediaContainer><Video ratingKey="777">{media}</Video></MediaContainer>'
         )
@@ -2320,7 +2320,7 @@ class TestPlexMarkerHelpers:
     def test_get_version_count_returns_none_when_plex_fails_or_has_no_item(self, plex_server_under_test):
         import xml.etree.ElementTree as ET
 
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.query.side_effect = RuntimeError("down")
         assert plex_server_under_test.get_version_count("7") is None
         conn.query.side_effect = None
@@ -2330,7 +2330,7 @@ class TestPlexMarkerHelpers:
     def test_get_part_durations_returns_none_when_plex_fails_or_has_no_item(self, plex_server_under_test):
         import xml.etree.ElementTree as ET
 
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.query.side_effect = RuntimeError("down")
         assert plex_server_under_test.get_part_durations("7") is None
         conn.query.side_effect = None
@@ -2372,7 +2372,7 @@ class TestPlexMarkerHelpers:
         return section
 
     def test_library_detection_reads_each_wanted_video_library(self, plex_server_under_test):
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.library.sections.return_value = [
             self._section("1", "movie", {"enableCreditsMarkerGeneration": True, "enableBIFGeneration": True}),
             self._section("2", "show", {"enableIntroMarkerGeneration": True, "enableCreditsMarkerGeneration": False}),
@@ -2391,7 +2391,7 @@ class TestPlexMarkerHelpers:
         assert sections[2].settings.call_count == 0 and sections[3].settings.call_count == 0
 
     def test_library_detection_unreadable_library_is_none_not_off(self, plex_server_under_test):
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.library.sections.return_value = [self._section("2", "show", RuntimeError("500"))]
 
         assert plex_server_under_test.get_library_marker_detection(["2"]) == {
@@ -2399,12 +2399,12 @@ class TestPlexMarkerHelpers:
         }
 
     def test_library_detection_without_a_section_list_is_none(self, plex_server_under_test):
-        plex_server_under_test._connect.return_value.library.sections.side_effect = RuntimeError("down")
+        plex_server_under_test.connect.return_value.library.sections.side_effect = RuntimeError("down")
         assert plex_server_under_test.get_library_marker_detection(["2"]) is None
 
     def test_library_detection_asks_nothing_for_no_libraries(self, plex_server_under_test):
         assert plex_server_under_test.get_library_marker_detection([]) == {}
-        plex_server_under_test._connect.assert_not_called()
+        plex_server_under_test.connect.assert_not_called()
 
     @pytest.mark.parametrize(
         ("prefs", "expected_query"),
@@ -2418,7 +2418,7 @@ class TestPlexMarkerHelpers:
         ],
     )
     def test_turn_on_writes_only_that_librarys_prefs(self, plex_server_under_test, prefs, expected_query):
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.library.sections.return_value = [self._section("1", "movie"), self._section("2", "show")]
 
         assert plex_server_under_test.turn_on_library_marker_detection("2", prefs) is None
@@ -2434,7 +2434,7 @@ class TestPlexMarkerHelpers:
         ],
     )
     def test_turn_on_refuses_a_library_that_cant_have_it(self, plex_server_under_test, library_id, prefs, error):
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.library.sections.return_value = [self._section("1", "movie"), self._section("5", "photo")]
 
         assert plex_server_under_test.turn_on_library_marker_detection(library_id, prefs) == error
@@ -2444,10 +2444,10 @@ class TestPlexMarkerHelpers:
     def test_turn_on_never_writes_another_pref(self, plex_server_under_test, prefs):
         with pytest.raises(ValueError):
             plex_server_under_test.turn_on_library_marker_detection("2", prefs)
-        plex_server_under_test._connect.return_value.query.assert_not_called()
+        plex_server_under_test.connect.return_value.query.assert_not_called()
 
     def test_turn_on_reports_plexs_refusal(self, plex_server_under_test):
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.library.sections.return_value = [self._section("2", "show")]
         conn.query.side_effect = RuntimeError("(400) bad_request")
 
@@ -2459,7 +2459,7 @@ class TestPlexMarkerHelpers:
     def test_library_loudness_off_writes_each_librarys_switch_and_forgets_cached_settings(self, plex_server_under_test):
         from media_preview_generator.servers import plex_scheduled_jobs
 
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.library.sections.return_value = [self._section("1", "movie"), self._section("2", "show")]
         with patch.object(plex_scheduled_jobs, "invalidate") as invalidate:
             assert plex_server_under_test.set_library_loudness_analysis_off(["1", "2"]) is None
@@ -2471,7 +2471,7 @@ class TestPlexMarkerHelpers:
         invalidate.assert_called_with(plex_server_under_test.id)
 
     def test_library_loudness_off_refuses_a_music_library_and_names_it(self, plex_server_under_test):
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.library.sections.return_value = [self._section("5", "artist")]
         assert (
             plex_server_under_test.set_library_loudness_analysis_off(["5"]) == "Library 5 is not a movie or TV library"
@@ -2479,7 +2479,7 @@ class TestPlexMarkerHelpers:
         conn.query.assert_not_called()
 
     def test_library_loudness_off_names_the_library_plex_refused_and_masks_tokens(self, plex_server_under_test):
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.library.sections.return_value = [self._section("1", "movie")]
         conn.query.side_effect = RuntimeError("(401) /prefs?X-Plex-Token=secret-token")
         error = plex_server_under_test.set_library_loudness_analysis_off(["1"])
@@ -2496,7 +2496,7 @@ class TestPlexMarkerHelpers:
         ids=["both", "both-any-order", "intro", "credits"],
     )
     def test_server_wide_never_puts_exactly_the_types_asked_for(self, plex_server_under_test, types, expected_query):
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
 
         assert plex_server_under_test.set_marker_detection_never(types) is None
 
@@ -2506,17 +2506,17 @@ class TestPlexMarkerHelpers:
     def test_server_wide_never_writes_nothing_else(self, plex_server_under_test, types):
         with pytest.raises(ValueError):
             plex_server_under_test.set_marker_detection_never(types)
-        plex_server_under_test._connect.return_value.query.assert_not_called()
+        plex_server_under_test.connect.return_value.query.assert_not_called()
 
     def test_loudness_never_puts_only_the_loudness_pref(self, plex_server_under_test):
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         assert plex_server_under_test.set_loudness_analysis_never() is None
         conn.query.assert_called_once_with("/:/prefs?LoudnessAnalysisBehavior=never", method=conn._session.put)
         conn.query.side_effect = RuntimeError("(401) unauthorized")
         assert plex_server_under_test.set_loudness_analysis_never() == "(401) unauthorized"
 
     def test_voice_never_puts_only_the_voice_pref(self, plex_server_under_test):
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         assert plex_server_under_test.set_voice_activity_never() is None
         conn.query.assert_called_once_with("/:/prefs?GenerateVADBehavior=never", method=conn._session.put)
         conn.query.side_effect = RuntimeError("(401) unauthorized")
@@ -2525,7 +2525,7 @@ class TestPlexMarkerHelpers:
     def test_library_voice_off_writes_each_librarys_switch_and_forgets_cached_settings(self, plex_server_under_test):
         from media_preview_generator.servers import plex_scheduled_jobs
 
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.library.sections.return_value = [self._section("1", "movie"), self._section("2", "show")]
         with patch.object(plex_scheduled_jobs, "invalidate") as invalidate:
             assert plex_server_under_test.set_library_voice_activity_off(["1", "2"]) is None
@@ -2537,20 +2537,20 @@ class TestPlexMarkerHelpers:
         invalidate.assert_called_with(plex_server_under_test.id)
 
     def test_library_voice_off_refuses_a_music_library(self, plex_server_under_test):
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.library.sections.return_value = [self._section("5", "artist")]
         assert plex_server_under_test.set_library_voice_activity_off(["5"]) == "Library 5 is not a movie or TV library"
         conn.query.assert_not_called()
 
     def test_library_voice_off_names_the_library_plex_refused_and_masks_tokens(self, plex_server_under_test):
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.library.sections.return_value = [self._section("1", "movie")]
         conn.query.side_effect = RuntimeError("(401) /prefs?X-Plex-Token=secret-token")
         error = plex_server_under_test.set_library_voice_activity_off(["1"])
         assert error == "Library 1: (401) /prefs?X-Plex-Token=****"
 
     def test_server_wide_never_reports_plexs_refusal(self, plex_server_under_test):
-        plex_server_under_test._connect.return_value.query.side_effect = RuntimeError("(401) unauthorized")
+        plex_server_under_test.connect.return_value.query.side_effect = RuntimeError("(401) unauthorized")
         assert plex_server_under_test.set_marker_detection_never(["intro"]) == "(401) unauthorized"
 
 
@@ -2667,7 +2667,7 @@ class TestEpisodeIdentity:
     def test_episode_reports_its_own_tvdb_guid_and_show_ordering(self, plex_server_under_test, ordering):
         import xml.etree.ElementTree as ET
 
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.query.side_effect = [ET.fromstring(self._EPISODE), ET.fromstring(self._show(ordering))]
         out = plex_server_under_test.get_external_ids("1")
         assert (out["episode_tvdb"], out["episode_order"], out["tvdb"]) == ("9001", ordering, "275274")
@@ -2677,7 +2677,7 @@ class TestEpisodeIdentity:
     def test_missing_ordering_and_no_episode_guid_stay_none_when_prefs_have_none(self, plex_server_under_test):
         import xml.etree.ElementTree as ET
 
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         episode = '<MediaContainer><Video type="episode" parentIndex="2" index="3" grandparentRatingKey="99"/></MediaContainer>'
         conn.query.side_effect = [ET.fromstring(episode), ET.fromstring(self._show())]
         out = plex_server_under_test.get_external_ids("1")
@@ -2687,7 +2687,7 @@ class TestEpisodeIdentity:
     def test_missing_show_ordering_reads_the_library_default_once(self, plex_server_under_test):
         import xml.etree.ElementTree as ET
 
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
 
         def answer(path):
             if path.startswith("/library/sections/7/prefs"):
@@ -2705,7 +2705,7 @@ class TestEpisodeIdentity:
     def test_the_library_default_is_used_when_the_setting_has_no_value(self, plex_server_under_test):
         import xml.etree.ElementTree as ET
 
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
 
         def answer(path):
             if "/prefs" in path:
@@ -2724,7 +2724,7 @@ class TestEpisodeIdentity:
 
         from media_preview_generator.markers.external_ids import ORDER_UNKNOWN
 
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
 
         def answer(path):
             if "/prefs" in path:
@@ -2743,7 +2743,7 @@ class TestEpisodeIdentity:
 
         from media_preview_generator.markers.external_ids import ORDER_UNKNOWN
 
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         results = [RuntimeError("down"), ET.fromstring(self._prefs("dvd"))]
 
         def answer(path):
@@ -2761,7 +2761,7 @@ class TestEpisodeIdentity:
     def test_a_library_without_the_setting_is_cached_as_the_default(self, plex_server_under_test):
         import xml.etree.ElementTree as ET
 
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.query.return_value = ET.fromstring("<MediaContainer/>")
         assert plex_server_under_test._section_show_ordering("7") is None
         assert plex_server_under_test._section_show_ordering("7") is None
@@ -2944,7 +2944,7 @@ class TestSearchForUnderscoredTitle:
     )
     def test_finds_it(self, plex_wrapper, method, typed, title, asked):
         fake_plex = self._plex([title])
-        with patch.object(PlexServer, "_connect", return_value=fake_plex):
+        with patch.object(PlexServer, "connect", return_value=fake_plex):
             found = getattr(plex_wrapper, method)(typed, limit=10)
 
         assert [hit.title for hit in found] == [title]
@@ -2955,7 +2955,7 @@ class TestSearchForUnderscoredTitle:
 class TestEmptyLibrarySelection:
     def test_set_vendor_extraction_changes_nothing_when_no_library_is_selected(self, plex_wrapper):
         section = MagicMock(type="movie", key="1")
-        with patch.object(plex_wrapper, "_connect") as connect:
+        with patch.object(plex_wrapper, "connect") as connect:
             connect.return_value.library.sections.return_value = [section]
             results = plex_wrapper.set_vendor_extraction(scan_extraction=False, library_ids=[])
 
@@ -2982,7 +2982,7 @@ def _saved_server(**overrides):
 class TestSavedServerWithoutAConfigFolderKey:
     def test_setup_health_says_the_folder_is_not_configured(self):
         """The publisher writes nothing without the key, so Setup Health must not assume ``/plex``."""
-        with patch.object(PlexServer, "_connect", side_effect=ConnectionError("offline")):
+        with patch.object(PlexServer, "connect", side_effect=ConnectionError("offline")):
             with patch("media_preview_generator.servers.plex.requests.get", side_effect=requests.ConnectionError("x")):
                 payload = _saved_server().previews_readiness()
 
@@ -2995,14 +2995,14 @@ class TestSavedServerWithoutAConfigFolderKey:
 class TestEmptyTreeAnswer:
     def test_an_empty_answer_is_a_failed_lookup(self, plex_server_under_test):
         """plexapi gives None for a 200 with no body."""
-        plex_server_under_test._connect.return_value.query.return_value = None
+        plex_server_under_test.connect.return_value.query.return_value = None
 
         assert plex_server_under_test.get_bundle_parts("7") == []
 
 
 class TestSingularPathIsTheFirstOfThePlural:
     def test_the_api_path_form_of_an_item_id_is_accepted(self, plex_server_under_test):
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         part = MagicMock(file="/m/a.mkv")
         conn.fetchItem.return_value = MagicMock(media=[MagicMock(parts=[part])])
 
@@ -3012,7 +3012,7 @@ class TestSingularPathIsTheFirstOfThePlural:
 
 def _plex_holding(server, files_by_key, *, sections=("1",)):
     """Answer the reverse lookup's ``file=`` query of each section with these items."""
-    conn = server._connect.return_value
+    conn = server.connect.return_value
     conn.library.sections.return_value = [MagicMock(key=key, METADATA_TYPE="episode") for key in sections]
     conn.fetchItems.return_value = [
         MagicMock(ratingKey=key, media=[MagicMock(parts=[MagicMock(file=file)])]) for key, file in files_by_key
@@ -3086,7 +3086,7 @@ class TestPreferenceWrites:
     CACHED = (1e12, plex_scheduled_jobs.PlexJobSettings({}, {}, None, None))
 
     def test_a_refused_library_write_is_reported_with_the_password_masked(self, plex_server_under_test):
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.library.sections.return_value = [MagicMock(key="1", type="movie")]
         conn.query.side_effect = RuntimeError("(400) bad_request; http://bob:hunter2@plex:32400/x")
 
@@ -3112,7 +3112,7 @@ class TestPreferenceWrites:
         ids=["loudness", "voice", "markers", "jobs", "library-markers", "library-loudness", "bif", "flag"],
     )
     def test_the_cached_job_settings_are_forgotten(self, plex_server_under_test, monkeypatch, write, fails):
-        conn = plex_server_under_test._connect.return_value
+        conn = plex_server_under_test.connect.return_value
         conn.library.sections.return_value = [MagicMock(key="2", type="show", title="TV")]
         error = RuntimeError("refused") if fails else None
         conn.query.side_effect = error
@@ -3206,7 +3206,7 @@ class TestSearchSkipsOnlyTheHitItCantRead:
     @pytest.mark.parametrize("field", ["locations", "librarySectionID"])
     @pytest.mark.parametrize("method", ["search_items", "search_suggestions"])
     def test_the_other_hit_is_still_returned(self, plex_server_under_test, method, field):
-        plex_server_under_test._connect.return_value.search.return_value = [_UnreadableHit(field), self.GOOD]
+        plex_server_under_test.connect.return_value.search.return_value = [_UnreadableHit(field), self.GOOD]
 
         results = getattr(plex_server_under_test, method)("heat")
 
@@ -3216,7 +3216,15 @@ class TestSearchSkipsOnlyTheHitItCantRead:
     @pytest.mark.parametrize("method", ["search_items", "search_suggestions"])
     def test_a_search_plex_refuses_raises(self, plex_server_under_test, method):
         """Both callers turn it into a message; an empty list would read as 'no such file'."""
-        plex_server_under_test._connect.return_value.search.side_effect = RuntimeError("refused")
+        plex_server_under_test.connect.return_value.search.side_effect = RuntimeError("refused")
 
         with pytest.raises(RuntimeError, match="refused"):
             getattr(plex_server_under_test, method)("heat")
+
+
+def test_analyze_item_puts_the_items_analyze_once(plex_server_under_test):
+    plex = plex_server_under_test.connect.return_value
+
+    plex_server_under_test.analyze_item("11")
+
+    plex.query.assert_called_once_with("/library/metadata/11/analyze", method=plex._session.put)

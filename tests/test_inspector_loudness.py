@@ -85,7 +85,7 @@ def native(app, media, film, monkeypatch):
     resolver = Mock(return_value="/library/metadata/42")
     monkeypatch.setattr(PlexServer, "resolve_remote_path_to_item_id", resolver)
     query = Mock(return_value=data)
-    monkeypatch.setattr(PlexServer, "_connect", lambda self: SimpleNamespace(query=query))
+    monkeypatch.setattr(PlexServer, "connect", lambda self: SimpleNamespace(query=query))
     monkeypatch.setattr(lookups, "_silent", {})
     return SimpleNamespace(cfg=cfg, data=data, item=item, part=part, audio=audio, query=query, resolver=resolver)
 
@@ -264,7 +264,7 @@ def test_one_plex_failure_keeps_other_plex_measurements(authed_client, film, nat
             raise RuntimeError("private-plex-token")
         return SimpleNamespace(query=native.query)
 
-    monkeypatch.setattr(PlexServer, "_connect", connect)
+    monkeypatch.setattr(PlexServer, "connect", connect)
     rows = _read(authed_client, film)
     assert [(row["server_id"], row["state"]) for row in rows] == [
         ("plex-offline", "unavailable"),

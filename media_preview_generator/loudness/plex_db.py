@@ -373,7 +373,7 @@ def read_item_snapshot(db: LocalPlexDb | RemoteLoudnessDb, metadata_item_id: int
     if not isinstance(db, LocalPlexDb):
         return db.read_item_snapshot(metadata_item_id, deadline=deadline)
     try:
-        with db._database(read_only=True, deadline=deadline) as conn:
+        with db.database(read_only=True, deadline=deadline) as conn:
             check_schema(conn)
             return item_snapshot(conn, metadata_item_id)
     except sqlite3.Error as exc:
@@ -397,7 +397,7 @@ def read_streams(
         return db.read_streams(plex_paths, deadline=deadline)
     marks = ",".join("?" * len(plex_paths))
     try:
-        with db._database(read_only=True, deadline=deadline) as conn:
+        with db.database(read_only=True, deadline=deadline) as conn:
             # The guarded database skips the table check when it passed moments ago; any other runs it every time.
             getattr(db, "check_schema_for_read", check_schema)(conn)
             rows = conn.execute(
@@ -458,9 +458,9 @@ def write_stream(
         )
     committed = False
     try:
-        with db._database(read_only=False, deadline=deadline) as conn:
+        with db.database(read_only=False, deadline=deadline) as conn:
             check_schema(conn)
-            db._begin_write(conn, deadline)
+            db.begin_write(conn, deadline)
             try:
                 if source is not None:
                     source.verify()
@@ -544,9 +544,9 @@ def mark_item(
         )
     committed = False
     try:
-        with db._database(read_only=False, deadline=deadline) as conn:
+        with db.database(read_only=False, deadline=deadline) as conn:
             check_schema(conn)
-            db._begin_write(conn, deadline)
+            db.begin_write(conn, deadline)
             try:
                 if source is not None:
                     source.verify()

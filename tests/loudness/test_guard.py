@@ -30,7 +30,7 @@ def guarded(tmp_path):
     (folder / "Preferences.xml").write_text('<Preferences ProcessedMachineIdentifier="plex-a"/>')
     cfg = SimpleNamespace(type=ServerType.PLEX, markers={}, output={"plex_config_folder": str(folder)}, name="Plex A")
     server = MagicMock()
-    server._connect.return_value.query.return_value = Element(
+    server.connect.return_value.query.return_value = Element(
         "MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123"
     )
     return create_loudness_db(cfg, server), cfg, server
@@ -41,10 +41,10 @@ def test_every_operation_proves_identity_and_preserves_wal(guarded, read_only, m
     db, _, server = guarded
     checks = MagicMock(return_value=CapabilityReport(Capability.READY, "Ready"))
     monkeypatch.setattr(db, "file_checks", checks)
-    with db._database(read_only=read_only, deadline=1e12) as conn:
+    with db.database(read_only=read_only, deadline=1e12) as conn:
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     assert db.machine_identifier == "plex-a"
-    server._connect.return_value.query.assert_called_once_with("/identity")
+    server.connect.return_value.query.assert_called_once_with("/identity")
     if read_only:
         checks.assert_not_called()
     else:
@@ -61,13 +61,13 @@ def test_cached_readiness_cannot_authorize_a_later_unsafe_write(guarded, monkeyp
         ]
     )
     monkeypatch.setattr(db, "file_checks", checks)
-    with db._database(read_only=False, deadline=1e12) as conn:
+    with db.database(read_only=False, deadline=1e12) as conn:
         conn.execute("INSERT INTO metadata_items(id, metadata_type, title) VALUES(1, 1, 'Original')")
     with pytest.raises(PublishError, match="no longer safe") as caught:
-        with db._database(read_only=False, deadline=1e12) as conn:
+        with db.database(read_only=False, deadline=1e12) as conn:
             conn.execute("UPDATE metadata_items SET title='Changed' WHERE id=1")
     assert caught.value.state is state
-    with db._database(read_only=True, deadline=1e12) as conn:
+    with db.database(read_only=True, deadline=1e12) as conn:
         assert conn.execute("SELECT title FROM metadata_items WHERE id=1").fetchone()[0] == "Original"
     assert checks.call_count == 2
 
@@ -75,9 +75,9 @@ def test_cached_readiness_cannot_authorize_a_later_unsafe_write(guarded, monkeyp
 @pytest.mark.parametrize("machine", [None, "", "plex-b"])
 def test_unknown_or_different_api_identity_is_refused(guarded, machine):
     db, _, server = guarded
-    server._connect.return_value.query.return_value = {"machineIdentifier": machine, "version": "1.43.4.12345"}
+    server.connect.return_value.query.return_value = {"machineIdentifier": machine, "version": "1.43.4.12345"}
     with pytest.raises(PublishError, match="Cannot prove"):
-        with db._database(read_only=False, deadline=1e12):
+        with db.database(read_only=False, deadline=1e12):
             pytest.fail("Unproven database was opened")
 
 
@@ -97,8 +97,8 @@ def test_unknown_or_different_api_identity_is_refused(guarded, machine):
 def test_supported_versions_open(guarded, version, monkeypatch):
     db, _, server = guarded
     monkeypatch.setattr(db, "file_checks", MagicMock(return_value=CapabilityReport(Capability.READY, "Ready")))
-    server._connect.return_value.query.return_value = {"machineIdentifier": "plex-a", "version": version}
-    with db._database(read_only=True, deadline=1e12) as conn:
+    server.connect.return_value.query.return_value = {"machineIdentifier": "plex-a", "version": version}
+    with db.database(read_only=True, deadline=1e12) as conn:
         assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
 
 
@@ -117,9 +117,9 @@ def test_supported_versions_open(guarded, version, monkeypatch):
 )
 def test_older_or_unreadable_versions_are_refused(guarded, version, expected):
     db, _, server = guarded
-    server._connect.return_value.query.return_value = {"machineIdentifier": "plex-a", "version": version}
+    server.connect.return_value.query.return_value = {"machineIdentifier": "plex-a", "version": version}
     with pytest.raises(PublishError, match=expected):
-        with db._database(read_only=False, deadline=1e12):
+        with db.database(read_only=False, deadline=1e12):
             pytest.fail("Refused server was opened")
 
 
@@ -141,25 +141,25 @@ def test_preferences_must_safely_prove_the_same_server(guarded, preferences):
     else:
         path.write_text(preferences)
     with pytest.raises(PublishError, match="Cannot prove"):
-        with db._database(read_only=True, deadline=1e12):
+        with db.database(read_only=True, deadline=1e12):
             pytest.fail("Unproven preferences were accepted")
 
 
 def test_identity_is_checked_again_after_an_earlier_success(guarded):
     db, _, server = guarded
-    with db._database(read_only=True, deadline=1e12):
+    with db.database(read_only=True, deadline=1e12):
         pass
-    server._connect.return_value.query.return_value.set("machineIdentifier", "plex-b")
+    server.connect.return_value.query.return_value.set("machineIdentifier", "plex-b")
     with pytest.raises(PublishError, match="Cannot prove"):
-        with db._database(read_only=False, deadline=1e12):
+        with db.database(read_only=False, deadline=1e12):
             pytest.fail("Cached readiness allowed a write to another server")
 
 
 def test_connection_errors_do_not_expose_tokens(guarded):
     db, _, server = guarded
-    server._connect.side_effect = RuntimeError("http://plex/?X-Plex-Token=secret-token")
+    server.connect.side_effect = RuntimeError("http://plex/?X-Plex-Token=secret-token")
     with pytest.raises(PublishError, match="Cannot verify") as caught:
-        with db._database(read_only=True, deadline=1e12):
+        with db.database(read_only=True, deadline=1e12):
             pass
     assert "secret-token" not in str(caught.value)
 
@@ -171,7 +171,7 @@ def test_non_wal_database_is_refused(guarded, monkeypatch):
         conn.execute("PRAGMA journal_mode=DELETE")
     conn.close()
     with pytest.raises(PublishError, match="live WAL"):
-        with db._database(read_only=False, deadline=1e12):
+        with db.database(read_only=False, deadline=1e12):
             pytest.fail("Non-WAL database was accepted")
 
 
@@ -192,7 +192,7 @@ def test_capability_preserves_file_readiness_failure(guarded, monkeypatch):
     )
     report = loudness_capability(server, cfg)
     assert report.state is Capability.NEEDS_LOCAL_DB and report.message == "Network share"
-    server._connect.assert_not_called()
+    server.connect.assert_not_called()
 
 
 def test_capability_refuses_changed_schema(guarded, monkeypatch):
@@ -254,8 +254,8 @@ def served(guarded):
         canNormalizeLoudness="1",
         **{key.removeprefix("ln:"): value for key, value in FIELDS.items()},
     )
-    identity = server._connect.return_value.query.return_value
-    server._connect.return_value.query.side_effect = lambda path: identity if path == "/identity" else metadata
+    identity = server.connect.return_value.query.return_value
+    server.connect.return_value.query.side_effect = lambda path: identity if path == "/identity" else metadata
     return db, server, expected, part, audio
 
 
@@ -263,7 +263,7 @@ def test_readback_compares_exact_audio_identity_and_numeric_measurements(served)
     db, server, expected, _, audio = served
     audio.set("lra", "7.3000")
     db.verify_streams([expected])
-    assert [call.args[0] for call in server._connect.return_value.query.call_args_list] == [
+    assert [call.args[0] for call in server.connect.return_value.query.call_args_list] == [
         "/identity",
         "/library/metadata/7",
     ]
@@ -296,7 +296,7 @@ def test_unavailable_or_mismatched_api_analysis_is_retryable(served, change):
 
 def test_readback_names_a_plex_that_did_not_answer(served):
     db, server, expected, _, _ = served
-    server._connect.return_value.query.side_effect = lambda path: (_ for _ in ()).throw(ConnectionError("down"))
+    server.connect.return_value.query.side_effect = lambda path: (_ for _ in ()).throw(ConnectionError("down"))
     db._identity_proven_at = time.monotonic()
     with pytest.raises(PublishError) as caught:
         db.verify_streams([expected])
@@ -346,14 +346,14 @@ def test_readback_accepts_native_silence_values(served):
 
 def test_readback_connection_failure_is_retryable_and_does_not_leak_tokens(served):
     db, server, expected, _, _ = served
-    identity = server._connect.return_value.query("/identity")
+    identity = server.connect.return_value.query("/identity")
 
     def query(path):
         if path == "/identity":
             return identity
         raise RuntimeError("http://plex/?X-Plex-Token=secret-token")
 
-    server._connect.return_value.query.side_effect = query
+    server.connect.return_value.query.side_effect = query
     with pytest.raises(PublishError) as caught:
         db.verify_streams([expected])
     assert caught.value.state is Capability.UNREACHABLE
@@ -363,39 +363,39 @@ def test_readback_connection_failure_is_retryable_and_does_not_leak_tokens(serve
 def test_reads_trust_a_recent_identity_but_writes_and_expired_trust_prove_it_again(guarded, monkeypatch):
     db, _, server = guarded
     monkeypatch.setattr(db, "file_checks", MagicMock(return_value=CapabilityReport(Capability.READY, "Ready")))
-    query = server._connect.return_value.query
+    query = server.connect.return_value.query
 
     for _ in range(3):
-        with db._database(read_only=True, deadline=1e12):
+        with db.database(read_only=True, deadline=1e12):
             pass
     assert query.call_count == 1
 
-    with db._database(read_only=False, deadline=1e12):
+    with db.database(read_only=False, deadline=1e12):
         pass
     assert query.call_count == 2
 
     db._identity_proven_at -= guard.TRUST_S
-    with db._database(read_only=True, deadline=1e12):
+    with db.database(read_only=True, deadline=1e12):
         pass
     assert query.call_count == 3
 
 
 def test_a_failed_identity_proof_is_not_trusted_by_the_next_read(guarded):
     db, _, server = guarded
-    with db._database(read_only=True, deadline=1e12):
+    with db.database(read_only=True, deadline=1e12):
         pass
-    server._connect.return_value.query.side_effect = OSError("down")
+    server.connect.return_value.query.side_effect = OSError("down")
 
     # A write always proves again; the read after it is inside TRUST_S of the earlier proof.
     for read_only in (False, True):
-        with pytest.raises(PublishError), db._database(read_only=read_only, deadline=1e12):
+        with pytest.raises(PublishError), db.database(read_only=read_only, deadline=1e12):
             pass
 
 
 def test_a_node_identity_that_could_not_be_read_again_is_not_trusted_by_the_next_read():
     db = _remote_loudness_db()
     db._identity()
-    db.server._connect.return_value.query.side_effect = OSError("down")
+    db.server.connect.return_value.query.side_effect = OSError("down")
 
     for trust_recent in (False, True):
         with pytest.raises(PublishError):
@@ -417,7 +417,7 @@ def _remote_loudness_db(*, capability_known: bool = False) -> guard.RemoteLoudne
     from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 
     server = MagicMock()
-    server._connect.return_value.query.return_value = Element(
+    server.connect.return_value.query.return_value = Element(
         "MediaContainer", machineIdentifier="plex-a", version="1.43.4.10903-e5521bd8c"
     )
     remote = RemotePlexDb("http://plex-host:9494", "k" * 32, session=_NodeThatDoesNotAnswer())
@@ -457,7 +457,7 @@ def test_loudness_through_a_node_that_cant_write_plexs_database_talks_about_the_
     remote.loudness.return_value = {"report": report_to_json(refused)}
     remote.agent_details.return_value = {"url": "http://plex-host:9494", "state": "connected"}
     server = MagicMock()
-    server._connect.return_value.query.return_value = Element(
+    server.connect.return_value.query.return_value = Element(
         "MediaContainer", machineIdentifier="plex-a", version="1.43.4.10903-e5521bd8c"
     )
     report = guard.RemoteLoudnessDb(server, remote).capability(deadline=time.monotonic() + 5)
@@ -500,7 +500,7 @@ def test_a_loudness_check_report_from_the_node_reaches_the_app_as_one_short_line
         "http://plex-host:9494", "k" * 32, session=_NodeSaying({"state": "misconfigured", "message": said})
     )
     server = MagicMock()
-    server._connect.return_value.query.return_value = Element(
+    server.connect.return_value.query.return_value = Element(
         "MediaContainer", machineIdentifier="plex-a", version="1.43.4.10903-e5521bd8c"
     )
 

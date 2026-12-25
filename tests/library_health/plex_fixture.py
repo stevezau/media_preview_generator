@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from media_preview_generator.library_health.plex_rows import query_rows
 from media_preview_generator.output.plex_bundle import PlexBundleAdapter
 
 _SCHEMA = """
@@ -112,6 +113,12 @@ def write_bif(plex_folder: str | Path, bundle_hash: str, size: int = 10) -> None
     bif.write_bytes(b"x" * size)
 
 
+def read_rows(conn: sqlite3.Connection, section_ids: list[int], *, want_markers: bool, want_chapters: bool) -> dict:
+    """``query_rows``' rows as lists, the shape a Plex database node's answer arrives in."""
+    queries = query_rows(conn, section_ids, want_markers=want_markers, want_chapters=want_chapters)
+    return {key: [list(row) for row in rows] for key, rows in queries.items()}
+
+
 class FakeLocalDb:
     """Stands in for ``LocalPlexDb``: opens the fixture file without the schema and lock checks."""
 
@@ -121,7 +128,7 @@ class FakeLocalDb:
         self.statements = statements
 
     @contextmanager
-    def _database(self, *, read_only: bool, deadline: float):
+    def database(self, *, read_only: bool, deadline: float):
         assert read_only is True, "the health check must open Plex's database read-only"
         conn = sqlite3.connect(f"file:{urllib.parse.quote(self._path)}?mode=ro", uri=True)
         if self.statements is not None:

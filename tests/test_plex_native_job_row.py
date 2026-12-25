@@ -34,7 +34,7 @@ def test_a_library_name_is_html_escaped_in_the_confirm_body():
     """The Servers page renders the confirm body as HTML."""
     sections = [MagicMock(key="1", type="movie"), MagicMock(key="2", type="show")]
     server = MagicMock()
-    server._connect.return_value.library.sections.return_value = sections
+    server.connect.return_value.library.sections.return_value = sections
     selected = [Library(id="2", name="<b>TV</b>", remote_paths=(), kind="episode")]
 
     with patch(

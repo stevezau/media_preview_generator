@@ -27,7 +27,7 @@ def guarded(tmp_path):
     folder = build_plex_folder(tmp_path / "Plex Media Server")
     cfg = SimpleNamespace(type=ServerType.PLEX, markers={}, output={"plex_config_folder": str(folder)}, name="Plex A")
     server = MagicMock()
-    server._connect.return_value.query.return_value = Element(
+    server.connect.return_value.query.return_value = Element(
         "MediaContainer", machineIdentifier="plex-a", version="1.43.6.11212-abc123"
     )
     return create_voice_db(cfg, server), cfg, server
@@ -45,7 +45,7 @@ def _write(db):
 def test_identity_mismatch_refused(guarded, monkeypatch):
     db, _, server = guarded
     _ready(monkeypatch, db)
-    server._connect.return_value.query.return_value = Element(
+    server.connect.return_value.query.return_value = Element(
         "MediaContainer", machineIdentifier="plex-b", version="1.43.6.11212-abc123"
     )
     with pytest.raises(PublishError, match="belongs to the connected Plex") as caught:
@@ -59,7 +59,7 @@ def test_a_write_proves_again_which_plex_the_files_belong_to(guarded, monkeypatc
     _ready(monkeypatch, db)
     parts, _ = plex_db.read_parts(db, [FILE], deadline=1e12)
     # Re-pointed seconds after the read proved the identity: a read would still trust that proof, a write must not.
-    server._connect.return_value.query.return_value = Element(
+    server.connect.return_value.query.return_value = Element(
         "MediaContainer", machineIdentifier="plex-b", version="1.43.6.11212-abc123"
     )
     with pytest.raises(PublishError, match="belongs to the connected Plex") as caught:
@@ -72,7 +72,7 @@ def test_a_write_proves_again_which_plex_the_files_belong_to(guarded, monkeypatc
 def test_old_plex_refused_with_voice_wording(guarded, monkeypatch):
     db, _, server = guarded
     _ready(monkeypatch, db)
-    server._connect.return_value.query.return_value = Element(
+    server.connect.return_value.query.return_value = Element(
         "MediaContainer", machineIdentifier="plex-a", version="1.43.3.10000-abc"
     )
     with pytest.raises(PublishError) as caught:
@@ -157,7 +157,7 @@ def _plex_shows(server, *, flag, part_id="1"):
     root = Element("MediaContainer")
     media = SubElement(SubElement(root, "Video"), "Media", hasVoiceActivity=flag)
     SubElement(media, "Part", id=part_id, file=FILE)
-    server._connect.return_value.query.return_value = root
+    server.connect.return_value.query.return_value = root
 
 
 def test_verify_parts_shown_and_not_shown(guarded, monkeypatch):
@@ -174,7 +174,7 @@ def test_verify_parts_shown_and_not_shown(guarded, monkeypatch):
     _plex_shows(server, flag="1", part_id="2")
     with pytest.raises(PublishError, match="doesn't show it"):
         db.verify_parts([part])
-    server._connect.return_value.query.side_effect = ConnectionError("token=secret")
+    server.connect.return_value.query.side_effect = ConnectionError("token=secret")
     with pytest.raises(PublishError, match="didn't answer") as caught:
         db.verify_parts([part])
     assert "secret" not in str(caught.value)
@@ -225,7 +225,7 @@ class _Session:
 
 def _remote(session, *, capabilities=(), version=None):
     server = MagicMock()
-    server._connect.return_value.query.return_value = Element(
+    server.connect.return_value.query.return_value = Element(
         "MediaContainer", machineIdentifier="plex-a", version="1.43.6.11212-abc123"
     )
     remote = RemotePlexDb("http://node:9494", "k" * 32, session=session)

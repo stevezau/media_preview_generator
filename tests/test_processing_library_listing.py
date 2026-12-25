@@ -169,7 +169,7 @@ class TestWhatTheJobHears:
     def test_a_server_that_doesnt_answer_is_reported(self, server_type, monkeypatch):
         config = _config(server_type, _library("Films"))
         client = _CLIENTS[server_type](config)
-        call = "_connect" if server_type is ServerType.PLEX else "_request"
+        call = "connect" if server_type is ServerType.PLEX else "_request"
         monkeypatch.setattr(client, call, MagicMock(side_effect=requests.ConnectionError("connection refused")))
 
         items, errors = self._collect(monkeypatch, config, client)

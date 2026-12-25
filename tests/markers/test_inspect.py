@@ -730,7 +730,7 @@ def test_only_the_edit_tab_asks_plex_for_its_own_detection_settings(stage, detec
     def no_database(self, *, read_only, deadline):
         raise PublishError("stop before the schema checks", state=Capability.MISCONFIGURED)
 
-    monkeypatch.setattr(plex_db.LocalPlexDb, "_database", no_database)
+    monkeypatch.setattr(plex_db.LocalPlexDb, "database", no_database)
     server = MagicMock(name="plex-client")
     server.get_server_status.return_value = {"plex_pass": True, "version": "1.43.0"}
     cfg = server_config("plex", ServerType.PLEX, markers=_plex_markers(enabled=True))

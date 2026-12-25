@@ -100,7 +100,7 @@ class TestBundleParts:
             '<MediaContainer><MediaPart hash="h1" file="/a/b.mkv" size="123"/><MediaPart hash="h2" file="/a/c.mkv"/></MediaContainer>'
         )
         server = PlexServer.__new__(PlexServer)
-        server._connect = MagicMock(return_value=MagicMock(query=MagicMock(return_value=xml)))
+        server.connect = MagicMock(return_value=MagicMock(query=MagicMock(return_value=xml)))
         assert server.get_bundle_parts("/library/metadata/7") == [("h1", "/a/b.mkv", 123), ("h2", "/a/c.mkv", -1)]
         assert server.get_bundle_metadata("7") == [("h1", "/a/b.mkv"), ("h2", "/a/c.mkv")]
 
@@ -156,7 +156,7 @@ def _plex_with_database(
     server = PlexServer(cfg)
     tree = ET.fromstring(f'<MediaContainer><MediaPart hash="{TREE_HASH}" file="/t/x.mkv" size="5"/></MediaContainer>')
     query = MagicMock(return_value=tree)
-    server._connect = MagicMock(return_value=MagicMock(query=query))
+    server.connect = MagicMock(return_value=MagicMock(query=query))
     return server, query
 
 
@@ -258,7 +258,7 @@ class TestBundlePartsFromPlexDatabase:
             result["parts"] = server.get_bundle_parts("7", quiet=True)
             result["took"] = real_time.monotonic() - started
 
-        with holder._database(read_only=False, deadline=real_time.monotonic() + 5):  # a marker write holds it
+        with holder.database(read_only=False, deadline=real_time.monotonic() + 5):  # a marker write holds it
             worker = threading.Thread(target=look_up)
             worker.start()
             worker.join(5)
