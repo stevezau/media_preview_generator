@@ -1079,7 +1079,7 @@ class TestLockDomain:
         _folder, db = self._db(tmp_path)
         checker = (
             "import fcntl, os, sys\n"
-            "from media_preview_generator.markers.publishers.plex_db import _flock_request, _flock_type\n"
+            "from media_preview_generator.plex_db.locks import _flock_request, _flock_type\n"
             "fd = os.open(sys.argv[1], os.O_RDONLY)\n"
             "req = _flock_request(fcntl.F_WRLCK, 128, 1)\n"
             "print(_flock_type(fcntl.fcntl(fd, fcntl.F_GETLK, req)) != fcntl.F_UNLCK)\n"
