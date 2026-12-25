@@ -292,6 +292,19 @@ class TestRouting:
         assert env.backends() == [("cpu", "cpu", False)], why
         assert "Credit text detection on cuda:0: CPU (Vulkan reports no hardware GPU)" in loguru_caplog.text
 
+    @pytest.mark.parametrize(("gpu", "device", "kept"), [("NVIDIA", "cuda:0", False), ("INTEL", "cuda:0", True)])
+    def test_an_nvidia_helper_on_the_cpu_without_an_address_is_tried_again(self, envs, monkeypatch, gpu, device, kept):
+        # One failed nvidia-smi read: with several display devices the helper can't choose one, which says nothing
+        # about the card. Another vendor's address comes from sysfs, and its CPU answer stands.
+        env = envs(modes={"webgpu": ["software-adapter", "ok"]})
+        monkeypatch.setattr(th, "worker_pci_bus_id", lambda gpu, path: None)
+        assert env.pool.detect_boxes(PLANES, gpu=gpu, gpu_device_path=device) == ANSWER
+        env.pool._gpus[device].retry_at = 0.0  # the back-off is over
+
+        assert env.pool.detect_boxes(PLANES, gpu=gpu, gpu_device_path=device) == ANSWER
+
+        assert env.pool.backend_of(gpu, device) == ("cpu" if kept else "webgpu")
+
     def test_the_verdict_line_names_the_pin_even_when_there_is_no_address(self, envs, monkeypatch, loguru_caplog):
         env = envs()
         monkeypatch.setattr(th, "worker_pci_bus_id", lambda gpu, path: None)

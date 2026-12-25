@@ -995,7 +995,7 @@ class TextDetectorPool:
                             key,
                             planes,
                             lambda: self._gpu_spec(key, gpu, gpu_device_path),
-                            accept=lambda ready, spec: self._accept_gpu_helper(key, ready, spec.pci_bus_id),
+                            accept=lambda ready, spec: self._accept_gpu_helper(key, ready, gpu, spec.pci_bus_id),
                             read=read,
                         )
                     except HelperError as exc:
@@ -1126,12 +1126,13 @@ class TextDetectorPool:
             state = self._gpus.setdefault(key, _GpuState())
             return state.cpu_reason or "its GPU can't run text detection"
 
-    def _accept_gpu_helper(self, key: str, ready: dict[str, Any], pci_bus_id: str | None) -> bool:
+    def _accept_gpu_helper(self, key: str, ready: dict[str, Any], gpu: str | None, pci_bus_id: str | None) -> bool:
         """Whether a GPU helper that just came up serves this device; logs and keeps the device's verdict.
 
         Args:
             key: The device key.
             ready: The helper's ready line.
+            gpu: The worker's GPU type.
             pci_bus_id: The address the helper was told to pin to. Nothing can confirm from here that Dawn honoured
                 it, so it goes in the log: two devices reporting the same address is the symptom of a wrong-card
                 landing, and one grep finds it.
@@ -1142,8 +1143,9 @@ class TextDetectorPool:
 
         Raises:
             HelperError: It came up on the CPU for a reason that isn't a verdict on the GPU: its WebGPU session failed,
-                or a device that has served from the GPU came back without it (a driver reset). That is a failure of
-                this attempt, and the GPU is tried again later.
+                a device that has served from the GPU came back without it (a driver reset), or an NVIDIA card's
+                address wasn't known (nvidia-smi gave none), so the helper may have had nothing to choose it by. That
+                is a failure of this attempt, and the GPU is tried again later.
         """
         backend = ready["backend"]
         reason = ready.get("reason") or "no reason given"
@@ -1169,6 +1171,11 @@ class TextDetectorPool:
             raise HelperStartError(f"it came up on the CPU: {reason}", plain="couldn't start its GPU session")
         # Only a self-test that found other boxes than the CPU's comes back with its results and the CPU.
         selftest = ready.get("selftest")
+        if gpu == "NVIDIA" and pci_bus_id is None and selftest is None:
+            raise HelperStartError(
+                f"it came up on the CPU without an address from nvidia-smi: {reason}",
+                plain="couldn't be identified by nvidia-smi",
+            )
         self._use_cpu(key, reason, boxes_differ=selftest is not None, selftest=selftest)
         if selftest is not None:
             self._log_bug_report_details(key, pci=pci_bus_id, selftest=selftest)

@@ -68,6 +68,21 @@ class TestWorkerPci:
             assert devices.worker_pci_bus_id("NVIDIA", "cuda:0") is None
 
     @pytest.mark.parametrize(
+        ("failure", "why"),
+        [
+            ({"side_effect": FileNotFoundError("nvidia-smi")}, "it isn't installed"),
+            ({"side_effect": PermissionError("not allowed")}, "it couldn't be run: not allowed"),
+            ({"side_effect": subprocess.TimeoutExpired("nvidia-smi", 5)}, "it didn't answer in 5 s"),
+            ({"return_value": SimpleNamespace(returncode=9, stdout="")}, "it exited with code 9"),
+        ],
+        ids=["missing", "not-runnable", "timed-out", "exited-non-zero"],
+    )
+    def test_a_failed_read_says_why(self, failure, why, loguru_caplog):
+        with patch.object(devices.subprocess, "run", **failure):
+            assert devices.nvidia_pci_bus_ids() == {}
+        assert f"Couldn't read the NVIDIA GPUs' addresses from nvidia-smi: {why}" in loguru_caplog.text
+
+    @pytest.mark.parametrize(
         "failure",
         [
             {"side_effect": subprocess.TimeoutExpired("nvidia-smi", 5)},

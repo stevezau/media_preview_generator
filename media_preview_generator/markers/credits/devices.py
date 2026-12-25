@@ -10,6 +10,8 @@ import subprocess
 import threading
 from collections.abc import Mapping, Sequence
 
+from loguru import logger
+
 _PCI_RE = re.compile(r"^(?:([0-9a-fA-F]{1,8}):)?([0-9a-fA-F]{2}):([0-9a-fA-F]{2})\.([0-7])$")
 # The metadata key onnxruntime-ep-webgpu 0.3.0 puts a device's PCI address under (measured).
 PCI_METADATA_KEYS: tuple[str, ...] = ("pci_bus_id",)
@@ -154,6 +156,10 @@ def forget_nvidia_pci_bus_ids() -> None:
 
 
 def _read_nvidia_pci_bus_ids() -> dict[str, str]:
+    def failed(why: str) -> dict[str, str]:
+        logger.info("Couldn't read the NVIDIA GPUs' addresses from nvidia-smi: {}", why)
+        return {}
+
     try:
         proc = subprocess.run(
             ["nvidia-smi", "--query-gpu=index,pci.bus_id", "--format=csv,noheader"],
@@ -161,10 +167,14 @@ def _read_nvidia_pci_bus_ids() -> dict[str, str]:
             text=True,
             timeout=5,
         )
-    except (OSError, subprocess.TimeoutExpired):
-        return {}
+    except FileNotFoundError:
+        return failed("it isn't installed")
+    except OSError as exc:
+        return failed(f"it couldn't be run: {exc}")
+    except subprocess.TimeoutExpired:
+        return failed("it didn't answer in 5 s")
     if proc.returncode != 0:
-        return {}
+        return failed(f"it exited with code {proc.returncode}")
     found: dict[str, str] = {}
     for line in proc.stdout.splitlines():
         parts = [part.strip() for part in line.split(",")]
