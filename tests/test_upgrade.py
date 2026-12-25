@@ -4157,6 +4157,48 @@ class TestInterruptedUpgrade:
         assert notice["backup"] in body and notice["earlier_backup"] in body
 
 
+class TestV26SignedInPlexToken:
+    """A Plex server that Setup's sign-in saved without its token gets the flat ``plex_token``."""
+
+    @staticmethod
+    def _plex(**extra):
+        return {"id": "p", "type": "plex", "url": "http://p:32400", "auth": {}, **extra}
+
+    def _run(self, settings_manager, servers, **flat):
+        from media_preview_generator.upgrade import _migrate_to_v26
+
+        settings_manager.apply_changes(updates={"media_servers": servers, **flat})
+        _migrate_to_v26(settings_manager)
+        return settings_manager.get("media_servers")
+
+    @pytest.mark.parametrize("flat_url", [{}, {"plex_url": "http://p:32400/"}], ids=["no-address", "same-address"])
+    def test_the_entry_gets_the_token(self, settings_manager, flat_url):
+        (server,) = self._run(settings_manager, [self._plex()], plex_token="abc", **flat_url)
+
+        assert server["auth"] == {"method": "token", "token": "abc"}
+
+    @pytest.mark.parametrize(
+        ("entry", "flat"),
+        [
+            ({"auth": {"token": "own"}}, {"plex_token": "abc"}),
+            ({}, {"plex_token": "abc", "plex_url": "http://other:32400"}),
+            ({"url": ""}, {"plex_token": "abc"}),
+            ({"type": "emby"}, {"plex_token": "abc"}),
+            ({}, {}),
+        ],
+        ids=["has-a-token", "another-address", "no-url", "not-plex", "no-flat-token"],
+    )
+    def test_nothing_is_copied(self, settings_manager, entry, flat):
+        before = self._plex(**entry)
+
+        (server,) = self._run(settings_manager, [dict(before)], **flat)
+
+        assert server == before
+
+    def test_no_entry_is_created(self, settings_manager):
+        assert self._run(settings_manager, [], plex_token="abc") == []
+
+
 class TestWrongTypedSettings:
     """A settings.json edited by hand must not stop the app from starting."""
 
