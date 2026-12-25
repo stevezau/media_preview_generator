@@ -375,12 +375,12 @@ class TestBifInfoEndpoint:
 
     def test_media_file_path_gets_helpful_message(self, client):
         """A media file's path in place of a .bif gets an error that points to the search box."""
-        from media_preview_generator.web.routes.api_bif import _MEDIA_FILE_EXTS
+        from media_preview_generator.utils import VIDEO_EXTENSIONS
 
-        # Drive the loop from the constant so adding/removing an extension
+        # Drive the loop from the app's one list so adding/removing an extension
         # is automatically covered without hand-maintaining the test list.
         # Mixed-case `.MP4` separately verifies the helper's .lower() pass.
-        cases = list(_MEDIA_FILE_EXTS) + [".MP4"]
+        cases = sorted(VIDEO_EXTENSIONS) + [".MP4"]
         for ext in cases:
             resp = client.get(
                 f"/api/bif/info?path=/data/movies/Foo{ext}",

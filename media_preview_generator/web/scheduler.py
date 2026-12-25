@@ -27,7 +27,6 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from loguru import logger
 
-from ..quiet_hours import DAYS
 from .builtin_jobs import CHECK_SERVERS_ID, LIBRARY_HEALTH_ID, load_builtin_jobs, parse_time
 
 
@@ -71,9 +70,6 @@ _QUIET_HOURS_RECHECK = "__qh_recheck"
 _LIBRARY_HEALTH_NIGHTLY = "__library_health_nightly"
 _MARKERS_CHECK_SERVERS_DAILY = "__markers_check_servers_daily"
 _PLEX_HELD_REREADS = "__plex_held_rereads"
-
-# The name the Pause schedule routes import.
-_QUIET_HOURS_DAYS = DAYS
 
 
 def _saved_stop_hm(schedule: dict) -> tuple[int, int] | None:
@@ -591,7 +587,7 @@ def _start_scheduled_intro_credits_job(
             from ..markers.triggers import create_intro_credits_job
             from ..servers.registry import UnsupportedServerTypeError, server_config_from_dict
             from .jobs import PRIORITY_LOW, parse_priority
-            from .settings_manager import get_settings_manager
+            from .settings_manager import saved_server
 
             unfinished = _unfinished_schedule_job(schedule_id, JOB_KIND_INTRO_CREDITS)
             if unfinished is not None:
@@ -615,14 +611,7 @@ def _start_scheduled_intro_credits_job(
             if library_ids and not server_id:
                 return False
             if server_id:
-                entry = next(
-                    (
-                        e
-                        for e in get_settings_manager().get("media_servers") or []
-                        if isinstance(e, dict) and e.get("id") == server_id
-                    ),
-                    None,
-                )
+                entry = saved_server(server_id)
                 try:
                     cfg = server_config_from_dict(entry) if entry is not None else None
                 except UnsupportedServerTypeError:

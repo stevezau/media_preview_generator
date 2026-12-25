@@ -108,6 +108,19 @@ def test_a_search_the_server_fails_is_a_502(configure, get, monkeypatch, server_
     assert resp.get_json() == {"error": "search failed: connection refused", "results": []}
 
 
+def test_a_failed_search_answers_without_the_token_in_the_librarys_message(configure, get, monkeypatch):
+    configure("emby", {})
+
+    def refuse(self, query, limit):
+        raise ConnectionError("GET http://emby:8096/Items?api_key=s3cr3t-token failed")
+
+    monkeypatch.setattr(EmbyServer, "search_items", refuse)
+
+    resp = get("/api/bif/servers/server-1/search", q="film")
+
+    assert "s3cr3t-token" not in resp.get_json()["error"]
+
+
 @pytest.fixture
 def sheets(configure, films) -> Path:
     """Jellyfin's trickplay folder of a film: two sheets of 2x2 thumbnails, the second with one thumbnail."""

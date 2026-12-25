@@ -27,7 +27,7 @@ from ..utils import sanitize_path
 from .auth import api_token_required, tokens_match, validate_token
 from .job_start import fail_unstarted_job
 from .jobs import Job, JobStatus, get_job_manager, incoming_job_priority
-from .settings_manager import ServerLabels, get_settings_manager, saved_server_labels
+from .settings_manager import ServerLabels, get_settings_manager, saved_server, saved_server_labels
 
 webhooks_bp = Blueprint("webhooks_bp", __name__, url_prefix="/api/webhooks")
 
@@ -195,7 +195,7 @@ def _authenticate_webhook(f):
 
         if not candidates:
             logger.warning(
-                "Webhook from {} rejected: no authentication token in the request (URL={}, method={}). "
+                "Webhook from {} rejected: no webhook secret or access token in the request (URL={}, method={}). "
                 "Add the webhook secret as either an Authorization Bearer header, an X-Auth-Token header, "
                 "or a ?token= query parameter. Plex's webhook UI doesn't allow headers, so use the "
                 "?token= form for Plex.",
@@ -303,8 +303,7 @@ def record_server_contact(server_id: str | None, outcome: str, detail: str) -> N
     """
     if not server_id:
         return
-    servers = get_settings_manager().get("media_servers") or []
-    if not any(isinstance(s, dict) and s.get("id") == server_id for s in servers):
+    if saved_server(server_id) is None:
         return
     with _server_contact_lock:
         _server_contact.setdefault(server_id, {})[outcome] = {
@@ -2361,12 +2360,9 @@ def plex_webhook():
     else (media.play, media.rate, library.on.deck, etc.) is acknowledged
     with 200 so Plex doesn't retry.
 
-    The endpoint also accepts two synthetic events used by the UI:
-
-    * ``test.ping`` — sent by the "Test reachability" button.  Returns
-      success without resolving paths or scheduling work, and records a
-      "test" history entry so the user can see it landed.
-    * ``library.new`` payloads with no Metadata are treated as malformed.
+    A ``test.ping`` event, sent by hand, returns success without resolving paths or scheduling work, and records a
+    "test" history entry so the user can see it landed. ``library.new`` payloads with no Metadata are treated as
+    malformed.
     """
     data, parse_error = _extract_plex_payload(request)
     if data is None:

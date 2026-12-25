@@ -867,10 +867,8 @@ def create_app(config_dir: str | None = None) -> Flask:
     # Set up scheduled job callback (uses module-level function for pickling)
     schedule_manager.set_run_job_callback(run_scheduled_job)
 
-    # Apply multi-window quiet-hours config (registers per-
-    # window pause+resume crons that flip processing_paused) and gate
-    # startup so a restart that lands inside any active window is paused
-    # immediately, not silently active until the next boundary cron fires.
+    # Applied before start-up goes on, so a restart inside a Pause window is paused at once instead of running until
+    # the schedule's next check.
     try:
         # Applying settings recomputes only quiet-hours ownership, preserving
         # an independent manual hold and correcting missed boundaries.

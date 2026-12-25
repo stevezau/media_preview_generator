@@ -4,13 +4,6 @@ Hosts the three ``/settings/plex_webhook/*`` endpoints used by the
 Plex Direct Webhook panel to register, unregister and check the inbound
 webhook URL on plex.tv.
 
-Split out of ``api_settings.py`` because Plex-account-side webhook
-registration is a self-contained concern (its own helper cluster, its
-own ``plex_webhook_registration`` collaborator, its own per-server token
-resolver) and was 380+ LOC sitting in the middle of the generic
-settings file. Moving it into its own module makes the settings file
-focus on app settings instead of vendor-account state.
-
 The actual *receiving* end of the webhook (POST handlers that consume
 the events Plex fires) lives in :mod:`media_preview_generator.web.webhooks`
 and :mod:`media_preview_generator.web.webhook_router` — this module only

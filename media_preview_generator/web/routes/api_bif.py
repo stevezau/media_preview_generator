@@ -13,6 +13,7 @@ from loguru import logger
 from ...config import resolve_frame_interval
 from ...output.plex_bundle import PlexBundleAdapter
 from ...servers import ServerConfig, ServerRegistry, ServerType
+from ...utils import VIDEO_EXTENSIONS, redact_secrets
 from ..auth import api_token_required
 from . import api
 from ._helpers import PLEX_NOT_CONFIGURED, SERVER_CLIENT_FAILED, SERVER_NOT_FOUND, limiter
@@ -22,31 +23,15 @@ _MAX_SEARCH_RESULTS = 15
 
 _SEASON_EP_RE = re.compile(r"\bS(\d{1,2})(?:E(\d{1,3}))?\b", re.IGNORECASE)
 
-_MEDIA_FILE_EXTS = (
-    ".mkv",
-    ".mp4",
-    ".m4v",
-    ".avi",
-    ".mov",
-    ".mpg",
-    ".mpeg",
-    ".webm",
-    ".ts",
-    ".wmv",
-    ".flv",
-)
-
 
 def _rejection_error(user_path: str) -> str:
     """Pick a helpful 400 message when ``_validate_bif_path`` rejects input.
 
-    The path input on the Preview Inspector accepts ``.bif`` paths only —
-    issue #231 surfaced users pasting the source ``.mkv`` path expecting a
-    lookup. Detect common video extensions and steer them to the search
-    box instead of the generic "invalid path" string.
+    The path input on the Preview Inspector accepts ``.bif`` paths only, and people paste the video's path
+    expecting a lookup: a video extension steers them to the search box instead of the generic "invalid path".
     """
     cleaned = (user_path or "").strip()
-    if cleaned.lower().endswith(_MEDIA_FILE_EXTS):
+    if os.path.splitext(cleaned)[1].lower() in VIDEO_EXTENSIONS:
         return (
             "That looks like a media file path. Paste the .bif path, or use the search box above to find it by title."
         )
@@ -159,10 +144,8 @@ def _resolve_bif_for_item(
         Critical for the per-search-result loop in
         ``_resolve_previews_for_item``: a single malformed ``/tree``
         response must not poison the whole search (~15 invocations per
-        search). Pre-fix only ``RequestException`` was caught, so a
-        single ``ET.ParseError`` or ``OSError`` would propagate out
-        and the search route's top-level catch-all would turn the
-        whole search into the empty-fallback path.
+        search), so ``ET.ParseError`` and ``OSError`` are caught here
+        as well as ``RequestException``.
     """
     bif_path = ""
     bif_exists = False
@@ -234,10 +217,8 @@ def _resolve_bif_for_item_all_parts(
 
     Returns ``[]`` on any caught failure (network, ParseError, OSError),
     same swallow-and-degrade behaviour as the single-part helper — see
-    its docstring for why. The multi-version reporter on issue #231 hit
-    the "only one row" symptom because the original helper used ``break``;
-    this function does not, and Preview Inspector fans the results into
-    one search row per part.
+    its docstring for why. Preview Inspector fans the results into one
+    search row per part, so a second version of a title isn't hidden.
     """
     parts: list[dict] = []
 
@@ -445,7 +426,7 @@ def bif_search() -> Any:
             type(e).__name__,
             e,
         )
-        return jsonify({"error": f"Couldn't search Plex: {e}", "results": []}), 502
+        return jsonify({"error": redact_secrets(f"Couldn't search Plex: {e}"), "results": []}), 502
 
     results: list[dict] = []
     seen_keys: set[str] = set()
@@ -618,7 +599,7 @@ def bif_servers_search(server_id: str):
         media_file, preview_path, preview_kind, preview_exists}]}``
         where ``preview_kind`` is one of ``"bif"`` or ``"trickplay"``.
     """
-    from ..settings_manager import get_settings_manager
+    from ..settings_manager import get_settings_manager, saved_server
 
     query = (request.args.get("q") or "").strip()
     if len(query) < 2:
@@ -629,8 +610,7 @@ def bif_servers_search(server_id: str):
     if not isinstance(raw_servers, list):
         raw_servers = []
 
-    target = next((s for s in raw_servers if isinstance(s, dict) and s.get("id") == server_id), None)
-    if target is None:
+    if saved_server(server_id) is None:
         return jsonify({"error": SERVER_NOT_FOUND, "results": []}), 404
 
     registry = ServerRegistry.from_settings(raw_servers)
@@ -642,22 +622,18 @@ def bif_servers_search(server_id: str):
     results: list[dict] = []
     try:
         # Use the vendor's native search API via MediaServer.search_items.
-        # Pre-fix this loop walked every library and every item client-side
-        # (13.6s for a single-word query against a 119k-item Plex
-        # install). Each vendor adapter overrides search_items to use its
-        # own server-side index — Plex /hubs/search via library.search(),
-        # Emby/Jellyfin /Items?searchTerm=…
+        # Each vendor adapter overrides search_items to use its server's
+        # own index (Plex /hubs/search, Emby/Jellyfin /Items?searchTerm=):
+        # walking every item here takes seconds on a large library.
         #
         # The vendor search API doesn't know which libraries the user
         # has disabled in this app's settings, so post-filter the hits
         # to drop results from libraries the user explicitly turned off.
         #
         # Filter strategy: REMOTE_PATH prefix first, then library_id as
-        # a fallback. Pre-fix this matched only on item.library_id, but
-        # Emby/Jellyfin search responses carry the season/show ParentId
-        # (not the library's VirtualFolder ItemId) on episode rows, so
-        # the filter dropped every legitimate episode result. Path-
-        # prefix matching against each library's ``remote_paths`` is
+        # a fallback. library_id alone won't do: Emby/Jellyfin search
+        # responses carry the season/show ParentId (not the library's
+        # VirtualFolder ItemId) on episode rows. Path-prefix matching against each library's ``remote_paths`` is
         # what ingestion uses for the same purpose and works for every
         # vendor whose libraries have remote_paths configured.
         #
@@ -712,7 +688,7 @@ def bif_servers_search(server_id: str):
             type(exc).__name__,
             exc,
         )
-        return jsonify({"error": f"search failed: {exc}", "results": []}), 502
+        return jsonify({"error": redact_secrets(f"search failed: {exc}"), "results": []}), 502
 
     return jsonify(
         {
@@ -729,10 +705,7 @@ def _resolve_previews_for_item(item, server_cfg) -> list[dict]:
     Returns a list because a single Plex item can have multiple MediaParts
     (e.g. a 4K + 1080p version of the same movie), each with its own
     bundle hash, BIF path and file. Emby / Jellyfin / unknown branches
-    return a one-element list so the caller can iterate uniformly. See
-    issue #231: pre-fix Preview Inspector collapsed all versions into the
-    single "first MediaPart" row, which made multi-version libraries
-    appear broken even when both BIFs existed on disk.
+    return a one-element list so the caller can iterate uniformly.
     """
     from ...output.emby_sidecar import EmbyBifAdapter
     from ...output.jellyfin_trickplay import JellyfinTrickplayAdapter
@@ -752,8 +725,7 @@ def _resolve_previews_for_item(item, server_cfg) -> list[dict]:
     # Episode-vs-movie classification: the MediaItem dataclass has no
     # explicit ``kind`` field, so fall back to a title-shape check. Match on
     # the actual SxxEyy/SxxEyyy pattern rather than "any S and E in the
-    # title", which previously misclassified e.g. "Star Wars Episode IV"
-    # as an episode.
+    # title", which would take e.g. "Star Wars Episode IV" for an episode.
     looks_like_episode = bool(_SEASON_EP_RE.search(item.title or ""))
     base = {
         "title": item.title,
@@ -767,7 +739,7 @@ def _resolve_previews_for_item(item, server_cfg) -> list[dict]:
         # Plex's bundle-hash → BIF path lookup needs a per-item /tree call.
         # Each MediaPart in the response is a distinct version (4K, 1080p,
         # etc.) with its own hash and file. Fanning out into one row per
-        # part is what fixes the "only shows one version" half of #231.
+        # part shows every version.
         import requests as _req
 
         plex_url = server_cfg.url or ""
@@ -900,15 +872,14 @@ def trickplay_info():
     is enough for the viewer to render any frame.
     """
 
-    from ..settings_manager import get_settings_manager
+    from ..settings_manager import get_settings_manager, saved_server
 
     server_id = request.args.get("server_id", "")
     path = request.args.get("path", "")
 
     settings = get_settings_manager()
     raw_servers = settings.get("media_servers") or []
-    target = next((s for s in raw_servers if isinstance(s, dict) and s.get("id") == server_id), None)
-    if target is None:
+    if saved_server(server_id) is None:
         return jsonify({"error": SERVER_NOT_FOUND}), 404
 
     registry = ServerRegistry.from_settings(raw_servers)
