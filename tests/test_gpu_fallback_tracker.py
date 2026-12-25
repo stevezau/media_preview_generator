@@ -123,7 +123,7 @@ def _run_preview(worker: Worker, process_fn, cancel_check=None) -> None:
 
 
 def _run_custom(worker: Worker, process_fn, cancel_check=None) -> None:
-    with patch("media_preview_generator.jobs.worker._notify_file_result"):
+    with patch("media_preview_generator.jobs.worker.notify_file_result"):
         worker.assign_task(
             ProcessableItem(canonical_path="/m/t.mkv", server_id="s1", title="t"),
             MagicMock(cpu_threads=0),

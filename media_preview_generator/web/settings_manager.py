@@ -209,9 +209,9 @@ class SettingsManager:
                 "Nodes page.",
                 ", ".join(unmapped),
             )
-        from ..upgrade import _CURRENT_SCHEMA_VERSION
+        from ..upgrade import CURRENT_SCHEMA_VERSION
 
-        if self._settings.get("_schema_version") != _CURRENT_SCHEMA_VERSION:
+        if self._settings.get("_schema_version") != CURRENT_SCHEMA_VERSION:
             return
         try:
             self._save()
@@ -633,9 +633,9 @@ class SettingsManager:
     @property
     def thumbnail_interval(self) -> int:
         """Seconds between thumbnail captures, by the rule that labels and extracts previews."""
-        from ..config import DEFAULT_FRAME_INTERVAL, _global_frame_interval
+        from ..config import DEFAULT_FRAME_INTERVAL, global_frame_interval
 
-        interval = _global_frame_interval(self.get)
+        interval = global_frame_interval(self.get)
         return interval if interval > 0 else DEFAULT_FRAME_INTERVAL
 
     @property
@@ -994,7 +994,7 @@ def peek_settings_manager() -> "SettingsManager | None":
 
     Returns ``None`` if the singleton hasn't been constructed yet. Callers
     invoked from inside ``SettingsManager.__init__`` (most importantly
-    :func:`media_preview_generator.utils._backup_retention`, reached via
+    :func:`media_preview_generator.utils.backup_retention`, reached via
     ``_load`` → ``_repair_hand_written_nodes`` → ``_save``)
     cannot use :func:`get_settings_manager`: the outer caller holds the
     non-reentrant ``_settings_lock`` and re-acquiring would deadlock the

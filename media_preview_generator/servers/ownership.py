@@ -67,7 +67,7 @@ def _normalize(path: str) -> str:
     with prefix ``F:\\``. Linux's path comparison treats ``\\`` as just
     another character, so without this, no Windows-host mapping ever
     matches. Mirrors the same conversion in
-    :func:`config.paths._normalize_prefix`.
+    :func:`config.paths.normalize_prefix`.
 
     Also Unicode-NFC normalises so a Japanese folder like ``メディア``
     typed by the user (NFC) matches the same name read off an HFS+ source

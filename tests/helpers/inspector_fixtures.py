@@ -17,7 +17,7 @@ import pytest
 from media_preview_generator.inspector import lookups
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web.settings_manager import get_settings_manager
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
 TOKEN = "test-token-12345678"
 EMBY_KEY = "emby-key-SECRET-4242"
@@ -105,7 +105,7 @@ def emby_entry(media) -> dict:
 def native_fixture(app, media, film, monkeypatch):
     from media_preview_generator.web.routes import api_inspector
 
-    monkeypatch.setattr(api_inspector, "_get_plex_config_folder", lambda: "")
+    monkeypatch.setattr(api_inspector, "get_plex_config_folder", lambda: "")
     # The voice rows make their own Plex lookups (tests/voice/test_inspector.py); these tests count loudness's.
     monkeypatch.setattr("media_preview_generator.inspector.voice.file_voice", lambda *args, **kwargs: [])
     remote = "/plex/movies/" + os.path.relpath(film, media / "movies")

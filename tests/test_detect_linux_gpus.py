@@ -39,18 +39,18 @@ def host(monkeypatch):
         state.tested.append(device)
         return device in state.works
 
-    monkeypatch.setattr(detect, "_get_gpu_devices", lambda: state.cards)
-    monkeypatch.setattr(detect, "_scan_dev_dri_render_devices", lambda: [])
-    monkeypatch.setattr(detect, "_enumerate_nvidia_gpus_via_smi", lambda: state.smi)
+    monkeypatch.setattr(detect, "get_gpu_devices", lambda: state.cards)
+    monkeypatch.setattr(detect, "scan_dev_dri_render_devices", lambda: [])
+    monkeypatch.setattr(detect, "enumerate_nvidia_gpus_via_smi", lambda: state.smi)
     monkeypatch.setattr(
         detect,
-        "_detect_nvidia_via_nvidia_smi",
+        "detect_nvidia_via_nvidia_smi",
         lambda: "NVIDIA" if state.smi or state.smi_confirms_later else "UNKNOWN",
     )
-    monkeypatch.setattr(detect, "_is_hwaccel_available", lambda hwaccel: hwaccel in state.hwaccels)
-    monkeypatch.setattr(detect, "_is_wsl2", lambda: state.wsl2)
+    monkeypatch.setattr(detect, "is_hwaccel_available", lambda hwaccel: hwaccel in state.hwaccels)
+    monkeypatch.setattr(detect, "is_wsl2", lambda: state.wsl2)
     monkeypatch.setattr(detect, "_test_hwaccel_functionality", decode_test)
-    monkeypatch.setattr(detect, "_get_gpu_vendor_from_driver", lambda driver: DRIVER_VENDOR_MAP.get(driver, "UNKNOWN"))
+    monkeypatch.setattr(detect, "get_gpu_vendor_from_driver", lambda driver: DRIVER_VENDOR_MAP.get(driver, "UNKNOWN"))
     monkeypatch.setattr(detect, "get_gpu_name", lambda vendor, device: f"{vendor} on {device}")
     monkeypatch.setattr(detect, "nvidia_gpu_without_driver", lambda: False)
     return state
@@ -192,9 +192,9 @@ def test_a_render_node_the_app_may_not_open_is_listed_as_failed(host, tmp_path, 
     (tmp_path / "renderD128").touch()
     node = str(tmp_path / "renderD128")
     monkeypatch.setattr(enumeration, "_DEV_DRI", str(tmp_path))
-    monkeypatch.setattr(detect, "_scan_dev_dri_render_devices", enumeration._scan_dev_dri_render_devices)
+    monkeypatch.setattr(detect, "scan_dev_dri_render_devices", enumeration.scan_dev_dri_render_devices)
     monkeypatch.setattr(detect, "_test_hwaccel_functionality", REAL_DECODE_TEST)
-    monkeypatch.setattr(detect, "_detect_gpu_type_from_lspci", lambda: "INTEL")
+    monkeypatch.setattr(detect, "detect_gpu_type_from_lspci", lambda: "INTEL")
     monkeypatch.setattr(detect.os, "access", lambda *_: False)
 
     ((vendor, device, info),) = detect._detect_linux_gpus()
@@ -206,7 +206,7 @@ def test_a_render_node_the_app_may_not_open_is_listed_as_failed(host, tmp_path, 
 def test_the_completion_line_counts_only_working_gpus(monkeypatch, loguru_caplog):
     gpus = [("APPLE", "videotoolbox", {}), ("INTEL", NODE, {"status": "failed"}), ("AMD", NODE, {"status": "ok"})]
     monkeypatch.setattr(detect.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(detect, "_log_system_info", lambda: None)
+    monkeypatch.setattr(detect, "log_system_info", lambda: None)
     monkeypatch.setattr(detect, "_detect_linux_gpus", lambda: gpus)
     loguru_caplog.set_level("DEBUG")
 

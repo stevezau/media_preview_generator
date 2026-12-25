@@ -49,9 +49,9 @@ def ffmpeg(monkeypatch):
     fake = FakeFFmpeg()
     monkeypatch.setattr(bounded_process, "run_bounded", fake)
     for finder in (
-        "_find_nvidia_icd_json",
-        "_find_nvidia_egl_vendor_json",
-        "_find_libegl_nvidia",
+        "find_nvidia_icd_json",
+        "find_nvidia_egl_vendor_json",
+        "find_libegl_nvidia",
         "_find_libglx_nvidia",
     ):
         monkeypatch.setattr(vp, finder, lambda: None)
@@ -184,7 +184,7 @@ class TestRetries:
 
     def test_an_nvidia_retry_that_works_beats_a_first_probe_that_timed_out(self, ffmpeg, monkeypatch):
         nvidia = "NVIDIA GeForce RTX 3060 (discrete) (0x2503)"
-        monkeypatch.setattr(vp, "_find_nvidia_egl_vendor_json", lambda: "/x/10_nvidia.json")
+        monkeypatch.setattr(vp, "find_nvidia_egl_vendor_json", lambda: "/x/10_nvidia.json")
 
         def run(env=None):
             if env is None:
@@ -202,7 +202,7 @@ class TestRetries:
     def test_an_nvidia_retry_that_timed_out_is_no_answer_unless_other_hardware_works(
         self, ffmpeg, clock, monkeypatch, first, kept
     ):
-        monkeypatch.setattr(vp, "_find_nvidia_icd_json", lambda: "/x/nvidia_icd.json")
+        monkeypatch.setattr(vp, "find_nvidia_icd_json", lambda: "/x/nvidia_icd.json")
         calls = []
 
         def run(env=None):
@@ -306,21 +306,21 @@ def test_the_diagnostic_bundle_says_the_check_did_not_finish(ffmpeg):
 
 
 class TestOneOutcomePerProbe:
-    """The probe says once what it ended up with, after every retry (audit F0042)."""
+    """The probe says once what it ended up with, after every retry."""
 
     ICD = "/etc/vulkan/icd.d/nvidia_icd.json"
 
     @pytest.fixture
     def probe(self, monkeypatch):
         """Run the probe on a host with NVIDIA's driver file, every FFmpeg run selecting ``device``; the log lines."""
-        monkeypatch.setattr(vp, "_is_hwaccel_available", lambda _: True)
-        monkeypatch.setattr(vp, "_find_nvidia_egl_vendor_json", lambda: None)
-        monkeypatch.setattr(vp, "_find_libegl_nvidia", lambda: None)
+        monkeypatch.setattr(vp, "is_hwaccel_available", lambda _: True)
+        monkeypatch.setattr(vp, "find_nvidia_egl_vendor_json", lambda: None)
+        monkeypatch.setattr(vp, "find_libegl_nvidia", lambda: None)
         monkeypatch.setattr(vp, "dv5_no_vulkan_effect", lambda: "Effect.")
         monkeypatch.setattr(vp, "dv5_no_vulkan_fix", lambda: "")
 
         def run(device: str | None, *, icd: str | None = self.ICD):
-            monkeypatch.setattr(vp, "_find_nvidia_icd_json", lambda: icd)
+            monkeypatch.setattr(vp, "find_nvidia_icd_json", lambda: icd)
             monkeypatch.setattr(vp, "_run_vulkan_probe", lambda env=None: (device, "[Vulkan Loader] trace"))
             vp._reset_vulkan_device_cache()
             lines: list[tuple[str, str]] = []

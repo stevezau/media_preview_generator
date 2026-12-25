@@ -464,8 +464,9 @@ def test_periodic_policy_refresh_preserves_current_hardware_selection():
 
 def test_preview_continuation_uses_only_unfinished_descriptors_and_exact_accounting(tmp_path, monkeypatch):
     from media_preview_generator.jobs.dispatcher import reset_dispatcher
+    from media_preview_generator.jobs.file_results import set_file_result_callback
     from media_preview_generator.jobs.orchestrator import run_processing
-    from media_preview_generator.processing.generator import ProcessingResult, set_file_result_callback
+    from media_preview_generator.processing.generator import ProcessingResult
     from media_preview_generator.web import settings_manager
 
     # Real settings, registry construction, dispatcher, checker and file-result
@@ -613,7 +614,7 @@ def test_preview_continuation_preserves_follow_up_scope_with_two_owners(tmp_path
     settings.update({"media_servers": servers, "worker_groups": [one_device_group("cpu")]})
     monkeypatch.setattr(settings_manager, "_settings_manager", settings)
     manager = jobs.JobManager(config_dir=str(tmp_path))
-    monkeypatch.setattr(jobs, "_job_manager", manager)
+    monkeypatch.setattr(jobs, "job_manager", manager)
     # triggers binds get_job_manager when first imported, which another test can do while it is patched.
     monkeypatch.setattr(triggers, "get_job_manager", lambda: manager)
     # Keep the real persisted follow-up queued; its separate execution is not

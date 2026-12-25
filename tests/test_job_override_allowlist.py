@@ -66,7 +66,7 @@ def captured_run(tmp_path):
     with (
         patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=_capture),
         patch("media_preview_generator.config.load_config", return_value=config),
-        patch("media_preview_generator.processing.generator._verify_tmp_folder_health", return_value=(True, [])),
+        patch("media_preview_generator.processing.generator.verify_tmp_folder_health", return_value=(True, [])),
         patch("media_preview_generator.utils.setup_working_directory", return_value=str(tmp_path / "work")),
         patch("media_preview_generator.gpu.detect.detect_all_gpus", return_value=[]),
     ):
@@ -96,7 +96,7 @@ class TestCreateJobSavesOnlyAllowedKeys:
     )
     def test_saved_config_drops_disallowed_keys(self, app, key, value):
         """A caller can't swap credentials, mappings or binaries, or name files that skipped path validation."""
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async") as mock_start:
             resp = app.test_client().post(
                 "/api/jobs",
                 headers=_headers(),
@@ -115,7 +115,7 @@ class TestCreateJobSavesOnlyAllowedKeys:
 
     def test_saved_config_keeps_the_library_scope(self, app):
         """Revival, resume and Reprocess replay the saved config, so it must scope the run like the first start."""
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async") as mock_start:
             resp = app.test_client().post(
                 "/api/jobs", headers=_headers(), json={"library_ids": ["7"], "config": {"sort_by": "oldest"}}
             )
@@ -126,7 +126,7 @@ class TestCreateJobSavesOnlyAllowedKeys:
         assert saved["selected_library_ids"] == ["7"]
 
     def test_dropped_keys_are_logged(self, app, loguru_caplog):
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async"):
             app.test_client().post("/api/jobs", headers=_headers(), json={"config": MALICIOUS})
 
         warnings = "\n".join(r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING")
@@ -148,10 +148,10 @@ class TestEveryStartPathIgnoresDisallowedKeys:
 
     def test_first_start_ignores_disallowed_keys(self, app, captured_run):
         with app.app_context():
-            from media_preview_generator.web.routes.job_runner import _start_job_async
+            from media_preview_generator.web.routes.job_runner import start_job_async
 
             job = get_job_manager().create_job(library_name="Movies")
-            _start_job_async(job.id, dict(MALICIOUS))
+            start_job_async(job.id, dict(MALICIOUS))
 
         _assert_only_allowed_keys_applied(captured_run)
 

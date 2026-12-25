@@ -42,7 +42,7 @@ def _job(kind="previews", status=JobStatus.RUNNING, library_name="All Libraries"
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     manager = ScheduleManager(config_dir=str(tmp_path), run_job_callback=None)
-    monkeypatch.setattr("media_preview_generator.web.scheduler._schedule_manager", manager)
+    monkeypatch.setattr("media_preview_generator.web.scheduler.schedule_manager", manager)
     manager.start()
     jobs: list = []
     fake_jm = MagicMock()

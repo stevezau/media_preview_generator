@@ -92,7 +92,7 @@ def _get_ffmpeg_version() -> tuple[int, int, int] | None:
     return major, minor, patch
 
 
-def _check_ffmpeg_version() -> bool:
+def check_ffmpeg_version() -> bool:
     """Check if FFmpeg version meets minimum requirements.
 
     Returns:
@@ -141,7 +141,7 @@ def hwaccels_asked_once() -> Iterator[None]:
         _one_answer.active, _one_answer.hwaccels = False, None
 
 
-def _get_ffmpeg_hwaccels() -> list[str]:
+def get_ffmpeg_hwaccels() -> list[str]:
     """The hardware accelerators ``ffmpeg -hwaccels`` lists (e.g. ``["cuda", "vaapi", "vulkan"]``).
 
     Raises:
@@ -176,7 +176,7 @@ def _ask_ffmpeg_hwaccels() -> list[str]:
     return [line for line in lines if not line.startswith("Hardware acceleration methods:")]
 
 
-def _is_hwaccel_available(hwaccel: str) -> bool:
+def is_hwaccel_available(hwaccel: str) -> bool:
     """Check if a specific hardware acceleration is available.
 
     Args:
@@ -189,7 +189,7 @@ def _is_hwaccel_available(hwaccel: str) -> bool:
     Raises:
         FFmpegNoAnswerError: FFmpeg couldn't be asked.
     """
-    is_available = hwaccel in _get_ffmpeg_hwaccels()
+    is_available = hwaccel in get_ffmpeg_hwaccels()
 
     if is_available:
         logger.debug("✓ {} hardware acceleration is available", hwaccel)

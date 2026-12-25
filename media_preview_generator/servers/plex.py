@@ -197,10 +197,10 @@ def _search_in_pages(section: Any, retry: Callable[..., Any], search_kwargs: dic
 
 def _hit_locations(hit: Any) -> list[str]:
     """A search hit's file or folder paths; empty when they can't be read (plexapi may reload the item for them)."""
-    from ..plex_client import _extract_item_locations
+    from ..plex_client import extract_item_locations
 
     try:
-        return _extract_item_locations(hit)
+        return extract_item_locations(hit)
     except Exception as exc:
         logger.debug("Can't read a Plex search hit's locations: {}", exc)
         return []
@@ -274,11 +274,11 @@ def listing_row(item: Any, kind: str) -> ListingRow:
     ``locations`` has one entry per file: an item can hold several versions (1080p + 4K) or parts, and each gets its
     own preview.
     """
-    from ..plex_client import _build_episode_title, _extract_item_locations
+    from ..plex_client import build_episode_title, extract_item_locations
 
-    title = _build_episode_title(item) if kind == "episode" else str(getattr(item, "title", "") or "")
+    title = build_episode_title(item) if kind == "episode" else str(getattr(item, "title", "") or "")
     original_title = different_title(_listed_original_title(item), title) if kind == "movie" else None
-    return ListingRow(_plex_item_id(item), title, original_title, _extract_item_locations(item))
+    return ListingRow(_plex_item_id(item), title, original_title, extract_item_locations(item))
 
 
 def _part_files(item: Any) -> list[str]:
@@ -1526,7 +1526,7 @@ class PlexServer(MediaServer):
         Raises:
             Exception: Plex couldn't be reached, or refused.
         """
-        from ..plex_client import _build_episode_title
+        from ..plex_client import build_episode_title
 
         sq = SearchQuery.parse(query)
         if sq.is_empty:
@@ -1536,7 +1536,7 @@ class PlexServer(MediaServer):
         for hit in _search_hubs(self.connect(), sq, limit) or []:
             try:
                 kind = str(getattr(hit, "type", "") or getattr(hit, "METADATA_TYPE", "")).lower()
-                title = _build_episode_title(hit) if kind == "episode" else (getattr(hit, "title", "") or "")
+                title = build_episode_title(hit) if kind == "episode" else (getattr(hit, "title", "") or "")
                 candidates.append((title, kind, (kind, hit)))
             except Exception as exc:
                 logger.debug("Skipping Plex search hit due to projection error: {}", exc)
@@ -1552,7 +1552,7 @@ class PlexServer(MediaServer):
         Raises:
             Exception: Plex couldn't be reached, or refused.
         """
-        from ..plex_client import _build_episode_title, retry_plex_call
+        from ..plex_client import build_episode_title, retry_plex_call
 
         sq, ranked = self._ranked_hits(query, limit)
         items: list[MediaItem] = []
@@ -1563,7 +1563,7 @@ class PlexServer(MediaServer):
                 locations = _hit_locations(plex_obj)
                 if not locations:
                     return None
-                title = _build_episode_title(plex_obj) if kind == "episode" else (getattr(plex_obj, "title", "") or "")
+                title = build_episode_title(plex_obj) if kind == "episode" else (getattr(plex_obj, "title", "") or "")
                 return MediaItem(
                     id=_plex_item_id(plex_obj),
                     title=title,
@@ -1618,7 +1618,7 @@ class PlexServer(MediaServer):
         Raises:
             Exception: Plex couldn't be reached, or refused.
         """
-        from ..plex_client import _build_episode_title, retry_plex_call
+        from ..plex_client import build_episode_title, retry_plex_call
 
         sq, ranked = self._ranked_hits(query, limit)
 
@@ -1642,7 +1642,7 @@ class PlexServer(MediaServer):
                 kind = "movie"
             return MediaSuggestion(
                 kind=kind,
-                title=_build_episode_title(hit) if kind == "episode" else (getattr(hit, "title", "") or ""),
+                title=build_episode_title(hit) if kind == "episode" else (getattr(hit, "title", "") or ""),
                 year=getattr(hit, "year", None),
                 remote_paths=tuple(_hit_locations(hit)),
                 library_id=library_id,

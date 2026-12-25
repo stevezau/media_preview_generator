@@ -177,10 +177,10 @@ def _vaapi_node_for(vendor: str) -> str | None:
         The render node, or None when this box has no usable one for that vendor.
     """
     from media_preview_generator.gpu.detect import _test_hwaccel_functionality
-    from media_preview_generator.gpu.enumeration import _get_gpu_devices, _get_gpu_vendor_from_driver
+    from media_preview_generator.gpu.enumeration import get_gpu_devices, get_gpu_vendor_from_driver
 
-    for _card, render_node, driver in _get_gpu_devices():
-        if _get_gpu_vendor_from_driver(driver) == vendor and _test_hwaccel_functionality("vaapi", render_node):
+    for _card, render_node, driver in get_gpu_devices():
+        if get_gpu_vendor_from_driver(driver) == vendor and _test_hwaccel_functionality("vaapi", render_node):
             return render_node
     return None
 
@@ -329,7 +329,7 @@ def test_a_vendor_row_runs_on_that_vendors_node_only_when_its_vaapi_device_opens
         tried.append((hwaccel, device_path))
         return device_path in opens
 
-    monkeypatch.setattr(enumeration, "_get_gpu_devices", lambda: devices)
+    monkeypatch.setattr(enumeration, "get_gpu_devices", lambda: devices)
     monkeypatch.setattr(detect, "_test_hwaccel_functionality", fake_test)
     _vaapi_node_for.cache_clear()
     try:

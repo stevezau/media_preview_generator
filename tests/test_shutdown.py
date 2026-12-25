@@ -13,13 +13,9 @@ import pytest
 
 from media_preview_generator import shutdown
 from media_preview_generator.jobs import admission
+from media_preview_generator.jobs.file_results import notify_file_result, set_file_result_callback
 from media_preview_generator.jobs.worker import Worker
-from media_preview_generator.processing.generator import (
-    ProcessingResult,
-    _notify_file_result,
-    record_failure,
-    set_file_result_callback,
-)
+from media_preview_generator.processing.generator import ProcessingResult, record_failure
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.jobs import JobManager, JobStatus
 from tests.conftest import _ms, _pi
@@ -145,14 +141,14 @@ class TestPreviewJobRunnerWhileShuttingDown:
     @pytest.mark.real_job_async
     def test_job_whose_files_were_killed_by_the_stop_stays_running_and_is_revived(self, app):
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes.job_runner import _start_job_async
+        from media_preview_generator.web.routes.job_runner import start_job_async
 
         ran = []
 
         def stopped_mid_file(config, selected_gpus, **kwargs):
             shutdown.request_shutdown()  # the stop signal reaches the app; the file's FFmpeg exits with it
             record_failure("/m/a.mkv", 255, "ffmpeg exited 255: received signal 15", "CPU")
-            _notify_file_result("/m/a.mkv", ProcessingResult.FAILED, "ffmpeg exited 255", "CPU")
+            notify_file_result("/m/a.mkv", ProcessingResult.FAILED, "ffmpeg exited 255", "CPU")
             ran.append(True)
             return {"outcome": {"failed": 1}}
 
@@ -162,7 +158,7 @@ class TestPreviewJobRunnerWhileShuttingDown:
         ):
             jm = get_job_manager()
             job = jm.create_job(library_name="Movies", config={"webhook_retry_count": 2})
-            _start_job_async(job.id, None)
+            start_job_async(job.id, None)
             # Taking the id out of the in-flight set is the runner's last step, after it has handled the result.
             wait_for(lambda: job.id not in admission._inflight_jobs, what="the runner to finish")
 

@@ -138,7 +138,7 @@ def run_scan(monkeypatch: pytest.MonkeyPatch, server_cfg: ServerConfig, config: 
     registry.configs.return_value = [server_cfg]
     dispatch = MagicMock(return_value={"completed": 0, "failed": 0, "cancelled": False})
     warnings: list[str] = []
-    monkeypatch.setattr(orchestrator, "_build_multi_server_registry", lambda: registry)
+    monkeypatch.setattr(orchestrator, "build_multi_server_registry", lambda: registry)
     monkeypatch.setattr(orchestrator, "_dispatch_processable_items", dispatch)
     counts = orchestrator._run_full_scan_multi_server(config, selected_gpus=[], warnings_out=warnings)
     items = [item for cfg, item in dispatch.call_args.args[0]] if dispatch.called else []

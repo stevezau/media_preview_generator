@@ -57,7 +57,7 @@ Inside `media_preview_generator/`:
 - `upgrade.py`: first-start migration of env vars and the settings schema steps (`_migrate_schema`).
 - `jobs/`: `orchestrator.py` (`run_processing`), `dispatcher.py` (`JobDispatcher`, several jobs at once),
   `worker.py` (`Worker`, `WorkerPool`, `resolve_per_item_pin`), `gpu_fallback.py` (files in a row
-  that needed the CPU, per GPU).
+  that needed the CPU, per GPU), `file_results.py` (each file's outcome to its job's Files panel).
 - `servers/`: one client per server type (`plex.py`, `emby.py`, `jellyfin.py`) behind `MediaServer` in `base.py`;
   `registry.py` (`ServerRegistry`) and `ownership.py` (`find_owning_servers`) decide who owns a path; `legacy.py`
   reads a single-Plex setup's flat `plex_*` settings as one server.
@@ -85,6 +85,7 @@ Inside `media_preview_generator/`:
 - Small shared modules, kept free of app imports where a Plex database node loads them: `bounded_process.py` (run a
   child process without waiting on it without limit), `ffmpeg_text.py` (reading FFmpeg's stderr),
   `display_rotation.py`, `media_length.py` (when a file is cut short), `rating_key.py`, `time_of_day.py`,
+  `freeze.py` (stops a running subprocess while processing is paused),
   `setting_values.py` (read a hand-edited setting as its type), `sqlite_maintenance.py`.
 
 ## Key design decisions

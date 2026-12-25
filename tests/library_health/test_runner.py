@@ -794,7 +794,7 @@ def _capture_jobs(monkeypatch):
     manager.create_job.side_effect = lambda **kw: SimpleNamespace(id=f"job-{manager.create_job.call_count}")
     started = []
     monkeypatch.setattr(jobs_module, "get_job_manager", lambda: manager)
-    monkeypatch.setattr(job_runner, "_start_job_async", lambda job_id, overrides: started.append((job_id, overrides)))
+    monkeypatch.setattr(job_runner, "start_job_async", lambda job_id, overrides: started.append((job_id, overrides)))
     return manager, started, jobs_module
 
 
@@ -839,7 +839,7 @@ def test_a_job_that_cant_be_started_is_failed_and_the_others_still_start(monkeyp
     manager, _started, _jobs = _capture_jobs(monkeypatch)
     cfg = SimpleNamespace(id="p", name="Plex", type=ServerType.PLEX)
     start = MagicMock(side_effect=[RuntimeError("can't start new thread"), None])
-    monkeypatch.setattr("media_preview_generator.web.routes.job_runner._start_job_async", start)
+    monkeypatch.setattr("media_preview_generator.web.routes.job_runner.start_job_async", start)
     failed = MagicMock()
     monkeypatch.setattr("media_preview_generator.web.job_start.fail_unstarted_job", failed)
 
@@ -920,7 +920,7 @@ def test_catch_up_jobs_are_labelled_as_started_by_the_library_health_check(monke
     manager = MagicMock()
     monkeypatch.setattr(jobs_module, "get_job_manager", lambda: manager)
     started = MagicMock()
-    monkeypatch.setattr("media_preview_generator.web.routes.job_runner._start_job_async", started)
+    monkeypatch.setattr("media_preview_generator.web.routes.job_runner.start_job_async", started)
     cfg = _cfg("a")
     cfg.output = {}
 
@@ -1027,7 +1027,7 @@ def test_a_catch_up_is_found_by_its_library_not_by_the_job_name(monkeypatch):
 
     manager = FakeJobManager()
     monkeypatch.setattr(jobs_module, "get_job_manager", lambda: manager)
-    monkeypatch.setattr("media_preview_generator.web.routes.job_runner._start_job_async", lambda *_a, **_kw: None)
+    monkeypatch.setattr("media_preview_generator.web.routes.job_runner.start_job_async", lambda *_a, **_kw: None)
     cfg = _cfg("a")
     cfg.output = {}
     runner = HealthRunner(

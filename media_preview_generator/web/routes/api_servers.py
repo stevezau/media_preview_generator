@@ -431,7 +431,7 @@ def _merge_markers_update(base_markers: object, posted: object) -> object:
     return merged
 
 
-class _InvalidPayload(Exception):
+class InvalidPayload(Exception):
     """A request body that can't be saved; the message goes back to the caller."""
 
 
@@ -439,17 +439,17 @@ def _identity_fields(data: dict, base: dict) -> tuple[str, str, str]:
     """The entry's ``(type, name, url)``."""
     type_value = str(data.get("type") or base.get("type") or "").strip().lower()
     if not type_value:
-        raise _InvalidPayload("type is required (one of: plex, emby, jellyfin)")
+        raise InvalidPayload("type is required (one of: plex, emby, jellyfin)")
     if type_value not in {server_type.value for server_type in ServerType}:
-        raise _InvalidPayload(f"unknown type {type_value!r}; must be plex, emby, or jellyfin")
+        raise InvalidPayload(f"unknown type {type_value!r}; must be plex, emby, or jellyfin")
 
     name = str(data.get("name") or base.get("name") or "").strip()
     if not name:
-        raise _InvalidPayload("name is required")
+        raise InvalidPayload("name is required")
 
     url = str(data.get("url") or base.get("url") or "").strip()
     if not url:
-        raise _InvalidPayload("url is required")
+        raise InvalidPayload("url is required")
     # A bare hostname like ``EmbyTest4`` (or ``localhost:8096``: urlparse reads ``localhost`` as the scheme) would
     # only surface as a raw ``requests`` error from deep in the probe.
     try:
@@ -459,7 +459,7 @@ def _identity_fields(data: dict, base: dict) -> tuple[str, str, str]:
     except ValueError:
         usable = False
     if not usable:
-        raise _InvalidPayload(
+        raise InvalidPayload(
             f"Invalid URL {url!r}. Include the scheme and host, "
             "e.g. http://emby:8096 or https://plex.example.com:32400."
         )
@@ -476,7 +476,7 @@ def _origin(url: str) -> tuple[str, str, int | None] | None:
     return parsed.scheme, parsed.hostname or "", port
 
 
-def _auth_block(data: dict, base: dict, url: str, *, is_update: bool) -> dict:
+def auth_block(data: dict, base: dict, url: str, *, is_update: bool) -> dict:
     """The entry's ``auth``: posted fields over the stored ones.
 
     A saved secret only goes to the address it was saved with. When the URL moves to another scheme, host or port the
@@ -499,7 +499,7 @@ def _auth_block(data: dict, base: dict, url: str, *, is_update: bool) -> dict:
         if isinstance(posted, dict) and posted.get(key) and posted[key] != _REDACTED_PLACEHOLDER
     }
     if not sent:
-        raise _InvalidPayload(ADDRESS_NEEDS_TOKEN)
+        raise InvalidPayload(ADDRESS_NEEDS_TOKEN)
     return {key: value for key, value in auth.items() if key not in _SECRET_AUTH_KEYS or key in sent}
 
 
@@ -520,7 +520,7 @@ def _output_block(data: dict, base: dict, type_value: str) -> dict:
         output = {key: value for key, value in output.items() if key != "frame_interval"}
     error = _validate_output(output, stored, type_value)
     if error:
-        raise _InvalidPayload(error)
+        raise InvalidPayload(error)
     return dict(output)
 
 
@@ -528,7 +528,7 @@ def _list_field(data: dict, base: dict, key: str) -> list:
     """A list the request replaces whole, or the stored one when it sends none."""
     value = data.get(key) if key in data else base.get(key)
     if value is not None and not isinstance(value, list):
-        raise _InvalidPayload(f"{key} must be a list")
+        raise InvalidPayload(f"{key} must be a list")
     return list(value or [])
 
 
@@ -537,7 +537,7 @@ def _connection_flags(data: dict, base: dict) -> tuple[bool, bool, int]:
     flags: dict[str, bool] = {}
     for key in ("enabled", "verify_ssl"):
         if key in data and not isinstance(data[key], bool):
-            raise _InvalidPayload(f"{key} must be true or false")
+            raise InvalidPayload(f"{key} must be true or false")
         flags[key] = parse_bool(data.get(key, base.get(key, True)), True)
 
     posted = data.get("timeout")
@@ -546,9 +546,9 @@ def _connection_flags(data: dict, base: dict) -> tuple[bool, bool, int]:
     try:
         timeout = int(posted if posted is not None else base.get("timeout") or 30)
     except (TypeError, ValueError, OverflowError):
-        raise _InvalidPayload("timeout must be a whole number of seconds") from None
+        raise InvalidPayload("timeout must be a whole number of seconds") from None
     if posted is not None and (isinstance(posted, bool) or timeout < 1):
-        raise _InvalidPayload("timeout must be a whole number of seconds, 1 or more")
+        raise InvalidPayload("timeout must be a whole number of seconds, 1 or more")
     return flags["enabled"], flags["verify_ssl"], timeout
 
 
@@ -561,7 +561,7 @@ def _markers_block(data: dict, base: dict, type_value: str, name: str) -> dict:
         # stored is passed on as well: only a newly chosen Plex database node is checked (markers.settings).
         block, error = validate_server(_merge_markers_update(stored, data.get("markers")), type_value, stored)
         if error:
-            raise _InvalidPayload(error)
+            raise InvalidPayload(error)
         return cast(dict, block)
     if isinstance(stored, dict):
         # Carried forward as stored, without re-validating: a client that doesn't send markers must not be blocked
@@ -599,14 +599,14 @@ def _plex_feature_blocks(data: dict, base: dict, libraries: list) -> dict[str, d
             merged = copy.deepcopy(stored)
         block, error = validate(merged, "plex", library_kinds=library_kinds)
         if error:
-            raise _InvalidPayload(error)
+            raise InvalidPayload(error)
         blocks[key] = cast(dict, block)
     return blocks
 
 
 def _build_entry(data: dict, base: dict, *, is_update: bool) -> dict:
     type_value, name, url = _identity_fields(data, base)
-    auth = _auth_block(data, base, url, is_update=is_update)
+    auth = auth_block(data, base, url, is_update=is_update)
     libraries = _list_field(data, base, "libraries")
     path_mappings = _list_field(data, base, "path_mappings")
     exclude_paths = _list_field(data, base, "exclude_paths")
@@ -615,7 +615,7 @@ def _build_entry(data: dict, base: dict, *, is_update: bool) -> dict:
     plex_blocks = _plex_feature_blocks(data, base, libraries) if type_value == "plex" else {}
     error = _validate_path_mappings(path_mappings, base.get("path_mappings")) or _validate_exclude_paths(exclude_paths)
     if error:
-        raise _InvalidPayload(error)
+        raise InvalidPayload(error)
     output = _output_block(data, base, type_value)
     enabled, verify_ssl, timeout = _connection_flags(data, base)
     # A saved identity belongs to the address and sign-in it was read with.
@@ -664,7 +664,7 @@ def _validate_server_payload(
     """
     try:
         return _build_entry(data, dict(existing or {}), is_update=is_update), ""
-    except _InvalidPayload as exc:
+    except InvalidPayload as exc:
         return None, str(exc)
 
 
@@ -1067,7 +1067,7 @@ def _config_as_typed(entry: dict, data: dict) -> Any:
     """The saved ``entry`` with the connection fields an edit form holds, under the same rules as saving them."""
     typed = {key: data[key] for key in ("url", "verify_ssl", "auth") if key in data}
     url = _identity_fields(typed, entry)[2]
-    auth = _auth_block(typed, entry, url, is_update=True)
+    auth = auth_block(typed, entry, url, is_update=True)
     verify_ssl = _connection_flags(typed, entry)[1]
     return server_config_from_dict({**entry, "url": url, "auth": auth, "verify_ssl": verify_ssl})
 
@@ -1093,7 +1093,7 @@ def test_existing_server_connection(server_id: str):
     if data:
         try:
             cfg = _config_as_typed(cast(dict, target), data)
-        except _InvalidPayload as exc:
+        except InvalidPayload as exc:
             return api_error(str(exc), 400, ok=False, message=str(exc))
 
     live: Any = ServerRegistry.build_server(cfg)

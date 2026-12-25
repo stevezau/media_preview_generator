@@ -10,10 +10,10 @@ from pathlib import Path
 import pytest
 
 from media_preview_generator.markers.store import RESTORE_PENDING_SUFFIX, SCHEMA_VERSION, MarkerStore
-from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
+from media_preview_generator.upgrade import CURRENT_SCHEMA_VERSION
 from media_preview_generator.web import config_backup
 from tests.conftest import page_token
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
 TOKEN_LIVE = "live-token-0000000000"
 TOKEN_BACKUP = "backup-token-1111111111"
@@ -174,7 +174,7 @@ class TestRestore:
         from media_preview_generator.web.scheduler import get_schedule_manager
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        monkeypatch.setattr(webhooks, "_webhook_history", deque(maxlen=webhooks._HISTORY_MAX))
+        monkeypatch.setattr(webhooks, "webhook_history", deque(maxlen=webhooks._HISTORY_MAX))
         schedule = {"id": "s1", "name": "Restored", "enabled": False, "trigger_type": "interval", "trigger_value": "60"}
         history = [{"timestamp": "2026-01-01T00:00:00+00:00", "source": "sonarr", "title": "Restored"}]
         contents = {
@@ -203,7 +203,7 @@ class TestRestore:
         if name == "schedules.json":
             assert [s["name"] for s in get_schedule_manager().get_all_schedules()] == ["Restored"]
         if name == "webhook_history.json":
-            assert list(webhooks._webhook_history) == history
+            assert list(webhooks.webhook_history) == history
 
     def test_every_file_a_backup_can_hold_is_put_back_in_order(self, post):
         entries = {name: _backup_entries()[name] for name in reversed(config_backup.FULL_BACKUP_JSON_FILES)}
@@ -258,7 +258,7 @@ class TestRestore:
         entries = _backup_entries(
             **{
                 "settings.json": _json_bytes(
-                    {"setup_complete": True, "_schema_version": as_saved(_CURRENT_SCHEMA_VERSION + 1)}
+                    {"setup_complete": True, "_schema_version": as_saved(CURRENT_SCHEMA_VERSION + 1)}
                 )
             }
         )
@@ -289,7 +289,7 @@ class TestRestore:
         resp = _restore(post, entries)
 
         assert resp.status_code == 200, resp.get_data(as_text=True)
-        assert get_settings_manager().get("_schema_version") == _CURRENT_SCHEMA_VERSION
+        assert get_settings_manager().get("_schema_version") == CURRENT_SCHEMA_VERSION
 
     def test_restore_stages_markers_and_list_reports_pending(self, post, client, config_dir, tmp_path):
         source = tmp_path / "source.db"

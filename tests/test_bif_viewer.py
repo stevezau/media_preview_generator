@@ -13,7 +13,7 @@ from media_preview_generator.bif_reader import (
     unpack_bif_to_jpegs,
 )
 from tests.conftest import write_bif
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
 # ---------------------------------------------------------------------------
 # Helpers

@@ -4,9 +4,9 @@ Drives the full chain on real production wiring, with a real ``threading.Timer``
   - the configured delay (0 s, which the app raises to its 1 s minimum)
   - ``run_processing`` at the orchestrator boundary
 
-Everything in between (HTTP route → ``_authenticate_webhook`` →
+Everything in between (HTTP route → ``authenticate_webhook`` →
 ``_schedule_webhook_job`` → ``threading.Timer`` → ``_execute_webhook_job``
-→ ``JobManager.create_job`` → ``_start_job_async`` → ``run_processing``)
+→ ``JobManager.create_job`` → ``start_job_async`` → ``run_processing``)
 runs unmocked.
 
 Cases: one POST makes one job; repeated POSTs for the same path still make one (``_check_and_record_dedup``);
@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 import pytest
 
-pytest_plugins = ["tests.webhook_fixtures"]
+pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = [pytest.mark.journey, pytest.mark.usefixtures("previews_on_for_every_path", "no_early_scan")]
 
 
@@ -123,7 +123,7 @@ class TestSingleWebhookProducesOneJob:
 
         # run_processing got the exact path from the webhook — pinned via
         # the orchestrator's Config.webhook_paths attribute set by
-        # _start_job_async's overrides loop.
+        # start_job_async's overrides loop.
         assert len(run_calls) == 1, f"run_processing must be invoked exactly once per Job; got {len(run_calls)}"
         assert run_calls[0]["webhook_paths"] == ["/data/tv/Show A/S01E05.mkv"], (
             f"Webhook path must reach run_processing as Config.webhook_paths verbatim; "

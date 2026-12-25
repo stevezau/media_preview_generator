@@ -519,24 +519,24 @@ def create_ffmpeg_runner(
     """
     # Imported here: generator imports this module, so an import at the top would be circular.
     from .generator import (
-        _FOLDER_WRITE_TEXT,
         FFMPEG_STALL_TIMEOUT_SEC,
+        FOLDER_WRITE_TEXT,
         NO_DECODER_PHRASE,
         STRIP_H264_SEI_BSF,
         FfmpegStartError,
-        _clean_output_images,
-        _crash_signal,
-        _diagnose_ffmpeg_exit_code,
-        _folder_write_errno,
-        _gpu_lacks_the_decoder,
-        _io_cut_off,
-        _is_signal_killed,
-        _save_ffmpeg_failure_log,
-        _without_metadata_tags,
+        clean_output_images,
+        crash_signal,
+        diagnose_ffmpeg_exit_code,
+        folder_write_errno,
         folder_write_fix,
+        gpu_lacks_the_decoder,
         h264_side_data_twice,
         hwaccel_in,
+        io_cut_off,
+        is_signal_killed,
         parse_ffmpeg_progress_line,
+        save_ffmpeg_failure_log,
+        without_metadata_tags,
     )
 
     # Set once FFmpeg refused the video for carrying its 3D layout twice (``h264_side_data_twice``).
@@ -962,7 +962,7 @@ def create_ffmpeg_runner(
         ):
             # Controller stops still need their bounded decoder evidence.
             # Keep the stop marker so SIGKILL is not mistaken for an OOM.
-            _save_ffmpeg_failure_log(video_file, ffmpeg.exit_code_seen, _without_metadata_tags(ffmpeg_output_lines))
+            save_ffmpeg_failure_log(video_file, ffmpeg.exit_code_seen, without_metadata_tags(ffmpeg_output_lines))
         if output_folder_info is None:
             name, move = working_folder_hint(getattr(config, "tmp_folder", None))
             folder_info = OutputFolder(name, move)
@@ -984,7 +984,7 @@ def create_ffmpeg_runner(
                 returncode,
             )
         # A normal hand-off to the CPU, the same on every try: no error lines, stderr dump or failure log.
-        gpu_lacks_decoder = not stalled and _gpu_lacks_the_decoder(
+        gpu_lacks_decoder = not stalled and gpu_lacks_the_decoder(
             returncode, ffmpeg_output_lines, hwaccel_in(args), ffmpeg_output_lines
         )
         if gpu_lacks_decoder:
@@ -1012,9 +1012,9 @@ def create_ffmpeg_runner(
             and not side_data_twice
             and not chapter_without_frame
         ):
-            exit_diagnosis = _diagnose_ffmpeg_exit_code(returncode, ffmpeg_output_lines, output_folder)
+            exit_diagnosis = diagnose_ffmpeg_exit_code(returncode, ffmpeg_output_lines, output_folder)
             no_decoder = exit_diagnosis == "no_decoder"
-            refused = _folder_write_errno(returncode, ffmpeg_output_lines, output_folder)
+            refused = folder_write_errno(returncode, ffmpeg_output_lines, output_folder)
             # A node hands such a file back to the queue: its temp folder is the node's state, which its card and bell
             # say, not a failed file, so one warning and no stderr lines. Its own rule, so the two can't disagree.
             handed_back = False
@@ -1032,7 +1032,7 @@ def create_ffmpeg_runner(
                     video_file,
                     folder_info.name,
                     output_folder,
-                    _FOLDER_WRITE_TEXT[refused][0],
+                    FOLDER_WRITE_TEXT[refused][0],
                     returncode,
                     folder_info.lost,
                     fix,
@@ -1059,7 +1059,7 @@ def create_ffmpeg_runner(
             # How this run ended and its last stderr lines go to the job log step by step (the app log shows them at
             # DEBUG only): the app log's one ERROR for a failed file comes from the caller that knows the final outcome.
             # A full quota's exit code (134) is also a wrapper shell's SIGABRT: the write failure was said above.
-            crash = _crash_signal(returncode) if refused is None else None
+            crash = crash_signal(returncode) if refused is None else None
             if crash is not None:
                 per_file_logger.info(
                     "FFmpeg crashed on {} ({}, exit code {}). A crash like this comes from the file itself (damaged "
@@ -1069,7 +1069,7 @@ def create_ffmpeg_runner(
                     crash.name,
                     returncode,
                 )
-            elif _is_signal_killed(returncode) and signal_name(returncode) == "SIGKILL":
+            elif is_signal_killed(returncode) and signal_name(returncode) == "SIGKILL":
                 per_file_logger.info(
                     "FFmpeg was killed with SIGKILL (exit code {}) while processing {}. This is usually the "
                     "out-of-memory killer: the system or the container ran out of memory. Check container memory "
@@ -1077,7 +1077,7 @@ def create_ffmpeg_runner(
                     returncode,
                     video_file,
                 )
-            elif _is_signal_killed(returncode):
+            elif is_signal_killed(returncode):
                 per_file_logger.info(
                     "FFmpeg was stopped by {} (exit code {}) while processing {}: something outside this file "
                     "stopped it, such as the container stopping or restarting, or someone ending the process.",
@@ -1085,7 +1085,7 @@ def create_ffmpeg_runner(
                     returncode,
                     video_file,
                 )
-            elif refused is None and _io_cut_off(returncode, ffmpeg_output_lines):
+            elif refused is None and io_cut_off(returncode, ffmpeg_output_lines):
                 # Exit 251 with a GPU error in the stderr is the GPU's, not a disk's: the stderr lines below say so.
                 # One the folder refused (it couldn't create a frame file) was said above.
                 per_file_logger.info(
@@ -1110,7 +1110,7 @@ def create_ffmpeg_runner(
                 # Such a run ends on option warnings and "Error opening …"; the lines naming the video say what it is.
                 about_video = [
                     line
-                    for line in _without_metadata_tags(ffmpeg_output_lines)
+                    for line in without_metadata_tags(ffmpeg_output_lines)
                     if "Video: " in line or NO_DECODER_PHRASE in line
                 ]
                 tail = about_video[-5:]
@@ -1118,7 +1118,7 @@ def create_ffmpeg_runner(
                 for line in tail:
                     per_file_logger.info("  {}", line)
             elif ffmpeg_output_lines and not handed_back:
-                tail = _without_metadata_tags(ffmpeg_output_lines)[-5:]
+                tail = without_metadata_tags(ffmpeg_output_lines)[-5:]
                 per_file_logger.info(
                     "FFmpeg's last {} stderr lines for {} (these usually identify the cause):",
                     len(tail),
@@ -1137,7 +1137,7 @@ def create_ffmpeg_runner(
                 logger.debug("  {:3d}: {}", i + 1, line)
 
             # Save full FFmpeg stderr to a per-file log for post-mortem debugging
-            _save_ffmpeg_failure_log(video_file, ffmpeg.exit_code_seen, ffmpeg_output_lines)
+            save_ffmpeg_failure_log(video_file, ffmpeg.exit_code_seen, ffmpeg_output_lines)
 
         end_local = time.monotonic()
         seconds_local = round(end_local - start_local, 1)
@@ -1149,7 +1149,7 @@ def create_ffmpeg_runner(
         if side_data_twice:
             read_without_sei = True
             if chapter_output is None:
-                _clean_output_images(output_folder)
+                clean_output_images(output_folder)
             return _run_ffmpeg(
                 use_skip,
                 vf_override=vf_override,

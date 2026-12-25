@@ -30,7 +30,7 @@ from media_preview_generator.markers.publishers.plex_chapters import (
 )
 from media_preview_generator.markers.publishers.plex_remote import AgentClient, error_from_json, error_to_json
 from media_preview_generator.markers.settings import ServerMarkersSettings
-from media_preview_generator.processing.chapters import _failure
+from media_preview_generator.processing.chapters import chapter_failure
 from tests.helpers.plex_chapter_db import (
     HASH,
     MACHINE,
@@ -421,7 +421,7 @@ def test_register_refuses_when_another_version_claimed_the_rows_meanwhile(backen
 def test_new_codes_survive_the_agent_error_codec(code):
     rebuilt = error_from_json(error_to_json(ChapterError("refused", code=code)))
     assert isinstance(rebuilt, ChapterError) and rebuilt.code == code
-    assert _failure(rebuilt).status == {"no_chapters": "none", "source_changed": "failed"}.get(code, "skipped")
+    assert chapter_failure(rebuilt).status == {"no_chapters": "none", "source_changed": "failed"}.get(code, "skipped")
 
 
 def test_chapterless_is_distinct_from_unindexed_and_requires_no_marker_tag(backend):
@@ -919,7 +919,7 @@ class TestThroughANodeTheAppsFolderMustBeThisPlexs:
         assert ei.value.state is Capability.MISCONFIGURED
         assert str(ei.value).startswith(f"This server's Plex config folder ({folder}) belongs to a different Plex")
         # Every file would fail the same way: not one the job retries.
-        assert _failure(ei.value).retryable is False
+        assert chapter_failure(ei.value).retryable is False
 
     @pytest.mark.parametrize("prefs_machine", [MACHINE, None], ids=["this-plex", "unknown"])
     def test_this_plexs_folder_or_one_that_cant_say_goes_to_the_node(self, tmp_path, monkeypatch, prefs_machine):

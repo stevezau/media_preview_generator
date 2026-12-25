@@ -289,7 +289,7 @@ class TestSaveSettingsReconcilesCpuWorkers:
         three_gpu_workers = [("nvidia", GPU_DEVICE, {**GPU_INFO, "workers": 3})]
 
         with patch(
-            "media_preview_generator.web.routes.job_runner._build_selected_gpus",
+            "media_preview_generator.web.routes.job_runner.build_selected_gpus",
             return_value=three_gpu_workers,
         ):
             resp = _save(
@@ -478,7 +478,7 @@ class TestJobStartReconcilesCpuWorkers:
             ),
             patch("media_preview_generator.config.load_config", return_value=stale_config),
             patch(
-                "media_preview_generator.processing.generator._verify_tmp_folder_health",
+                "media_preview_generator.processing.generator.verify_tmp_folder_health",
                 return_value=(True, []),
             ),
             patch("media_preview_generator.utils.setup_working_directory", return_value=str(tmp_path / "work")),
@@ -606,10 +606,10 @@ class TestWorkersApiGpuCountIsPersisted:
 
 def _loader_thread_errors(app) -> list[str]:
     """What the config loader's thread check says about the saved CPU count (the next job runs it)."""
-    from media_preview_generator.config import _validate_thread_config
+    from media_preview_generator.config import validate_thread_config
 
     errors: list[str] = []
-    _validate_thread_config(0, _saved_cpu_threads(app), 2, errors)
+    validate_thread_config(0, _saved_cpu_threads(app), 2, errors)
     return errors
 
 
@@ -955,7 +955,7 @@ class TestGpuListSurvivesARescan:
     @pytest.fixture()
     def software_vulkan(self):
         """Report software-only Vulkan and an NVIDIA container without the ``graphics`` capability."""
-        from media_preview_generator.gpu import _reset_vulkan_device_cache
+        from media_preview_generator.gpu.vulkan_probe import _reset_vulkan_device_cache
 
         no_graphics_capability = {
             "nvidia_capabilities": "compute,video,utility",
@@ -976,7 +976,7 @@ class TestGpuListSurvivesARescan:
             ),
             patch("media_preview_generator.web.routes.api_vulkan.glob.glob", return_value=[]),
             patch(
-                "media_preview_generator.web.routes.api_vulkan._diagnose_vulkan_environment",
+                "media_preview_generator.web.routes.api_vulkan.diagnose_vulkan_environment",
                 return_value=no_graphics_capability,
             ),
         ):
@@ -1023,8 +1023,8 @@ def test_a_pool_that_cannot_be_fitted_is_warned_about_and_the_save_says_so(app, 
         raise RuntimeError("no GPU list")
 
     pool = _live_pool(app, cpu=1)
-    monkeypatch.setattr(job_runner, "_build_selected_gpus", broken)
-    monkeypatch.setattr(api_jobs, "_get_shared_worker_pool", lambda: pool)
+    monkeypatch.setattr(job_runner, "build_selected_gpus", broken)
+    monkeypatch.setattr(api_jobs, "get_shared_worker_pool", lambda: pool)
     with app.app_context(), loguru_caplog.at_level("WARNING"):
         warning = api_worker_groups.reconcile_group_settings(get_settings_manager())
 

@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 
 from media_preview_generator.markers.credits.textdet_helper import _configured_cpu_workers
-from media_preview_generator.web.routes.job_runner import _build_selected_gpus
+from media_preview_generator.web.routes.job_runner import build_selected_gpus
 from tests.helpers.worker_groups import group, member
 
 
@@ -30,7 +30,7 @@ class TestBuildSelectedGpus:
             group("off", member("m1", "gpu", "cuda:1", 3, ["previews"]), enabled=False),
         ]
 
-        selected = _build_selected_gpus(fake_settings(groups), detected=DETECTED)
+        selected = build_selected_gpus(fake_settings(groups), detected=DETECTED)
 
         assert [device for _, device, _ in selected] == ["cuda:0"]
         assert selected[0][2]["workers"] == 2
@@ -46,8 +46,7 @@ class TestBuildSelectedGpus:
         ]
 
         selected = {
-            device: info["workers"]
-            for _, device, info in _build_selected_gpus(fake_settings(groups), detected=DETECTED)
+            device: info["workers"] for _, device, info in build_selected_gpus(fake_settings(groups), detected=DETECTED)
         }
 
         assert selected == {"cuda:0": 5, "cuda:1": 1}
@@ -56,7 +55,7 @@ class TestBuildSelectedGpus:
         groups = [group("a", member("m1", "gpu", "cuda:0", 2, ["previews"]))]
         detected = [{**DETECTED[0], "status": "failed"}]
 
-        assert _build_selected_gpus(fake_settings(groups), detected=detected) == []
+        assert build_selected_gpus(fake_settings(groups), detected=detected) == []
 
 
 class TestConfiguredCpuWorkers:

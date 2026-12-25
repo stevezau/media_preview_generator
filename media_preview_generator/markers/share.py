@@ -94,7 +94,7 @@ MEDIA_NOT_FOUND_DETAIL = "media_not_found"
 NO_SEGMENT_DETAIL = "no_segment"
 
 MIN_SPAN_MS = 5_000
-_MAX_SPAN_MS = {
+MAX_SPAN_MS = {
     MarkerType.INTRO: 300_000,
     MarkerType.RECAP: 1_200_000,
     MarkerType.CREDITS: 1_800_000,
@@ -242,7 +242,7 @@ def verdict(
         return "out_of_range", "start"
     start, end = _marker_span(marker, duration_ms)
     length = end - start
-    if length < MIN_SPAN_MS or length > _MAX_SPAN_MS[marker.type]:
+    if length < MIN_SPAN_MS or length > MAX_SPAN_MS[marker.type]:
         return "out_of_range", marker.type.value
     return None
 

@@ -982,8 +982,7 @@ class TestCancelJobCascadesToRetryChildren:
 
     A regression that swaps ``parent_job_id`` for the deleted
     ``parent_chain_id`` would silently leave every child untouched and
-    the chain would keep running. The deleted ``test_retry_cancel_wiring.py``
-    used to cover this; these tests replace that coverage.
+    the chain would keep running.
     """
 
     def test_cancel_chain_cascades_to_pending_retry_child(self, jm):

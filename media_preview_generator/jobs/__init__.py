@@ -9,6 +9,7 @@ Running a job:
 * :mod:`.worker` holds the worker pool and its workers, each processing one file at a time.
 * :mod:`.routing` decides which files should run on a GPU worker.
 * :mod:`.gpu_fallback` counts the files in a row each GPU had to leave to the CPU.
+* :mod:`.file_results` hands every file's outcome to the job it belongs to, for its Files panel.
 * :mod:`.worker_naming` builds the worker labels the Dashboard shows.
 
 Waiting for a worker:

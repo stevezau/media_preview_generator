@@ -209,7 +209,7 @@ class TestWebhookContactStatus:
         contact = self._contact(client, "emby", "emby-1")
         assert contact["accepted"]["detail"] == "test ping"
         assert contact["rejected"] is None
-        latest = list(webhooks._webhook_history)[-1]
+        latest = list(webhooks.webhook_history)[-1]
         assert (latest["event_type"], latest["status"], latest["server_id"]) == ("Test", "test", "emby-1")
 
     def test_secret_in_url_is_accepted(self, client):
@@ -272,7 +272,7 @@ class TestWebhookContactStatus:
         )
         assert resp.status_code == 202
         assert self._contact(client, "emby", "emby-1")["accepted"]["detail"] == "test ping"
-        latest = list(webhooks._webhook_history)[-1]
+        latest = list(webhooks.webhook_history)[-1]
         assert (latest["source"], latest["server_type"], latest["status"]) == ("emby", "emby", "test")
 
     def test_ignored_request_still_shows_it_arrived_and_why(self, client):

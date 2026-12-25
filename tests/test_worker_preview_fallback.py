@@ -60,7 +60,7 @@ def test_preview_cpu_retry_that_never_finishes_counts_once_as_failed(
 
     with (
         patch("media_preview_generator.processing.multi_server.process_canonical_path", side_effect=process),
-        patch("media_preview_generator.jobs.worker._notify_file_result") as rows,
+        patch("media_preview_generator.jobs.worker.notify_file_result") as rows,
     ):
         worker.assign_task(
             ProcessableItem(canonical_path="/m/a.mkv", server_id="s1"),

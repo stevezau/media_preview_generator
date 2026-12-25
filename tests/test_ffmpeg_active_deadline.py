@@ -38,7 +38,7 @@ def managed_process(tmp_path, monkeypatch):
         finished_after=80,
         stderr=None,
         output=lambda: "[matroska,webm] Invalid data found when processing input\n",
-        save_log=generator._save_ffmpeg_failure_log,
+        save_log=generator.save_ffmpeg_failure_log,
     )
     process = MagicMock(pid=4242, returncode=None)
 
@@ -82,7 +82,7 @@ def managed_process(tmp_path, monkeypatch):
         "time",
         SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now, time_ns=lambda: 1, sleep=sleep),
     )
-    monkeypatch.setattr(generator, "_save_ffmpeg_failure_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(generator, "save_ffmpeg_failure_log", lambda *_args, **_kwargs: None)
     # The fake PID may belong to a real process on this machine.
     monkeypatch.setattr(ffmpeg_runner, "_bytes_read", lambda _pid: None)
     config = SimpleNamespace(
@@ -263,7 +263,7 @@ def test_controller_stop_saves_bounded_hevc_diagnostics_before_temporary_log_is_
     ]
     state.output = lambda: ("\n".join(signature) + "\n" if state.polls == 1 else "") + "noise\n" * 600
     save = MagicMock()
-    monkeypatch.setattr(generator, "_save_ffmpeg_failure_log", save)
+    monkeypatch.setattr(generator, "save_ffmpeg_failure_log", save)
     run = ffmpeg_runner.create_ffmpeg_runner(**kwargs, active_timeout_s=2.0)
 
     code, _elapsed, _speed, stderr = run(use_skip=False)
@@ -280,7 +280,7 @@ def test_pending_process_exit_still_saves_honest_bounded_failure_log(managed_pro
     process.kill.side_effect = lambda: None
     process.wait.side_effect = subprocess.TimeoutExpired("ffmpeg", 5)
     monkeypatch.setattr(ffmpeg_runner, "threading", SimpleNamespace(get_ident=lambda: 1, Thread=MagicMock()))
-    monkeypatch.setattr(generator, "_save_ffmpeg_failure_log", state.save_log)
+    monkeypatch.setattr(generator, "save_ffmpeg_failure_log", state.save_log)
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
     run = ffmpeg_runner.create_ffmpeg_runner(**kwargs, active_timeout_s=2.0)
 
@@ -328,7 +328,7 @@ def test_chapter_seek_past_last_frame_is_not_reported_as_a_crash(
     kwargs["chapter_start_ms"] = chapter_start_ms
     state.output = lambda: ""
     saved = []
-    monkeypatch.setattr(generator, "_save_ffmpeg_failure_log", lambda *args, **_kw: saved.append(args))
+    monkeypatch.setattr(generator, "save_ffmpeg_failure_log", lambda *args, **_kw: saved.append(args))
     first_poll = process.poll.side_effect
 
     def poll():

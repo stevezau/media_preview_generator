@@ -27,7 +27,7 @@ from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin_auth import QuickConnectInitiation
 from media_preview_generator.web.settings_manager import get_settings_manager
 from media_preview_generator.worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
 from . import _inspector_fixtures as fx
 from . import _mocks
@@ -198,7 +198,7 @@ def real_api(client: FlaskClient, auth_headers: dict, tmp_path: Path, monkeypatc
     )
     monkeypatch.setattr(f"{routes}.api_server_auth.poll_quick_connect", lambda **_: (True, "Approved"))
     monkeypatch.setattr(f"{routes}.api_libraries._fetch_libraries_via_http", lambda *_, **__: [])
-    monkeypatch.setattr(f"{routes}.api_system._version_cache", {"result": None, "fetched_at": 0.0})
+    monkeypatch.setattr(f"{routes}.api_system.version_cache", {"result": None, "fetched_at": 0.0})
     monkeypatch.setattr("media_preview_generator.version_check.get_latest_github_release", lambda: "1.0.0")
     monkeypatch.setattr("media_preview_generator.version_check.get_branch_head_sha", lambda _branch: "0" * 40)
     monkeypatch.setattr(EmbyServer, "test_connection", lambda _self: connected)

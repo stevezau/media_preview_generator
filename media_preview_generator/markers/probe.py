@@ -211,7 +211,7 @@ def _video_end_under_a_stream_length(
         container's length stands, so a truncated file is still found cut short).
 
     Raises:
-        ProbeStalledError: ``MAX_STUCK_FFPROBES`` earlier ffprobes are still stuck; none is started.
+        ProbeStalledError: ``MAX_STUCK_PROCESSES`` earlier ffprobes are still stuck; none is started.
         ProbeTimeoutError: The read ran past ``timeout_s``.
     """
     if container_ms <= IMPLAUSIBLE_LENGTH_MS:

@@ -1,9 +1,9 @@
-"""Tests for ``_start_recently_added_job_async`` — a scheduled "Recently added" scan is a preview job.
+"""Tests for ``start_recently_added_job_async`` — a scheduled "Recently added" scan is a preview job.
 
 It used to run inline on the APScheduler thread (no gate, no Job row), then on a thread of its own that had no
 Files-panel rows, no retries, and after a restart finished green having done nothing (the revival ran it through the
 preview runner, which refused it as a webhook job without paths). It now runs through the preview runner
-(``_start_job_async``) like every other preview job: the gate, per-file rows, the retry chain for files a server
+(``start_job_async``) like every other preview job: the gate, per-file rows, the retry chain for files a server
 hasn't indexed yet, and revival after a restart.
 
 These tests pin the contract:
@@ -81,7 +81,7 @@ def app(shared_flask_app, module_flask_app, tmp_path, monkeypatch):
 
 
 def _start(**kwargs):
-    from media_preview_generator.web.routes.job_runner import _start_recently_added_job_async
+    from media_preview_generator.web.routes.job_runner import start_recently_added_job_async
 
     params = {
         "schedule_id": "sched-1",
@@ -91,7 +91,7 @@ def _start(**kwargs):
         "library_name": "Recently added: all libraries",
     }
     params.update(kwargs)
-    return _start_recently_added_job_async(**params)
+    return start_recently_added_job_async(**params)
 
 
 def _jm():
@@ -145,18 +145,18 @@ class TestStartRecentlyAddedJobAsync:
         assert scans[0]["follow_up_kinds"] == ["loudness"] and scans[0]["make_previews"] is False
 
     def test_a_waiting_scan_is_only_reused_for_the_same_kinds(self, app):
-        from media_preview_generator.web.routes.job_runner import _start_recently_added_job_async
+        from media_preview_generator.web.routes.job_runner import start_recently_added_job_async
 
-        with patch("media_preview_generator.web.routes.job_runner._start_job_async"):
-            first = _start_recently_added_job_async(
+        with patch("media_preview_generator.web.routes.job_runner.start_job_async"):
+            first = start_recently_added_job_async(
                 schedule_id="sched-1", server_id=None, library_ids=None, lookback_hours=1.0, library_name="x",
                 follow_up_kinds=["loudness"], make_previews=False,
             )  # fmt: skip
-            same = _start_recently_added_job_async(
+            same = start_recently_added_job_async(
                 schedule_id="sched-1", server_id=None, library_ids=None, lookback_hours=1.0, library_name="x",
                 follow_up_kinds=["loudness"], make_previews=False,
             )  # fmt: skip
-            other = _start_recently_added_job_async(
+            other = start_recently_added_job_async(
                 schedule_id="sched-1", server_id=None, library_ids=None, lookback_hours=1.0, library_name="x",
             )  # fmt: skip
 
@@ -259,7 +259,7 @@ class TestFailedFilesAreListedOnceAtTheEnd:
     def test_a_full_scan_of_one_plex_server(self, app):
         """A full scan reaches the orchestrator's own list as well."""
         from media_preview_generator.processing.generator import record_failure
-        from media_preview_generator.web.routes.job_runner import _start_job_async
+        from media_preview_generator.web.routes.job_runner import start_job_async
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
@@ -273,7 +273,7 @@ class TestFailedFilesAreListedOnceAtTheEnd:
         with patch(
             "media_preview_generator.jobs.orchestrator._run_full_scan_multi_server", side_effect=full_scan
         ) as scan:
-            _start_job_async(job.id, {})
+            start_job_async(job.id, {})
 
         scan.assert_called_once()
         logs = _jm().get_logs(job.id)
@@ -285,10 +285,11 @@ class TestFailedFilesAreListedOnceAtTheEnd:
 
 class TestFilesAndRetries:
     def test_each_files_result_is_a_row_of_the_job(self, app):
-        from media_preview_generator.processing.generator import ProcessingResult, _notify_file_result
+        from media_preview_generator.jobs.file_results import notify_file_result
+        from media_preview_generator.processing.generator import ProcessingResult
 
         def scan(config, **kwargs):
-            _notify_file_result(EPISODE, ProcessingResult.GENERATED, "", "[CPU 1]")
+            notify_file_result(EPISODE, ProcessingResult.GENERATED, "", "[CPU 1]")
             return {"generated": 1}
 
         with patch(SCAN, side_effect=scan):
@@ -299,14 +300,15 @@ class TestFilesAndRetries:
     @pytest.mark.parametrize("pin", [None, "jf-1"])
     def test_a_file_a_server_hasnt_indexed_yet_gets_the_usual_retry(self, app, pin):
         from media_preview_generator.jobs import orchestrator
-        from media_preview_generator.processing.generator import ProcessingResult, _notify_file_result
+        from media_preview_generator.jobs.file_results import notify_file_result
+        from media_preview_generator.processing.generator import ProcessingResult
 
         waiting = [{"server_id": "jf-1", "name": "Jellyfin", "status": "skipped_not_indexed"}]
         retried: list[dict] = []
         real_run_processing = orchestrator.run_processing
 
         def scan(config, **kwargs):
-            _notify_file_result(EPISODE, ProcessingResult.SKIPPED_NOT_INDEXED, "not indexed yet", "", servers=waiting)
+            notify_file_result(EPISODE, ProcessingResult.SKIPPED_NOT_INDEXED, "not indexed yet", "", servers=waiting)
             return {"skipped_not_indexed": 1}
 
         def run_processing(config, selected_gpus, **kwargs):
@@ -346,7 +348,8 @@ class TestFilesAndRetries:
         """``resolve_per_item_pin`` scopes a file listed from Emby or Jellyfin to that server; its retry runs it as
         a path, so the job keeps the file's item ids with the server it came from first, as a vendor webhook's."""
         from media_preview_generator.jobs import orchestrator
-        from media_preview_generator.processing.generator import ProcessingResult, _notify_file_result
+        from media_preview_generator.jobs.file_results import notify_file_result
+        from media_preview_generator.processing.generator import ProcessingResult
         from media_preview_generator.processing.types import ProcessableItem
 
         def processor_for(_server_type):
@@ -359,7 +362,7 @@ class TestFilesAndRetries:
         waiting = [{"server_id": origin, "name": origin, "status": "skipped_not_indexed"}]
 
         def dispatch(items, **kwargs):
-            _notify_file_result(EPISODE, ProcessingResult.SKIPPED_NOT_INDEXED, "not indexed yet", "", servers=waiting)
+            notify_file_result(EPISODE, ProcessingResult.SKIPPED_NOT_INDEXED, "not indexed yet", "", servers=waiting)
             return {"skipped_not_indexed": 1}
 
         retried: list[dict] = []
@@ -390,7 +393,7 @@ class TestOneWaitingScanPerSchedule:
     """A schedule's tick doesn't queue a second scan while its last one hasn't started: that one's window already runs
     up to when it starts, so a second would list the same files again."""
 
-    START = "media_preview_generator.web.routes.job_runner._start_job_async"
+    START = "media_preview_generator.web.routes.job_runner.start_job_async"
 
     def _recently_added_jobs(self):
         return [j for j in _jm().get_all_jobs() if (j.config or {}).get("source") == "scheduled_recently_added"]
@@ -497,9 +500,9 @@ class TestRestart:
         import media_preview_generator.web.jobs as jobs_mod
         from media_preview_generator.web import app as app_mod
 
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager.close()  # the process that restarts takes its open jobs.db with it
-            jobs_mod._job_manager = None
+        with jobs_mod.job_lock:
+            jobs_mod.job_manager.close()  # the process that restarts takes its open jobs.db with it
+            jobs_mod.job_manager = None
         after = jobs_mod.get_job_manager(app.config_dir)
         stamp = (datetime.now(UTC) - timedelta(hours=age_hours)).isoformat()
         for job in after.get_all_jobs():
@@ -578,13 +581,13 @@ class TestTheWindow:
         assert listed_hours and all(4.0 <= h < 4.01 for h in listed_hours), listed_hours
 
     def test_a_full_scan_config_carrying_a_lookback_stays_a_full_scan(self, app):
-        from media_preview_generator.web.routes.job_runner import _start_job_async
+        from media_preview_generator.web.routes.job_runner import start_job_async
 
         with (
             patch("media_preview_generator.jobs.orchestrator._run_full_scan_multi_server", return_value={}) as full,
             patch(SCAN) as scan,
         ):
             job = _jm().create_job(library_name="TV", config={"lookback_hours": 2.0, "library_ids": ["2"]})
-            _start_job_async(job.id, dict(job.config))
+            start_job_async(job.id, dict(job.config))
         scan.assert_not_called()
         full.assert_called_once()

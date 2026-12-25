@@ -126,7 +126,7 @@ HEVC_PARAMETER_FAILURE = [
 def test_hevc_parameter_initialization_failure_is_nonretryable_even_with_success_exit(returncode):
     with pytest.raises(RuntimeError, match="HEVC video parameters") as caught:
         chapters._check_fatal_extraction(returncode, HEVC_PARAMETER_FAILURE, 377210)
-    assert not chapters._failure(caught.value).retryable
+    assert not chapters.chapter_failure(caught.value).retryable
     assert "corrupt" not in str(caught.value).lower()
 
 
@@ -195,7 +195,7 @@ def test_confirmed_empty_seek_beyond_duration_has_nonretryable_timestamp_error(e
     with pytest.raises(ValueError, match="Chapter timestamp 75000ms is outside.*duration \\(10000ms\\)") as caught:
         chapters.extract_chapter_frame(plan.canonical_path, 75000, plan.folder / "frame.jpg", config, media_info=media)
 
-    assert not chapters._failure(caught.value).retryable
+    assert not chapters.chapter_failure(caught.value).retryable
     assert runner.call_count == 1
     assert runner.call_args.kwargs["chapter_start_ms"] == 75000
     assert runner.call_args.kwargs["chapter_output"] == str(plan.folder / "frame.jpg")
@@ -214,7 +214,7 @@ def test_container_duration_diagnoses_missing_video_duration_without_guessing_fr
             plan.canonical_path, 5753160, plan.folder / "frame.jpg", config, media_info=media
         )
 
-    assert not chapters._failure(caught.value).retryable
+    assert not chapters.chapter_failure(caught.value).retryable
     assert [call.kwargs["chapter_start_ms"] for call in runner.call_args_list] == [5753160]
 
 
@@ -231,7 +231,7 @@ def test_unknown_container_duration_reports_missing_frame_without_temporary_path
 
     assert "outside" not in str(caught.value)
     assert str(plan.folder) not in str(caught.value)
-    assert not chapters._failure(caught.value).retryable
+    assert not chapters.chapter_failure(caught.value).retryable
     assert [call.kwargs["chapter_start_ms"] for call in runner.call_args_list] == [75000]
 
 

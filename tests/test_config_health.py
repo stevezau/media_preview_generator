@@ -201,10 +201,10 @@ class TestScanGuard:
 
     def test_create_job_proceeds_when_writable(self, client):
         # Writable config (the fixture's real dir) — the guard must not block.
-        # Stub _start_job_async so we don't spawn a real worker thread (which
+        # Stub start_job_async so we don't spawn a real worker thread (which
         # would pollute global processing state for other tests); we only care
         # that we got *past* the 503 guard.
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async"):
             resp = client.post("/api/jobs", json={"library_ids": ["1"]}, headers=_headers())
         assert resp.status_code != 503
         assert resp.status_code == 201

@@ -28,7 +28,7 @@ from media_preview_generator.processing.generator import (
     CodecNotSupportedError,
 )
 from media_preview_generator.processing.multi_server import MultiServerStatus
-from tests.dispatcher_helpers import (
+from tests.helpers.dispatch_builders import (
     INTEL,
     KEYS,
     QUADRO,
@@ -188,8 +188,8 @@ class TestPreviewsHandOff:
         try:
             with (
                 patch("media_preview_generator.processing.multi_server.process_canonical_path", side_effect=pcp),
-                patch("media_preview_generator.processing.generator._notify_file_result"),
-                patch("media_preview_generator.jobs.worker._notify_file_result"),
+                patch("media_preview_generator.jobs.file_results.notify_file_result"),
+                patch("media_preview_generator.jobs.worker.notify_file_result"),
                 patch("media_preview_generator.web.jobs.get_job_manager"),
             ):
                 tracker = dispatcher.submit_items("j1", queued_items("/m/hevc.mkv"), dispatch_config(), MagicMock())
@@ -334,8 +334,8 @@ class TestQueue:
         handlers = KindHandlers(check_fn=lambda item, *, cancel_check: None, process_fn=run, outcome_keys=KEYS)
         try:
             with (
-                patch("media_preview_generator.processing.generator._notify_file_result"),
-                patch("media_preview_generator.jobs.worker._notify_file_result"),
+                patch("media_preview_generator.jobs.file_results.notify_file_result"),
+                patch("media_preview_generator.jobs.worker.notify_file_result"),
                 patch("media_preview_generator.web.jobs.get_job_manager"),
             ):
                 holder["tracker"] = dispatcher.submit_items(
@@ -445,8 +445,8 @@ class TestGpuGoesAway:
         try:
             with (
                 patch("media_preview_generator.processing.multi_server.process_canonical_path", side_effect=pcp),
-                patch("media_preview_generator.processing.generator._notify_file_result"),
-                patch("media_preview_generator.jobs.worker._notify_file_result"),
+                patch("media_preview_generator.jobs.file_results.notify_file_result"),
+                patch("media_preview_generator.jobs.worker.notify_file_result"),
                 patch("media_preview_generator.web.jobs.get_job_manager"),
                 patch("media_preview_generator.jobs.worker.get_gpu_fallback_tracker", return_value=streak),
             ):
@@ -534,7 +534,7 @@ class TestEnds:
         tracker.gpus_refused[item.canonical_path] = {f"gpu:{QUADRO}": "Quadro M1200"}
         tracker.gpu_errors[item.canonical_path] = {f"gpu:{QUADRO}": CodecNotSupportedError(LACKS_HEVC)}
 
-        with patch("media_preview_generator.processing.generator._notify_file_result"):
+        with patch("media_preview_generator.jobs.file_results.notify_file_result"):
             dispatcher._record_failed_item(tracker, item, "", "NAS can't see it")
 
         assert (tracker.gpus_refused, tracker.gpu_errors) == ({}, {})

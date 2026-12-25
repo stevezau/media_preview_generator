@@ -19,7 +19,7 @@ import pytest
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS
 from media_preview_generator.markers.job_runner import WEBHOOK_FILES
 
-pytest_plugins = ["tests.webhook_fixtures"]
+pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = [pytest.mark.journey, pytest.mark.usefixtures("no_early_scan")]
 
 EPISODE = "/data/tv/Show (2020)/Season 01/Show (2020) - S01E01.mkv"
@@ -195,8 +195,8 @@ class TestPreviewsOffIntroCreditsOn:
             assert _sonarr(EPISODE)
             (queued,) = _jobs(JOB_KIND_INTRO_CREDITS)
             due = queued.config["retry_not_before"]
-            with jobs_mod._job_lock:
-                jobs_mod._job_manager = None
+            with jobs_mod.job_lock:
+                jobs_mod.job_manager = None
             jobs_mod.get_job_manager(app.config_dir)
             app_mod._requeue_interrupted_on_startup(app.config_dir)
         (markers,) = _jobs(JOB_KIND_INTRO_CREDITS)

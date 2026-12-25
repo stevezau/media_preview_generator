@@ -62,7 +62,7 @@ def test_a_retry_whose_setup_fails_settles_the_job_it_belongs_to(lifecycle: Life
 
 
 def test_a_missing_server_configuration_is_told_without_an_exception_name(lifecycle: Lifecycle, monkeypatch) -> None:
-    monkeypatch.setattr(audio_runner, "_build_multi_server_registry", lambda: None)
+    monkeypatch.setattr(audio_runner, "build_multi_server_registry", lambda: None)
 
     parent = lifecycle.start([lifecycle.add_file("a.mkv")])
 
@@ -205,7 +205,7 @@ def test_a_job_that_stopped_for_pause_all_starts_again_only_if_already_resumed(
     monkeypatch.setattr("media_preview_generator.web.settings_manager.get_settings_manager", lambda: settings)
     restarted: list[tuple[str, bool]] = []
     monkeypatch.setattr(
-        web_job_runner, "_start_job_async", lambda job_id, _cfg: restarted.append((job_id, job_id in claimed))
+        web_job_runner, "start_job_async", lambda job_id, _cfg: restarted.append((job_id, job_id in claimed))
     )
     threads: list[Callable] = []
     monkeypatch.setattr(admission.threading, "Thread", lambda target, **_: threads.append(target) or MagicMock())

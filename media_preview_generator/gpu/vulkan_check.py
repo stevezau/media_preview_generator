@@ -22,14 +22,14 @@ from typing import Any
 from loguru import logger
 
 from . import vulkan_probe
-from .enumeration import WEBGPU_VENDORS, _is_wsl2
+from .enumeration import WEBGPU_VENDORS, is_wsl2
 from .vulkan_probe import (
     NVIDIA_GRAPHICS_FILES_DOCS,
     NVIDIA_WSL2_DOCS,
     VulkanProbeResult,
-    _is_nvidia_vulkan_device,
     get_vulkan_debug_buffer,
     get_vulkan_device_info,
+    is_nvidia_vulkan_device,
     retry_unanswered_vulkan_probe,
 )
 
@@ -190,13 +190,13 @@ def diagnose_nvidia_environment() -> dict[str, Any]:
     return {
         "nvidia_capabilities": os.environ.get("NVIDIA_DRIVER_CAPABILITIES"),
         "nvidia_capabilities_has_graphics": vulkan_probe.nvidia_graphics_requested(),
-        "nvidia_icd_json_path": vulkan_probe._find_nvidia_icd_json(),
+        "nvidia_icd_json_path": vulkan_probe.find_nvidia_icd_json(),
         "libnvidia_glvkspirv_found": libnvidia_glvkspirv_found,
-        "libegl_nvidia_found": vulkan_probe._find_libegl_nvidia() is not None,
-        "nvidia_egl_vendor_json_path": vulkan_probe._find_nvidia_egl_vendor_json(),
+        "libegl_nvidia_found": vulkan_probe.find_libegl_nvidia() is not None,
+        "nvidia_egl_vendor_json_path": vulkan_probe.find_nvidia_egl_vendor_json(),
         "nvidia_drm_loaded": nvidia_drm_loaded,
         "nvidia_driver_version": nvidia_driver_version,
-        "wsl2": _is_wsl2(),
+        "wsl2": is_wsl2(),
     }
 
 
@@ -429,7 +429,7 @@ def _device_vendor(device: str) -> str | None:
         return "INTEL"
     if lowered.startswith(("amd", "radeon")):
         return "AMD"
-    if _is_nvidia_vulkan_device(device):
+    if is_nvidia_vulkan_device(device):
         return "NVIDIA"
     return None
 
@@ -510,7 +510,7 @@ def get_vulkan_checks(gpus: list[dict[str, Any]]) -> list[VulkanCheck | None]:
     Cached per (probe device, GPU device list) since the container's devices and kernel don't change while it runs. An
     unfinished check isn't cached.
     """
-    from .ffmpeg_capabilities import FFmpegNoAnswerError, _is_hwaccel_available
+    from .ffmpeg_capabilities import FFmpegNoAnswerError, is_hwaccel_available
 
     probe = get_vulkan_device_info()
     key = (probe.device, tuple((gpu.get("type"), gpu.get("device")) for gpu in gpus))
@@ -527,7 +527,7 @@ def get_vulkan_checks(gpus: list[dict[str, Any]]) -> list[VulkanCheck | None]:
         ffmpeg_has_vulkan = True
         if probe.device is None and not probe.failure:
             try:
-                ffmpeg_has_vulkan = _is_hwaccel_available("vulkan")
+                ffmpeg_has_vulkan = is_hwaccel_available("vulkan")
             except FFmpegNoAnswerError as exc:
                 probe = replace(probe, failure=str(exc))
         checks = check_gpus(

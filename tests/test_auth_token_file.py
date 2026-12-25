@@ -8,7 +8,7 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.web import auth
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
 OLD_TOKEN = "old-token-0000000000"
 NEW_TOKEN = "new-token-1111111111"

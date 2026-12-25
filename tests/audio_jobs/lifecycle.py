@@ -108,9 +108,9 @@ def wire_audio_job(
         monkeypatch.setattr(module, "get_job_gate", lambda: gate)
     monkeypatch.setattr(jobs, "get_job_manager", lambda: env.manager)
     monkeypatch.setattr(audio_runner, "load_config", lambda: config)
-    monkeypatch.setattr(audio_runner, "_build_multi_server_registry", lambda: registry)
+    monkeypatch.setattr(audio_runner, "build_multi_server_registry", lambda: registry)
     monkeypatch.setattr(audio_runner, "fit_pool_to_settings", lambda *args: None)
-    monkeypatch.setattr(audio_runner, "_build_selected_gpus", lambda *args, **kwargs: [])
+    monkeypatch.setattr(audio_runner, "build_selected_gpus", lambda *args, **kwargs: [])
     monkeypatch.setattr(audio_runner, "get_or_create_dispatcher", lambda *args: env.dispatcher)
     # Persist the real retry job, but advance its stored due time and run its runner explicitly in each test.
     monkeypatch.setattr(job, f"start_{env.kind}_job_async", lambda *args, **kwargs: None)

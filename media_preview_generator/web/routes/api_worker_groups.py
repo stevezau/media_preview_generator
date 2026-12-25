@@ -47,18 +47,18 @@ def future_job_capacity(settings, kind: str) -> int:
 def reconcile_group_settings(settings) -> str | None:
     """Apply the saved policy and wake waiters; never manufacture a processing pool."""
     from ...jobs.group_runtime import wake_group_runtime
-    from .api_jobs import _get_shared_worker_pool
+    from .api_jobs import get_shared_worker_pool
     from .job_runner import fit_pool_to_settings
 
     error = None
     failed = "Worker groups were saved, but the live worker refresh failed. Check the application log."
     try:
-        pool = _get_shared_worker_pool()
+        pool = get_shared_worker_pool()
         if pool is not None and not fit_pool_to_settings(pool, settings):
             error = failed
-        from .api_settings import _resize_text_detection_cpu_helpers
+        from .api_settings import resize_text_detection_cpu_helpers
 
-        _resize_text_detection_cpu_helpers()
+        resize_text_detection_cpu_helpers()
     except Exception:
         logger.exception("Worker groups saved, but live reconciliation failed")
         error = failed
@@ -212,7 +212,7 @@ def _others_working(rows: list[dict], group_id: str, member_id: str) -> bool:
 def worker_group_payload(settings=None) -> dict:
     """Read current policy and activity without exposing private configuration."""
     from ._helpers import ensure_gpu_cache
-    from .api_jobs import _get_shared_worker_pool
+    from .api_jobs import get_shared_worker_pool
 
     settings = settings or get_settings_manager()
     with settings.locked():
@@ -225,7 +225,7 @@ def worker_group_payload(settings=None) -> dict:
     ]
     devices = {entry["device"] for entry in hardware if entry.get("status") != "failed"}
     nodes = read_node_hardware(member_policies(groups))
-    live = live_member_rows(_get_shared_worker_pool())
+    live = live_member_rows(get_shared_worker_pool())
     paused = settings.processing_paused
     rows = []
     warnings = []

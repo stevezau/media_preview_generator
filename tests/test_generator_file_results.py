@@ -5,12 +5,8 @@ from __future__ import annotations
 import pytest
 from loguru import logger
 
-from media_preview_generator.processing.generator import (
-    ProcessingResult,
-    _notify_file_result,
-    failure_scope,
-    set_file_result_callback,
-)
+from media_preview_generator.jobs.file_results import notify_file_result, set_file_result_callback
+from media_preview_generator.processing.generator import ProcessingResult, failure_scope
 
 
 @pytest.fixture
@@ -41,7 +37,7 @@ def job():
 
 def _notify(job_id: str, file_path: str) -> None:
     with failure_scope(job_id):
-        _notify_file_result(file_path, ProcessingResult.GENERATED)
+        notify_file_result(file_path, ProcessingResult.GENERATED)
 
 
 def _warnings(lines: list[str]) -> list[str]:
@@ -61,7 +57,7 @@ def test_a_lost_row_is_warned_about_once_per_job(job, lines):
 
 
 def test_a_result_outside_any_job_is_warned_about_and_dropped(lines):
-    _notify_file_result("/media/one.mkv", ProcessingResult.GENERATED)
+    notify_file_result("/media/one.mkv", ProcessingResult.GENERATED)
 
     (warning,) = _warnings(lines)
     assert "/media/one.mkv" in warning

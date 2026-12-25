@@ -12,8 +12,8 @@ import os
 import pytest
 
 from media_preview_generator.web.app import create_app, socketio
+from tests.helpers.sign_in import sign_in
 from tests.helpers.waiting import wait_for
-from tests.sign_in import sign_in
 
 # ---------------------------------------------------------------------------
 # Fixtures

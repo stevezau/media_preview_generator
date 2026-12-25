@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
 SHARED_FLASK_APP = "signed_in"
 TOKEN = "test-token-12345678"

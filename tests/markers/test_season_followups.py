@@ -62,12 +62,10 @@ class TestFollowUpConfigIsReadWhenItsFilesAreListed:
         # Only the seal is written: a key another thread set on the job meanwhile stays.
         written = [c.args for c in env.jm.merge_job_config.call_args_list]
         assert written and all(args == ("j1", {job_runner.FILES_SEALED: True}) for args in written)
-        env.jm.update_job_config.assert_not_called()
 
     def test_jobs_that_are_not_webhook_jobs_are_not_sealed(self, env):
         with patch.object(job_runner, "build_items", return_value=([job_item()], [], {})):
             job_runner.run_intro_credits_job("j1")
-        env.jm.update_job_config.assert_not_called()
         env.jm.merge_job_config.assert_not_called()
 
     def test_an_episode_joining_while_the_runner_reads_the_files_is_listed(self, env):
@@ -109,7 +107,7 @@ def queue(real_jm, monkeypatch):
 
 def _slow_config_updates(jm, monkeypatch):
     # Every config writer the joins and the seal use: widen the read-then-write window.
-    for name in ("update_job_config", "update_job_config_if_pending", "merge_job_config"):
+    for name in ("update_job_config_if_pending", "merge_job_config"):
         real = getattr(jm, name)
 
         def slow(*args, _real=real, **kwargs):
@@ -340,7 +338,7 @@ class TestResumeKeepsJoinedFiles:
         snapshot = {**job.config, "force": True}  # what resume read (and a key an override does change)
         with job_runner.FOLLOW_UP_LOCK:
             assert triggers._join(queue, job, [ep(S1, 2)], {ep(S1, 2): {"jf-1": "x"}})
-        queue.update_job_config(job.id, {**queue.get_job(job.id).config, job_runner.FILES_SEALED: True})
+        queue.merge_job_config(job.id, {job_runner.FILES_SEALED: True})
         ran = threading.Event()
         monkeypatch.setattr(job_runner, "run_intro_credits_job", lambda job_id: ran.set())
         job_runner.start_intro_credits_job_async(job.id, snapshot)
@@ -401,7 +399,7 @@ class TestExplicitSeasonRefreshThroughTheRealEngine:
         marker_settings = load_global(validate_global(raw, None)[0])
         registry = FakeRegistry({"plex-1": server_config("plex-1", ServerType.PLEX, root=str(tmp_path / "media"))})
         publisher = ready_publisher()
-        monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: registry)
+        monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: registry)
 
         def build_context(*, registry, config, priority, force=False, **kwargs):
             return PipelineContext(

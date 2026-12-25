@@ -17,7 +17,7 @@ from typing import IO
 from loguru import logger
 
 from ..bounded_process import kill_and_collect, reap_in_background, stuck_processes
-from ..markers.freeze import Freeze
+from ..freeze import Freeze
 from ..markers.probe import refuse_if_stalled
 from ..utils import dies_with_caller, niced
 

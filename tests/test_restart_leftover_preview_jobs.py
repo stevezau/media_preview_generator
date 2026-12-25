@@ -28,8 +28,8 @@ def _restart_with(config_dir: str, *, stale_hours: float) -> tuple[JobManager, s
     before._storage.upsert(stale)
 
     after = JobManager(config_dir=config_dir)
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = after
+    with jobs_mod.job_lock:
+        jobs_mod.job_manager = after
     return after, stale.id, fresh.id
 
 

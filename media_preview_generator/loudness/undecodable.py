@@ -98,14 +98,12 @@ def _read(query: str, ffmpeg: str, path: str | None) -> list[tuple] | None:
 
 
 def read_skipped_keys(ffmpeg: str, path: str | None = None) -> frozenset[tuple[str, int, str]] | None:
-    """Like ``skipped_keys``, but None when the store can't be read, so a caller can ask again later."""
+    """Every ``(part_hash, stream_index, codec)`` this ffmpeg failed on.
+
+    None when the store can't be read, so a caller can ask again later.
+    """
     rows = _read("SELECT part_hash, stream_index, codec FROM undecodable_streams WHERE ffmpeg = ?", ffmpeg, path)
     return None if rows is None else frozenset((h, i, c) for h, i, c in rows)
-
-
-def skipped_keys(ffmpeg: str, path: str | None = None) -> frozenset[tuple[str, int, str]]:
-    """Every ``(part_hash, stream_index, codec)`` this ffmpeg failed on."""
-    return read_skipped_keys(ffmpeg, path) or frozenset()
 
 
 def skipped_count_by_part_hash(ffmpeg: str, path: str | None = None) -> dict[str, int]:

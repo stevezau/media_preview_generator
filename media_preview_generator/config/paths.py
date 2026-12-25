@@ -68,7 +68,7 @@ def get_path_mapping_pairs(plex_mapping: str, local_mapping: str) -> list[tuple[
 # -----------------------------------------------------------------------------
 
 
-def _normalize_prefix(p: str) -> str:
+def normalize_prefix(p: str) -> str:
     """Return path with forward slashes and no trailing slash (``/`` stays ``/``), for prefix matching.
 
     Also Unicode-NFC-normalises the path. Filesystems on Linux store
@@ -172,7 +172,7 @@ def _path_matches_prefix(path: str, prefix: str) -> bool:
     differing only in Unicode normal form (HFS+ NFD vs Linux/typed NFC)
     still match. A prefix of ``/`` matches every absolute path.
     """
-    norm = _normalize_prefix(prefix)
+    norm = normalize_prefix(prefix)
     if not norm:
         return False
     path = unicodedata.normalize("NFC", (path or "").strip().replace("\\", "/"))
@@ -206,34 +206,8 @@ def swap_prefix(path: str, from_prefix: str, to_prefix: str) -> str | None:
     if not _path_matches_prefix(path, from_prefix):
         return None
     base = to_prefix.replace("\\", "/").rstrip("/")
-    rest = path_after_prefix(path.strip().replace("\\", "/"), _normalize_prefix(from_prefix)).lstrip("/")
+    rest = path_after_prefix(path.strip().replace("\\", "/"), normalize_prefix(from_prefix)).lstrip("/")
     return f"{base}/{rest}" if rest else (base or "/")
-
-
-def normalize_exclude_paths(
-    raw: list[Any] | None,
-) -> list[dict[str, str]]:
-    """Normalize exclude_paths from settings into list of {value, type} dicts.
-
-    Accepts list of dicts with value/type or list of strings (treated as path prefix).
-    """
-    if not raw or not isinstance(raw, list):
-        return []
-    out = []
-    for entry in raw:
-        if isinstance(entry, dict):
-            value = (entry.get("value") or "").strip()
-            kind = (entry.get("type") or "path").strip().lower()
-            if not value:
-                continue
-            if kind not in ("path", "regex"):
-                kind = "path"
-            out.append({"value": value, "type": kind})
-        elif isinstance(entry, str):
-            value = entry.strip()
-            if value:
-                out.append({"value": value, "type": "path"})
-    return out
 
 
 def is_path_excluded(
@@ -248,7 +222,7 @@ def is_path_excluded(
 
     Args:
         local_path: Resolved local file path (as this app sees it).
-        exclude_paths: List of {"value": str, "type": "path"|"regex"} from normalize_exclude_paths.
+        exclude_paths: A server's saved rules, each {"value": str, "type": "path"|"regex"}.
 
     Returns:
         True if the path should be skipped for preview generation.
@@ -275,7 +249,7 @@ def is_path_excluded(
                 )
                 continue
         else:
-            prefix = _normalize_prefix(normalise_server_path(value))
+            prefix = normalize_prefix(normalise_server_path(value))
             if prefix != "/" and _path_matches_prefix(path, prefix):
                 return True
     return False

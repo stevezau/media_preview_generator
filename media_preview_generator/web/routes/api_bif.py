@@ -39,7 +39,7 @@ def _rejection_error(user_path: str) -> str:
     return "Invalid or missing BIF file path"
 
 
-def _get_plex_config_folder() -> str:
+def get_plex_config_folder() -> str:
     """Return the Plex config folder from user settings."""
     from ..settings_manager import get_settings_manager
 
@@ -68,7 +68,7 @@ def _allowed_bif_roots() -> list[str]:
     from ..settings_manager import get_settings_manager
 
     registry = ServerRegistry.from_settings(get_settings_manager().get("media_servers") or [])
-    roots = [_get_plex_config_folder()]
+    roots = [get_plex_config_folder()]
     for server_cfg in registry.configs():
         if server_cfg.enabled:
             roots.extend(_allowed_roots_for_server(server_cfg))
@@ -568,7 +568,7 @@ def bif_frame():
 # config folder.
 
 
-def _validate_path_under_any_server(file_path: str, allowed_roots: list[str]) -> str | None:
+def validate_path_under_any_server(file_path: str, allowed_roots: list[str]) -> str | None:
     """The normalised path of an existing file or folder inside one of ``allowed_roots``, else None.
 
     The caller checks which of the two it got: an Emby or Plex preview is a file, a Jellyfin one a folder.
@@ -743,7 +743,7 @@ def _resolve_previews_for_item(item, server_cfg, server=None) -> list[dict]:
 
         plex_url = server_cfg.url or ""
         plex_token = str((server_cfg.auth or {}).get("token") or "")
-        plex_config = str(output_cfg.get("plex_config_folder") or "").strip() or _get_plex_config_folder()
+        plex_config = str(output_cfg.get("plex_config_folder") or "").strip() or get_plex_config_folder()
         parts: list[dict] = []
         try:
             parts = _resolve_bif_for_item_all_parts(
@@ -865,7 +865,7 @@ def trickplay_info():
     if server_cfg is None:
         return jsonify({"error": SERVER_CLIENT_FAILED}), 500
     allowed_roots = _allowed_roots_for_server(server_cfg)
-    resolved = _validate_path_under_any_server(path, allowed_roots)
+    resolved = validate_path_under_any_server(path, allowed_roots)
     if resolved is None:
         return jsonify({"error": "Invalid path"}), 400
     if not os.path.isdir(resolved):

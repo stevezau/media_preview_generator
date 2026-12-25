@@ -162,7 +162,7 @@ def test_processing_cap_holds_under_high_check_concurrency(make_dispatcher):
 def test_checked_item_gone_from_disk_is_a_finished_skip_with_its_reason(make_dispatcher):
     """A webhook file replaced by a newer one before the check: counted as gone from disk (not failed, not not-found, so
     job_runner queues no retry), never handed to a processing worker, and its Files-panel row carries the reason."""
-    from media_preview_generator.processing.generator import set_file_result_callback
+    from media_preview_generator.jobs.file_results import set_file_result_callback
 
     message = "Skipped: replaced by a newer file (Slow Horses - S06E02.mkv)"
     # The row only reaches this job's callback because the check thread runs inside failure_scope(job_id);

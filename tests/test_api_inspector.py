@@ -13,7 +13,7 @@ from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.conftest import write_bif as _write_bif
-from tests.inspector_fixtures import (  # noqa: F401 - fixtures and the shared app's settings
+from tests.helpers.inspector_fixtures import (  # noqa: F401 - fixtures and the shared app's settings
     EMBY_KEY,
     MODULE_APP_AUTH_TOKEN,
     MODULE_APP_SETTINGS,

@@ -84,14 +84,14 @@ def test_summary_cannot_start_directly_even_during_child_terminal_transition(man
     head.config["resource_wait"] = {"reason": "configuration"}
     before = copy.deepcopy(head.config)
     direct = {
-        "previews": job_runner._start_job_async,
+        "previews": job_runner.start_job_async,
         "intro_credits": marker_runner.start_intro_credits_job_async,
         "loudness": loudness_runner.start_loudness_job_async,
         "voice": voice_runner.start_voice_job_async,
     }[kind]
     with patch.object(job_runner.threading, "Thread") as thread:
         direct(head.id, {"should_not_merge": True})
-        job_runner._start_job_async(head.id)
+        job_runner.start_job_async(head.id)
     thread.assert_not_called()
     assert head.config == before
     status = head.status
@@ -110,7 +110,7 @@ def test_summary_cannot_start_directly_even_during_child_terminal_transition(man
 def test_runner_rechecks_summary_identity_before_work_if_changed_after_thread_creation(manager, kind):
     head, child = make_chain(manager, kind)
     direct = {
-        "previews": job_runner._start_job_async,
+        "previews": job_runner.start_job_async,
         "intro_credits": marker_runner.start_intro_credits_job_async,
         "loudness": loudness_runner.start_loudness_job_async,
         "voice": voice_runner.start_voice_job_async,

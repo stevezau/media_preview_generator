@@ -4,7 +4,7 @@ import pytest
 
 from media_preview_generator.web.app import socketio
 from media_preview_generator.web.settings_manager import get_settings_manager
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
 LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 

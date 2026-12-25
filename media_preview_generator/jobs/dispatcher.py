@@ -594,10 +594,10 @@ class JobTracker:
             worker_name: Who the row credits.
             rows: The file's publisher rows.
         """
-        from ..processing.generator import _notify_file_result
+        from .file_results import notify_file_result
 
         self.fold_publishers(rows)
-        _notify_file_result(path, outcome, reason, worker_name, servers=rows)
+        notify_file_result(path, outcome, reason, worker_name, servers=rows)
 
     def record_check_result(self, item: "ProcessableItem", result: "MultiServerResult") -> None:
         """Record an item decided by the checking stage (no processing worker).
@@ -619,9 +619,9 @@ class JobTracker:
 
         # Lazy imports avoid a circular import at module load
         # (orchestrator imports the dispatcher singleton lazily too).
-        from .orchestrator import _outcome_for_multi_server_status, _publisher_rows_from_result
+        from .orchestrator import outcome_for_multi_server_status, publisher_rows_from_result
 
-        outcome = _outcome_for_multi_server_status(result.status, result.publishers)
+        outcome = outcome_for_multi_server_status(result.status, result.publishers)
         # Same coarse success rule the processing path uses
         # (Worker._process_item): only FAILED and PARTLY_FAILED count as a failure; SKIPPED /
         # NO_MEDIA_PARTS / SKIPPED_FILE_NOT_FOUND / pending all count as done.
@@ -630,7 +630,7 @@ class JobTracker:
         # Publisher rows are best-effort UI attribution — never let a malformed
         # result block the count/completion below.
         try:
-            rows = _publisher_rows_from_result(
+            rows = publisher_rows_from_result(
                 result, getattr(result, "canonical_path", "") or item.canonical_path, self.registry
             )
         except Exception as exc:
@@ -1847,7 +1847,8 @@ class JobDispatcher:
             reason: The row's reason.
             node_failure: It failed because its node couldn't run it (``reason`` says how).
         """
-        from ..processing.generator import _notify_file_result, failure_scope
+        from ..processing.generator import failure_scope
+        from .file_results import notify_file_result
 
         failed = ProcessingResult.FAILED.value
         with self._trackers_lock:
@@ -1855,7 +1856,7 @@ class JobDispatcher:
         with tracker._counts_lock:
             tracker.outcome_counts[failed] = tracker.outcome_counts.get(failed, 0) + 1
         with failure_scope(tracker.job_id):
-            _notify_file_result(item.canonical_path, ProcessingResult.FAILED, reason, worker_display_name)
+            notify_file_result(item.canonical_path, ProcessingResult.FAILED, reason, worker_display_name)
         tracker.record_completion(
             False,
             worker_display_name,
@@ -2056,7 +2057,7 @@ class JobDispatcher:
         register_job_thread(tracker.job_id)
         per_item_pin = resolve_per_item_pin(tracker.config, item, tracker.registry)
         # ``failure_scope`` (NOT register_job_thread) is what routes
-        # ``_notify_file_result`` rows + ``record_failure`` to this job — the
+        # ``notify_file_result`` rows + ``record_failure`` to this job — the
         # processing worker wraps process_canonical_path the same way
         # (worker.py). Without it, a checked item's Files-panel row + any
         # failure belong to no job and are dropped.

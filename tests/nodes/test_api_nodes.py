@@ -21,10 +21,10 @@ from media_preview_generator.nodes.client import (
     NodeUnreachableError,
 )
 from media_preview_generator.web.routes import api_nodes
+from tests.helpers.sign_in import sign_in
 from tests.helpers.waiting import wait_for
 from tests.nodes.fake_answers import fake_answer
 from tests.nodes.registry_harness import check_now
-from tests.sign_in import sign_in
 
 APP_VERSION = "9.9.9"
 NODE_ROW_KEYS = {
@@ -488,7 +488,7 @@ class TestThisApp:
         monkeypatch.setattr(_helpers, "ensure_gpu_cache", lambda: [self.LOCAL_GPU])
         monkeypatch.setattr(api_nodes, "available_cores", lambda: 12)
         pool = _FakePool([])
-        monkeypatch.setattr(api_jobs, "_get_shared_worker_pool", lambda: pool)
+        monkeypatch.setattr(api_jobs, "get_shared_worker_pool", lambda: pool)
         return pool
 
     def test_it_shows_this_apps_gpus_and_cores(self, client, nodes, local):
@@ -505,7 +505,7 @@ class TestThisApp:
     def test_busy_is_zero_with_no_worker_pool(self, client, nodes, local, monkeypatch):
         from media_preview_generator.web.routes import api_jobs
 
-        monkeypatch.setattr(api_jobs, "_get_shared_worker_pool", lambda: None)
+        monkeypatch.setattr(api_jobs, "get_shared_worker_pool", lambda: None)
         assert client.get("/api/nodes").get_json()["this_app"]["busy"] == 0
 
     def test_used_by_is_the_groups_with_a_member_on_this_app(self, client, nodes, local):

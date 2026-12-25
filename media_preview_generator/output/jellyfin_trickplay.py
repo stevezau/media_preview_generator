@@ -72,9 +72,9 @@ from .temp_files import remove_stale_temps
 # server reads this geometry from the sheet sub-directory name; changing
 # either dimension WITHOUT also changing the sub-directory name would
 # silently desync Jellyfin's tile-picker math from our layout.
-_TILE_W = 10
-_TILE_H = 10
-_TILES_PER_SHEET = _TILE_W * _TILE_H
+TILE_W = 10
+TILE_H = 10
+_TILES_PER_SHEET = TILE_W * TILE_H
 
 # Ends the name of a sheet being copied into the live folder. Not ``.jpg``: Jellyfin counts every ``.jpg`` there.
 _SHEET_COPY_SUFFIX = ".new"
@@ -297,8 +297,8 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         *,
         trickplay_root: str | None = None,
         width: int,
-        tile_w: int = _TILE_W,
-        tile_h: int = _TILE_H,
+        tile_w: int = TILE_W,
+        tile_h: int = TILE_H,
     ) -> Path:
         """Compute the off-media per-resolution sheet directory.
 
@@ -339,8 +339,8 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         canonical_path: str,
         *,
         width: int,
-        tile_w: int = _TILE_W,
-        tile_h: int = _TILE_H,
+        tile_w: int = TILE_W,
+        tile_h: int = TILE_H,
     ) -> Path:
         """Compute the per-resolution sheet directory.
 
@@ -592,7 +592,7 @@ def _pack_sheets_into_dir(
         end = min(start + _TILES_PER_SHEET, len(frames))
         sheet_frames = frames[start:end]
 
-        sheet_image = Image.new("RGB", (thumb_w * _TILE_W, thumb_h * _TILE_H), (0, 0, 0))
+        sheet_image = Image.new("RGB", (thumb_w * TILE_W, thumb_h * TILE_H), (0, 0, 0))
         for i, frame_name in enumerate(sheet_frames):
             with Image.open(frame_dir / frame_name) as src:
                 # PIL.Image.resize() returns a NEW Image whose lifetime
@@ -601,14 +601,14 @@ def _pack_sheets_into_dir(
                 if src.size != (thumb_w, thumb_h):
                     tile = src.resize((thumb_w, thumb_h))
                     try:
-                        col = i % _TILE_W
-                        row = i // _TILE_W
+                        col = i % TILE_W
+                        row = i // TILE_W
                         sheet_image.paste(tile, (col * thumb_w, row * thumb_h))
                     finally:
                         tile.close()
                 else:
-                    col = i % _TILE_W
-                    row = i // _TILE_W
+                    col = i % TILE_W
+                    row = i // TILE_W
                     sheet_image.paste(src, (col * thumb_w, row * thumb_h))
 
         sheet_path = sheets_dir / f"{sheet_index}.jpg"

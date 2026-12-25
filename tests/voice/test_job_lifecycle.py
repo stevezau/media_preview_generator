@@ -198,7 +198,7 @@ def test_a_voice_retry_wait_keeps_the_heads_counts(lifecycle, monkeypatch):
     (child,) = lifecycle.children(parent)
     lifecycle.manager.update_progress(parent.id, total_items=7)
     lifecycle.manager.merge_job_config(child.id, {"retry_not_before": "2099-01-01T00:00:00+00:00"})
-    monkeypatch.setattr(shared_runner, "_is_force_fire_now_set", lambda *_: True)
+    monkeypatch.setattr(shared_runner, "is_force_fire_now_set", lambda *_: True)
     writes = []
     real = lifecycle.manager.update_progress
 

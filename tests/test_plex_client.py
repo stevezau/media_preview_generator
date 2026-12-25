@@ -21,8 +21,8 @@ from media_preview_generator.config.paths import (
 )
 from media_preview_generator.plex_client import (
     VIDEO_EXTENSIONS,
-    _expand_directory_to_media_files,
-    _mismatch_covered_by_mappings,
+    expand_directory_to_media_files,
+    mismatch_covered_by_mappings,
     plex_server,
     retry_plex_call,
     trigger_plex_partial_scan,
@@ -797,7 +797,7 @@ class TestExpandDirectoryToMediaFiles:
         (stream.parent.parent / "Extra.mkv").write_text("")
         (tmp_path / "Films" / "Loose.m2ts").write_text("")
 
-        result = _expand_directory_to_media_files([str(tmp_path / start.format(bdmv=bdmv))])
+        result = expand_directory_to_media_files([str(tmp_path / start.format(bdmv=bdmv))])
 
         assert [os.path.relpath(p, tmp_path) for p in result] == [p.format(bdmv=bdmv) for p in found]
 
@@ -815,7 +815,7 @@ class TestExpandDirectoryToMediaFiles:
         (s01 / "S01E01.srt").write_text("")
         (show_dir / "poster.jpg").write_text("")
 
-        result = _expand_directory_to_media_files([str(show_dir)])
+        result = expand_directory_to_media_files([str(show_dir)])
 
         assert len(result) == 3
         basenames = [os.path.basename(p) for p in result]
@@ -849,7 +849,7 @@ class TestExpandDirectoryToMediaFiles:
             cancelled = True  # the job is cancelled once the first folder has been walked
 
         with patch("media_preview_generator.plex_client.os.walk", side_effect=walk_then_cancel):
-            result = _expand_directory_to_media_files([str(first), str(second)], cancel_check=cancel_check)
+            result = expand_directory_to_media_files([str(first), str(second)], cancel_check=cancel_check)
 
         assert result == [str(first / "S01E01.mkv")]
 
@@ -859,7 +859,7 @@ class TestExpandDirectoryToMediaFiles:
         empty_dir.mkdir()
         (empty_dir / "readme.txt").write_text("")
 
-        result = _expand_directory_to_media_files([str(empty_dir)])
+        result = expand_directory_to_media_files([str(empty_dir)])
 
         assert result == [str(empty_dir)]
 
@@ -867,7 +867,7 @@ class TestExpandDirectoryToMediaFiles:
         """Path that doesn't exist on disk passes through unchanged (file or unmapped path)."""
         fake_path = "/nonexistent/media/Movie (2024)/movie.mkv"
 
-        result = _expand_directory_to_media_files([fake_path])
+        result = expand_directory_to_media_files([fake_path])
 
         assert result == [fake_path]
 
@@ -876,7 +876,7 @@ class TestExpandDirectoryToMediaFiles:
         video = tmp_path / "movie.mkv"
         video.write_text("")
 
-        result = _expand_directory_to_media_files([str(video)])
+        result = expand_directory_to_media_files([str(video)])
 
         assert result == [str(video)]
 
@@ -890,7 +890,7 @@ class TestExpandDirectoryToMediaFiles:
         standalone = tmp_path / "movie.mp4"
         standalone.write_text("")
 
-        result = _expand_directory_to_media_files([str(standalone), str(show_dir)])
+        result = expand_directory_to_media_files([str(standalone), str(show_dir)])
 
         assert len(result) == 3
         assert result[0] == str(standalone)
@@ -904,7 +904,7 @@ class TestExpandDirectoryToMediaFiles:
         (show_dir / "S01E01.mkv").write_text("")
         (show_dir / "S01E02.mkv").write_text("")
 
-        result = _expand_directory_to_media_files([str(show_dir)])
+        result = expand_directory_to_media_files([str(show_dir)])
 
         basenames = [os.path.basename(p) for p in result]
         assert basenames == ["S01E01.mkv", "S01E02.mkv", "S01E03.mkv"]
@@ -917,7 +917,7 @@ class TestExpandDirectoryToMediaFiles:
             (media_dir / f"test{ext.upper()}").write_text("")
         (media_dir / "test.txt").write_text("")
 
-        result = _expand_directory_to_media_files([str(media_dir)])
+        result = expand_directory_to_media_files([str(media_dir)])
 
         assert len(result) == len(utils.VIDEO_EXTENSIONS)
         assert {".m2ts", ".mpg", ".mpeg"} <= utils.VIDEO_EXTENSIONS
@@ -932,7 +932,7 @@ class TestExpandDirectoryToMediaFiles:
         (season / "e.mkv").write_text("")
         (season / "loop").symlink_to(target)
 
-        result = _expand_directory_to_media_files([str(tmp_path / "Show") + "/"])
+        result = expand_directory_to_media_files([str(tmp_path / "Show") + "/"])
 
         assert result == [str(season / "e.mkv")]
 
@@ -946,7 +946,7 @@ class TestExpandDirectoryToMediaFiles:
         (root / "A").symlink_to(real)
         (root / "B").symlink_to(real)
 
-        result = _expand_directory_to_media_files([str(root)])
+        result = expand_directory_to_media_files([str(root)])
 
         assert result == [str(root / "A" / "e.mkv"), str(root / "B" / "e.mkv")]
 
@@ -964,7 +964,7 @@ class TestExpandDirectoryToMediaFiles:
             return scandir(path)
 
         with patch("os.scandir", refuse_one):
-            result = _expand_directory_to_media_files([str(show)])
+            result = expand_directory_to_media_files([str(show)])
 
         assert result == [str(show / "Season 1" / "e.mkv")]
         [line] = _lines(loguru_caplog, logging.WARNING)
@@ -987,7 +987,7 @@ class TestExpandDirectoryToMediaFiles:
         ]
         webhook_path = "/data/TV Shows/Show (2024)"
 
-        result = _expand_directory_to_media_files([webhook_path], mappings)
+        result = expand_directory_to_media_files([webhook_path], mappings)
 
         assert len(result) == 2
         basenames = [os.path.basename(p) for p in result]
@@ -1006,7 +1006,7 @@ class TestExpandDirectoryToMediaFiles:
         ]
         path = "/data/TV Shows/Nonexistent Show"
 
-        result = _expand_directory_to_media_files([path], mappings)
+        result = expand_directory_to_media_files([path], mappings)
 
         assert result == [path]
 
@@ -1018,7 +1018,7 @@ class TestExpandDirectoryToMediaFiles:
             (season / "e.mkv").write_bytes(b"x")
         checks = iter([False, False, True])
 
-        result = _expand_directory_to_media_files([str(tmp_path / "Show")], cancel_check=lambda: next(checks, True))
+        result = expand_directory_to_media_files([str(tmp_path / "Show")], cancel_check=lambda: next(checks, True))
 
         assert result == []
 
@@ -1029,13 +1029,13 @@ class TestExpandDirectoryToMediaFiles:
             season.mkdir(parents=True)
             (season / "e.mkv").write_bytes(b"x")
 
-        result = _expand_directory_to_media_files([str(tmp_path / "Show")], cancel_check=lambda: False)
+        result = expand_directory_to_media_files([str(tmp_path / "Show")], cancel_check=lambda: False)
 
         assert result == sorted(str(tmp_path / "Show" / f"Season {n}" / "e.mkv") for n in range(3))
 
 
 class TestMismatchCoveredByMappings:
-    """Tests for _mismatch_covered_by_mappings helper."""
+    """Tests for mismatch_covered_by_mappings helper."""
 
     def test_exact_webhook_prefix_match(self):
         """Returns True when a mapping row has the webhook prefix in webhook_prefixes."""
@@ -1046,7 +1046,7 @@ class TestMismatchCoveredByMappings:
                 "webhook_prefixes": ["/Volumes/NAS2/series"],
             }
         ]
-        assert _mismatch_covered_by_mappings("/Volumes/NAS2/series", "/series", mappings)
+        assert mismatch_covered_by_mappings("/Volumes/NAS2/series", "/series", mappings)
 
     def test_plex_and_local_cover_mismatch(self):
         """Returns True when remote_prefix and local_prefix span the mismatch."""
@@ -1057,11 +1057,11 @@ class TestMismatchCoveredByMappings:
                 "webhook_prefixes": [],
             }
         ]
-        assert _mismatch_covered_by_mappings("/data/media", "/media", mappings)
+        assert mismatch_covered_by_mappings("/data/media", "/media", mappings)
 
     def test_no_mapping_configured(self):
         """Returns False when no mappings are configured."""
-        assert not _mismatch_covered_by_mappings("/data/media", "/media", [])
+        assert not mismatch_covered_by_mappings("/data/media", "/media", [])
 
     def test_unrelated_mapping_not_matched(self):
         """Returns False when the configured mapping covers different prefixes."""
@@ -1072,7 +1072,7 @@ class TestMismatchCoveredByMappings:
                 "webhook_prefixes": ["/nas/movies"],
             }
         ]
-        assert not _mismatch_covered_by_mappings("/data/tv", "/tv", mappings)
+        assert not mismatch_covered_by_mappings("/data/tv", "/tv", mappings)
 
     def test_case_insensitive(self):
         """Matching is case-insensitive for cross-platform paths."""
@@ -1083,7 +1083,7 @@ class TestMismatchCoveredByMappings:
                 "webhook_prefixes": ["/Volumes/NAS2/Series"],
             }
         ]
-        assert _mismatch_covered_by_mappings("/volumes/nas2/series", "/series", mappings)
+        assert mismatch_covered_by_mappings("/volumes/nas2/series", "/series", mappings)
 
     def test_trailing_slashes_ignored(self):
         """Trailing slashes on prefixes don't affect matching."""
@@ -1094,11 +1094,11 @@ class TestMismatchCoveredByMappings:
                 "webhook_prefixes": [],
             }
         ]
-        assert _mismatch_covered_by_mappings("/data/media/", "/media/", mappings)
+        assert mismatch_covered_by_mappings("/data/media/", "/media/", mappings)
 
     def test_none_mappings(self):
         """Returns False when mappings is None."""
-        assert not _mismatch_covered_by_mappings("/data", "/media", None)
+        assert not mismatch_covered_by_mappings("/data", "/media", None)
 
     def test_multiple_rows_second_matches(self):
         """Returns True when the second mapping row covers the mismatch."""
@@ -1114,12 +1114,12 @@ class TestMismatchCoveredByMappings:
                 "webhook_prefixes": ["/nas/tv"],
             },
         ]
-        assert _mismatch_covered_by_mappings("/nas/tv", "/tv", mappings)
+        assert mismatch_covered_by_mappings("/nas/tv", "/tv", mappings)
 
     @pytest.mark.parametrize("key", ["remote_prefix", "plex_prefix"], ids=["current-key", "legacy-key"])
     def test_the_server_side_prefix_is_read_from_either_key(self, key):
         mappings = [{key: "/media", "local_prefix": "/data/media", "webhook_prefixes": []}]
-        assert _mismatch_covered_by_mappings("/data/media", "/media", mappings)
+        assert mismatch_covered_by_mappings("/data/media", "/media", mappings)
 
 
 class TestPlexOutageLogging:

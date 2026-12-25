@@ -287,7 +287,7 @@ class TestAskingFfmpegItsVersion:
         )
 
         assert ffmpeg_capabilities._get_ffmpeg_version() == version
-        assert ffmpeg_capabilities._check_ffmpeg_version() is True
+        assert ffmpeg_capabilities.check_ffmpeg_version() is True
         assert not [r for r in loguru_caplog.records if r.levelname == "WARNING"]
 
     @pytest.mark.parametrize(
@@ -304,6 +304,6 @@ class TestAskingFfmpegItsVersion:
 
         monkeypatch.setattr(bounded_process, "run_bounded", run)
 
-        assert ffmpeg_capabilities._check_ffmpeg_version() is True
+        assert ffmpeg_capabilities.check_ffmpeg_version() is True
         (warning,) = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
         assert warning.startswith("Couldn't ask FFmpeg for its version")

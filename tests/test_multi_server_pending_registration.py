@@ -586,14 +586,14 @@ class TestPendingRegistrationCountsAsPublished:
     """
 
     def test_published_like_constant_includes_pending(self):
-        from media_preview_generator.processing.multi_server import _PUBLISHED_LIKE_STATUSES
+        from media_preview_generator.processing.multi_server import PUBLISHED_LIKE_STATUSES
 
-        assert PublisherStatus.PUBLISHED in _PUBLISHED_LIKE_STATUSES
-        assert PublisherStatus.PUBLISHED_PENDING_REGISTRATION in _PUBLISHED_LIKE_STATUSES
+        assert PublisherStatus.PUBLISHED in PUBLISHED_LIKE_STATUSES
+        assert PublisherStatus.PUBLISHED_PENDING_REGISTRATION in PUBLISHED_LIKE_STATUSES
         # Other statuses must NOT be lumped in.
-        assert PublisherStatus.SKIPPED_OUTPUT_EXISTS not in _PUBLISHED_LIKE_STATUSES
-        assert PublisherStatus.SKIPPED_NOT_IN_LIBRARY not in _PUBLISHED_LIKE_STATUSES
-        assert PublisherStatus.FAILED not in _PUBLISHED_LIKE_STATUSES
+        assert PublisherStatus.SKIPPED_OUTPUT_EXISTS not in PUBLISHED_LIKE_STATUSES
+        assert PublisherStatus.SKIPPED_NOT_IN_LIBRARY not in PUBLISHED_LIKE_STATUSES
+        assert PublisherStatus.FAILED not in PUBLISHED_LIKE_STATUSES
 
 
 # ---------------------------------------------------------------------------

@@ -8,7 +8,7 @@ import pytest
 
 from media_preview_generator.web.jobs import PRIORITY_HIGH, get_job_manager
 from media_preview_generator.web.settings_manager import get_settings_manager
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
 SHARED_FLASK_APP = "signed_in"
 
@@ -153,7 +153,7 @@ def test_missing_body_means_the_defaults_when_the_body_is_optional(client, metho
 @pytest.mark.parametrize("ids", ["12", {"1": True}, [1], [["1"]], 5])
 @pytest.mark.parametrize("field", ["library_ids", "library_names"])
 def test_library_picks_must_be_a_list_of_text(client, field, ids):
-    with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as start:
+    with patch("media_preview_generator.web.routes.api_jobs.start_job_async") as start:
         resp = client.post("/api/jobs", json={field: ids})
 
     assert (resp.status_code, resp.get_json()) == (400, {"error": f"{field} must be a list of text values"})
@@ -194,7 +194,7 @@ def test_changing_to_a_priority_that_is_not_one_keeps_the_old_one(client, priori
 
 @pytest.mark.parametrize(("sent", "stored"), [("high", 1), (" Low ", 3), (2, 2)])
 def test_every_spelling_of_a_priority_is_stored_as_its_number(client, sent, stored):
-    with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
+    with patch("media_preview_generator.web.routes.api_jobs.start_job_async"):
         created = client.post("/api/jobs/manual", json={"file_paths": ["/media/a.mkv"], "priority": sent})
     job_id = created.get_json()["id"]
     changed = client.post(f"/api/jobs/{job_id}/priority", json={"priority": sent})

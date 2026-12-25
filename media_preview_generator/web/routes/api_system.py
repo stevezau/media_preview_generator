@@ -31,7 +31,7 @@ from ._helpers import (
 )
 
 
-def _get_timezone_info() -> dict:
+def get_timezone_info() -> dict:
     """Detect container timezone configuration.
 
     Returns a dict with the current timezone name and whether the TZ env var
@@ -69,7 +69,7 @@ def _get_timezone_info() -> dict:
 @setup_or_auth_required
 def get_timezone():
     """Return container timezone info and warn if misconfigured."""
-    return jsonify(_get_timezone_info())
+    return jsonify(get_timezone_info())
 
 
 @api.route("/system/notifications")
@@ -293,10 +293,10 @@ def _current_media_mount_issues() -> list[dict[str, str]]:
     so the banner clears once the share mounts, without a restart.
     """
     from ...config import media_mount_issues
-    from ..app import _get_media_servers_from_settings
+    from ..app import get_media_servers_from_settings
 
     config_dir = current_app.config.get("CONFIG_DIR", "/config")
-    return media_mount_issues(_get_media_servers_from_settings(config_dir))
+    return media_mount_issues(get_media_servers_from_settings(config_dir))
 
 
 @api.route("/system/config-health")
@@ -530,8 +530,8 @@ def get_config():
         return jsonify({"error": "Couldn't load configuration"}), 500
 
 
-_version_cache: dict = {"result": None, "fetched_at": 0.0}
-_version_cache_lock = threading.Lock()
+version_cache: dict = {"result": None, "fetched_at": 0.0}
+version_cache_lock = threading.Lock()
 _VERSION_CACHE_TTL = 3600  # seconds
 
 
@@ -578,7 +578,7 @@ def _installed_build() -> dict:
     }
 
 
-def _get_version_info() -> dict:
+def read_version_info() -> dict:
     """Build version info, using a 1-hour TTL cache for the GitHub API call.
 
     The installed version and install_type are cheap to compute and never
@@ -589,12 +589,12 @@ def _get_version_info() -> dict:
         Dict with current_version, latest_version, update_available,
         and install_type.
     """
-    with _version_cache_lock:
+    with version_cache_lock:
         if (
-            _version_cache["result"] is not None
-            and (time.monotonic() - _version_cache["fetched_at"]) < _VERSION_CACHE_TTL
+            version_cache["result"] is not None
+            and (time.monotonic() - version_cache["fetched_at"]) < _VERSION_CACHE_TTL
         ):
-            return _version_cache["result"]
+            return version_cache["result"]
 
     from ...version_check import get_branch_head_sha, get_latest_github_release, parse_version
 
@@ -626,9 +626,9 @@ def _get_version_info() -> dict:
         "install_type": install_type,
     }
 
-    with _version_cache_lock:
-        _version_cache["result"] = result
-        _version_cache["fetched_at"] = time.monotonic()
+    with version_cache_lock:
+        version_cache["result"] = result
+        version_cache["fetched_at"] = time.monotonic()
 
     return result
 
@@ -665,8 +665,8 @@ def navbar_version_info() -> dict:
     Returns:
         Dict with label, update_available, and latest_version.
     """
-    with _version_cache_lock:
-        cached = _version_cache["result"]
+    with version_cache_lock:
+        cached = version_cache["result"]
     info = cached or {**_installed_build(), "latest_version": None, "update_available": False}
     return {
         "label": _present_version(info)["label"],
@@ -685,7 +685,7 @@ def get_version_info():
         install_type, label and state fields. latest_version may be null if the
         GitHub API is unreachable. Results are cached for 1 hour.
     """
-    return jsonify(_present_version(_get_version_info()))
+    return jsonify(_present_version(read_version_info()))
 
 
 @api.route("/health")
@@ -974,7 +974,7 @@ def get_whats_new():
     from ..settings_manager import get_settings_manager
 
     settings = get_settings_manager()
-    version_info = _get_version_info()
+    version_info = read_version_info()
     current = version_info.get("current_version", "")
 
     if not current or current in (*_UNKNOWN_VERSIONS, "local build"):
@@ -1023,7 +1023,7 @@ def dismiss_whats_new() -> Any:
     """
     from ..settings_manager import get_settings_manager
 
-    seen = _version_to_mark_seen(_get_version_info().get("current_version", ""))
+    seen = _version_to_mark_seen(read_version_info().get("current_version", ""))
     if seen:
         get_settings_manager().update({"last_seen_version": seen})
     return jsonify({"ok": True})

@@ -4,9 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.helpers.sign_in import sign_in
 from tests.markers.conftest import api_headers as _api_headers
 from tests.markers.fakes import editor_server
-from tests.sign_in import sign_in
 
 SHARED_FLASK_APP = "signed_in"
 pytestmark = pytest.mark.usefixtures("configured_servers")
@@ -360,7 +360,7 @@ class TestRerunIntroCreditsJobs:
         get_settings_manager().set("media_servers", jellyfin_only)
         with (
             patch("media_preview_generator.markers.triggers.start_intro_credits_job_async"),
-            patch("media_preview_generator.web.routes.api_jobs._start_job_async"),
+            patch("media_preview_generator.web.routes.api_jobs.start_job_async"),
         ):
             yield get_job_manager()
 

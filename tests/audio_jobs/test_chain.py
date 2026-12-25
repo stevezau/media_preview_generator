@@ -80,7 +80,7 @@ def test_retry_countdown_after_global_pause_is_mirrored_to_visible_head(monkeypa
     monkeypatch.setattr(shared, "get_job_manager", lambda: manager)
     monkeypatch.setattr(shared, "get_settings_manager", lambda: settings)
     monkeypatch.setattr(shared, "_utcnow", lambda: clock[0])
-    monkeypatch.setattr(shared, "_is_force_fire_now_set", lambda *_: False)
+    monkeypatch.setattr(shared, "is_force_fire_now_set", lambda *_: False)
 
     def advance(_seconds):
         clock[0] += timedelta(seconds=1)
@@ -106,7 +106,7 @@ def test_retry_now_clears_the_countdown_on_the_job_and_its_mirror(monkeypatch):
     monkeypatch.setattr(shared, "get_job_manager", lambda: manager)
     monkeypatch.setattr(shared, "get_job_gate", lambda: MagicMock())
     monkeypatch.setattr(shared, "get_settings_manager", lambda: SimpleNamespace(processing_paused=False))
-    monkeypatch.setattr(shared, "_is_force_fire_now_set", lambda *_: True)
+    monkeypatch.setattr(shared, "is_force_fire_now_set", lambda *_: True)
     due = (datetime.now(UTC) + timedelta(seconds=60)).isoformat()
     mirrored = []
 
@@ -126,7 +126,7 @@ def test_a_saved_retry_time_without_a_zone_is_waited_for_as_utc(monkeypatch):
     monkeypatch.setattr(shared, "get_job_gate", lambda: MagicMock())
     monkeypatch.setattr(shared, "get_settings_manager", lambda: SimpleNamespace(processing_paused=False))
     monkeypatch.setattr(shared, "_utcnow", lambda: clock[0])
-    monkeypatch.setattr(shared, "_is_force_fire_now_set", lambda *_: False)
+    monkeypatch.setattr(shared, "is_force_fire_now_set", lambda *_: False)
     monkeypatch.setattr(shared.time, "sleep", lambda _s: clock.__setitem__(0, clock[0] + timedelta(seconds=1)))
 
     assert shared.wait_for_retry_time("child", {"retry_not_before": "2026-10-04T00:00:02"}, lambda: False)

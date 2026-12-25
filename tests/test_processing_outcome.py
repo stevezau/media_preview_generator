@@ -110,7 +110,7 @@ class TestWorkerOutcomeCounts:
     def test_file_missing_at_generation_time_is_retryable_not_found(self, mock_process):
         """A file that vanished between the checking stage and the worker is recorded like any other not-found, so
         job_runner's retry scan (outcome ``skipped_file_not_found``) picks it up instead of counting a failure."""
-        from media_preview_generator.processing.generator import set_file_result_callback
+        from media_preview_generator.jobs.file_results import set_file_result_callback
 
         message = "Source file not found: /data/Show - S01E01.mkv"
         mock_process.return_value = _ms(
@@ -136,7 +136,7 @@ class TestWorkerOutcomeCounts:
     @patch("media_preview_generator.processing.multi_server.process_canonical_path")
     def test_source_gone_result_counts_as_completed_with_its_message(self, mock_process):
         """A file a newer file replaced after its webhook is a finished skip, not a failure, and its row says why."""
-        from media_preview_generator.processing.generator import set_file_result_callback
+        from media_preview_generator.jobs.file_results import set_file_result_callback
 
         message = "Skipped: replaced by a newer file (Show - S06E02.mkv)"
         mock_process.return_value = _ms(
@@ -283,10 +283,10 @@ class TestSourceGoneOutcomeMapping:
     """The checking stage and the end-of-job summary name the replaced-file outcome as its own count."""
 
     def test_multi_server_status_maps_to_its_own_processing_result(self):
-        from media_preview_generator.jobs.orchestrator import _outcome_for_multi_server_status
+        from media_preview_generator.jobs.orchestrator import outcome_for_multi_server_status
         from media_preview_generator.processing.multi_server import MultiServerStatus
 
-        outcome = _outcome_for_multi_server_status(MultiServerStatus.SKIPPED_SOURCE_GONE)
+        outcome = outcome_for_multi_server_status(MultiServerStatus.SKIPPED_SOURCE_GONE)
 
         assert outcome is ProcessingResult.SKIPPED_SOURCE_GONE
         assert outcome.value == "skipped_source_gone"

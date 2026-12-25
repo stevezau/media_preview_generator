@@ -24,7 +24,7 @@ from media_preview_generator.web.notifications import (
     VULKAN_SOFTWARE_FALLBACK_ID,
     reset_session,
 )
-from tests.bell import silence_bell_sources
+from tests.helpers.bell import silence_bell_sources
 
 
 @pytest.fixture(autouse=True)

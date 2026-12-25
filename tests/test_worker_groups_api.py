@@ -216,7 +216,7 @@ def live_pool(monkeypatch):
 
     rows = []
     pool = SimpleNamespace(member_snapshots=lambda: rows)
-    monkeypatch.setattr("media_preview_generator.web.routes.api_jobs._get_shared_worker_pool", lambda: pool)
+    monkeypatch.setattr("media_preview_generator.web.routes.api_jobs.get_shared_worker_pool", lambda: pool)
     return rows
 
 
@@ -338,7 +338,7 @@ class TestGetShape:
 
         gpu = [("nvidia", "cuda:0", {"name": "GPU cuda:0", "workers": 3, "ffmpeg_threads": 2})]
         pool = WorkerPool(0, 0, gpu)
-        monkeypatch.setattr("media_preview_generator.web.routes.api_jobs._get_shared_worker_pool", lambda: pool)
+        monkeypatch.setattr("media_preview_generator.web.routes.api_jobs.get_shared_worker_pool", lambda: pool)
         both = [group()]
         save(client, both)
         pool.reconcile_groups(both, gpu)
@@ -540,7 +540,7 @@ class TestRestoringAnOlderBackup:
         from media_preview_generator.jobs.worker import WorkerPool
 
         pool = WorkerPool(0, 0, [])
-        monkeypatch.setattr("media_preview_generator.web.routes.api_jobs._get_shared_worker_pool", lambda: pool)
+        monkeypatch.setattr("media_preview_generator.web.routes.api_jobs.get_shared_worker_pool", lambda: pool)
         settings = get_settings_manager()
         save(client, [cpu_group(count=2)])
         backup = "settings.json.20261001-100000.bak"

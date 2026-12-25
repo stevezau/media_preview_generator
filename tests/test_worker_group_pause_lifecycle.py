@@ -235,8 +235,8 @@ def test_recently_added_schedule_hold_is_cleared_without_new_request(manager, mo
         "media_preview_generator.web.settings_manager.get_settings_manager",
         lambda: SimpleNamespace(processing_paused=False),
     )
-    with patch.object(job_runner, "_start_job_async"):
-        job_id = job_runner._start_recently_added_job_async(
+    with patch.object(job_runner, "start_job_async"):
+        job_id = job_runner.start_recently_added_job_async(
             schedule_id="night",
             server_id="plex",
             library_ids=["1"],
@@ -250,8 +250,8 @@ def test_recently_added_schedule_hold_is_cleared_without_new_request(manager, mo
     scheduler.execute_schedule_stop("night")
     assert job.paused and job.config["pause_reasons"] == ["schedule"]
     with (
-        patch("media_preview_generator.web.routes.job_runner._start_job_async") as start,
-        patch("media_preview_generator.web.routes.job_runner._start_recently_added_job_async") as new,
+        patch("media_preview_generator.web.routes.job_runner.start_job_async") as start,
+        patch("media_preview_generator.web.routes.job_runner.start_recently_added_job_async") as new,
     ):
         scheduler.execute_scheduled_job("night", config={"job_type": "recently_added"})
     assert not job.paused

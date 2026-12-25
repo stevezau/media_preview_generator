@@ -29,13 +29,13 @@ from ..processing.generator import (
     CancellationError,
     CodecNotSupportedError,
     ProcessingResult,
-    _notify_file_result,
     failure_scope,
     gpu_fallback_advice,
 )
 from ..processing.types import ProcessableItem
 from ..shutdown import is_shutting_down
 from ..utils import JOB_CONTINUES, JOB_LOG_SKIP, log_failure, redact_secrets, redacted_traceback
+from .file_results import notify_file_result
 from .gpu_fallback import get_gpu_fallback_tracker
 from .node_members import (
     EMPTY_NODE_HARDWARE,
@@ -203,10 +203,10 @@ def _extracted_frames(ms_result: "MultiServerResult") -> bool:
         True when at least one publisher row records extracted frames.
     """
     # Lazy: the orchestrator imports this module at load time.
-    from .orchestrator import _FRAME_PROVENANCE_STATUSES
+    from .orchestrator import FRAME_PROVENANCE_STATUSES
 
     return any(
-        getattr(p.status, "value", str(p.status)) in _FRAME_PROVENANCE_STATUSES
+        getattr(p.status, "value", str(p.status)) in FRAME_PROVENANCE_STATUSES
         and (p.frame_source or "extracted") == "extracted"
         for p in getattr(ms_result, "publishers", None) or []
     )
@@ -301,7 +301,6 @@ class Worker:
         self.media_file = ""  # Actual file path being processed
         self.ffmpeg_started = False  # Track if FFmpeg has started outputting progress
         self.start_logged = False  # "Started processing" once per file, though a step-by-step kind restarts progress
-        self.task_start_time: float = 0  # Track when task started
         # Free-form sub-phase string emitted by the multi-server
         # processor (e.g. "Looking up the file on EmbyTest…"). Surfaced
         # to the UI so the user sees what the worker is actually doing
@@ -492,7 +491,6 @@ class Worker:
         self.remaining_time = 0.0
         self.ffmpeg_started = False
         self.start_logged = False
-        self.task_start_time = time.time()
         self.fallback_active = False
         self.fallback_reason = None
         self.gpu_blame_reason = None
@@ -557,7 +555,7 @@ class Worker:
                 return
             attempt = self._failed_attempt(exc, self.media_file or item.canonical_path, logger)
             self._count_outcome(ProcessingResult.FAILED.value, failed=True)
-            _notify_file_result(item.canonical_path, ProcessingResult.FAILED, attempt.error or "", self.display_name)
+            notify_file_result(item.canonical_path, ProcessingResult.FAILED, attempt.error or "", self.display_name)
 
     def _process_preview_item(
         self,
@@ -579,7 +577,7 @@ class Worker:
         from ..processing.multi_server import process_canonical_path
 
         # Lazy: the orchestrator imports this module at load time.
-        from .orchestrator import _outcome_for_multi_server_status, _publisher_rows_from_result
+        from .orchestrator import outcome_for_multi_server_status, publisher_rows_from_result
 
         # Register THIS worker thread under THIS job's id so the per-job
         # log handler captures only its own messages — not a sibling job
@@ -665,7 +663,7 @@ class Worker:
 
             def _persist(outcome: ProcessingResult, reason: str = "") -> None:
                 effective_reason = reason or self.last_ms_message or ""
-                _notify_file_result(
+                notify_file_result(
                     item.canonical_path,
                     outcome,
                     effective_reason,
@@ -685,7 +683,7 @@ class Worker:
                 # FAILED / NO_FRAMES when no publisher even ran). Surfaced
                 # via _persist when no caller-supplied reason exists.
                 self.last_ms_message = (ms_result_obj.message or "").strip()
-                rows = _publisher_rows_from_result(ms_result_obj, item.canonical_path, registry)
+                rows = publisher_rows_from_result(ms_result_obj, item.canonical_path, registry)
                 self.last_publishers = rows
                 # Frames from the cache or an output already on disk never count, whatever an earlier run did.
                 self.last_task_slow_path_interval = (
@@ -708,7 +706,7 @@ class Worker:
                     _persist(ProcessingResult.FAILED, attempt.error)
                     return
                 gpu_decoded = not self.rerunning_on_cpu and self.gpu is not None and _extracted_frames(attempt.value)
-                result = _outcome_for_multi_server_status(attempt.value.status, attempt.value.publishers)
+                result = outcome_for_multi_server_status(attempt.value.status, attempt.value.publishers)
                 failed = result in (ProcessingResult.FAILED, ProcessingResult.PARTLY_FAILED)
                 self._count_outcome(result.value, failed=failed)
                 if not self.rerunning_on_cpu:
@@ -1096,7 +1094,7 @@ class Worker:
                 )
             self.last_publishers = rows
             self.last_ms_message = outcome.message or ""
-            _notify_file_result(
+            notify_file_result(
                 item.canonical_path,
                 outcome.outcome_key,
                 outcome.message,

@@ -95,10 +95,10 @@ def module_flask_app(request, tmp_path_factory):
         clear_gpu_cache()
         # create_app reuses an existing schedule manager, which an earlier module on this worker may have bound to
         # its own folder; the app's schedules must live in this module's folder.
-        with sched_mod._schedule_lock:
-            if sched_mod._schedule_manager is not None:
-                sched_mod._schedule_manager.stop()
-                sched_mod._schedule_manager = None
+        with sched_mod.schedule_lock:
+            if sched_mod.schedule_manager is not None:
+                sched_mod.schedule_manager.stop()
+                sched_mod.schedule_manager = None
         global building_shared_app
         building_shared_app = True
         try:
@@ -116,7 +116,7 @@ def module_flask_app(request, tmp_path_factory):
                 app = app_mod.create_app(config_dir=str(config_dir))
         finally:
             building_shared_app = False
-        built_job_manager, built_schedule_manager = jobs_mod._job_manager, sched_mod._schedule_manager
+        built_job_manager, built_schedule_manager = jobs_mod.job_manager, sched_mod.schedule_manager
         app.config["TESTING"] = True
         app.config.update(app_config)
         baseline = copy.deepcopy(get_settings_manager()._settings)
@@ -128,10 +128,10 @@ def module_flask_app(request, tmp_path_factory):
             yield app, baseline, config_baseline, config_dir, files_baseline, auth_baseline
         finally:
             _close_job_manager()
-            with sched_mod._schedule_lock:
-                if sched_mod._schedule_manager is not None:
-                    sched_mod._schedule_manager.stop()
-                    sched_mod._schedule_manager = None
+            with sched_mod.schedule_lock:
+                if sched_mod.schedule_manager is not None:
+                    sched_mod.schedule_manager.stop()
+                    sched_mod.schedule_manager = None
             # A test may have dropped or replaced either singleton; closing and stopping twice is harmless.
             built_job_manager.close()
             built_schedule_manager.stop()
@@ -143,10 +143,10 @@ def _close_job_manager() -> None:
     """Close the job manager the app opened (its jobs.db and retention timers) and forget it."""
     from media_preview_generator.web import jobs as jobs_mod
 
-    with jobs_mod._job_lock:
-        if jobs_mod._job_manager is not None:
-            jobs_mod._job_manager.close()
-            jobs_mod._job_manager = None
+    with jobs_mod.job_lock:
+        if jobs_mod.job_manager is not None:
+            jobs_mod.job_manager.close()
+            jobs_mod.job_manager = None
 
 
 def _reset_job_manager(config_dir) -> None:
@@ -156,7 +156,7 @@ def _reset_job_manager(config_dir) -> None:
     """
     from media_preview_generator.web import jobs as jobs_mod
 
-    jm = jobs_mod._job_manager
+    jm = jobs_mod.job_manager
     if jm is None:
         for suffix in ("", "-wal", "-shm"):
             (config_dir / f"jobs.db{suffix}").unlink(missing_ok=True)
@@ -177,7 +177,7 @@ def _reset_schedules() -> None:
     """Delete every schedule the last test made."""
     from media_preview_generator.web import scheduler as sched_mod
 
-    manager = sched_mod._schedule_manager
+    manager = sched_mod.schedule_manager
     if manager is None:
         return
     for schedule in manager.get_all_schedules():
@@ -216,11 +216,11 @@ def _reset_webhook_and_notification_state() -> None:
     """Drop webhook debounce timers, dedup history and session-dismissed notifications, as ``/api/__test/reset``
     does."""
     from media_preview_generator.web.notifications import reset_session
-    from media_preview_generator.web.webhooks import _history_lock, _webhook_history, reset_webhook_debounce
+    from media_preview_generator.web.webhooks import history_lock, reset_webhook_debounce, webhook_history
 
     reset_webhook_debounce()
-    with _history_lock:
-        _webhook_history.clear()
+    with history_lock:
+        webhook_history.clear()
     reset_session()
 
 

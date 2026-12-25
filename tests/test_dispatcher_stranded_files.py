@@ -13,7 +13,7 @@ from media_preview_generator.jobs import dispatcher as dispatcher_module
 from media_preview_generator.jobs import worker as worker_module
 from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
-from tests.dispatcher_helpers import KEYS, dispatch_config, fresh_dispatch_state, named_pool, queued_items
+from tests.helpers.dispatch_builders import KEYS, dispatch_config, fresh_dispatch_state, named_pool, queued_items
 
 PCP = "media_preview_generator.processing.multi_server.process_canonical_path"
 
@@ -37,8 +37,8 @@ def _run(handlers: KindHandlers | None):
     rows = MagicMock()
     try:
         with (
-            patch("media_preview_generator.processing.generator._notify_file_result", rows),
-            patch("media_preview_generator.jobs.worker._notify_file_result", rows),
+            patch("media_preview_generator.jobs.file_results.notify_file_result", rows),
+            patch("media_preview_generator.jobs.worker.notify_file_result", rows),
             patch("media_preview_generator.web.jobs.get_job_manager"),
             patch(PCP, side_effect=_needs_generation),
         ):

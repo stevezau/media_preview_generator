@@ -68,7 +68,7 @@ def test_detection_raises_when_ffmpeg_does_not_list_its_accelerators(monkeypatch
         return answer
 
     monkeypatch.setattr(detect.platform, "system", lambda: system)
-    monkeypatch.setattr(detect, "_log_system_info", lambda: None)
+    monkeypatch.setattr(detect, "log_system_info", lambda: None)
     monkeypatch.setattr(detect, "is_macos", lambda: system == "Darwin")
     monkeypatch.setattr(bounded_process, "run_bounded", run)
     with pytest.raises(FFmpegNoAnswerError):

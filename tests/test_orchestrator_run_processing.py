@@ -11,8 +11,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.jobs.orchestrator import (
-    _build_path_mapping_mismatch_hints,
     _dispatch_processable_items,
+    build_path_mapping_mismatch_hints,
     run_processing,
 )
 from media_preview_generator.processing._shared import LibrariesNotListedError
@@ -127,7 +127,7 @@ def _plex_listing(*, return_value=None, side_effect=None):
         ServerConfig(id="plex-1", type=ServerType.PLEX, name="Plex", enabled=True, url="http://plex", auth={})
     ]
     with (
-        patch(f"{MODULE}._build_multi_server_registry", return_value=registry),
+        patch(f"{MODULE}.build_multi_server_registry", return_value=registry),
         patch("media_preview_generator.processing.get_processor_for", return_value=processor),
     ):
         yield processor
@@ -381,7 +381,7 @@ class TestMultiServerGuards:
 
     def test_webhook_aggregates_owners_across_heterogeneous_mounts(self, tmp_path):
         """Each server maps the webhook's ``/data`` to its own mount (Plex sees ``/plex-mount/X.mkv``, Emby
-        ``/emby-mount/X.mkv``). ``_resolve_webhook_path_to_canonical`` has to collect owners across all candidates:
+        ``/emby-mount/X.mkv``). ``resolve_webhook_path_to_canonical`` has to collect owners across all candidates:
         stopping at the first match would leave Emby without the preview although it has the file.
         """
         config = _make_config(tmp_path, webhook_paths=["/data/Movies/X.mkv"])
@@ -1328,6 +1328,6 @@ _MNT_MAPPING = {"plex_prefix": "/data", "local_prefix": "/data", "webhook_prefix
     ids=["covered-by-owner", "covered-on-another-server", "mismatch", "path-boundary", "fallback"],
 )
 def test_path_mapping_hint(servers, path, expected):
-    hint = _build_path_mapping_mismatch_hints([path], servers)[path]
+    hint = build_path_mapping_mismatch_hints([path], servers)[path]
 
     assert hint.startswith(expected), hint

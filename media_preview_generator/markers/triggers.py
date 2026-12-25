@@ -70,7 +70,7 @@ def _server_configs() -> list[ServerConfig]:
 
 
 def _local_candidates(path: str, configs: list[ServerConfig]) -> set[str]:
-    # The candidates orchestrator._resolve_webhook_path_to_canonical tries, without its on-disk check.
+    # The candidates orchestrator.resolve_webhook_path_to_canonical tries, without its on-disk check.
     return set(webhook_path_candidates(path, configs))
 
 

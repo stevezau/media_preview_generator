@@ -237,10 +237,6 @@ class SimpleCtx:
     def due(self, path):
         return season.season_audio_due(self.ctx.store.get_file(path), self.ctx)
 
-    def view_of(self, path):
-        with self.ctx._running(path):
-            return season._season_view(self.ctx, path)
-
 
 def _replace(path):
     with open(path, "ab") as f:

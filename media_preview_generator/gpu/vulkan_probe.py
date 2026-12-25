@@ -23,13 +23,13 @@ from loguru import logger
 
 from .. import bounded_process, utils
 from ..utils import is_node_mode, scratch_dir
-from .enumeration import _NVIDIA_CONTROL_NODE, _is_wsl2
+from .enumeration import NVIDIA_CONTROL_NODE, is_wsl2
 from .ffmpeg_capabilities import (
     FFmpegNoAnswerError,
-    _is_hwaccel_available,
     dv5_uses_cuda,
     ffmpeg_binary,
     ffmpeg_has_tonemap_cuda_dovi,
+    is_hwaccel_available,
     no_answer_wait_s,
 )
 
@@ -104,7 +104,7 @@ def _nvidia_graphics_files_all_missing() -> bool:
 def _nvidia_only_container() -> bool:
     """Whether the container's only GPUs are NVIDIA: WSL2 (where only NVIDIA works), or NVIDIA's control node and no
     render node. An NVIDIA container that also has render nodes counts as mixed, so it keeps the Vulkan wording."""
-    return _is_wsl2() or (os.path.exists(_NVIDIA_CONTROL_NODE) and not glob.glob(_RENDER_NODES_GLOB))
+    return is_wsl2() or (os.path.exists(NVIDIA_CONTROL_NODE) and not glob.glob(_RENDER_NODES_GLOB))
 
 
 def dv5_uses_cuda_here() -> bool:
@@ -149,11 +149,11 @@ def dv5_no_vulkan_fix() -> str:
     Returns:
         The steps, or "" when there are none to give.
     """
-    if _is_wsl2():
+    if is_wsl2():
         return NVIDIA_WSL2_CREDITS_FIX if ffmpeg_has_tonemap_cuda_dovi() else f"To fix: {NVIDIA_WSL2_FIX}."
     has_render_node = bool(glob.glob(_RENDER_NODES_GLOB))
     steps = []
-    if os.path.exists(_NVIDIA_CONTROL_NODE) or not has_render_node:
+    if os.path.exists(NVIDIA_CONTROL_NODE) or not has_render_node:
         if nvidia_graphics_requested():
             if not shutil.which(_NVIDIA_SMI):
                 steps.append(
@@ -304,7 +304,7 @@ _NON_NVIDIA_VENDOR_PREFIXES = (
 )
 
 
-def _is_nvidia_vulkan_device(device: str | None) -> bool:
+def is_nvidia_vulkan_device(device: str | None) -> bool:
     """Return True if ``device`` is an NVIDIA GPU.
 
     Uses a two-step check to guard against hypothetical brand-string
@@ -335,7 +335,7 @@ def _first_match(patterns: Iterable[str]) -> str | None:
     return next((match for pattern in patterns for match in glob.glob(pattern)), None)
 
 
-def _find_nvidia_icd_json() -> str | None:
+def find_nvidia_icd_json() -> str | None:
     """Return the path to ``nvidia_icd.json`` if present at a standard location.
 
     Checks both the nvidia-container-toolkit mount path
@@ -345,7 +345,7 @@ def _find_nvidia_icd_json() -> str | None:
     return _first_existing(_NVIDIA_ICD_JSON_PATHS)
 
 
-def _find_nvidia_egl_vendor_json() -> str | None:
+def find_nvidia_egl_vendor_json() -> str | None:
     """Return the path to the GLVND NVIDIA EGL vendor JSON if present.
 
     Checks both the nvidia-container-toolkit mount path
@@ -368,7 +368,7 @@ _LIBEGL_NVIDIA_GLOBS = (
 )
 
 
-def _find_libegl_nvidia() -> str | None:
+def find_libegl_nvidia() -> str | None:
     """Return the first path to ``libEGL_nvidia.so*`` if the library is present.
 
     Searches the standard Debian multiarch paths plus the classic
@@ -513,7 +513,7 @@ def _probe_vulkan_device() -> str | None:
     """
     global _VULKAN_ENV_OVERRIDES, _VULKAN_DEBUG_BUFFER, _VULKAN_TRIED_NVIDIA_FIXES
 
-    if not _is_hwaccel_available("vulkan"):
+    if not is_hwaccel_available("vulkan"):
         # DEBUG only: get_vulkan_device_info() logs the user-facing line.
         logger.debug("Vulkan probe: FFmpeg was built without Vulkan hwaccel support. {}", dv5_no_vulkan_effect())
         return None
@@ -547,7 +547,7 @@ def _probe_vulkan_device() -> str | None:
         # speed ~40% from the cross-GPU frame shuttle.  So when the
         # NVIDIA ICD is present but strategy 1 didn't select NVIDIA,
         # fall through to the NVIDIA-specific retries.
-        if _is_nvidia_vulkan_device(device) or _find_nvidia_icd_json() is None:
+        if is_nvidia_vulkan_device(device) or find_nvidia_icd_json() is None:
             logger.debug("Vulkan probe: FFmpeg selected hardware device: {}", device)
             return device
         logger.debug(
@@ -559,8 +559,8 @@ def _probe_vulkan_device() -> str | None:
     else:
         logger.debug("Vulkan probe: no 'Device N selected:' line; will attempt NVIDIA-specific retries")
 
-    nvidia_egl_vendor = _find_nvidia_egl_vendor_json()
-    nvidia_icd = _find_nvidia_icd_json()
+    nvidia_egl_vendor = find_nvidia_egl_vendor_json()
+    nvidia_icd = find_nvidia_icd_json()
 
     # When NVIDIA ICD is present, strategies 2 and 2c should only
     # consider a retry a "success" if it actually returned NVIDIA.  On
@@ -572,7 +572,7 @@ def _probe_vulkan_device() -> str | None:
     def _retry_is_useful(retry_device: str | None) -> bool:
         if not retry_device or _is_software_vulkan_device(retry_device):
             return False
-        if require_nvidia and not _is_nvidia_vulkan_device(retry_device):
+        if require_nvidia and not is_nvidia_vulkan_device(retry_device):
             return False
         return True
 
@@ -639,7 +639,7 @@ def _probe_vulkan_device() -> str | None:
     synth_vendor_path: str | None = None
     synth_icd_path: str | None = None
     if nvidia_egl_vendor is None:
-        libegl_nvidia = _find_libegl_nvidia()
+        libegl_nvidia = find_libegl_nvidia()
         if libegl_nvidia:
             synth_vendor_path = _write_scratch_json(
                 "plex_previews_nvidia_egl_vendor.json",
@@ -695,7 +695,7 @@ def _probe_vulkan_device() -> str | None:
                     retry_env,
                 )
                 retry_device = _try_probe(retry_env)
-                if retry_device and _is_nvidia_vulkan_device(retry_device):
+                if retry_device and is_nvidia_vulkan_device(retry_device):
                     logger.info(
                         "Vulkan probe: success with {!r} via generated NVIDIA ICD file at {}",
                         retry_device,
@@ -822,7 +822,7 @@ def _log_probe_outcome(device: str | None) -> None:
             override_keys = ", ".join(sorted(_VULKAN_ENV_OVERRIDES))
             via = f" (via {override_keys} override)"
         logger.info("Vulkan ready for Dolby Vision Profile 5 tone-mapping: {}{}", device, via)
-        if not _is_nvidia_vulkan_device(device) and _find_nvidia_icd_json() is not None:
+        if not is_nvidia_vulkan_device(device) and find_nvidia_icd_json() is not None:
             logger.warning(
                 "NVIDIA's Vulkan driver is in the container but didn't start, so Vulkan work for the NVIDIA GPU runs "
                 "on {} instead. For help, file a GitHub issue with the docker logs taken at LOG_LEVEL=DEBUG.",

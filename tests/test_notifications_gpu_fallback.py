@@ -12,7 +12,7 @@ from media_preview_generator.web.notifications import (
     dismiss_session,
     is_session_only_dismissal,
 )
-from tests.bell import silence_bell_sources
+from tests.helpers.bell import silence_bell_sources
 
 KEY = "/dev/dri/renderD128"
 

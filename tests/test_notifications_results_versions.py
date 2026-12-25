@@ -29,7 +29,7 @@ def world(client, monkeypatch):
     monkeypatch.setattr(report, "_is_enabled", lambda key: True)
     monkeypatch.setattr(versions, "count_files_to_redo", lambda *args: 4812)
     monkeypatch.setattr(measured, "count_older", lambda version, path=None: 2000)
-    monkeypatch.setattr("media_preview_generator.web.routes.api_jobs._start_job_async", lambda *a, **k: None)
+    monkeypatch.setattr("media_preview_generator.web.routes.api_jobs.start_job_async", lambda *a, **k: None)
     monkeypatch.setattr("media_preview_generator.markers.triggers.start_intro_credits_job_async", lambda *a: None)
     monkeypatch.setattr("media_preview_generator.loudness.job.start_loudness_job_async", lambda *a: None)
     return client

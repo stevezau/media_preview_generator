@@ -16,11 +16,11 @@ from loguru import logger
 from .. import bounded_process
 from ..utils import gpu_settings_hint
 from .pci import drm_pci_bus_id
-from .vaapi_probe import _format_driver_label
+from .vaapi_probe import format_driver_label
 
 _DEV_DRI = "/dev/dri"
 # Present wherever the NVIDIA kernel driver's devices reach the container.
-_NVIDIA_CONTROL_NODE = "/dev/nvidiactl"
+NVIDIA_CONTROL_NODE = "/dev/nvidiactl"
 
 # Driver name → GPU vendor mapping.  Linux kernel drivers appear in
 # ``/sys/class/drm/<node>/device/driver`` (symlink target); we map them
@@ -42,7 +42,7 @@ DRIVER_VENDOR_MAP = {
 WEBGPU_VENDORS = frozenset({"NVIDIA", "INTEL", "AMD"})
 
 
-def _is_wsl2() -> bool:
+def is_wsl2() -> bool:
     """Detect if running on Windows Subsystem for Linux 2 (WSL2).
 
     WSL2 has limited hardware access due to virtualization, which can affect
@@ -104,7 +104,7 @@ def _get_apple_gpu_name() -> str:
     return "Apple GPU"
 
 
-def _get_gpu_devices() -> list[tuple[str, str, str]]:
+def get_gpu_devices() -> list[tuple[str, str, str]]:
     """Get all GPU devices with their render devices and driver information.
 
     Returns:
@@ -183,11 +183,11 @@ def _drm_card(drm_dir: str, entry: str, entries: list[str]) -> tuple[str, str, s
     if os.path.islink(driver_path):
         driver = os.path.basename(os.readlink(driver_path))
 
-    logger.debug("Found GPU: {} -> {} ({})", entry, render_device, _format_driver_label(render_device, driver))
+    logger.debug("Found GPU: {} -> {} ({})", entry, render_device, format_driver_label(render_device, driver))
     return entry, render_device, driver
 
 
-def _scan_dev_dri_render_devices() -> list[str]:
+def scan_dev_dri_render_devices() -> list[str]:
     """Scan /dev/dri directly for render device nodes.
 
     Fallback for container environments (e.g. TrueNAS Scale, Kubernetes) where
@@ -215,7 +215,7 @@ os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 
 def _warn_nvidia_smi_failed(reason: str) -> None:
     """Say why no NVIDIA GPU is listed, on a container that has the NVIDIA driver's control node."""
-    if not os.path.exists(_NVIDIA_CONTROL_NODE):
+    if not os.path.exists(NVIDIA_CONTROL_NODE):
         logger.debug("nvidia-smi {}", reason)
         return
     logger.warning(
@@ -225,7 +225,7 @@ def _warn_nvidia_smi_failed(reason: str) -> None:
     )
 
 
-def _enumerate_nvidia_gpus_via_smi() -> list[dict[str, str]]:
+def enumerate_nvidia_gpus_via_smi() -> list[dict[str, str]]:
     """Enumerate NVIDIA GPUs via nvidia-smi with per-GPU metadata.
 
     Runs ``nvidia-smi --query-gpu=index,name,uuid --format=csv,noheader``
@@ -285,10 +285,10 @@ def _enumerate_nvidia_gpus_via_smi() -> list[dict[str, str]]:
     return gpus
 
 
-def _detect_nvidia_via_nvidia_smi() -> str:
+def detect_nvidia_via_nvidia_smi() -> str:
     """Detect NVIDIA GPU using nvidia-smi (presence check only).
 
-    Thin wrapper around :func:`_enumerate_nvidia_gpus_via_smi` preserved
+    Thin wrapper around :func:`enumerate_nvidia_gpus_via_smi` preserved
     for callers that only need a vendor string (``"NVIDIA"`` /
     ``"UNKNOWN"``), such as the lspci fallback and vendor-annotation
     paths.  New code that needs per-GPU metadata should call the
@@ -299,10 +299,10 @@ def _detect_nvidia_via_nvidia_smi() -> str:
         otherwise.
 
     """
-    return "NVIDIA" if _enumerate_nvidia_gpus_via_smi() else "UNKNOWN"
+    return "NVIDIA" if enumerate_nvidia_gpus_via_smi() else "UNKNOWN"
 
 
-def _detect_gpu_type_from_lspci() -> str:
+def detect_gpu_type_from_lspci() -> str:
     """Detect GPU type using lspci as fallback when driver detection fails.
 
     This is a non-critical optional enhancement. If lspci is not available
@@ -366,7 +366,7 @@ def _detect_gpu_type_from_lspci() -> str:
         return "UNKNOWN"
 
 
-def _get_gpu_vendor_from_driver(driver_name: str) -> str:
+def get_gpu_vendor_from_driver(driver_name: str) -> str:
     """Map driver name to GPU vendor using DRIVER_VENDOR_MAP.
 
     Args:
@@ -380,18 +380,18 @@ def _get_gpu_vendor_from_driver(driver_name: str) -> str:
 
     if vendor == "UNKNOWN":
         logger.debug("Unknown driver '{}', attempting lspci detection", driver_name)
-        vendor = _detect_gpu_type_from_lspci()
+        vendor = detect_gpu_type_from_lspci()
 
         # If lspci failed and we're in WSL2, try nvidia-smi as fallback
         # This helps detect NVIDIA GPUs in WSL2 where lspci doesn't work
-        if vendor == "UNKNOWN" and _is_wsl2():
+        if vendor == "UNKNOWN" and is_wsl2():
             logger.debug("WSL2 detected and lspci failed, attempting nvidia-smi detection")
             logger.warning(
                 "WSL2 detected: only NVIDIA GPUs work here (through CUDA passthrough), and lspci can't "
                 "identify the vendor. Turn off AMD and Intel GPUs in {}.",
                 gpu_settings_hint(),
             )
-            nvidia_vendor = _detect_nvidia_via_nvidia_smi()
+            nvidia_vendor = detect_nvidia_via_nvidia_smi()
             if nvidia_vendor == "NVIDIA":
                 vendor = "NVIDIA"
                 logger.debug("Successfully detected NVIDIA GPU via nvidia-smi in WSL2")
@@ -519,10 +519,10 @@ def get_gpu_name(gpu_type: str, gpu_device: str) -> str:
     return f"{gpu_type} GPU"
 
 
-def _log_system_info() -> None:
+def log_system_info() -> None:
     """Log system information for debugging GPU detection issues."""
     # Late imports to avoid circular dependency at module-import time.
-    from .ffmpeg_capabilities import _check_ffmpeg_version, _get_ffmpeg_hwaccels, ffmpeg_binary
+    from .ffmpeg_capabilities import check_ffmpeg_version, ffmpeg_binary, get_ffmpeg_hwaccels
 
     logger.debug("=== System Information ===")
     logger.debug("Platform: {}", platform.platform())
@@ -530,19 +530,19 @@ def _log_system_info() -> None:
     logger.debug("FFmpeg path: {}", ffmpeg_binary())
 
     # Check FFmpeg version
-    _check_ffmpeg_version()
+    check_ffmpeg_version()
 
     # Log available hardware accelerators
-    hwaccels = _get_ffmpeg_hwaccels()
+    hwaccels = get_ffmpeg_hwaccels()
     if hwaccels:
         logger.debug("Available FFmpeg hardware accelerators: {}", hwaccels)
 
     # Log GPU device mapping (standard Linux devices)
-    gpu_devices = _get_gpu_devices()
+    gpu_devices = get_gpu_devices()
     if gpu_devices:
         logger.debug("GPU device mapping:")
         for card_name, render_device, driver in gpu_devices:
-            label = _format_driver_label(render_device, driver)
+            label = format_driver_label(render_device, driver)
             logger.debug("  {} -> {} ({})", card_name, render_device, label)
 
     logger.debug("=== End System Information ===")

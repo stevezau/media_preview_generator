@@ -18,8 +18,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from ..markers.readiness import CRITICAL, RECOMMENDED, readiness_row
-from ..markers.readiness import _envelope as readiness_envelope
+from ..markers.readiness import CRITICAL, RECOMMENDED, readiness_envelope, readiness_row
 from ..servers._readiness import has_no_critical_failure
 from ..worker_groups import WORKERS_URL
 from . import protocol

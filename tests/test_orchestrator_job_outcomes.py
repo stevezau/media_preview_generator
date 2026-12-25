@@ -69,7 +69,7 @@ class TestARunThatCouldDoNothingSaysSo:
     def test_without_a_saved_server_the_old_plex_settings_are_not_used(self, overrides, saved):
         with (
             patch(f"{MODULE}._dispatch_processable_items") as dispatch,
-            patch(f"{MODULE}._enumerate_items_for_servers") as listing,
+            patch(f"{MODULE}.enumerate_items_for_servers") as listing,
         ):
             result = _run(_config(**overrides), saved)
 
@@ -120,7 +120,7 @@ class TestARunThatCouldDoNothingSaysSo:
 
     def test_servers_that_cannot_be_loaded_are_a_warning(self):
         warnings: list[str] = []
-        with patch(f"{MODULE}._build_multi_server_registry", return_value=None):
+        with patch(f"{MODULE}.build_multi_server_registry", return_value=None):
             orchestrator._run_full_scan_multi_server(_config(), selected_gpus=[], warnings_out=warnings)
 
         assert "Couldn't load the media servers" in warnings[0]
@@ -143,7 +143,7 @@ class TestARunThatCouldDoNothingSaysSo:
             return [(MagicMock(), item)], [("Other", "ConnectionError: refused")]
 
         with (
-            patch(f"{MODULE}._enumerate_items_for_servers", side_effect=_listing),
+            patch(f"{MODULE}.enumerate_items_for_servers", side_effect=_listing),
             patch(f"{MODULE}._dispatch_processable_items", return_value={}),
         ):
             result = _run(_config(), [PLEX])
@@ -156,9 +156,7 @@ class TestARunThatCouldDoNothingSaysSo:
         overrides = {"recently_added_since": datetime.now(UTC)} if recently_added else {}
         other = {**PLEX, "id": "plex-2", "name": "Other"}
 
-        with patch(
-            f"{MODULE}._enumerate_items_for_servers", return_value=([], [("Other", "ConnectionError: refused")])
-        ):
+        with patch(f"{MODULE}.enumerate_items_for_servers", return_value=([], [("Other", "ConnectionError: refused")])):
             result = _run(_config(**overrides), [PLEX, other])
 
         assert "Couldn't list items on 1 server(s) (Other)" in result["warning"]
@@ -196,7 +194,7 @@ class TestEveryDispatchGetsTheJobsCallbacks:
         dispatcher = _dispatcher()
         with (
             patch("media_preview_generator.jobs.dispatcher.get_or_create_dispatcher", return_value=dispatcher),
-            patch(f"{MODULE}._enumerate_items_for_servers", return_value=(listed, [])),
+            patch(f"{MODULE}.enumerate_items_for_servers", return_value=(listed, [])),
         ):
             _run(_config(**overrides), servers, item_complete_callback=on_item_complete)
 

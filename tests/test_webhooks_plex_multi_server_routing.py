@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 import pytest
 
-pytest_plugins = ["tests.webhook_fixtures"]
+pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = pytest.mark.usefixtures("clean_webhook_state", "no_early_scan")
 
 SHARED_FLASK_APP = True
@@ -173,7 +173,7 @@ class TestPlexWebhookRoutesToOriginatingServer:
         }
 
         with (
-            patch("media_preview_generator.web.webhooks._resolve_plex_files_from_rating_key") as mock_resolve,
+            patch("media_preview_generator.web.webhooks.resolve_plex_files_from_rating_key") as mock_resolve,
             patch("media_preview_generator.web.webhooks._schedule_webhook_job") as mock_schedule,
         ):
             resp = _multipart_post(client, payload)

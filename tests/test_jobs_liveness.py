@@ -11,8 +11,6 @@ from media_preview_generator.utils import parse_utc
 from media_preview_generator.web import app as app_mod
 from media_preview_generator.web import jobs
 
-_REAL_START_ACTIVITY_TIMER = jobs.JobManager._start_activity_timer
-
 
 @pytest.fixture(autouse=True)
 def _no_timer(monkeypatch):

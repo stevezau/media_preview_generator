@@ -72,7 +72,7 @@ def test_every_feature_starts_its_own_kind_of_job(monkeypatch, key):
 
         return create
 
-    monkeypatch.setattr("media_preview_generator.web.routes.api_jobs._create_scan_job", creator("scan"))
+    monkeypatch.setattr("media_preview_generator.web.routes.api_jobs.create_scan_job", creator("scan"))
     monkeypatch.setattr("media_preview_generator.markers.triggers.create_intro_credits_job", creator("intro_credits"))
     monkeypatch.setattr("media_preview_generator.voice.job.create_voice_job", creator("voice"))
     monkeypatch.setattr("media_preview_generator.loudness.job.create_loudness_job", creator("loudness"))

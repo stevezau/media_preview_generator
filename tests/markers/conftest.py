@@ -22,6 +22,8 @@ from media_preview_generator.markers.store import MarkerStore, get_marker_store,
 from media_preview_generator.web.job_gate import JobGate
 from media_preview_generator.web.jobs import JobManager
 from media_preview_generator.web.routes import job_runner as preview_runner
+from tests.helpers.plex_puts import record_pref_writes
+from tests.helpers.sign_in import sign_in
 from tests.markers.audio.season_helpers import episode_files
 from tests.markers.fakes import (
     CREDIT_TEXT_START_S,
@@ -31,9 +33,7 @@ from tests.markers.fakes import (
     report_rows,
 )
 from tests.markers.publisher_contract_helpers import PlexItem
-from tests.plex_puts import record_pref_writes
 from tests.retry_slot_fakes import retry_slot_of
-from tests.sign_in import sign_in
 
 
 @pytest.fixture(autouse=True)
@@ -103,10 +103,10 @@ def env(monkeypatch):
     config = MagicMock(ffmpeg_path="/usr/bin/ffmpeg")
     monkeypatch.setattr(job_runner, "load_config", lambda: config)
     registry = MagicMock()
-    monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: registry)
+    monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: registry)
     gpus = [("nvidia", "/dev/nvidia0", {"workers": 1})]
     for module in (job_runner, preview_runner):
-        monkeypatch.setattr(module, "_build_selected_gpus", lambda settings, **kw: gpus)
+        monkeypatch.setattr(module, "build_selected_gpus", lambda settings, **kw: gpus)
     ctx = MagicMock()
     ctx.take_missing.return_value = 0
     monkeypatch.setattr(job_runner, "build_context", MagicMock(return_value=ctx))
@@ -193,7 +193,7 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setattr(job_runner, "get_settings_manager", lambda: sm)
     monkeypatch.setattr(job_runner, "get_job_gate", lambda: gate)
     monkeypatch.setattr(job_runner, "load_config", lambda: config)
-    monkeypatch.setattr(job_runner, "_build_selected_gpus", lambda s, **kw: [])
+    monkeypatch.setattr(job_runner, "build_selected_gpus", lambda s, **kw: [])
     yield SimpleNamespace(jm=jm, gate=gate, settings=settings)
     reset_dispatcher()
 

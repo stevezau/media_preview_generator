@@ -399,7 +399,7 @@ def test_runs_through_the_shared_dispatcher(ctx, db, media):
     try:
         with (
             _batch_gives(),
-            patch("media_preview_generator.processing.generator._notify_file_result"),
+            patch("media_preview_generator.jobs.file_results.notify_file_result"),
             patch("media_preview_generator.web.jobs.get_job_manager"),
         ):
             tracker = dispatcher.submit_items(
@@ -616,7 +616,7 @@ def test_already_cancelled_marking_only_file_does_not_write(ctx, db, media):
 @pytest.mark.parametrize("stage", ["check", "worker"])
 @pytest.mark.parametrize("retryable_failure", [False, True])
 def test_dispatcher_preserves_pending_publisher_details_in_callback(ctx, media, stage, retryable_failure):
-    from media_preview_generator.processing.generator import set_file_result_callback
+    from media_preview_generator.jobs.file_results import set_file_result_callback
 
     rows = [
         {

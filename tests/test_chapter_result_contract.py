@@ -3,10 +3,10 @@
 import pytest
 
 from media_preview_generator.jobs.orchestrator import (
-    _outcome_for_multi_server_status,
-    _publisher_rows_from_result,
     fold_publisher_rows_into_aggregate,
     merge_chain_publishers_best_per_path,
+    outcome_for_multi_server_status,
+    publisher_rows_from_result,
 )
 from media_preview_generator.output.plex_bundle import PlexBundleAdapter
 from media_preview_generator.output.plex_hash import calculate_plex_hash, get_source_fingerprint
@@ -209,9 +209,9 @@ def test_existing_bif_with_no_chapter_output_is_not_counted_as_generated(
 
     assert result.status is MultiServerStatus.SKIPPED
     assert bif.read_bytes() == b"existing BIF"
-    outcome = _outcome_for_multi_server_status(result.status).value
+    outcome = outcome_for_multi_server_status(result.status).value
     assert outcome == "skipped_bif_exists"
-    rows = _publisher_rows_from_result(result, str(source))
+    rows = publisher_rows_from_result(result, str(source))
     manager = JobManager(config_dir=str(tmp_path / "jobs"))
     job = manager.create_job(library_name="Chapters")
     manager.record_file_result(job.id, str(source), outcome, servers=rows)
@@ -247,7 +247,7 @@ def test_chapter_artifacts_survive_serialization_and_jsonl(tmp_path):
             )
         ],
     )
-    rows = _publisher_rows_from_result(result, "/movie.mkv")
+    rows = publisher_rows_from_result(result, "/movie.mkv")
     assert rows[0]["artifacts"] == artifacts
     manager = JobManager(config_dir=str(tmp_path))
     job = manager.create_job(library_name="Chapters")

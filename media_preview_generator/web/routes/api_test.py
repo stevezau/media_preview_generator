@@ -53,9 +53,9 @@ def __test_version_cache():
     from . import api_system
 
     result = request.get_json(force=True)
-    with api_system._version_cache_lock:
-        api_system._version_cache["result"] = result
-        api_system._version_cache["fetched_at"] = time.monotonic()
+    with api_system.version_cache_lock:
+        api_system.version_cache["result"] = result
+        api_system.version_cache["fetched_at"] = time.monotonic()
     return jsonify(result), 200
 
 
@@ -85,8 +85,8 @@ def __test_reset() -> Any:
     try:
         from .. import scheduler as sched_mod
 
-        with sched_mod._schedule_lock:
-            if sched_mod._schedule_manager is not None:
+        with sched_mod.schedule_lock:
+            if sched_mod.schedule_manager is not None:
                 try:
                     # ScheduleManager.stop() calls shutdown(wait=False) —
                     # fire-and-forget, fine for process teardown but
@@ -97,14 +97,14 @@ def __test_reset() -> Any:
                     # subprocess ran out of thread/FD budget and
                     # Playwright crashed the worker mid-test.
                     # shutdown(wait=True) blocks until the old thread
-                    # is gone before we let `_schedule_manager = None`
+                    # is gone before we let `schedule_manager = None`
                     # release the only reference.
-                    sched_mod._schedule_manager.scheduler.shutdown(wait=True)
+                    sched_mod.schedule_manager.scheduler.shutdown(wait=True)
                 except Exception as exc:
                     errors.append(f"scheduler.shutdown: {type(exc).__name__}: {exc}")
             # Drop scheduler.db so the new instance reads a clean
             # jobstore — done as part of file cleanup below.
-            sched_mod._schedule_manager = None
+            sched_mod.schedule_manager = None
         cleared.append("ScheduleManager")
     except Exception as exc:
         errors.append(f"ScheduleManager: {type(exc).__name__}: {exc}")
@@ -113,14 +113,14 @@ def __test_reset() -> Any:
     try:
         from .. import jobs as jobs_mod
 
-        with jobs_mod._job_lock:
-            jm = jobs_mod._job_manager
+        with jobs_mod.job_lock:
+            jm = jobs_mod.job_manager
             if jm is not None:
                 try:
                     jm.close()
                 except Exception as exc:
                     errors.append(f"jobmanager.close: {type(exc).__name__}: {exc}")
-            jobs_mod._job_manager = None
+            jobs_mod.job_manager = None
         cleared.append("JobManager")
     except Exception as exc:
         errors.append(f"JobManager: {type(exc).__name__}: {exc}")
@@ -211,11 +211,11 @@ def __test_reset() -> Any:
 
     # 7. Drop webhook debounce timers, batches and dedup tables so one test's pending webhook can't fire in the next.
     try:
-        from ..webhooks import _history_lock, _webhook_history, reset_webhook_debounce
+        from ..webhooks import history_lock, reset_webhook_debounce, webhook_history
 
         reset_webhook_debounce()
-        with _history_lock:
-            _webhook_history.clear()
+        with history_lock:
+            webhook_history.clear()
         cleared.append("WebhookState")
     except Exception as exc:
         errors.append(f"WebhookState: {type(exc).__name__}: {exc}")

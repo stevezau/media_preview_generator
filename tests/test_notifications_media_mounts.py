@@ -17,7 +17,7 @@ from media_preview_generator.web.notifications import (
     build_active_notifications,
     dismiss_session,
 )
-from tests.bell import silence_bell_sources
+from tests.helpers.bell import silence_bell_sources
 
 
 def _settings_with_servers(servers):

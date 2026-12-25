@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from plexapi.exceptions import NotFound
 
-pytest_plugins = ["tests.webhook_fixtures"]
+pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = pytest.mark.usefixtures("clean_webhook_state", "no_early_scan")
 
 SHARED_FLASK_APP = True
@@ -156,7 +156,7 @@ def test_plex_webhook_test_ping_records_history(mock_schedule, client):
 
     import media_preview_generator.web.webhooks as wh
 
-    assert [(e["source"], e["status"], e["server_id"]) for e in wh._webhook_history] == [("plex", "test", "all")]
+    assert [(e["source"], e["status"], e["server_id"]) for e in wh.webhook_history] == [("plex", "test", "all")]
 
 
 def test_plex_webhook_missing_rating_key_returns_400(client):
@@ -349,14 +349,14 @@ def test_a_lookup_returns_every_part_and_the_title(app):
 @pytest.mark.parametrize("item_type", ["show", "season"])
 def test_a_lookup_of_a_show_or_season_returns_its_episodes_files(app, item_type):
     """GitHub #227: library.new for a whole series or season names an item with no file of its own."""
-    from media_preview_generator.web.webhooks import _resolve_plex_files_from_rating_key
+    from media_preview_generator.web.webhooks import resolve_plex_files_from_rating_key
 
     parent = MagicMock(media=[], type=item_type, title="Show")
     parent.episodes.return_value = [_episode(101, "/data/tv/1.mkv"), _episode(102, "/data/tv/2.mkv")]
     _seed_plex()
 
     with _plex_answering(parent):
-        files, _title = _resolve_plex_files_from_rating_key("99")
+        files, _title = resolve_plex_files_from_rating_key("99")
 
     assert files == [("101", "/data/tv/1.mkv"), ("102", "/data/tv/2.mkv")]
 

@@ -299,20 +299,20 @@ def plex_server(url: str, token: str, *, verify_ssl: bool, timeout: int, server_
     return plex
 
 
-def _build_episode_title(item: Any) -> str:
+def build_episode_title(item: Any) -> str:
     """Build display title for episode media items."""
     show_title = getattr(item, "grandparentTitle", "") or getattr(item, "title", "Unknown")
     season_episode = str(getattr(item, "seasonEpisode", "")).upper()
     return f"{show_title} {season_episode}".strip()
 
 
-def _extract_item_locations(item: Any) -> list[str]:
+def extract_item_locations(item: Any) -> list[str]:
     """Extract non-empty locations from a Plex item."""
     locations = getattr(item, "locations", None) or []
     return [str(location).strip() for location in locations if str(location).strip()]
 
 
-def _mismatch_covered_by_mappings(
+def mismatch_covered_by_mappings(
     webhook_pfx: str,
     plex_pfx: str,
     path_mappings: list[dict],
@@ -594,7 +594,7 @@ def _media_files_under(folder: str, cancel_check: Callable[[], bool] | None) -> 
     return sorted(found)
 
 
-def _expand_directory_to_media_files(
+def expand_directory_to_media_files(
     paths: list[str],
     path_mappings: list[dict] | None = None,
     cancel_check: Callable[[], bool] | None = None,

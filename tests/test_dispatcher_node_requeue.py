@@ -30,7 +30,8 @@ from media_preview_generator.nodes.registry import (
     NodeCapacity,
     set_registry,
 )
-from tests.dispatcher_helpers import (
+from tests.helpers import worker_groups as shapes
+from tests.helpers.dispatch_builders import (
     KEYS,
     FakeNodeRegistry,
     dispatch_config,
@@ -39,13 +40,12 @@ from tests.dispatcher_helpers import (
     queued_items,
     run_dispatch,
 )
-from tests.helpers import worker_groups as shapes
 from tests.helpers.waiting import wait_for
 from tests.nodes.registry_harness import Harness, check_now
 
 
 def _outcome(row) -> str:
-    """The outcome of a ``_notify_file_result`` call: a custom kind passes its key, the rest a ProcessingResult."""
+    """The outcome of a ``notify_file_result`` call: a custom kind passes its key, the rest a ProcessingResult."""
     return getattr(row.args[1], "value", row.args[1])
 
 
@@ -262,8 +262,8 @@ class TestNodeDrops:
         dispatcher = JobDispatcher(pool)
         try:
             with (
-                patch("media_preview_generator.processing.generator._notify_file_result"),
-                patch("media_preview_generator.jobs.worker._notify_file_result"),
+                patch("media_preview_generator.jobs.file_results.notify_file_result"),
+                patch("media_preview_generator.jobs.worker.notify_file_result"),
                 patch("media_preview_generator.web.jobs.get_job_manager"),
             ):
                 dispatcher.submit_items(
@@ -314,8 +314,8 @@ class TestNodeDrops:
         dispatcher = JobDispatcher(pool)
         try:
             with (
-                patch("media_preview_generator.processing.generator._notify_file_result"),
-                patch("media_preview_generator.jobs.worker._notify_file_result"),
+                patch("media_preview_generator.jobs.file_results.notify_file_result"),
+                patch("media_preview_generator.jobs.worker.notify_file_result"),
                 patch("media_preview_generator.web.jobs.get_job_manager"),
             ):
                 dispatcher.submit_items(
@@ -357,8 +357,8 @@ class TestNodeDrops:
         dispatcher = JobDispatcher(pool)
         try:
             with (
-                patch("media_preview_generator.processing.generator._notify_file_result"),
-                patch("media_preview_generator.jobs.worker._notify_file_result"),
+                patch("media_preview_generator.jobs.file_results.notify_file_result"),
+                patch("media_preview_generator.jobs.worker.notify_file_result"),
                 patch("media_preview_generator.web.jobs.get_job_manager"),
             ):
                 tracker = dispatcher.submit_items(

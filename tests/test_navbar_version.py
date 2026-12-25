@@ -26,16 +26,16 @@ def _isolated_version_cache(monkeypatch):
     monkeypatch.setattr("media_preview_generator.version_check.get_branch_head_sha", _no_github)
     for var in ("GIT_BRANCH", "GIT_SHA"):
         monkeypatch.delenv(var, raising=False)
-    api_system._version_cache["result"] = None
-    api_system._version_cache["fetched_at"] = 0.0
+    api_system.version_cache["result"] = None
+    api_system.version_cache["fetched_at"] = 0.0
     yield
-    api_system._version_cache["result"] = None
-    api_system._version_cache["fetched_at"] = 0.0
+    api_system.version_cache["result"] = None
+    api_system.version_cache["fetched_at"] = 0.0
 
 
 def _cache(result: dict, fetched_at: float | None = None) -> None:
-    api_system._version_cache["result"] = result
-    api_system._version_cache["fetched_at"] = time.monotonic() if fetched_at is None else fetched_at
+    api_system.version_cache["result"] = result
+    api_system.version_cache["fetched_at"] = time.monotonic() if fetched_at is None else fetched_at
 
 
 class TestNavbarVersionInfo:

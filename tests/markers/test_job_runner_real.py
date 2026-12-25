@@ -105,7 +105,7 @@ class _JobsThroughThePipeline:
             registry = FakeRegistry({sid: server_config(sid, stype, root=root) for sid, stype in servers})
             publishers = {sid: ready_publisher_for(stype) for sid, stype in servers}
 
-            monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: registry)
+            monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: registry)
             monkeypatch.setattr(job_runner, "build_context", _context_factory(store, settings))
             monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
             monkeypatch.setattr(job_runner, "start_intro_credits_job_async", lambda job_id: None)
@@ -519,7 +519,7 @@ class TestRetryThroughThePipeline(_JobsThroughThePipeline):
         enumerate_items = MagicMock(
             side_effect=lambda candidates, **kw: ([(candidates[0], ProcessableItem(p, "jf-1")) for p in listed], [])
         )
-        monkeypatch.setattr(orchestrator, "_enumerate_items_for_servers", enumerate_items)
+        monkeypatch.setattr(orchestrator, "enumerate_items_for_servers", enumerate_items)
         first_patch, second_patch = self._run_pipeline(publishers)
         with first_patch, second_patch:
             job = triggers.create_intro_credits_job(
@@ -692,7 +692,7 @@ class TestGoneFromDiskThroughThePipeline(_JobsThroughThePipeline):
             listed = MagicMock(
                 side_effect=lambda candidates, **kw: ([(candidates[0], ProcessableItem(path, "plex-1"))], [])
             )
-            monkeypatch.setattr(orchestrator, "_enumerate_items_for_servers", listed)
+            monkeypatch.setattr(orchestrator, "enumerate_items_for_servers", listed)
             job_id = triggers.create_intro_credits_job(
                 library_name="TV Shows",
                 priority=3,
@@ -814,7 +814,7 @@ class TestRealJobThread:
             outcome_keys=("markers_published", "failed"),
             check_share=0.25,
         )
-        monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: MagicMock())
+        monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: MagicMock())
         # The real job manager stores the context's counts on the job, so those have to be real.
         monkeypatch.setattr(
             job_runner,
@@ -877,9 +877,9 @@ class TestCreditTextOnTheWorkers:
         config = SimpleNamespace(cpu_threads=0, gpu_threads=1, scan_workers=4, ffmpeg_path="ffmpeg")
         monkeypatch.setattr(job_runner, "load_config", lambda: config)
         monkeypatch.setattr(
-            job_runner, "_build_selected_gpus", lambda s, **kw: [("NVIDIA", "cuda:0", {"name": "Test GPU"})]
+            job_runner, "build_selected_gpus", lambda s, **kw: [("NVIDIA", "cuda:0", {"name": "Test GPU"})]
         )
-        monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: registry)
+        monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: registry)
         monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
         monkeypatch.setattr(job_runner, "start_intro_credits_job_async", lambda job_id: None)
 
@@ -1295,9 +1295,9 @@ class TestACancelStopsTheFileWheneverItLands:
         pool.read_text.side_effect = read_text
         monkeypatch.setattr(job_runner, "load_config", lambda: config)
         monkeypatch.setattr(
-            job_runner, "_build_selected_gpus", lambda s, **kw: [("NVIDIA", "cuda:0", {"name": "Test GPU"})]
+            job_runner, "build_selected_gpus", lambda s, **kw: [("NVIDIA", "cuda:0", {"name": "Test GPU"})]
         )
-        monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: registry)
+        monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: registry)
         monkeypatch.setattr(job_runner, "build_context", _context_factory(store, settings, credit_text=True))
         monkeypatch.setattr(job_runner, "run_detector_checks", lambda *args, **kwargs: None)
         # Every decode loop asks the job's freeze check once per poll: a poll held there hasn't looked at the cancel.
@@ -1477,7 +1477,7 @@ class TestStopDuringAFile:
             process_fn=lambda item, **kw: ItemOutcome("failed", "unexpected worker stage"),
             outcome_keys=("markers_published", "failed"),
         )
-        monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: MagicMock())
+        monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: MagicMock())
         monkeypatch.setattr(
             job_runner,
             "build_context",

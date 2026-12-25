@@ -33,7 +33,7 @@ from flask.testing import FlaskClient
 from playwright.sync_api import BrowserContext, Page, Route, expect
 
 from media_preview_generator.library_health.store import HealthStore
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
 from ._backend import TOKEN
 from ._helpers import (
@@ -307,12 +307,12 @@ def _reset_app_singletons() -> None:
 
     reset_settings_manager()
     reset_marker_store()
-    with jobs._job_lock:
-        jobs._job_manager = None
-    with scheduler._schedule_lock:
-        if scheduler._schedule_manager is not None:
-            scheduler._schedule_manager.stop()
-            scheduler._schedule_manager = None
+    with jobs.job_lock:
+        jobs.job_manager = None
+    with scheduler.schedule_lock:
+        if scheduler.schedule_manager is not None:
+            scheduler.schedule_manager.stop()
+            scheduler.schedule_manager = None
     clear_gpu_cache()
     with api_inspector._known_lock:
         api_inspector._known_paths.clear()

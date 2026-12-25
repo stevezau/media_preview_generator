@@ -793,7 +793,7 @@ class TestSingletonInitDeadlockRegression:
     def test_building_the_singleton_does_not_deadlock_when_it_has_to_save(self, tmp_path):
         import threading
 
-        from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
+        from media_preview_generator.upgrade import CURRENT_SCHEMA_VERSION
         from media_preview_generator.web.settings_manager import (
             get_settings_manager,
             reset_settings_manager,
@@ -801,7 +801,7 @@ class TestSingletonInitDeadlockRegression:
 
         node = {"name": "helper", "url": "http://helper:8765", "key": "k", "enabled": True}
         (tmp_path / "settings.json").write_text(
-            json.dumps({"_schema_version": _CURRENT_SCHEMA_VERSION, "nodes": [node]})
+            json.dumps({"_schema_version": CURRENT_SCHEMA_VERSION, "nodes": [node]})
         )
         reset_settings_manager()
         result: dict = {}

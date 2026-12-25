@@ -15,7 +15,7 @@ from media_preview_generator.web.auth import (
     validate_proxy_auth_config,
 )
 from tests.conftest import page_token
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
 API_TOKEN = "proxy-test-api-token-123"
 SECRET = "s" * 40

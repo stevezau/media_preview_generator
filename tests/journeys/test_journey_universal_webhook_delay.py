@@ -18,7 +18,7 @@ from media_preview_generator.web.routes import job_runner
 
 from .webhook_client import source_payload
 
-pytest_plugins = ["tests.webhook_fixtures"]
+pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = [pytest.mark.journey, pytest.mark.usefixtures("previews_on_for_every_path")]
 _HEADERS = {"X-Auth-Token": "test-token-12345678"}
 _PATH = "/data/movie.mkv"
@@ -118,7 +118,7 @@ def test_all_router_payloads_wait_then_forward_real_config(vendor_flow, provider
     assert flow.timers[-1].interval == expected
     assert flow.settings.get("webhook_delay") == 300
     flow.run.assert_not_called()
-    job_runner._start_job_async(job.id, dict(job.config))
+    job_runner.start_job_async(job.id, dict(job.config))
     flow.run.assert_not_called()
     flow.clock.now += timedelta(seconds=expected)
     flow.timers[-1].fire()
@@ -209,7 +209,7 @@ def test_restart_recovers_vendor_wait_and_all_dispatch_fields(vendor_flow, tmp_p
     wh.reset_webhook_debounce()
     flow.clock.now += timedelta(seconds=10)
     reloaded = jobs.JobManager(config_dir=str(tmp_path / "config"))
-    monkeypatch.setattr(jobs, "_job_manager", reloaded)
+    monkeypatch.setattr(jobs, "job_manager", reloaded)
     assert reloaded.get_job(job_id).config == original_config
     _requeue_interrupted_on_startup(str(tmp_path / "config"))
     flow.run.assert_not_called()
@@ -281,7 +281,7 @@ def test_paused_vendor_deadline_finalizes_then_resume_uses_current_config(vendor
     assert job.status == jobs.JobStatus.PENDING
     assert not job.config.get("webhook_debounce_pending")
     flow.settings.processing_paused = False
-    job_runner._start_job_async(job.id, stale_config)
+    job_runner.start_job_async(job.id, stale_config)
     assert flow.run.call_count == 1
     _assert_dispatch(flow, "emby", True, regenerate=True)
 

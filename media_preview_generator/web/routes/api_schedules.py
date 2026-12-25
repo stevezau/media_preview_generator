@@ -23,16 +23,16 @@ from ..builtin_jobs import (
 from ..config_health import probe_config_health
 from ..scheduler import (
     ScheduleSaveError,
-    _resume_orphaned_check_servers_jobs,
     get_schedule_manager,
     is_now_in_any_quiet_window,
     normalise_quiet_hours,
     normalize_schedule_config,
+    resume_orphaned_check_servers_jobs,
 )
 from ..settings_manager import get_settings_manager
 from . import api
-from ._helpers import _param_to_bool, config_unwritable_response, read_json_object
-from .api_jobs import _requested_server
+from ._helpers import config_unwritable_response, param_to_bool, read_json_object
+from .api_jobs import requested_server
 
 
 def _normalised_config(raw_config):
@@ -159,7 +159,7 @@ def create_schedule():
     if not data.get("cron_expression") and not data.get("interval_minutes"):
         return jsonify({"error": "Either cron_expression or interval_minutes is required"}), 400
 
-    _requested_server(data.get("server_id"))
+    requested_server(data.get("server_id"))
 
     # Both schedule types work for every vendor: full-library scans go
     # through _run_full_scan_multi_server and recently-added through
@@ -193,7 +193,7 @@ def update_schedule(schedule_id):
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
 
-    _requested_server(data.get("server_id"))
+    requested_server(data.get("server_id"))
 
     # stop_time: pass through only when the client included the
     # field (None = leave alone; "" = clear; "HH:MM" = set).
@@ -277,11 +277,11 @@ def run_schedule_now(schedule_id):
 def _builtin_job_dict(job_id: str) -> dict:
     """One built-in job as the Schedules page shows it, with its next run from the live scheduler."""
     from ...markers.triggers import markers_enabled_anywhere
-    from ..scheduler import _LIBRARY_HEALTH_NIGHTLY, _MARKERS_CHECK_SERVERS_DAILY, job_next_run
+    from ..scheduler import LIBRARY_HEALTH_NIGHTLY, MARKERS_CHECK_SERVERS_DAILY, job_next_run
 
     settings = load_builtin_jobs()[job_id]
     if job_id == LIBRARY_HEALTH_ID:
-        next_run = job_next_run(_LIBRARY_HEALTH_NIGHTLY)
+        next_run = job_next_run(LIBRARY_HEALTH_NIGHTLY)
         return {
             "id": job_id,
             "name": "Library Health check",
@@ -289,7 +289,7 @@ def _builtin_job_dict(job_id: str) -> dict:
             "catch_up_max_files": CATCH_UP_MAX_FILES,
             "next_run": next_run.isoformat() if next_run else None,
         }
-    next_run = job_next_run(_MARKERS_CHECK_SERVERS_DAILY)
+    next_run = job_next_run(MARKERS_CHECK_SERVERS_DAILY)
     return {
         "id": job_id,
         "name": "Check servers",
@@ -336,7 +336,7 @@ def run_builtin_job_now(job_id):
     elif job_id == CHECK_SERVERS_ID:
         from ...markers.reconcile import run_markers_reconcile
 
-        _resume_orphaned_check_servers_jobs()
+        resume_orphaned_check_servers_jobs()
         queued = run_markers_reconcile()
         if queued.job_id is None:
             return jsonify({"error": "Intro & Credits is off on every server, so there is nothing to check"}), 409
@@ -436,7 +436,7 @@ def update_quiet_hours():
         return jsonify({"error": str(exc)}), 400
 
     qh = normalise_quiet_hours(
-        {"enabled": _param_to_bool(data.get("enabled"), False), "windows": windows, "day_basis": "start"}
+        {"enabled": param_to_bool(data.get("enabled"), False), "windows": windows, "day_basis": "start"}
     )
     sm = get_settings_manager()
     schedule_manager = get_schedule_manager()

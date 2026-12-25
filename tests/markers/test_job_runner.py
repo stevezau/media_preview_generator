@@ -38,7 +38,7 @@ from tests.markers.fakes import (
 
 
 def _fake_listing(paths=lambda cfg: [], failures=()):
-    """A stand-in for ``orchestrator._enumerate_items_for_servers`` that lists ``paths(cfg)`` on each server.
+    """A stand-in for ``orchestrator.enumerate_items_for_servers`` that lists ``paths(cfg)`` on each server.
 
     Returns:
         The stand-in, and a dict that receives the kwargs each server id was listed with.
@@ -79,7 +79,7 @@ class TestBuildItems:
             "webhook_item_id_hints": {str(other / "S01E01.mkv"): {"jf-1": "abc"}},
         }
         with patch(
-            "media_preview_generator.jobs.orchestrator._resolve_webhook_path_to_canonical",
+            "media_preview_generator.jobs.orchestrator.resolve_webhook_path_to_canonical",
             side_effect=lambda p, configs, log_resolution=True: (p, []),
         ) as resolve:
             items, warnings, _sent = job_runner.build_items(cfg, registry=reg)
@@ -101,7 +101,7 @@ class TestBuildItems:
     @pytest.mark.parametrize("key", ["decide_again", "online_recheck", "version_rerun"])
     def test_job_of_a_retired_type_builds_nothing_and_lists_no_library(self, key):
         reg = FakeRegistry({"jf-1": server_config("jf-1", ServerType.JELLYFIN)})
-        with patch("media_preview_generator.jobs.orchestrator._enumerate_items_for_servers") as enumerate_items:
+        with patch("media_preview_generator.jobs.orchestrator.enumerate_items_for_servers") as enumerate_items:
             items, warnings, sent = job_runner.build_items({key: True}, registry=reg)
         assert items == [] and sent == {}
         assert warnings == ["This job type was retired; nothing to do"]
@@ -118,7 +118,7 @@ class TestBuildItems:
             },
         }
         with patch(
-            "media_preview_generator.jobs.orchestrator._resolve_webhook_path_to_canonical",
+            "media_preview_generator.jobs.orchestrator.resolve_webhook_path_to_canonical",
             return_value=("/media/tv/Show/S01E01.mkv", []),
         ):
             items, _, sent = job_runner.build_items(cfg, registry=reg)
@@ -130,7 +130,7 @@ class TestBuildItems:
     def test_file_paths_are_resolved_to_the_canonical_local_path(self):
         reg = FakeRegistry({"jf-1": server_config("jf-1", ServerType.JELLYFIN)})
         with patch(
-            "media_preview_generator.jobs.orchestrator._resolve_webhook_path_to_canonical",
+            "media_preview_generator.jobs.orchestrator.resolve_webhook_path_to_canonical",
             return_value=("/media/tv/Show/S01E01.mkv", []),
         ):
             items, _, _sent = job_runner.build_items(
@@ -155,7 +155,7 @@ class TestBuildItems:
         cancel, progress = MagicMock(return_value=False), MagicMock()
         cfg = {"libraries": [{"server_id": "plex-1", "library_id": "1"}, {"server_id": "plex-1", "library_id": "2"}]}
         with patch(
-            "media_preview_generator.jobs.orchestrator._enumerate_items_for_servers", side_effect=fake_enumerate
+            "media_preview_generator.jobs.orchestrator.enumerate_items_for_servers", side_effect=fake_enumerate
         ) as enum:
             items, warnings, _sent = job_runner.build_items(
                 cfg, registry=reg, cancel_check=cancel, progress_callback=progress
@@ -189,7 +189,7 @@ class TestBuildItems:
 
         shuffled = MagicMock(side_effect=lambda seq: seq.reverse())
         with (
-            patch("media_preview_generator.jobs.orchestrator._enumerate_items_for_servers", side_effect=fake_enumerate),
+            patch("media_preview_generator.jobs.orchestrator.enumerate_items_for_servers", side_effect=fake_enumerate),
             patch.object(job_runner.random, "Random", return_value=MagicMock(shuffle=shuffled)),
         ):
             items, _, _ = job_runner.build_items({"libraries": []}, registry=reg, sort_by=sort_by)
@@ -213,9 +213,7 @@ class TestBuildItems:
             "movie_year_from": 2020,
             "movie_year_to": None,
         }
-        with patch(
-            "media_preview_generator.jobs.orchestrator._enumerate_items_for_servers", side_effect=fake_enumerate
-        ):
+        with patch("media_preview_generator.jobs.orchestrator.enumerate_items_for_servers", side_effect=fake_enumerate):
             job_runner.build_items(cfg, registry=reg)
 
         filters = seen["plex-1"]["filters"]
@@ -248,9 +246,7 @@ class TestBuildItems:
                 {"server_id": "jf-2", "library_id": "films"},
             ]
         }
-        with patch(
-            "media_preview_generator.jobs.orchestrator._enumerate_items_for_servers", side_effect=fake_enumerate
-        ):
+        with patch("media_preview_generator.jobs.orchestrator.enumerate_items_for_servers", side_effect=fake_enumerate):
             _items, warnings, _sent = job_runner.build_items(cfg, registry=reg)
         assert {sid: kw["library_ids"] for sid, kw in seen.items()} == {"jf-1": ["tv"]}
         assert warnings == [
@@ -280,7 +276,7 @@ class TestBuildItems:
         fake_enumerate, seen = _fake_listing()
 
         with patch(
-            "media_preview_generator.jobs.orchestrator._enumerate_items_for_servers", side_effect=fake_enumerate
+            "media_preview_generator.jobs.orchestrator.enumerate_items_for_servers", side_effect=fake_enumerate
         ) as enum:
             items, warnings, _sent = job_runner.build_items({}, registry=reg)
         assert [c.id for c in enum.call_args.args[0]] == ["plex-1"]
@@ -299,7 +295,7 @@ class TestBuildItems:
         self, servers, expected_warning
     ):
         with patch(
-            "media_preview_generator.jobs.orchestrator._enumerate_items_for_servers", return_value=([], [])
+            "media_preview_generator.jobs.orchestrator.enumerate_items_for_servers", return_value=([], [])
         ) as enum:
             items, warnings, _sent = job_runner.build_items(
                 {"libraries": [{"server_id": "jf-1", "library_id": "1"}]}, registry=FakeRegistry(servers)
@@ -358,7 +354,7 @@ class TestBuildItems:
         reg = FakeRegistry({"jf-1": server_config("jf-1", ServerType.JELLYFIN)})
         first = ProcessableItem("/media/tv/S/a.mkv", "jf-1", {"jf-1": "x"})
         with patch(
-            "media_preview_generator.jobs.orchestrator._enumerate_items_for_servers",
+            "media_preview_generator.jobs.orchestrator.enumerate_items_for_servers",
             return_value=([(None, first), (None, ProcessableItem("/media/tv/S/a.mkv", "jf-1"))], []),
         ):
             items, _, _sent = job_runner.build_items({}, registry=reg)
@@ -530,7 +526,7 @@ class TestRun:
             return env.gpus
 
         monkeypatch.setattr(_helpers, "ensure_gpu_cache", ensure_gpu_cache)
-        monkeypatch.setattr(preview_runner, "_build_selected_gpus", build_selected_gpus)
+        monkeypatch.setattr(preview_runner, "build_selected_gpus", build_selected_gpus)
         env.sm.locked.return_value.__enter__.side_effect = lambda *a: order.append("lock")
         env.sm.locked.return_value.__exit__.side_effect = lambda *a: order.append("unlock")
         env.dispatcher.worker_pool.reconcile_gpu_workers.side_effect = lambda gpus: order.append(("gpu", gpus))
@@ -543,7 +539,7 @@ class TestRun:
     def test_an_empty_gpu_selection_leaves_gpu_workers_alone_and_still_resizes_cpu(self, env, monkeypatch):
         # No enabled GPU at job start (or none detected) must not strip the pool's GPU workers here.
         env.sm.cpu_threads = 3
-        monkeypatch.setattr(preview_runner, "_build_selected_gpus", lambda settings, **kw: [])
+        monkeypatch.setattr(preview_runner, "build_selected_gpus", lambda settings, **kw: [])
         self._run()
         env.dispatcher.worker_pool.reconcile_gpu_workers.assert_not_called()
         env.dispatcher.worker_pool.reconcile_cpu_workers.assert_called_once_with(3)
@@ -1105,7 +1101,7 @@ class TestRun:
         if ends == "cancelled-waiting-for-a-slot":
             env.gate.acquire.return_value = False
         else:
-            monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: None)
+            monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: None)
         self._run()
         env.dispatcher.submit_items.assert_not_called()
         env.jm.merge_job_config.assert_called_once_with("j1", {}, remove=(reconcile.LISTING_CONFIG_KEY,))
@@ -1273,7 +1269,7 @@ class TestRun:
         monkeypatch.setattr(admission.threading, "Thread", lambda target, **_: threads.append(target) or MagicMock())
         monkeypatch.setattr(preview_runner, "get_job_manager", lambda: env.jm)
         monkeypatch.setattr("media_preview_generator.web.settings_manager.get_settings_manager", lambda: env.sm)
-        monkeypatch.setattr(preview_runner, "_start_job_async", lambda job_id, _: restarted.append(job_id in claimed))
+        monkeypatch.setattr(preview_runner, "start_job_async", lambda job_id, _: restarted.append(job_id in claimed))
 
         job_runner.start_intro_credits_job_async("j1")
         threads[0]()
@@ -1359,7 +1355,7 @@ class TestRun:
         env.gate.release.assert_called_once_with()
 
     def test_registry_unavailable_fails_the_job(self, env, monkeypatch):
-        monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: None)
+        monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: None)
         self._run()
         assert "media servers" in env.jm.complete_job.call_args.kwargs["error"]
         env.dispatcher.submit_items.assert_not_called()
@@ -1746,7 +1742,7 @@ class TestRestart:
             with admission._inflight_lock:
                 admission._inflight_jobs.add(ic.id)
             try:
-                preview_runner._start_job_async(ic.id, ic.config)
+                preview_runner.start_job_async(ic.id, ic.config)
             finally:
                 with admission._inflight_lock:
                     admission._inflight_jobs.discard(ic.id)
@@ -2653,7 +2649,7 @@ class TestCheckServersUsesChecksAsFilesRun:
                 "jf-1": server_config("jf-1", ServerType.JELLYFIN, root=str(root)),
             }
         )
-        monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: registry)
+        monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: registry)
         monkeypatch.setattr(reconcile, "_utcnow", lambda: clock["t"])
         monkeypatch.setattr(job_runner, "start_fingerprint_sweep", MagicMock(return_value=True))
         env.ctx.store = store
@@ -3072,7 +3068,7 @@ class TestRetryCarriesTheSenderPath:
             markers={"enabled": True, "library_ids": None, "plex": {"db_write_confirmed_at": "x"}},
         )
         reg = FakeRegistry({"plex-1": cfg})
-        monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: reg)
+        monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: reg)
         env.job.library_name = "Show - S01E01.mkv"
         return SimpleNamespace(tmp=tmp_path, registry=reg, create=follow_ups.create, results=follow_ups.results)
 
@@ -3373,7 +3369,7 @@ class TestLeftoverJobsAfterRestart:
         sm = MagicMock(processing_paused=False)
         sm.get.side_effect = lambda key, default=None: settings.get(key, default)
         monkeypatch.setattr("media_preview_generator.web.settings_manager.get_settings_manager", lambda *a: sm)
-        with patch("media_preview_generator.web.routes._start_job_async") as start:
+        with patch("media_preview_generator.web.routes.start_job_async") as start:
             app_mod._requeue_interrupted_on_startup(config_dir)
         return after, sm, start, (scheduled.id, follow_up.id, preview.id)
 
@@ -3503,7 +3499,6 @@ class TestStartAsync:
         monkeypatch.setattr(job_runner, "get_job_manager", lambda: jm)
         monkeypatch.setattr(job_runner, "run_intro_credits_job", lambda jid: None)
         job_runner.start_intro_credits_job_async("start-5", overrides)
-        jm.update_job_config.assert_not_called()
         if updated is None:
             jm.merge_job_config.assert_not_called()
         else:
@@ -3517,7 +3512,7 @@ class TestStartAsync:
         jm.start_job(job.id)
         last_active_at = job.config["last_active_at"]
         # A stop tick between the resume's read of the config and its write (either writer).
-        for writer in ("update_job_config", "merge_job_config"):
+        for writer in ("update_job_config_if_pending", "merge_job_config"):
             real = getattr(jm, writer)
 
             def pause_then_write(*args, _real=real, **kwargs):
@@ -3547,7 +3542,7 @@ def test_start_job_async_delegates_by_kind(kind, delegated, monkeypatch):
         patch("media_preview_generator.markers.job_runner.start_intro_credits_job_async") as start,
         patch.object(admission, "threading") as threading_mod,
     ):
-        preview_runner._start_job_async(job_id, {"a": 1})
+        preview_runner.start_job_async(job_id, {"a": 1})
     admission._inflight_jobs.discard(job_id)
     if delegated:
         start.assert_called_once_with(job_id, {"a": 1})

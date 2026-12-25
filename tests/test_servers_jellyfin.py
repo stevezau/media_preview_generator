@@ -467,7 +467,7 @@ class TestListItems:
         returned cleanly — the caller treated 1000 items of a >1000-item
         library as a complete enumeration. With the fix, ``list_items``
         re-raises so the caller's existing server-level ``try/except``
-        in ``_enumerate_items_for_servers`` turns the partial scan into
+        in ``enumerate_items_for_servers`` turns the partial scan into
         a visible WARNING instead of a silent truncation. Items already
         yielded stay yielded — they're still valid work; the
         re-raise's job is to make the partial-completion **visible**."""

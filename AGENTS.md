@@ -85,7 +85,7 @@ publisher in `output/` writes the preview.
 
 - Never log or commit tokens. The Plex token comes from the web UI settings or the one-time `PLEX_TOKEN` seed.
 - Web endpoints use `@login_required` or `@api_token_required`.
-- Paths from users or webhooks go through `utils.sanitize_path()` and `_safe_resolve_within()` (`web/routes/_helpers.py`).
+- Paths from users or webhooks go through `utils.sanitize_path()` and `safe_resolve_within()` (`web/routes/_helpers.py`).
 - Write into media libraries and server config folders only what `.claude/rules/library-safety.md` lists, at the paths
   it lists. Never write anything else under media paths.
 

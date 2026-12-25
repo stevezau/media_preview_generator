@@ -71,7 +71,7 @@ def _auth_headers():
 
 
 class TestCancelRunningJob:
-    """Drive a real job through ``_start_job_async``; the fake orchestrator
+    """Drive a real job through ``start_job_async``; the fake orchestrator
     blocks until either the cancel_check returns True or a hard timeout
     fires. This is the only branch where the `cancel_check` callable
     actually matters in production — long-running scans poll it every few
@@ -80,7 +80,7 @@ class TestCancelRunningJob:
     @pytest.mark.real_job_async
     def test_cancel_propagates_to_cancel_check_and_terminates_job_as_cancelled(self, app):
         from media_preview_generator.web.jobs import JobStatus, get_job_manager
-        from media_preview_generator.web.routes.job_runner import _start_job_async
+        from media_preview_generator.web.routes.job_runner import start_job_async
 
         # Used by the test to know that the orchestrator started running
         # so we can fire the cancel API call against a job that's actually
@@ -93,7 +93,7 @@ class TestCancelRunningJob:
             cancel_check = kwargs.get("cancel_check")
             assert callable(cancel_check), (
                 "run_processing must receive a callable cancel_check kwarg "
-                "from _start_job_async; otherwise no cancel API request can stop a job. "
+                "from start_job_async; otherwise no cancel API request can stop a job. "
                 f"Got cancel_check={cancel_check!r}"
             )
             run_started.set()
@@ -119,16 +119,16 @@ class TestCancelRunningJob:
             ),
         ):
             # The @real_job_async marker on this test opts out of the
-            # synchronous _start_job_async shim — so _start_job_async()
+            # synchronous start_job_async shim — so start_job_async()
             # spawns a real daemon thread for run_job and returns. We
             # can then fire the cancel API while run_job is still in
             # flight inside the orchestrator's polling loop.
             job = get_job_manager().create_job(library_name="Movies", config={})
-            _start_job_async(job.id, None)
+            start_job_async(job.id, None)
 
             # Wait for the orchestrator to be actively polling cancel_check.
             assert run_started.wait(timeout=3.0), (
-                "Orchestrator was never invoked within 3s — _start_job_async wiring or "
+                "Orchestrator was never invoked within 3s — start_job_async wiring or "
                 "the synchronous shim leaked into a test that needs real async dispatch."
             )
 

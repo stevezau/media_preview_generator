@@ -228,7 +228,7 @@ FOLDER_PERMISSION_ERRNOS = frozenset({errno.EACCES, errno.EPERM})
 _FOLDER_WRITE_EXITS = {256 - code: code for code in (errno.ENOSPC, errno.EROFS)}
 # Their text as FFmpeg prints it (glibc's words; macOS spells EDQUOT's "Disc"). Not os.strerror: Windows has no EDQUOT,
 # and its stand-in's text there is "Unknown error", which any failed run may print.
-_FOLDER_WRITE_TEXT = {
+FOLDER_WRITE_TEXT = {
     errno.ENOSPC: ("No space left on device",),
     errno.EROFS: ("Read-only file system",),
     errno.EDQUOT: ("Disk quota exceeded", "Disc quota exceeded"),
@@ -374,7 +374,7 @@ def gpu_lacks_the_format(stderr_lines: list[str], stderr_lines_all: list[str]) -
 
     Every GPU the app supports decodes 8-bit 4:2:0 H.264, so that failing points at the driver. Other formats (MPEG-1,
     DivX, 10-bit, 4:2:2) some GPUs just don't have a decoder for, unless a run also shows a driver error. FFmpeg's
-    generic set-up failure line after the decoder's own verdict isn't one, as in ``_gpu_lacks_the_decoder``.
+    generic set-up failure line after the decoder's own verdict isn't one, as in ``gpu_lacks_the_decoder``.
 
     Args:
         stderr_lines: The GPU run's stderr, with FFmpeg's listing of the input.
@@ -441,6 +441,11 @@ def failure_scope(job_id: str | None) -> Iterator[None]:
         yield
     finally:
         _failure_job_id_var.reset(token)
+
+
+def failure_job_id() -> str | None:
+    """The job whose ``failure_scope`` is active on this thread, or None."""
+    return _failure_job_id_var.get()
 
 
 def record_failure(file_path: str, exit_code: int, reason: str, worker_type: str = "") -> None:
@@ -512,95 +517,6 @@ def clear_failures() -> None:
     with _failure_lock:
         _failures_by_job.pop(job_id, None)
         _notes_by_job.pop(job_id, None)
-
-
-# ---------------------------------------------------------------------------
-# Per-file result callback — set by the job runner to capture every outcome.
-#
-# Callbacks are keyed by ``job_id`` so concurrent jobs don't clobber each other: with one shared slot, a short job that
-# starts and ends during a long one takes over its callback and then clears it, and the long job's Files panel stops
-# growing.
-#
-# Dispatch reads the active ``job_id`` from ``_failure_job_id_var``, the same ContextVar ``failure_scope`` uses. Every
-# call site of ``_notify_file_result`` runs inside ``failure_scope(job_id)`` (worker.py:_process_item for generation,
-# dispatcher.py:_run_check and _record_failed_item for the dispatcher's own rows).
-# ---------------------------------------------------------------------------
-
-_file_result_callback_lock = threading.Lock()
-_file_result_callbacks: dict[str, Callable[..., Any]] = {}
-# Jobs already warned that a row couldn't be added: a full config disk loses every row of a job, one per file.
-_file_result_warned_jobs: set[str] = set()
-
-
-def set_file_result_callback(callback, *, job_id: str) -> None:
-    """Register / clear the per-file result callback for a job.
-
-    The callback signature is: ``callback(file_path, outcome_str, reason,
-    worker, servers)``.
-
-    Args:
-        callback: Callable to register, or None to clear.
-        job_id: Job identifier the callback belongs to.
-    """
-    with _file_result_callback_lock:
-        _file_result_warned_jobs.discard(job_id)
-        if callback is None:
-            _file_result_callbacks.pop(job_id, None)
-        else:
-            _file_result_callbacks[job_id] = callback
-
-
-def _notify_file_result(
-    file_path: str,
-    outcome: "ProcessingResult | str",
-    reason: str = "",
-    worker: str = "",
-    servers: list[dict] | None = None,
-) -> None:
-    """Invoke the per-job file-result callback for the active scope.
-
-    ``outcome`` is a preview's :class:`ProcessingResult`, or another job kind's own outcome key.
-
-    Looks up the callback for the thread's current ``failure_scope`` job and runs nothing when that job has none.
-    Never raises: a callback that fails is warned about once per job. A call outside any scope is a programming
-    error: it is logged and dropped.
-
-    ``servers`` carries per-publisher attribution for this file (one entry
-    per (server, adapter) the file fanned out to). The Jobs UI uses it to
-    show per-server pills on each file row. Each entry is the flat
-    dict shape Worker._capture_publishers builds — keys: server_id,
-    server_name, server_type, status, message, adapter_name, frame_source.
-    """
-    key_of_outcome = outcome.value if isinstance(outcome, ProcessingResult) else outcome
-    if key_of_outcome in (ProcessingResult.FAILED.value, PARTLY_FAILED) and is_shutting_down():
-        # FFmpeg dies with the app on a stop; the file is redone when the job is revived on the next start.
-        logger.info("Not recording {} as failed: the app is shutting down", file_path)
-        return
-    job_id = _failure_job_id_var.get()
-    if job_id is None:
-        logger.warning(
-            "The result of {!r} ({}) couldn't be added to a job's Files panel. Please report it.",
-            file_path,
-            key_of_outcome,
-        )
-        return
-    with _file_result_callback_lock:
-        cb = _file_result_callbacks.get(job_id)
-    if cb is not None:
-        try:
-            cb(file_path, key_of_outcome, reason, worker, servers or [])
-        except Exception as exc:
-            with _file_result_callback_lock:
-                first_of_the_job = job_id not in _file_result_warned_jobs
-                _file_result_warned_jobs.add(job_id)
-            if first_of_the_job:
-                logger.warning(
-                    "Couldn't add {} to the job's Files panel: {}. The panel may miss other files of this job too. "
-                    "Check that the config folder is writable and has free space.",
-                    file_path,
-                    exc,
-                )
-            logger.opt(exception=exc).debug("The Files panel row for {} was lost", file_path)
 
 
 def log_failure_summary() -> None:
@@ -881,7 +797,7 @@ def video_input_unreadable(returncode: int, stderr_lines: list[str], *, frames_w
     )
 
 
-def _diagnose_ffmpeg_exit_code(
+def diagnose_ffmpeg_exit_code(
     returncode: int, stderr_lines: list[str] | None = None, output_folder: str | None = None
 ) -> str:
     """Classify FFmpeg exit codes into actionable diagnostics.
@@ -901,7 +817,7 @@ def _diagnose_ffmpeg_exit_code(
     if returncode == 0:
         return "success"
 
-    if _folder_write_errno(returncode, stderr_lines or [], output_folder) is not None:
+    if folder_write_errno(returncode, stderr_lines or [], output_folder) is not None:
         return "folder_write_error"
 
     ended_by = exit_signal(returncode)
@@ -915,7 +831,7 @@ def _diagnose_ffmpeg_exit_code(
         return "bad_input"
 
     if returncode == FFMPEG_IO_ERROR_EXIT:
-        if stderr_lines and not _io_cut_off(returncode, stderr_lines):
+        if stderr_lines and not io_cut_off(returncode, stderr_lines):
             return "gpu_error"
         return "io_error"
 
@@ -925,12 +841,12 @@ def _diagnose_ffmpeg_exit_code(
     return "error"
 
 
-def _is_signal_killed(returncode: int) -> bool:
+def is_signal_killed(returncode: int) -> bool:
     """Whether a signal ended FFmpeg. 134 doesn't count: without the stderr it may be a full quota."""
     return exit_signal(returncode) is not None and returncode != 128 + signal.SIGABRT
 
 
-def _crash_signal(returncode: int) -> signal.Signals | None:
+def crash_signal(returncode: int) -> signal.Signals | None:
     """The signal FFmpeg crashed with (SIGSEGV, SIGABRT, SIGBUS, SIGFPE or SIGILL), raw or as a shell's 128+n.
 
     Args:
@@ -971,10 +887,10 @@ def _was_interrupted(returncode: int, stderr_lines: list[str]) -> bool:
         return not _detect_hwaccel_runtime_error(stderr_lines)
     if returncode == FFMPEG_SIGNALLED_EXIT:
         return True
-    return exit_signal(returncode) is not None and _crash_signal(returncode) is None
+    return exit_signal(returncode) is not None and crash_signal(returncode) is None
 
 
-def _folder_write_errno(returncode: int, stderr_lines: list[str], output_folder: str | None = None) -> int | None:
+def folder_write_errno(returncode: int, stderr_lines: list[str], output_folder: str | None = None) -> int | None:
     """Why a run couldn't write its thumbnails, when the folder was the problem (``FOLDER_WRITE_ERRNOS``).
 
     Told by the exit code, or by the error's text on a line about the output: a full folder may cut off the stderr
@@ -996,8 +912,8 @@ def _folder_write_errno(returncode: int, stderr_lines: list[str], output_folder:
     code = _FOLDER_WRITE_EXITS.get(returncode)
     if code is not None:
         return code
-    output_lines = [line for line in _without_metadata_tags(stderr_lines) if _OUTPUT_SIDE_RE.search(line)]
-    for code, texts in _FOLDER_WRITE_TEXT.items():
+    output_lines = [line for line in without_metadata_tags(stderr_lines) if _OUTPUT_SIDE_RE.search(line)]
+    for code, texts in FOLDER_WRITE_TEXT.items():
         if any(text in line for text in texts for line in output_lines):
             if code == errno.EPERM:
                 # AVERROR(EPERM) is -1, FFmpeg's catch-all, so "Operation not permitted" also ends an encoder's bare
@@ -1041,7 +957,7 @@ def _folder_refuses_new_files(folder: str) -> int | None:
     return None
 
 
-def _io_cut_off(returncode: int, stderr_lines: list[str]) -> bool:
+def io_cut_off(returncode: int, stderr_lines: list[str]) -> bool:
     """An I/O error (exit 251) that isn't a GPU error: the video's disk or share, or the working folder, failed."""
     return returncode == FFMPEG_IO_ERROR_EXIT and _was_interrupted(returncode, stderr_lines)
 
@@ -1108,15 +1024,15 @@ def gpu_hand_off(
         stderr_lines_all,
         detect_codec_error=_detect_codec_error,
         detect_hwaccel_runtime_error=_detect_hwaccel_runtime_error,
-        is_signal_killed=_is_signal_killed,
+        is_signal_killed=is_signal_killed,
     )
     if should_fallback and reason == "codec error":
         return FALLBACK_CODEC, reason
-    if _gpu_lacks_the_decoder(rc, stderr_lines, hwaccel, stderr_lines_all):
+    if gpu_lacks_the_decoder(rc, stderr_lines, hwaccel, stderr_lines_all):
         return FALLBACK_CODEC, "codec error"
     frames_refused = rc != 0 and any(_FRAMES_REFUSED_PHRASE in line for line in stderr_lines)
     # Judged on the last run's own stderr: a GPU error in an earlier tier's run doesn't make this run's plain 251 one.
-    if _io_cut_off(rc, stderr_lines):
+    if io_cut_off(rc, stderr_lines):
         return FALLBACK_IO_ERROR, "I/O error"
     if should_fallback and reason == "hardware accelerator runtime error":
         return FALLBACK_HWACCEL, reason
@@ -1132,7 +1048,7 @@ def gpu_hand_off(
     return None
 
 
-def _gpu_lacks_the_decoder(rc: int, stderr_lines: list[str], hwaccel: str | None, stderr_lines_all: list[str]) -> bool:
+def gpu_lacks_the_decoder(rc: int, stderr_lines: list[str], hwaccel: str | None, stderr_lines_all: list[str]) -> bool:
     """Whether a GPU run failed because the GPU has no decoder for the video: FFmpeg decoded it in software, without a
     word (ProRes, WMV, DivX 3 on NVIDIA, MPEG-2 4:2:2…) or after the decoder said the GPU lacks the codec or profile
     (``_GPU_LACKS_CODEC_VERDICTS``: VP8, H.264 High 10 or H.263 on NVIDIA, MPEG-4 part 2 on VAAPI…), and the GPU
@@ -1206,7 +1122,7 @@ def _decoded_in_software(stderr_lines: list[str], hwaccel: str | None) -> bool:
     return video.codec not in _GPU_DECODABLE_CODECS.get(hwaccel, frozenset())
 
 
-def _without_metadata_tags(stderr_lines: list[str]) -> list[str]:
+def without_metadata_tags(stderr_lines: list[str]) -> list[str]:
     """FFmpeg stderr without the container's metadata tags, so an excerpt of its last lines shows the cause.
 
     A tag block is a ``Metadata:`` line and the tag lines right after it (title, BPS, _STATISTICS_TAGS…).
@@ -1230,7 +1146,7 @@ def _without_metadata_tags(stderr_lines: list[str]) -> list[str]:
     return kept
 
 
-def _save_ffmpeg_failure_log(video_file: str, returncode: int | None, stderr_lines: list[str]) -> None:
+def save_ffmpeg_failure_log(video_file: str, returncode: int | None, stderr_lines: list[str]) -> None:
     """Save FFmpeg stderr output to a per-file log for post-mortem debugging.
 
     Files are written to {CONFIG_DIR}/logs/ffmpeg_failures/ with a sanitised
@@ -1257,7 +1173,7 @@ def _save_ffmpeg_failure_log(video_file: str, returncode: int | None, stderr_lin
 
     try:
         exit_diagnosis = (
-            "process_exit_pending" if returncode is None else _diagnose_ffmpeg_exit_code(returncode, stderr_lines)
+            "process_exit_pending" if returncode is None else diagnose_ffmpeg_exit_code(returncode, stderr_lines)
         )
         kept_lines = stderr_lines
         omitted = len(stderr_lines) - 2 * _FAILURE_LOG_EDGE_LINES
@@ -1271,7 +1187,7 @@ def _save_ffmpeg_failure_log(video_file: str, returncode: int | None, stderr_lin
             fh.write(f"file: {video_file}\n")
             fh.write(f"exit_code: {returncode}\n")
             fh.write(f"exit_diagnosis: {exit_diagnosis}\n")
-            fh.write(f"signal_killed: {None if returncode is None else _is_signal_killed(returncode)}\n")
+            fh.write(f"signal_killed: {None if returncode is None else is_signal_killed(returncode)}\n")
             fh.write(f"lines: {len(stderr_lines)}\n")
             fh.write("-" * 72 + "\n")
             for line in kept_lines:
@@ -1292,7 +1208,7 @@ def _save_ffmpeg_failure_log(video_file: str, returncode: int | None, stderr_lin
         pass
 
 
-def _verify_tmp_folder_health(path: str, min_free_mb: int = 512) -> tuple[bool, list[str]]:
+def verify_tmp_folder_health(path: str, min_free_mb: int = 512) -> tuple[bool, list[str]]:
     """Verify that a temporary directory is writable and has free space.
 
     Args:
@@ -1469,7 +1385,7 @@ def _detect_hwaccel_runtime_error(stderr_lines: list[str]) -> bool:
     )
 
 
-def _clean_output_images(output_folder: str) -> None:
+def clean_output_images(output_folder: str) -> None:
     """Remove any ``*.jpg`` files in ``output_folder``, silently ignoring
     files that vanish or are unremovable.
 
@@ -2580,10 +2496,10 @@ def generate_images(
             WorkingFolderError: The folder is full, over its quota, read-only, or not writable by this user.
         """
         rc, seconds, speed, run_stderr = run_ffmpeg_once(*args, **kwargs)
-        refused = _folder_write_errno(rc, run_stderr, output_folder)
+        refused = folder_write_errno(rc, run_stderr, output_folder)
         if refused is not None:
-            _clean_output_images(output_folder)
-            raise WorkingFolderError(refused, _FOLDER_WRITE_TEXT[refused][0], output_folder)
+            clean_output_images(output_folder)
+            raise WorkingFolderError(refused, FOLDER_WRITE_TEXT[refused][0], output_folder)
         return rc, seconds, speed, run_stderr
 
     def _report_slow_path() -> None:
@@ -2679,7 +2595,7 @@ def generate_images(
     # that drifts (a 1 h 55 m film re-generated 2 s → 5 s left 4141 frames
     # instead of 1381, a 5 h 45 m BIF).
     os.makedirs(output_folder, exist_ok=True)
-    _clean_output_images(output_folder)
+    clean_output_images(output_folder)
 
     # Set once a run's frames were discarded, or a run was interrupted (stopped from outside: a SIGTERM, SIGINT, SIGHUP
     # or SIGKILL, FFmpeg's 255, the stall watchdog, or an I/O error with no GPU error; see ``_was_interrupted``)
@@ -2754,7 +2670,7 @@ def generate_images(
                 share,
                 video_file,
             )
-        _clean_output_images(output_folder)
+        clean_output_images(output_folder)
         partial_discarded = True
         return 0
 
@@ -2774,7 +2690,7 @@ def generate_images(
         GPU_CANT_DECODE_LINE in stderr_lines
         or video_has_no_decoder(stderr_lines)
         or video_input_unreadable(rc, stderr_lines, frames_written=False)
-        or _gpu_lacks_the_decoder(rc, stderr_lines, hwaccel_in(last_command), stderr_lines)
+        or gpu_lacks_the_decoder(rc, stderr_lines, hwaccel_in(last_command), stderr_lines)
     )
     # Nor after the stall watchdog: the mount is stuck and a rerun would wait out another full timeout.
     stalled = STALL_WATCHDOG_LINE in stderr_lines
@@ -2790,7 +2706,7 @@ def generate_images(
             len(glob.glob(os.path.join(glob.escape(output_folder), "img*.jpg"))),
         )
         # Clean up any partial files from first attempt (no need to rename if we're retrying)
-        _clean_output_images(output_folder)
+        clean_output_images(output_folder)
         retry_rc, seconds, speed, retry_stderr_lines = _run_ffmpeg(use_skip=False, init_vulkan=use_libplacebo)
         # Update rc and stderr_lines to retry results for codec error detection
         rc = retry_rc
@@ -2834,7 +2750,7 @@ def generate_images(
                 # Only here: the job's slow-path note says a longer interval helps, which no interval does for a
                 # file whose snapshot frames can't be decoded alone.
                 _report_slow_path()
-            _clean_output_images(output_folder)
+            clean_output_images(output_folder)
             retry_rc, seconds, speed, retry_stderr_lines = _run_ffmpeg(use_skip=False, init_vulkan=use_libplacebo)
             rc = retry_rc
             stderr_lines = retry_stderr_lines
@@ -2876,7 +2792,7 @@ def generate_images(
         )
         stderr_excerpt = "\n".join(stderr_lines_all[-5:]) if stderr_lines_all else "No stderr output"
         logger.debug("FFmpeg stderr excerpt (last 5 lines): {}", stderr_excerpt)
-        _clean_output_images(output_folder)
+        clean_output_images(output_folder)
         # FFmpeg turns these frames itself before hwupload, so no turn filters.
         nvidia_libplacebo_vf = build_dv5_vf(
             path_kind=DV5_PATH_LIBPLACEBO,
@@ -2924,7 +2840,7 @@ def generate_images(
         )
         stderr_excerpt = "\n".join(stderr_lines_all[-5:]) if stderr_lines_all else "No stderr output"
         logger.debug("FFmpeg stderr excerpt (last 5 lines): {}", stderr_excerpt)
-        _clean_output_images(output_folder)
+        clean_output_images(output_folder)
         # Same filter shape as the NVIDIA libplacebo / software DV5 path; run
         # here without hardware decode so it works on any host with a
         # hardware Vulkan device.
@@ -2986,7 +2902,7 @@ def generate_images(
             logger.debug("FFmpeg stderr excerpt (last 5 lines): {}", stderr_excerpt)
 
             # Clean up any partial files before retrying
-            _clean_output_images(output_folder)
+            clean_output_images(output_folder)
 
             # DV-safe filter: avoid zscale/tonemap; mirror the known-working
             # workaround in issue #130.  path_kind_override="sdr" lets
@@ -3006,7 +2922,7 @@ def generate_images(
                 disk = cut_off if cut_off and cut_off[0] in (FALLBACK_STALL, FALLBACK_IO_ERROR) else None
                 if gpu is not None:
                     # Still failing on GPU even with DV-safe filter -> another GPU or the CPU takes it.
-                    _clean_output_images(output_folder)
+                    clean_output_images(output_folder)
                     if disk is not None:
                         raise CodecNotSupportedError(
                             f"GPU processing failed ({disk[1]}) for {video_file} (exit code {rc})", kind=disk[0]
@@ -3061,7 +2977,7 @@ def generate_images(
             )
             logger.debug("FFmpeg stderr excerpt (last 5 lines): {}", stderr_excerpt)
             # Clean up any partial files from GPU attempts
-            _clean_output_images(output_folder)
+            clean_output_images(output_folder)
             # The worker catches this and reruns the file with gpu=None.
             raise CodecNotSupportedError(
                 f"GPU processing failed ({fallback_reason}) for {video_file} (exit code {rc})", kind=fallback_kind
@@ -3073,7 +2989,7 @@ def generate_images(
             "video; another GPU or the CPU makes its thumbnails instead.",
             video_file,
         )
-        _clean_output_images(output_folder)
+        clean_output_images(output_folder)
         raise CodecNotSupportedError(
             f"GPU processing failed ({GPU_LOST_COLORS}) for {video_file}",
             kind=FALLBACK_CODEC,
@@ -3143,7 +3059,7 @@ def generate_images(
         if not source_gone:
             worker_ctx = "GPU" if gpu is not None else "CPU"
             reason = (
-                f"FFmpeg exit {rc} ({_diagnose_ffmpeg_exit_code(rc, stderr_lines, output_folder)}){fallback_suffix}"
+                f"FFmpeg exit {rc} ({diagnose_ffmpeg_exit_code(rc, stderr_lines, output_folder)}){fallback_suffix}"
                 if rc != 0
                 else f"0 images{fallback_suffix}"
             )
@@ -3188,28 +3104,6 @@ def generate_images(
             record_failure(video_file, rc, reason, worker_type=worker_ctx)
 
     return success, image_count, hw, seconds, speed, error_summary
-
-
-def _cleanup_temp_directory(tmp_path: str) -> None:
-    """Clean up temporary directory, logging warnings on failure.
-
-    Args:
-        tmp_path: Path to temporary directory
-
-    """
-    try:
-        if os.path.exists(tmp_path):
-            logger.debug("Cleaning up temp directory: {}", tmp_path)
-            shutil.rmtree(tmp_path)
-            logger.debug("Cleaned up temp directory: {}", tmp_path)
-        else:
-            logger.debug("Temp directory already absent, skipping cleanup: {}", tmp_path)
-    except Exception as cleanup_error:
-        logger.warning(
-            "Couldn't delete the temp folder {}: {}. Delete it by hand if it grows.",
-            tmp_path,
-            cleanup_error,
-        )
 
 
 # A temp of the same target untouched since before this process started was left behind too, however young: a restart

@@ -21,7 +21,7 @@ from ...jobs import routing
 from ...markers.settings import mask_global
 from ...processing.retry_queue import DEFAULT_RETRY_COUNT
 from ...servers.base import PLEX_SECTION_KINDS
-from ...utils import _backup_max_age_days, _backup_retention, app_backups, atomic_write_bytes, is_docker_environment
+from ...utils import app_backups, atomic_write_bytes, backup_max_age_days, backup_retention, is_docker_environment
 from ...worker_groups import legacy_group_view
 from .. import auth
 from ..auth import api_token_required, login_required, setup_or_auth_required, validate_token
@@ -40,8 +40,8 @@ from ._helpers import (
     MEDIA_ROOT,
     PATH_OUTSIDE_MEDIA_ROOT,
     PLEX_DATA_ROOT,
-    _safe_resolve_within,
     read_json_object,
+    safe_resolve_within,
 )
 from ._paths import clean_absolute_path
 from ._request import json_str
@@ -63,7 +63,7 @@ def _url_has_loopback_host(url: str) -> bool:
     return host in _LOOPBACK_HOSTS
 
 
-def _loopback_in_docker_warning(url: str) -> str | None:
+def loopback_in_docker_warning(url: str) -> str | None:
     """Return a user-facing warning when `url` points at localhost from a container.
 
     Inside a Docker container, `localhost` refers to the container itself —
@@ -82,7 +82,7 @@ def _loopback_in_docker_warning(url: str) -> str | None:
     return None
 
 
-def _resize_text_detection_cpu_helpers() -> None:
+def resize_text_detection_cpu_helpers() -> None:
     """Resize credit text detection's CPU helpers (one per CPU worker) to the saved CPU worker count.
 
     Called outside the settings lock: the helper pool reads the saved count itself, never while holding its own lock.
@@ -157,7 +157,7 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
     - The token field of value ``"****"`` (four asterisks) means
       "the user didn't change it" — the existing token is preserved.
     - A URL that moves to another scheme, host or port needs ``plex_token`` in the same save when a credential is
-      saved, else ``_InvalidPayload`` is raised.
+      saved, else ``InvalidPayload`` is raised.
     - An entry left with no token takes the one the Plex sign-in saved, unless this save changes its URL.
     - ``plex_name`` names the entry only when the save creates it or changes its URL.
     - When no Plex entry exists yet (fresh install, completing the
@@ -223,10 +223,10 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
         token_val = None
     if plex_entry.get("url"):
         # A saved credential only goes to the address it was saved with: the Servers page's own rule.
-        from .api_servers import _auth_block
+        from .api_servers import auth_block
 
         posted = {"auth": {"token": token_val} if token_val else {}}
-        plex_entry["auth"] = _auth_block(posted, saved_entry, plex_entry["url"], is_update=True)
+        plex_entry["auth"] = auth_block(posted, saved_entry, plex_entry["url"], is_update=True)
     if token_val:
         server_auth = dict(plex_entry.get("auth") or {})
         server_auth.setdefault("method", "token")
@@ -388,8 +388,8 @@ def get_settings():
             # disables age-based pruning so existing installs keep behaving
             # exactly as before until the user opts in.
             # The limits in force: with nothing saved, the environment's value applies.
-            "config_backup_keep": _backup_retention(),
-            "config_backup_max_age_days": _backup_max_age_days(),
+            "config_backup_keep": backup_retention(),
+            "config_backup_max_age_days": backup_max_age_days(),
             # frame_reuse block. The Settings → Processing UI
             # populates its toggle/TTL/disk-cap inputs from this field;
             # without it here the panel shows defaults forever and
@@ -694,7 +694,7 @@ def _validate_and_coerce_settings_updates(
     return updates, None
 
 
-def _reregister_plex_webhooks_after_secret_rotation(settings) -> list[str]:
+def reregister_plex_webhooks_after_secret_rotation(settings) -> list[str]:
     """Re-register each Plex server's direct webhook that is still on plex.tv, so Plex picks up the new token.
 
     Rotating ``webhook_secret`` invalidates the ``?token=`` query embedded in
@@ -717,9 +717,9 @@ def _reregister_plex_webhooks_after_secret_rotation(settings) -> list[str]:
     try:
         from .. import plex_webhook_registration as pwh
         from .api_plex_webhook import (
-            _plex_webhook_auth_token,
             listed_in_plex,
             other_webhook_urls,
+            plex_webhook_auth_token,
             server_token,
             stored_webhook_url,
         )
@@ -731,7 +731,7 @@ def _reregister_plex_webhooks_after_secret_rotation(settings) -> list[str]:
             public_url = stored_webhook_url(entry)
             if not token or not public_url:
                 continue
-            new_auth = _plex_webhook_auth_token()
+            new_auth = plex_webhook_auth_token()
             name = entry.get("name") or entry.get("id")
             keep = other_webhook_urls(entry)
             try:
@@ -789,10 +789,10 @@ def _apply_post_save_hooks(
         if error:
             warnings.append(error)
     if "cpu_threads" in incoming_field_keys:
-        from .api_jobs import _get_shared_worker_pool
+        from .api_jobs import get_shared_worker_pool
         from .api_worker_groups import live_member_rows
 
-        pool = _get_shared_worker_pool()
+        pool = get_shared_worker_pool()
         response_fields["cpu_workers_retiring"] = sum(
             row.get("finishing", 0) for row in live_member_rows(pool).values() if row.get("resource") == "cpu"
         )
@@ -802,7 +802,7 @@ def _apply_post_save_hooks(
         warnings.append("No workers are enabled. Jobs will wait until you enable a worker group.")
 
     if "webhook_secret" in updates:
-        reregistered = _reregister_plex_webhooks_after_secret_rotation(settings)
+        reregistered = reregister_plex_webhooks_after_secret_rotation(settings)
         if reregistered:
             response_fields["plex_webhooks_reregistered"] = reregistered
 
@@ -942,11 +942,11 @@ def save_settings():
         # them, so the post-save hooks (cache invalidation, webhook re-register)
         # still fire even though the keys ended up nested under media_servers.
         incoming_field_keys = set(updates.keys())
-        from .api_servers import _InvalidPayload
+        from .api_servers import InvalidPayload
 
         try:
             updates, new_media_servers = _route_legacy_plex_fields_into_media_servers(settings, updates)
-        except _InvalidPayload as exc:
+        except InvalidPayload as exc:
             return jsonify({"error": str(exc)}), 400
         if new_media_servers is not None:
             updates["media_servers"] = new_media_servers
@@ -1021,7 +1021,7 @@ def validate_local_path():
     if path is None:
         return jsonify({"exists": False, "readable": False, "error": _INVALID_PATH})
 
-    resolved = _safe_resolve_within(path, MEDIA_ROOT)
+    resolved = safe_resolve_within(path, MEDIA_ROOT)
     if resolved is None:
         return jsonify(
             {
@@ -1093,7 +1093,7 @@ def preview_file_path():
     mapped = path_to_canonical_local(path, mappings)
     if not os.path.isabs(mapped):
         return jsonify({"error": "The resulting path must be absolute inside this container. Check the mapping."}), 400
-    resolved = _safe_resolve_within(mapped, MEDIA_ROOT)
+    resolved = safe_resolve_within(mapped, MEDIA_ROOT)
     if resolved is None:
         return jsonify({"error": PATH_OUTSIDE_MEDIA_ROOT}), 400
     try:
@@ -1171,7 +1171,7 @@ def validate_plex_config_folder():
     if path is None:
         return _resp(error=_INVALID_PATH)
 
-    resolved = _safe_resolve_within(path, PLEX_DATA_ROOT)
+    resolved = safe_resolve_within(path, PLEX_DATA_ROOT)
     if resolved is None:
         # Only a narrowed PLEX_DATA_ROOT (it defaults to /) leaves a path outside it. Whether the typed folder exists
         # decides which Docker bind to suggest: a user on /setup can't know what an "allowed root" is.
@@ -1452,7 +1452,7 @@ def _validate_plex_data_path(plex_data_path: str, result: dict) -> None:
         result["valid"] = False
         return
 
-    resolved = _safe_resolve_within(path, PLEX_DATA_ROOT)
+    resolved = safe_resolve_within(path, PLEX_DATA_ROOT)
     if resolved is None:
         canonical_root = os.path.realpath(PLEX_DATA_ROOT)
         result["errors"].append(f"The Plex config folder must be inside {canonical_root}")
@@ -1495,7 +1495,7 @@ def _validate_local_media_folder(local_path: str, result: dict, *, label: str) -
         result["valid"] = False
         return
 
-    resolved = _safe_resolve_within(path, MEDIA_ROOT)
+    resolved = safe_resolve_within(path, MEDIA_ROOT)
     if resolved is None:
         result["errors"].append(f"{label}: {PATH_OUTSIDE_MEDIA_ROOT}")
         result["valid"] = False
@@ -1717,13 +1717,13 @@ def _bring_restored_settings_up_to_date(
     Raises:
         ValueError: The restored file couldn't be read; nothing is saved over it.
     """
-    from ...upgrade import _CURRENT_SCHEMA_VERSION, run_migrations, stored_schema_version
+    from ...upgrade import CURRENT_SCHEMA_VERSION, run_migrations, stored_schema_version
 
     if settings.load_failed:
         # Migrated and saved, the nothing a failed read leaves would replace the file with a new install.
         raise ValueError("the restored file can't be read")
     try:
-        if stored_schema_version(settings) < _CURRENT_SCHEMA_VERSION:
+        if stored_schema_version(settings) < CURRENT_SCHEMA_VERSION:
             run_migrations(settings, plex_server_id=_live_plex_server_id(live_servers, settings.get("plex_url")))
     finally:
         # Even when a migration failed: the restored file is in place either way, and the pool must follow it.
@@ -1808,12 +1808,12 @@ def _restore_refusal(name: str, path: str, settings: Any) -> str:
         path: The backup file.
         settings: The settings manager.
     """
-    from ...upgrade import _CURRENT_SCHEMA_VERSION, stored_schema_version
+    from ...upgrade import CURRENT_SCHEMA_VERSION, stored_schema_version
 
     readable, data = _read_backup(name, path)
     if not readable:
         return _UNREADABLE_BACKUP
-    if name == "settings.json" and stored_schema_version(data) > _CURRENT_SCHEMA_VERSION:
+    if name == "settings.json" and stored_schema_version(data) > CURRENT_SCHEMA_VERSION:
         return NEWER_VERSION_MESSAGE
     if name == "setup_state.json" and settings.is_setup_complete():
         return "Setup is already finished, and this backup would start it again. Nothing was changed."
@@ -1831,10 +1831,10 @@ def _snapshot_before_restore(live: str) -> None:
     if not os.path.exists(live):
         return
     try:
-        from ...utils import _prune_old_backups, backup_file
+        from ...utils import backup_file, prune_old_backups
 
         backup_file(live)
-        _prune_old_backups(live, _backup_retention(), _backup_max_age_days())
+        prune_old_backups(live, backup_retention(), backup_max_age_days())
     except OSError as exc:
         logger.debug("Pre-restore snapshot of {} failed: {}", live, exc)
 
@@ -1859,7 +1859,7 @@ def _put_back(name: str, src_path: str, live: str, settings: Any) -> tuple[bool,
     from contextlib import nullcontext
 
     from ..scheduler import get_schedule_manager
-    from ..webhooks import _load_history_from_disk
+    from ..webhooks import load_history_from_disk
 
     # settings.json too: its pre-v4 upgrade creates a schedule, under this same order.
     schedules = get_schedule_manager() if name in ("schedules.json", "settings.json") else None
@@ -1891,7 +1891,7 @@ def _put_back(name: str, src_path: str, live: str, settings: Any) -> tuple[bool,
             elif name == "setup_state.json":
                 settings.reload_setup_state()
             elif name == "webhook_history.json":
-                _load_history_from_disk()
+                load_history_from_disk()
     except Exception as exc:
         if not replaced:
             failure = str(exc)

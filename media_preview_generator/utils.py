@@ -691,12 +691,12 @@ def _backup_limit(key: str, env: str, default: int) -> int:
     return max(low, min(n, high))
 
 
-def _backup_retention() -> int:
+def backup_retention() -> int:
     """How many timestamped backups to keep per file."""
     return _backup_limit("config_backup_keep", "CONFIG_BACKUP_KEEP", 10)
 
 
-def _backup_max_age_days() -> int:
+def backup_max_age_days() -> int:
     """Drop backups older than this many days. 0 disables age-based pruning."""
     return _backup_limit("config_backup_max_age_days", "CONFIG_BACKUP_MAX_AGE_DAYS", 0)
 
@@ -757,13 +757,13 @@ def backup_file(filepath: str) -> str:
     # before any of them; overwriting it would leave only a half-changed state to roll back to.
     if not os.path.exists(bak_path):
         copy_file_atomic(filepath, bak_path)
-        # The copy carries the file's modified time; pruning by age (``_prune_old_backups``) would delete the backup
+        # The copy carries the file's modified time; pruning by age (``prune_old_backups``) would delete the backup
         # of a file last changed before the cutoff as soon as it was made. A backup's time is when it was made.
         os.utime(bak_path)
     return bak_path
 
 
-def _prune_old_backups(filepath: str, keep: int, max_age_days: int = 0) -> None:
+def prune_old_backups(filepath: str, keep: int, max_age_days: int = 0) -> None:
     """Drop the app's own backups of ``filepath`` beyond the newest ``keep`` AND any older than ``max_age_days``.
 
     Best-effort — failures are swallowed (a stale backup never blocks the
@@ -823,7 +823,7 @@ def atomic_json_save_with_backup(filepath: str, data: Any, *, permissions: int |
     if os.path.exists(filepath):
         try:
             backup_file(filepath)
-            _prune_old_backups(filepath, _backup_retention(), _backup_max_age_days())
+            prune_old_backups(filepath, backup_retention(), backup_max_age_days())
         except OSError as exc:
             logger.warning(
                 "Couldn't back up {} before saving it: {}. The save goes ahead without a backup.", filepath, exc

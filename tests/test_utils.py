@@ -837,7 +837,7 @@ class TestAtomicJsonSaveWithBackup:
         else:
             monkeypatch.setenv("CONFIG_BACKUP_KEEP", env)
 
-        assert utils._backup_retention() == expected
+        assert utils.backup_retention() == expected
 
     def test_a_backup_limit_that_cannot_be_read_is_warned_about(self, monkeypatch, loguru_caplog):
         from media_preview_generator import utils
@@ -846,7 +846,7 @@ class TestAtomicJsonSaveWithBackup:
         monkeypatch.setattr("media_preview_generator.web.settings_manager.peek_settings_manager", lambda: manager)
         monkeypatch.delenv("CONFIG_BACKUP_KEEP", raising=False)
 
-        assert utils._backup_retention() == 10
+        assert utils.backup_retention() == 10
 
         (record,) = [r for r in loguru_caplog.records if r.levelname == "WARNING"]
         assert "config_backup_keep" in record.getMessage()
@@ -873,7 +873,7 @@ class TestAtomicJsonSaveWithBackup:
         though the count cap is nowhere near exceeded."""
         import time
 
-        from media_preview_generator.utils import _prune_old_backups
+        from media_preview_generator.utils import prune_old_backups
 
         target = tmp_path / "config.json"
         target.write_text("{}")
@@ -885,7 +885,7 @@ class TestAtomicJsonSaveWithBackup:
         old_mtime = time.time() - (30 * 86400)
         os.utime(str(old_bak), (old_mtime, old_mtime))
 
-        _prune_old_backups(str(target), keep=10, max_age_days=7)
+        prune_old_backups(str(target), keep=10, max_age_days=7)
 
         assert not old_bak.exists(), "30-day-old backup should be pruned at max_age_days=7"
         assert recent_bak.exists(), "recent backup must survive"
@@ -895,7 +895,7 @@ class TestAtomicJsonSaveWithBackup:
         existing installs (default 0) keep behaving exactly as before."""
         import time
 
-        from media_preview_generator.utils import _prune_old_backups
+        from media_preview_generator.utils import prune_old_backups
 
         target = tmp_path / "config.json"
         target.write_text("{}")
@@ -904,7 +904,7 @@ class TestAtomicJsonSaveWithBackup:
         old_mtime = time.time() - (1000 * 86400)  # ~3 years
         os.utime(str(ancient), (old_mtime, old_mtime))
 
-        _prune_old_backups(str(target), keep=10, max_age_days=0)
+        prune_old_backups(str(target), keep=10, max_age_days=0)
 
         assert ancient.exists()
 
@@ -951,34 +951,34 @@ class TestAtomicJsonSaveWithBackup:
         assert timestamped_backups(str(target)) == [str(tmp_path / name) for name in self._OWN_BAKS]
 
     def test_prune_keeps_the_newest_own_backups_and_never_deletes_foreign_ones(self, tmp_path):
-        from media_preview_generator.utils import _prune_old_backups
+        from media_preview_generator.utils import prune_old_backups
 
         target = self._seed_baks(tmp_path, self._OWN_BAKS + self._FOREIGN_BAKS)
 
-        _prune_old_backups(str(target), keep=3)
+        prune_old_backups(str(target), keep=3)
 
         assert self._bak_names(tmp_path) == sorted(self._OWN_BAKS[-3:] + self._FOREIGN_BAKS)
 
     def test_prune_does_not_count_foreign_backups_towards_the_limit(self, tmp_path):
-        from media_preview_generator.utils import _prune_old_backups
+        from media_preview_generator.utils import prune_old_backups
 
         target = self._seed_baks(tmp_path, self._OWN_BAKS[:2] + self._FOREIGN_BAKS)
 
-        _prune_old_backups(str(target), keep=3)  # 2 own + 3 foreign: 5 files, but only 2 count
+        prune_old_backups(str(target), keep=3)  # 2 own + 3 foreign: 5 files, but only 2 count
 
         assert self._bak_names(tmp_path) == sorted(self._OWN_BAKS[:2] + self._FOREIGN_BAKS)
 
     def test_prune_by_age_never_deletes_foreign_backups(self, tmp_path):
         import time
 
-        from media_preview_generator.utils import _prune_old_backups
+        from media_preview_generator.utils import prune_old_backups
 
         target = self._seed_baks(tmp_path, self._OWN_BAKS[:1] + self._FOREIGN_BAKS)
         old_mtime = time.time() - (30 * 86400)
         for name in self._OWN_BAKS[:1] + self._FOREIGN_BAKS:
             os.utime(str(tmp_path / name), (old_mtime, old_mtime))
 
-        _prune_old_backups(str(target), keep=10, max_age_days=7)
+        prune_old_backups(str(target), keep=10, max_age_days=7)
 
         assert self._bak_names(tmp_path) == sorted(self._FOREIGN_BAKS)
 
@@ -987,7 +987,7 @@ class TestAtomicJsonSaveWithBackup:
 
         from media_preview_generator import utils
 
-        monkeypatch.setattr(utils, "_backup_retention", lambda: 3)
+        monkeypatch.setattr(utils, "backup_retention", lambda: 3)
         target = self._seed_baks(tmp_path, self._OWN_BAKS + self._FOREIGN_BAKS)
 
         utils.atomic_json_save_with_backup(str(target), {"v": "new"})
@@ -1031,7 +1031,7 @@ class TestAtomicJsonSaveWithBackup:
 
         from media_preview_generator import utils
 
-        monkeypatch.setattr(utils, "_backup_max_age_days", lambda: 7)
+        monkeypatch.setattr(utils, "backup_max_age_days", lambda: 7)
         target = tmp_path / "config.json"
         target.write_text('{"v": "before"}')
         modified = time.time() - untouched_days * 86400

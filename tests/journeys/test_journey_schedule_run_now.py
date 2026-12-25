@@ -13,7 +13,7 @@ User journey:
      "last fired ages ago, next fires never").
 
 Mocks ONLY at the orchestrator boundary (``run_processing``). All
-schedule wiring, JobManager creation, and ``_start_job_async`` runs for
+schedule wiring, JobManager creation, and ``start_job_async`` runs for
 real.
 """
 

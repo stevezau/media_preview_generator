@@ -13,9 +13,9 @@ from playwright.sync_api import Page, expect
 
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web.settings_manager import get_settings_manager
+from tests.helpers.plex_puts import record_pref_writes
 from tests.loudness.guard_fixtures import guarded_fixture  # noqa: F401
 from tests.markers.fakes import plex_server_entry
-from tests.plex_puts import record_pref_writes
 
 from ._helpers import expect_modal_shown, serve_flask, sign_in, watch_modal_shown
 

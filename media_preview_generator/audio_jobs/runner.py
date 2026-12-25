@@ -16,8 +16,9 @@ from ..config import load_config
 from ..job_kinds import PARTLY_FAILED, ItemOutcome, KindHandlers
 from ..jobs.admission import start_job_thread
 from ..jobs.dispatcher import get_or_create_dispatcher
+from ..jobs.file_results import set_file_result_callback
 from ..jobs.group_runtime import admission_options, runtime_capacity, wait_for_capacity
-from ..jobs.orchestrator import _build_multi_server_registry, fold_publisher_rows_into_aggregate
+from ..jobs.orchestrator import build_multi_server_registry, fold_publisher_rows_into_aggregate
 from ..jobs.parking import JobParked, park_if_unavailable
 from ..jobs.worker import JOB_LOG_SKIP, is_job_thread_for, register_job_thread, unregister_job_thread
 from ..loudness.resume import CompletionLedger, delete_ledger
@@ -37,7 +38,7 @@ from ..markers.job_runner import (
     wait_for_tracker,
     worker_cards,
 )
-from ..processing.generator import clear_failures, failure_scope, set_file_result_callback
+from ..processing.generator import clear_failures, failure_scope
 from ..processing.retry_queue import retry_policy, scaled_backoff_delay
 from ..processing.types import ProcessableItem
 from ..results_versions import registry as results_registry
@@ -46,7 +47,7 @@ from ..shutdown import is_shutting_down
 from ..utils import redact_secrets, redacted_traceback
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
 from ..web.jobs import RUNNER_STATE_CONFIG_KEYS, TERMINAL_STATUSES, JobLogSink, JobStatus, get_job_manager
-from ..web.routes.job_runner import _build_selected_gpus, fit_pool_to_settings, restart_if_resume_was_missed
+from ..web.routes.job_runner import build_selected_gpus, fit_pool_to_settings, restart_if_resume_was_missed
 from ..web.settings_manager import get_settings_manager
 from . import chain
 from .deleted_sources import confirmed_deleted_paths
@@ -277,7 +278,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                     cfg = _seal_files(jm, job_id, cfg)
                 config = load_config()
                 config.server_id_filter = server_pin(cfg)
-                registry = _build_multi_server_registry()
+                registry = build_multi_server_registry()
                 if registry is None:
                     raise _JobError("Couldn't load the media servers configuration")
                 completion_ledger = CompletionLedger(
@@ -421,7 +422,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                         )
 
                 set_file_result_callback(on_file_result, job_id=job_id)
-                dispatcher = get_or_create_dispatcher(config, _build_selected_gpus(settings))
+                dispatcher = get_or_create_dispatcher(config, build_selected_gpus(settings))
                 jm.set_active_worker_pool(job_id, dispatcher.worker_pool)
                 # A count saved, or a GPU found, while no pool was registered had nothing to resize.
                 fit_pool_to_settings(dispatcher.worker_pool, settings, config)

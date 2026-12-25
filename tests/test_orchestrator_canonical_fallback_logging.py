@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging as _std_logging
 from unittest.mock import patch
 
-from media_preview_generator.jobs.orchestrator import _resolve_webhook_path_to_canonical
+from media_preview_generator.jobs.orchestrator import resolve_webhook_path_to_canonical
 from media_preview_generator.servers.registry import server_config_from_dict
 
 
@@ -56,7 +56,7 @@ class TestCanonicalFallbackLogging:
         configs = [_plex_with_tv_library()]
 
         with patch("media_preview_generator.jobs.orchestrator.os.path.exists", return_value=False):
-            canonical, owners = _resolve_webhook_path_to_canonical(WEBHOOK_PATH, configs)
+            canonical, owners = resolve_webhook_path_to_canonical(WEBHOOK_PATH, configs)
 
         # Behaviour unchanged: still resolves to the first owned candidate.
         assert canonical == "/disk/TV Shows/Show (2024)/Season 01/Show - S01E01.mkv"
@@ -80,7 +80,7 @@ class TestCanonicalFallbackLogging:
         season = "/disk2/TV Shows/Show (2024)/Season 01"
 
         with patch("media_preview_generator.jobs.orchestrator.os.path.exists", side_effect=lambda p: p == season):
-            canonical, _ = _resolve_webhook_path_to_canonical(WEBHOOK_PATH, configs)
+            canonical, _ = resolve_webhook_path_to_canonical(WEBHOOK_PATH, configs)
 
         assert canonical == "/disk/TV Shows/Show (2024)/Season 01/Show - S01E01.mkv"
         warnings = " ".join(r.msg for r in loguru_caplog.records if r.levelno >= _std_logging.WARNING)
@@ -102,7 +102,7 @@ class TestCanonicalFallbackLogging:
             return p == "/disk3/TV Shows/Show (2024)/Season 01/Show - S01E01.mkv"
 
         with patch("media_preview_generator.jobs.orchestrator.os.path.exists", side_effect=_only_disk3_exists):
-            canonical, _ = _resolve_webhook_path_to_canonical(WEBHOOK_PATH, configs)
+            canonical, _ = resolve_webhook_path_to_canonical(WEBHOOK_PATH, configs)
 
         assert canonical == "/disk3/TV Shows/Show (2024)/Season 01/Show - S01E01.mkv"
         warnings = " ".join(r.msg for r in loguru_caplog.records if r.levelno >= _std_logging.WARNING)
@@ -123,7 +123,7 @@ class TestCanonicalFallbackLogging:
             return p == "/disk3/TV Shows/Show (2024)/Season 01/Show - S01E01.mkv"
 
         with patch("media_preview_generator.jobs.orchestrator.os.path.exists", side_effect=_only_disk3_exists):
-            canonical, owners = _resolve_webhook_path_to_canonical(WEBHOOK_PATH, configs, log_resolution=False)
+            canonical, owners = resolve_webhook_path_to_canonical(WEBHOOK_PATH, configs, log_resolution=False)
 
         assert canonical == "/disk3/TV Shows/Show (2024)/Season 01/Show - S01E01.mkv"
         assert [m.server_id for m in owners] == ["plex-1"]

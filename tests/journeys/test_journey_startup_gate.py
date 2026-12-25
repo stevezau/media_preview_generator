@@ -4,10 +4,10 @@ The gate bounds how many jobs are starting up (config load, server queries, buil
 job gives its slot back as soon as its files are submitted to the dispatcher. It exists to stop webhook bursts from
 hammering media-server APIs.
 
-Each test drives real jobs through ``_start_job_async`` with ``run_processing`` mocked to block on a
+Each test drives real jobs through ``start_job_async`` with ``run_processing`` mocked to block on a
 ``threading.Event`` so the test controls release timing. A stub that calls ``on_dispatch_start`` stands in for a job
 whose files were submitted. External boundaries (Plex API, FFmpeg, publishers) are mocked; the Flask app, JobManager,
-JobGate, and ``_start_job_async`` itself run for real.
+JobGate, and ``start_job_async`` itself run for real.
 
 Matrix:
   1. basic_slots            — 2 slots + 3 jobs still starting up → 2 enter, 1 PENDING with the "Queued" text
@@ -181,7 +181,7 @@ class TestStartupGate:
         deterministically.
         """
         from media_preview_generator.web.jobs import JobStatus, get_job_manager
-        from media_preview_generator.web.routes.job_runner import _start_job_async
+        from media_preview_generator.web.routes.job_runner import start_job_async
 
         _set_slots(monkeypatch, 2)
         blocker = _BlockingRunProcessing()
@@ -190,7 +190,7 @@ class TestStartupGate:
             jm = get_job_manager()
             active_ids = [jm.create_job(library_name=f"Active {i}", config={}).id for i in range(2)]
             for jid in active_ids:
-                _start_job_async(jid, None)
+                start_job_async(jid, None)
             wait_for(
                 lambda: len(blocker.entered()) == 2,
                 timeout=10.0,
@@ -200,7 +200,7 @@ class TestStartupGate:
             )
 
             waiter_id = jm.create_job(library_name="Waiter", config={}).id
-            _start_job_async(waiter_id, None)
+            start_job_async(waiter_id, None)
 
             expected = "Queued: waiting to start (2 of 2 jobs starting up)"
             wait_for(
@@ -223,7 +223,7 @@ class TestStartupGate:
         With 2 start-up slots, 3 jobs = 2 starting up + 1 waiting — the shape this test needs.
         """
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes.job_runner import _start_job_async
+        from media_preview_generator.web.routes.job_runner import start_job_async
 
         _set_slots(monkeypatch, 2)
         blocker = _BlockingRunProcessing()
@@ -232,7 +232,7 @@ class TestStartupGate:
             jm = get_job_manager()
             job_ids = [jm.create_job(library_name=f"Job {i}", config={}).id for i in range(3)]
             for jid in job_ids:
-                _start_job_async(jid, None)
+                start_job_async(jid, None)
 
             wait_for(lambda: len(blocker.entered()) == 2, timeout=3.0)
             waiting_id = [j for j in job_ids if j not in blocker.entered()][0]
@@ -258,7 +258,7 @@ class TestStartupGate:
         (NOT FIFO). This is the "Sonarr webhook jumps the scheduled
         full-scan" behaviour the plan explicitly called out."""
         from media_preview_generator.web.jobs import PRIORITY_NORMAL, get_job_manager
-        from media_preview_generator.web.routes.job_runner import _start_job_async
+        from media_preview_generator.web.routes.job_runner import start_job_async
 
         PRIORITY_HIGH = 1
         PRIORITY_LOW = 3
@@ -269,16 +269,16 @@ class TestStartupGate:
             jm = get_job_manager()
             # First job holds the single slot.
             hog = jm.create_job(library_name="Hog", config={}, priority=PRIORITY_LOW)
-            _start_job_async(hog.id, None)
+            start_job_async(hog.id, None)
             wait_for(lambda: hog.id in blocker.entered(), timeout=3.0)
 
             # Now queue three waiters in NON-priority order.
             low = jm.create_job(library_name="Low", config={}, priority=PRIORITY_LOW)
             high = jm.create_job(library_name="High", config={}, priority=PRIORITY_HIGH)
             normal = jm.create_job(library_name="Normal", config={}, priority=PRIORITY_NORMAL)
-            _start_job_async(low.id, None)
-            _start_job_async(high.id, None)
-            _start_job_async(normal.id, None)
+            start_job_async(low.id, None)
+            start_job_async(high.id, None)
+            start_job_async(normal.id, None)
 
             # Let the waiters settle into the gate's heap.
             wait_for(
@@ -324,7 +324,7 @@ class TestStartupGate:
         priority. The test above covers distinct priorities.
         """
         from media_preview_generator.web.jobs import PRIORITY_NORMAL, get_job_manager
-        from media_preview_generator.web.routes.job_runner import _start_job_async
+        from media_preview_generator.web.routes.job_runner import start_job_async
 
         _set_slots(monkeypatch, 1)
         blocker = _BlockingRunProcessing()
@@ -332,18 +332,18 @@ class TestStartupGate:
         with _job_runs(app, blocker):
             jm = get_job_manager()
             hog = jm.create_job(library_name="Hog", config={}, priority=PRIORITY_NORMAL)
-            _start_job_async(hog.id, None)
+            start_job_async(hog.id, None)
             wait_for(lambda: hog.id in blocker.entered(), timeout=5.0)
 
             # Submit three waiters at the SAME priority in deliberate order.
             first = jm.create_job(library_name="First waiter", config={}, priority=PRIORITY_NORMAL)
-            _start_job_async(first.id, None)
+            start_job_async(first.id, None)
             wait_for(lambda: (jm.get_job(first.id).progress.current_item or "").startswith("Queued:"), timeout=5.0)
             second = jm.create_job(library_name="Second waiter", config={}, priority=PRIORITY_NORMAL)
-            _start_job_async(second.id, None)
+            start_job_async(second.id, None)
             wait_for(lambda: (jm.get_job(second.id).progress.current_item or "").startswith("Queued:"), timeout=5.0)
             third = jm.create_job(library_name="Third waiter", config={}, priority=PRIORITY_NORMAL)
-            _start_job_async(third.id, None)
+            start_job_async(third.id, None)
             wait_for(lambda: (jm.get_job(third.id).progress.current_item or "").startswith("Queued:"), timeout=5.0)
 
             # Release the hog → first waiter should admit.
@@ -371,7 +371,7 @@ class TestStartupGate:
         and the job queued behind it is the next one admitted."""
         from media_preview_generator.web.job_gate import get_job_gate
         from media_preview_generator.web.jobs import JobStatus, get_job_manager
-        from media_preview_generator.web.routes.job_runner import _start_job_async
+        from media_preview_generator.web.routes.job_runner import start_job_async
 
         _set_slots(monkeypatch, 1)
         blocker = _BlockingRunProcessing()
@@ -379,14 +379,14 @@ class TestStartupGate:
         with _job_runs(app, blocker):
             jm = get_job_manager()
             hog = jm.create_job(library_name="Hog", config={})
-            _start_job_async(hog.id, None)
+            start_job_async(hog.id, None)
             wait_for(lambda: hog.id in blocker.entered(), what="the first job to start")
 
             waiter = jm.create_job(library_name="Waiter", config={})
-            _start_job_async(waiter.id, None)
+            start_job_async(waiter.id, None)
             wait_for(lambda: _queued(waiter.id), what="the waiter to queue")
             behind = jm.create_job(library_name="Behind", config={})
-            _start_job_async(behind.id, None)
+            start_job_async(behind.id, None)
             wait_for(lambda: _queued(behind.id), what="the second waiter to queue")
             assert get_job_gate().snapshot()[:2] == (1, 2)
 
@@ -408,7 +408,7 @@ class TestStartupGate:
         though a job was 'started'."""
         from media_preview_generator.web.job_gate import get_job_gate
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes.job_runner import _start_job_async
+        from media_preview_generator.web.routes.job_runner import start_job_async
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         _set_slots(monkeypatch, 3)
@@ -418,7 +418,7 @@ class TestStartupGate:
             get_settings_manager().processing_paused = True
             jm = get_job_manager()
             job = jm.create_job(library_name="Paused Job", config={})
-            _start_job_async(job.id, None)
+            start_job_async(job.id, None)
 
             # Positive signal: the job's thread ran to the end (and bailed) before we check the gate.
             wait_for(lambda: not _job_threads(), what="the paused job's thread to exit")
@@ -435,7 +435,7 @@ class TestStartupGate:
         ``finally``, one crashed job would wedge the cap for good."""
         from media_preview_generator.web.job_gate import get_job_gate
         from media_preview_generator.web.jobs import JobStatus, get_job_manager
-        from media_preview_generator.web.routes.job_runner import _start_job_async
+        from media_preview_generator.web.routes.job_runner import start_job_async
 
         _set_slots(monkeypatch, 1)
 
@@ -445,7 +445,7 @@ class TestStartupGate:
         with _job_runs(app, boom):
             jm = get_job_manager()
             job = jm.create_job(library_name="Boom", config={})
-            _start_job_async(job.id, None)
+            start_job_async(job.id, None)
             wait_for(lambda: get_job_gate().snapshot()[0] == 0 and not _job_threads(), what="the crashed job to unwind")
             failed = jm.get_job(job.id)
             assert failed.status is JobStatus.FAILED
@@ -456,7 +456,7 @@ class TestStartupGate:
         slots. Exactly 3 should reach run_processing; the other 9 must sit queued. This is the exact regression that
         prompted the gate — without it, 30+ simultaneous enumerations would hammer Jellyfin's plugin endpoint."""
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes.job_runner import _start_job_async
+        from media_preview_generator.web.routes.job_runner import start_job_async
 
         _set_slots(monkeypatch, 3)
         blocker = _BlockingRunProcessing()
@@ -465,7 +465,7 @@ class TestStartupGate:
             jm = get_job_manager()
             ids = [jm.create_job(library_name=f"flood-{i}", config={}).id for i in range(12)]
             for jid in ids:
-                _start_job_async(jid, None)
+                start_job_async(jid, None)
 
             def queued_jobs() -> list[str]:
                 return [j for j in ids if j not in blocker.entered() and _queued(j)]
@@ -484,7 +484,7 @@ class TestStartupGate:
         Before the gate only bounded start-up, job 1 held the slot until it finished, so job 2 waited behind it.
         """
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes.job_runner import _start_job_async
+        from media_preview_generator.web.routes.job_runner import start_job_async
 
         _set_slots(monkeypatch, 1)
         blocker = _BlockingRunProcessing(submits=True)
@@ -492,11 +492,11 @@ class TestStartupGate:
         with _job_runs(app, blocker):
             jm = get_job_manager()
             first = jm.create_job(library_name="Big scan", config={})
-            _start_job_async(first.id, None)
+            start_job_async(first.id, None)
             wait_for(lambda: first.id in blocker.entered(), timeout=5.0)
 
             second = jm.create_job(library_name="Webhook", config={})
-            _start_job_async(second.id, None)
+            start_job_async(second.id, None)
             wait_for(
                 lambda: second.id in blocker.entered(),
                 timeout=5.0,
@@ -511,7 +511,7 @@ class TestStartupGate:
         """``_on_dispatch_start`` releases in a ``finally``: a failing ``start_job`` must not leak the slot."""
         from media_preview_generator.web.job_gate import get_job_gate
         from media_preview_generator.web.jobs import JobManager, get_job_manager
-        from media_preview_generator.web.routes.job_runner import _start_job_async
+        from media_preview_generator.web.routes.job_runner import start_job_async
 
         _set_slots(monkeypatch, 1)
         real_start_job = JobManager.start_job
@@ -538,7 +538,7 @@ class TestStartupGate:
 
         with _job_runs(app, run_processing):
             job = get_job_manager().create_job(library_name="Raises", config={})
-            _start_job_async(job.id, None)
+            start_job_async(job.id, None)
             try:
                 wait_for(lambda: bool(slot_while_running), what="run_processing to report the slot count")
                 assert len(calls) >= 2

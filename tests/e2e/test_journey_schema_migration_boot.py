@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
+from media_preview_generator.upgrade import CURRENT_SCHEMA_VERSION
 from tests.e2e._backend import api
 from tests.e2e.conftest import _build_fake_ffmpeg_path, e2e_app
 
@@ -92,9 +92,9 @@ class TestSchemaMigrationBoot:
                 migrated = json.load(f)
 
             # The schema version must have advanced to current.
-            assert migrated.get("_schema_version") == _CURRENT_SCHEMA_VERSION, (
+            assert migrated.get("_schema_version") == CURRENT_SCHEMA_VERSION, (
                 f"Schema version did not advance: got {migrated.get('_schema_version')!r}, "
-                f"expected {_CURRENT_SCHEMA_VERSION}. The migration chain didn't complete."
+                f"expected {CURRENT_SCHEMA_VERSION}. The migration chain didn't complete."
             )
 
             # v11 must have seeded the frame_reuse block.
@@ -161,11 +161,11 @@ class TestSchemaMigrationBoot:
 
         Bug class: an off-by-one in the version comparison would re-run
         v11 every boot, which would clobber any user-tuned frame_reuse
-        settings every restart. The check is `current == _CURRENT_SCHEMA_VERSION
+        settings every restart. The check is `current == CURRENT_SCHEMA_VERSION
         → return` in upgrade.py.
         """
         config_dir = tmp_path_factory.mktemp("current_schema_settings")
-        _write_legacy_settings(config_dir, schema_version=_CURRENT_SCHEMA_VERSION)
+        _write_legacy_settings(config_dir, schema_version=CURRENT_SCHEMA_VERSION)
         # Seed a user-tuned frame_reuse value — if the migration re-fires
         # this will get overwritten back to defaults (the bug we're catching).
         existing = json.loads((config_dir / "settings.json").read_text())

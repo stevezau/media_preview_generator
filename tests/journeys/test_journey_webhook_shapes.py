@@ -22,7 +22,7 @@ import pytest
 
 from tests.journeys.webhook_client import WEBHOOK_SECRET, assert_webhook_queued, post_webhook
 
-pytest_plugins = ["tests.webhook_fixtures"]
+pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = [pytest.mark.journey, pytest.mark.usefixtures("no_early_scan")]
 
 

@@ -12,7 +12,7 @@ from media_preview_generator.web.auth import load_auth_config
 from media_preview_generator.web.jobs import RETRY_STATE_CONFIG_KEYS, JobStatus, get_job_manager
 from media_preview_generator.web.routes import api_jobs
 from media_preview_generator.web.settings_manager import get_settings_manager
-from tests.sign_in import sign_in
+from tests.helpers.sign_in import sign_in
 
 SHARED_FLASK_APP = "signed_in"
 
@@ -30,8 +30,8 @@ def started():
     calls: list[tuple] = []
     record = MagicMock(side_effect=lambda *args: calls.append(args))
     with (
-        patch.object(api_jobs, "_start_job_async", record),
-        patch("media_preview_generator.web.routes.job_runner._start_job_async", record),
+        patch.object(api_jobs, "start_job_async", record),
+        patch("media_preview_generator.web.routes.job_runner.start_job_async", record),
     ):
         yield calls
 
@@ -263,7 +263,7 @@ def test_start_now_says_whether_the_batch_was_gone_or_its_job_failed_to_start(cl
 
     with (
         patch("media_preview_generator.web.webhooks.find_pending_batch_key_for_job", return_value="sonarr"),
-        patch("media_preview_generator.web.webhooks._fire_pending_batch_now", return_value=started_now),
+        patch("media_preview_generator.web.webhooks.fire_pending_batch_now", return_value=started_now),
     ):
         response = client.post(f"/api/jobs/{job.id}/fire-webhook-now")
 

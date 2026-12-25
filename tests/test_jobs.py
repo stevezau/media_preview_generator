@@ -27,8 +27,8 @@ from media_preview_generator.web.jobs import (
     JobProgress,
     JobStatus,
 )
+from tests.helpers.job_history import keep_history_days
 from tests.helpers.waiting import wait_for
-from tests.job_history import keep_history_days
 
 
 @pytest.fixture

@@ -41,9 +41,9 @@ def _reset_state() -> None:
     import media_preview_generator.web.jobs as jobs_mod
 
     reset_settings_manager()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    wh._webhook_history.clear()
+    with jobs_mod.job_lock:
+        jobs_mod.job_manager = None
+    wh.webhook_history.clear()
     wh.reset_webhook_debounce()
 
 
@@ -72,7 +72,7 @@ def follow_ups(monkeypatch) -> list[str]:
 
 @pytest.fixture()
 def started():
-    with patch("media_preview_generator.web.routes._start_job_async") as start:
+    with patch("media_preview_generator.web.routes.start_job_async") as start:
         yield start
 
 
@@ -89,7 +89,7 @@ def _jobs() -> list:
 
 
 def _history(status: str) -> list[dict]:
-    return [entry for entry in wh._webhook_history if entry["status"] == status]
+    return [entry for entry in wh.webhook_history if entry["status"] == status]
 
 
 def _fire(source: str = "sonarr", server_id: str | None = None) -> None:
@@ -156,8 +156,8 @@ class TestHistory:
     def test_every_entry_of_a_url_that_names_a_server_carries_it(self, client, follow_ups, url, body):
         client.post(f"/api/webhooks/{url}?server_id=plex-a", json=body, headers=AUTH)
 
-        assert wh._webhook_history
-        assert {entry.get("server_id") for entry in wh._webhook_history} == {"plex-a"}
+        assert wh.webhook_history
+        assert {entry.get("server_id") for entry in wh.webhook_history} == {"plex-a"}
 
     @pytest.mark.parametrize("enabled", [True, False])
     def test_plex_playback_events_are_not_stored(self, client, enabled):
@@ -166,11 +166,11 @@ class TestHistory:
         resp = client.post("/api/webhooks/plex", json={"event": "media.play"}, headers=AUTH)
 
         assert resp.status_code == 200
-        assert list(wh._webhook_history) == []
+        assert list(wh.webhook_history) == []
 
     def test_a_history_that_cannot_be_saved_is_a_warning(self, log_lines):
         with patch("media_preview_generator.utils.atomic_json_save_with_backup", side_effect=OSError("disk full")):
-            wh._add_history_entry("custom", "Test", "", "test")
+            wh.add_history_entry("custom", "Test", "", "test")
 
         assert any(line.startswith("WARNING Couldn't save the webhook history") for line in log_lines)
 
@@ -184,7 +184,7 @@ class TestResend:
         for _ in range(2):
             client.post(f"/api/webhooks/sonarr{query}", json=_sonarr(), headers=AUTH)
 
-        assert [entry["status"] for entry in wh._webhook_history] == ["ignored", "ignored"]
+        assert [entry["status"] for entry in wh.webhook_history] == ["ignored", "ignored"]
 
     def test_a_vendor_delivery_that_got_no_job_is_looked_at_again(self, follow_ups):
         get_settings_manager().set("media_servers", [_server("plex-a", "plex", previews=False)])

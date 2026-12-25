@@ -37,7 +37,7 @@ def test_a_recorded_stream_reads_back_and_a_second_record_replaces_it(tmp_path):
     undecodable.record("h1", 2, "av3a", "no decoder", FF, path=store)
     undecodable.record("h2", 1, "av3a", "no decoder", FF, path=store)
 
-    assert undecodable.skipped_keys(FF, store) == {("h1", 1, "av3a"), ("h1", 2, "av3a"), ("h2", 1, "av3a")}
+    assert undecodable.read_skipped_keys(FF, store) == {("h1", 1, "av3a"), ("h1", 2, "av3a"), ("h2", 1, "av3a")}
     assert undecodable.skipped_count_by_part_hash(FF, store) == {"h1": 2, "h2": 1}
     with sqlite3.connect(store) as conn:
         reason = conn.execute("SELECT reason FROM undecodable_streams WHERE part_hash = 'h1' AND stream_index = 1")
@@ -49,7 +49,7 @@ def test_a_different_ffmpeg_does_not_see_the_skips(tmp_path):
     store = str(tmp_path / "loudness.db")
     undecodable.record("h1", 1, "av3a", "no decoder", FF, path=store)
     other = "/opt/ffmpeg ffmpeg version 8.0"
-    assert undecodable.skipped_keys(other, store) == frozenset()
+    assert undecodable.read_skipped_keys(other, store) == frozenset()
     assert undecodable.skipped_count_by_part_hash(other, store) == {}
 
 
@@ -57,27 +57,27 @@ def test_a_different_ffmpeg_does_not_see_the_skips(tmp_path):
 def test_a_part_without_a_hash_is_not_recorded(tmp_path, part_hash):
     store = str(tmp_path / "loudness.db")
     assert undecodable.record(part_hash, 1, "av3a", "no decoder", FF, path=store) is False
-    assert undecodable.skipped_keys(FF, store) == frozenset()
+    assert undecodable.read_skipped_keys(FF, store) == frozenset()
 
 
 def test_a_store_that_cant_be_written_returns_false_instead_of_raising(tmp_path):
     assert undecodable.record("h1", 1, "av3a", "no decoder", FF, path=str(tmp_path / "absent" / "loudness.db")) is False
 
 
-def test_a_missing_or_unreadable_store_reads_as_empty(tmp_path):
+def test_a_missing_or_unreadable_store_answers_nothing(tmp_path):
     absent = str(tmp_path / "absent" / "loudness.db")
-    assert undecodable.skipped_keys(FF, absent) == frozenset()
+    assert undecodable.read_skipped_keys(FF, absent) is None
     assert undecodable.skipped_count_by_part_hash(FF, absent) == {}
     garbage = tmp_path / "garbage.db"
     garbage.write_bytes(b"not a database" * 100)
-    assert undecodable.skipped_keys(FF, str(garbage)) == frozenset()
+    assert undecodable.read_skipped_keys(FF, str(garbage)) is None
 
 
 def test_the_default_store_is_in_the_config_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
     undecodable.record("h1", 1, "av3a", "no decoder", FF)
     assert (tmp_path / "loudness.db").exists()
-    assert undecodable.skipped_keys(FF) == {("h1", 1, "av3a")}
+    assert undecodable.read_skipped_keys(FF) == {("h1", 1, "av3a")}
 
 
 def test_ffmpeg_identity_is_the_path_and_version_line_or_just_the_path(tmp_path):
@@ -111,7 +111,7 @@ def test_an_undecodable_stream_is_skipped_recorded_and_the_item_still_completes(
     assert "stream 1 (av3a) skipped: FFmpeg can't decode it" in outcome.message
     stored = _streams(db)
     assert "ln:loudness" not in stored[11] and "ln:loudness" in stored[12] and "ln:loudness" in stored[13]
-    assert undecodable.skipped_keys(FF) == {(part_hash, 1, "av3a")}
+    assert undecodable.read_skipped_keys(FF) == {(part_hash, 1, "av3a")}
     with sqlite3.connect(undecodable.db_path()) as conn:
         assert conn.execute("SELECT part_hash, stream_index, codec, ffmpeg FROM undecodable_streams").fetchall() == [
             (part_hash, 1, "av3a", FF)
@@ -177,7 +177,7 @@ def test_a_marked_item_is_verified_on_its_decodable_streams_only(ctx, db, media,
             undecodable.record(part_hash, index, codec, "no decoder", FF)
         else:
             plex_db.write_stream(db, stream_id, FIELDS, deadline=1e12)
-    skipped = undecodable.skipped_keys(FF)
+    skipped = undecodable.read_skipped_keys(FF)
     assert plex_db.mark_item(db, 1, deadline=1e12, skipped=skipped) is True
     db.verify_streams = MagicMock()
     cfg = job.owners(media, ctx.registry)[0]

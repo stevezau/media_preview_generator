@@ -1,4 +1,4 @@
-"""Freezing a running markers subprocess while everything is paused, the way previews freeze their FFmpeg.
+"""Freezing a running subprocess while everything is paused, the way previews freeze their FFmpeg.
 
 The process is a real child (a small Python script counting into a file), so SIGSTOP and SIGCONT are exercised for real
 and read back from ``/proc``.
@@ -18,8 +18,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from media_preview_generator.markers import freeze as freeze_mod
-from media_preview_generator.markers.freeze import Freeze
+from media_preview_generator import freeze as freeze_mod
+from media_preview_generator.freeze import Freeze
 from tests.helpers.waiting import wait_for
 from tests.markers.fakes import process_state as _state
 from tests.markers.fakes import read_count as _count

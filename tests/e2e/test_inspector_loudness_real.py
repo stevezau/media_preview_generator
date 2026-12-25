@@ -7,7 +7,7 @@ from urllib.parse import quote
 import pytest
 from playwright.sync_api import Page, expect
 
-from tests.inspector_fixtures import film_fixture, media_fixture, native_fixture  # noqa: F401
+from tests.helpers.inspector_fixtures import film_fixture, media_fixture, native_fixture  # noqa: F401
 
 from ._helpers import serve_flask, sign_in
 

@@ -34,12 +34,10 @@ from media_preview_generator.processing.generator import (
     CodecNotSupportedError,
     _detect_codec_error,
     _detect_hwaccel_runtime_error,
-    _diagnose_ffmpeg_exit_code,
-    _save_ffmpeg_failure_log,
-    _verify_tmp_folder_health,
     _video_details_from_ffprobe,
     _video_duration_seconds,
     clear_failures,
+    diagnose_ffmpeg_exit_code,
     failure_scope,
     generate_bif,
     generate_images,
@@ -47,6 +45,8 @@ from media_preview_generator.processing.generator import (
     parse_ffmpeg_progress_line,
     read_media_info,
     record_failure,
+    save_ffmpeg_failure_log,
+    verify_tmp_folder_health,
 )
 from media_preview_generator.processing.hdr_detection import (
     detect_dolby_vision_rpu_error as _detect_dolby_vision_rpu_error,
@@ -56,7 +56,7 @@ from media_preview_generator.processing.hdr_detection import (
 )
 from media_preview_generator.processing.hdr_detection import dynamic_range, is_hdr_transfer
 from media_preview_generator.processing.hdr_detection import is_dolby_vision as _is_dolby_vision
-from tests.ffprobe_through_run import ffprobe_through_run  # noqa: F401 - a fixture
+from tests.helpers.ffprobe_through_run import ffprobe_through_run  # noqa: F401 - a fixture
 from tests.helpers.skips import needs_ffmpeg
 
 pytestmark = pytest.mark.usefixtures("ffprobe_through_run")
@@ -2156,14 +2156,14 @@ class TestDetectDolbyVisionRPUError:
 
 
 class TestSaveFFmpegFailureLog:
-    """Unit tests for _save_ffmpeg_failure_log."""
+    """Unit tests for save_ffmpeg_failure_log."""
 
     def test_creates_log_file(self, tmp_path, monkeypatch) -> None:
         """Log file is created with expected content."""
         log_dir = str(tmp_path)
         monkeypatch.setenv("CONFIG_DIR", log_dir)
 
-        _save_ffmpeg_failure_log("/media/test.mkv", 187, ["error line 1", "error line 2"])
+        save_ffmpeg_failure_log("/media/test.mkv", 187, ["error line 1", "error line 2"])
 
         ffmpeg_log_dir = tmp_path / "logs" / "ffmpeg_failures"
         log_files = list(ffmpeg_log_dir.glob("*.log"))
@@ -2188,7 +2188,7 @@ class TestSaveFFmpegFailureLog:
             log.write_text("old")
             os.utime(log, (an_hour_ago + i, an_hour_ago + i))
 
-        _save_ffmpeg_failure_log("/media/new.mkv", 1, ["new error"])
+        save_ffmpeg_failure_log("/media/new.mkv", 1, ["new error"])
 
         names = {log.name for log in ffmpeg_log_dir.glob("*.log")}
         assert len(names) == 500
@@ -2202,14 +2202,14 @@ class TestSaveFFmpegFailureLog:
         blocker.write_text("a file, so no directory can be created beneath it")
         monkeypatch.setenv("CONFIG_DIR", str(blocker / "config"))
 
-        _save_ffmpeg_failure_log("/media/test.mkv", 1, ["error"])
+        save_ffmpeg_failure_log("/media/test.mkv", 1, ["error"])
 
         assert blocker.read_text() == "a file, so no directory can be created beneath it"
         assert not (blocker / "config").exists()
 
 
 class TestDiagnoseFFmpegExitCode:
-    """Unit tests for _diagnose_ffmpeg_exit_code."""
+    """Unit tests for diagnose_ffmpeg_exit_code."""
 
     @pytest.mark.parametrize(
         ("returncode", "expected"),
@@ -2226,20 +2226,20 @@ class TestDiagnoseFFmpegExitCode:
         ],
     )
     def test_classifies_exit_codes(self, returncode: int, expected: str) -> None:
-        assert _diagnose_ffmpeg_exit_code(returncode) == expected
+        assert diagnose_ffmpeg_exit_code(returncode) == expected
 
 
 class TestVerifyTmpFolderHealth:
-    """Unit tests for _verify_tmp_folder_health."""
+    """Unit tests for verify_tmp_folder_health."""
 
     def test_returns_healthy_for_writable_directory(self, tmp_path) -> None:
-        ok, messages = _verify_tmp_folder_health(str(tmp_path))
+        ok, messages = verify_tmp_folder_health(str(tmp_path))
         assert ok is True
         assert messages == []
 
     def test_returns_error_for_unwritable_directory(self, tmp_path) -> None:
         with patch("builtins.open", side_effect=OSError("read-only")):
-            ok, messages = _verify_tmp_folder_health(str(tmp_path))
+            ok, messages = verify_tmp_folder_health(str(tmp_path))
         assert ok is False
         assert messages
         assert "not writable" in messages[0].lower()
@@ -2247,7 +2247,7 @@ class TestVerifyTmpFolderHealth:
     def test_warns_when_disk_space_low(self, tmp_path) -> None:
         with patch("media_preview_generator.processing.generator.shutil.disk_usage") as mock_usage:
             mock_usage.return_value = MagicMock(free=0)
-            ok, messages = _verify_tmp_folder_health(str(tmp_path), min_free_mb=1)
+            ok, messages = verify_tmp_folder_health(str(tmp_path), min_free_mb=1)
         assert ok is True
         assert messages
         assert "low free space" in messages[0].lower()

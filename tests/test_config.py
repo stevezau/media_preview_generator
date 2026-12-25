@@ -18,7 +18,6 @@ from media_preview_generator.config import (
     get_path_mapping_pairs,
     is_path_excluded,
     load_config,
-    normalize_exclude_paths,
     normalize_path_mappings,
     path_to_canonical_local,
     resolve_frame_interval,
@@ -396,46 +395,6 @@ class TestNormalizePathMappings:
             result = normalize_path_mappings(settings)
             assert len(result) == 1
             assert result[0]["webhook_prefixes"] == []
-
-
-class TestNormalizeExcludePaths:
-    """Test exclude_paths normalization from settings."""
-
-    def test_normalize_exclude_paths_list_of_dicts(self):
-        """List of {value, type} is normalized."""
-        raw = [
-            {"value": "/mnt/media/archive", "type": "path"},
-            {"value": r".*\.iso$", "type": "regex"},
-        ]
-        result = normalize_exclude_paths(raw)
-        assert len(result) == 2
-        assert result[0] == {"value": "/mnt/media/archive", "type": "path"}
-        assert result[1] == {"value": r".*\.iso$", "type": "regex"}
-
-    def test_normalize_exclude_paths_list_of_strings(self):
-        """List of strings is treated as path prefix entries."""
-        raw = ["/mnt/foo", "/mnt/bar"]
-        result = normalize_exclude_paths(raw)
-        assert len(result) == 2
-        assert result[0] == {"value": "/mnt/foo", "type": "path"}
-        assert result[1] == {"value": "/mnt/bar", "type": "path"}
-
-    def test_normalize_exclude_paths_empty(self):
-        """Empty or missing returns empty list."""
-        assert normalize_exclude_paths(None) == []
-        assert normalize_exclude_paths([]) == []
-        assert normalize_exclude_paths({}) == []
-
-    def test_normalize_exclude_paths_skips_empty_value(self):
-        """Entries with empty value are skipped."""
-        raw = [{"value": "", "type": "path"}, {"value": "  ", "type": "regex"}]
-        assert normalize_exclude_paths(raw) == []
-
-    def test_normalize_exclude_paths_invalid_type_defaults_to_path(self):
-        """Invalid type is normalized to path."""
-        raw = [{"value": "/x", "type": "other"}]
-        result = normalize_exclude_paths(raw)
-        assert result[0]["type"] == "path"
 
 
 class TestIsPathExcluded:
@@ -1283,10 +1242,10 @@ class TestWorkerGroupPeakWithinLoadConfigLimits:
 
     @pytest.mark.parametrize(("cpu", "gpu"), [(MAX_CPU_WORKERS, 0), (0, MAX_GPU_WORKERS), (MAX_CPU_WORKERS,) * 2])
     def test_accepts_the_group_maximum(self, cpu, gpu):
-        from media_preview_generator.config.validation import _validate_thread_config
+        from media_preview_generator.config.validation import validate_thread_config
 
         errors: list[str] = []
-        _validate_thread_config(gpu, cpu, 2, errors)
+        validate_thread_config(gpu, cpu, 2, errors)
 
         assert errors == []
 
@@ -1298,10 +1257,10 @@ class TestWorkerGroupPeakWithinLoadConfigLimits:
         ],
     )
     def test_rejects_above_the_group_maximum(self, cpu, gpu, message):
-        from media_preview_generator.config.validation import _validate_thread_config
+        from media_preview_generator.config.validation import validate_thread_config
 
         errors: list[str] = []
-        _validate_thread_config(gpu, cpu, 2, errors)
+        validate_thread_config(gpu, cpu, 2, errors)
 
         assert len(errors) == 1
         assert errors[0].startswith(message)
@@ -1404,7 +1363,7 @@ def test_load_config_for_a_pinned_server_takes_every_plex_setting_from_that_entr
     mappings = [{"plex_prefix": "/plex", "local_prefix": "/local", "webhook_prefixes": []}]
     second = entry("plex-2", verify_ssl=False, timeout=17, path_mappings=mappings)
     get_settings_manager().set("media_servers", [entry("plex-1"), second])
-    monkeypatch.setattr("media_preview_generator.config._validate_plex_config", lambda *a: None)
+    monkeypatch.setattr("media_preview_generator.config.validate_plex_config", lambda *a: None)
 
     config = load_config(server_id="plex-2")
 

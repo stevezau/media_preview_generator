@@ -16,17 +16,17 @@ def reset_app_state() -> None:
     from media_preview_generator.web.routes import clear_gpu_cache
     from media_preview_generator.web.settings_manager import reset_settings_manager
 
-    with scheduler._schedule_lock:
-        if scheduler._schedule_manager is not None:
-            scheduler._schedule_manager.stop()
-            scheduler._schedule_manager = None
+    with scheduler.schedule_lock:
+        if scheduler.schedule_manager is not None:
+            scheduler.schedule_manager.stop()
+            scheduler.schedule_manager = None
     webhooks.reset_webhook_debounce()
-    with webhooks._history_lock:
-        webhooks._webhook_history.clear()
-    with jobs._job_lock:
-        if jobs._job_manager is not None:
-            jobs._job_manager.close()
-            jobs._job_manager = None
+    with webhooks.history_lock:
+        webhooks.webhook_history.clear()
+    with jobs.job_lock:
+        if jobs.job_manager is not None:
+            jobs.job_manager.close()
+            jobs.job_manager = None
     reset_session()
     clear_gpu_cache()
     reset_marker_store()

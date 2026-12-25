@@ -20,7 +20,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.processing.generator import generate_images
-from tests.ffprobe_through_run import ffprobe_through_run  # noqa: F401 - a fixture
+from tests.helpers.ffprobe_through_run import ffprobe_through_run  # noqa: F401 - a fixture
 from tests.helpers.generate_images import generate_images_result
 from tests.helpers.multi_server import emby_registry, populate_frames, seed_canonical_file
 

@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.servers._mediabrowser_auth import _AUTH_DEVICE_ID, mediabrowser_authorization_header
+from media_preview_generator.servers._mediabrowser_auth import AUTH_DEVICE_ID, mediabrowser_authorization_header
 from media_preview_generator.servers.jellyfin_auth import (
     QuickConnectInitiation,
     authenticate_jellyfin_with_password,
@@ -109,7 +109,7 @@ class TestInitiateQuickConnect:
 
         sent = post.call_args.kwargs["headers"]["Authorization"]
         device_id = re.search(r'DeviceId="([^"]*)"', sent).group(1)
-        assert device_id != _AUTH_DEVICE_ID
+        assert device_id != AUTH_DEVICE_ID
         post.assert_called_once_with(
             "http://jellyfin:8096/QuickConnect/Initiate",
             headers=_headers(device_id),
@@ -200,7 +200,7 @@ class TestPollQuickConnect:
         get.assert_called_once_with(
             "http://jellyfin:8096/QuickConnect/Connect",
             params={"secret": "abc"},
-            headers=_headers(_AUTH_DEVICE_ID),
+            headers=_headers(AUTH_DEVICE_ID),
             timeout=30,
             verify=True,
         )
@@ -238,7 +238,7 @@ class TestExchangeQuickConnect:
         post.assert_called_once_with(
             "http://jellyfin:8096/Users/AuthenticateWithQuickConnect",
             json={"Secret": "abc"},
-            headers=_headers(_AUTH_DEVICE_ID),
+            headers=_headers(AUTH_DEVICE_ID),
             timeout=30,
             verify=True,
         )

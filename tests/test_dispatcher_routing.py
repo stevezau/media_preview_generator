@@ -4,7 +4,7 @@
 The checking stage asks the rules a job switches on before it queues a file (``JobDispatcher._queue_for_generation``);
 ``JobDispatcher._claim_worker`` keeps a file labelled as needing a GPU off CPU workers while a GPU worker runs previews,
 busy or not, and hands it to any worker once none does. These tests route by a neutral test rule (AV1 files need a GPU);
-the HDR rule's own tests are in test_hdr_detection.py.
+the HDR rule's own tests are in test_routing_rules.py.
 """
 
 from __future__ import annotations
@@ -30,7 +30,8 @@ from media_preview_generator.jobs.routing import NEEDS, PREFERS, Requirement, Ru
 from media_preview_generator.jobs.worker import Worker, WorkerPool
 from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
-from tests.dispatcher_helpers import (
+from tests.helpers import worker_groups as shapes
+from tests.helpers.dispatch_builders import (
     QUADRO,
     add_node_gpu,
     dispatch_config,
@@ -39,7 +40,6 @@ from tests.dispatcher_helpers import (
     named_pool,
     queued_items,
 )
-from tests.helpers import worker_groups as shapes
 from tests.helpers.waiting import wait_for
 
 MEDIAINFO = "media_preview_generator.processing.generator.MediaInfo"
@@ -500,8 +500,8 @@ class TestPreviewsJob:
             with (
                 patch(PROCESS, side_effect=pcp),
                 patch(MEDIAINFO) as mediainfo,
-                patch("media_preview_generator.processing.generator._notify_file_result"),
-                patch("media_preview_generator.jobs.worker._notify_file_result"),
+                patch("media_preview_generator.jobs.file_results.notify_file_result"),
+                patch("media_preview_generator.jobs.worker.notify_file_result"),
                 patch("media_preview_generator.web.jobs.get_job_manager"),
             ):
                 mediainfo.parse.side_effect = lambda path, **_kw: _media_info("AV1" if path in labelled else "HEVC")
@@ -821,8 +821,8 @@ class TestSiblingMount:
             with (
                 patch(PROCESS, side_effect=pcp),
                 patch(MEDIAINFO) as mediainfo,
-                patch("media_preview_generator.processing.generator._notify_file_result"),
-                patch("media_preview_generator.jobs.worker._notify_file_result"),
+                patch("media_preview_generator.jobs.file_results.notify_file_result"),
+                patch("media_preview_generator.jobs.worker.notify_file_result"),
                 patch("media_preview_generator.web.jobs.get_job_manager"),
             ):
                 mediainfo.parse.return_value = _media_info("AV1")

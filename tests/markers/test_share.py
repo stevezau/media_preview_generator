@@ -22,7 +22,6 @@ NOW = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
 DURATION = 2_400_000
 KEY = "tidb-SECRET-9f8e7d6c"
 EP_IDS = MediaIds("episode", tvdb="275274", season=2, episode=3)
-EP_SERVER_IDS = MediaIds("episode", tmdb="60625", imdb="tt2861424", tvdb="275274", season=2, episode=3)
 EP_TVDB = "9001"
 MOVIE_IDS = MediaIds("movie", tmdb="862", imdb="tt0114709")
 EP_PATH = "/m/Show (2020) {tmdb-60625}/Season 02/Show - S02E03.mkv"

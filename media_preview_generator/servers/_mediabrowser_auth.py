@@ -27,7 +27,7 @@ _AUTH_VERSION = "1.0.0"
 
 # The DeviceId of every request sent with a token. A token isn't tied to the DeviceId it was issued under, so this can
 # be one fixed value; a sign-in must not use it (``new_sign_in_device_id``).
-_AUTH_DEVICE_ID = uuid.uuid3(uuid.NAMESPACE_DNS, "PlexGeneratePreviews").hex
+AUTH_DEVICE_ID = uuid.uuid3(uuid.NAMESPACE_DNS, "PlexGeneratePreviews").hex
 
 
 def new_sign_in_device_id() -> str:
@@ -65,7 +65,7 @@ class MediaBrowserAuthResult:
     message: str = ""
 
 
-def mediabrowser_authorization_header(*, device_id: str = _AUTH_DEVICE_ID, token: str | None = None) -> str:
+def mediabrowser_authorization_header(*, device_id: str = AUTH_DEVICE_ID, token: str | None = None) -> str:
     """Build the strict Emby/Jellyfin ``Authorization`` header.
 
     Format: ``MediaBrowser Client="...", Device="...", DeviceId="...", Version="..."``.

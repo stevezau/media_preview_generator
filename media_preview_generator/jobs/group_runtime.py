@@ -129,11 +129,11 @@ def runtime_capacity(kind: str, *, now: datetime | None = None) -> dict:
         # Application startup migrates groups before accepting jobs. Old
         # embedded callers without a SettingsManager retain their prior path.
         return {"configured": 1, "open": 1, "available": 0, "busy": 0, "reason": "ready", "next_opening": None}
-    from ..web.routes.job_runner import _build_selected_gpus
+    from ..web.routes.job_runner import build_selected_gpus
     from ..worker_groups import member_policies
 
     local_gpu = any(p["resource"] == "gpu" and not p.get("node") for p in member_policies(groups))
-    selected = _build_selected_gpus(settings) if local_gpu else []
+    selected = build_selected_gpus(settings) if local_gpu else []
     return capacity_for_groups(groups, selected, kind, now=now)
 
 

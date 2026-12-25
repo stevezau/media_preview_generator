@@ -16,7 +16,7 @@ from media_preview_generator.web.routes import job_runner
 from .waiting import patch_job_runner_sleep
 from .webhook_client import source_payload
 
-pytest_plugins = ["tests.webhook_fixtures"]
+pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = [pytest.mark.journey, pytest.mark.usefixtures("previews_on_for_every_path")]
 
 _HEADERS = {"X-Auth-Token": "test-token-12345678"}
@@ -130,7 +130,7 @@ def test_restart_restores_remaining_wait_paths_pin_and_deleted_paths(
     flow.scans.reset_mock()
     flow.clock.now += timedelta(seconds=30 - remaining)
     reloaded = jobs.JobManager(config_dir=str(tmp_path / "config"))
-    monkeypatch.setattr(jobs, "_job_manager", reloaded)
+    monkeypatch.setattr(jobs, "job_manager", reloaded)
     assert reloaded.get_job(original.id).config == original_config
     _requeue_interrupted_on_startup(str(tmp_path / "config"))
     flow.run.assert_not_called()
@@ -214,7 +214,7 @@ def test_restart_preserves_longest_delay_and_original_batch_age(delay_flow, tmp_
     wh.reset_webhook_debounce()
     flow.clock.now += timedelta(seconds=100)
     reloaded = jobs.JobManager(config_dir=str(tmp_path / "config"))
-    monkeypatch.setattr(jobs, "_job_manager", reloaded)
+    monkeypatch.setattr(jobs, "job_manager", reloaded)
     _requeue_interrupted_on_startup(str(tmp_path / "config"))
     assert flow.timers[-1].interval == 3500
     flow.clock.now += timedelta(seconds=3400)
@@ -266,7 +266,7 @@ def test_resume_uses_finalized_config_after_snapshot_races_timer(delay_flow) -> 
     assert job.status == jobs.JobStatus.PENDING
     assert not job.config.get("webhook_debounce_pending")
     flow.settings.processing_paused = False
-    job_runner._start_job_async(job.id, stale_snapshot)
+    job_runner.start_job_async(job.id, stale_snapshot)
     assert flow.run.call_count == 1
     assert sorted(flow.run.call_args.args[0].webhook_paths) == ["/data/show/one.mkv", "/data/show/two.mkv"]
     assert not job.config.get("webhook_debounce_pending")
@@ -345,7 +345,7 @@ def test_fire_now_does_not_claim_replacement_after_job_lookup(delay_flow) -> Non
 
     with (
         patch.object(wh, "find_pending_batch_key_for_job", side_effect=replace_after_lookup),
-        patch.object(wh, "_fire_pending_batch_now", wraps=wh._fire_pending_batch_now) as claim,
+        patch.object(wh, "fire_pending_batch_now", wraps=wh.fire_pending_batch_now) as claim,
     ):
         response = flow.client.post(f"/api/jobs/{old_job.id}/fire-webhook-now", headers=_HEADERS)
     assert response.status_code == 404
@@ -405,7 +405,7 @@ def test_automatic_retry_uses_its_own_backoff_not_global_webhook_delay(
     sleeps: list[float] = []
     patch_job_runner_sleep(monkeypatch, lambda seconds, _real_sleep: sleeps.append(seconds))
     with patch.object(flow.settings, "get", wraps=flow.settings.get) as get:
-        job_runner._start_job_async(job.id, job.config)
+        job_runner.start_job_async(job.id, job.config)
     assert flow.run.call_count == 1
     config = flow.run.call_args.args[0]
     assert config.webhook_paths == ["/data/show/one.mkv"]

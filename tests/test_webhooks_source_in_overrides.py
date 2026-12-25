@@ -1,6 +1,6 @@
 """Webhook job overrides carry the trigger source, the incoming priority and the retry policy.
 
-The job runner only applies what ``_start_job_async`` is handed, so ``source`` must be in the overrides as well as in
+The job runner only applies what ``start_job_async`` is handed, so ``source`` must be in the overrides as well as in
 ``job.config``: without it a retry-chain row shows the raw filename and no source pill.
 """
 
@@ -15,23 +15,23 @@ from media_preview_generator.web.webhooks import (
     create_vendor_webhook_job,
 )
 
-pytest_plugins = ["tests.webhook_fixtures"]
+pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = pytest.mark.usefixtures("clean_webhook_state", "no_early_scan", "previews_on_for_every_path")
 
 
 @pytest.fixture
 def captured_overrides(monkeypatch):
-    """Patch ``_start_job_async`` and capture every (job_id, overrides) call."""
+    """Patch ``start_job_async`` and capture every (job_id, overrides) call."""
     captured: list[dict] = []
 
     def fake_start(job_id, overrides):
         captured.append({"job_id": job_id, "overrides": dict(overrides or {})})
 
-    # _start_job_async is imported lazily inside the webhook helpers via
-    # `from .routes import _start_job_async`, so monkeypatch the source
+    # start_job_async is imported lazily inside the webhook helpers via
+    # `from .routes import start_job_async`, so monkeypatch the source
     # module attribute (which the helpers will re-import on each call).
     monkeypatch.setattr(
-        "media_preview_generator.web.routes._start_job_async",
+        "media_preview_generator.web.routes.start_job_async",
         fake_start,
     )
     return captured
@@ -55,7 +55,7 @@ def _fire_debounced(source: str, path: str, before_fire=None) -> None:
         assert wh._schedule_webhook_job(source, "Some Show S01E01", path) is True
         if before_fire is not None:
             before_fire()
-        wh._fire_pending_batch_now(wh._debounce_key(source))
+        wh.fire_pending_batch_now(wh._debounce_key(source))
 
 
 class TestVendorWebhookJobCarriesSourceInOverrides:
@@ -75,9 +75,9 @@ class TestVendorWebhookJobCarriesSourceInOverrides:
                 server_id=None,
             )
             assert job_id is not None
-            assert wh._fire_pending_batch_now(wh.find_pending_batch_key_for_job(job_id))
+            assert wh.fire_pending_batch_now(wh.find_pending_batch_key_for_job(job_id))
         assert job_id, "Webhook job creation should not be deduped under a fresh state"
-        assert captured_overrides, "create_vendor_webhook_job MUST hand the job to _start_job_async"
+        assert captured_overrides, "create_vendor_webhook_job MUST hand the job to start_job_async"
         last = captured_overrides[-1]
         assert last["job_id"] == job_id
         assert last["overrides"].get("source") == source
@@ -109,7 +109,7 @@ class TestSchedulesWebhookJobCarriesSourceInOverrides:
     def test_source_appears_in_overrides_for_debounced_dispatch(self, source, captured_overrides):
         _fire_debounced(source, "/data/TV Shows/World's Most Secret Hotels (2023)/Season 02/Episode 4.mkv")
 
-        assert captured_overrides, "_schedule_webhook_job MUST hand the job to _start_job_async"
+        assert captured_overrides, "_schedule_webhook_job MUST hand the job to start_job_async"
         assert captured_overrides[-1]["overrides"].get("source") == source
 
 
@@ -174,7 +174,7 @@ class TestWebhookJobsUseIncomingPriority:
 
         _fire_debounced("sonarr", "/data/TV Shows/Some Show/Season 01/S01E01.mkv")
 
-        assert captured_overrides, "_schedule_webhook_job MUST hand the job to _start_job_async"
+        assert captured_overrides, "_schedule_webhook_job MUST hand the job to start_job_async"
         job = get_job_manager().get_job(captured_overrides[-1]["job_id"])
         assert job is not None
         assert job.priority == expected, (
@@ -231,7 +231,7 @@ class TestWebhookJobsUseTheGlobalRetryPolicy:
                 source="jellyfin", title="Test", canonical_path="/data/Movies/Q (2024)/Q (2024).mkv", server_id=None
             )
             assert queued_vendor_id is not None
-            assert wh._fire_pending_batch_now(wh.find_pending_batch_key_for_job(queued_vendor_id))
+            assert wh.fire_pending_batch_now(wh.find_pending_batch_key_for_job(queued_vendor_id))
         assert self._retry(captured_overrides[-1]["overrides"]) == expected
 
     @pytest.mark.parametrize(("values", "expected"), CASES, ids=IDS)
