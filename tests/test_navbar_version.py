@@ -119,21 +119,22 @@ def _version_link(html: str) -> str:
 
 
 class TestNavbarVersionRendering:
-    @pytest.mark.parametrize("path", ["/", "/settings", "/automation", "/servers", "/logs", "/inspector"])
-    def test_every_page_shows_the_version_linking_to_release_notes(self, client, monkeypatch, path):
+    def test_every_page_shows_the_version_linking_to_release_notes(self, client, monkeypatch):
+        """One app serves every page: the link lives once, in base.html."""
         monkeypatch.setenv("GIT_BRANCH", "dev")
         monkeypatch.setenv("GIT_SHA", "a9c8177d2e41")
 
-        response = client.get(path)
+        for path in ("/", "/settings", "/automation", "/servers", "/logs", "/inspector"):
+            response = client.get(path)
 
-        assert response.status_code == 200
-        link = _version_link(response.get_data(as_text=True))
-        assert f'href="{RELEASES}"' in link
-        assert 'target="_blank" rel="noopener noreferrer"' in link
-        assert '<span id="navVersionText">dev@a9c8177</span>' in link
-        assert 'title="Release notes"' in link
-        assert 'aria-label="Version dev@a9c8177. Release notes, opens in a new tab"' in link
-        assert "navVersionDot" not in link
+            assert response.status_code == 200, path
+            link = _version_link(response.get_data(as_text=True))
+            assert f'href="{RELEASES}"' in link, path
+            assert 'target="_blank" rel="noopener noreferrer"' in link, path
+            assert '<span id="navVersionText">dev@a9c8177</span>' in link, path
+            assert 'title="Release notes"' in link, path
+            assert 'aria-label="Version dev@a9c8177. Release notes, opens in a new tab"' in link, path
+            assert "navVersionDot" not in link, path
 
     def test_an_available_update_adds_the_dot_and_says_which_version(self, client):
         _cache(

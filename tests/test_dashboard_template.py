@@ -6,41 +6,19 @@ import re
 
 import pytest
 
-from media_preview_generator.web.settings_manager import get_settings_manager
+from tests.sign_in import sign_in
+
+SHARED_FLASK_APP = "signed_in"
 
 
 @pytest.fixture(scope="module")
-def dashboard_html(tmp_path_factory) -> str:
+def dashboard_html(module_flask_app) -> str:
     """Render the dashboard once: every test reads the same page."""
-    config_dir = tmp_path_factory.mktemp("dashboard")
-    patch = pytest.MonkeyPatch()
-    patch.setattr("media_preview_generator.web.auth.AUTH_FILE", str(config_dir / "auth.json"))
-    patch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: str(config_dir))
-    from media_preview_generator.web import app as app_mod
-    from media_preview_generator.web import jobs as jobs_mod
-    from media_preview_generator.web.settings_manager import reset_settings_manager
-
-    patch.setattr(app_mod, "_prewarm_caches", lambda: None)
-    patch.setattr(app_mod, "_start_node_registry", lambda: None)
-    patch.setattr(app_mod, "setup_logging", lambda *a, **kw: None, raising=False)
-    reset_settings_manager()
-    try:
-        from media_preview_generator.web.auth import get_auth_token
-
-        app = app_mod.create_app(config_dir=str(config_dir))
-        app.config["TESTING"] = True
-        app.config["WTF_CSRF_ENABLED"] = False
-        get_settings_manager().set("setup_complete", True)
-        client = app.test_client()
-        client.post("/login", data={"token": get_auth_token()}, follow_redirects=False)
-        return client.get("/").get_data(as_text=True)
-    finally:
-        with jobs_mod._job_lock:
-            if jobs_mod._job_manager is not None:
-                jobs_mod._job_manager.close()
-                jobs_mod._job_manager = None
-        reset_settings_manager()
-        patch.undo()
+    client = module_flask_app[0].test_client()
+    sign_in(client)
+    response = client.get("/")
+    assert response.status_code == 200
+    return response.get_data(as_text=True)
 
 
 def _section(html: str, start_id: str, end_id: str) -> str:
