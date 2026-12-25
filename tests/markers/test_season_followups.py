@@ -401,7 +401,7 @@ class TestExplicitSeasonRefreshThroughTheRealEngine:
         marker_settings = load_global(validate_global(raw, None)[0])
         registry = FakeRegistry({"plex-1": server_config("plex-1", ServerType.PLEX, root=str(tmp_path / "media"))})
         publisher = ready_publisher()
-        monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: registry)
+        monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: registry)
 
         def build_context(*, registry, config, priority, force=False, **kwargs):
             return PipelineContext(

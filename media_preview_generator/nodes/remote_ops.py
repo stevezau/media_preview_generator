@@ -139,7 +139,7 @@ def generate_images(
         FOLDER_WRITE_ERRNOS,
         CancellationError,
         WorkingFolderError,
-        _clean_output_images,
+        clean_output_images,
         record_failure,
     )
 
@@ -154,7 +154,7 @@ def generate_images(
         "ffmpeg_threads_override": None if ffmpeg_threads_override is None else int(ffmpeg_threads_override),
     }
     # generate_images cleans the slot first, so a run only counts the frames it made itself.
-    _clean_output_images(output_folder)
+    clean_output_images(output_folder)
     relay = None
     if progress_callback is not None:
         # The position, the length, the speed and the time left. An older node sends six more values after them.
@@ -184,7 +184,7 @@ def generate_images(
             exc.errno in FOLDER_PERMISSION_ERRNOS and not _written_inside(exc, output_folder)
         ):
             raise
-        _clean_output_images(output_folder)
+        clean_output_images(output_folder)
         raise WorkingFolderError(exc.errno, exc.strerror or os.strerror(exc.errno), output_folder) from exc
     for failure in result.get("failures") or []:
         record_failure(

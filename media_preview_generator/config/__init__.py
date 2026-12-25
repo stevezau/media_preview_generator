@@ -30,15 +30,15 @@ from .paths import (  # noqa: F401
 from .validation import (  # noqa: F401
     VALID_TONEMAP_ALGORITHMS,
     ConfigValidationError,
-    _validate_paths,
-    _validate_plex_config,
-    _validate_processing_config,
-    _validate_thread_config,
     get_setting,
     gpu_worker_total,
     thread_totals_from_ui_settings,
     usable_gpu_config,
+    validate_paths,
+    validate_plex_config,
+    validate_processing_config,
     validate_processing_thread_totals,
+    validate_thread_config,
 )
 
 # When both are installed we always prefer the Jellyfin build.
@@ -170,7 +170,7 @@ class Config:
     # row carries — without it the chain row falls back to a bare title
     # and the user can't tell at a glance which trigger spawned the chain.
     webhook_source: str | None = None
-    # A scheduled "Recently added" scan (``_start_recently_added_job_async``): when its window starts (the schedule's
+    # A scheduled "Recently added" scan (``start_recently_added_job_async``): when its window starts (the schedule's
     # lookback before the job was created, so a run that waited for a slot or a restart still lists it), and the
     # libraries to list (None = every library of the scanned servers). None = not a Recently Added job.
     recently_added_since: datetime | None = None
@@ -226,7 +226,7 @@ class Config:
         self.plex_bif_frame_interval = int(value)
 
 
-def _global_frame_interval(read: Callable[[str], Any]) -> int:
+def global_frame_interval(read: Callable[[str], Any]) -> int:
     """The seconds between frames the user chose in Settings, for every server.
 
     Extraction and labels both use it: a preview labelled with another interval than its frames were taken at shows
@@ -263,7 +263,7 @@ def resolve_frame_interval() -> int:
         # Imported here: servers/plex.py and processing/multi_server.py must not import web/ at module load.
         from ..web.settings_manager import get_settings_manager
 
-        interval = _global_frame_interval(get_settings_manager().get)
+        interval = global_frame_interval(get_settings_manager().get)
     except Exception as exc:
         logger.warning(
             "Couldn't read the thumbnail interval from Settings, so {} seconds is used: {}", DEFAULT_FRAME_INTERVAL, exc
@@ -544,7 +544,7 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
     if not path_mappings and (plex_videos_path_mapping or plex_local_videos_path_mapping):
         path_mappings = legacy_settings_to_path_mappings(plex_videos_path_mapping, plex_local_videos_path_mapping)
 
-    plex_bif_frame_interval = _global_frame_interval(ui_settings.get)
+    plex_bif_frame_interval = global_frame_interval(ui_settings.get)
     thumbnail_quality = get_value("thumbnail_quality", 4, int)
     tonemap_algorithm = get_value("tonemap_algorithm", "hable").strip().lower()
     # Imported here: jobs.routing imports processing, which imports this.
@@ -673,21 +673,21 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
     )
     if has_plex_server or not has_server_list:
         # No media_servers at all = fresh install; the Plex-first wizard wants it.
-        _validate_plex_config(plex_url, plex_token, missing_params, validation_errors)
-    _validate_processing_config(
+        validate_plex_config(plex_url, plex_token, missing_params, validation_errors)
+    validate_processing_config(
         plex_bif_frame_interval,
         thumbnail_quality,
         plex_timeout,
         tonemap_algorithm,
         validation_errors,
     )
-    no_workers = _validate_thread_config(
+    no_workers = validate_thread_config(
         gpu_threads,
         cpu_threads,
         ffmpeg_threads,
         validation_errors,
     )
-    _validate_paths(tmp_folder, validation_errors)
+    validate_paths(tmp_folder, validation_errors)
 
     # Handle missing parameters (show help)
     if missing_params:

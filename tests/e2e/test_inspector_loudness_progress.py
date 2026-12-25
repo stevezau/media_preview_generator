@@ -34,7 +34,7 @@ def test_real_worker_paths_drive_live_inspector(
     env = lifecycle
     env.api_ready = True
     paths = [env.add_file("first.mkv"), env.add_file("second.mkv")]
-    registry = audio_runner._build_multi_server_registry()
+    registry = audio_runner.build_multi_server_registry()
     cfg = registry.get_config("plex")
     cfg.path_mappings = [
         {"remote_prefix": str(env.media), "local_prefix": str(env.media), "webhook_prefixes": ["/sender"]}
@@ -71,8 +71,8 @@ def test_real_worker_paths_drive_live_inspector(
     monkeypatch.setattr(
         PlexServer, "connect", lambda self: SimpleNamespace(library=SimpleNamespace(sections=lambda: [section]))
     )
-    monkeypatch.setattr(api_inspector, "_registry", lambda **kwargs: registry)
-    monkeypatch.setattr(api_markers, "_registry", lambda **kwargs: registry)
+    monkeypatch.setattr(api_inspector, "server_registry", lambda **kwargs: registry)
+    monkeypatch.setattr(api_markers, "server_registry", lambda **kwargs: registry)
     monkeypatch.setattr(api_inspector, "MEDIA_ROOT", str(env.media))
     monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(env.media))
     env.manager.set_socketio(socketio)

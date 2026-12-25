@@ -16,7 +16,7 @@ import pytest
 
 from media_preview_generator.job_kinds import JOB_KINDS
 from media_preview_generator.jobs import admission
-from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
+from media_preview_generator.upgrade import CURRENT_SCHEMA_VERSION
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.conftest import tls_error
@@ -763,8 +763,8 @@ class TestJobsAPI:
         assert data["pages"] == 1
 
     def test_create_job(self, client):
-        """Test creating a job (mocking _start_job_async to avoid real processing)."""
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
+        """Test creating a job (mocking start_job_async to avoid real processing)."""
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async"):
             resp = client.post("/api/jobs", headers=_api_headers(), json={"library_name": "Movies"})
         assert resp.status_code == 201
         data = resp.get_json()
@@ -776,7 +776,7 @@ class TestJobsAPI:
     def test_create_job_library_ids_propagate_to_overrides(self, client):
         """library_ids array → selected_library_ids in overrides
         (replaces the legacy comma-joined library_id hack)."""
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async") as mock_start:
             resp = client.post(
                 "/api/jobs",
                 headers=_api_headers(),
@@ -796,7 +796,7 @@ class TestJobsAPI:
     def test_create_job_single_library_id_keeps_back_compat(self, client):
         """Single library_ids element keeps Job.library_id populated for the
         existing Jobs UI rendering."""
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async"):
             resp = client.post(
                 "/api/jobs",
                 headers=_api_headers(),
@@ -822,7 +822,7 @@ class TestJobsAPI:
                 ]
             }
         )
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async") as mock_start:
             resp = client.post(
                 "/api/jobs",
                 headers=_api_headers(),
@@ -873,7 +873,7 @@ class TestJobsAPI:
                 ]
             }
         )
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async") as mock_start:
             resp = client.post(
                 "/api/jobs",
                 headers=_api_headers(),
@@ -919,7 +919,7 @@ class TestJobsAPI:
                 ]
             }
         )
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async"):
             resp = client.post(
                 "/api/jobs",
                 headers=_api_headers(),
@@ -958,7 +958,7 @@ class TestJobsAPI:
                 ]
             }
         )
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async") as mock_start:
             # Library 100 belongs to Plex-A but caller pinned to Plex-B
             resp = client.post(
                 "/api/jobs",
@@ -994,7 +994,7 @@ class TestJobsAPI:
         """
         from media_preview_generator.web.jobs import get_job_manager
 
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async") as mock_start:
             resp = client.post(
                 "/api/jobs",
                 headers=_api_headers(),
@@ -1009,7 +1009,7 @@ class TestJobsAPI:
         assert key not in get_job_manager().get_job(job_id).config
 
     def test_create_job_saves_regenerate_thumbnails_under_its_one_name(self, client):
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async") as mock_start:
             resp = client.post(
                 "/api/jobs",
                 headers=_api_headers(),
@@ -1443,7 +1443,7 @@ class TestJobsAPI:
         assert jm.request_pause(ic.id)
         sm.processing_paused = True
         url = "/api/processing/resume" if resume_via == "global_resume" else f"/api/jobs/{prev.id}/resume"
-        with patch("media_preview_generator.web.routes.job_runner._start_job_async"):
+        with patch("media_preview_generator.web.routes.job_runner.start_job_async"):
             resp = client.post(url, headers=_api_headers())
         assert resp.status_code == 200
         assert sm.processing_paused is (resume_via == "preview_job_resume")
@@ -1544,7 +1544,7 @@ class TestJobsAPI:
             [{"group_id": group["id"], "member_id": "m1", "finishing": 2}],
         ]
         with (
-            patch("media_preview_generator.web.routes.api_jobs._get_shared_worker_pool", return_value=pool),
+            patch("media_preview_generator.web.routes.api_jobs.get_shared_worker_pool", return_value=pool),
             patch("media_preview_generator.web.routes.api_worker_groups.reconcile_group_settings", return_value=None),
         ):
             response = client.post(
@@ -1680,7 +1680,7 @@ class TestManualTriggerAPI:
         test_file = tmp_path / "movie.mkv"
         test_file.touch()
 
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async") as mock_start:
             with patch("media_preview_generator.web.routes.api_jobs.MEDIA_ROOT", str(tmp_path)):
                 resp = client.post(
                     "/api/jobs/manual",
@@ -1705,7 +1705,7 @@ class TestManualTriggerAPI:
         test_file = tmp_path / "movie.mkv"
         test_file.touch()
 
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async") as mock_start:
             with patch("media_preview_generator.web.routes.api_jobs.MEDIA_ROOT", str(tmp_path)):
                 resp = client.post(
                     "/api/jobs/manual",
@@ -1740,7 +1740,7 @@ class TestManualTriggerAPI:
         media_root = tmp_path / "media"
         media_root.mkdir()
 
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async"):
             with patch("media_preview_generator.web.routes.api_jobs.MEDIA_ROOT", str(media_root)):
                 resp = client.post(
                     "/api/jobs/manual",
@@ -1765,7 +1765,7 @@ class TestManualTriggerAPI:
         f1.touch()
         f2.touch()
 
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async") as mock_start:
             with patch("media_preview_generator.web.routes.api_jobs.MEDIA_ROOT", str(tmp_path)):
                 resp = client.post(
                     "/api/jobs/manual",
@@ -2052,7 +2052,7 @@ class TestSettingsAPI:
         sm.set("webhook_secret", "real-secret-xyz")
 
         with patch(
-            "media_preview_generator.web.routes.api_settings._reregister_plex_webhooks_after_secret_rotation",
+            "media_preview_generator.web.routes.api_settings.reregister_plex_webhooks_after_secret_rotation",
             return_value=[],
         ) as reregister:
             resp = client.post("/api/settings", headers=_api_headers(), json={"webhook_secret": None})
@@ -2518,7 +2518,7 @@ class TestSettingsAPI:
 
 
 class TestJobConfigPathMappings:
-    """Test _start_job_async applies settings path_mappings and config_overrides correctly."""
+    """Test start_job_async applies settings path_mappings and config_overrides correctly."""
 
     @pytest.fixture()
     def job_run(self, tmp_path):
@@ -2543,7 +2543,7 @@ class TestJobConfigPathMappings:
         with (
             patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=run_processing),
             patch("media_preview_generator.config.load_config", return_value=config),
-            patch("media_preview_generator.processing.generator._verify_tmp_folder_health", return_value=(True, [])),
+            patch("media_preview_generator.processing.generator.verify_tmp_folder_health", return_value=(True, [])),
             patch("media_preview_generator.utils.setup_working_directory", return_value=str(tmp_path / "work")),
             patch("media_preview_generator.gpu.detect.detect_all_gpus", return_value=[]),
         ):
@@ -3810,7 +3810,7 @@ class TestReprocessJob:
             reason="Retry chain exhausted after 3 attempts",
         )
 
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async"):
             resp = client.post(f"/api/jobs/{job_id}/reprocess", headers=_api_headers())
 
         assert resp.status_code == 201
@@ -3837,7 +3837,7 @@ class TestReprocessJob:
         )
         jm.complete_job(child.id)
 
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async"):
             resp = client.post(f"/api/jobs/{child.id}/reprocess", headers=_api_headers())
 
         assert resp.status_code == 201
@@ -3889,7 +3889,7 @@ class TestReprocessJob:
             reason="Retry chain exhausted after 3 attempts",
         )
 
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async"):
             resp = client.post(f"/api/jobs/{old_id}/reprocess", headers=_api_headers())
         assert resp.status_code == 201
         new_id = resp.get_json()["id"]
@@ -3912,7 +3912,7 @@ class TestReprocessJob:
         jm = get_job_manager()
         job = jm.create_job(library_name="Movies", kind=kind)
         jm.complete_job(job.id)
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as start:
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async") as start:
             resp = client.post(f"/api/jobs/{job.id}/reprocess", headers=_api_headers())
         assert resp.status_code == 201
         new_id = resp.get_json()["id"]
@@ -3934,7 +3934,7 @@ class TestReprocessJob:
         config = {"file_paths": ["/data/tv/S01E01.mkv"], **kept, FILES_SEALED: True}
         job = jm.create_job(library_name="Intro & Credits · S01E01", kind="intro_credits", config=config)
         jm.complete_job(job.id)
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async"):
             resp = client.post(f"/api/jobs/{job.id}/reprocess", headers=_api_headers())
         assert resp.status_code == 201
         new_config = jm.get_job(resp.get_json()["id"]).config
@@ -4725,26 +4725,26 @@ class TestPlexTestConnection:
 
 
 class TestPlexWebhookStatusLoopbackWarning:
-    """``_loopback_in_docker_warning`` warns only for loopback URLs inside Docker."""
+    """``loopback_in_docker_warning`` warns only for loopback URLs inside Docker."""
 
     def test_loopback_url_in_docker_warns(self):
-        from media_preview_generator.web.routes.api_settings import _loopback_in_docker_warning
+        from media_preview_generator.web.routes.api_settings import loopback_in_docker_warning
 
         with patch("media_preview_generator.web.routes.api_settings.is_docker_environment", return_value=True):
-            warning = _loopback_in_docker_warning("http://localhost:9191/api/webhooks/incoming")
+            warning = loopback_in_docker_warning("http://localhost:9191/api/webhooks/incoming")
         assert warning and "http://localhost:9191/api/webhooks/incoming" in warning
 
     def test_loopback_url_outside_docker_is_fine(self):
-        from media_preview_generator.web.routes.api_settings import _loopback_in_docker_warning
+        from media_preview_generator.web.routes.api_settings import loopback_in_docker_warning
 
         with patch("media_preview_generator.web.routes.api_settings.is_docker_environment", return_value=False):
-            assert _loopback_in_docker_warning("http://localhost:9191/x") is None
+            assert loopback_in_docker_warning("http://localhost:9191/x") is None
 
     def test_lan_url_in_docker_is_fine(self):
-        from media_preview_generator.web.routes.api_settings import _loopback_in_docker_warning
+        from media_preview_generator.web.routes.api_settings import loopback_in_docker_warning
 
         with patch("media_preview_generator.web.routes.api_settings.is_docker_environment", return_value=True):
-            assert _loopback_in_docker_warning("http://192.168.1.50:9191/x") is None
+            assert loopback_in_docker_warning("http://192.168.1.50:9191/x") is None
 
 
 # ---------------------------------------------------------------------------
@@ -4894,31 +4894,31 @@ class TestFetchLibrariesViaHTTP:
 
 
 class TestParamToBool:
-    """Test _param_to_bool uses the same truthy set as config.py."""
+    """Test param_to_bool uses the same truthy set as config.py."""
 
     def test_none_returns_default(self):
-        from media_preview_generator.web.routes import _param_to_bool
+        from media_preview_generator.web.routes import param_to_bool
 
-        assert _param_to_bool(None, True) is True
-        assert _param_to_bool(None, False) is False
+        assert param_to_bool(None, True) is True
+        assert param_to_bool(None, False) is False
 
     def test_bool_passthrough(self):
-        from media_preview_generator.web.routes import _param_to_bool
+        from media_preview_generator.web.routes import param_to_bool
 
-        assert _param_to_bool(True, False) is True
-        assert _param_to_bool(False, True) is False
+        assert param_to_bool(True, False) is True
+        assert param_to_bool(False, True) is False
 
     def test_truthy_strings(self):
-        from media_preview_generator.web.routes import _param_to_bool
+        from media_preview_generator.web.routes import param_to_bool
 
         for val in ("true", "1", "yes", "True", "YES", " true "):
-            assert _param_to_bool(val, False) is True, f"Expected True for {val!r}"
+            assert param_to_bool(val, False) is True, f"Expected True for {val!r}"
 
     def test_falsy_strings(self):
-        from media_preview_generator.web.routes import _param_to_bool
+        from media_preview_generator.web.routes import param_to_bool
 
         for val in ("false", "0", "no", "off", "anything", ""):
-            assert _param_to_bool(val, True) is False, f"Expected False for {val!r}"
+            assert param_to_bool(val, True) is False, f"Expected False for {val!r}"
 
 
 # ---------------------------------------------------------------------------
@@ -4972,23 +4972,23 @@ class TestClassifyLibraryType:
 
 
 # ---------------------------------------------------------------------------
-# Version info helper (_get_version_info) — install-type + TTL cache
+# Version info helper (read_version_info) — install-type + TTL cache
 # ---------------------------------------------------------------------------
 
 
 class TestGetVersionInfo:
-    """Test _get_version_info() install-type detection and TTL caching."""
+    """Test read_version_info() install-type detection and TTL caching."""
 
     @pytest.fixture(autouse=True)
     def _reset_version_cache(self):
         """Reset module-level version cache around every test."""
         from media_preview_generator.web.routes import api_system as api_sys
 
-        api_sys._version_cache["result"] = None
-        api_sys._version_cache["fetched_at"] = 0.0
+        api_sys.version_cache["result"] = None
+        api_sys.version_cache["fetched_at"] = 0.0
         yield
-        api_sys._version_cache["result"] = None
-        api_sys._version_cache["fetched_at"] = 0.0
+        api_sys.version_cache["result"] = None
+        api_sys.version_cache["fetched_at"] = 0.0
 
     def test_local_docker_when_git_env_is_unknown(self, monkeypatch):
         """GIT_BRANCH=unknown + GIT_SHA=unknown → local_docker install_type."""
@@ -4999,9 +4999,9 @@ class TestGetVersionInfo:
             lambda: "3.4.1",
         )
 
-        from media_preview_generator.web.routes.api_system import _get_version_info
+        from media_preview_generator.web.routes.api_system import read_version_info
 
-        result = _get_version_info()
+        result = read_version_info()
 
         assert result["install_type"] == "local_docker"
         assert result["current_version"] == "local build"
@@ -5017,9 +5017,9 @@ class TestGetVersionInfo:
             lambda: "3.4.1",
         )
 
-        from media_preview_generator.web.routes.api_system import _get_version_info
+        from media_preview_generator.web.routes.api_system import read_version_info
 
-        result = _get_version_info()
+        result = read_version_info()
 
         assert result["install_type"] == "docker"
         assert result["current_version"] == "3.4.0"
@@ -5035,9 +5035,9 @@ class TestGetVersionInfo:
             lambda: "3.4.1",
         )
 
-        from media_preview_generator.web.routes.api_system import _get_version_info
+        from media_preview_generator.web.routes.api_system import read_version_info
 
-        result = _get_version_info()
+        result = read_version_info()
 
         assert result["install_type"] == "docker"
         assert result["update_available"] is False
@@ -5052,9 +5052,9 @@ class TestGetVersionInfo:
             lambda _branch: "def5678901",
         )
 
-        from media_preview_generator.web.routes.api_system import _get_version_info
+        from media_preview_generator.web.routes.api_system import read_version_info
 
-        result = _get_version_info()
+        result = read_version_info()
 
         assert result["install_type"] == "dev_docker"
         assert result["current_version"] == "dev@abc1234"
@@ -5070,9 +5070,9 @@ class TestGetVersionInfo:
             lambda _branch: "abc1234567890",
         )
 
-        from media_preview_generator.web.routes.api_system import _get_version_info
+        from media_preview_generator.web.routes.api_system import read_version_info
 
-        result = _get_version_info()
+        result = read_version_info()
 
         assert result["install_type"] == "dev_docker"
         assert result["update_available"] is False
@@ -5090,9 +5090,9 @@ class TestGetVersionInfo:
 
         monkeypatch.setattr("media_preview_generator.version_check.get_branch_head_sha", _branch_head)
 
-        from media_preview_generator.web.routes.api_system import _get_version_info
+        from media_preview_generator.web.routes.api_system import read_version_info
 
-        result = _get_version_info()
+        result = read_version_info()
 
         assert result["install_type"] == "dev_docker"
         assert asked == ["main"]
@@ -5120,9 +5120,9 @@ class TestGetVersionInfo:
             _unexpected_branch_head,
         )
 
-        from media_preview_generator.web.routes.api_system import _get_version_info
+        from media_preview_generator.web.routes.api_system import read_version_info
 
-        result = _get_version_info()
+        result = read_version_info()
 
         assert result["install_type"] == "pr_build"
         assert result["current_version"] == "PR-123"
@@ -5147,9 +5147,9 @@ class TestGetVersionInfo:
             lambda: "3.4.1",
         )
 
-        from media_preview_generator.web.routes.api_system import _get_version_info
+        from media_preview_generator.web.routes.api_system import read_version_info
 
-        result = _get_version_info()
+        result = read_version_info()
 
         assert result["install_type"] == "source"
         assert result["current_version"] == "3.4.0"
@@ -5171,10 +5171,10 @@ class TestGetVersionInfo:
             counting_release,
         )
 
-        from media_preview_generator.web.routes.api_system import _get_version_info
+        from media_preview_generator.web.routes.api_system import read_version_info
 
-        first = _get_version_info()
-        second = _get_version_info()
+        first = read_version_info()
+        second = read_version_info()
 
         assert first == second
         assert call_count[0] == 1
@@ -6930,13 +6930,13 @@ class TestBackupRestore:
 
         from media_preview_generator.web import webhooks
 
-        monkeypatch.setattr(webhooks, "_webhook_history", deque(maxlen=webhooks._HISTORY_MAX))
-        webhooks._add_history_entry(source="sonarr", event_type="Download", title="Kept", status="queued")
+        monkeypatch.setattr(webhooks, "webhook_history", deque(maxlen=webhooks._HISTORY_MAX))
+        webhooks.add_history_entry(source="sonarr", event_type="Download", title="Kept", status="queued")
         live = str(webhooks._history_file_path())
         backup = "webhook_history.json.20260101-100000.bak"
         with open(live) as src, open(os.path.join(os.path.dirname(live), backup), "w") as dst:
             dst.write(src.read())
-        webhooks._add_history_entry(source="sonarr", event_type="Download", title="Oops", status="queued")
+        webhooks.add_history_entry(source="sonarr", event_type="Download", title="Oops", status="queued")
 
         resp = client.post(
             "/api/settings/backups/restore",
@@ -6947,7 +6947,7 @@ class TestBackupRestore:
         assert resp.status_code == 200, resp.get_json()
         events = client.get("/api/webhooks/history", headers=_api_headers()).get_json()["events"]
         assert [e["title"] for e in events] == ["Kept"]
-        webhooks._add_history_entry(source="sonarr", event_type="Download", title="Next", status="queued")
+        webhooks.add_history_entry(source="sonarr", event_type="Download", title="Next", status="queued")
         with open(live) as f:
             assert [e["title"] for e in json.load(f)] == ["Kept", "Next"]
 
@@ -6981,7 +6981,7 @@ class TestBackupRestore:
         save of its server meanwhile drops the helper's address and key for good."""
         from media_preview_generator.markers.publishers.plex_remote import node_refusal
         from media_preview_generator.markers.settings import load_server
-        from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, run_migrations
+        from media_preview_generator.upgrade import CURRENT_SCHEMA_VERSION, run_migrations
         from media_preview_generator.web.settings_manager import SettingsManager, get_settings_manager
 
         sm = get_settings_manager()
@@ -6993,7 +6993,7 @@ class TestBackupRestore:
             json={"file": "settings.json", "backup": backup},
         )
         assert resp.status_code == 200, resp.get_json()
-        assert sm.get("_schema_version") == _CURRENT_SCHEMA_VERSION
+        assert sm.get("_schema_version") == CURRENT_SCHEMA_VERSION
         assert node_refusal(load_server(sm.get("media_servers")[0]["markers"], "plex")) is None
 
         stored = client.get("/api/servers/s1", headers=_api_headers()).get_json()
@@ -7208,7 +7208,7 @@ class TestBackupRestore:
     def test_a_backup_a_newer_version_saved_is_refused_and_nothing_changes(self, client):
         """Put back, its next save would drop the fields this version doesn't know and the next start would refuse
         the file; the live settings must stay as they were."""
-        from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
+        from media_preview_generator.upgrade import CURRENT_SCHEMA_VERSION
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
@@ -7218,7 +7218,7 @@ class TestBackupRestore:
             before = f.read()
         backup = "settings.json.20261101-100000.bak"
         with open(os.path.join(sm.config_dir, backup), "w") as f:
-            json.dump({"_schema_version": _CURRENT_SCHEMA_VERSION + 1, "log_retention_count": 3, "future": 1}, f)
+            json.dump({"_schema_version": CURRENT_SCHEMA_VERSION + 1, "log_retention_count": 3, "future": 1}, f)
 
         resp = client.post(
             "/api/settings/backups/restore",
@@ -7280,7 +7280,7 @@ class TestBackupRestore:
         [
             pytest.param({"_env_migrated": True}, id="an-installs-first-backup"),
             pytest.param({}, id="empty"),
-            pytest.param({"setup_complete": False, "_schema_version": _CURRENT_SCHEMA_VERSION}, id="setup-unfinished"),
+            pytest.param({"setup_complete": False, "_schema_version": CURRENT_SCHEMA_VERSION}, id="setup-unfinished"),
         ],
     )
     def test_a_settings_restore_never_starts_setup_again(self, client, contents):
@@ -7434,7 +7434,7 @@ class TestBackupRestore:
         job = jm.create_job(library_name="Movies", config={})
         started: list[str] = []
         told: list[bool] = []
-        monkeypatch.setattr(job_runner, "_start_job_async", lambda job_id, cfg=None: started.append(job_id))
+        monkeypatch.setattr(job_runner, "start_job_async", lambda job_id, cfg=None: started.append(job_id))
         monkeypatch.setattr(jm, "emit_processing_paused_changed", told.append)
 
         resp = client.post(
@@ -7502,7 +7502,7 @@ class TestBackupRestore:
             json.dump(restored, f)
         job = get_job_manager().create_job(library_name="Movies", config={})
         started: list[str] = []
-        monkeypatch.setattr(job_runner, "_start_job_async", lambda job_id, cfg=None: started.append(job_id))
+        monkeypatch.setattr(job_runner, "start_job_async", lambda job_id, cfg=None: started.append(job_id))
 
         resp = client.post(
             "/api/settings/backups/restore", headers=_api_headers(), json={"file": "settings.json", "backup": backup}
@@ -7613,8 +7613,8 @@ class TestBackupRestore:
 
         from media_preview_generator.web import webhooks
 
-        monkeypatch.setattr(webhooks, "_webhook_history", deque(maxlen=webhooks._HISTORY_MAX))
-        webhooks._add_history_entry(source="sonarr", event_type="Download", title="Kept", status="queued")
+        monkeypatch.setattr(webhooks, "webhook_history", deque(maxlen=webhooks._HISTORY_MAX))
+        webhooks.add_history_entry(source="sonarr", event_type="Download", title="Kept", status="queued")
         live = str(webhooks._history_file_path())
         with open(live) as f:
             before = f.read()
@@ -7680,7 +7680,7 @@ class TestFullScanFilterAPI:
         manager = get_schedule_manager()
         old_schedule = manager.create_schedule(name="Original", cron_expression="0 3 * * *", enabled=False)
         before = manager.get_all_schedules()
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as start:
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async") as start:
             if endpoint == "schedule_update":
                 response = client.put(
                     f"/api/schedules/{old_schedule['id']}", headers=_api_headers(), json={"config": config}
@@ -7699,7 +7699,7 @@ class TestFullScanFilterAPI:
 
     def test_valid_filter_config_roundtrips_job_overrides_and_schedule_edits(self, client) -> None:
         filters = {"added_filter": "last_days", "added_last_days": 30, "latest_seasons": 2, "movie_year_from": 2020}
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as start:
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async") as start:
             response = client.post("/api/jobs", headers=_api_headers(), json={"config": filters})
         assert response.status_code == 201, response.get_json()
         stored = response.get_json()["config"]
@@ -7971,7 +7971,7 @@ class TestLegacyWorkerScalingWithMembers:
             ],
         ]
         with (
-            patch("media_preview_generator.web.routes.api_jobs._get_shared_worker_pool", return_value=pool),
+            patch("media_preview_generator.web.routes.api_jobs.get_shared_worker_pool", return_value=pool),
             patch("media_preview_generator.web.routes.api_worker_groups.reconcile_group_settings", return_value=None),
         ):
             response = client.post(
@@ -8195,7 +8195,7 @@ class TestCreateJobLibraryPairs:
         self._two_plex_servers()
         started = []
         with patch(
-            "media_preview_generator.web.routes.api_jobs._start_job_async",
+            "media_preview_generator.web.routes.api_jobs.start_job_async",
             side_effect=lambda job_id, overrides: started.append(overrides),
         ):
             resp = client.post(
@@ -8228,7 +8228,7 @@ class TestCreateJobLibraryPairs:
         self._two_plex_servers()
         started = []
         with patch(
-            "media_preview_generator.web.routes.api_jobs._start_job_async",
+            "media_preview_generator.web.routes.api_jobs.start_job_async",
             side_effect=lambda job_id, overrides: started.append(overrides),
         ):
             resp = client.post(
@@ -8253,7 +8253,7 @@ class TestCreateJobLibraryPairs:
         assert resp.status_code == 400
 
     def test_flat_library_ids_still_work(self, client):
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as start:
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async") as start:
             resp = client.post("/api/jobs", headers=_api_headers(), json={"library_ids": ["3"]})
         assert resp.status_code == 201
         assert start.call_args[0][1]["selected_library_ids"] == ["3"]

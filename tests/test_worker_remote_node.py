@@ -130,7 +130,7 @@ class TestPreviewOnANode:
         worker = _node_gpu_worker()
         tracker = MagicMock()
         with (
-            patch("media_preview_generator.jobs.worker._notify_file_result") as persisted,
+            patch("media_preview_generator.jobs.worker.notify_file_result") as persisted,
             patch("media_preview_generator.jobs.worker.get_gpu_fallback_tracker", return_value=tracker),
         ):
             _run_preview(worker, process)
@@ -155,7 +155,7 @@ class TestPreviewOnANode:
 class TestCustomKindOnANode:
     @staticmethod
     def _run(worker: Worker, process_fn) -> None:
-        with patch("media_preview_generator.jobs.worker._notify_file_result") as persisted:
+        with patch("media_preview_generator.jobs.worker.notify_file_result") as persisted:
             worker.assign_task(
                 ProcessableItem(canonical_path="/m/t.mkv", server_id="s1", title="t"),
                 MagicMock(cpu_threads=0),

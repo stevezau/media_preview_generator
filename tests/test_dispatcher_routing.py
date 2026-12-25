@@ -500,8 +500,8 @@ class TestPreviewsJob:
             with (
                 patch(PROCESS, side_effect=pcp),
                 patch(MEDIAINFO) as mediainfo,
-                patch("media_preview_generator.processing.generator._notify_file_result"),
-                patch("media_preview_generator.jobs.worker._notify_file_result"),
+                patch("media_preview_generator.jobs.file_results.notify_file_result"),
+                patch("media_preview_generator.jobs.worker.notify_file_result"),
                 patch("media_preview_generator.web.jobs.get_job_manager"),
             ):
                 mediainfo.parse.side_effect = lambda path, **_kw: _media_info("AV1" if path in labelled else "HEVC")
@@ -821,8 +821,8 @@ class TestSiblingMount:
             with (
                 patch(PROCESS, side_effect=pcp),
                 patch(MEDIAINFO) as mediainfo,
-                patch("media_preview_generator.processing.generator._notify_file_result"),
-                patch("media_preview_generator.jobs.worker._notify_file_result"),
+                patch("media_preview_generator.jobs.file_results.notify_file_result"),
+                patch("media_preview_generator.jobs.worker.notify_file_result"),
                 patch("media_preview_generator.web.jobs.get_job_manager"),
             ):
                 mediainfo.parse.return_value = _media_info("AV1")

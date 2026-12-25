@@ -21,11 +21,11 @@ from ...servers.base import ItemLookupError
 from ...utils import log_failure
 from ..auth import api_token_required
 from . import api
-from ._helpers import MEDIA_ROOT, PATH_NOT_IN_LIBRARY, _safe_resolve_within, limiter, read_json_object
+from ._helpers import MEDIA_ROOT, PATH_NOT_IN_LIBRARY, limiter, read_json_object, safe_resolve_within
 from ._paths import clean_absolute_path, library_roots, path_under_roots
 from ._request import int_arg
-from .api_bif import _get_plex_config_folder
-from .api_markers import _library_file, _registry, _without_secrets
+from .api_bif import get_plex_config_folder
+from .api_markers import library_file, server_registry, without_secrets
 
 MAX_STATUS_PATHS = 30
 MAX_SHOW_FOLDERS = 10
@@ -71,7 +71,7 @@ def _status_of(path: str, registry: Any, store: Any, plex_config_folder: str) ->
     from ...inspector.statuses import file_kind, markers_state, quality_from_name
     from ...markers.ownership import owning_servers
 
-    safe = _library_file(path, registry)
+    safe = library_file(path, registry)
     if safe is None:
         return {"in_library": False}
     owners = owning_servers(safe, registry)
@@ -108,9 +108,9 @@ def inspector_status() -> Any:
     paths, refused = _json_paths(MAX_STATUS_PATHS)
     if refused is not None:
         return refused
-    registry = _registry(timeout_s=_SERVER_TIMEOUT_S)
+    registry = server_registry(timeout_s=_SERVER_TIMEOUT_S)
     store = get_marker_store()
-    plex_config_folder = _get_plex_config_folder()
+    plex_config_folder = get_plex_config_folder()
     futures = {
         p: _STATUS_POOL.submit(_status_of, p, registry, store, plex_config_folder) for p in cast(list[str], paths)
     }
@@ -126,7 +126,7 @@ def inspector_status() -> Any:
         except Exception as exc:
             log_failure("WARNING", "Inspector status for a search row failed", exc)
             items[path] = {"in_library": True, "error": "Couldn't check this file"}
-    return jsonify({"items": _without_secrets(items, registry)})
+    return jsonify({"items": without_secrets(items, registry)})
 
 
 @api.route("/inspector/show", methods=["POST"])
@@ -147,11 +147,11 @@ def inspector_show():
     paths, refused = _json_paths(MAX_SHOW_FOLDERS)
     if refused is not None:
         return refused
-    roots = library_roots(_registry())
+    roots = library_roots(server_registry())
     folders = []
     for raw in paths:
         safe = path_under_roots(raw, roots)
-        if safe is not None and os.path.isdir(safe) and _safe_resolve_within(safe, MEDIA_ROOT) is not None:
+        if safe is not None and os.path.isdir(safe) and safe_resolve_within(safe, MEDIA_ROOT) is not None:
             folders.append(safe)
     if not folders:
         return jsonify({"error": "None of those folders are in a server library."}), 400
@@ -161,7 +161,7 @@ def inspector_show():
 def _path_in_media_root(path: object) -> str | None:
     """The caller's path, normalised, when it is absolute and inside the media root; None for anything else."""
     cleaned = clean_absolute_path(path)
-    if cleaned is None or _safe_resolve_within(cleaned, MEDIA_ROOT) is None:
+    if cleaned is None or safe_resolve_within(cleaned, MEDIA_ROOT) is None:
         return None
     return cleaned
 
@@ -249,7 +249,7 @@ def inspector_file() -> Any:
     path = _path_in_media_root(request.args.get("path"))
     if path is None:
         return jsonify({"error": "Give the file's full path inside the media folder"}), 400
-    registry = _registry(timeout_s=_SERVER_TIMEOUT_S)
+    registry = server_registry(timeout_s=_SERVER_TIMEOUT_S)
     store = get_marker_store()
     rec = store.get_file(path)
     in_library = path_under_roots(path, library_roots(registry)) is not None
@@ -280,7 +280,7 @@ def inspector_file() -> Any:
     owners = owning_servers(path, registry)
     if only_in_photo_libraries([m for _cfg, _server, matches in owners for m in matches], [o[0] for o in owners]):
         payload["kind"] = "clip"
-    previews = file_previews(path, owners, plex_config_folder=_get_plex_config_folder())
+    previews = file_previews(path, owners, plex_config_folder=get_plex_config_folder())
     payload["previews"] = previews
     payload["loudness"] = file_loudness(path, owners, previews)
     payload["voice"] = file_voice(path, owners, previews)
@@ -292,7 +292,7 @@ def inspector_file() -> Any:
         if not payload["duration_ms"] and chosen["interval_ms"]:
             payload["duration_ms"] = chosen["frame_count"] * chosen["interval_ms"]
         payload["preview"] = chosen
-    return jsonify(_without_secrets(payload, registry))
+    return jsonify(without_secrets(payload, registry))
 
 
 @api.route("/inspector/delete-preview", methods=["POST"])
@@ -312,14 +312,14 @@ def inspector_delete_preview() -> Any:
     from ...output.delete_preview import delete_file_previews
 
     data = read_json_object()
-    registry = _registry(timeout_s=_SERVER_TIMEOUT_S)
-    path = _library_file(data.get("path"), registry)
+    registry = server_registry(timeout_s=_SERVER_TIMEOUT_S)
+    path = library_file(data.get("path"), registry)
     if path is None:
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
     if active_job_for(path) is not None:
         return jsonify({"error": "A job is working on this file. Try again when it finishes."}), 409
-    results = delete_file_previews(path, owning_servers(path, registry), plex_config_folder=_get_plex_config_folder())
-    return jsonify(_without_secrets({"results": results}, registry))
+    results = delete_file_previews(path, owning_servers(path, registry), plex_config_folder=get_plex_config_folder())
+    return jsonify(without_secrets({"results": results}, registry))
 
 
 def _knows(path: str, registry: Any) -> bool:
@@ -400,8 +400,8 @@ def inspector_frames():
     )
     from ...utils import VIDEO_EXTENSIONS
 
-    registry = _registry(timeout_s=_SERVER_TIMEOUT_S)
-    safe = _library_file(request.args.get("path"), registry)
+    registry = server_registry(timeout_s=_SERVER_TIMEOUT_S)
+    safe = library_file(request.args.get("path"), registry)
     if safe is None or os.path.splitext(safe)[1].lower() not in VIDEO_EXTENSIONS:
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
     start_ms = int_arg("start_ms", 0)

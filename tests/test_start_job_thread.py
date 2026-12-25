@@ -11,10 +11,10 @@ from media_preview_generator.jobs import admission
 from media_preview_generator.loudness.job import LOUDNESS_KIND
 from media_preview_generator.markers.job_runner import start_intro_credits_job_async
 from media_preview_generator.web.jobs import JobStatus, get_job_manager
-from media_preview_generator.web.routes.job_runner import _start_job_async
+from media_preview_generator.web.routes.job_runner import start_job_async
 
 STARTS = {
-    "previews": ("previews", _start_job_async),
+    "previews": ("previews", start_job_async),
     "intro_credits": ("intro_credits", start_intro_credits_job_async),
     "loudness": ("loudness", lambda job_id: start_kind_job_async(job_id, LOUDNESS_KIND)),
 }

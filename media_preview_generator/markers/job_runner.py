@@ -21,11 +21,12 @@ from ..job_kinds import JOB_KIND_INTRO_CREDITS
 from ..jobs.admission import start_job_thread
 from ..jobs.checkpoints import checkpoint_items, read_checkpoint
 from ..jobs.dispatcher import get_or_create_dispatcher
+from ..jobs.file_results import set_file_result_callback
 from ..jobs.group_runtime import admission_options, runtime_capacity, wait_for_capacity
-from ..jobs.orchestrator import _build_multi_server_registry
+from ..jobs.orchestrator import build_multi_server_registry
 from ..jobs.parking import JobParked, park_if_unavailable
 from ..jobs.worker import JOB_LOG_SKIP, is_job_thread_for, job_thread, register_job_thread, unregister_job_thread
-from ..processing.generator import clear_failures, failure_scope, set_file_result_callback
+from ..processing.generator import clear_failures, failure_scope
 from ..processing.retry_queue import retry_policy, scaled_backoff_delay
 from ..processing.types import ProcessableItem
 from ..results_versions.registry import REDO_MARKER
@@ -44,12 +45,12 @@ from ..web.jobs import (
     wait_for_job_log,
 )
 from ..web.routes.job_runner import (
-    _build_selected_gpus,
-    _format_eta,
-    _is_force_fire_now_set,
-    _retry_job_label,
+    build_selected_gpus,
     fit_pool_to_settings,
+    format_eta,
+    is_force_fire_now_set,
     restart_if_resume_was_missed,
+    retry_job_label,
 )
 from ..web.settings_manager import get_settings_manager
 from . import share
@@ -500,7 +501,7 @@ def _later_job_name(prefix: str, job, paths: list[str]) -> str:
         The later job's name: a trailing "N files" of the followed job's name becomes this job's own count.
     """
     followed = (job.library_name or "Intro & Credits").removeprefix("Retry: ").removeprefix("Verify: ")
-    return prefix + _retry_job_label(followed, paths).removeprefix("Retry: ")
+    return prefix + retry_job_label(followed, paths).removeprefix("Retry: ")
 
 
 def _sent_paths(files: set[str], sender_paths: dict[str, str]) -> list[str]:
@@ -727,7 +728,7 @@ def wait_for_retry_time(
         if cancel_check():
             return False
         # The chain head's "Retry now" (POST /api/jobs/<head>/retry-now) flags this retry, as for preview retries.
-        if _is_force_fire_now_set(jm, job_id):
+        if is_force_fire_now_set(jm, job_id):
             jm.add_log(job_id, "INFO - Retry started now, as you asked")
             break
         paused = get_settings_manager().processing_paused
@@ -784,7 +785,7 @@ def build_items(
         empty for a listing.
     """
     from ..jobs import orchestrator
-    from ..plex_client import _expand_directory_to_media_files
+    from ..plex_client import expand_directory_to_media_files
 
     warnings: list[str] = []
     items: list[ProcessableItem] = []
@@ -798,10 +799,10 @@ def build_items(
         hints = job_config.get("webhook_item_id_hints") or {}
         pin = server_pin(job_config)
         by_path: dict[str, ProcessableItem] = {}
-        for raw in _expand_directory_to_media_files(file_paths, mappings, cancel_check=cancel_check):
-            canonical, _owners = orchestrator._resolve_webhook_path_to_canonical(raw, configs, log_resolution=False)
+        for raw in expand_directory_to_media_files(file_paths, mappings, cancel_check=cancel_check):
+            canonical, _owners = orchestrator.resolve_webhook_path_to_canonical(raw, configs, log_resolution=False)
             # More than one form when servers see the file under different local paths.
-            forms = orchestrator._webhook_path_forms(raw, canonical, configs, hints.get(raw) or {}, pin)
+            forms = orchestrator.webhook_path_forms(raw, canonical, configs, hints.get(raw) or {}, pin)
             for index, (form, sender_hints) in enumerate(forms):
                 known = by_path.get(form)
                 if known is not None:
@@ -862,7 +863,7 @@ def build_items(
             f"Skipped server {sid}: {sid} is no longer configured" for sid in requested if sid not in known_ids
         )
         filters = ScanFilters.from_config(SimpleNamespace(**pick_filter_config(job_config)))
-        pairs, errors = orchestrator._enumerate_items_for_servers(
+        pairs, errors = orchestrator.enumerate_items_for_servers(
             candidates,
             enumerate_one=lambda processor, cfg: processor.list_canonical_paths(
                 cfg,
@@ -1240,7 +1241,7 @@ def worker_cards(jm) -> Callable[[list], None]:
                     current_title=w.get("current_title", ""),
                     progress_percent=w.get("progress_percent", 0),
                     speed=w.get("speed", "0.0x"),
-                    eta=_format_eta(float(remaining)) if isinstance(remaining, int | float) and remaining > 0 else "",
+                    eta=format_eta(float(remaining)) if isinstance(remaining, int | float) and remaining > 0 else "",
                     ffmpeg_started=bool(w.get("ffmpeg_started", False)),
                     current_phase=w.get("current_phase", "") or "",
                     chapter_progress=w.get("chapter_progress"),
@@ -1750,7 +1751,7 @@ def _start_dispatcher(jm, settings, job_id: str, config, state: _PassState, ctx:
     Returns:
         The dispatcher.
     """
-    selected_gpus = _build_selected_gpus(settings)
+    selected_gpus = build_selected_gpus(settings)
     dispatcher = state.dispatcher = get_or_create_dispatcher(config, selected_gpus)
     _start_decode_checks(ctx, config, selected_gpus)
     # The running job's pool for the per-job worker routes, as the preview runner registers it; complete_job
@@ -1814,7 +1815,7 @@ def _run_job(
     config = load_config()
     # A job following a pinned preview job (and its retries and checks) publishes where the previews did.
     config.server_id_filter = server_pin(cfg)
-    registry = _build_multi_server_registry()
+    registry = build_multi_server_registry()
     if registry is None:
         jm.complete_job(job_id, error="Couldn't load the media servers configuration")
         return

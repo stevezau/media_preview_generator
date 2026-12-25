@@ -266,7 +266,7 @@ class TestWebhookSecret:
     def test_one_stored_with_a_space_is_not_rotated_by_the_page_resending_it(self, save):
         get_settings_manager().set("webhook_secret", " padded-secret ")
 
-        with patch.object(api_settings, "_reregister_plex_webhooks_after_secret_rotation") as rotate:
+        with patch.object(api_settings, "reregister_plex_webhooks_after_secret_rotation") as rotate:
             assert save(webhook_secret=" padded-secret ").status_code == 200
 
         rotate.assert_not_called()

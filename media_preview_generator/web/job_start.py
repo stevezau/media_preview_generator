@@ -1,6 +1,6 @@
 """Starting a job that was just created, so one that can't start doesn't sit Pending.
 
-Only for new jobs: resume and restart call ``_start_job_async`` themselves and rely on it raising, to keep a queued job
+Only for new jobs: resume and restart call ``start_job_async`` themselves and rely on it raising, to keep a queued job
 Pending and try it again.
 """
 
@@ -37,9 +37,9 @@ def start_new_job(job_id: str, config: dict[str, Any]) -> bool:
     Returns:
         True when the job was handed to its runner.
     """
-    from .routes import _start_job_async
+    from .routes import start_job_async
 
     with failed_unless_started(job_id):
-        _start_job_async(job_id, config)
+        start_job_async(job_id, config)
         return True
     return False

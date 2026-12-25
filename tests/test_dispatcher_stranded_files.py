@@ -37,8 +37,8 @@ def _run(handlers: KindHandlers | None):
     rows = MagicMock()
     try:
         with (
-            patch("media_preview_generator.processing.generator._notify_file_result", rows),
-            patch("media_preview_generator.jobs.worker._notify_file_result", rows),
+            patch("media_preview_generator.jobs.file_results.notify_file_result", rows),
+            patch("media_preview_generator.jobs.worker.notify_file_result", rows),
             patch("media_preview_generator.web.jobs.get_job_manager"),
             patch(PCP, side_effect=_needs_generation),
         ):

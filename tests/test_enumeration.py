@@ -25,7 +25,7 @@ class TestScanDevDri:
         for name in ("renderD129", "card0", "renderD128", "by-path"):
             (dev_dri / name).touch()
 
-        assert enumeration._scan_dev_dri_render_devices() == [
+        assert enumeration.scan_dev_dri_render_devices() == [
             str(dev_dri / "renderD128"),
             str(dev_dri / "renderD129"),
         ]
@@ -35,10 +35,10 @@ class TestScanDevDri:
         (dev_dri / "renderD128").touch()
         monkeypatch.setattr(enumeration.os, "access", lambda *_: False)
 
-        assert enumeration._scan_dev_dri_render_devices() == [str(dev_dri / "renderD128")]
+        assert enumeration.scan_dev_dri_render_devices() == [str(dev_dri / "renderD128")]
 
     def test_is_empty_without_the_folder(self, dev_dri):
-        assert enumeration._scan_dev_dri_render_devices() == []
+        assert enumeration.scan_dev_dri_render_devices() == []
 
 
 class TestVendorOfAnUnknownDriver:
@@ -49,11 +49,11 @@ class TestVendorOfAnUnknownDriver:
     )
     def test_nvidia_smi_is_believed_only_under_wsl2(self, monkeypatch, wsl2, smi, vendor):
         # WSL2 has no PCI bus for lspci to read; anywhere else an unidentified card beside an NVIDIA one isn't NVIDIA.
-        monkeypatch.setattr(enumeration, "_detect_gpu_type_from_lspci", lambda: "UNKNOWN")
-        monkeypatch.setattr(enumeration, "_is_wsl2", lambda: wsl2)
-        monkeypatch.setattr(enumeration, "_detect_nvidia_via_nvidia_smi", lambda: smi)
+        monkeypatch.setattr(enumeration, "detect_gpu_type_from_lspci", lambda: "UNKNOWN")
+        monkeypatch.setattr(enumeration, "is_wsl2", lambda: wsl2)
+        monkeypatch.setattr(enumeration, "detect_nvidia_via_nvidia_smi", lambda: smi)
 
-        assert enumeration._get_gpu_vendor_from_driver("mystery") == vendor
+        assert enumeration.get_gpu_vendor_from_driver("mystery") == vendor
 
 
 class TestCudaNumbersCardsAsNvidiaSmiDoes:
@@ -84,7 +84,7 @@ class TestNvidiaSmiThatFails:
     def control_node(self, tmp_path, monkeypatch):
         node = tmp_path / "nvidiactl"
         node.touch()
-        monkeypatch.setattr(enumeration, "_NVIDIA_CONTROL_NODE", str(node))
+        monkeypatch.setattr(enumeration, "NVIDIA_CONTROL_NODE", str(node))
         return node
 
     @staticmethod
@@ -111,7 +111,7 @@ class TestNvidiaSmiThatFails:
 
         monkeypatch.setattr(bounded_process, "run_bounded", smi)
 
-        assert enumeration._enumerate_nvidia_gpus_via_smi() == []
+        assert enumeration.enumerate_nvidia_gpus_via_smi() == []
         (warning,) = self._warnings(loguru_caplog)
         assert said in warning
 
@@ -121,7 +121,7 @@ class TestNvidiaSmiThatFails:
             bounded_process, "run_bounded", lambda *a, **k: subprocess.CompletedProcess([], 9, "no devices", "")
         )
 
-        assert enumeration._enumerate_nvidia_gpus_via_smi() == []
+        assert enumeration.enumerate_nvidia_gpus_via_smi() == []
         assert self._warnings(loguru_caplog) == []
 
 
@@ -136,5 +136,5 @@ def test_a_card_that_cannot_be_read_does_not_hide_the_others(monkeypatch, loguru
     monkeypatch.setattr(enumeration.os, "listdir", lambda _: ["card0", "card1"])
     monkeypatch.setattr(enumeration, "_drm_card", one_card)
 
-    assert enumeration._get_gpu_devices() == [("card1", "/dev/dri/renderD129", "i915")]
+    assert enumeration.get_gpu_devices() == [("card1", "/dev/dri/renderD129", "i915")]
     assert any(r.levelname == "WARNING" and "card0" in r.getMessage() for r in loguru_caplog.records)

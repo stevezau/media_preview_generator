@@ -68,7 +68,7 @@ def get_path_mapping_pairs(plex_mapping: str, local_mapping: str) -> list[tuple[
 # -----------------------------------------------------------------------------
 
 
-def _normalize_prefix(p: str) -> str:
+def normalize_prefix(p: str) -> str:
     """Return path with forward slashes and no trailing slash (``/`` stays ``/``), for prefix matching.
 
     Also Unicode-NFC-normalises the path. Filesystems on Linux store
@@ -172,7 +172,7 @@ def _path_matches_prefix(path: str, prefix: str) -> bool:
     differing only in Unicode normal form (HFS+ NFD vs Linux/typed NFC)
     still match. A prefix of ``/`` matches every absolute path.
     """
-    norm = _normalize_prefix(prefix)
+    norm = normalize_prefix(prefix)
     if not norm:
         return False
     path = unicodedata.normalize("NFC", (path or "").strip().replace("\\", "/"))
@@ -206,7 +206,7 @@ def swap_prefix(path: str, from_prefix: str, to_prefix: str) -> str | None:
     if not _path_matches_prefix(path, from_prefix):
         return None
     base = to_prefix.replace("\\", "/").rstrip("/")
-    rest = path_after_prefix(path.strip().replace("\\", "/"), _normalize_prefix(from_prefix)).lstrip("/")
+    rest = path_after_prefix(path.strip().replace("\\", "/"), normalize_prefix(from_prefix)).lstrip("/")
     return f"{base}/{rest}" if rest else (base or "/")
 
 
@@ -275,7 +275,7 @@ def is_path_excluded(
                 )
                 continue
         else:
-            prefix = _normalize_prefix(normalise_server_path(value))
+            prefix = normalize_prefix(normalise_server_path(value))
             if prefix != "/" and _path_matches_prefix(path, prefix):
                 return True
     return False

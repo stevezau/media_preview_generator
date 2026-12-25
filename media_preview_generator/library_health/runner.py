@@ -510,7 +510,7 @@ def start_files_job(
     """
     from ..web.job_start import failed_unless_started
     from ..web.jobs import PRIORITY_LOW, get_job_manager
-    from ..web.routes.job_runner import _start_job_async
+    from ..web.routes.job_runner import start_job_async
 
     jobs: list[dict[str, str]] = []
     for path, item_id in dict.fromkeys(files):
@@ -540,7 +540,7 @@ def start_files_job(
             server_type=cfg.type.value,
         )
         with failed_unless_started(job.id):
-            _start_job_async(job.id, config)
+            start_job_async(job.id, config)
 
 
 def catch_up_in_progress(cfg: ServerConfig, library_id: str) -> bool:

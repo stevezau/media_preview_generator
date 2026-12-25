@@ -48,7 +48,7 @@ def client(shared_flask_app):
 def started():
     """Every ``(job id, overrides)`` the scan and manual routes start, without starting a thread."""
     calls: list[tuple] = []
-    with patch.object(api_jobs, "_start_job_async", side_effect=lambda *args: calls.append(args)):
+    with patch.object(api_jobs, "start_job_async", side_effect=lambda *args: calls.append(args)):
         yield calls
 
 
@@ -83,7 +83,7 @@ def test_a_new_job_that_cant_be_started_is_failed_with_the_reason(client, path, 
         manager.complete_job(finished.id)
         path = path.format(finished=finished.id)
 
-    with patch.object(api_jobs, "_start_job_async", side_effect=RuntimeError("can't start new thread")):
+    with patch.object(api_jobs, "start_job_async", side_effect=RuntimeError("can't start new thread")):
         response = client.post(path, json=body)
 
     assert response.status_code == 201

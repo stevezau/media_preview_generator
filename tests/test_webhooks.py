@@ -384,7 +384,7 @@ def test_custom_webhook_appears_in_history(authed_client):
     events = resp.get_json()["events"]
     custom_events = [e for e in events if e["source"] == "custom"]
     # Pin to exactly one — `>= 1` would let a double-record regression
-    # (e.g. handler accidentally calling _add_history_entry twice) pass
+    # (e.g. handler accidentally calling add_history_entry twice) pass
     # silently.
     assert len(custom_events) == 1, (
         f"expected exactly one custom history row, got {len(custom_events)}: {custom_events!r}"
@@ -755,7 +755,7 @@ def test_schedule_webhook_job_dedupes_within_ttl(webhook_mocks, app):
     assert result is False
     webhook_mocks.timer.assert_not_called()
     assert wh._pending_batches.get(wh._debounce_key("sonarr")) is None
-    assert any(e.get("source") == "sonarr" and e.get("status") == "deduped" for e in wh._webhook_history)
+    assert any(e.get("source") == "sonarr" and e.get("status") == "deduped" for e in wh.webhook_history)
 
 
 def test_schedule_webhook_job_allows_dispatch_after_ttl(webhook_mocks, app):
@@ -906,11 +906,11 @@ def test_webhooks_page_redirects_to_automation(authed_client):
 # ---------------------------------------------------------------------------
 # create_vendor_webhook_job — direct unit tests for the vendor → Job bridge.
 # Covers regenerate flag propagation, hint shape, dedup, and the override
-# kwargs that flow into _start_job_async.
+# kwargs that flow into start_job_async.
 # ---------------------------------------------------------------------------
 
 
-@patch("media_preview_generator.web.routes._start_job_async")
+@patch("media_preview_generator.web.routes.start_job_async")
 def test_create_vendor_webhook_job_regenerate_propagates_force_generate(mock_start, app):
     """``regenerate=True`` must surface as ``force_generate=True`` in the
     overrides handed to the job runner — that's what flips
@@ -928,7 +928,7 @@ def test_create_vendor_webhook_job_regenerate_propagates_force_generate(mock_sta
             regenerate=True,
         )
         assert job_id is not None
-        assert wh._fire_pending_batch_now(wh.find_pending_batch_key_for_job(job_id))
+        assert wh.fire_pending_batch_now(wh.find_pending_batch_key_for_job(job_id))
 
     assert job_id, "job should have been created"
     assert mock_start.call_count == 1
@@ -943,7 +943,7 @@ def test_create_vendor_webhook_job_regenerate_propagates_force_generate(mock_sta
     assert overrides.get("webhook_item_id_hints") == {"/data/movies/Foo.mkv": {"plex-1": "12345"}}
 
 
-@patch("media_preview_generator.web.routes._start_job_async")
+@patch("media_preview_generator.web.routes.start_job_async")
 def test_starting_a_waiting_webhook_job_only_drops_its_wait_keys(mock_start, app):
     """Another thread may write a config key (a pause reason) while the job waits; starting it must keep it."""
     import media_preview_generator.web.webhooks as wh
@@ -961,7 +961,7 @@ def test_starting_a_waiting_webhook_job_only_drops_its_wait_keys(mock_start, app
     assert not {"webhook_debounce_pending", "webhook_fire_at", "webhook_delay_mode"} & set(started)
 
 
-@patch("media_preview_generator.web.routes._start_job_async")
+@patch("media_preview_generator.web.routes.start_job_async")
 def test_create_vendor_webhook_job_dedupes_within_ttl(mock_start, app):
     """Same ``(source, server_id, path)`` within TTL → second call returns
     ``None`` and creates no job. Plex repeats ``library.new`` after
@@ -976,7 +976,7 @@ def test_create_vendor_webhook_job_dedupes_within_ttl(mock_start, app):
             server_id="plex-1",
         )
         assert first is not None
-        assert wh._fire_pending_batch_now(wh.find_pending_batch_key_for_job(first))
+        assert wh.fire_pending_batch_now(wh.find_pending_batch_key_for_job(first))
         second = wh.create_vendor_webhook_job(
             source="plex",
             canonical_path="/data/x.mkv",
@@ -989,7 +989,7 @@ def test_create_vendor_webhook_job_dedupes_within_ttl(mock_start, app):
     assert mock_start.call_count == 1, "only the first call creates a job"
 
 
-@patch("media_preview_generator.web.routes._start_job_async")
+@patch("media_preview_generator.web.routes.start_job_async")
 def test_create_vendor_webhook_job_does_NOT_dedup_across_sources(mock_start, app):
     """Plex's ``library.new`` and Sonarr's import webhook for the same
     file are different events — they MUST produce separate Jobs.
@@ -1008,14 +1008,14 @@ def test_create_vendor_webhook_job_does_NOT_dedup_across_sources(mock_start, app
             server_id="plex-1",
         )
         assert plex_job is not None
-        assert wh._fire_pending_batch_now(wh.find_pending_batch_key_for_job(plex_job))
+        assert wh.fire_pending_batch_now(wh.find_pending_batch_key_for_job(plex_job))
         sonarr_job = wh.create_vendor_webhook_job(
             source="sonarr",
             canonical_path="/data/x.mkv",
             server_id=None,
         )
         assert sonarr_job is not None
-        assert wh._fire_pending_batch_now(wh.find_pending_batch_key_for_job(sonarr_job))
+        assert wh.fire_pending_batch_now(wh.find_pending_batch_key_for_job(sonarr_job))
 
     assert plex_job is not None
     assert sonarr_job is not None
@@ -1039,7 +1039,7 @@ def test_create_vendor_webhook_job_does_NOT_dedup_across_sources(mock_start, app
 # ---------------------------------------------------------------------------
 
 
-@patch("media_preview_generator.web.routes._start_job_async")
+@patch("media_preview_generator.web.routes.start_job_async")
 def test_create_vendor_webhook_job_uses_clean_title_when_title_omitted(mock_start, app):
     """Without a payload title (the usual Plex/Emby/Jellyfin case) the Job row shows the cleaned basename, as
     Sonarr/Radarr rows do, not the raw filename."""
@@ -1061,7 +1061,7 @@ def test_create_vendor_webhook_job_uses_clean_title_when_title_omitted(mock_star
     )
 
 
-@patch("media_preview_generator.web.routes._start_job_async")
+@patch("media_preview_generator.web.routes.start_job_async")
 def test_create_vendor_webhook_job_uses_clean_title_for_movie_basename(mock_start, app):
     """Movie filename → "Title (Year)" format. Mirror test for the
     non-episode branch of _clean_title_from_basename so a regression
@@ -1083,7 +1083,7 @@ def test_create_vendor_webhook_job_uses_clean_title_for_movie_basename(mock_star
     )
 
 
-@patch("media_preview_generator.web.routes._start_job_async")
+@patch("media_preview_generator.web.routes.start_job_async")
 def test_create_vendor_webhook_job_uses_explicit_title_when_provided(mock_start, app):
     """When the caller DOES pass a title (e.g. Plex webhook had a clean
     Metadata payload), it takes precedence over the basename helper. The
@@ -1106,7 +1106,7 @@ def test_create_vendor_webhook_job_uses_explicit_title_when_provided(mock_start,
     )
 
 
-@patch("media_preview_generator.web.routes._start_job_async")
+@patch("media_preview_generator.web.routes.start_job_async")
 def test_create_vendor_webhook_job_clean_title_used_when_title_is_empty_string(mock_start, app):
     """Empty string title (NOT None) should still trigger the basename fallback.
 
@@ -1130,7 +1130,7 @@ def test_create_vendor_webhook_job_clean_title_used_when_title_is_empty_string(m
     )
 
 
-@patch("media_preview_generator.web.routes._start_job_async")
+@patch("media_preview_generator.web.routes.start_job_async")
 def test_create_vendor_webhook_job_handles_unicode_path(mock_start, app):
     """Unicode in canonical_path must round-trip cleanly through
     the dedup key + Job creation + override serialisation."""
@@ -1144,7 +1144,7 @@ def test_create_vendor_webhook_job_handles_unicode_path(mock_start, app):
             item_id_by_server={"plex-1": "12345"},
         )
         assert job_id is not None
-        assert wh._fire_pending_batch_now(wh.find_pending_batch_key_for_job(job_id))
+        assert wh.fire_pending_batch_now(wh.find_pending_batch_key_for_job(job_id))
 
     assert job_id, "unicode path must produce a job"
     overrides = mock_start.call_args.args[1]
@@ -1152,7 +1152,7 @@ def test_create_vendor_webhook_job_handles_unicode_path(mock_start, app):
     assert overrides["webhook_item_id_hints"] == {unicode_path: {"plex-1": "12345"}}
 
 
-@patch("media_preview_generator.web.routes._start_job_async")
+@patch("media_preview_generator.web.routes.start_job_async")
 def test_create_vendor_webhook_job_empty_hint_dict_treated_as_no_hint(mock_start, app):
     """Empty ``item_id_by_server={}`` must NOT add a hints
     override (the orchestrator's hint short-circuit treats absence as
@@ -1168,13 +1168,13 @@ def test_create_vendor_webhook_job_empty_hint_dict_treated_as_no_hint(mock_start
             item_id_by_server={},
         )
         assert queued_vendor_id is not None
-        assert wh._fire_pending_batch_now(wh.find_pending_batch_key_for_job(queued_vendor_id))
+        assert wh.fire_pending_batch_now(wh.find_pending_batch_key_for_job(queued_vendor_id))
 
     overrides = mock_start.call_args.args[1]
     assert "webhook_item_id_hints" not in overrides, "empty hint dict must not produce a hints override"
 
 
-@patch("media_preview_generator.web.routes._start_job_async")
+@patch("media_preview_generator.web.routes.start_job_async")
 def test_create_vendor_webhook_job_filters_falsy_hint_keys(mock_start, app):
     """Hint dict with empty server_id or item_id values must
     be filtered out so the orchestrator's hint short-circuit doesn't
@@ -1188,7 +1188,7 @@ def test_create_vendor_webhook_job_filters_falsy_hint_keys(mock_start, app):
             item_id_by_server={"": "k1", "plex-1": "", "valid-sid": "valid-id"},
         )
         assert queued_vendor_id is not None
-        assert wh._fire_pending_batch_now(wh.find_pending_batch_key_for_job(queued_vendor_id))
+        assert wh.fire_pending_batch_now(wh.find_pending_batch_key_for_job(queued_vendor_id))
 
     overrides = mock_start.call_args.args[1]
     hints = overrides.get("webhook_item_id_hints")
@@ -1197,7 +1197,7 @@ def test_create_vendor_webhook_job_filters_falsy_hint_keys(mock_start, app):
     )
 
 
-@patch("media_preview_generator.web.routes._start_job_async")
+@patch("media_preview_generator.web.routes.start_job_async")
 def test_create_vendor_webhook_job_server_id_filter_pins_publishers(mock_start, app):
     """``/api/webhooks/server/<id>`` callers pass ``server_id_filter`` —
     that becomes ``overrides["server_id"]`` which job_runner translates
@@ -1215,7 +1215,7 @@ def test_create_vendor_webhook_job_server_id_filter_pins_publishers(mock_start, 
             server_id_filter="jelly-1",
         )
         assert queued_vendor_id is not None
-        assert wh._fire_pending_batch_now(wh.find_pending_batch_key_for_job(queued_vendor_id))
+        assert wh.fire_pending_batch_now(wh.find_pending_batch_key_for_job(queued_vendor_id))
 
     overrides = mock_start.call_args.args[1]
     assert overrides.get("server_id") == "jelly-1", (
@@ -1359,7 +1359,7 @@ def test_a_secret_with_stray_space_matches_however_it_is_sent(client, stored, se
 
 
 class TestWebhookAuthHeaderPrecedence:
-    """``_authenticate_webhook`` accepts a request when any token it carries matches: a junk ``Authorization`` header
+    """``authenticate_webhook`` accepts a request when any token it carries matches: a junk ``Authorization`` header
     (a browser's or a proxy's) must not hide a valid ``X-Auth-Token``, or the reverse."""
 
     def test_valid_x_auth_token_accepted_when_invalid_bearer_also_present(self, client, app):
@@ -1456,12 +1456,12 @@ def test_a_history_entry_says_whether_it_was_meant_for_every_server(client, app,
 
     client.post(f"/api/webhooks/{path}", json=body, headers=_auth_headers())
 
-    assert {entry["server_id"] for entry in wh._webhook_history} == {"gone" if path == "server/gone" else "all"}
+    assert {entry["server_id"] for entry in wh.webhook_history} == {"gone" if path == "server/gone" else "all"}
 
 
 class TestWebhookHistoryDiskRoundTrip:
-    """Webhook history survives a restart: ``_add_history_entry`` writes ``$CONFIG_DIR/webhook_history.json`` and
-    ``_load_history_from_disk`` reads it back in order, capped at ``_HISTORY_MAX``."""
+    """Webhook history survives a restart: ``add_history_entry`` writes ``$CONFIG_DIR/webhook_history.json`` and
+    ``load_history_from_disk`` reads it back in order, capped at ``_HISTORY_MAX``."""
 
     def test_add_entry_writes_file_and_load_rehydrates_deque(self, tmp_path, monkeypatch):
         import media_preview_generator.web.webhooks as wh
@@ -1469,12 +1469,12 @@ class TestWebhookHistoryDiskRoundTrip:
         # Point the persistence at a fresh tmp config dir for isolation (the path is read per call).
         monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
 
-        wh._webhook_history.clear()
-        wh._add_history_entry("radarr", "Download", "Movie A", "queued")
-        wh._add_history_entry("sonarr", "Download", "Show S01E01", "queued")
+        wh.webhook_history.clear()
+        wh.add_history_entry("radarr", "Download", "Movie A", "queued")
+        wh.add_history_entry("sonarr", "Download", "Show S01E01", "queued")
 
         history_file = tmp_path / "webhook_history.json"
-        assert history_file.exists(), "_add_history_entry must persist to disk"
+        assert history_file.exists(), "add_history_entry must persist to disk"
 
         on_disk = json.loads(history_file.read_text())
         assert isinstance(on_disk, list)
@@ -1488,11 +1488,11 @@ class TestWebhookHistoryDiskRoundTrip:
             assert "T" in entry["timestamp"] and entry["timestamp"].endswith("+00:00")
 
         # Now blow away the in-memory deque and rehydrate from disk.
-        wh._webhook_history.clear()
-        assert len(wh._webhook_history) == 0
-        wh._load_history_from_disk()
+        wh.webhook_history.clear()
+        assert len(wh.webhook_history) == 0
+        wh.load_history_from_disk()
 
-        rehydrated = list(wh._webhook_history)
+        rehydrated = list(wh.webhook_history)
         assert len(rehydrated) == 2
         assert [e["source"] for e in rehydrated] == ["radarr", "sonarr"], (
             "Load-from-disk must preserve append order so the UI shows "
@@ -1521,16 +1521,16 @@ class TestWebhookHistoryDiskRoundTrip:
         ]
         (tmp_path / "webhook_history.json").write_text(json.dumps(oversized))
 
-        wh._webhook_history.clear()
-        wh._load_history_from_disk()
+        wh.webhook_history.clear()
+        wh.load_history_from_disk()
 
-        assert len(wh._webhook_history) == wh._HISTORY_MAX, (
-            f"Load must cap the deque at {wh._HISTORY_MAX}; got {len(wh._webhook_history)}"
+        assert len(wh.webhook_history) == wh._HISTORY_MAX, (
+            f"Load must cap the deque at {wh._HISTORY_MAX}; got {len(wh.webhook_history)}"
         )
         # Tail-truncation: the LAST _HISTORY_MAX entries must be kept,
         # not the first. Catches a regression that does ``entries[:cap]``
         # and silently loses recent events on every restart.
-        kept = list(wh._webhook_history)
+        kept = list(wh.webhook_history)
         assert kept[0]["title"] == f"Movie {50}", (
             "After truncation, the oldest kept entry must be index 50 (skipping the first 50 over the cap)."
         )
@@ -1543,9 +1543,9 @@ class TestWebhookHistoryDiskRoundTrip:
 
         monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
 
-        wh._webhook_history.clear()
-        wh._load_history_from_disk()  # must not raise
-        assert len(wh._webhook_history) == 0
+        wh.webhook_history.clear()
+        wh.load_history_from_disk()  # must not raise
+        assert len(wh.webhook_history) == 0
 
     @pytest.mark.parametrize(
         ("content", "warns"),
@@ -1559,9 +1559,9 @@ class TestWebhookHistoryDiskRoundTrip:
         monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
         (tmp_path / "webhook_history.json").write_bytes(content)
 
-        wh._load_history_from_disk()  # must not raise
+        wh.load_history_from_disk()  # must not raise
 
-        assert len(wh._webhook_history) == 0
+        assert len(wh.webhook_history) == 0
         assert ("Couldn't load the saved webhook history" in loguru_caplog.text) is warns
 
 
@@ -1697,7 +1697,7 @@ class TestSonarrImportComplete:
     def _statuses() -> list[str]:
         import media_preview_generator.web.webhooks as wh
 
-        return [entry["status"] for entry in wh._webhook_history]
+        return [entry["status"] for entry in wh.webhook_history]
 
     def test_import_complete_is_dropped_quietly_when_its_files_were_already_queued(self, client):
         with patch("media_preview_generator.web.webhooks.logger") as mock_logger:
@@ -1948,7 +1948,7 @@ class TestWebhookBatchMaxWait:
 
         wh._schedule_webhook_job("sonarr", "Show S01E01", "/tv/Show/S01E01.mkv")
         first = self._age_batch(wh._WEBHOOK_BATCH_MAX_WAIT_SECONDS)
-        with patch("media_preview_generator.web.routes._start_job_async") as mock_start:
+        with patch("media_preview_generator.web.routes.start_job_async") as mock_start:
             wh._execute_webhook_job(wh._debounce_key("sonarr"))
         wh._schedule_webhook_job("sonarr", "Show S01E02", "/tv/Show/S01E02.mkv")
 
@@ -2034,7 +2034,7 @@ class TestUntrustedInputHandling:
 
         assert resp.status_code == 200
         assert "already started one" in resp.get_json()["message"]
-        assert not any(e["status"] == "ignored_no_path" for e in wh._webhook_history)
+        assert not any(e["status"] == "ignored_no_path" for e in wh.webhook_history)
 
     def test_payload_without_path_is_reported_as_missing_path(self, client):
         import media_preview_generator.web.webhooks as wh
@@ -2048,11 +2048,11 @@ class TestUntrustedInputHandling:
         assert resp.status_code == 200
         assert resp.get_json()["success"] is True
         assert "no file path" in resp.get_json()["message"]
-        assert any(e["status"] == "ignored_no_path" for e in wh._webhook_history)
+        assert any(e["status"] == "ignored_no_path" for e in wh.webhook_history)
 
 
 @patch("media_preview_generator.web.webhooks.threading.Timer")
-@patch("media_preview_generator.web.routes._start_job_async")
+@patch("media_preview_generator.web.routes.start_job_async")
 def test_batch_timer_does_not_dispatch_while_shutting_down(mock_start_job, mock_timer_cls, app):
     """A stop in progress dispatches nothing: the job stays PENDING and the next start revives it."""
     from media_preview_generator.web import webhooks as wh

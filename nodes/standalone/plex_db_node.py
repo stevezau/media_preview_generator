@@ -290,19 +290,19 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         from media_preview_generator.nodes.server.app import create_node_app
-        from media_preview_generator.nodes.server.wsgi import DEFAULT_THREADS, _host_port, create_node_server
+        from media_preview_generator.nodes.server.wsgi import DEFAULT_THREADS, create_node_server, host_port
 
         app = create_node_app(config_dir=args.config_dir, roles=[ROLE_PLEX_DB])
         server = create_node_server(
             app, host=args.host, port=args.port, threads=DEFAULT_THREADS, ident="mpg-plex-db-node"
         )
-        logger.info("Listening on http://{} ({} threads)", _host_port(args.host, args.port), DEFAULT_THREADS)
+        logger.info("Listening on http://{} ({} threads)", host_port(args.host, args.port), DEFAULT_THREADS)
         server.run()
     except OSError as exc:
         # Most often a second copy (the logon entry or launchd agent, and a manual start): the port is already taken.
         logger.error(
             "Couldn't listen on {}: {}. Another copy of the node may already be running.",
-            _host_port(args.host, args.port),
+            host_port(args.host, args.port),
             exc,
         )
         return 1

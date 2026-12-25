@@ -435,7 +435,7 @@ def test_rejected_image_reports_actual_dimensions(tmp_path):
     ],
 )
 def test_chapter_failure_and_retry_eligibility_are_independent(error, status, retryable):
-    result = chapters._failure(error, completed=2, total=3)
+    result = chapters.chapter_failure(error, completed=2, total=3)
 
     assert result.status == status
     assert result.retryable is retryable
@@ -446,7 +446,7 @@ def test_chapter_failure_and_retry_eligibility_are_independent(error, status, re
 
 @pytest.mark.parametrize("state", [None, *chapters.Capability])
 def test_only_transient_publisher_capability_failures_can_retry(state):
-    result = chapters._failure(chapters.PublishError("Registration unavailable", state=state))
+    result = chapters.chapter_failure(chapters.PublishError("Registration unavailable", state=state))
 
     assert result.status == "failed"
     assert result.retryable is (
@@ -519,7 +519,7 @@ def test_dv_profile5_tag_on_a_bt709_video_is_still_refused(tmp_path, chapter_con
 
 
 def test_no_chapters_code_maps_to_none_outcome():
-    result = chapters._failure(ChapterError("No chapters", code="no_chapters"), completed=2, total=3)
+    result = chapters.chapter_failure(ChapterError("No chapters", code="no_chapters"), completed=2, total=3)
 
     assert result.status == "none"
     assert result.message == "No chapters"
@@ -531,7 +531,7 @@ def test_no_video_stream_is_unsupported_source(tmp_path, chapter_config):
         chapters.extract_chapter_frame(
             "movie.mkv", 0, tmp_path / "frame.jpg", chapter_config, media_info=SimpleNamespace(video_tracks=[])
         )
-    assert chapters._failure(chapters.UnsupportedChapterFormatError("No video stream")).status == "skipped"
+    assert chapters.chapter_failure(chapters.UnsupportedChapterFormatError("No video stream")).status == "skipped"
 
 
 @pytest.mark.parametrize("check_only", [False, True])
@@ -714,9 +714,9 @@ def test_ffmpeg_failure_preserves_existing_bif_and_records_chapter_warning(
     chapter_plan, mock_config, monkeypatch, tmp_path
 ):
     from media_preview_generator.jobs.orchestrator import (
-        _outcome_for_multi_server_status,
-        _publisher_rows_from_result,
         merge_chain_publishers_best_per_path,
+        outcome_for_multi_server_status,
+        publisher_rows_from_result,
     )
     from media_preview_generator.web.jobs import JobManager
     from media_preview_generator.web.routes.job_runner import _chapter_completion_warning
@@ -745,8 +745,8 @@ def test_ffmpeg_failure_preserves_existing_bif_and_records_chapter_warning(
     manager.record_file_result(
         job.id,
         chapter_plan.canonical_path,
-        _outcome_for_multi_server_status(result.status).value,
-        servers=_publisher_rows_from_result(result, chapter_plan.canonical_path),
+        outcome_for_multi_server_status(result.status).value,
+        servers=publisher_rows_from_result(result, chapter_plan.canonical_path),
     )
     stored = manager.get_file_results(job.id)
     assert stored[0]["outcome"] == "skipped_bif_exists"

@@ -14,15 +14,16 @@ from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
 from media_preview_generator.jobs import dispatcher as dispatcher_mod
 from media_preview_generator.jobs import worker as worker_module
 from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker, StartWait
+from media_preview_generator.jobs.file_results import set_file_result_callback
 from media_preview_generator.jobs.worker import WorkerPool
-from media_preview_generator.processing.generator import failure_scope, set_file_result_callback
+from media_preview_generator.processing.generator import failure_scope
 from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
 from media_preview_generator.processing.types import ProcessableItem
 from tests.helpers.waiting import wait_for
 
 KIND = "intro_credits"
 KEYS = ("markers_published", "failed")
-NOTIFY = "media_preview_generator.processing.generator._notify_file_result"
+NOTIFY = "media_preview_generator.jobs.file_results.notify_file_result"
 JOB_MANAGER = "media_preview_generator.web.jobs.get_job_manager"
 
 

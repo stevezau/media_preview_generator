@@ -45,7 +45,7 @@ def _vendor_display_name(gpus: list, vendor: str) -> str:
     }.get(vendor, f"{vendor} GPU")
 
 
-def _diagnose_vulkan_environment() -> dict:
+def diagnose_vulkan_environment() -> dict:
     """The container's NVIDIA Vulkan facts, for the A1-A4 cases and the diagnostic bundle (see
     :func:`...gpu.vulkan_check.diagnose_nvidia_environment`)."""
     return diagnose_nvidia_environment()
@@ -77,12 +77,12 @@ def _in_icd_regression_range(driver_version: str) -> bool:
     return major.isdigit() and 570 <= int(major) <= 579
 
 
-def _nvidia_body_html(cause: str, diag: dict, nvidia_name: str) -> str:
+def nvidia_body_html(cause: str, diag: dict, nvidia_name: str) -> str:
     """The HTML explaining one NVIDIA Vulkan failure (cases A1, A1b, A2-A4) and how to fix it.
 
     Args:
         cause: One of the ``nvidia_*`` causes from :func:`...gpu.vulkan_check.nvidia_cause`.
-        diag: The facts from :func:`_diagnose_vulkan_environment`.
+        diag: The facts from :func:`diagnose_vulkan_environment`.
         nvidia_name: The GPU's display name (escaped here).
 
     Returns:
@@ -303,7 +303,7 @@ def _nvidia_body_html(cause: str, diag: dict, nvidia_name: str) -> str:
 _loader_rejected_logged = False
 
 
-def _cpu_preview_workers_configured() -> bool:
+def cpu_preview_workers_configured() -> bool:
     """Whether this app has a CPU worker that makes Dolby Vision Profile 5 previews: it tone-maps them on Vulkan
     whatever the GPUs use.
 
@@ -320,21 +320,21 @@ def _cpu_preview_workers_configured() -> bool:
         from ...jobs.routing import profile5_waits_for_gpu
         from ...worker_groups import configured_cpu_workers_for
         from ..settings_manager import get_settings_manager
-        from .api_jobs import _get_shared_worker_pool
+        from .api_jobs import get_shared_worker_pool
 
         settings = get_settings_manager()
         if configured_cpu_workers_for(settings.worker_groups, JOB_KIND_PREVIEWS) == 0:
             return False
         if not profile5_waits_for_gpu(settings.get("routing_rules")):
             return True
-        pool = _get_shared_worker_pool()
+        pool = get_shared_worker_pool()
         return pool is None or not pool.runs_kind_on_other_gpu(JOB_KIND_PREVIEWS, ())
     except Exception as exc:  # a warning that can't read settings must still show
         logger.debug("Vulkan warning: couldn't read the CPU workers ({}); assuming one makes previews.", exc)
         return True
 
 
-def _get_vulkan_info() -> dict:
+def get_vulkan_info() -> dict:
     """Return Vulkan device info and warn when DV5 thumbnails will have the wrong colours.
 
     When the cached Vulkan device from ``get_vulkan_device_info()`` is a
@@ -388,7 +388,7 @@ def _get_vulkan_info() -> dict:
     # No GPU needs Vulkan for Profile 5. A CPU worker that makes previews still does, so the warning stays while there
     # is one, worded for the CPU.
     gpus_need_no_vulkan = bool(gpus) and not any(dv5_needs_vulkan(g) for g in gpus)
-    if gpus_need_no_vulkan and not _cpu_preview_workers_configured():
+    if gpus_need_no_vulkan and not cpu_preview_workers_configured():
         # The per-GPU check still says why Vulkan is missing (credits text).
         _loader_rejected_logged = False
         logger.debug("Vulkan warning: device={!r} is software, but no GPU needs it for DV5; no warning.", device)
@@ -440,10 +440,10 @@ def _get_vulkan_info() -> dict:
     # With no Intel or AMD GPU, passing /dev/dri in does nothing, so these
     # users are never sent down that path. Instead, dispatch
     # into one of six sub-cases (WSL2/A1/A1b/A2/A3/A4) based on what
-    # _diagnose_vulkan_environment() tells us is actually broken, so the
+    # diagnose_vulkan_environment() tells us is actually broken, so the
     # warning names the specific fix and the user can act on it.
     if has_nvidia and not has_mesa_vendor:
-        diag = _diagnose_vulkan_environment()
+        diag = diagnose_vulkan_environment()
         cause = nvidia_cause(diag)
         logger.debug("Vulkan warning: selected NVIDIA case {} for {!r}", cause, nvidia_name)
         loader_rejected = cause == "nvidia_loader_rejected"
@@ -458,7 +458,7 @@ def _get_vulkan_info() -> dict:
                 "all other previews are unaffected.",
                 nvidia_name,
             )
-        body = _nvidia_body_html(cause, diag, nvidia_name)
+        body = nvidia_body_html(cause, diag, nvidia_name)
     elif has_mesa_vendor:
         # Detection lists an Intel or AMD GPU only when its render node is in the container, so /dev/dri is passed in
         # already and rendering still fell back to software. Usually host-side.
@@ -558,7 +558,7 @@ def _credits_text_lines() -> list[str]:
 @setup_or_auth_required
 def get_vulkan():
     """Return container Vulkan device info and warn if misconfigured for DV5."""
-    return jsonify(_get_vulkan_info())
+    return jsonify(get_vulkan_info())
 
 
 @api.route("/system/vulkan/debug")
@@ -583,7 +583,7 @@ def get_vulkan_debug():
     )
 
     device_info = get_vulkan_device_info()
-    diag = _diagnose_vulkan_environment()
+    diag = diagnose_vulkan_environment()
     env_overrides = get_vulkan_env_overrides()
     debug_buffer = get_vulkan_debug_buffer()
 

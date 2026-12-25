@@ -1,4 +1,4 @@
-"""The preview job runner from ``_start_job_async`` down to the Config that ``run_processing`` receives.
+"""The preview job runner from ``start_job_async`` down to the Config that ``run_processing`` receives.
 
 The autouse shim in ``conftest`` runs a job's thread inline, so a started job has finished when the call returns.
 """
@@ -18,7 +18,7 @@ from media_preview_generator.web.app import create_app, run_scheduled_job
 from media_preview_generator.web.job_gate import reset_job_gate
 from media_preview_generator.web.jobs import JobStatus, get_job_manager
 from media_preview_generator.web.routes import job_runner
-from media_preview_generator.web.routes.job_runner import _start_job_async
+from media_preview_generator.web.routes.job_runner import start_job_async
 from media_preview_generator.web.settings_manager import get_settings_manager
 
 RUN = "media_preview_generator.jobs.orchestrator.run_processing"
@@ -109,7 +109,7 @@ def _start(overrides: dict | None = None, run=None, **job_fields):
 
     job = get_job_manager().create_job(library_name="x", config=dict(overrides or {}), **job_fields)
     with _processing(capture):
-        _start_job_async(job.id, dict(overrides) if overrides else None)
+        start_job_async(job.id, dict(overrides) if overrides else None)
     return get_job_manager().get_job(job.id), configs
 
 
@@ -234,7 +234,7 @@ class TestStartFailures:
 
     def test_an_unhealthy_temp_folder_fails_the_job_logs_why_and_leaves_no_folder(self, app, tmp_path):
         with patch(
-            "media_preview_generator.processing.generator._verify_tmp_folder_health",
+            "media_preview_generator.processing.generator.verify_tmp_folder_health",
             return_value=(False, ["disk full"]),
         ):
             job, configs = _start()
@@ -247,7 +247,7 @@ class TestStartFailures:
         assert os.listdir(tmp_path / "tmp") == []
 
     def test_a_gpu_detection_error_leaves_no_temp_folder(self, app, tmp_path):
-        with patch.object(job_runner, "_build_selected_gpus", side_effect=RuntimeError("no gpu")):
+        with patch.object(job_runner, "build_selected_gpus", side_effect=RuntimeError("no gpu")):
             job, _ = _start()
 
         assert job.status == JobStatus.FAILED
@@ -336,7 +336,7 @@ class TestRetryChain:
                 stack.enter_context(
                     patch("media_preview_generator.config.load_config", side_effect=ConfigValidationError(["bad"]))
                 )
-            _start_job_async(child.id, overrides)
+            start_job_async(child.id, overrides)
 
         jm = get_job_manager()
         assert jm.get_job(child.id).status == JobStatus.FAILED
@@ -351,7 +351,7 @@ class TestRetryChain:
             return {"cancelled": True}
 
         with _processing(cancelled):
-            _start_job_async(child.id, overrides)
+            start_job_async(child.id, overrides)
 
         jm = get_job_manager()
         assert jm.get_job(child.id).status == JobStatus.CANCELLED
@@ -362,7 +362,7 @@ class TestRetryChain:
         get_job_manager().create_job(library_name="Retry", config={"is_retry": True, "parent_job_id": head.id})
 
         with _processing(self._raise):
-            _start_job_async(child.id, overrides)
+            start_job_async(child.id, overrides)
 
         assert get_job_manager().get_job(head.id).status != JobStatus.FAILED
 
@@ -395,7 +395,7 @@ class TestRetryChain:
         monkeypatch.setattr(job_runner, "datetime", _Clock)
 
         with _processing(lambda *a, **k: {}):
-            _start_job_async(child.id, overrides)
+            start_job_async(child.id, overrides)
 
         saved = datetime.fromisoformat(jm.get_job(child.id).config["scheduled_at"])
         assert timedelta(hours=1) <= saved - due < timedelta(hours=1, seconds=5)

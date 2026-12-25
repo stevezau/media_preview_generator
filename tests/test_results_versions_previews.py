@@ -257,7 +257,7 @@ def test_forced_regenerate_unchanged(emby, mock_config):
 
 
 def test_api_accepts_redo_older_and_drops_unknown(client, auth_headers):
-    with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as start:
+    with patch("media_preview_generator.web.routes.api_jobs.start_job_async") as start:
         response = client.post(
             "/api/jobs",
             headers=auth_headers,
@@ -274,7 +274,7 @@ def test_manual_endpoint_accepts_redo_older(client, auth_headers, tmp_path):
     test_file.touch()
 
     with (
-        patch("media_preview_generator.web.routes.api_jobs._start_job_async") as start,
+        patch("media_preview_generator.web.routes.api_jobs.start_job_async") as start,
         patch("media_preview_generator.web.routes.api_jobs.MEDIA_ROOT", str(tmp_path)),
     ):
         response = client.post(

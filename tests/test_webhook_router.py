@@ -724,7 +724,7 @@ class TestAuth:
             headers={"Content-Type": "application/json"},
             data=json.dumps({"path": "/x.mkv"}),
         )
-        # webhooks._authenticate_webhook returns 401 on missing token (never 403);
+        # webhooks.authenticate_webhook returns 401 on missing token (never 403);
         # tightened from `in (401, 403)` so a regression that flips to a different
         # status (e.g. silent 200) can't slip through.
         assert response.status_code == 401, response.status_code
@@ -913,12 +913,12 @@ class TestMasterSwitchGatesRouter:
     ):
         _seed_servers([_server("emby-1", "emby", "/data/tv", server_identity="emby-own-id")])
         get_settings_manager().set("webhook_enabled", False)
-        wh._webhook_history.clear()
+        wh.webhook_history.clear()
 
         response = client.post(url, headers=auth_headers, json=body)
 
         assert response.get_json()["reason"] == "webhooks disabled"
-        assert [row["status"] for row in wh._webhook_history] == rows
+        assert [row["status"] for row in wh.webhook_history] == rows
 
     def test_job_created_when_webhooks_enabled(self, client, auth_headers):
         _seed_servers([self._EMBY])
@@ -1071,7 +1071,7 @@ class TestSonarrAndRadarrOnTheRouterUrls:
         assert response.status_code == 202
         assert response.get_json()["reason"] == f"Ignored event: {event['eventType']}"
         assert _queued_jobs() == []
-        assert list(wh._webhook_history)[-1]["status"] == "ignored"
+        assert list(wh.webhook_history)[-1]["status"] == "ignored"
 
     def test_import_complete_queues_each_file_the_per_file_events_did_not(self, client, auth_headers, url):
         series = {"title": "Show", "path": "/data/tv/Show"}
@@ -1136,7 +1136,7 @@ class TestPlexOnTheRouterUrls:
         episodes = [("101", "/data/tv/1.mkv"), ("102", "/data/tv/2.mkv"), ("102", "/data/tv/2 4k.mkv")]
 
         with patch(
-            "media_preview_generator.web.webhook_router._resolve_plex_files_from_rating_key",
+            "media_preview_generator.web.webhook_router.resolve_plex_files_from_rating_key",
             return_value=(episodes, "Show"),
         ) as resolve:
             response = client.post(url, headers=auth_headers, data=_plex_new("9", item_type))
@@ -1178,17 +1178,17 @@ class TestDeliveriesThatQueueNothing:
         response = _post(client, auth_headers, url, body)
 
         assert response.status_code == status_code
-        assert list(wh._webhook_history)[-1]["status"] == history
+        assert list(wh.webhook_history)[-1]["status"] == history
         if status_code >= 400:
             assert response.get_json()["error"]
 
     @pytest.mark.parametrize("url", _ARR_URLS)
     def test_playback_is_left_out_of_the_history(self, client, auth_headers, url):
-        wh._webhook_history.clear()
+        wh.webhook_history.clear()
 
         _post(client, auth_headers, url, {"Event": "playback.start", "Server": {"Id": "emby-own-id"}})
 
-        assert list(wh._webhook_history) == []
+        assert list(wh.webhook_history) == []
 
     def test_embys_test_on_the_universal_url_marks_its_server_as_working(self, client, auth_headers):
         wh._server_contact.clear()
@@ -1207,7 +1207,7 @@ class TestDeliveriesThatQueueNothing:
         _post(client, auth_headers, "/api/webhooks/incoming", body)
         _post(client, auth_headers, "/api/webhooks/incoming", body)
 
-        assert list(wh._webhook_history)[-1]["status"] == "deduped"
+        assert list(wh.webhook_history)[-1]["status"] == "deduped"
 
 
 @pytest.mark.parametrize(

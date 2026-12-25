@@ -180,8 +180,8 @@ def _recovery_scenario(
         threads.append(thread)
         thread.start()
 
-    monkeypatch.setattr(routes, "_start_job_async", start)
-    monkeypatch.setattr(job_runner, "_start_job_async", start)
+    monkeypatch.setattr(routes, "start_job_async", start)
+    monkeypatch.setattr(job_runner, "start_job_async", start)
     if trigger == "startup":
         app_module._requeue_interrupted_on_startup(str(manager.config_dir))
     else:

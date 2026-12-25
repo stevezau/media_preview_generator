@@ -85,7 +85,7 @@ from .generator import (
     CodecNotSupportedError,
     FfmpegStartError,
     WorkingFolderError,
-    _clean_output_images,
+    clean_output_images,
     first_in_job,
     generate_images,
     gpu_fallback_announcement,
@@ -174,7 +174,7 @@ class MultiServerResult:
     cut_short_s: float | None = None
 
 
-_PUBLISHED_LIKE_STATUSES: frozenset[PublisherStatus] = frozenset(
+PUBLISHED_LIKE_STATUSES: frozenset[PublisherStatus] = frozenset(
     {
         PublisherStatus.PUBLISHED,
         # PENDING_REGISTRATION means tiles/sidecar landed on disk; only
@@ -802,7 +802,7 @@ def _try_reuse_existing_bif(
             try:
                 os.makedirs(out_dir, exist_ok=True)
                 # BIF writers pack every .jpg in the folder: frames a stopped run or a failed unpack left would follow.
-                _clean_output_images(out_dir)
+                clean_output_images(out_dir)
                 count = unpack_bif_to_jpegs(candidate_str, out_dir)
             except Exception as exc:
                 logger.warning(
@@ -1200,7 +1200,7 @@ def with_cut_short_note(message: str, status: MultiServerStatus, cut_short_s: fl
 
 def _aggregate_status(results: list[PublisherResult]) -> MultiServerStatus:
     """What the file came to across its servers' results."""
-    if any(r.status in _PUBLISHED_LIKE_STATUSES for r in results):
+    if any(r.status in PUBLISHED_LIKE_STATUSES for r in results):
         return MultiServerStatus.PUBLISHED
     if any(r.status is PublisherStatus.FAILED for r in results):
         # Nothing was written and a server still has no preview, whatever the others already had.
@@ -1236,7 +1236,7 @@ def _summarise_results(results: list[PublisherResult], status: MultiServerStatus
     n = len(results)
     word = "server" if n == 1 else "servers"
     if status is MultiServerStatus.PUBLISHED:
-        published = sum(1 for r in results if r.status in _PUBLISHED_LIKE_STATUSES)
+        published = sum(1 for r in results if r.status in PUBLISHED_LIKE_STATUSES)
         if published == n:
             return f"Published to {n} {word}"
         return f"Published to {published} of {n} {word}"
@@ -2348,7 +2348,7 @@ def _process_canonical_path_previews(
             )
             # One line per server, naming the file, so "which server got it?" can be read off the log.
             log_fn = logger.info
-            if outcome.status not in _PUBLISHED_LIKE_STATUSES and outcome.status not in (
+            if outcome.status not in PUBLISHED_LIKE_STATUSES and outcome.status not in (
                 PublisherStatus.SKIPPED_OUTPUT_EXISTS,
                 PublisherStatus.SKIPPED_NOT_IN_LIBRARY,
             ):
@@ -2463,7 +2463,7 @@ def process_canonical_path(
     from .chapters import (
         ChapterOutcome,
         ChapterPlan,
-        _failure,
+        chapter_failure,
         chapter_work_needed,
         chapters_older,
         prepare_chapters,
@@ -2519,7 +2519,7 @@ def process_canonical_path(
             except CancellationError:
                 raise
             except (ChapterError, OSError, ValueError, RuntimeError, requests.RequestException) as exc:
-                planning_failures[server.id] = _failure(exc)
+                planning_failures[server.id] = chapter_failure(exc)
 
     # One stat serves the file-exists check and chapter planning. A path that cannot be stat'ed as a regular file
     # (missing, a folder) is left for the preview half to report.
@@ -2545,7 +2545,7 @@ def process_canonical_path(
     # part-way does not: the whole file is retried.
     plex_has_preview = result.message != _SOURCE_CHANGED_MESSAGE and any(
         publisher.server_id in enabled
-        and publisher.status in _PUBLISHED_LIKE_STATUSES | {PublisherStatus.SKIPPED_OUTPUT_EXISTS}
+        and publisher.status in PUBLISHED_LIKE_STATUSES | {PublisherStatus.SKIPPED_OUTPUT_EXISTS}
         for publisher in result.publishers
     )
     if result.status not in {
@@ -2618,7 +2618,7 @@ def process_canonical_path(
             except CancellationError:
                 raise
             except (ChapterError, OSError, ValueError, RuntimeError, requests.RequestException) as exc:
-                published.append((_failure(exc), False))
+                published.append((chapter_failure(exc), False))
                 continue
             for _each, fresh_plan in fresh:
                 forced = regenerate and not regenerated
@@ -2638,7 +2638,7 @@ def process_canonical_path(
                 except CancellationError:
                     raise
                 except (ChapterError, OSError, ValueError, RuntimeError, requests.RequestException) as exc:
-                    published.append((_failure(exc), False))
+                    published.append((chapter_failure(exc), False))
                     continue
                 # Only an item with chapters extracts them; one Plex skipped leaves the regeneration to the next.
                 regenerated = regenerated or (
@@ -2662,7 +2662,7 @@ def process_canonical_path(
         item_plans = plans.get(publisher.server_id)
         if item_plans is None and publisher.server_id not in planning_failures:
             continue
-        if publisher.status not in _PUBLISHED_LIKE_STATUSES | {PublisherStatus.SKIPPED_OUTPUT_EXISTS}:
+        if publisher.status not in PUBLISHED_LIKE_STATUSES | {PublisherStatus.SKIPPED_OUTPUT_EXISTS}:
             continue
         if item_plans is None:
             outcome = planning_failures[publisher.server_id]
@@ -2685,7 +2685,7 @@ def process_canonical_path(
             except CancellationError:
                 raise
             except (OSError, ValueError, RuntimeError, requests.RequestException) as exc:
-                outcome = _failure(exc)
+                outcome = chapter_failure(exc)
             else:
                 if not refreshed:
                     outcome = ChapterOutcome(

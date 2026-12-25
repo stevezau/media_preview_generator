@@ -16,14 +16,14 @@ def test_the_apps_own_managers_are_ended_after_a_test_dropped_them(tmp_path_fact
     request = SimpleNamespace(module=SimpleNamespace(SHARED_FLASK_APP="signed_in"))
     fixture = module_app.module_flask_app.__wrapped__(request, tmp_path_factory)
     next(fixture)
-    built_jobs, built_schedules = jobs_mod._job_manager, sched_mod._schedule_manager
+    built_jobs, built_schedules = jobs_mod.job_manager, sched_mod.schedule_manager
     closed = []
     close = built_jobs.close
     monkeypatch.setattr(built_jobs, "close", lambda: (closed.append(True), close()))
     assert built_schedules.scheduler.running
     # What a test that simulates a restart does.
-    jobs_mod._job_manager = None
-    sched_mod._schedule_manager = None
+    jobs_mod.job_manager = None
+    sched_mod.schedule_manager = None
 
     with pytest.raises(StopIteration):
         next(fixture)

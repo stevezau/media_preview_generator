@@ -6,7 +6,7 @@ import pytest
 
 from media_preview_generator.audio_jobs.kind import settle
 from media_preview_generator.audio_jobs.runner import _completion
-from media_preview_generator.jobs.orchestrator import _outcome_for_multi_server_status, count_successes
+from media_preview_generator.jobs.orchestrator import count_successes, outcome_for_multi_server_status
 from media_preview_generator.loudness import job as loudness_job
 from media_preview_generator.markers.job_results import job_verdict
 from media_preview_generator.markers.outcomes import OUTCOME_KEYS, file_outcome
@@ -39,7 +39,7 @@ def _spec(module):
     ids=["written-now", "written-earlier"],
 )
 def test_a_preview_one_server_got_and_another_did_not_is_partly_failed(status, other):
-    result = _outcome_for_multi_server_status(status, [_row(other), _row(PublisherStatus.FAILED)])
+    result = outcome_for_multi_server_status(status, [_row(other), _row(PublisherStatus.FAILED)])
 
     assert result.value == PARTLY
 
@@ -48,7 +48,7 @@ def test_a_preview_one_server_got_and_another_did_not_is_partly_failed(status, o
 def test_a_preview_no_server_got_is_failed(other):
     rows = [_row(other), _row(PublisherStatus.FAILED)]
 
-    assert _outcome_for_multi_server_status(MultiServerStatus.FAILED, rows).value == "failed"
+    assert outcome_for_multi_server_status(MultiServerStatus.FAILED, rows).value == "failed"
 
 
 @pytest.mark.parametrize("other", ["markers_written", "markers_up_to_date"])

@@ -71,8 +71,8 @@ class TestScanDispatchPriority:
         registry = MagicMock()
         registry.configs.return_value = [SimpleNamespace(id="srv-a", enabled=True)]
         with (
-            patch(f"{MODULE}._build_multi_server_registry", return_value=registry),
-            patch(f"{MODULE}._enumerate_items_for_servers", return_value=([("cfg", "item")], [])),
+            patch(f"{MODULE}.build_multi_server_registry", return_value=registry),
+            patch(f"{MODULE}.enumerate_items_for_servers", return_value=([("cfg", "item")], [])),
             patch(f"{MODULE}._dispatch_processable_items", return_value={}) as mock_dispatch,
         ):
             orchestrator._run_full_scan_multi_server(
@@ -124,8 +124,8 @@ class TestScanDispatchPriority:
         registry.configs.return_value = [SimpleNamespace(id="srv-a", enabled=True, type="plex")]
         item = ProcessableItem(canonical_path="/data/a.mkv", server_id="srv-a")
         with (
-            patch(f"{MODULE}._build_multi_server_registry", return_value=registry),
-            patch(f"{MODULE}._enumerate_items_for_servers", return_value=([("cfg", item)], [])),
+            patch(f"{MODULE}.build_multi_server_registry", return_value=registry),
+            patch(f"{MODULE}.enumerate_items_for_servers", return_value=([("cfg", item)], [])),
             patch(f"{MODULE}._remember_item_origins"),
             patch(f"{MODULE}._queue_follow_ups"),
             patch(f"{MODULE}._dispatch_processable_items", return_value={}) as mock_dispatch,

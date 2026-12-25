@@ -26,7 +26,7 @@ from media_preview_generator.web.routes.job_runner import (
     _not_found_message,
     _not_indexed_message,
     _retry_completion_message,
-    _retry_job_label,
+    retry_job_label,
 )
 
 
@@ -588,7 +588,7 @@ class TestRetryJobLabel:
         ],
     )
     def test_label(self, parent_name, paths, expected):
-        assert _retry_job_label(parent_name, paths) == expected
+        assert retry_job_label(parent_name, paths) == expected
 
 
 class TestChainLeftoverWarning:

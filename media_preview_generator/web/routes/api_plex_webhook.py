@@ -21,7 +21,7 @@ from loguru import logger
 from ..auth import api_token_required
 from . import api
 from ._helpers import read_json_object, update_server_entry
-from .api_settings import _loopback_in_docker_warning
+from .api_settings import loopback_in_docker_warning
 from .api_vendor_webhook import find_server_entry, webhook_url
 
 
@@ -125,7 +125,7 @@ def _persist_server_webhook_url(server_entry: dict | None, public_url: str) -> N
     update_server_entry(str(server_entry.get("id") or ""), set_url)
 
 
-def _plex_webhook_auth_token() -> str:
+def plex_webhook_auth_token() -> str:
     """The webhook secret to embed in the registered Plex webhook URL, generated and saved if there is none.
 
     Plex's webhook UI offers no way to set headers or HTTP Basic credentials, so the only way for Plex Media Server
@@ -202,7 +202,7 @@ def plex_webhook_status() -> Any:
             "has_plex_pass": has_pass,
             "error": error,
             "error_reason": error_reason,
-            "warning": _loopback_in_docker_warning(public_url),
+            "warning": loopback_in_docker_warning(public_url),
         }
     )
 
@@ -253,7 +253,7 @@ def plex_webhook_register():
         pwh.register(
             token,
             public_url,
-            auth_token=_plex_webhook_auth_token(),
+            auth_token=plex_webhook_auth_token(),
             previous=stored_webhook_url(server_entry),
             keep=other_webhook_urls(server_entry),
         )

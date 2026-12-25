@@ -26,7 +26,7 @@ def _container(monkeypatch, tmp_path, *, control_node: bool, smi: str | None) ->
     nvidiactl = tmp_path / "nvidiactl"
     if control_node:
         nvidiactl.touch()
-    monkeypatch.setattr(detect, "_NVIDIA_CONTROL_NODE", str(nvidiactl))
+    monkeypatch.setattr(detect, "NVIDIA_CONTROL_NODE", str(nvidiactl))
     monkeypatch.setattr(detect.shutil, "which", lambda name: smi if name == "nvidia-smi" else None)
 
 

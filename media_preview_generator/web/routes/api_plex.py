@@ -11,7 +11,7 @@ from ...servers.plex import PlexServer
 from ...utils import redact_secrets
 from ..auth import setup_or_auth_required
 from . import api
-from ._helpers import _param_to_bool, read_json_object, resolve_plex_credentials
+from ._helpers import param_to_bool, read_json_object, resolve_plex_credentials
 
 # The name plex.tv shows for this app, on the sign-in page and in the account's device list.
 _PRODUCT = "Media Preview Generator"
@@ -231,7 +231,7 @@ def get_plex_libraries():
 
     params = read_json_object(may_be_empty=True) if request.method == "POST" else request.args
     plex_url, plex_token = resolve_plex_credentials(params.get("url"), params.get("token"), settings)
-    verify_ssl = _param_to_bool(params.get("verify_ssl"), settings.plex_verify_ssl)
+    verify_ssl = param_to_bool(params.get("verify_ssl"), settings.plex_verify_ssl)
 
     if not plex_url or not plex_token:
         return jsonify({"error": "Enter the Plex URL and token.", "libraries": []}), 400
@@ -252,7 +252,7 @@ def test_plex_connection():
     data = read_json_object()
 
     plex_url, plex_token = resolve_plex_credentials(data.get("url"), data.get("token"), settings)
-    verify_ssl = _param_to_bool(data.get("verify_ssl"), settings.plex_verify_ssl)
+    verify_ssl = param_to_bool(data.get("verify_ssl"), settings.plex_verify_ssl)
 
     if not plex_url or not plex_token:
         return jsonify({"success": False, "error": "Enter the Plex URL and token."}), 400

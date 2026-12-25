@@ -219,7 +219,7 @@ class TestWhatTheJobHears:
         monkeypatch: pytest.MonkeyPatch, config: ServerConfig, client: object, scan: str = "full"
     ) -> tuple[list[str], list]:
         monkeypatch.setattr(get_processor_for(config.type), "_make_client", lambda _config: client)
-        entries, errors = orchestrator._enumerate_items_for_servers(
+        entries, errors = orchestrator.enumerate_items_for_servers(
             [config],
             enumerate_one=lambda processor, server: (
                 processor.list_canonical_paths(server)

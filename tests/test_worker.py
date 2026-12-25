@@ -286,7 +286,7 @@ class TestWorker:
     def test_persist_swallows_notify_failure_keeps_worker_alive(self, mock_process, loguru_caplog):
         """A Files-panel row that can't be written (disk full mid-JSONL write) is warned about, and the file still
         counts: the worker must not die with it."""
-        from media_preview_generator.processing.generator import set_file_result_callback
+        from media_preview_generator.jobs.file_results import set_file_result_callback
 
         def disk_full(*_args):
             raise OSError("simulated: disk full during JSONL write")
@@ -1131,7 +1131,7 @@ class TestWorkerCancellation:
         ],
         ids=["cancelled", "codec-error-after-cancel"],
     )
-    @patch("media_preview_generator.jobs.worker._notify_file_result")
+    @patch("media_preview_generator.jobs.worker.notify_file_result")
     @patch("media_preview_generator.processing.multi_server.process_canonical_path")
     def test_worker_cancellation_does_not_fallback_to_cpu(self, mock_process, mock_notify, error, row_reason):
         """A cancelled GPU file is never rerun on the CPU, even when FFmpeg reported a codec error."""
@@ -1290,7 +1290,7 @@ class TestWorkerForwardsServerIdFilter:
 
 
 class TestBuildSelectedGpus:
-    """Test _build_selected_gpus() — the worker groups and gpu_config over the detected GPU cache."""
+    """Test build_selected_gpus() — the worker groups and gpu_config over the detected GPU cache."""
 
     @pytest.fixture(autouse=True)
     def _stub_gpu_cache(self, monkeypatch):
@@ -1316,12 +1316,12 @@ class TestBuildSelectedGpus:
         return sm
 
     def test_enabled_gpu_returned_with_config_values(self):
-        from media_preview_generator.web.routes.job_runner import _build_selected_gpus
+        from media_preview_generator.web.routes.job_runner import build_selected_gpus
 
         self._set_cache([{"type": "NVIDIA", "device": "cuda:0", "name": "RTX 3080"}])
         settings = self._make_settings([{"device": "cuda:0", "enabled": True, "workers": 3, "ffmpeg_threads": 4}])
 
-        result = _build_selected_gpus(settings)
+        result = build_selected_gpus(settings)
 
         assert len(result) == 1
         gpu_type, device, info = result[0]
@@ -1331,23 +1331,23 @@ class TestBuildSelectedGpus:
         assert info["ffmpeg_threads"] == 4
 
     def test_disabled_gpu_is_skipped(self):
-        from media_preview_generator.web.routes.job_runner import _build_selected_gpus
+        from media_preview_generator.web.routes.job_runner import build_selected_gpus
 
         self._set_cache([{"type": "AMD", "device": "vaapi:/dev/dri/renderD128", "name": "RX 6800"}])
         settings = self._make_settings([{"device": "vaapi:/dev/dri/renderD128", "enabled": False, "workers": 2}])
 
-        assert _build_selected_gpus(settings) == []
+        assert build_selected_gpus(settings) == []
 
     def test_zero_workers_is_skipped(self):
-        from media_preview_generator.web.routes.job_runner import _build_selected_gpus
+        from media_preview_generator.web.routes.job_runner import build_selected_gpus
 
         self._set_cache([{"type": "NVIDIA", "device": "cuda:0", "name": "RTX"}])
         settings = self._make_settings([{"device": "cuda:0", "enabled": True, "workers": 0}])
 
-        assert _build_selected_gpus(settings) == []
+        assert build_selected_gpus(settings) == []
 
     def test_failed_gpu_is_skipped(self):
-        from media_preview_generator.web.routes.job_runner import _build_selected_gpus
+        from media_preview_generator.web.routes.job_runner import build_selected_gpus
 
         self._set_cache(
             [
@@ -1362,21 +1362,21 @@ class TestBuildSelectedGpus:
             ]
         )
 
-        result = _build_selected_gpus(settings)
+        result = build_selected_gpus(settings)
         devices = [r[1] for r in result]
         assert "cuda:0" in devices
         assert "cuda:1" not in devices
 
     def test_empty_cache_returns_empty_list(self):
-        from media_preview_generator.web.routes.job_runner import _build_selected_gpus
+        from media_preview_generator.web.routes.job_runner import build_selected_gpus
 
         self._set_cache([])
         settings = self._make_settings([])
 
-        assert _build_selected_gpus(settings) == []
+        assert build_selected_gpus(settings) == []
 
     def test_mixed_enabled_and_disabled(self):
-        from media_preview_generator.web.routes.job_runner import _build_selected_gpus
+        from media_preview_generator.web.routes.job_runner import build_selected_gpus
 
         self._set_cache(
             [
@@ -1393,7 +1393,7 @@ class TestBuildSelectedGpus:
             ]
         )
 
-        result = _build_selected_gpus(settings)
+        result = build_selected_gpus(settings)
         devices = [r[1] for r in result]
         assert set(devices) == {"cuda:0", "vaapi:/dev/dri/renderD128"}
 
@@ -1420,7 +1420,7 @@ class TestCustomKindPhaseResetsTheRow:
             seen.append((worker.ffmpeg_started, worker.progress_percent, worker.speed, worker.remaining_time))
             return ItemOutcome("markers_published")
 
-        with patch("media_preview_generator.jobs.worker._notify_file_result"):
+        with patch("media_preview_generator.jobs.worker.notify_file_result"):
             worker.assign_task(
                 ProcessableItem(canonical_path="/m/t.mkv", server_id="s1", title="t"),
                 MagicMock(cpu_threads=0),
@@ -1456,7 +1456,7 @@ class TestCustomKindPhaseResetsTheRow:
         lines: list[str] = []
         sink_id = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
         try:
-            with patch("media_preview_generator.jobs.worker._notify_file_result"):
+            with patch("media_preview_generator.jobs.worker.notify_file_result"):
                 worker.assign_task(
                     ProcessableItem(canonical_path="/m/t.mkv", server_id="s1", title="t"),
                     MagicMock(cpu_threads=0),
@@ -1503,7 +1503,7 @@ class TestTaskFinishedSignal:
 
         with (
             patch("media_preview_generator.processing.multi_server.process_canonical_path", return_value=_ms()),
-            patch("media_preview_generator.jobs.worker._notify_file_result"),
+            patch("media_preview_generator.jobs.worker.notify_file_result"),
             patch.object(Worker, "_record_gpu_file", lambda self, **_kw: order.append("gpu tally")),
         ):
             worker.assign_task(

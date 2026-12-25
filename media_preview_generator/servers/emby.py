@@ -16,7 +16,7 @@ from typing import Any
 import requests
 from loguru import logger
 
-from ..config.paths import _normalize_prefix
+from ..config.paths import normalize_prefix
 from ._answer_cache import AnswerCache
 from ._embyish_health import EmbyishHealthClient, LibraryRead, RecommendedSetting
 from ._readiness import has_no_critical_failure
@@ -145,13 +145,13 @@ class EmbyServer(EmbyishHealthClient):
         Once a library folder has a "Shared network folder", Emby answers with the share's path for the items in it,
         while still finding them by their own path.
         """
-        found, asked = _normalize_prefix(found_path), _normalize_prefix(remote_path)
+        found, asked = normalize_prefix(found_path), normalize_prefix(remote_path)
         if found == asked:
             return True
         for folder in self._virtual_folders():
             for info in (folder.get("LibraryOptions") or {}).get("PathInfos") or []:
-                share = _normalize_prefix(str(info.get("NetworkPath") or ""))
-                local = _normalize_prefix(str(info.get("Path") or ""))
+                share = normalize_prefix(str(info.get("NetworkPath") or ""))
+                local = normalize_prefix(str(info.get("Path") or ""))
                 if share and local and found.startswith(f"{share}/") and local + found[len(share) :] == asked:
                     return True
         return False

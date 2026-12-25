@@ -23,13 +23,13 @@ def _node_url() -> str:
     # Local: the web UI's check needs neither Flask nor the node's code.
     from ..protocol import ROUTE_HEALTH
     from .app import FILE_ENV_PREFIX, env_from_files
-    from .wsgi import _host_port, listen_address
+    from .wsgi import host_port, listen_address
 
     wanted = {*_ADDRESS_SETTINGS, *(FILE_ENV_PREFIX + name for name in _ADDRESS_SETTINGS)}
     environ = {name: value for name, value in os.environ.items() if name in wanted}
     env_from_files(environ)
     host, port = listen_address(environ)
-    return f"http://{_host_port(_LOOPBACK.get(host, host), port)}{ROUTE_HEALTH}"
+    return f"http://{host_port(_LOOPBACK.get(host, host), port)}{ROUTE_HEALTH}"
 
 
 def main(argv: list[str] | None = None) -> None:

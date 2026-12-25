@@ -18,12 +18,12 @@ from media_preview_generator.ffmpeg_text import extract_ffmpeg_error_summary
 from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
 from media_preview_generator.processing.generator import (
     NO_DECODER_SUMMARY,
-    _diagnose_ffmpeg_exit_code,
-    _save_ffmpeg_failure_log,
-    _without_metadata_tags,
+    diagnose_ffmpeg_exit_code,
     gpu_hand_off,
+    save_ffmpeg_failure_log,
     video_has_no_decoder,
     video_input_unreadable,
+    without_metadata_tags,
 )
 from tests.helpers.ffmpeg_runs import (
     BARE_SKIP_OPTION_UNUSED,
@@ -87,7 +87,7 @@ def _error_header(outcome: Outcome) -> str:
 
 def _failure_log(tmp_path, monkeypatch, rc: int, stderr: list[str]) -> str:
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
-    _save_ffmpeg_failure_log("/media/movie.mkv", rc, stderr)
+    save_ffmpeg_failure_log("/media/movie.mkv", rc, stderr)
     (log,) = (tmp_path / "logs" / "ffmpeg_failures").glob("*.log")
     return log.read_text(encoding="utf-8")
 
@@ -104,10 +104,10 @@ class TestExit251Tag:
         ids=["hwaccel-transfer", "hw-busy", "plain-io", "no-stderr"],
     )
     def test_tag_follows_the_stderr(self, stderr, tag):
-        assert _diagnose_ffmpeg_exit_code(IO_ERROR, stderr) == tag
+        assert diagnose_ffmpeg_exit_code(IO_ERROR, stderr) == tag
 
     def test_tag_without_stderr_is_unchanged(self):
-        assert _diagnose_ffmpeg_exit_code(IO_ERROR) == "io_error"
+        assert diagnose_ffmpeg_exit_code(IO_ERROR) == "io_error"
 
     @pytest.mark.parametrize(
         ("stderr", "tag"),
@@ -229,7 +229,7 @@ class TestBadInputIsNotTheGpusFault:
     )
     def test_a_file_that_wont_open_is_not_handed_to_another_device(self, rc, stderr):
         assert gpu_hand_off(rc, stderr, stderr, stopped_part_way=False, hwaccel="cuda") is None
-        assert _diagnose_ffmpeg_exit_code(rc, stderr) == "bad_input"
+        assert diagnose_ffmpeg_exit_code(rc, stderr) == "bad_input"
 
     @pytest.mark.parametrize(
         ("rc", "stderr", "part_way"),
@@ -314,10 +314,10 @@ class TestBadInputIsNotTheGpusFault:
 
 class TestVideoNoDeviceCanDecode:
     def test_tagged_no_decoder(self):
-        assert _diagnose_ffmpeg_exit_code(NO_DECODER_EXIT, NO_DECODER_STDERR) == "no_decoder"
-        assert _diagnose_ffmpeg_exit_code(NO_DECODER_EXIT, NO_DECODER_KEYFRAME_STDERR) == "no_decoder"
-        assert _diagnose_ffmpeg_exit_code(NO_DECODER_EXIT, ["Some error"]) == "high_exit_non_signal"
-        assert _diagnose_ffmpeg_exit_code(NO_DECODER_EXIT) == "high_exit_non_signal"
+        assert diagnose_ffmpeg_exit_code(NO_DECODER_EXIT, NO_DECODER_STDERR) == "no_decoder"
+        assert diagnose_ffmpeg_exit_code(NO_DECODER_EXIT, NO_DECODER_KEYFRAME_STDERR) == "no_decoder"
+        assert diagnose_ffmpeg_exit_code(NO_DECODER_EXIT, ["Some error"]) == "high_exit_non_signal"
+        assert diagnose_ffmpeg_exit_code(NO_DECODER_EXIT) == "high_exit_non_signal"
 
     @pytest.mark.parametrize(
         ("stderr", "expected"),
@@ -454,7 +454,7 @@ class TestVideoNoDeviceCanDecode:
 
 class TestStderrExcerpt:
     def test_metadata_tags_are_dropped(self):
-        assert _without_metadata_tags(NO_DECODER_STDERR) == [
+        assert without_metadata_tags(NO_DECODER_STDERR) == [
             NO_DECODER_STDERR[0],
             NO_DECODER_STDERR[1],
             NO_DECODER_STDERR[2],
@@ -478,15 +478,15 @@ class TestStderrExcerpt:
         ],
     )
     def test_a_cause_line_is_kept_even_right_after_a_metadata_block(self, line):
-        assert _without_metadata_tags(["Metadata:", "BPS             : 102", line]) == [line]
+        assert without_metadata_tags(["Metadata:", "BPS             : 102", line]) == [line]
 
     def test_a_tag_shaped_line_outside_a_metadata_block_is_kept(self):
         lines = ["Stream mapping:", "NUMBER_OF_FRAMES: 60493", "title           : x"]
-        assert _without_metadata_tags(lines) == lines
+        assert without_metadata_tags(lines) == lines
 
     def test_continued_tag_values_are_dropped(self):
         lines = ["Metadata:", "Description     : first line", ": second line", "Duration: 00:01:00.00"]
-        assert _without_metadata_tags(lines) == ["Duration: 00:01:00.00"]
+        assert without_metadata_tags(lines) == ["Duration: 00:01:00.00"]
 
     def test_the_logged_excerpt_shows_the_cause_not_the_tags(self, ffmpeg_run, tmp_path):
         stderr = NO_DECODER_STDERR[:-3] + ["Conversion failed!"]  # ends: tags, then the one cause line

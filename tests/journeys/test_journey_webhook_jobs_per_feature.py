@@ -195,8 +195,8 @@ class TestPreviewsOffIntroCreditsOn:
             assert _sonarr(EPISODE)
             (queued,) = _jobs(JOB_KIND_INTRO_CREDITS)
             due = queued.config["retry_not_before"]
-            with jobs_mod._job_lock:
-                jobs_mod._job_manager = None
+            with jobs_mod.job_lock:
+                jobs_mod.job_manager = None
             jobs_mod.get_job_manager(app.config_dir)
             app_mod._requeue_interrupted_on_startup(app.config_dir)
         (markers,) = _jobs(JOB_KIND_INTRO_CREDITS)

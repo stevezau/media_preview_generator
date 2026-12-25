@@ -139,7 +139,7 @@ def shared_job_manager_dir(tmp_path, monkeypatch):
     config_dir = str(tmp_path / "jobs")
     os.makedirs(config_dir, exist_ok=True)
     monkeypatch.setenv("CONFIG_DIR", config_dir)
-    monkeypatch.setattr(jobs_mod, "_job_manager", None)
+    monkeypatch.setattr(jobs_mod, "job_manager", None)
     jobs_mod.get_job_manager(config_dir=config_dir)
     return config_dir
 
@@ -151,7 +151,7 @@ class TestRunScheduledJob:
         from media_preview_generator.web.jobs import JobStatus, get_job_manager
 
         with patch(
-            "media_preview_generator.web.routes._start_job_async", side_effect=RuntimeError("can't start new thread")
+            "media_preview_generator.web.routes.start_job_async", side_effect=RuntimeError("can't start new thread")
         ):
             run_scheduled_job(library_name="Movies")
 
@@ -159,9 +159,9 @@ class TestRunScheduledJob:
         assert job.status == JobStatus.FAILED
         assert "can't start new thread" in job.error
 
-    @patch("media_preview_generator.web.routes._start_job_async")
+    @patch("media_preview_generator.web.routes.start_job_async")
     def test_creates_and_starts_job(self, mock_start, tmp_path):
-        """run_scheduled_job creates a job and calls _start_job_async.
+        """run_scheduled_job creates a job and calls start_job_async.
 
         Uses tmp_path (not a hard-coded /tmp/test_scheduled_job) so xdist
         workers don't race on the same dir and clobber each other's
@@ -187,12 +187,12 @@ class TestRunScheduledJob:
             app = create_app(config_dir=config_dir)
             with app.app_context():
                 run_scheduled_job(library_name="Movies")
-                # Pin what the SUT controls: the job_id passed to _start_job_async
+                # Pin what the SUT controls: the job_id passed to start_job_async
                 # must resolve to a real Job carrying the seeded library_name.
                 mock_start.assert_called_once()
                 job_id = mock_start.call_args.args[0]
                 assert isinstance(job_id, str) and job_id, (
-                    f"_start_job_async must receive a non-empty job_id; got {job_id!r}"
+                    f"start_job_async must receive a non-empty job_id; got {job_id!r}"
                 )
                 job = get_job_manager().get_job(job_id)
                 assert job is not None, (
@@ -204,7 +204,7 @@ class TestRunScheduledJob:
                     f"library_name='Movies'; got library_name={job.library_name!r}."
                 )
 
-    @patch("media_preview_generator.web.routes._start_job_async")
+    @patch("media_preview_generator.web.routes.start_job_async")
     def test_unpinned_full_scan_stays_normal_even_when_incoming_is_high(self, mock_start, tmp_path):
         """``incoming_job_priority`` must not leak into full-library scans.
 
@@ -274,7 +274,7 @@ class TestScheduledJobServerPin:
         )
         get_job_manager(config_dir=str(tmp_path))
         one = library_ids[0] if len(library_ids) == 1 else None
-        with patch("media_preview_generator.web.routes._start_job_async") as start:
+        with patch("media_preview_generator.web.routes.start_job_async") as start:
             run_scheduled_job(
                 library_id=one,
                 config={} if one or not library_ids else {"selected_library_ids": library_ids},
@@ -372,7 +372,7 @@ class TestWsgiModule:
 class TestRequeueInterruptedOnStartup:
     """Startup helper only requeues jobs when the setting is enabled."""
 
-    @patch("media_preview_generator.web.routes._start_job_async")
+    @patch("media_preview_generator.web.routes.start_job_async")
     @patch("media_preview_generator.web.app.get_job_manager")
     @patch("media_preview_generator.web.settings_manager.get_settings_manager")
     def test_string_false_disables_requeue(self, mock_get_settings_manager, mock_get_job_manager, mock_start_job):
@@ -396,7 +396,7 @@ class TestRequeueInterruptedOnStartup:
         ]
         mock_start_job.assert_not_called()
 
-    @patch("media_preview_generator.web.routes._start_job_async")
+    @patch("media_preview_generator.web.routes.start_job_async")
     @patch("media_preview_generator.web.app.get_job_manager")
     @patch("media_preview_generator.web.settings_manager.get_settings_manager")
     def test_string_true_requeues_jobs(self, mock_get_settings_manager, mock_get_job_manager, mock_start_job):
@@ -422,7 +422,7 @@ class TestRequeueInterruptedOnStartup:
         ]
         mock_start_job.assert_called_once_with("job-123", {"foo": "bar"})
 
-    @patch("media_preview_generator.web.routes._start_job_async")
+    @patch("media_preview_generator.web.routes.start_job_async")
     @patch("media_preview_generator.web.app.get_job_manager")
     @patch("media_preview_generator.web.settings_manager.get_settings_manager")
     def test_processing_paused_survives_startup(self, mock_get_settings_manager, mock_get_job_manager, mock_start_job):
@@ -452,7 +452,7 @@ class TestRequeueInterruptedOnStartup:
         ]
 
     @pytest.mark.parametrize("auto_requeue", [True, False])
-    @patch("media_preview_generator.web.routes._start_job_async")
+    @patch("media_preview_generator.web.routes.start_job_async")
     @patch("media_preview_generator.web.app.get_job_manager")
     @patch("media_preview_generator.web.settings_manager.get_settings_manager")
     def test_revived_jobs_start_even_when_settling_leftover_intro_credits_jobs_fails(
@@ -494,7 +494,7 @@ class TestRequeueInterruptedOnStartup:
         )
         assert "Could not resume jobs" not in text
 
-    @patch("media_preview_generator.web.routes._start_job_async")
+    @patch("media_preview_generator.web.routes.start_job_async")
     @patch("media_preview_generator.web.app.get_job_manager")
     @patch("media_preview_generator.web.settings_manager.get_settings_manager")
     def test_leftover_intro_credits_jobs_are_settled_when_nothing_is_revived(
@@ -617,7 +617,7 @@ class TestResumeInterruptedRetryChains:
             before.close()
             after = jobs_mod.JobManager(str(tmp_path))
             opened.append(after)
-            monkeypatch.setattr(jobs_mod, "_job_manager", after)
+            monkeypatch.setattr(jobs_mod, "job_manager", after)
             return after
 
         yield _restart
@@ -707,7 +707,7 @@ class TestResumeInterruptedRetryChains:
         before.start_job(retry.id)
         before.close()
 
-        with patch("media_preview_generator.web.routes._start_job_async"):
+        with patch("media_preview_generator.web.routes.start_job_async"):
             create_app(config_dir=str(tmp_path))
 
         manager = get_job_manager()
@@ -735,7 +735,7 @@ class TestPrewarmCaches:
         import os
         import threading
 
-        from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
+        from media_preview_generator.upgrade import CURRENT_SCHEMA_VERSION
         from media_preview_generator.web.app import create_app
 
         config_dir = str(tmp_path / "prewarm_real")
@@ -746,7 +746,7 @@ class TestPrewarmCaches:
         settings_file = os.path.join(config_dir, "settings.json")
         with open(settings_file, "w") as f:
             # Already current, so no migration step detects GPUs and the one call counted is prewarm's.
-            json.dump({"setup_complete": True, "_schema_version": _CURRENT_SCHEMA_VERSION}, f)
+            json.dump({"setup_complete": True, "_schema_version": CURRENT_SCHEMA_VERSION}, f)
 
         with (
             patch.dict(
@@ -758,7 +758,7 @@ class TestPrewarmCaches:
                 return_value=None,
             ) as mock_vulkan,
             patch(
-                "media_preview_generator.web.routes.api_system._get_version_info",
+                "media_preview_generator.web.routes.api_system.read_version_info",
                 return_value={"current_version": "1.0.0"},
             ) as mock_version,
             patch(
@@ -786,7 +786,7 @@ class TestPrewarmCaches:
         return_value=None,
     )
     @patch(
-        "media_preview_generator.web.routes.api_system._get_version_info",
+        "media_preview_generator.web.routes.api_system.read_version_info",
         return_value={"current_version": "1.0.0"},
     )
     @patch("media_preview_generator.web.routes._helpers.ensure_gpu_cache")

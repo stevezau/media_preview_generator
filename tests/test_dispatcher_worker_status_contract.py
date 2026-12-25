@@ -344,7 +344,7 @@ class TestMemberIdOnStatusRows:
         from unittest.mock import MagicMock, patch
 
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes.job_runner import _start_job_async
+        from media_preview_generator.web.routes.job_runner import start_job_async
 
         pool = _two_member_pool()
         busy = next(w for w in pool.workers if w.member_id == "c1")
@@ -367,13 +367,13 @@ class TestMemberIdOnStatusRows:
         with (
             patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=run_processing),
             patch("media_preview_generator.config.load_config", return_value=config),
-            patch("media_preview_generator.processing.generator._verify_tmp_folder_health", return_value=(True, [])),
+            patch("media_preview_generator.processing.generator.verify_tmp_folder_health", return_value=(True, [])),
             patch("media_preview_generator.utils.setup_working_directory", return_value=str(tmp_path / "work")),
             patch("media_preview_generator.gpu.detect.detect_all_gpus", return_value=[]),
         ):
             with flask_app.app_context():
                 job = get_job_manager().create_job(library_name="Movies")
-                _start_job_async(job.id, {})
+                start_job_async(job.id, {})
             assert done.wait(timeout=5), "run_processing was not called"
 
         (sent,) = [s for s in seen if s.status == "processing"]

@@ -44,15 +44,15 @@ TABLES = [
     webhooks._pending_batches,
     webhooks._recent_dispatches,
     webhooks._import_file_events,
-    webhooks._webhook_history,
+    webhooks.webhook_history,
     notifications._SESSION_DISMISSED,
 ]
 
 
 def singletons():
     return [
-        scheduler._schedule_manager,
-        jobs._job_manager,
+        scheduler.schedule_manager,
+        jobs.job_manager,
         settings_manager._settings_manager,
         marker_store._store,
         health_store._default,

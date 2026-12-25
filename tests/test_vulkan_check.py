@@ -321,7 +321,7 @@ class TestCacheAndLogs:
     def test_checks_are_cached_per_probe_and_gpu_list_and_cleared_on_rescan(self, host, monkeypatch):
         monkeypatch.setattr(vc, "get_vulkan_device_info", lambda: SOFTWARE)
         monkeypatch.setattr(vc, "get_vulkan_debug_buffer", lambda: "")
-        monkeypatch.setattr("media_preview_generator.gpu.ffmpeg_capabilities._is_hwaccel_available", lambda name: True)
+        monkeypatch.setattr("media_preview_generator.gpu.ffmpeg_capabilities.is_hwaccel_available", lambda name: True)
         vc.clear_vulkan_check_cache()
         first = real_get_vulkan_checks([INTEL])
         assert real_get_vulkan_checks([INTEL]) is first
@@ -332,7 +332,7 @@ class TestCacheAndLogs:
     def test_a_compute_that_began_before_a_clear_does_not_store(self, host, monkeypatch):
         monkeypatch.setattr(vc, "get_vulkan_device_info", lambda: SOFTWARE)
         monkeypatch.setattr(vc, "get_vulkan_debug_buffer", lambda: "")
-        monkeypatch.setattr("media_preview_generator.gpu.ffmpeg_capabilities._is_hwaccel_available", lambda name: True)
+        monkeypatch.setattr("media_preview_generator.gpu.ffmpeg_capabilities.is_hwaccel_available", lambda name: True)
         vc.clear_vulkan_check_cache()
         real_check_gpus = vc.check_gpus
 
@@ -348,7 +348,7 @@ class TestCacheAndLogs:
     def test_two_callers_share_one_compute(self, host, monkeypatch):
         monkeypatch.setattr(vc, "get_vulkan_device_info", lambda: SOFTWARE)
         monkeypatch.setattr(vc, "get_vulkan_debug_buffer", lambda: "")
-        monkeypatch.setattr("media_preview_generator.gpu.ffmpeg_capabilities._is_hwaccel_available", lambda name: True)
+        monkeypatch.setattr("media_preview_generator.gpu.ffmpeg_capabilities.is_hwaccel_available", lambda name: True)
         computing, release, second_is_waiting = threading.Event(), threading.Event(), threading.Event()
         calls = []
 

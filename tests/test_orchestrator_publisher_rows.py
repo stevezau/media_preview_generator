@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from media_preview_generator.jobs.orchestrator import (
-    _publisher_rows_from_result,
     merge_chain_publishers_best_per_path,
+    publisher_rows_from_result,
 )
 from media_preview_generator.servers.base import ServerType
 
@@ -44,7 +44,7 @@ def test_a_rows_server_type_comes_from_the_registry(server_type, shown):
         server_id="s1", server_name="S", adapter_name="a", status="published", message=None, output_paths=[]
     )
 
-    rows = _publisher_rows_from_result(SimpleNamespace(publishers=[publisher]), "/m/a.mkv", registry)
+    rows = publisher_rows_from_result(SimpleNamespace(publishers=[publisher]), "/m/a.mkv", registry)
 
     assert rows[0]["server_type"] == shown
     assert rows[0]["canonical_path"] == "/m/a.mkv"

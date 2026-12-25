@@ -49,7 +49,7 @@ that break them.
      used only when it is exactly 40 hex digits (`_BUNDLE_HASH_RE` in `output/plex_bundle.py`); otherwise the app
      hashes the file itself.
    - Paths from users, webhooks and server responses go through `utils.sanitize_path()`. A user-supplied path that
-     must stay inside a root goes through `_safe_resolve_within()` (`web/routes/_helpers.py`), which returns `None`
+     must stay inside a root goes through `safe_resolve_within()` (`web/routes/_helpers.py`), which returns `None`
      for a null byte or an escape from the root. Never call `os.path.join` on a user path and write to it directly.
 
 4. **Delete only what this app made.**

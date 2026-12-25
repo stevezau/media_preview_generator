@@ -159,7 +159,7 @@ def test_kick_early_scan_calls_trigger_refresh_and_logs_to_job(mock_job_mgr, moc
     with (
         patch("media_preview_generator.servers.registry.ServerRegistry.from_settings", return_value=fake_registry),
         patch(
-            "media_preview_generator.jobs.orchestrator._resolve_webhook_path_to_canonical",
+            "media_preview_generator.jobs.orchestrator.resolve_webhook_path_to_canonical",
             return_value=("/data/movies/test.mkv", [fake_match]),
         ),
     ):
@@ -188,7 +188,7 @@ def test_kick_early_scan_logs_when_no_owners(mock_job_mgr, mock_settings):
     with (
         patch("media_preview_generator.servers.registry.ServerRegistry.from_settings", return_value=fake_registry),
         patch(
-            "media_preview_generator.jobs.orchestrator._resolve_webhook_path_to_canonical",
+            "media_preview_generator.jobs.orchestrator.resolve_webhook_path_to_canonical",
             return_value=("/orphan/x.mkv", []),
         ),
     ):
@@ -261,7 +261,7 @@ def test_kick_early_scan_respects_server_id_filter(mock_job_mgr, mock_settings):
     with (
         patch("media_preview_generator.servers.registry.ServerRegistry.from_settings", return_value=fake_registry),
         patch(
-            "media_preview_generator.jobs.orchestrator._resolve_webhook_path_to_canonical",
+            "media_preview_generator.jobs.orchestrator.resolve_webhook_path_to_canonical",
             return_value=("/data/x.mkv", [match_plex, match_emby]),
         ),
     ):
@@ -297,7 +297,7 @@ def test_kick_early_scan_swallows_per_server_failures(mock_job_mgr, mock_setting
     with (
         patch("media_preview_generator.servers.registry.ServerRegistry.from_settings", return_value=fake_registry),
         patch(
-            "media_preview_generator.jobs.orchestrator._resolve_webhook_path_to_canonical",
+            "media_preview_generator.jobs.orchestrator.resolve_webhook_path_to_canonical",
             return_value=("/data/x.mkv", [match_bad, match_good]),
         ),
     ):
@@ -377,7 +377,7 @@ def test_kick_early_scan_does_not_say_sent_when_no_request_went_out(mock_job_mgr
     with (
         patch("media_preview_generator.servers.registry.ServerRegistry.from_settings", return_value=fake_registry),
         patch(
-            "media_preview_generator.jobs.orchestrator._resolve_webhook_path_to_canonical",
+            "media_preview_generator.jobs.orchestrator.resolve_webhook_path_to_canonical",
             return_value=("/data/x.mkv", [MagicMock(server_id="plex")]),
         ),
     ):

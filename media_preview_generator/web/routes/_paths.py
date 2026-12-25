@@ -2,7 +2,7 @@
 
 The rule compares paths as they are written, so a library or a Plex config folder behind a symlink stays readable under
 the name the user gave it. A path that must stay inside ``MEDIA_ROOT`` or ``PLEX_DATA_ROOT`` also goes through
-``_helpers._safe_resolve_within``, which resolves symlinks.
+``_helpers.safe_resolve_within``, which resolves symlinks.
 """
 
 from __future__ import annotations

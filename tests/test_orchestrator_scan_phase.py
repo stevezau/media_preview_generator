@@ -84,10 +84,10 @@ class TestScanPhaseSkip:
         items = [ProcessableItem(canonical_path="/data/fresh.mkv", server_id="srv-a")]
         mock_pcp = MagicMock(side_effect=lambda **kw: _skip_result(kw["canonical_path"]))
 
-        with patch("media_preview_generator.processing.generator._notify_file_result") as mock_notify:
+        with patch("media_preview_generator.jobs.file_results.notify_file_result") as mock_notify:
             _run(scan_config(cpu_threads=2), mock_pcp, items)
 
-        # worker_label is the 4th positional arg to _notify_file_result.
+        # worker_label is the 4th positional arg to notify_file_result.
         assert mock_notify.called
         worker_label = mock_notify.call_args.args[3]
         assert worker_label == "Library scan", f"skip should be attributed to 'Library scan', got {worker_label!r}"

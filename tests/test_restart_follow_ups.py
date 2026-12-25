@@ -58,8 +58,8 @@ class TestFollowUpsStayWithTheirPreviewJob:
         _rewrite(before, follow_up, created_at=_ago(follow_up_age_h))
 
         after = JobManager(config_dir=config_dir)
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = after
+        with jobs_mod.job_lock:
+            jobs_mod.job_manager = after
         return after, job.id, follow_up.id
 
     def test_a_follow_up_older_than_the_window_waits_with_the_preview_job_the_pause_holds(self, tmp_path):
@@ -158,8 +158,8 @@ class TestRestartWhilePausedThenResume:
     def _restart(self, app, *, age_hours: float) -> JobManager:
         from media_preview_generator.web import app as app_mod
 
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
+        with jobs_mod.job_lock:
+            jobs_mod.job_manager = None
         after = jobs_mod.get_job_manager(app.config_dir)
         for job in after.get_all_jobs():
             job.created_at = _ago(age_hours)  # jobs.db never rewrites created_at: age the loaded rows
@@ -174,11 +174,11 @@ class TestRestartWhilePausedThenResume:
         start_pending_jobs()
 
     def test_a_recently_added_scan_held_by_the_pause_runs_its_own_window_on_resume_not_a_full_scan(self, app):
-        from media_preview_generator.web.routes.job_runner import _start_recently_added_job_async
+        from media_preview_generator.web.routes.job_runner import start_recently_added_job_async
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         get_settings_manager().processing_paused = True
-        job_id = _start_recently_added_job_async(
+        job_id = start_recently_added_job_async(
             schedule_id="sched-1", server_id="plex-1", library_ids=["1"], lookback_hours=1.0, library_name="RA: TV"
         )
 
@@ -222,8 +222,8 @@ class TestAgedFromWhenAJobCouldRun:
             _rewrite(before, job, **fields)
             ids.append(job.id)
         after = JobManager(config_dir=config_dir)
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = after
+        with jobs_mod.job_lock:
+            jobs_mod.job_manager = after
         return after, ids
 
     @pytest.mark.parametrize(
@@ -262,7 +262,7 @@ class TestAgedFromWhenAJobCouldRun:
 
 class TestRunnersRecordWhenASlotWaitBegins:
     def test_the_preview_runner_records_it_before_it_asks_for_a_slot(self, app):
-        from media_preview_generator.web.routes.job_runner import _start_job_async
+        from media_preview_generator.web.routes.job_runner import start_job_async
 
         jm = jobs_mod.get_job_manager()
         job = jm.create_job(library_name="Movies", config={})
@@ -270,7 +270,7 @@ class TestRunnersRecordWhenASlotWaitBegins:
         gate = MagicMock()
         gate.acquire.side_effect = lambda **kwargs: seen.append(dict(jm.get_job(job.id).config)) or False
         with patch("media_preview_generator.web.job_gate.get_job_gate", return_value=gate):
-            _start_job_async(job.id, {})
+            start_job_async(job.id, {})
         (config,) = seen
         waited_from = datetime.fromisoformat(config[SLOT_WAIT_KEY])
         assert abs((datetime.now(UTC) - waited_from).total_seconds()) < 60
@@ -306,8 +306,8 @@ class TestRunnersRecordWhenASlotWaitBegins:
             after = JobManager(config_dir=app.config_dir)
             with (
                 patch("media_preview_generator.web.settings_manager.get_settings_manager") as sm,
-                patch("media_preview_generator.web.routes._start_job_async") as start,
-                patch.object(jobs_mod, "_job_manager", after),
+                patch("media_preview_generator.web.routes.start_job_async") as start,
+                patch.object(jobs_mod, "job_manager", after),
             ):
                 sm.return_value.get.side_effect = lambda key, default=None: {"requeue_max_age_minutes": 720}.get(
                     key, default
@@ -319,7 +319,7 @@ class TestRunnersRecordWhenASlotWaitBegins:
 
         gate.acquire.side_effect = acquire
         with patch("media_preview_generator.web.job_gate.get_job_gate", return_value=gate):
-            jr_mod._start_job_async(job.id, dict(jm.get_job(job.id).config))
+            jr_mod.start_job_async(job.id, dict(jm.get_job(job.id).config))
         assert revived_after_restart == [job.id]
 
     def test_reprocess_drops_the_old_jobs_slot_wait(self, app):
@@ -328,7 +328,7 @@ class TestRunnersRecordWhenASlotWaitBegins:
         jm = jobs_mod.get_job_manager()
         job = jm.create_job(library_name="Movies", config={"webhook_paths": [EPISODE], SLOT_WAIT_KEY: _ago(3)})
         jm.complete_job(job.id)
-        with app.test_request_context(), patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
+        with app.test_request_context(), patch("media_preview_generator.web.routes.api_jobs.start_job_async"):
             response, status = reprocess_job.__wrapped__(job.id)
         assert status == 201
         assert SLOT_WAIT_KEY not in jm.get_job(response.get_json()["id"]).config

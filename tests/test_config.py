@@ -1283,10 +1283,10 @@ class TestWorkerGroupPeakWithinLoadConfigLimits:
 
     @pytest.mark.parametrize(("cpu", "gpu"), [(MAX_CPU_WORKERS, 0), (0, MAX_GPU_WORKERS), (MAX_CPU_WORKERS,) * 2])
     def test_accepts_the_group_maximum(self, cpu, gpu):
-        from media_preview_generator.config.validation import _validate_thread_config
+        from media_preview_generator.config.validation import validate_thread_config
 
         errors: list[str] = []
-        _validate_thread_config(gpu, cpu, 2, errors)
+        validate_thread_config(gpu, cpu, 2, errors)
 
         assert errors == []
 
@@ -1298,10 +1298,10 @@ class TestWorkerGroupPeakWithinLoadConfigLimits:
         ],
     )
     def test_rejects_above_the_group_maximum(self, cpu, gpu, message):
-        from media_preview_generator.config.validation import _validate_thread_config
+        from media_preview_generator.config.validation import validate_thread_config
 
         errors: list[str] = []
-        _validate_thread_config(gpu, cpu, 2, errors)
+        validate_thread_config(gpu, cpu, 2, errors)
 
         assert len(errors) == 1
         assert errors[0].startswith(message)
@@ -1404,7 +1404,7 @@ def test_load_config_for_a_pinned_server_takes_every_plex_setting_from_that_entr
     mappings = [{"plex_prefix": "/plex", "local_prefix": "/local", "webhook_prefixes": []}]
     second = entry("plex-2", verify_ssl=False, timeout=17, path_mappings=mappings)
     get_settings_manager().set("media_servers", [entry("plex-1"), second])
-    monkeypatch.setattr("media_preview_generator.config._validate_plex_config", lambda *a: None)
+    monkeypatch.setattr("media_preview_generator.config.validate_plex_config", lambda *a: None)
 
     config = load_config(server_id="plex-2")
 

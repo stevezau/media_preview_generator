@@ -23,7 +23,7 @@ SHARED_FLASK_APP = True
 @pytest.fixture
 def scheduler(tmp_path, monkeypatch):
     manager = ScheduleManager(config_dir=str(tmp_path / "sched"), run_job_callback=None)
-    monkeypatch.setattr("media_preview_generator.web.scheduler._schedule_manager", manager)
+    monkeypatch.setattr("media_preview_generator.web.scheduler.schedule_manager", manager)
     manager.start()
     yield manager
     manager.stop()

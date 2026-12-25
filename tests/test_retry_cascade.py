@@ -7,7 +7,7 @@ classification is unit-testable without spinning up FFmpeg.
 
 import pytest
 
-from media_preview_generator.processing.generator import _is_signal_killed
+from media_preview_generator.processing.generator import is_signal_killed
 from media_preview_generator.processing.retry_cascade import (
     classify_cpu_fallback_reason,
     classify_dv_safe_retry_reason,
@@ -119,7 +119,7 @@ class TestClassifyCpuFallbackReason:
     )
     def test_signal_kill_names_the_signal(self, predicates, returncode, name):
         """Negative from Python, 128+n from a shell."""
-        predicates["is_signal_killed"] = _is_signal_killed
+        predicates["is_signal_killed"] = is_signal_killed
         should, reason = classify_cpu_fallback_reason(returncode, [], [], **predicates)
         assert should is True
         assert reason == f"signal kill ({name})"

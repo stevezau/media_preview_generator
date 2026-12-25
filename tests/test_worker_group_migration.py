@@ -310,12 +310,12 @@ def test_v22_refuses_a_stored_list_that_fails_validation(tmp_path):
 
 
 def test_full_chain_from_v21_gives_the_v22_note_and_revision_bump(tmp_path):
-    from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _migrate_schema
+    from media_preview_generator.upgrade import CURRENT_SCHEMA_VERSION, _migrate_schema
 
     settings = _store_v21(tmp_path)
     settings.set("_schema_version", 21)
     _migrate_schema(settings)
-    assert settings.get("_schema_version") == _CURRENT_SCHEMA_VERSION
+    assert settings.get("_schema_version") == CURRENT_SCHEMA_VERSION
     assert settings.worker_groups_revision == 7
     assert settings.get("_pending_migration_notice")["notes"] == [_USER_FACING_NOTES[22]]
     assert settings.worker_groups[0]["members"][0]["id"] == "m1"
@@ -334,7 +334,7 @@ def test_full_chain_from_v20_runs_v21_then_a_noop_v22(tmp_path):
 
 
 def test_crash_after_v22_wrote_groups_but_before_the_stamp_only_restamps(tmp_path):
-    from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _migrate_schema
+    from media_preview_generator.upgrade import CURRENT_SCHEMA_VERSION, _migrate_schema
 
     settings = _store_v21(tmp_path)
     _migrate_to_v22(settings)
@@ -343,7 +343,7 @@ def test_crash_after_v22_wrote_groups_but_before_the_stamp_only_restamps(tmp_pat
 
     _migrate_schema(settings)
 
-    assert settings.get("_schema_version") == _CURRENT_SCHEMA_VERSION
+    assert settings.get("_schema_version") == CURRENT_SCHEMA_VERSION
     assert settings.get("worker_groups") == converted
     assert settings.worker_groups_revision == 7
     assert settings.get("_pending_migration_notice") is None

@@ -20,7 +20,7 @@ def _run(config, registry, dispatch_items):
     so the test exercises only the directory-expansion wiring."""
     with (
         patch(
-            "media_preview_generator.jobs.orchestrator._resolve_webhook_path_to_canonical",
+            "media_preview_generator.jobs.orchestrator.resolve_webhook_path_to_canonical",
             side_effect=lambda path, cfgs, **kw: (path, [SimpleNamespace(server_id="s1")]),
         ),
         patch("media_preview_generator.jobs.orchestrator._log_webhook_owning_servers"),

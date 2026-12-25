@@ -27,7 +27,7 @@ import urllib3
 
 from ..utils import redact_secrets
 from ._mediabrowser_auth import (
-    _AUTH_DEVICE_ID,
+    AUTH_DEVICE_ID,
     MediaBrowserAuthResult,
     authenticate_with_password,
     mediabrowser_authorization_header,
@@ -79,7 +79,7 @@ def _quick_connect_request(
     verify_ssl: bool,
     timeout: int,
     refusals: dict[int, str],
-    device_id: str = _AUTH_DEVICE_ID,
+    device_id: str = AUTH_DEVICE_ID,
     **request_args: Any,
 ) -> tuple[dict[str, Any] | None, str]:
     """Send one Quick Connect request.

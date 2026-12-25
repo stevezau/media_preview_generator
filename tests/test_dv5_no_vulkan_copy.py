@@ -21,7 +21,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.gpu import _reset_vulkan_device_cache
+from media_preview_generator.gpu.vulkan_probe import _reset_vulkan_device_cache
 from media_preview_generator.web.routes._helpers import _gpu_cache
 from tests.vulkan_diag import nvidia_diagnosis
 
@@ -91,7 +91,7 @@ def _container_gpus(monkeypatch: pytest.MonkeyPatch, tmp_path, *, render_node: b
     if nvidia:
         nvidiactl.touch()
     monkeypatch.setattr(vulkan_probe, "_RENDER_NODES_GLOB", str(dri / "renderD*"))
-    monkeypatch.setattr(vulkan_probe, "_NVIDIA_CONTROL_NODE", str(nvidiactl))
+    monkeypatch.setattr(vulkan_probe, "NVIDIA_CONTROL_NODE", str(nvidiactl))
 
 
 @pytest.fixture
@@ -148,7 +148,7 @@ class TestProbeLogs:
         from media_preview_generator.gpu.vulkan_probe import get_vulkan_device_info
 
         with (
-            patch("media_preview_generator.gpu.vulkan_probe._is_hwaccel_available", return_value=True),
+            patch("media_preview_generator.gpu.vulkan_probe.is_hwaccel_available", return_value=True),
             patch("media_preview_generator.bounded_process.run_bounded", side_effect=error),
         ):
             get_vulkan_device_info()
@@ -161,7 +161,7 @@ class TestProbeLogs:
     def test_debug_line_says_wrong_colours_when_ffmpeg_lacks_vulkan(self, loguru_caplog) -> None:
         from media_preview_generator.gpu.vulkan_probe import _probe_vulkan_device
 
-        with patch("media_preview_generator.gpu.vulkan_probe._is_hwaccel_available", return_value=False):
+        with patch("media_preview_generator.gpu.vulkan_probe.is_hwaccel_available", return_value=False):
             _probe_vulkan_device()
 
         messages = _logged(loguru_caplog, logging.DEBUG)
@@ -287,7 +287,7 @@ class TestTheFixUnderWsl2:
         _container_gpus(monkeypatch, tmp_path, render_node=render_node, nvidia=False)
         # Any program on PATH stands for nvidia-smi: one written to the temp folder can't run where that is noexec.
         monkeypatch.setattr(vulkan_probe, "_NVIDIA_SMI", sys.executable)
-        monkeypatch.setattr(vulkan_probe, "_is_wsl2", lambda: True)
+        monkeypatch.setattr(vulkan_probe, "is_wsl2", lambda: True)
         monkeypatch.setattr(vulkan_check, "diagnose_nvidia_environment", lambda: nvidia_diagnosis(**NO_GRAPHICS_FILES))
 
         fix = vulkan_probe.dv5_no_vulkan_fix()
@@ -298,9 +298,9 @@ class TestTheFixUnderWsl2:
         ), fix
 
     def test_the_dashboard_card_points_at_the_dozen_guide_not_the_linux_driver(self) -> None:
-        from media_preview_generator.web.routes.api_vulkan import _nvidia_body_html
+        from media_preview_generator.web.routes.api_vulkan import nvidia_body_html
 
-        body = _nvidia_body_html("nvidia_wsl2", nvidia_diagnosis(**NO_GRAPHICS_FILES), "RTX 3070")
+        body = nvidia_body_html("nvidia_wsl2", nvidia_diagnosis(**NO_GRAPHICS_FILES), "RTX 3070")
 
         assert "Dozen" in body, body
         assert "<code>/usr/lib/wsl</code>" in body, body
@@ -311,7 +311,7 @@ class TestTheFixUnderWsl2:
     def test_the_diagnosis_reports_wsl2(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from media_preview_generator.gpu import vulkan_check
 
-        monkeypatch.setattr(vulkan_check, "_is_wsl2", lambda: True)
+        monkeypatch.setattr(vulkan_check, "is_wsl2", lambda: True)
 
         assert vulkan_check.diagnose_nvidia_environment()["wsl2"] is True
 
@@ -327,11 +327,11 @@ def _all_strategies_failed_line(caplog: pytest.LogCaptureFixture) -> str:
 
     no_device = MagicMock(returncode=0, stderr="[Vulkan Loader] No ICDs found\n")
     with (
-        patch("media_preview_generator.gpu.vulkan_probe._is_hwaccel_available", return_value=True),
+        patch("media_preview_generator.gpu.vulkan_probe.is_hwaccel_available", return_value=True),
         patch("media_preview_generator.bounded_process.run_bounded", return_value=no_device),
-        patch("media_preview_generator.gpu.vulkan_probe._find_nvidia_icd_json", return_value=None),
-        patch("media_preview_generator.gpu.vulkan_probe._find_nvidia_egl_vendor_json", return_value=None),
-        patch("media_preview_generator.gpu.vulkan_probe._find_libegl_nvidia", return_value=None),
+        patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_icd_json", return_value=None),
+        patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_egl_vendor_json", return_value=None),
+        patch("media_preview_generator.gpu.vulkan_probe.find_libegl_nvidia", return_value=None),
     ):
         get_vulkan_device_info()
 
@@ -363,14 +363,14 @@ NVIDIA = {"type": "NVIDIA", "device": "/dev/nvidia0", "name": "NVIDIA GeForce RT
 
 class TestDashboardWarning:
     def test_the_warning_header_says_wrong_colours_when_vulkan_is_software(self) -> None:
-        from media_preview_generator.web.routes.api_vulkan import _get_vulkan_info
+        from media_preview_generator.web.routes.api_vulkan import get_vulkan_info
 
         _gpu_cache["result"] = []
         with (
             patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device", return_value=SOFTWARE_DEVICE),
             patch("media_preview_generator.web.routes.api_vulkan.glob.glob", return_value=[]),
         ):
-            warning = _get_vulkan_info()["warning"]
+            warning = get_vulkan_info()["warning"]
 
         _assert_describes_wrong_colours(warning)
 
@@ -386,10 +386,10 @@ class TestDashboardWarning:
     def test_the_icd_missing_case_blames_the_570_regression_only_for_those_drivers(
         self, driver_version: str | None, blames_regression: bool
     ) -> None:
-        from media_preview_generator.web.routes.api_vulkan import _nvidia_body_html
+        from media_preview_generator.web.routes.api_vulkan import nvidia_body_html
 
         facts = nvidia_diagnosis(nvidia_icd_json_path=None, nvidia_driver_version=driver_version)
-        body = _nvidia_body_html("nvidia_icd_missing", facts, "RTX")
+        body = nvidia_body_html("nvidia_icd_missing", facts, "RTX")
 
         assert ("Most likely cause: a known regression" in body) is blames_regression, body
         assert ("upgrade your host NVIDIA driver" in body) is blames_regression, body
@@ -400,9 +400,9 @@ class TestDashboardWarning:
     def test_the_no_graphics_files_case_has_the_host_check_and_both_outcomes(self) -> None:
         """Issue #419: the reporter's host had the files and still sent none, so "the host driver has no Vulkan" was
         wrong; and --gpus all does bring the files, so blaming it was wrong too."""
-        from media_preview_generator.web.routes.api_vulkan import _nvidia_body_html
+        from media_preview_generator.web.routes.api_vulkan import nvidia_body_html
 
-        body = _nvidia_body_html(
+        body = nvidia_body_html(
             "nvidia_graphics_libs_missing",
             nvidia_diagnosis(**NO_GRAPHICS_FILES, nvidia_driver_version="595.99.02"),
             "NVIDIA GeForce RTX 3050",
@@ -422,7 +422,7 @@ class TestDashboardWarning:
     def test_no_gpu_names_the_nvidia_runtime_when_an_nvidia_device_came_without_its_driver(
         self, without_driver: bool
     ) -> None:
-        from media_preview_generator.web.routes.api_vulkan import _get_vulkan_info
+        from media_preview_generator.web.routes.api_vulkan import get_vulkan_info
 
         _gpu_cache["result"] = []
         with (
@@ -432,26 +432,26 @@ class TestDashboardWarning:
                 "media_preview_generator.web.routes.api_vulkan.nvidia_gpu_without_driver", return_value=without_driver
             ),
         ):
-            warning = _get_vulkan_info()["warning"]
+            warning = get_vulkan_info()["warning"]
 
         assert ("no nvidia-smi" in warning) is without_driver, warning
         assert ("runtime: nvidia" in warning) is without_driver, warning
         assert ("No GPU detected in this container" in warning) is not without_driver, warning
 
     def test_loader_rejected_log_says_wrong_colours_when_nvidia_checks_pass(self, loguru_caplog) -> None:
-        from media_preview_generator.web.routes.api_vulkan import _get_vulkan_info
+        from media_preview_generator.web.routes.api_vulkan import get_vulkan_info
 
         _gpu_cache["result"] = [NVIDIA]
         with (
             patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device", return_value=SOFTWARE_DEVICE),
             patch("media_preview_generator.web.routes.api_vulkan.glob.glob", return_value=[]),
             patch(
-                "media_preview_generator.web.routes.api_vulkan._diagnose_vulkan_environment",
+                "media_preview_generator.web.routes.api_vulkan.diagnose_vulkan_environment",
                 return_value=nvidia_diagnosis(),
             ),
         ):
-            _get_vulkan_info()
-            _get_vulkan_info()  # routine poll: must not log again
+            get_vulkan_info()
+            get_vulkan_info()  # routine poll: must not log again
 
         messages = _logged(loguru_caplog, logging.WARNING)
         hits = [m for m in messages if "loader still rejected" in m]
@@ -474,7 +474,7 @@ class TestDashboardWarning:
         with (
             patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device", return_value=SOFTWARE_DEVICE),
             patch(
-                "media_preview_generator.web.routes.api_vulkan._diagnose_vulkan_environment",
+                "media_preview_generator.web.routes.api_vulkan.diagnose_vulkan_environment",
                 return_value=nvidia_diagnosis(),
             ),
         ):

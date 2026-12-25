@@ -78,7 +78,7 @@ def plex_folder_layout(folder: str) -> PlexFolderLayout:
     )
 
 
-def _validate_plex_config(
+def validate_plex_config(
     plex_url: str,
     plex_token: str,
     missing_params: list,
@@ -106,7 +106,7 @@ def _validate_plex_config(
         missing_params.append("The Plex token is required. Enter it on the Servers page, Connection tab.")
 
 
-def _validate_processing_config(
+def validate_processing_config(
     plex_bif_frame_interval: int,
     thumbnail_quality: int,
     plex_timeout: int,
@@ -138,7 +138,7 @@ def _validate_processing_config(
         )
 
 
-def _validate_thread_config(
+def validate_thread_config(
     gpu_threads: int,
     cpu_threads: int,
     ffmpeg_threads: int,
@@ -279,7 +279,7 @@ def validate_processing_thread_totals(ui_settings: dict[str, Any]) -> tuple[bool
     return True, ""
 
 
-def _validate_paths(tmp_folder: str, validation_errors: list) -> None:
+def validate_paths(tmp_folder: str, validation_errors: list) -> None:
     """Validate path configuration and create tmp folder if needed.
 
     Args:

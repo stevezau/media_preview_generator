@@ -493,7 +493,7 @@ class TestPlexSearchBoyRegression:
         with (
             patch.object(type(server), "connect", return_value=plex_mock),
             patch(
-                "media_preview_generator.plex_client._extract_item_locations",
+                "media_preview_generator.plex_client.extract_item_locations",
                 return_value=["/data/TV/The Boys/Season 02/The Boys S02E03.mkv"],
             ),
         ):
@@ -544,7 +544,7 @@ class TestPlexSearchBoyRegression:
         with (
             patch.object(type(server), "connect", return_value=plex_mock),
             patch(
-                "media_preview_generator.plex_client._extract_item_locations",
+                "media_preview_generator.plex_client.extract_item_locations",
                 side_effect=lambda obj: (
                     [f"/data/TV/The Boys/S{obj.parentIndex:02d}/ep{obj.index}.mkv"]
                     if getattr(obj, "METADATA_TYPE", "") == "episode"
@@ -590,7 +590,7 @@ class TestPlexSearchBoyRegression:
         with (
             patch.object(type(server), "connect", return_value=plex_mock),
             patch(
-                "media_preview_generator.plex_client._extract_item_locations",
+                "media_preview_generator.plex_client.extract_item_locations",
                 return_value=["/data/TV/x.mkv"],
             ),
         ):

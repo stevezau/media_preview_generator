@@ -17,23 +17,23 @@ from loguru import logger
 from .. import bounded_process
 from ..utils import gpu_details_hint, gpu_settings_hint, is_macos
 from .enumeration import (
-    _NVIDIA_CONTROL_NODE,
-    _detect_gpu_type_from_lspci,
-    _detect_nvidia_via_nvidia_smi,
-    _enumerate_nvidia_gpus_via_smi,
-    _get_gpu_devices,
-    _get_gpu_vendor_from_driver,
-    _is_wsl2,
-    _log_system_info,
-    _scan_dev_dri_render_devices,
+    NVIDIA_CONTROL_NODE,
+    detect_gpu_type_from_lspci,
+    detect_nvidia_via_nvidia_smi,
+    enumerate_nvidia_gpus_via_smi,
+    get_gpu_devices,
     get_gpu_name,
+    get_gpu_vendor_from_driver,
+    is_wsl2,
+    log_system_info,
+    scan_dev_dri_render_devices,
 )
 from .ffmpeg_capabilities import (
-    _is_hwaccel_available,
     ffmpeg_binary,
     hwaccels_asked_once,
+    is_hwaccel_available,
 )
-from .vaapi_probe import _format_driver_label
+from .vaapi_probe import format_driver_label
 
 # Shared by the startup log and the dashboard notification (issue #419).
 NVIDIA_DRIVER_MISSING_WHY = (
@@ -53,7 +53,7 @@ def nvidia_gpu_without_driver() -> bool:
     ``/dev/nvidia*`` passed with ``--device`` (or ``devices:``) gives the container the GPU but no nvidia-smi or
     libcuda, and nvidia-smi is how NVIDIA GPUs are found, so the GPU silently goes unused (issue #419).
     """
-    return os.path.exists(_NVIDIA_CONTROL_NODE) and not shutil.which("nvidia-smi")
+    return os.path.exists(NVIDIA_CONTROL_NODE) and not shutil.which("nvidia-smi")
 
 
 # How FFmpeg decodes on each vendor's GPUs. Intel is VAAPI only: on Linux QSV runs through the same iHD/oneVPL runtime
@@ -315,7 +315,7 @@ def _test_acceleration_method(vendor: str, acceleration: str, device_path: str |
     accel_lower = acceleration.lower()
 
     # Check if the acceleration method is available in FFmpeg
-    if not _is_hwaccel_available(accel_lower):
+    if not is_hwaccel_available(accel_lower):
         logger.debug("{} not available in FFmpeg", acceleration)
         return False
 
@@ -475,8 +475,8 @@ def _nvidia_smi_gpus() -> list[tuple[str, str, dict]]:
     CUDA goes through /dev/nvidia* and needs no render node, which the NVIDIA container runtime doesn't pass in, so
     this covers bare metal, containers and WSL2 alike (issue #221).
     """
-    cards = _enumerate_nvidia_gpus_via_smi()
-    if cards and _is_wsl2():
+    cards = enumerate_nvidia_gpus_via_smi()
+    if cards and is_wsl2():
         # INFO: Docker Desktop on Windows always runs on WSL2, so a warning would flag every working Windows install.
         logger.info(
             "WSL2 detected: only NVIDIA GPUs work here (through CUDA passthrough). "
@@ -514,11 +514,11 @@ def _nvidia_smi_gpus() -> list[tuple[str, str, dict]]:
 
 def _render_node_gpus() -> list[tuple[str, str, dict]]:
     """A row for every /dev/dri render node, for containers without /sys/class/drm (TrueNAS Scale, Kubernetes)."""
-    render_devices = _scan_dev_dri_render_devices()
-    if not render_devices or not _is_hwaccel_available("vaapi"):
+    render_devices = scan_dev_dri_render_devices()
+    if not render_devices or not is_hwaccel_available("vaapi"):
         return []
     logger.info("  /sys/class/drm unavailable, probing /dev/dri render devices directly")
-    vendor = _detect_gpu_type_from_lspci()
+    vendor = detect_gpu_type_from_lspci()
     if vendor == "UNKNOWN":
         logger.debug("  lspci could not identify GPU vendor")
 
@@ -553,11 +553,11 @@ def _unidentified_card_is_nvidia(card_name: str) -> bool:
 
     nvidia-smi decides. Under WSL2, where it can be missing although CUDA works, a CUDA decode test decides instead.
     """
-    if not _is_hwaccel_available("cuda"):
+    if not is_hwaccel_available("cuda"):
         logger.debug("Skipping {} - unknown vendor and CUDA not available", card_name)
         return False
-    wsl2 = _is_wsl2()
-    if _detect_nvidia_via_nvidia_smi() == "NVIDIA":
+    wsl2 = is_wsl2()
+    if detect_nvidia_via_nvidia_smi() == "NVIDIA":
         logger.info("  Detected NVIDIA GPU via nvidia-smi for {} (vendor was unknown)", card_name)
         confirmed_by = "nvidia-smi worked"
     elif not wsl2:
@@ -588,13 +588,13 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
         List[Tuple[str, str, dict]]: List of (gpu_type, gpu_device, gpu_info_dict)
 
     """
-    detected_gpus = _nvidia_smi_gpus() if _is_hwaccel_available("cuda") else []
+    detected_gpus = _nvidia_smi_gpus() if is_hwaccel_available("cuda") else []
 
     if nvidia_gpu_without_driver():
         logger.warning("{} Fix: {}", NVIDIA_DRIVER_MISSING_WHY, NVIDIA_DRIVER_MISSING_FIX)
 
     logger.debug("=== Enumerating Physical GPUs ===")
-    physical_gpus = _get_gpu_devices()
+    physical_gpus = get_gpu_devices()
     if not physical_gpus:
         logger.debug("No physical GPUs found in /sys/class/drm")
         # Only when no NVIDIA card works: beside one, a render node is most likely that card's own, which VAAPI can't
@@ -605,11 +605,11 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
 
     logger.debug("Found {} physical GPU(s) in /sys/class/drm", len(physical_gpus))
     for card_name, render_device, driver in physical_gpus:
-        logger.debug("  {}: {} ({})", card_name, render_device, _format_driver_label(render_device, driver))
+        logger.debug("  {}: {} ({})", card_name, render_device, format_driver_label(render_device, driver))
 
     logger.debug("=== Testing GPU Acceleration Methods ===")
     for card_name, render_device, driver in physical_gpus:
-        vendor = _get_gpu_vendor_from_driver(driver)
+        vendor = get_gpu_vendor_from_driver(driver)
 
         # nvidia-smi lists every NVIDIA card, working or not, so this is one of them. Without its list every NVIDIA card
         # is plain "cuda", and one row stands for them all.
@@ -701,7 +701,7 @@ def detect_all_gpus() -> list[tuple[str, str, dict]]:
     logger.debug("=== Starting Multi-GPU Detection ===")
     detected_gpus = []
     with hwaccels_asked_once():
-        _log_system_info()
+        log_system_info()
 
         # Detect GPUs based on platform
         if platform.system() == "Linux":

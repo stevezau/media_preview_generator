@@ -34,7 +34,7 @@ PATH_NOT_IN_LIBRARY = "That path isn't a file in any server library."
 # Safe root directories for user-provided paths. All user-supplied
 # paths must resolve within these directories before any filesystem
 # operations are performed. Defaults to "/" (no restriction beyond
-# null-byte / symlink-escape sanitisation in _safe_resolve_within),
+# null-byte / symlink-escape sanitisation in safe_resolve_within),
 # since this is a self-hosted single-operator app and the user is
 # also the operator. Operators who want defense-in-depth can pin the
 # allowed root via env var (e.g. PLEX_DATA_ROOT=/plex).
@@ -95,7 +95,7 @@ def require_writable_config(view: Callable) -> Callable:
     return wrapper
 
 
-def _param_to_bool(value, default: bool) -> bool:
+def param_to_bool(value, default: bool) -> bool:
     """Coerce a request parameter (query-string or JSON) to bool.
 
     Uses the same truthy set as config.py ``get_value`` for consistency.
@@ -215,7 +215,7 @@ def update_server_entry(server_id: str, mutate: Callable[[dict], None]) -> dict 
     return None
 
 
-def _safe_resolve_within(user_path: str, allowed_root: str) -> str | None:
+def safe_resolve_within(user_path: str, allowed_root: str) -> str | None:
     """Resolve a user-provided path and verify it stays within *allowed_root*.
 
     Returns the canonical absolute path on success, or ``None`` when the
@@ -246,12 +246,12 @@ def user_path_within(user_path: str, allowed_root: str) -> str | None:
     """A user's absolute path to work on, normalised, with its symlinks kept; None when it leaves *allowed_root*.
 
     A relative path is refused: it would name something under the app's own working folder.
-    ``_safe_resolve_within`` makes the check, on the path the links lead to. The path itself is returned as it was
+    ``safe_resolve_within`` makes the check, on the path the links lead to. The path itself is returned as it was
     given because libraries are matched by folder: a show folder that links to another disk is in its library, and
     the place it links to is in none.
     """
     absolute = clean_absolute_path(user_path)
-    if absolute is None or _safe_resolve_within(absolute, allowed_root) is None:
+    if absolute is None or safe_resolve_within(absolute, allowed_root) is None:
         return None
     # POSIX keeps two leading slashes, and "//media/TV" is in no library either.
     return absolute[1:] if absolute.startswith("//") else absolute

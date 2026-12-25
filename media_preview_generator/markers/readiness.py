@@ -514,7 +514,7 @@ def readiness_row(
     return check
 
 
-def _envelope(
+def readiness_envelope(
     checks: list[dict[str, Any]],
     *,
     section_id: str = SECTION_ID,
@@ -533,7 +533,7 @@ def _envelope(
 
 def _section(checks: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Wrap Intro & Credits rows in their section; None when there is nothing to say."""
-    return _envelope(checks) if checks else None
+    return readiness_envelope(checks) if checks else None
 
 
 def off_section() -> dict[str, Any]:
@@ -556,7 +556,7 @@ def off_section() -> dict[str, Any]:
         ),
         reason=OFF_REASON,
     )
-    return _envelope([row])
+    return readiness_envelope([row])
 
 
 def unchecked_section(reason: str) -> dict[str, Any]:
@@ -573,7 +573,7 @@ def unchecked_section(reason: str) -> dict[str, Any]:
         ),
         reason=reason,
     )
-    return _envelope([row])
+    return readiness_envelope([row])
 
 
 def agent_check(facts: MarkerFacts) -> dict[str, Any] | None:
@@ -1037,4 +1037,4 @@ def emby_plugin_section(facts: MarkerFacts, *, catalog_listed: bool | None = Non
         checks.append(outdated)
     # The subheading the approved pack draws over these rows. Not the plugin's name: that is the first row's label,
     # and the card would print it twice.
-    return _envelope(checks, section_id=PLUGIN_SECTION_ID, title="Plugin")
+    return readiness_envelope(checks, section_id=PLUGIN_SECTION_ID, title="Plugin")

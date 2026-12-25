@@ -10,7 +10,7 @@ from ...library_health.store import default_store
 from ...servers.base import ServerType, chapter_thumbnails_on
 from ..auth import api_token_required
 from ..builtin_jobs import LIBRARY_HEALTH_ID, load_builtin_jobs
-from ..scheduler import _LIBRARY_HEALTH_NIGHTLY, job_next_run
+from ..scheduler import LIBRARY_HEALTH_NIGHTLY, job_next_run
 from . import api
 from ._helpers import SERVER_NOT_FOUND, read_json_object, require_writable_config
 from ._request import int_arg
@@ -25,7 +25,7 @@ def _server_sort_key(server: ServerResult) -> tuple[int, str]:
 
 
 def _next_nightly_iso() -> str | None:
-    next_run = job_next_run(_LIBRARY_HEALTH_NIGHTLY)
+    next_run = job_next_run(LIBRARY_HEALTH_NIGHTLY)
     return next_run.isoformat() if next_run else None
 
 

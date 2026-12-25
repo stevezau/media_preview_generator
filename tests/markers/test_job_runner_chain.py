@@ -167,7 +167,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(job_runner, "admission_options", lambda *a, **k: {})
     monkeypatch.setattr(job_runner, "run_detector_checks", lambda ffmpeg: None)
     monkeypatch.setattr(job_runner, "load_config", lambda: SimpleNamespace(ffmpeg_path="ffmpeg"))
-    monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: registry)
+    monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: registry)
     monkeypatch.setattr(job_runner, "build_context", world.build_context)
     monkeypatch.setattr(job_runner, "build_items", world.build_items)
     monkeypatch.setattr(job_runner, "SeasonReadAhead", MagicMock())
@@ -483,7 +483,7 @@ class TestARetryThatEndsEarly:
 
     def test_without_the_servers_configuration_the_job_ends_with_the_reason(self, world, chain, monkeypatch):
         head, retry = chain
-        monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: None)
+        monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: None)
         world.run(retry)
         head = world.jm.get_job(head.id)
         assert (head.status, head.error) == (JobStatus.COMPLETED, "Couldn't load the media servers configuration")

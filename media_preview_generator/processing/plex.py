@@ -1,7 +1,7 @@
 """Plex :class:`VendorProcessor` implementation.
 
 Library enumeration + path resolution come from the shared
-:class:`._shared._MediaServerProcessor` (via the existing
+:class:`._shared.MediaServerProcessor` (via the existing
 ``PlexServer.list_libraries()`` / ``list_items()`` adapter methods).
 
 Plex's recently-added scan searches each section by ``addedAt`` through
@@ -22,12 +22,12 @@ from ..plex_client import retry_plex_call
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
 from ..servers.plex import PLEX_VIDEO_TYPE_IDS, PlexServer, listing_row, photo_videos_key
 from ..utils import to_utc_naive
-from ._shared import _MediaServerProcessor, previews_library_ids
+from ._shared import MediaServerProcessor, previews_library_ids
 from .registry import register_processor
 from .types import ProcessableItem
 
 
-class PlexProcessor(_MediaServerProcessor):
+class PlexProcessor(MediaServerProcessor):
     vendor_name = "Plex"
 
     def scan_recently_added(

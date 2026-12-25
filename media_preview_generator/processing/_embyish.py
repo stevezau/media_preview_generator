@@ -8,7 +8,7 @@ the shared scan so neither :mod:`.emby` nor :mod:`.jellyfin` has to
 repeat it.
 
 Library enumeration + item walking + path resolution come from
-:class:`._shared._MediaServerProcessor` — those work the same for any
+:class:`._shared.MediaServerProcessor` — those work the same for any
 vendor with a ``MediaServer`` adapter.
 """
 
@@ -23,11 +23,11 @@ from loguru import logger
 from ..scan_filters import parse_added_at
 from ..servers._embyish import NO_BOXSET_COLLAPSE, EmbyApiClient, format_emby_title
 from ..servers.base import ServerConfig, different_title
-from ._shared import _MediaServerProcessor, previews_library_ids
+from ._shared import MediaServerProcessor, previews_library_ids
 from .types import ProcessableItem
 
 
-class _EmbyishProcessor(_MediaServerProcessor):
+class EmbyishProcessor(MediaServerProcessor):
     """Adds the shared Emby/Jellyfin recently-added scan to the base."""
 
     def scan_recently_added(

@@ -36,7 +36,7 @@ def make(tmp_path, monkeypatch):
         if managers:
             managers[-1].stop()
         manager = ScheduleManager(config_dir=str(tmp_path), run_job_callback=MagicMock())
-        monkeypatch.setattr(sched_mod, "_schedule_manager", manager)
+        monkeypatch.setattr(sched_mod, "schedule_manager", manager)
         managers.append(manager)
         manager.start()
         return manager

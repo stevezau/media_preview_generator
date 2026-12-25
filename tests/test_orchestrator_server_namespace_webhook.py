@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.jobs.orchestrator import _resolve_webhook_path_to_canonical, _run_webhook_paths_phase
+from media_preview_generator.jobs.orchestrator import _run_webhook_paths_phase, resolve_webhook_path_to_canonical
 from media_preview_generator.servers.registry import server_config_from_dict
 
 
@@ -53,7 +53,7 @@ class TestServerNamespaceWebhookResolution:
             return p == LOCAL_PATH
 
         with patch("media_preview_generator.jobs.orchestrator.os.path.exists", side_effect=_only_local_exists):
-            canonical, owners = _resolve_webhook_path_to_canonical(SERVER_NS_PATH, configs)
+            canonical, owners = resolve_webhook_path_to_canonical(SERVER_NS_PATH, configs)
 
         assert canonical == LOCAL_PATH, canonical
         assert [m.server_id for m in owners] == ["plex-1"]
@@ -67,7 +67,7 @@ class TestServerNamespaceWebhookResolution:
             return p == LOCAL_PATH
 
         with patch("media_preview_generator.jobs.orchestrator.os.path.exists", side_effect=_only_local_exists):
-            canonical, owners = _resolve_webhook_path_to_canonical(sonarr_path, configs)
+            canonical, owners = resolve_webhook_path_to_canonical(sonarr_path, configs)
 
         assert canonical == LOCAL_PATH, canonical
         assert [m.server_id for m in owners] == ["plex-1"]
@@ -88,7 +88,7 @@ class TestServerNamespaceWebhookResolution:
         )
 
         with patch("media_preview_generator.jobs.orchestrator.os.path.exists", return_value=True):
-            canonical, owners = _resolve_webhook_path_to_canonical(SERVER_NS_PATH, [cfg])
+            canonical, owners = resolve_webhook_path_to_canonical(SERVER_NS_PATH, [cfg])
 
         assert canonical == SERVER_NS_PATH, canonical
         assert [m.server_id for m in owners] == ["plex-1"]
@@ -130,7 +130,7 @@ class TestOneFileUnderTwoLocalMounts:
         dispatched: list = []
         with (
             patch(
-                "media_preview_generator.plex_client._expand_directory_to_media_files",
+                "media_preview_generator.plex_client.expand_directory_to_media_files",
                 side_effect=lambda paths, mappings, cancel_check=None: paths,
             ),
             patch("media_preview_generator.jobs.orchestrator.os.path.exists", side_effect=lambda p: p in on_disk),

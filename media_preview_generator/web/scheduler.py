@@ -48,8 +48,8 @@ _QUIET_HOURS_RESUME_JOB_ID = "__quiet_hours_resume"
 _QUIET_HOURS_PAUSE_PREFIX = "__qh_pause_"
 _QUIET_HOURS_RESUME_PREFIX = "__qh_resume_"
 _QUIET_HOURS_RECHECK = "__qh_recheck"
-_LIBRARY_HEALTH_NIGHTLY = "__library_health_nightly"
-_MARKERS_CHECK_SERVERS_DAILY = "__markers_check_servers_daily"
+LIBRARY_HEALTH_NIGHTLY = "__library_health_nightly"
+MARKERS_CHECK_SERVERS_DAILY = "__markers_check_servers_daily"
 _PLEX_HELD_REREADS = "__plex_held_rereads"
 
 
@@ -298,7 +298,7 @@ def schedule_will_resume(job: Any) -> bool:
     Returns:
         False only when that is known not to be so; True for a job no schedule started.
     """
-    manager = _schedule_manager
+    manager = schedule_manager
     if not job.parent_schedule_id or manager is None:
         return True
     schedule = manager.get_schedule(job.parent_schedule_id)
@@ -712,7 +712,7 @@ def _start_scheduled_audio_job(
             return False
 
 
-def _resume_orphaned_check_servers_jobs() -> None:
+def resume_orphaned_check_servers_jobs() -> None:
     """Clear the schedule hold on a paused Check servers job whose schedule will never clear it.
 
     A legacy Check servers schedule's stop time could pause its job; deleting the schedule leaves the job held by a
@@ -750,7 +750,7 @@ def run_markers_check_servers_daily() -> None:
         if not load_builtin_jobs()[CHECK_SERVERS_ID]["enabled"]:
             logger.info("Daily Check servers is switched off; skipping")
             return
-        _resume_orphaned_check_servers_jobs()
+        resume_orphaned_check_servers_jobs()
         run_markers_reconcile()
     except Exception:
         logger.exception("Daily Check servers could not start. It will try again tomorrow.")
@@ -897,9 +897,9 @@ def execute_scheduled_job(
                 resumed.append(job.id[:8])
                 resumed_own_job = resumed_own_job or job is owner
                 if job.status is JobStatus.PENDING and not job.paused:
-                    from .routes.job_runner import _start_job_async
+                    from .routes.job_runner import start_job_async
 
-                    _start_job_async(job.id, job.config or {})
+                    start_job_async(job.id, job.config or {})
         if resumed:
             logger.info("Schedule {}: resumed paused job(s) {}", schedule_id, ", ".join(resumed))
         if resumed_own_job:
@@ -936,10 +936,10 @@ def execute_scheduled_job(
             # The scan runs as a job on its own thread, not on the
             # APScheduler worker thread: it shows on the Dashboard and
             # waits for a start-up slot (JobGate) like any other.
-            from .routes.job_runner import _start_recently_added_job_async
+            from .routes.job_runner import start_recently_added_job_async
 
             display_label = library_name or "all libraries"
-            _start_recently_added_job_async(
+            start_recently_added_job_async(
                 schedule_id=schedule_id,
                 server_id=server_id,
                 library_ids=library_ids or None,
@@ -1739,7 +1739,7 @@ class ScheduleManager:
             settings = load_builtin_jobs()[CHECK_SERVERS_ID]
             if not settings["enabled"]:
                 try:
-                    self.scheduler.remove_job(_MARKERS_CHECK_SERVERS_DAILY)
+                    self.scheduler.remove_job(MARKERS_CHECK_SERVERS_DAILY)
                 except JobLookupError:
                     logger.debug("No Check servers job to remove")
                 return
@@ -1747,7 +1747,7 @@ class ScheduleManager:
             self.scheduler.add_job(
                 run_markers_check_servers_daily,
                 CronTrigger(hour=hour, minute=minute),
-                id=_MARKERS_CHECK_SERVERS_DAILY,
+                id=MARKERS_CHECK_SERVERS_DAILY,
                 replace_existing=True,
                 coalesce=True,
                 max_instances=1,
@@ -1790,7 +1790,7 @@ class ScheduleManager:
             settings = load_builtin_jobs()[LIBRARY_HEALTH_ID]
             if not settings["enabled"]:
                 try:
-                    self.scheduler.remove_job(_LIBRARY_HEALTH_NIGHTLY)
+                    self.scheduler.remove_job(LIBRARY_HEALTH_NIGHTLY)
                 except JobLookupError:
                     logger.debug("No library health job to remove")
                 return
@@ -1798,7 +1798,7 @@ class ScheduleManager:
             self.scheduler.add_job(
                 nightly_check,
                 CronTrigger(hour=hour, minute=minute),
-                id=_LIBRARY_HEALTH_NIGHTLY,
+                id=LIBRARY_HEALTH_NIGHTLY,
                 replace_existing=True,
                 coalesce=True,
                 max_instances=1,
@@ -2195,22 +2195,22 @@ class ScheduleManager:
 
 
 # Global scheduler instance
-_schedule_manager: ScheduleManager | None = None
-_schedule_lock = threading.Lock()
+schedule_manager: ScheduleManager | None = None
+schedule_lock = threading.Lock()
 
 
 def get_schedule_manager(config_dir: str | None = None, run_job_callback: Callable | None = None) -> ScheduleManager:
     """Get or create the global ScheduleManager instance (thread-safe)."""
-    global _schedule_manager
-    with _schedule_lock:
-        if _schedule_manager is None:
-            _schedule_manager = ScheduleManager(
+    global schedule_manager
+    with schedule_lock:
+        if schedule_manager is None:
+            schedule_manager = ScheduleManager(
                 config_dir=config_dir or get_config_dir(),
                 run_job_callback=run_job_callback,
             )
-        elif run_job_callback and _schedule_manager.run_job_callback is None:
-            _schedule_manager.set_run_job_callback(run_job_callback)
-        return _schedule_manager
+        elif run_job_callback and schedule_manager.run_job_callback is None:
+            schedule_manager.set_run_job_callback(run_job_callback)
+        return schedule_manager
 
 
 def job_next_run(job_id: str) -> datetime | None:
@@ -2222,7 +2222,7 @@ def job_next_run(job_id: str) -> datetime | None:
     Returns:
         A timezone-aware datetime; None when no scheduler is running or the job is absent.
     """
-    manager = _schedule_manager
+    manager = schedule_manager
     if manager is None or not manager.scheduler.running:
         return None
     job = manager.scheduler.get_job(job_id)
@@ -2238,7 +2238,7 @@ def schedule_name(schedule_id: str) -> str | None:
     Returns:
         Its name; None when no manager is running or it has no such schedule.
     """
-    manager = _schedule_manager
+    manager = schedule_manager
     if manager is None or not schedule_id:
         return None
     with manager._lock:

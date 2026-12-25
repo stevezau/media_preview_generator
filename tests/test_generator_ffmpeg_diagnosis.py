@@ -10,12 +10,12 @@ from media_preview_generator.processing.exit_signals import exit_signal
 from media_preview_generator.processing.generator import (
     FALLBACK_SIGNAL,
     InputVideoStream,
-    _crash_signal,
-    _diagnose_ffmpeg_exit_code,
-    _is_signal_killed,
     _was_interrupted,
+    crash_signal,
+    diagnose_ffmpeg_exit_code,
     gpu_hand_off,
     input_video_stream,
+    is_signal_killed,
 )
 
 COVER = "  Stream #0:0: Video: mjpeg (Baseline), yuvj420p(pc, bt470bg/unknown/unknown), 600x900, 90k tbr (attached pic)"
@@ -69,8 +69,8 @@ class TestExitSignal:
         rc = 128 + sig if shell else -sig
 
         assert exit_signal(rc) == sig
-        assert _diagnose_ffmpeg_exit_code(rc) == f"signal:{sig.name}"
-        assert _crash_signal(rc) == (sig if sig in CRASHES else None)
+        assert diagnose_ffmpeg_exit_code(rc) == f"signal:{sig.name}"
+        assert crash_signal(rc) == (sig if sig in CRASHES else None)
         assert _was_interrupted(rc, []) is (sig in STOPS)
 
     @pytest.mark.parametrize(
@@ -93,19 +93,19 @@ class TestExitSignal:
     def test_ffmpegs_own_exit_codes_are_not_signals(self, rc):
         """FFmpeg exits with 256 - errno: 140 would read as SIGUSR2 and hide a stale network share."""
         assert exit_signal(rc) is None
-        assert _is_signal_killed(rc) is False
+        assert is_signal_killed(rc) is False
 
     def test_a_full_quota_is_not_an_abort(self):
         """134 is EDQUOT and a shell's SIGABRT; the stderr tells which."""
         over_quota = ["[out#0/image2 @ 0x55] Error writing trailer: Disk quota exceeded"]
 
-        assert _diagnose_ffmpeg_exit_code(134, over_quota) == "folder_write_error"
-        assert _diagnose_ffmpeg_exit_code(134, []) == "signal:SIGABRT"
-        assert _is_signal_killed(134) is False
-        assert _is_signal_killed(-signal.SIGABRT) is True
+        assert diagnose_ffmpeg_exit_code(134, over_quota) == "folder_write_error"
+        assert diagnose_ffmpeg_exit_code(134, []) == "signal:SIGABRT"
+        assert is_signal_killed(134) is False
+        assert is_signal_killed(-signal.SIGABRT) is True
 
     def test_a_signal_without_a_name_keeps_its_number(self):
-        assert _diagnose_ffmpeg_exit_code(-200) == "signal:200"
+        assert diagnose_ffmpeg_exit_code(-200) == "signal:200"
 
     @pytest.mark.parametrize("rc", [-11, 139], ids=["raw", "128+n"])
     def test_a_gpu_crash_without_frames_goes_to_the_cpu_and_shows_the_signals_number(self, rc):

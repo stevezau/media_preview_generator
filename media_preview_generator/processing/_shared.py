@@ -61,7 +61,7 @@ def previews_library_ids(server_config: ServerConfig, library_ids: list[str] | N
     return previews_on
 
 
-class _MediaServerProcessor:
+class MediaServerProcessor:
     """Reusable base for processors that wrap a :class:`MediaServer`.
 
     Most of :class:`VendorProcessor` is vendor-agnostic the moment a

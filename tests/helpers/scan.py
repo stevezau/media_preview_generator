@@ -99,7 +99,7 @@ def run_full_scan(
     config = config if config is not None else scan_config()
     process_mock = MagicMock(side_effect=process, return_value=MagicMock(publishers=[]))
     with (
-        patch("media_preview_generator.jobs.orchestrator._build_multi_server_registry", return_value=registry),
+        patch("media_preview_generator.jobs.orchestrator.build_multi_server_registry", return_value=registry),
         patch("media_preview_generator.processing.get_processor_for", return_value=processor),
         patch("media_preview_generator.processing.multi_server.process_canonical_path", process_mock),
     ):

@@ -254,9 +254,9 @@ def _prewarm_caches() -> None:
 
     def _warm_version() -> None:
         try:
-            from .routes.api_system import _get_version_info
+            from .routes.api_system import read_version_info
 
-            _get_version_info()
+            read_version_info()
             logger.debug("Version cache pre-warmed")
         except Exception as exc:
             logger.debug("Version cache pre-warm failed (non-fatal): {}", exc)
@@ -317,7 +317,7 @@ def _plex_webhooks_use_the_secret(settings: Any) -> bool:
     """
     from . import plex_webhook_registration as pwh
     from .routes.api_plex_webhook import server_token, stored_webhook_url
-    from .routes.api_settings import _reregister_plex_webhooks_after_secret_rotation
+    from .routes.api_settings import reregister_plex_webhooks_after_secret_rotation
 
     secret = (settings.get("webhook_secret") or "").strip()
     outdated = False
@@ -342,7 +342,7 @@ def _plex_webhooks_use_the_secret(settings: Any) -> bool:
         )
     if not outdated:
         return True
-    _reregister_plex_webhooks_after_secret_rotation(settings)
+    reregister_plex_webhooks_after_secret_rotation(settings)
     return False
 
 
@@ -386,7 +386,7 @@ def _resume_interrupted_retry_chains_on_startup() -> None:
         )
 
 
-def _get_media_servers_from_settings(config_dir: str) -> list:
+def get_media_servers_from_settings(config_dir: str) -> list:
     """The saved media servers the mount checks read, ``[]`` when none are saved."""
     from .settings_manager import get_settings_manager
 
@@ -544,13 +544,13 @@ def _requeue_interrupted_on_startup(config_dir: str) -> None:
             return
 
         from ..jobs.admission import finish_admission, prepare_admissions
-        from .routes import _start_job_async
+        from .routes import start_job_async
 
         prepare_admissions(job_manager, revived)
 
         for job in revived:
             try:
-                _start_job_async(job.id, job.config)
+                start_job_async(job.id, job.config)
             except Exception:
                 finish_admission(job.id, None)
                 logger.exception("Could not launch recovered job {}; keeping the remaining queue available", job.id)
@@ -616,7 +616,7 @@ def _install_csrf_protection(app: Flask) -> None:
     Args:
         app: The app.
     """
-    from .auth import _check_token_headers, is_authenticated, is_cross_site_request
+    from .auth import check_token_headers, is_authenticated, is_cross_site_request
 
     @app.before_request
     def _require_csrf_for_browser_requests():
@@ -633,7 +633,7 @@ def _install_csrf_protection(app: Flask) -> None:
         # First: a receiver's token header holds its webhook secret, which isn't a wrong access token.
         if getattr(app.view_functions.get(request.endpoint), "is_webhook_receiver", False):
             return
-        if _check_token_headers():
+        if check_token_headers():
             return
         if is_cross_site_request():
             raise CSRFError(
@@ -883,7 +883,7 @@ def create_app(config_dir: str | None = None) -> Flask:
     # uses for its sub-modules.
     from . import webhook_router  # noqa: F401  (module side effects)
     from .routes import api, limiter, main, register_socketio_handlers
-    from .webhooks import _load_history_from_disk, webhooks_bp
+    from .webhooks import load_history_from_disk, webhooks_bp
 
     app.register_blueprint(main)
     app.register_blueprint(api)
@@ -907,7 +907,7 @@ def create_app(config_dir: str | None = None) -> Flask:
             "voice_node_version": VOICE_AGENT_VERSION,
         }
 
-    _load_history_from_disk()
+    load_history_from_disk()
 
     _install_csrf_protection(app)
 
@@ -961,7 +961,7 @@ def create_app(config_dir: str | None = None) -> Flask:
     # Surface stale/unmounted media volumes loudly at boot rather than
     # letting them masquerade as per-file "missing on disk" failures.
     try:
-        _warn_unhealthy_media_mounts(_get_media_servers_from_settings(config_dir))
+        _warn_unhealthy_media_mounts(get_media_servers_from_settings(config_dir))
     except Exception as exc:  # never block startup on a health probe
         logger.debug("media-mount health probe skipped: {}", exc)
 

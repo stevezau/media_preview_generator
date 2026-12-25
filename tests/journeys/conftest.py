@@ -129,7 +129,7 @@ def delay_flow(plex_emby_app) -> Iterator[SimpleNamespace]:
         patch.object(job_runner, "datetime", Clock),
         patch.object(wh, "threading", SimpleNamespace(Timer=make_timer)),
         patch.object(wh, "_kick_early_scan") as scans,
-        patch("media_preview_generator.web.routes._start_job_async", side_effect=job_runner._start_job_async) as start,
+        patch("media_preview_generator.web.routes.start_job_async", side_effect=job_runner.start_job_async) as start,
         patch(
             "media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}
         ) as run,

@@ -281,7 +281,7 @@ class TestScheduleCRUD:
     ):
         """Drive the REAL caller: a persisted schedule through ``run_now``.
 
-        Calling ``_start_recently_added_job_async(priority=...)`` directly
+        Calling ``start_recently_added_job_async(priority=...)`` directly
         proves nothing about what the app does, because the value comes
         from ``schedules.json``. ``None`` has to survive the whole trip for
         the incoming-priority fallback to ever fire.
@@ -296,7 +296,7 @@ class TestScheduleCRUD:
         )
 
         with patch(
-            "media_preview_generator.web.routes.job_runner._start_recently_added_job_async",
+            "media_preview_generator.web.routes.job_runner.start_recently_added_job_async",
             return_value="job-1",
         ) as mock_start:
             assert scheduler_manager.run_now(schedule["id"]) is True
@@ -761,7 +761,7 @@ class TestExecuteScheduleStop:
             lambda: fake_jm,
         )
         scheduler_manager._schedules[sid] = {"id": sid, "name": "Overnight", "stop_time": "06:00"}
-        monkeypatch.setattr(sched_mod, "_schedule_manager", scheduler_manager)
+        monkeypatch.setattr(sched_mod, "schedule_manager", scheduler_manager)
 
         sched_mod.execute_schedule_stop(sid)
 
@@ -1188,7 +1188,7 @@ class TestGetScheduleManager:
 
     def test_returns_singleton(self, tmp_path, monkeypatch):
         """Test that get_schedule_manager returns the same instance."""
-        monkeypatch.setattr("media_preview_generator.web.scheduler._schedule_manager", None)
+        monkeypatch.setattr("media_preview_generator.web.scheduler.schedule_manager", None)
 
         config_dir = str(tmp_path / "config")
         os.makedirs(config_dir, exist_ok=True)
@@ -1201,7 +1201,7 @@ class TestGetScheduleManager:
 
     def test_sets_callback_on_existing(self, tmp_path, monkeypatch):
         """Test that a callback can be set on an existing singleton."""
-        monkeypatch.setattr("media_preview_generator.web.scheduler._schedule_manager", None)
+        monkeypatch.setattr("media_preview_generator.web.scheduler.schedule_manager", None)
 
         config_dir = str(tmp_path / "config")
         os.makedirs(config_dir, exist_ok=True)
@@ -1303,7 +1303,7 @@ class TestExecuteScheduledJobDispatch:
 
     def test_recently_added_tick_starts_one_gated_scan_job(self, scheduler_manager, monkeypatch):
         """A schedule with job_type='recently_added' dispatches via the
-        gated ``_start_recently_added_job_async`` helper (works for
+        gated ``start_recently_added_job_async`` helper (works for
         any vendor). The scan is not inline:
         the helper creates a Job row, queues at the JobGate, and runs
         the scan only after admission."""
@@ -1313,7 +1313,7 @@ class TestExecuteScheduledJobDispatch:
         # this test is about what the tick hands it.
         mock_helper = MagicMock(return_value="fake-job-id")
         monkeypatch.setattr(
-            "media_preview_generator.web.routes.job_runner._start_recently_added_job_async",
+            "media_preview_generator.web.routes.job_runner.start_recently_added_job_async",
             mock_helper,
         )
 
@@ -1352,7 +1352,7 @@ class TestExecuteScheduledJobDispatch:
 
         mock_helper = MagicMock(return_value="fake-job-id")
         monkeypatch.setattr(
-            "media_preview_generator.web.routes.job_runner._start_recently_added_job_async",
+            "media_preview_generator.web.routes.job_runner.start_recently_added_job_async",
             mock_helper,
         )
 
@@ -1387,7 +1387,7 @@ class TestExecuteScheduledJobDispatch:
 
         mock_helper = MagicMock(return_value="fake-job-id")
         monkeypatch.setattr(
-            "media_preview_generator.web.routes.job_runner._start_recently_added_job_async",
+            "media_preview_generator.web.routes.job_runner.start_recently_added_job_async",
             mock_helper,
         )
         config = {"job_type": "recently_added", "lookback_hours": configured}
@@ -1403,7 +1403,7 @@ class TestExecuteScheduledJobDispatch:
         from media_preview_generator.web import scheduler as sched_mod
 
         monkeypatch.setattr(
-            "media_preview_generator.web.routes.job_runner._start_recently_added_job_async",
+            "media_preview_generator.web.routes.job_runner.start_recently_added_job_async",
             MagicMock(return_value="fake-job-id"),
         )
 
@@ -2042,7 +2042,7 @@ class TestExecuteScheduledMultiKind:
         monkeypatch.setattr(triggers, "create_intro_credits_job", intro)
         monkeypatch.setattr(loudness_job, "create_loudness_job", loudness)
         recent = MagicMock(return_value="ra-1")
-        monkeypatch.setattr("media_preview_generator.web.routes.job_runner._start_recently_added_job_async", recent)
+        monkeypatch.setattr("media_preview_generator.web.routes.job_runner.start_recently_added_job_async", recent)
         return SimpleNamespace(jobs=jobs, jm=fake_jm, callback=callback, intro=intro, loudness=loudness, recent=recent)
 
     @staticmethod
@@ -2737,7 +2737,7 @@ class TestPausedIntroCreditsJobsAfterAScheduleChanges:
         from media_preview_generator.web.scheduler import execute_schedule_stop
 
         start = MagicMock()
-        monkeypatch.setattr("media_preview_generator.web.routes.job_runner._start_job_async", start)
+        monkeypatch.setattr("media_preview_generator.web.routes.job_runner.start_job_async", start)
         scheduler_manager.run_job_callback = MagicMock()
         schedule = self._schedule(scheduler_manager, self.PREVIEWS)
         head, retry = self._retry_chain(jm, schedule["id"], running=running)

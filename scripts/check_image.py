@@ -43,11 +43,11 @@ assert " loudnorm " in filters
 
 VOICE_FFMPEG = """
 import subprocess
-from media_preview_generator.config import _resolve_ffmpeg_path
+from media_preview_generator.config import resolve_ffmpeg_path
 from media_preview_generator.voice import analyze
 from media_preview_generator.voice.job import VOICE_KIND
 
-ffmpeg = VOICE_KIND.pick_ffmpeg(_resolve_ffmpeg_path() or "ffmpeg")
+ffmpeg = VOICE_KIND.pick_ffmpeg(resolve_ffmpeg_path() or "ffmpeg")
 clip = "/tmp/voice-check.mkv"
 subprocess.run(
     [ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=12", "-c:a", "flac", clip], check=True

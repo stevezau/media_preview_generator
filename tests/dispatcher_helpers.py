@@ -126,8 +126,8 @@ def run_dispatch(pool: WorkerPool, process, *paths: str, check_fn=None) -> tuple
     handlers = KindHandlers(check_fn=check_fn, process_fn=process, outcome_keys=KEYS)
     try:
         with (
-            patch("media_preview_generator.processing.generator._notify_file_result") as dispatcher_rows,
-            patch("media_preview_generator.jobs.worker._notify_file_result") as worker_rows,
+            patch("media_preview_generator.jobs.file_results.notify_file_result") as dispatcher_rows,
+            patch("media_preview_generator.jobs.worker.notify_file_result") as worker_rows,
             patch("media_preview_generator.web.jobs.get_job_manager"),
         ):
             tracker = dispatcher.submit_items(

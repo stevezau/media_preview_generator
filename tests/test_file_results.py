@@ -188,15 +188,11 @@ class TestFileResultRetention:
 
 
 class TestFileResultCallback:
-    """set_file_result_callback and _notify_file_result wiring."""
+    """set_file_result_callback and notify_file_result wiring."""
 
     def test_callback_gets_the_path_outcome_reason_worker_and_servers(self):
-        from media_preview_generator.processing.generator import (
-            ProcessingResult,
-            _notify_file_result,
-            failure_scope,
-            set_file_result_callback,
-        )
+        from media_preview_generator.jobs.file_results import notify_file_result, set_file_result_callback
+        from media_preview_generator.processing.generator import ProcessingResult, failure_scope
 
         captured = []
         servers = [{"server_id": "plex-default", "server_name": "Plex", "status": "failed"}]
@@ -204,8 +200,8 @@ class TestFileResultCallback:
         set_file_result_callback(lambda *args: captured.append(args), job_id="job-1")
         try:
             with failure_scope("job-1"):
-                _notify_file_result("/a.mkv", ProcessingResult.GENERATED, "", "GPU 1")
-                _notify_file_result("/b.mkv", ProcessingResult.FAILED, "exit 1", "CPU 1", servers=servers)
+                notify_file_result("/a.mkv", ProcessingResult.GENERATED, "", "GPU 1")
+                notify_file_result("/b.mkv", ProcessingResult.FAILED, "exit 1", "CPU 1", servers=servers)
         finally:
             set_file_result_callback(None, job_id="job-1")
 
@@ -215,20 +211,16 @@ class TestFileResultCallback:
         ]
 
     def test_callback_cleared(self):
-        from media_preview_generator.processing.generator import (
-            ProcessingResult,
-            _notify_file_result,
-            failure_scope,
-            set_file_result_callback,
-        )
+        from media_preview_generator.jobs.file_results import notify_file_result, set_file_result_callback
+        from media_preview_generator.processing.generator import ProcessingResult, failure_scope
 
         captured = []
         with failure_scope("job-1"):
             set_file_result_callback(lambda *a: captured.append(a), job_id="job-1")
-            _notify_file_result("/a.mkv", ProcessingResult.GENERATED, "", "")
+            notify_file_result("/a.mkv", ProcessingResult.GENERATED, "", "")
             assert len(captured) == 1, "the callback must fire while it is registered"
             set_file_result_callback(None, job_id="job-1")
-            _notify_file_result("/b.mkv", ProcessingResult.GENERATED, "", "")
+            notify_file_result("/b.mkv", ProcessingResult.GENERATED, "", "")
         assert len(captured) == 1
 
     def test_callback_exception_does_not_propagate(self):
@@ -239,18 +231,14 @@ class TestFileResultCallback:
         """
         from unittest.mock import MagicMock
 
-        from media_preview_generator.processing.generator import (
-            ProcessingResult,
-            _notify_file_result,
-            failure_scope,
-            set_file_result_callback,
-        )
+        from media_preview_generator.jobs.file_results import notify_file_result, set_file_result_callback
+        from media_preview_generator.processing.generator import ProcessingResult, failure_scope
 
         mock_cb = MagicMock(side_effect=RuntimeError("boom"))
         set_file_result_callback(mock_cb, job_id="job-1")
         try:
             with failure_scope("job-1"):
-                _notify_file_result("/a.mkv", ProcessingResult.GENERATED, "", "GPU 1")
+                notify_file_result("/a.mkv", ProcessingResult.GENERATED, "", "GPU 1")
         finally:
             set_file_result_callback(None, job_id="job-1")
 
@@ -275,16 +263,12 @@ class TestFileResultCallbackConcurrency:
 
     def test_callback_routed_to_active_failure_scope(self):
         """When two jobs register callbacks under different ``failure_scope``
-        blocks, ``_notify_file_result`` must dispatch to the callback
+        blocks, ``notify_file_result`` must dispatch to the callback
         associated with the *current* thread's scope — not a single
         shared global.
         """
-        from media_preview_generator.processing.generator import (
-            ProcessingResult,
-            _notify_file_result,
-            failure_scope,
-            set_file_result_callback,
-        )
+        from media_preview_generator.jobs.file_results import notify_file_result, set_file_result_callback
+        from media_preview_generator.processing.generator import ProcessingResult, failure_scope
 
         a_received: list[str] = []
         b_received: list[str] = []
@@ -295,11 +279,11 @@ class TestFileResultCallbackConcurrency:
             set_file_result_callback(lambda f, *_: b_received.append(f), job_id="job-b")
 
         with failure_scope("job-a"):
-            _notify_file_result("/a1.mkv", ProcessingResult.GENERATED, "", "")
+            notify_file_result("/a1.mkv", ProcessingResult.GENERATED, "", "")
         with failure_scope("job-b"):
-            _notify_file_result("/b1.mkv", ProcessingResult.GENERATED, "", "")
+            notify_file_result("/b1.mkv", ProcessingResult.GENERATED, "", "")
         with failure_scope("job-a"):
-            _notify_file_result("/a2.mkv", ProcessingResult.GENERATED, "", "")
+            notify_file_result("/a2.mkv", ProcessingResult.GENERATED, "", "")
 
         with failure_scope("job-a"):
             set_file_result_callback(None, job_id="job-a")
@@ -314,26 +298,22 @@ class TestFileResultCallbackConcurrency:
         installs its callback, then clears it on exit, job A's callback
         must still fire for the remainder of job A's run.
         """
-        from media_preview_generator.processing.generator import (
-            ProcessingResult,
-            _notify_file_result,
-            failure_scope,
-            set_file_result_callback,
-        )
+        from media_preview_generator.jobs.file_results import notify_file_result, set_file_result_callback
+        from media_preview_generator.processing.generator import ProcessingResult, failure_scope
 
         a_received: list[str] = []
         b_received: list[str] = []
 
         with failure_scope("job-a"):
             set_file_result_callback(lambda f, *_: a_received.append(f), job_id="job-a")
-            _notify_file_result("/a_before.mkv", ProcessingResult.GENERATED, "", "")
+            notify_file_result("/a_before.mkv", ProcessingResult.GENERATED, "", "")
 
             with failure_scope("job-b"):
                 set_file_result_callback(lambda f, *_: b_received.append(f), job_id="job-b")
-                _notify_file_result("/b_only.mkv", ProcessingResult.GENERATED, "", "")
+                notify_file_result("/b_only.mkv", ProcessingResult.GENERATED, "", "")
                 set_file_result_callback(None, job_id="job-b")
 
-            _notify_file_result("/a_after.mkv", ProcessingResult.GENERATED, "", "")
+            notify_file_result("/a_after.mkv", ProcessingResult.GENERATED, "", "")
             set_file_result_callback(None, job_id="job-a")
 
         assert a_received == ["/a_before.mkv", "/a_after.mkv"], (
@@ -346,12 +326,8 @@ class TestFileResultCallbackConcurrency:
         """Two threads whose ``failure_scope`` blocks are open at the same time each reach their own callback."""
         import threading
 
-        from media_preview_generator.processing.generator import (
-            ProcessingResult,
-            _notify_file_result,
-            failure_scope,
-            set_file_result_callback,
-        )
+        from media_preview_generator.jobs.file_results import notify_file_result, set_file_result_callback
+        from media_preview_generator.processing.generator import ProcessingResult, failure_scope
 
         received: dict[str, list[str]] = {"job-a": [], "job-b": []}
         for job_id, rows in received.items():
@@ -364,7 +340,7 @@ class TestFileResultCallbackConcurrency:
         def _worker(job_id: str):
             with failure_scope(job_id):
                 both_open.wait()
-                _notify_file_result(f"/{job_id}.mkv", ProcessingResult.GENERATED, "", "")
+                notify_file_result(f"/{job_id}.mkv", ProcessingResult.GENERATED, "", "")
                 both_open.wait()
 
         threads = [threading.Thread(target=_worker, args=(job_id,)) for job_id in received]

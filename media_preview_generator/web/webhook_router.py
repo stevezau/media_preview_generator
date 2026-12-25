@@ -49,23 +49,23 @@ from ..servers import (
 )
 from ..servers.ownership import apply_path_mappings
 from ..utils import normalise_server_path
-from .routes._helpers import _param_to_bool
+from .routes._helpers import param_to_bool
 from .settings_manager import ServerLabels, get_settings_manager
 from .webhooks import (
     ArrEvent,
-    _add_history_entry,
-    _authenticate_webhook,
-    _match_sending_server,
-    _new_import_paths,
-    _plex_payload_field,
-    _read_radarr_event,
-    _read_sonarr_event,
-    _remember_queued_import_files,
-    _resolve_plex_files_from_rating_key,
-    _sent_by_another_plex,
-    _validate_webhook_delay,
+    add_history_entry,
+    authenticate_webhook,
     create_vendor_webhook_job,
+    match_sending_server,
+    new_import_paths,
+    plex_payload_field,
+    read_radarr_event,
+    read_sonarr_event,
     record_server_contact,
+    remember_queued_import_files,
+    resolve_plex_files_from_rating_key,
+    sent_by_another_plex,
+    validate_webhook_delay,
     webhooks_bp,
 )
 
@@ -95,7 +95,7 @@ def _classify_payload(req) -> tuple[str, dict[str, Any] | None, str]:
     """
     # Plex sends multipart form data with a JSON ``payload`` part.
     try:
-        plex_payload = _plex_payload_field(req)
+        plex_payload = plex_payload_field(req)
     except OSError as exc:
         return "plex", None, f"could not read the Plex payload part: {exc}"
     if plex_payload:
@@ -164,7 +164,7 @@ def _match_registry_server(
     kind: str,
     server_id_hint: str | None,
 ) -> tuple[MediaServer | None, ServerConfig | None]:
-    """The live ``MediaServer`` a vendor payload came from (:func:`.webhooks._match_sending_server`).
+    """The live ``MediaServer`` a vendor payload came from (:func:`.webhooks.match_sending_server`).
 
     Returns ``(None, None)`` for another kind of payload, or when no one server can be meant.
     """
@@ -172,7 +172,7 @@ def _match_registry_server(
     if expected_type is None:
         return None, None
     # Disabled servers are off the air — webhooks must not revive them, which the shared match leaves out.
-    config = _match_sending_server(registry.configs(), expected_type, server_id_hint)
+    config = match_sending_server(registry.configs(), expected_type, server_id_hint)
     if config is None:
         return None, None
     return registry.get(config.id), config
@@ -264,12 +264,12 @@ _ANOTHER_PLEX = "sent by another Plex server"
 
 def _resolve_arr_payload(kind: str, payload: dict[str, Any], pin: str | None) -> _Resolution:
     """Read a Sonarr or Radarr payload the way their own URLs do: same events, paths and Import Complete handling."""
-    event = _read_radarr_event(payload) if kind == "radarr" else _read_sonarr_event(payload)
+    event = read_radarr_event(payload) if kind == "radarr" else read_sonarr_event(payload)
     if not event.about_new_file:
         return _Resolution(reason=f"Ignored event: {event.event_type}")
     if not event.paths:
         return _Resolution(reason="payload did not carry a usable file path", history_status="ignored_no_path")
-    paths = _new_import_paths(kind, pin, event)
+    paths = new_import_paths(kind, pin, event)
     if not paths:
         return _Resolution(reason="every file already has a job", relevant=False)
     return _Resolution(
@@ -329,7 +329,7 @@ def _resolve_to_canonical_paths(
     if event is None:
         return _Resolution(reason=f"{kind} payload not relevant (e.g. playback event)", relevant=False)
 
-    if kind == "plex" and _sent_by_another_plex(payload, server_cfg.server_identity):
+    if kind == "plex" and sent_by_another_plex(payload, server_cfg.server_identity):
         return _Resolution(reason=_ANOTHER_PLEX)
 
     # Path-bearing webhook (templated Jellyfin) — short-circuit, one path.
@@ -348,7 +348,7 @@ def _resolve_to_canonical_paths(
     item_type = str(metadata.get("type") or "").lower() if isinstance(metadata, dict) else ""
     if kind == "plex" and item_type in ("show", "season"):
         # A show or season has no file of its own: its episodes do.
-        episodes, title = _resolve_plex_files_from_rating_key(event.item_id, server_id=server_cfg.id)
+        episodes, title = resolve_plex_files_from_rating_key(event.item_id, server_id=server_cfg.id)
         if not episodes:
             return unresolved
         return _Resolution(
@@ -435,7 +435,7 @@ def _ignored(
         if unknown_server_id:
             # Such a delivery reaches no server, so it must not be listed as meant for every one.
             labels = {"server_id": unknown_server_id, "server_name": unknown_server_id}
-        _add_history_entry(kind, event or "Webhook", "", history_status, **labels)
+        add_history_entry(kind, event or "Webhook", "", history_status, **labels)
     body = {"status": "ignored", "kind": kind, "reason": reason}
     if http_status >= 400:
         body["error"] = reason
@@ -473,7 +473,7 @@ def _would_queue(kind: str, payload: dict[str, Any], live_server: MediaServer | 
             return True
         if kind == "path":
             return False
-        arr = _read_radarr_event(payload) if kind == "radarr" else _read_sonarr_event(payload)
+        arr = read_radarr_event(payload) if kind == "radarr" else read_sonarr_event(payload)
         return arr.about_new_file and bool(arr.paths)
     if live_server is None:
         return False
@@ -506,7 +506,7 @@ def _handle_delivery(
 
     if is_test:
         source = server_cfg.type.value if server_cfg is not None else kind
-        _add_history_entry(source, "Test", "", "test", **_server_labels(server_cfg))
+        add_history_entry(source, "Test", "", "test", **_server_labels(server_cfg))
         return jsonify({"status": "ignored", "kind": kind, "reason": "Test event"}), 202
     if kind == "unknown":
         return _ignored(
@@ -549,13 +549,13 @@ def _handle_delivery(
         delay=g.webhook_delay,
     )
     if resolution.arr_event is not None:
-        _remember_queued_import_files(kind, pin, resolution.arr_event)
+        remember_queued_import_files(kind, pin, resolution.arr_event)
     return response
 
 
 @webhooks_bp.route("/incoming", methods=["POST"])
-@_authenticate_webhook
-@_validate_webhook_delay
+@authenticate_webhook
+@validate_webhook_delay
 def webhook_incoming():
     """Universal webhook entry point with auto-detected vendor routing.
 
@@ -612,8 +612,8 @@ def webhook_incoming():
 
 
 @webhooks_bp.route("/server/<server_id>", methods=["POST"])
-@_authenticate_webhook
-@_validate_webhook_delay
+@authenticate_webhook
+@validate_webhook_delay
 def webhook_per_server(server_id: str):
     """Per-server URL — disambiguates the source AND pins dispatch.
 
@@ -701,7 +701,7 @@ def _extract_regenerate_flag(payload: dict | None) -> bool:
         raw = payload.get("regenerate")
     if raw is None:
         raw = request.args.get("regenerate")
-    return _param_to_bool(raw, False)
+    return param_to_bool(raw, False)
 
 
 def _dispatch_resolved(

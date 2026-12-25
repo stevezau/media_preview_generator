@@ -301,7 +301,7 @@ def set_frame_interval(monkeypatch):
     """Give the whole app this thumbnail interval for one test, as saving it in Settings would."""
 
     def _set(seconds: int) -> None:
-        monkeypatch.setattr("media_preview_generator.config._global_frame_interval", lambda read: seconds)
+        monkeypatch.setattr("media_preview_generator.config.global_frame_interval", lambda read: seconds)
 
     return _set
 
@@ -533,7 +533,7 @@ def client(flask_app):
 
 @pytest.fixture
 def job_runner_app(tmp_path, monkeypatch):
-    """A set-up app with one Plex server, for tests that drive real preview jobs through ``_start_job_async``."""
+    """A set-up app with one Plex server, for tests that drive real preview jobs through ``start_job_async``."""
     from tests.journeys.conftest import build_journey_app, make_plex_config_folder
 
     return build_journey_app(
@@ -900,9 +900,9 @@ def _close_job_managers(monkeypatch):
     yield
     for manager in created:
         manager.close()
-    with jobs_mod._job_lock:
-        if any(jobs_mod._job_manager is manager for manager in created):
-            jobs_mod._job_manager = None
+    with jobs_mod.job_lock:
+        if any(jobs_mod.job_manager is manager for manager in created):
+            jobs_mod.job_manager = None
 
 
 @pytest.fixture(autouse=True)
@@ -954,7 +954,7 @@ def _neutralize_real_world_calls(request, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _sync_start_job_async(request, monkeypatch):
-    """Run ``_start_job_async`` synchronously (no daemon thread) by default.
+    """Run ``start_job_async`` synchronously (no daemon thread) by default.
 
     Route handlers (``POST /api/jobs``, webhook endpoints, settings resume, …)
     normally spawn a daemon ``run_job`` thread: previews in
@@ -1265,7 +1265,7 @@ def start_scheduler_manager(tmp_path, monkeypatch):
     def _start():
         manager = ScheduleManager(config_dir=config_dir, run_job_callback=None)
         # Make this the global singleton so execute_scheduled_job uses it
-        monkeypatch.setattr("media_preview_generator.web.scheduler._schedule_manager", manager)
+        monkeypatch.setattr("media_preview_generator.web.scheduler.schedule_manager", manager)
         manager.start()
         started.append(manager)
         return manager

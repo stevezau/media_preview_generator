@@ -20,18 +20,18 @@ from ._helpers import (
     PATH_NOT_IN_LIBRARY,
     PATH_OUTSIDE_MEDIA_ROOT,
     SERVER_NOT_FOUND,
-    _param_to_bool,
-    _safe_resolve_within,
     config_unwritable_response,
     log_failure,
+    param_to_bool,
     read_json_object,
     read_priority,
     require_writable_config,
+    safe_resolve_within,
     user_path_within,
 )
 from ._paths import library_roots
-from .api_bif import _validate_path_under_any_server
-from .api_jobs import _check_servers_answer, _requested_server
+from .api_bif import validate_path_under_any_server
+from .api_jobs import check_servers_answer, requested_server
 
 FILE_NOT_CHECKED = "Intro & Credits hasn't checked this file yet. Click Check Intro & Credits now first."
 FILE_CHANGED_SINCE_CHECK = "This file changed on disk since Intro & Credits checked it. Check it again first."
@@ -92,7 +92,7 @@ def parse_job_request():
         paths.append(path)
     libraries = [{"server_id": str(x["server_id"]), "library_id": str(x["library_id"])} for x in libraries]
     for pair in libraries:
-        _requested_server(pair["server_id"])  # 400 for a server that isn't configured
+        requested_server(pair["server_id"])  # 400 for a server that isn't configured
     return (libraries, paths, priority, library_name, data), None
 
 
@@ -146,8 +146,8 @@ def create_marker_job():
         source="manual",
         libraries=libraries,
         file_paths=paths,
-        force=_param_to_bool(data.get("force"), False),
-        redo_older=_param_to_bool(data.get("redo_older"), False),
+        force=param_to_bool(data.get("force"), False),
+        redo_older=param_to_bool(data.get("redo_older"), False),
         scan_filters=scan_filters,
     )
     return jsonify(job.to_dict()), 201
@@ -169,10 +169,10 @@ def marker_reconcile():
     from ...markers.reconcile import run_markers_reconcile
 
     priority = read_priority(read_json_object(may_be_empty=True), PRIORITY_LOW)
-    return _check_servers_answer(run_markers_reconcile(priority=priority))
+    return check_servers_answer(run_markers_reconcile(priority=priority))
 
 
-def _registry(*, timeout_s: int | None = None) -> Any:
+def server_registry(*, timeout_s: int | None = None) -> Any:
     """The configured servers.
 
     Args:
@@ -200,7 +200,7 @@ def _capped_timeout(stored: object, cap: int) -> int:
         return cap
 
 
-def _without_secrets(value: Any, registry: Any) -> Any:
+def without_secrets(value: Any, registry: Any) -> Any:
     """``value`` with every configured server credential replaced by ``****`` (error text can echo a request)."""
     secrets = sorted(
         {
@@ -227,12 +227,12 @@ def _without_secrets(value: Any, registry: Any) -> Any:
     return scrub(value) if secrets else value
 
 
-def _library_file(path: object, registry: Any) -> str | None:
+def library_file(path: object, registry: Any) -> str | None:
     """A file inside a server library (and the media root), normalised; None for anything else."""
     if not isinstance(path, str) or not path.strip():
         return None
-    safe = _validate_path_under_any_server(path, library_roots(registry))
-    if safe is None or not os.path.isfile(safe) or _safe_resolve_within(safe, MEDIA_ROOT) is None:
+    safe = validate_path_under_any_server(path, library_roots(registry))
+    if safe is None or not os.path.isfile(safe) or safe_resolve_within(safe, MEDIA_ROOT) is None:
         return None
     return safe
 
@@ -257,18 +257,18 @@ def marker_server_status(server_id: str):
     """
     from ...markers import inspect
 
-    registry = _registry()
+    registry = server_registry()
     cfg = registry.get_config(server_id)
     if cfg is None:
         return jsonify({"error": SERVER_NOT_FOUND}), 404
-    if _param_to_bool(request.args.get("refresh"), False):
+    if param_to_bool(request.args.get("refresh"), False):
         inspect.forget_capability(server_id)
     try:
         payload = inspect.server_status_payload(registry.get(server_id), cfg)
     except Exception as exc:
         log_failure("WARNING", f"Intro & Credits status for {cfg.name} failed", exc)
         return jsonify({"error": "Couldn't check this server's Intro & Credits status"}), 500
-    return jsonify(_without_secrets(payload, registry))
+    return jsonify(without_secrets(payload, registry))
 
 
 @api.route("/markers/sources/usage", methods=["GET"])
@@ -325,7 +325,7 @@ def _resolve_item_path(get: Callable[[str], Any], registry: Any) -> tuple[str | 
 
     Returns:
         ``(path, None)``, or ``(None, response)`` with the refusal to return as-is. The path is the server's answer,
-        not yet checked against the library roots: the caller still runs it through ``_library_file``.
+        not yet checked against the library roots: the caller still runs it through ``library_file``.
     """
     from ...markers import inspect
     from ...servers.base import ServerType
@@ -373,11 +373,11 @@ def marker_item():
     from ...markers import inspect
     from ...markers.store import MarkerStoreUnavailable, get_marker_store
 
-    registry = _registry()
+    registry = server_registry()
     path, refused = _resolve_item_path(request.args.get, registry)
     if refused is not None:
         return refused
-    safe = _library_file(path, registry)
+    safe = library_file(path, registry)
     if safe is None:
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
     try:
@@ -388,7 +388,7 @@ def marker_item():
         # One server's failure only degrades its row; this is the file-level part (e.g. markers.db unreadable).
         log_failure("WARNING", "Inspector data for a file failed", exc)
         return jsonify({"error": "Couldn't build the Intro & Credits data for this file"}), 500
-    return jsonify(_without_secrets(payload, registry))
+    return jsonify(without_secrets(payload, registry))
 
 
 @api.route("/markers/item/redetect", methods=["POST"])
@@ -407,7 +407,7 @@ def marker_item_redetect():
     from ...markers.triggers import submit_redetect
 
     data = read_json_object(needs="a path")
-    safe = _library_file(data.get("path"), _registry())
+    safe = library_file(data.get("path"), server_registry())
     if safe is None:
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
     return jsonify({"job_id": submit_redetect(safe)}), 202
@@ -435,7 +435,7 @@ def _reset_target(data: dict, *, needs_idle: bool = True) -> _ResetTarget | tupl
     from ...markers.store import get_marker_store
     from . import api_inspector
 
-    safe = _library_file(data.get("path"), _registry())
+    safe = library_file(data.get("path"), server_registry())
     if safe is None:
         return (jsonify({"error": PATH_NOT_IN_LIBRARY}), 400)
     rec = get_marker_store().get_file(safe)
@@ -567,7 +567,7 @@ def marker_item_remove_server_markers():
     server_id = data.get("server_id")
     if server_id is not None and not isinstance(server_id, str):
         return jsonify({"error": "server_id must be a text id"}), 400
-    registry = _registry()
+    registry = server_registry()
     targets = inspect.own_marker_targets(safe, registry=registry, store=get_marker_store(), server_id=server_id)
     rows = []
     for target in targets:
@@ -783,11 +783,11 @@ def marker_item_save():
     data = read_json_object()
     # One registry for the whole request: resolving the item already opens a session to the server the publish then
     # reuses, and the shortened timeout is as right for the lookup as it is for the write.
-    registry = _registry(timeout_s=PUBLISH_NOW_SERVER_TIMEOUT_S)
+    registry = server_registry(timeout_s=PUBLISH_NOW_SERVER_TIMEOUT_S)
     path, refused = _resolve_item_path(data.get, registry)
     if refused is not None:
         return refused
-    safe = _library_file(path, registry)
+    safe = library_file(path, registry)
     if safe is None:
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
 
@@ -832,7 +832,7 @@ def marker_item_save():
         "servers": server_rows,
         "queued_job_id": _queue_delivery(safe, server_rows),
     }
-    return jsonify(_without_secrets(payload, registry))
+    return jsonify(without_secrets(payload, registry))
 
 
 def _queue_delivery(path: str, rows: list[dict]) -> str | None:
@@ -881,11 +881,11 @@ def marker_item_unlock():
     from ...markers.store import get_marker_store
 
     data = read_json_object()
-    registry = _registry()
+    registry = server_registry()
     path, refused = _resolve_item_path(data.get, registry)
     if refused is not None:
         return refused
-    safe = _library_file(path, registry)
+    safe = library_file(path, registry)
     if safe is None:
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
     types, problem = _marker_types(data.get("types"))
@@ -915,7 +915,7 @@ def _library_episode(path: object, registry: Any) -> tuple[str | None, tuple[Any
     """A TV episode inside a server library, or the 400 response saying why it isn't one."""
     from ...markers.external_ids import ids_from_path
 
-    safe = _library_file(path, registry)
+    safe = library_file(path, registry)
     if safe is None:
         return None, (jsonify({"error": PATH_NOT_IN_LIBRARY}), 400)
     if not ids_from_path(safe).is_episode:
@@ -937,7 +937,7 @@ def marker_season():
     from ...markers import inspect
     from ...markers.store import MarkerStoreUnavailable, get_marker_store
 
-    registry = _registry()
+    registry = server_registry()
     safe, refused = _library_episode(request.args.get("path"), registry)
     if refused is not None:
         return refused
@@ -948,7 +948,7 @@ def marker_season():
     except Exception as exc:
         log_failure("WARNING", "Season view data failed", exc)
         return jsonify({"error": "Couldn't build the Season view for this file"}), 500
-    return jsonify(_without_secrets(payload, registry))
+    return jsonify(without_secrets(payload, registry))
 
 
 @api.route("/markers/season/publish", methods=["POST"])
@@ -966,7 +966,7 @@ def marker_season_publish():
     from ...markers.triggers import submit_season_publish
 
     data = read_json_object(needs="a path")
-    safe, refused = _library_episode(data.get("path"), _registry())
+    safe, refused = _library_episode(data.get("path"), server_registry())
     if refused is not None:
         return refused
     return jsonify({"job_id": submit_season_publish(safe)}), 202

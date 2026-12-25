@@ -1163,7 +1163,7 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
         "evidence": [],
         "sharing": None,
         "max_credits_sections": MAX_CREDITS_SPANS,
-        "share_max_ms": {mtype.value: longest for mtype, longest in share._MAX_SPAN_MS.items()},
+        "share_max_ms": {mtype.value: longest for mtype, longest in share.MAX_SPAN_MS.items()},
         "servers": [],
     }
     for mtype in MarkerType:

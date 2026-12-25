@@ -38,7 +38,7 @@ def test_explicit_deleted_source_settles_existing_retry_without_analysis(lifecyc
     Path(path).unlink()
     parent = start_sender(lifecycle, path)
     (child,) = lifecycle.children(parent)
-    cfg = audio_runner._build_multi_server_registry().get_config("plex")
+    cfg = audio_runner.build_multi_server_registry().get_config("plex")
     cfg.path_mappings = [
         {"remote_prefix": "/plex", "local_prefix": str(lifecycle.media), "webhook_prefixes": ["/sender"]}
     ]
@@ -148,7 +148,7 @@ def test_reimported_absent_path_keeps_retry_instead_of_using_stale_deletion(life
 def test_newer_import_under_the_senders_own_path_keeps_the_retry(lifecycle):
     path = lifecycle.add_file("reused-name.mkv")
     Path(path).unlink()
-    cfg = audio_runner._build_multi_server_registry().get_config("plex")
+    cfg = audio_runner.build_multi_server_registry().get_config("plex")
     cfg.path_mappings = [
         {"remote_prefix": "/plex", "local_prefix": str(lifecycle.media), "webhook_prefixes": ["/sender"]}
     ]
@@ -176,7 +176,7 @@ def test_unknown_deletion_order_cannot_retire_a_missing_source(lifecycle, timest
     # JobManager sorts by created_at; direct helper probe isolates legacy invalid evidence.
     from media_preview_generator.audio_jobs.deleted_sources import confirmed_deleted_paths
 
-    registry = audio_runner._build_multi_server_registry()
+    registry = audio_runner.build_multi_server_registry()
     assert confirmed_deleted_paths([old], registry, "plex") == frozenset()
 
 

@@ -134,7 +134,7 @@ def _env_token() -> str | None:
     """Return the WEB_AUTH_TOKEN env value, stripped, or None.
 
     Whitespace is trimmed because incoming tokens are stripped in
-    :func:`_check_token_headers`; a trailing space/newline in the env var
+    :func:`check_token_headers`; a trailing space/newline in the env var
     (common when pasting into Unraid's masked field) would otherwise make the
     stored token never match the one the user types — presenting as the token
     being "ignored". A whitespace-only value is treated as unset rather than
@@ -581,7 +581,7 @@ def login_required(f):
 _TOKEN_HEADER_ANSWER = "media_preview_generator.token_header_ok"
 
 
-def _check_token_headers() -> bool:
+def check_token_headers() -> bool:
     """Validate Authorization Bearer or X-Auth-Token headers against the app token.
 
     Returns:
@@ -611,7 +611,7 @@ def api_token_required(f):
         if is_authenticated():
             return f(*args, **kwargs)
 
-        if _check_token_headers():
+        if check_token_headers():
             return f(*args, **kwargs)
 
         return jsonify({"error": "Authentication required"}), 401
@@ -639,7 +639,7 @@ def setup_or_auth_required(f):
         if is_authenticated():
             return f(*args, **kwargs)
 
-        if _check_token_headers():
+        if check_token_headers():
             return f(*args, **kwargs)
 
         return jsonify({"error": "Authentication required"}), 401

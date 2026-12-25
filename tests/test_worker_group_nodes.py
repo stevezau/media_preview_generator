@@ -509,8 +509,8 @@ class TestWaitingForAnAwayNode:
         dispatcher = JobDispatcher(pool)
         try:
             with (
-                patch("media_preview_generator.processing.generator._notify_file_result"),
-                patch("media_preview_generator.jobs.worker._notify_file_result"),
+                patch("media_preview_generator.jobs.file_results.notify_file_result"),
+                patch("media_preview_generator.jobs.worker.notify_file_result"),
                 patch("media_preview_generator.web.jobs.get_job_manager"),
             ):
                 tracker = dispatcher.submit_items(

@@ -7,15 +7,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.gpu import _reset_vulkan_device_cache
 from media_preview_generator.gpu import vulkan_check as vc
-from media_preview_generator.gpu.vulkan_probe import VulkanProbeResult
+from media_preview_generator.gpu.vulkan_probe import VulkanProbeResult, _reset_vulkan_device_cache
 from media_preview_generator.gpu.vulkan_probe import _probe_vulkan_device as real_probe_vulkan_device
 from media_preview_generator.web.routes._helpers import _gpu_cache
 
 # The real function: the autouse fixture below stubs the module's own name for every test.
 from media_preview_generator.web.routes.api_vulkan import (
-    _cpu_preview_workers_configured as _REAL_CPU_PREVIEW_WORKERS_CONFIGURED,
+    cpu_preview_workers_configured as _REAL_CPU_PREVIEW_WORKERS_CONFIGURED,
 )
 from tests.helpers import worker_groups as shapes
 from tests.vulkan_diag import nvidia_diagnosis
@@ -70,9 +69,9 @@ def _software_vulkan(monkeypatch):
     monkeypatch.setattr(vulkan_probe, "glob", no_files)
     with (
         patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device", return_value=SOFTWARE_DEVICE),
-        patch("media_preview_generator.web.routes.api_vulkan._diagnose_vulkan_environment", return_value=DIAG),
+        patch("media_preview_generator.web.routes.api_vulkan.diagnose_vulkan_environment", return_value=DIAG),
         # A default install has one CPU worker that makes previews.
-        patch("media_preview_generator.web.routes.api_vulkan._cpu_preview_workers_configured", return_value=True),
+        patch("media_preview_generator.web.routes.api_vulkan.cpu_preview_workers_configured", return_value=True),
     ):
         yield
     _reset_vulkan_device_cache()
@@ -104,7 +103,7 @@ def no_cpu_workers(monkeypatch):
     CPU."""
     from media_preview_generator.web.routes import api_vulkan
 
-    monkeypatch.setattr(api_vulkan, "_cpu_preview_workers_configured", lambda: False)
+    monkeypatch.setattr(api_vulkan, "cpu_preview_workers_configured", lambda: False)
 
 
 def _card(monkeypatch, gpus, checks):
@@ -229,15 +228,15 @@ class TestBellCard:
 
 
 class TestDolbyVisionWarningWithCpuWorkers:
-    """``_get_vulkan_info`` on an NVIDIA-only host whose FFmpeg has tonemap_cuda, by whether a CPU worker makes
+    """``get_vulkan_info`` on an NVIDIA-only host whose FFmpeg has tonemap_cuda, by whether a CPU worker makes
     previews."""
 
     @staticmethod
     def _info(gpus):
-        from media_preview_generator.web.routes.api_vulkan import _get_vulkan_info
+        from media_preview_generator.web.routes.api_vulkan import get_vulkan_info
 
         _gpu_cache["result"] = gpus
-        return _get_vulkan_info()
+        return get_vulkan_info()
 
     def test_no_warning_without_cpu_workers(self, tonemap_cuda, no_cpu_workers):
         assert "warning" not in self._info([NVIDIA])
@@ -320,7 +319,7 @@ class TestDolbyVisionWarningWithCpuWorkers:
         pool = None if gpu_runs is None else MagicMock(**{"runs_kind_on_other_gpu.return_value": gpu_runs})
         with (
             patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=settings),
-            patch("media_preview_generator.web.routes.api_jobs._get_shared_worker_pool", return_value=pool),
+            patch("media_preview_generator.web.routes.api_jobs.get_shared_worker_pool", return_value=pool),
         ):
             assert _REAL_CPU_PREVIEW_WORKERS_CONFIGURED() is expected
         if pool is not None and saved_rules.get("dolby_vision", True):
@@ -473,12 +472,12 @@ class TestProbeWarnings:
         found = "/x/nvidia.json" if nvidia_files else None
         _reset_vulkan_device_cache()
         with (
-            patch.object(vulkan_probe, "_find_nvidia_icd_json", return_value=found),
-            patch.object(vulkan_probe, "_find_nvidia_egl_vendor_json", return_value=None),
-            patch.object(vulkan_probe, "_find_libegl_nvidia", return_value=None),
+            patch.object(vulkan_probe, "find_nvidia_icd_json", return_value=found),
+            patch.object(vulkan_probe, "find_nvidia_egl_vendor_json", return_value=None),
+            patch.object(vulkan_probe, "find_libegl_nvidia", return_value=None),
             patch.object(vulkan_probe, "_find_libglx_nvidia", return_value=None),
             patch.object(vulkan_probe, "_run_vulkan_probe", return_value=(None, "[Vulkan Loader] No ICDs found")),
-            patch.object(vulkan_probe, "_is_hwaccel_available", return_value=True),
+            patch.object(vulkan_probe, "is_hwaccel_available", return_value=True),
             # The file's autouse fixture stubs the probe; this test is about the real one.
             patch.object(vulkan_probe, "_probe_vulkan_device", real_probe_vulkan_device),
             patch.object(vulkan_probe, "is_node_mode", return_value=False),
@@ -532,7 +531,7 @@ class TestProbeDolbyVisionEffect:
         from media_preview_generator.gpu import ffmpeg_capabilities, vulkan_probe
 
         monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", has_filter)
-        monkeypatch.setattr(vulkan_probe, "_is_wsl2", lambda: wsl2)
+        monkeypatch.setattr(vulkan_probe, "is_wsl2", lambda: wsl2)
         # Stand-ins for the probe module's own ``os`` and ``glob`` names: patching ``os.path.exists`` or ``glob.glob``
         # themselves would change them for every module until teardown.
         monkeypatch.setattr(
@@ -550,7 +549,7 @@ class TestProbeDolbyVisionEffect:
         from media_preview_generator.gpu import ffmpeg_capabilities, vulkan_probe
 
         monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", has_filter)
-        monkeypatch.setattr(vulkan_probe, "_is_wsl2", lambda: True)
+        monkeypatch.setattr(vulkan_probe, "is_wsl2", lambda: True)
         fix = vulkan_probe.dv5_no_vulkan_fix()
         assert "Dozen" in fix and vulkan_probe.NVIDIA_WSL2_DOCS in fix
         assert fix.startswith("To read credits text on the GPU") is has_filter
@@ -562,7 +561,7 @@ class TestProbeDolbyVisionEffect:
         from media_preview_generator.gpu import ffmpeg_capabilities, vulkan_probe
 
         monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", True)
-        monkeypatch.setattr(vulkan_probe, "_is_wsl2", lambda: True)
+        monkeypatch.setattr(vulkan_probe, "is_wsl2", lambda: True)
         messages: list[str] = []
         sink = logger.add(lambda m: messages.append(m.record["message"]), level="WARNING")
         _reset_vulkan_device_cache()

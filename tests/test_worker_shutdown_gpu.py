@@ -49,7 +49,7 @@ def test_shutdown_does_not_blame_or_hand_off_the_gpu():
     messages, sink = _stop_messages()
     with (
         patch("media_preview_generator.jobs.worker.is_shutting_down", return_value=True),
-        patch("media_preview_generator.jobs.worker._notify_file_result"),
+        patch("media_preview_generator.jobs.worker.notify_file_result"),
         patch("media_preview_generator.jobs.worker.get_gpu_fallback_tracker", return_value=tracker),
         patch("media_preview_generator.processing.multi_server.process_canonical_path", side_effect=process),
     ):
@@ -74,7 +74,7 @@ def test_shutdown_does_not_blame_or_hand_off_the_gpu_for_other_kinds():
     messages, sink = _stop_messages()
     with (
         patch("media_preview_generator.jobs.worker.is_shutting_down", return_value=True),
-        patch("media_preview_generator.jobs.worker._notify_file_result"),
+        patch("media_preview_generator.jobs.worker.notify_file_result"),
         patch("media_preview_generator.jobs.worker.get_gpu_fallback_tracker", return_value=tracker),
     ):
         worker.assign_task(

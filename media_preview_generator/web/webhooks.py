@@ -92,10 +92,10 @@ def reset_webhook_debounce() -> None:
 
 # In-memory log of received webhook events, persisted to disk on each write.
 _HISTORY_MAX = 100
-_webhook_history: deque = deque(maxlen=_HISTORY_MAX)
-_history_lock = threading.Lock()
+webhook_history: deque = deque(maxlen=_HISTORY_MAX)
+history_lock = threading.Lock()
 # Held from the snapshot to the end of the write, so an older snapshot can't land on top of a newer one. Separate from
-# ``_history_lock`` so a slow disk doesn't block reading the history.
+# ``history_lock`` so a slow disk doesn't block reading the history.
 _history_save_lock = threading.Lock()
 
 
@@ -104,7 +104,7 @@ def _history_file_path() -> Path:
     return Path(get_config_dir()) / "webhook_history.json"
 
 
-def _load_history_from_disk() -> None:
+def load_history_from_disk() -> None:
     """Load webhook history from the persistent JSON file on startup.
 
     Silently no-ops if the file is missing or corrupt — the in-memory deque
@@ -117,10 +117,10 @@ def _load_history_from_disk() -> None:
         with open(path) as f:
             entries = json.load(f)
         if isinstance(entries, list):
-            with _history_lock:
-                _webhook_history.clear()
-                _webhook_history.extend(entries[-_HISTORY_MAX:])
-            logger.debug("Loaded {} webhook history entries from {}", len(_webhook_history), path)
+            with history_lock:
+                webhook_history.clear()
+                webhook_history.extend(entries[-_HISTORY_MAX:])
+            logger.debug("Loaded {} webhook history entries from {}", len(webhook_history), path)
     except Exception as exc:
         logger.warning(
             "Couldn't load the saved webhook history from {} ({}: {}). "
@@ -141,8 +141,8 @@ def _save_history_to_disk() -> None:
         from ..utils import atomic_json_save_with_backup
 
         with _history_save_lock:
-            with _history_lock:
-                snapshot = list(_webhook_history)
+            with history_lock:
+                snapshot = list(webhook_history)
             atomic_json_save_with_backup(str(_history_file_path()), snapshot)
     except Exception as exc:
         logger.warning(
@@ -162,7 +162,7 @@ def stored_webhook_secret() -> str:
     return str(get_settings_manager().get("webhook_secret") or "").strip()
 
 
-def _authenticate_webhook(f):
+def authenticate_webhook(f):
     """Check X-Auth-Token, Authorization Bearer, Basic auth, or ``?token=`` query param.
 
     Collects candidate tokens from all sources and tries each against the
@@ -251,7 +251,7 @@ def _authenticate_webhook(f):
 _EVERY_SERVER = "all"
 
 
-def _add_history_entry(
+def add_history_entry(
     source: str,
     event_type: str,
     title: str,
@@ -284,16 +284,16 @@ def _add_history_entry(
     if path_count is not None:
         entry["path_count"] = path_count
     if files_preview is not None:
-        from .routes.job_runner import _FILE_NAMES_SHOWN
+        from .routes.job_runner import FILE_NAMES_SHOWN
 
-        entry["files_preview"] = files_preview[:_FILE_NAMES_SHOWN]
+        entry["files_preview"] = files_preview[:FILE_NAMES_SHOWN]
     entry["server_id"] = server_id or _EVERY_SERVER
     if server_name:
         entry["server_name"] = server_name
     if server_type:
         entry["server_type"] = server_type
-    with _history_lock:
-        _webhook_history.append(entry)
+    with history_lock:
+        webhook_history.append(entry)
     _save_history_to_disk()
 
 
@@ -419,13 +419,13 @@ def _previews_wanted(path: str, pin: str | None) -> bool:
 
 def _why_no_job(path: str, pin: str | None) -> str:
     """Why a webhook's file got no job at all: every feature is off for its library, or no library holds it."""
-    from ..jobs.orchestrator import _build_path_mapping_mismatch_hints
+    from ..jobs.orchestrator import build_path_mapping_mismatch_hints
     from ..servers.ownership import find_library_matches
 
     servers, candidates = _webhook_servers(path, pin)
     if any(find_library_matches(candidate, servers) for candidate in candidates):
         return "Previews, Intro & Credits, loudness analysis and voice activity are all off for its library"
-    hint = _build_path_mapping_mismatch_hints([path], servers).get(path)
+    hint = build_path_mapping_mismatch_hints([path], servers).get(path)
     return f"no library on your servers holds {path}" + (f". {hint}" if hint else "")
 
 
@@ -595,7 +595,7 @@ def create_vendor_webhook_job(
             )
     fresh = [path for path, age_sec in ages.items() if age_sec is None]
     if not fresh:
-        _add_history_entry(
+        add_history_entry(
             safe_source, "Webhook", title or os.path.basename(next(iter(files))), "deduped", **server_labels
         )
         return None
@@ -630,7 +630,7 @@ def create_vendor_webhook_job(
                     library_display,
                     _why_no_job(first, previews_pin),
                 )
-            _add_history_entry(
+            add_history_entry(
                 safe_source,
                 "Webhook",
                 library_display,
@@ -663,7 +663,7 @@ def create_vendor_webhook_job(
         # Save the complete executable config before the job is visible to recovery.
         # These jobs retain their item hints and one-job-per-version response shape;
         # they do not join the path-only source batches used by dedicated routes.
-        from .routes.job_runner import _file_name_fields
+        from .routes.job_runner import file_name_fields
 
         with _pending_lock:
             fire_at = datetime.now(UTC).timestamp() + delay
@@ -671,7 +671,7 @@ def create_vendor_webhook_job(
                 library_name=library_display,
                 config={
                     **overrides,
-                    **_file_name_fields(wanted),
+                    **file_name_fields(wanted),
                     "webhook_debounce_pending": True,
                     "webhook_delay_mode": "vendor",
                     "webhook_fire_at": datetime.fromtimestamp(fire_at, tz=UTC).isoformat(),
@@ -687,7 +687,7 @@ def create_vendor_webhook_job(
                 _forget_dispatch(safe_source, server_id, path, ids.get(path, ""))
         raise
     _queue_webhook_jobs(safe_source, fresh, server_id_filter, delay, hints)
-    _add_history_entry(
+    add_history_entry(
         safe_source,
         "Webhook",
         title or basenames[0],
@@ -851,7 +851,7 @@ def _file_ids(entries: list[tuple[str, object]]) -> dict[str, str]:
     }
 
 
-def _read_radarr_event(data: dict) -> ArrEvent:
+def read_radarr_event(data: dict) -> ArrEvent:
     """Read a Radarr webhook payload."""
     event_type = str(data.get("eventType", "")).strip()
     if event_type != "Download":
@@ -868,7 +868,7 @@ def _read_radarr_event(data: dict) -> ArrEvent:
     )
 
 
-def _read_sonarr_event(data: dict) -> ArrEvent:
+def read_sonarr_event(data: dict) -> ArrEvent:
     """Read a Sonarr or Sportarr webhook payload."""
     event_type = str(data.get("eventType", "")).strip()
     if event_type not in ("Download", "OnDownload"):
@@ -904,7 +904,7 @@ def _read_sonarr_event(data: dict) -> ArrEvent:
     )
 
 
-def _new_import_paths(source: str, server_id: str | None, event: ArrEvent) -> list[str]:
+def new_import_paths(source: str, server_id: str | None, event: ArrEvent) -> list[str]:
     """The files of a Sonarr event that still need a job.
 
     With "On File Import" on too, Sonarr sends one event per file and then the "Import Complete" summary. A summary's
@@ -930,7 +930,7 @@ def _new_import_paths(source: str, server_id: str | None, event: ArrEvent) -> li
         ]
 
 
-def _remember_queued_import_files(source: str, server_id: str | None, event: ArrEvent) -> None:
+def remember_queued_import_files(source: str, server_id: str | None, event: ArrEvent) -> None:
     """After a per-file import event was scheduled, note the files that have a job, for its Import Complete.
 
     A file that got no job (nothing to queue, or the job couldn't be created) is not in the dedup table and is left
@@ -1056,7 +1056,7 @@ def _format_plex_title_from_metadata(metadata: dict) -> str | None:
     return None
 
 
-def _validate_webhook_delay(handler: Callable) -> Callable:
+def validate_webhook_delay(handler: Callable) -> Callable:
     """Validate the optional URL override after authentication, including test events."""
 
     @wraps(handler)
@@ -1230,7 +1230,7 @@ def _schedule_webhook_job(
             logger.info(
                 "Webhook: {} duplicate of '{}' ignored (already dispatched {}s ago)", safe_source, safe_title, age_sec
             )
-            _add_history_entry(safe_source, "Download", safe_title, "deduped", **saved_server_labels(b_sid))
+            add_history_entry(safe_source, "Download", safe_title, "deduped", **saved_server_labels(b_sid))
             return False
         queued: list[str] = []
         try:
@@ -1243,7 +1243,7 @@ def _schedule_webhook_job(
         if queued:
             return True
         logger.info("Webhook from {}: '{}' ignored: {}", safe_source, safe_title, _why_no_job(normalized_path, b_sid))
-        _add_history_entry(safe_source, "Download", safe_title, "ignored", **saved_server_labels(b_sid))
+        add_history_entry(safe_source, "Download", safe_title, "ignored", **saved_server_labels(b_sid))
         return False
 
     # NOTE: _schedule_webhook_job uses _check_and_record_dedup ONLY as a
@@ -1287,7 +1287,7 @@ def _schedule_webhook_job(
                 fire_at_ts = now_ts + wait_s
                 fire_at_iso = datetime.fromtimestamp(fire_at_ts, tz=UTC).isoformat()
 
-                from .routes.job_runner import _file_name_fields
+                from .routes.job_runner import file_name_fields
 
                 if is_fresh_batch:
                     job_manager = get_job_manager()
@@ -1296,7 +1296,7 @@ def _schedule_webhook_job(
                         priority=incoming_job_priority(),
                         config={
                             "source": source,
-                            **_file_name_fields([normalized_path]),
+                            **file_name_fields([normalized_path]),
                             # webhook_paths must be saved when the batch opens: a restart
                             # during the debounce revives the job with this config, and
                             # without the paths it would run a full-library scan.
@@ -1356,7 +1356,7 @@ def _schedule_webhook_job(
                         batch["job_id"],
                         {
                             "source": source,
-                            **_file_name_fields(batch_paths_sorted),
+                            **file_name_fields(batch_paths_sorted),
                             # Persist the full path list (no display-cap) so
                             # a restart-revival still finds every path the
                             # batch had accumulated. See the matching
@@ -1401,7 +1401,7 @@ def _schedule_webhook_job(
         logger.info(
             "Webhook: {} duplicate of '{}' ignored (already dispatched {}s ago)", safe_source, safe_title, age_sec
         )
-        _add_history_entry(safe_source, "Download", safe_title, "deduped", **saved_server_labels(b_sid))
+        add_history_entry(safe_source, "Download", safe_title, "deduped", **saved_server_labels(b_sid))
         return False
 
     # Fire the early scan-nudge outside the debounce lock so a slow HTTP
@@ -1446,7 +1446,7 @@ def _kick_early_scan(path: str, server_id_filter: str | None, job_id: str, *more
     def _run() -> None:
         job_manager = get_job_manager()
         try:
-            from ..jobs.orchestrator import _other_local_forms, _resolve_webhook_path_to_canonical
+            from ..jobs.orchestrator import other_local_forms, resolve_webhook_path_to_canonical
             from ..servers.ownership import find_owning_servers
             from ..servers.registry import ServerRegistry
 
@@ -1458,13 +1458,11 @@ def _kick_early_scan(path: str, server_id_filter: str | None, job_id: str, *more
                 # Best-effort head-start: the authoritative dispatch pass logs the
                 # path-mapping breadcrumb into the job log, so keep this resolution
                 # silent to avoid a duplicate per-path line.
-                canonical_path, matches = _resolve_webhook_path_to_canonical(
-                    webhook_path, configs, log_resolution=False
-                )
+                canonical_path, matches = resolve_webhook_path_to_canonical(webhook_path, configs, log_resolution=False)
                 # A server that sees the file under another local mount gets its own form of it.
                 local_paths = {match.server_id: canonical_path for match in matches}
                 covered = {match.server_id for match in find_owning_servers(canonical_path, configs)}
-                for form in _other_local_forms(webhook_path, canonical_path, configs):
+                for form in other_local_forms(webhook_path, canonical_path, configs):
                     for owner in find_owning_servers(form, configs):
                         if owner.server_id not in covered:
                             local_paths[owner.server_id] = form
@@ -1555,14 +1553,14 @@ def _start_ready_webhook_job(job_id: str, updates: dict | None = None) -> None:
         job_id: The waiting job.
         updates: Config keys to set as it starts; every other key stays as it is now.
     """
-    from .routes import _start_job_async
+    from .routes import start_job_async
 
     job_manager = get_job_manager()
     if not job_manager.merge_job_config(job_id, updates or {}, remove=_WAIT_KEYS):
         return
     # Do not create a paused worker that could absorb a concurrent resume call.
     if not get_settings_manager().processing_paused:
-        _start_job_async(job_id, dict(cast(Job, job_manager.get_job(job_id)).config))
+        start_job_async(job_id, dict(cast(Job, job_manager.get_job(job_id)).config))
 
 
 def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
@@ -1580,7 +1578,7 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
             if job is None:
                 return False
             _start_ready_webhook_job(job.id)
-            _add_history_entry(
+            add_history_entry(
                 source,
                 "Webhook",
                 job.library_name,
@@ -1605,7 +1603,7 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
             get_job_manager().complete_job(
                 batch["job_id"], error="Couldn't start this webhook job: the webhooks named no file."
             )
-            _add_history_entry(
+            add_history_entry(
                 source,
                 "Download",
                 "",
@@ -1666,10 +1664,10 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
             overrides["server_id"] = b_sid
         if webhook_deleted_paths:
             overrides["webhook_deleted_paths"] = webhook_deleted_paths
-        from .routes.job_runner import _file_name_fields
+        from .routes.job_runner import file_name_fields
 
-        _start_ready_webhook_job(job.id, {**overrides, **_file_name_fields(webhook_paths)})
-        _add_history_entry(
+        _start_ready_webhook_job(job.id, {**overrides, **file_name_fields(webhook_paths)})
+        add_history_entry(
             source,
             "Download",
             first_title or source,
@@ -1693,7 +1691,7 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
             title_label,
         )
         fail_unstarted_job(batch["job_id"], exc)
-        _add_history_entry(
+        add_history_entry(
             source,
             "Download",
             title_label,
@@ -1712,7 +1710,7 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
 def _ignore_no_path_response(source: str, label: str, title: str, data: dict):
     """Record and answer a Radarr/Sonarr "Download" payload that carried no file path."""
     logger.debug("Webhook: {} payload had no extractable file path. Structure: {}", label, _summarize_payload(data))
-    _add_history_entry(source, "Download", title, "ignored_no_path", **_url_server_labels())
+    add_history_entry(source, "Download", title, "ignored_no_path", **_url_server_labels())
     return (
         jsonify({"success": True, "message": f"Ignored '{title}' download: no file path in payload"}),
         200,
@@ -1746,11 +1744,11 @@ def _open_delivery(source: str, label: str, advice: str, *, unnamed_event: str =
 
     event_type = str(data.get("eventType", "")).strip()
     if event_type == "Test":
-        _add_history_entry(source, "Test", "", "test", **_url_server_labels())
+        add_history_entry(source, "Test", "", "test", **_url_server_labels())
         return data, event_type, jsonify({"success": True, "message": f"{label} webhook configured successfully"})
 
     if not get_settings_manager().get("webhook_enabled", True):
-        _add_history_entry(source, event_type or unnamed_event, "", "disabled", **_url_server_labels())
+        add_history_entry(source, event_type or unnamed_event, "", "disabled", **_url_server_labels())
         logger.info("Webhook: {} event '{}' ignored (webhooks disabled)", label, event_type)
         return data, event_type, jsonify({"success": True, "message": "Webhooks disabled"})
 
@@ -1759,7 +1757,7 @@ def _open_delivery(source: str, label: str, advice: str, *, unnamed_event: str =
 
 def _ignore_event_response(source: str, label: str, event_type: str):
     """Record and answer a Radarr/Sonarr event that announces no imported file."""
-    _add_history_entry(source, event_type, "", "ignored", **_url_server_labels())
+    add_history_entry(source, event_type, "", "ignored", **_url_server_labels())
     logger.info("Webhook: {} event '{}' ignored", label, event_type)
     return jsonify({"success": True, "message": f"Ignored event: {event_type}"})
 
@@ -1809,8 +1807,8 @@ def _nudge_once_per_folder(queued_paths: list[str], source: str, server_id: str 
 
 
 @webhooks_bp.route("/radarr", methods=["POST"])
-@_authenticate_webhook
-@_validate_webhook_delay
+@authenticate_webhook
+@validate_webhook_delay
 def radarr_webhook():
     """Receive Radarr webhook payloads."""
     data, event_type, response = _open_delivery(
@@ -1822,7 +1820,7 @@ def radarr_webhook():
     if response is not None:
         return response
 
-    event = _read_radarr_event(data)
+    event = read_radarr_event(data)
     if not event.about_new_file:
         return _ignore_event_response("radarr", "Radarr", event_type)
 
@@ -1839,7 +1837,7 @@ def radarr_webhook():
             return _ignore_no_path_response("radarr", "Radarr", event.title, data)
         return _not_queued_response(event.title)
 
-    _add_history_entry("radarr", "Download", event.title, "queued", **_url_server_labels())
+    add_history_entry("radarr", "Download", event.title, "queued", **_url_server_labels())
 
     return (
         jsonify({"success": True, "message": f"Job created for '{event.title}'"}),
@@ -1866,12 +1864,12 @@ def _handle_sonarr_compatible_webhook(source: str):
     if response is not None:
         return response
 
-    event = _read_sonarr_event(data)
+    event = read_sonarr_event(data)
     if not event.about_new_file:
         return _ignore_event_response(source, label, event_type)
 
     server_id = (request.args.get("server_id") or "").strip() or None
-    paths = _new_import_paths(source, server_id, event)
+    paths = new_import_paths(source, server_id, event)
     if event.import_complete:
         return _handle_sonarr_import_complete(source, event, paths, server_id)
     episode_file_path = next(iter(paths), "")
@@ -1881,13 +1879,13 @@ def _handle_sonarr_compatible_webhook(source: str):
     if event.deleted_paths:
         kwargs["deleted_paths"] = event.deleted_paths
     scheduled = _schedule_webhook_job(source, event.title, episode_file_path, **kwargs)
-    _remember_queued_import_files(source, server_id, event)
+    remember_queued_import_files(source, server_id, event)
     if not scheduled:
         if not episode_file_path:
             return _ignore_no_path_response(source, label, event.title, data)
         return _not_queued_response(event.title)
 
-    _add_history_entry(source, "Download", event.title, "queued", **_url_server_labels())
+    add_history_entry(source, "Download", event.title, "queued", **_url_server_labels())
 
     return (
         jsonify({"success": True, "message": f"Job created for '{event.title}'"}),
@@ -1899,7 +1897,7 @@ def _handle_sonarr_import_complete(source: str, event: ArrEvent, fresh: list[str
     """Queue the files of a Sonarr "Import Complete" event that no per-file event queued already.
 
     Sonarr's per-file events queue every file when they're on, so the summary is then dropped quietly
-    (:func:`_new_import_paths`). With only "On Import Complete" on, its files are queued here, through the same
+    (:func:`new_import_paths`). With only "On Import Complete" on, its files are queued here, through the same
     ``_schedule_webhook_job`` normalisation and dedup as a per-file event, with one early scan-nudge per folder.
 
     Args:
@@ -1922,7 +1920,7 @@ def _handle_sonarr_import_complete(source: str, event: ArrEvent, fresh: list[str
         )
         return jsonify({"success": True, "message": f"'{event.title}': every file already has a job"}), 200
 
-    _add_history_entry(source, "Download", event.title, "queued", **_url_server_labels())
+    add_history_entry(source, "Download", event.title, "queued", **_url_server_labels())
     return (
         jsonify({"success": True, "message": f"Job created for '{event.title}' ({len(queued)} file(s))"}),
         202,
@@ -1930,22 +1928,22 @@ def _handle_sonarr_import_complete(source: str, event: ArrEvent, fresh: list[str
 
 
 @webhooks_bp.route("/sonarr", methods=["POST"])
-@_authenticate_webhook
-@_validate_webhook_delay
+@authenticate_webhook
+@validate_webhook_delay
 def sonarr_webhook():
     """Receive Sonarr webhook payloads."""
     return _handle_sonarr_compatible_webhook("sonarr")
 
 
 @webhooks_bp.route("/sportarr", methods=["POST"])
-@_authenticate_webhook
-@_validate_webhook_delay
+@authenticate_webhook
+@validate_webhook_delay
 def sportarr_webhook():
     """Receive Sportarr webhook payloads (Sonarr-compatible format)."""
     return _handle_sonarr_compatible_webhook("sportarr")
 
 
-def _plex_payload_field(req) -> str | None:
+def plex_payload_field(req) -> str | None:
     """The ``payload`` part of a Plex webhook's multipart body, or None when there is none.
 
     Plex sends the JSON as a form field, followed for some events by a JPEG thumbnail. Whether it arrives as a form
@@ -1966,7 +1964,7 @@ def _extract_plex_payload(req) -> tuple[dict | None, str | None]:
     As a convenience for tests and curl-based debugging a raw JSON body is accepted too; Plex itself never sends one.
     """
     try:
-        raw = _plex_payload_field(req)
+        raw = plex_payload_field(req)
     except OSError as exc:
         return None, f"could not read payload part: {exc}"
 
@@ -1993,12 +1991,12 @@ def _resolve_plex_paths_from_rating_key(
     *,
     server_id: str | None = None,
 ) -> tuple[list[str], str | None]:
-    """:func:`_resolve_plex_files_from_rating_key` as file paths only."""
-    files, display_title = _resolve_plex_files_from_rating_key(rating_key, server_id=server_id)
+    """:func:`resolve_plex_files_from_rating_key` as file paths only."""
+    files, display_title = resolve_plex_files_from_rating_key(rating_key, server_id=server_id)
     return [file_path for _rating_key, file_path in files], display_title
 
 
-def _resolve_plex_files_from_rating_key(
+def resolve_plex_files_from_rating_key(
     rating_key: int | str,
     *,
     server_id: str | None = None,
@@ -2024,7 +2022,7 @@ def _resolve_plex_files_from_rating_key(
     if server_id:
         config = registry.get_config(server_id)
     else:
-        config = _match_sending_server(registry.configs(), ServerType.PLEX, None)
+        config = match_sending_server(registry.configs(), ServerType.PLEX, None)
     server = registry.get(config.id) if config is not None else None
     if not isinstance(server, PlexServer):
         logger.warning(
@@ -2078,13 +2076,13 @@ def _classify_plex_event(data: dict) -> tuple[str, tuple | None]:
     event = str(data.get("event", "")).strip()
 
     if event == "test.ping":
-        _add_history_entry("plex", "Test", "", "test", **_url_server_labels())
+        add_history_entry("plex", "Test", "", "test", **_url_server_labels())
         return event, (jsonify({"success": True, "message": "Plex webhook endpoint reachable"}), 200)
 
     settings = get_settings_manager()
     if not settings.get("webhook_enabled", True):
         if event == "library.new":
-            _add_history_entry("plex", event, "", "disabled", **_url_server_labels())
+            add_history_entry("plex", event, "", "disabled", **_url_server_labels())
         logger.info("Webhook: Plex event '{}' ignored (master webhook switch off)", event)
         return event, (jsonify({"success": True, "message": "Webhooks disabled"}), 200)
 
@@ -2097,7 +2095,7 @@ def _classify_plex_event(data: dict) -> tuple[str, tuple | None]:
     return event, None
 
 
-def _sent_by_another_plex(payload: dict, identity: str | None) -> bool:
+def sent_by_another_plex(payload: dict, identity: str | None) -> bool:
     """Whether a Plex webhook names a different Plex server than the one with ``identity``.
 
     Plex webhooks belong to the plex.tv account: ``library.new`` is sent for every library the account can use,
@@ -2108,7 +2106,7 @@ def _sent_by_another_plex(payload: dict, identity: str | None) -> bool:
     return bool(uuid and identity and uuid != identity)
 
 
-def _match_sending_server(
+def match_sending_server(
     configs: list[ServerConfig], server_type: ServerType, identity: str | None
 ) -> ServerConfig | None:
     """The enabled server of ``server_type`` a webhook came from.
@@ -2185,7 +2183,7 @@ def _resolve_plex_source_server_id(payload: dict) -> str | None:
     uuid = str(_as_dict(_as_dict(payload).get("Server")).get("uuid") or "").strip()
     if not uuid:
         return None
-    sender = _match_sending_server(enabled, ServerType.PLEX, uuid)
+    sender = match_sending_server(enabled, ServerType.PLEX, uuid)
     return sender.id if sender is not None and sender.server_identity == uuid else None
 
 
@@ -2245,8 +2243,8 @@ def _resolve_plex_webhook_paths_and_title(
 
 
 @webhooks_bp.route("/plex", methods=["POST"])
-@_authenticate_webhook
-@_validate_webhook_delay
+@authenticate_webhook
+@validate_webhook_delay
 def plex_webhook():
     """Receive native Plex webhook payloads (Plex Pass).
 
@@ -2296,14 +2294,14 @@ def plex_webhook():
 
     # A ``?server_id=`` pin is the user's own choice of server; without one, don't look another server's item up.
     pinned = resolved_server_id is not None and resolved_server_id == request.args.get("server_id", "").strip()
-    if not pinned and _sent_by_another_plex(data, _plex_lookup_identity(resolved_server_id)):
+    if not pinned and sent_by_another_plex(data, _plex_lookup_identity(resolved_server_id)):
         title = _format_plex_title_from_metadata(metadata) or str(metadata.get("title", "")).strip() or "Plex item"
         logger.info(
             "Webhook: Plex 'library.new' for {!r} ignored: sent by another Plex server. "
             "If you reinstalled Plex, open the Servers page so the app reads it again.",
             title,
         )
-        _add_history_entry("plex", "library.new", title, "ignored", **saved_server_labels(resolved_server_id))
+        add_history_entry("plex", "library.new", title, "ignored", **saved_server_labels(resolved_server_id))
         return jsonify({"success": True, "message": f"Ignored '{title}': sent by another Plex server"}), 200
 
     if not rating_key:
@@ -2316,7 +2314,7 @@ def plex_webhook():
             fallback_display,
             _summarize_payload(data),
         )
-        _add_history_entry(
+        add_history_entry(
             "plex", "library.new", fallback_display, "ignored_no_path", **saved_server_labels(resolved_server_id)
         )
         return jsonify({"success": False, "error": "Missing Metadata.ratingKey"}), 400
@@ -2336,7 +2334,7 @@ def plex_webhook():
             display_title,
             rating_key,
         )
-        _add_history_entry(
+        add_history_entry(
             "plex", "library.new", display_title, "ignored_no_path", **saved_server_labels(resolved_server_id)
         )
         return (
@@ -2365,7 +2363,7 @@ def plex_webhook():
     if not queued:
         return _not_queued_response(display_title)
 
-    _add_history_entry("plex", "library.new", display_title, "queued", **saved_server_labels(resolved_server_id))
+    add_history_entry("plex", "library.new", display_title, "queued", **saved_server_labels(resolved_server_id))
     return (
         jsonify({"success": True, "message": f"Job created for '{display_title}'"}),
         202,
@@ -2373,8 +2371,8 @@ def plex_webhook():
 
 
 @webhooks_bp.route("/custom", methods=["POST"])
-@_authenticate_webhook
-@_validate_webhook_delay
+@authenticate_webhook
+@validate_webhook_delay
 def custom_webhook():
     """Receive custom webhook payloads (e.g. from Tdarr, scripts, or other tools).
 
@@ -2399,7 +2397,7 @@ def custom_webhook():
     paths = _extract_custom_paths(data)
     if not paths:
         logger.debug("Webhook: Custom payload had no extractable file path. Structure: {}", _summarize_payload(data))
-        _add_history_entry("custom", "Custom", "", "ignored_no_path", **_url_server_labels())
+        add_history_entry("custom", "Custom", "", "ignored_no_path", **_url_server_labels())
         return (
             jsonify(
                 {
@@ -2417,7 +2415,7 @@ def custom_webhook():
     if not queued:
         return _not_queued_response(title)
 
-    _add_history_entry("custom", "Custom", title, "queued", **_url_server_labels())
+    add_history_entry("custom", "Custom", title, "queued", **_url_server_labels())
 
     noun = "file" if len(queued) == 1 else "files"
     return (
@@ -2456,8 +2454,8 @@ def _extract_custom_paths(data: dict) -> list[str]:
 @api_token_required
 def get_webhook_history():
     """Return recent webhook events (newest first)."""
-    with _history_lock:
-        events = list(reversed(_webhook_history))
+    with history_lock:
+        events = list(reversed(webhook_history))
     return jsonify({"events": events})
 
 
@@ -2465,8 +2463,8 @@ def get_webhook_history():
 @api_token_required
 def clear_webhook_history():
     """Clear all webhook history (memory and disk)."""
-    with _history_lock:
-        _webhook_history.clear()
+    with history_lock:
+        webhook_history.clear()
     _save_history_to_disk()
     return jsonify({"success": True})
 
@@ -2495,7 +2493,7 @@ def get_pending_webhooks():
     return jsonify({"pending": pending})
 
 
-def _fire_pending_batch_now(debounce_key: str, job_id: str | None = None) -> bool | None:
+def fire_pending_batch_now(debounce_key: str, job_id: str | None = None) -> bool | None:
     """Atomically close a batch now; its processing still runs asynchronously.
 
     Returns:
@@ -2543,7 +2541,7 @@ def fire_pending_webhook_now(debounce_key: str):
     the same callback synchronously so the job appears in the queue
     on the next dashboard tick.
     """
-    started = _fire_pending_batch_now(debounce_key)
+    started = fire_pending_batch_now(debounce_key)
     if started is None:
         return jsonify({"error": "no pending webhook job with that key"}), 404
     if not started:

@@ -41,7 +41,7 @@ from .setting_values import whole_number_setting
 # -------------------------------------------------------------------------
 # Schema version — bump when adding new migrations
 # -------------------------------------------------------------------------
-_CURRENT_SCHEMA_VERSION = 26
+CURRENT_SCHEMA_VERSION = 26
 
 #: A flag earlier dev builds of v16, v17, v18 and v20 wrote and nothing reads; v23 deletes it.
 DECIDE_AGAIN_KEY = "_markers_decide_again"
@@ -591,7 +591,7 @@ def _migrate_schema(
     A step that raises :class:`_StepUnfinished` is run again on a later start.
     """
     current = stored_schema_version(sm)
-    if current > _CURRENT_SCHEMA_VERSION:
+    if current > CURRENT_SCHEMA_VERSION:
         # Refuse to boot when settings.json is newer than the binary.
         # Silent acceptance would drop unknown fields on the next save —
         # the exact failure mode that wiped jobs.json on tag-drift.
@@ -606,14 +606,14 @@ def _migrate_schema(
             )
         raise SchemaDowngradeError(
             f"Your settings file is newer than this app (schema v{current}, this app supports up to "
-            f"v{_CURRENT_SCHEMA_VERSION}). Refusing to start, because saving would drop settings this version "
+            f"v{CURRENT_SCHEMA_VERSION}). Refusing to start, because saving would drop settings this version "
             f"doesn't know. Update the app, or restore a settings.json from before the upgrade "
             f"({upgrade_copy}; the app's other backups sit next to it as {settings_path}.<timestamp>.bak) "
             f"and start the older app version that wrote it."
         )
     unfinished = _unfinished_steps(sm)
     retries = {version for version, attempts in unfinished.items() if attempts < _MAX_STEP_ATTEMPTS}
-    if current == _CURRENT_SCHEMA_VERSION and not retries:
+    if current == CURRENT_SCHEMA_VERSION and not retries:
         return
 
     interrupted = _dict(sm.get(_UPGRADE_IN_PROGRESS_KEY))
@@ -641,7 +641,7 @@ def _migrate_schema(
         user_notes.extend(note for note in notes if isinstance(note, _CardNote) and note not in user_notes)
 
     def _record_progress(running: int | None = None) -> None:
-        if current < _CURRENT_SCHEMA_VERSION and bak_path:
+        if current < CURRENT_SCHEMA_VERSION and bak_path:
             record = {"from": current, **copies, "notes": list(user_notes), "settings": _settings_digest(sm)}
             if half_done or running:
                 record["half_done"] = half_done or running
@@ -693,7 +693,7 @@ def _migrate_schema(
             _add_notes(notes)
         _record_progress()
 
-    updates: dict[str, Any] = {"_schema_version": _CURRENT_SCHEMA_VERSION}
+    updates: dict[str, Any] = {"_schema_version": CURRENT_SCHEMA_VERSION}
     deletes = [_UPGRADE_IN_PROGRESS_KEY, _V14_RETRY_KEY]
     if unfinished:
         updates[_UNFINISHED_STEPS_KEY] = {str(version): attempts for version, attempts in unfinished.items()}
@@ -702,10 +702,10 @@ def _migrate_schema(
     sm.apply_changes(updates=updates, deletes=deletes)
 
     if log_notes:
-        logger.info("Settings schema migrated to v{}: {}", _CURRENT_SCHEMA_VERSION, ", ".join(log_notes))
+        logger.info("Settings schema migrated to v{}: {}", CURRENT_SCHEMA_VERSION, ", ".join(log_notes))
     # A version move with no notes still has to reach an unread card: left alone, it keeps naming the older
     # upgrade's copy as the way back (a fresh install's first-boot copy holds nothing) and the older "to".
-    if announce and (log_notes or user_notes or current < _CURRENT_SCHEMA_VERSION):
+    if announce and (log_notes or user_notes or current < CURRENT_SCHEMA_VERSION):
         # Drop a one-shot flag the dashboard's notification bell reads
         # so the user sees a single "we migrated your config" card on next
         # login. Dismissal removes the flag (see notifications.py).
@@ -729,7 +729,7 @@ def _migrate_schema(
         # regardless of whether this boot is a real version move or a retry-only boot.
         merged_notes = _list(existing.get("notes"))
         merged_notes.extend(note for note in user_notes if note not in merged_notes)
-        if current == _CURRENT_SCHEMA_VERSION:
+        if current == CURRENT_SCHEMA_VERSION:
             # Retry-only boot (the version gate was already closed; an unfinished
             # step got us here). A fresh header would claim "migrated
             # from schema v26 to v26"; where a notice already exists,
@@ -757,7 +757,7 @@ def _migrate_schema(
                 "_pending_migration_notice",
                 {
                     "from": existing.get("from", current),
-                    "to": _CURRENT_SCHEMA_VERSION,
+                    "to": CURRENT_SCHEMA_VERSION,
                     "at": datetime.now(UTC).isoformat(),
                     **copies,
                     "notes": merged_notes,
@@ -1101,7 +1101,7 @@ def _migrate_to_v8(sm) -> list:
       repeat.
     * **Schema bump rollback** — ``_migrate_schema`` bumps the version
       key only AFTER every per-version helper returns successfully (see
-      the ``sm.set("_schema_version", _CURRENT_SCHEMA_VERSION)`` call at
+      the ``sm.set("_schema_version", CURRENT_SCHEMA_VERSION)`` call at
       the end of the chain); if v8 raises mid-migration, schema_version
       stays at 7 and the next startup retries from v8.
     """

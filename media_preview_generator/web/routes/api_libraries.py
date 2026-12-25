@@ -25,7 +25,7 @@ from ...utils import redact_secrets
 from ..auth import api_token_required
 from ..settings_manager import saved_server
 from . import api
-from ._helpers import SERVER_CLIENT_FAILED, _param_to_bool, resolve_plex_credentials
+from ._helpers import SERVER_CLIENT_FAILED, param_to_bool, resolve_plex_credentials
 
 _SPORTS_AGENT_PATTERNS = ("sportarr", "sportscanner")
 
@@ -288,7 +288,7 @@ def get_libraries():
     from ..settings_manager import get_settings_manager
 
     settings = get_settings_manager()
-    verify_ssl = _param_to_bool(request.args.get("verify_ssl"), settings.plex_verify_ssl)
+    verify_ssl = param_to_bool(request.args.get("verify_ssl"), settings.plex_verify_ssl)
     plex_url, plex_token = resolve_plex_credentials(plex_url, plex_token, settings)
     if not plex_url or not plex_token:
         return jsonify({"error": "Enter the Plex URL and token.", "libraries": []}), 400

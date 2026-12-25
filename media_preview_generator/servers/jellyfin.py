@@ -1159,13 +1159,13 @@ class JellyfinServer(EmbyishHealthClient):
         Width and interval come from the server's ``output`` settings, the tile grid from the adapter.
         """
         # Imported here: output.base imports servers.base, and the servers package imports this module.
-        from ..output.jellyfin_trickplay import _TILE_H, _TILE_W
+        from ..output.jellyfin_trickplay import TILE_H, TILE_W
 
         output = self._config.output or {}
         return {
             "width": resolve_preview_width(output),
-            "tile_w": _TILE_W,
-            "tile_h": _TILE_H,
+            "tile_w": TILE_W,
+            "tile_h": TILE_H,
             "interval_ms": resolve_frame_interval() * 1000,
         }
 

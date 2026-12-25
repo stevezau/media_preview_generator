@@ -16,7 +16,7 @@ def ask_for_frames(client, auth_headers, monkeypatch):
     """Call the route for a film the app knows; the answer, and what the frame reader was asked."""
     asked: list[dict] = []
     monkeypatch.setattr(frames, "exact_frames", lambda path, **kwargs: asked.append(kwargs) or [])
-    monkeypatch.setattr(api_inspector, "_library_file", lambda path, registry: path)
+    monkeypatch.setattr(api_inspector, "library_file", lambda path, registry: path)
     monkeypatch.setattr(api_inspector, "_knows", lambda path, registry: True)
 
     def ask() -> tuple[dict, dict]:

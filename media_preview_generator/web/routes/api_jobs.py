@@ -46,12 +46,12 @@ from ._helpers import (
     MEDIA_ROOT,
     PATH_OUTSIDE_MEDIA_ROOT,
     SERVER_NOT_FOUND,
-    _param_to_bool,
     api_error,
     ensure_gpu_cache,
     limit_failed_sign_ins,
     limiter,
     note_failed_sign_in,
+    param_to_bool,
     read_json_object,
     read_priority,
     refuse,
@@ -59,7 +59,7 @@ from ._helpers import (
     user_path_within,
 )
 from ._request import int_arg
-from .job_runner import LibrarySelectionError, _resolve_library_names, _start_job_async
+from .job_runner import LibrarySelectionError, resolve_library_names, start_job_async
 
 if TYPE_CHECKING:
     from ...markers.reconcile import ReconcileQueued
@@ -81,7 +81,7 @@ def _parse_worker_request(data: dict) -> tuple[str, int]:
     return worker_type, count
 
 
-def _requested_server(server_id: str | None) -> tuple[str | None, str | None, str | None]:
+def requested_server(server_id: str | None) -> tuple[str | None, str | None, str | None]:
     """The ``(id, name, type)`` of the server a request names, or three Nones when it names none (every server).
 
     An id that isn't configured ends the request with a 400: without its pin the job would publish to servers the
@@ -512,7 +512,7 @@ def get_chain_attempts(chain_id: str) -> Any:
     return jsonify(chain_attempts(job_manager, chain))
 
 
-def _check_servers_answer(queued: "ReconcileQueued") -> tuple[Response, int]:
+def check_servers_answer(queued: "ReconcileQueued") -> tuple[Response, int]:
     """The answer to a Check servers request: ``POST /api/markers/reconcile`` and a Check servers job's Re-run.
 
     Args:
@@ -566,14 +566,14 @@ def create_job() -> Any:
             if library_id not in ids:
                 ids.append(library_id)
         for sid in ids_by_server:
-            _requested_server(sid)
+            requested_server(sid)
         if len(ids_by_server) == 1:
             ((server_id, ids),) = ids_by_server.items()
-            job = _create_scan_job(data, raw_config, [], server_id, ids, data.get("library_name", ""))
+            job = create_scan_job(data, raw_config, [], server_id, ids, data.get("library_name", ""))
             return jsonify(job.to_dict()), 201
         if ids_by_server:
             picks = [{"server_id": sid, "library_id": lid} for sid, ids in ids_by_server.items() for lid in ids]
-            job = _create_scan_job(data, raw_config, [], None, [], "", picks=picks)
+            job = create_scan_job(data, raw_config, [], None, [], "", picks=picks)
             return jsonify(job.to_dict()), 201
 
     library_ids = _text_list(data, "library_ids")
@@ -583,7 +583,7 @@ def create_job() -> Any:
         if single:
             library_ids = [str(single)]
 
-    job = _create_scan_job(
+    job = create_scan_job(
         data, raw_config, library_names, data.get("server_id"), library_ids, data.get("library_name", "")
     )
     return jsonify(job.to_dict()), 201
@@ -615,12 +615,12 @@ def _refuse_unknown_library_names(scope: dict, server_id: str | None) -> None:
     servers = get_settings_manager().get("media_servers") or []
     if titles and servers:
         try:
-            _resolve_library_names(ids, titles, servers, server_id)
+            resolve_library_names(ids, titles, servers, server_id)
         except LibrarySelectionError as e:
             refuse(str(e))
 
 
-def _create_scan_job(
+def create_scan_job(
     data: dict,
     raw_config: dict,
     library_names: list[str],
@@ -636,7 +636,7 @@ def _create_scan_job(
     """
     priority = read_priority(data, PRIORITY_NORMAL)
     if requested_server_id:
-        server_id, server_name, server_type = _requested_server(requested_server_id)
+        server_id, server_name, server_type = requested_server(requested_server_id)
     else:
         server_id, server_name, server_type = resolve_job_server(None, library_ids)
 
@@ -688,7 +688,7 @@ def _create_scan_job(
     )
 
     with failed_unless_started(job.id):
-        _start_job_async(job.id, config_overrides)
+        start_job_async(job.id, config_overrides)
     return job
 
 
@@ -713,7 +713,7 @@ def create_manual_job() -> Any:
     raw_paths = data.get("file_paths") or []
     if not isinstance(raw_paths, list):
         return jsonify({"error": "file_paths must be a list of paths"}), 400
-    force_regenerate = _param_to_bool(data.get("force_regenerate"), False)
+    force_regenerate = param_to_bool(data.get("force_regenerate"), False)
     redo_older = redo_scope(data.get("redo_older"))
     priority = read_priority(data, PRIORITY_NORMAL)
 
@@ -738,7 +738,7 @@ def create_manual_job() -> Any:
     else:
         label = f"Manual: {len(paths)} files"
 
-    server_id, server_name, server_type = _requested_server(data.get("server_id"))
+    server_id, server_name, server_type = requested_server(data.get("server_id"))
 
     # The saved config carries the pin too: a restart before the job's thread starts revives the job from it.
     config_overrides = {
@@ -756,7 +756,7 @@ def create_manual_job() -> Any:
         server_type=server_type,
     )
     with failed_unless_started(job.id):
-        _start_job_async(job.id, config_overrides)
+        start_job_async(job.id, config_overrides)
 
     return jsonify(job.to_dict()), 201
 
@@ -1088,7 +1088,7 @@ def fire_webhook_now(job_id):
             in-memory dict — the user just needs to refresh).
         500 when the batch's job couldn't be started; the job is then failed and its log says why.
     """
-    from ..webhooks import _fire_pending_batch_now, find_pending_batch_key_for_job
+    from ..webhooks import find_pending_batch_key_for_job, fire_pending_batch_now
 
     job_manager = get_job_manager()
     job = job_manager.get_job(job_id)
@@ -1110,7 +1110,7 @@ def fire_webhook_now(job_id):
             404,
         )
 
-    started = _fire_pending_batch_now(debounce_key, job_id=job_id)
+    started = fire_pending_batch_now(debounce_key, job_id=job_id)
     if started is None:
         # Race: another caller fired between the lookup and the
         # cancel. Return 404 so the frontend re-fetches.
@@ -1157,7 +1157,7 @@ def resume_job(job_id):
     global_paused = bool(get_settings_manager().processing_paused)
     current = job_manager.get_job(job_id)
     if current.status == JobStatus.PENDING and not global_paused and not job_manager.is_pause_requested(job_id):
-        _start_job_async(job_id, current.config)
+        start_job_async(job_id, current.config)
     body = current.to_dict()
     body["processing_paused"] = global_paused
     return jsonify(body)
@@ -1259,7 +1259,7 @@ def _scale_group_member_for_request(data: dict, worker_type: str, delta: int):
     settings = get_settings_manager()
 
     def finishing(group_id: str, member_id: str) -> int:
-        row = live_member_rows(_get_shared_worker_pool()).get((group_id, member_id))
+        row = live_member_rows(get_shared_worker_pool()).get((group_id, member_id))
         return (row or {}).get("finishing", 0)
 
     with settings.locked():
@@ -1335,7 +1335,7 @@ def remove_workers_global():
     return _scale_group_member_for_request(data, worker_type, -count)
 
 
-def _get_shared_worker_pool():
+def get_shared_worker_pool():
     """Get the shared worker pool from the job manager or dispatcher.
 
     Checks the job manager first (active job pools), then falls back
@@ -1782,7 +1782,7 @@ def reprocess_job(job_id):
         queued = run_markers_reconcile(priority=job.priority)
         if held and queued.created:
             _note_rerun_held(queued.job_id)
-        return _check_servers_answer(queued)
+        return check_servers_answer(queued)
     new_config = dict(job.config or {})
 
     # When reprocessing a retry, restore the original job's full file set
@@ -1815,7 +1815,7 @@ def reprocess_job(job_id):
     )
     if not get_settings_manager().processing_paused:
         with failed_unless_started(new_job.id):
-            _start_job_async(new_job.id, new_job.config)
+            start_job_async(new_job.id, new_job.config)
         return jsonify(new_job.to_dict()), 201
     # Re-run is the user asking for it to run, so it clears Pause all. That starts every waiting job, this one too.
     held = _clear_manual_pause()

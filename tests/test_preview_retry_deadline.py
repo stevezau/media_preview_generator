@@ -92,7 +92,7 @@ def test_real_preview_runner_waits_only_remaining_time_and_persists_deadline(
             "media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}
         ) as run,
     ):
-        job_runner._start_job_async(entry.id, entry.config)
+        job_runner.start_job_async(entry.id, entry.config)
     assert run.call_count == 1, entry.error
     assert run.call_args.kwargs["job_id"] == entry.id
     assert run.call_args.kwargs["priority"] == entry.priority
@@ -143,7 +143,7 @@ def test_retry_countdown_preserves_cancel_fire_now_and_global_pause(job_runner_a
             "media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}
         ) as run,
     ):
-        job_runner._start_job_async(entry.id, entry.config)
+        job_runner.start_job_async(entry.id, entry.config)
     assert sleeps == ([2, 0.5, 2, 2] if action == "pause" else [2])
     assert run.call_count == (0 if action == "cancel" else 1)
     if action != "cancel":
@@ -210,7 +210,7 @@ def test_a_pause_that_moves_the_retry_moves_the_visible_jobs_countdown(job_runne
         patch("time.sleep", side_effect=sleep),
         patch("media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}),
     ):
-        job_runner._start_job_async(entry.id, entry.config)
+        job_runner.start_job_async(entry.id, entry.config)
 
     assert head_etas[-1] == (NOW + timedelta(seconds=8)).isoformat()
     assert head_etas[-1] == entry.config["scheduled_at"]
@@ -246,7 +246,7 @@ def test_a_due_retry_waiting_to_start_says_so_on_the_visible_job(job_runner_app,
         job_runner_app.app_context(),
         patch("media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}),
     ):
-        job_runner._start_job_async(entry.id, entry.config)
+        job_runner.start_job_async(entry.id, entry.config)
 
     assert seen == [(JobStatus.PENDING, format_wait_message(2), None)]
     assert queued == [head.id]

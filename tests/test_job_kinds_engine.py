@@ -12,13 +12,10 @@ import pytest
 
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
 from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
+from media_preview_generator.jobs.file_results import set_file_result_callback
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.markers.credits.textdet_helper import CREDITS_ON_CPU_PREFIX
-from media_preview_generator.processing.generator import (
-    CancellationError,
-    CodecNotSupportedError,
-    set_file_result_callback,
-)
+from media_preview_generator.processing.generator import CancellationError, CodecNotSupportedError
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
 from tests.helpers.waiting import wait_for
@@ -65,7 +62,7 @@ def _run_custom(worker, process_fn=None, *, path="/m/t.mkv", registry=None, job_
     worker._done_event = done
     if process_fn is not None:
         assign.update(process_fn=process_fn, outcome_keys=KEYS)
-    with patch("media_preview_generator.jobs.worker._notify_file_result") as notify:
+    with patch("media_preview_generator.jobs.worker.notify_file_result") as notify:
         worker.assign_task(_items(path)[0], _config(), registry or MagicMock(), job_id=job_id, **assign)
         assert done.wait(timeout=10)
         worker.current_thread.join(timeout=5)
@@ -83,7 +80,7 @@ def test_terminal_check_outcome_never_uses_a_worker(make_dispatcher):
         outcome_keys=KEYS,
     )
     with (
-        patch("media_preview_generator.processing.generator._notify_file_result") as notify,
+        patch("media_preview_generator.jobs.file_results.notify_file_result") as notify,
         patch("media_preview_generator.web.jobs.get_job_manager"),
     ):
         tracker = dispatcher.submit_items(
@@ -130,7 +127,7 @@ def test_none_from_check_routes_item_to_worker_with_kwargs(make_dispatcher):
         pickup_fn=lambda item, worker_name: picked_up.append((item.canonical_path, worker_name)),
     )
     with (
-        patch("media_preview_generator.processing.generator._notify_file_result"),
+        patch("media_preview_generator.jobs.file_results.notify_file_result"),
         patch("media_preview_generator.web.jobs.get_job_manager"),
     ):
         tracker = dispatcher.submit_items(
@@ -184,7 +181,7 @@ def test_check_exception_routes_to_worker(make_dispatcher):
     process = MagicMock(return_value=ItemOutcome("markers_published"))
     handlers = KindHandlers(check_fn=check, process_fn=process, outcome_keys=KEYS)
     with (
-        patch("media_preview_generator.processing.generator._notify_file_result"),
+        patch("media_preview_generator.jobs.file_results.notify_file_result"),
         patch("media_preview_generator.web.jobs.get_job_manager"),
     ):
         tracker = dispatcher.submit_items(
@@ -209,7 +206,7 @@ def test_malformed_check_outcome_counts_as_failed_and_job_completes(bad, make_di
     process = MagicMock()
     handlers = KindHandlers(check_fn=lambda item, *, cancel_check: bad, process_fn=process, outcome_keys=KEYS)
     with (
-        patch("media_preview_generator.processing.generator._notify_file_result") as notify,
+        patch("media_preview_generator.jobs.file_results.notify_file_result") as notify,
         patch("media_preview_generator.web.jobs.get_job_manager"),
     ):
         tracker = dispatcher.submit_items(
@@ -252,7 +249,7 @@ def test_recording_error_still_completes_the_item(make_dispatcher):
         outcome_keys=KEYS,
     )
     with (
-        patch("media_preview_generator.processing.generator._notify_file_result"),
+        patch("media_preview_generator.jobs.file_results.notify_file_result"),
         patch("media_preview_generator.web.jobs.get_job_manager"),
     ):
         tracker = dispatcher.submit_items(
@@ -413,7 +410,7 @@ def test_while_threads_cannot_start_each_tick_fails_one_item_not_the_whole_queue
     try:
         with (
             patch.object(worker_module, "threading", no_threads),
-            patch("media_preview_generator.processing.generator._notify_file_result"),
+            patch("media_preview_generator.jobs.file_results.notify_file_result"),
             patch("media_preview_generator.web.jobs.get_job_manager"),
         ):
             dispatcher._assign_tasks()
@@ -681,7 +678,7 @@ def test_paused_kind_tracker_does_not_block_other_tracker(make_dispatcher):
     )
     paused = {"value": True}
     with (
-        patch("media_preview_generator.processing.generator._notify_file_result"),
+        patch("media_preview_generator.jobs.file_results.notify_file_result"),
         patch("media_preview_generator.web.jobs.get_job_manager"),
     ):
         t_paused = dispatcher.submit_items(
@@ -718,7 +715,7 @@ def test_check_thread_raising_still_releases_global_and_kind_slots(kind, make_di
     dispatcher._checks_by_kind = {kind: 1}
     with (
         patch.object(JobDispatcher, "_run_check", side_effect=RuntimeError("engine slip")),
-        patch("media_preview_generator.processing.generator._notify_file_result"),
+        patch("media_preview_generator.jobs.file_results.notify_file_result"),
     ):
         dispatcher._run_check_and_release(tracker, tracker.check_queue[0])
     assert tracker.failed == 1
@@ -763,7 +760,7 @@ def test_failed_check_thread_start_releases_slots_keeps_the_item_and_backs_off(l
 
     # The next tick, with thread creation working again, still checks every item.
     dispatcher._checks_retry_at = 0.0
-    with patch("media_preview_generator.processing.generator._notify_file_result"):
+    with patch("media_preview_generator.jobs.file_results.notify_file_result"):
         dispatcher._submit_checks()
         assert tracker.wait(timeout=10)
     assert tracker.outcome_counts["markers_published"] == 2
@@ -826,7 +823,7 @@ def test_counts_carried_from_before_a_restart_show_in_live_progress_and_the_resu
     jm.set_job_outcome.side_effect = lambda job_id, outcome: live_outcomes.append((job_id, dict(outcome)))
     with (
         patch("media_preview_generator.web.jobs.get_job_manager", return_value=jm),
-        patch("media_preview_generator.processing.generator._notify_file_result"),
+        patch("media_preview_generator.jobs.file_results.notify_file_result"),
     ):
         tracker = dispatcher.submit_items(
             "jc",
@@ -878,7 +875,7 @@ def test_kind_check_share_caps_in_flight_checks_and_leaves_room_for_previews(mak
     config = _config()
     config.scan_workers = 8  # 8 checking threads → Intro & Credits may hold 2
     with (
-        patch("media_preview_generator.processing.generator._notify_file_result"),
+        patch("media_preview_generator.jobs.file_results.notify_file_result"),
         patch("media_preview_generator.web.jobs.get_job_manager"),
         patch(
             "media_preview_generator.processing.multi_server.process_canonical_path",
@@ -936,7 +933,7 @@ def test_capped_kinds_together_leave_a_quarter_of_the_threads_for_previews(make_
     config = _config()
     config.scan_workers = 8  # each kind may hold 4; together they may hold 6
     with (
-        patch("media_preview_generator.processing.generator._notify_file_result"),
+        patch("media_preview_generator.jobs.file_results.notify_file_result"),
         patch("media_preview_generator.web.jobs.get_job_manager"),
         patch(
             "media_preview_generator.processing.multi_server.process_canonical_path",

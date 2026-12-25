@@ -167,7 +167,7 @@ class TestCreateJobExplicitServerId:
 
     def test_explicit_server_id_overrides_inference(self, client, two_plex_servers_overlapping_ids):
         """A posted ``server_id`` pins the job even when its library id is on another server too."""
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async") as mock_start:
             resp = self._post_job(
                 client,
                 {
@@ -181,7 +181,7 @@ class TestCreateJobExplicitServerId:
 
         assert resp.status_code == 201, resp.get_data(as_text=True)
         mock_start.assert_called_once()
-        # _start_job_async(job_id, config_overrides): ``server_id`` must survive into the job runner's overrides.
+        # start_job_async(job_id, config_overrides): ``server_id`` must survive into the job runner's overrides.
         overrides = mock_start.call_args[0][1]
         assert overrides.get("server_id") == "plex-calypso-4k", (
             f"explicit server_id MUST survive to config_overrides; got overrides={overrides!r}"
@@ -191,7 +191,7 @@ class TestCreateJobExplicitServerId:
         self, client, two_plex_servers_overlapping_ids
     ):
         """With no ``server_id`` and an ambiguous id the job runs unpinned, for every server that owns a file."""
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async") as mock_start:
             resp = self._post_job(
                 client,
                 {
@@ -235,7 +235,7 @@ class TestServerIdSurvivesIntoConfigServerIdFilter:
             ),
             patch("media_preview_generator.config.load_config", return_value=mock_config),
             patch(
-                "media_preview_generator.processing.generator._verify_tmp_folder_health",
+                "media_preview_generator.processing.generator.verify_tmp_folder_health",
                 return_value=(True, []),
             ),
             patch("media_preview_generator.utils.setup_working_directory", return_value=str(tmp_path / "work")),

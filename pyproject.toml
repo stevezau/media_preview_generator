@@ -146,7 +146,7 @@ markers = [
     "gpu: marks tests that require GPU hardware",
     "e2e: marks tests as end-to-end browser tests",
     "tooling: repo tooling and docs checks (CI workflows, .claude hooks, docs site, dev scripts); not run in the unit shards, run by the CI `typecheck + tooling` job with -m tooling",
-    "real_job_async: opt out of the autouse _start_job_async no-op in conftest",
+    "real_job_async: opt out of the autouse start_job_async no-op in conftest",
     "journey: cross-module integration journey tests (light unit-of-the-seam style)",
     "vcr: vendor-API contract tests that replay recorded HTTP cassettes (no live server needed)",
 ]

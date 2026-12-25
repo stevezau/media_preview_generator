@@ -103,10 +103,10 @@ def env(monkeypatch):
     config = MagicMock(ffmpeg_path="/usr/bin/ffmpeg")
     monkeypatch.setattr(job_runner, "load_config", lambda: config)
     registry = MagicMock()
-    monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: registry)
+    monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: registry)
     gpus = [("nvidia", "/dev/nvidia0", {"workers": 1})]
     for module in (job_runner, preview_runner):
-        monkeypatch.setattr(module, "_build_selected_gpus", lambda settings, **kw: gpus)
+        monkeypatch.setattr(module, "build_selected_gpus", lambda settings, **kw: gpus)
     ctx = MagicMock()
     ctx.take_missing.return_value = 0
     monkeypatch.setattr(job_runner, "build_context", MagicMock(return_value=ctx))
@@ -193,7 +193,7 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setattr(job_runner, "get_settings_manager", lambda: sm)
     monkeypatch.setattr(job_runner, "get_job_gate", lambda: gate)
     monkeypatch.setattr(job_runner, "load_config", lambda: config)
-    monkeypatch.setattr(job_runner, "_build_selected_gpus", lambda s, **kw: [])
+    monkeypatch.setattr(job_runner, "build_selected_gpus", lambda s, **kw: [])
     yield SimpleNamespace(jm=jm, gate=gate, settings=settings)
     reset_dispatcher()
 

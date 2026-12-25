@@ -67,7 +67,7 @@ def _probe_vaapi_driver(render_device: str) -> str | None:
     return None
 
 
-def _format_driver_label(render_device: str, kernel_driver: str) -> str:
+def format_driver_label(render_device: str, kernel_driver: str) -> str:
     """Build the parenthesised driver label for a GPU log line.
 
     For Intel GPUs the label shows both the kernel DRM driver (``i915``

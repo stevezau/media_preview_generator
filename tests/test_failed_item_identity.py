@@ -68,18 +68,18 @@ class TestWebhookPhaseRetriesTheFailedPaths:
         self.dispatched = []
         with (
             patch(
-                "media_preview_generator.plex_client._expand_directory_to_media_files",
+                "media_preview_generator.plex_client.expand_directory_to_media_files",
                 autospec=True,
                 side_effect=lambda p, m, cancel_check=None: p,
             ) as self.walk,
             patch(f"{MODULE}._log_webhook_owning_servers"),
             patch(
-                f"{MODULE}._resolve_webhook_path_to_canonical",
+                f"{MODULE}.resolve_webhook_path_to_canonical",
                 side_effect=lambda p, cfgs: (canonical_by_raw[p], [] if p in unowned else ["owner"]),
             ),
             # A hint for every path it's asked about, so a found file's row borrowing the not-found hint shows.
             patch(
-                f"{MODULE}._build_path_mapping_mismatch_hints",
+                f"{MODULE}.build_path_mapping_mismatch_hints",
                 side_effect=lambda paths, cfgs: {p: f"Add the webhook's path root for {p}" for p in paths},
             ),
         ):
@@ -243,7 +243,7 @@ class TestTrackerNamesFailedItems:
             job_id="job-1", items=[_item("/data/a.mkv"), _item("/data/b.mkv")], config=_config(), registry=MagicMock()
         )
 
-        with patch("media_preview_generator.processing.generator._notify_file_result"):
+        with patch("media_preview_generator.jobs.file_results.notify_file_result"):
             tracker.record_check_result(
                 _item("/data/a.mkv"), MultiServerResult(canonical_path="/data/a.mkv", status=MultiServerStatus.SKIPPED)
             )
@@ -258,7 +258,7 @@ class TestTrackerNamesFailedItems:
         try:
             tracker = JobTracker(job_id="job-1", items=[_item("/data/a.mkv")], config=_config(), registry=MagicMock())
             worker = dispatcher.worker_pool.workers[0]
-            with patch("media_preview_generator.processing.generator._notify_file_result"):
+            with patch("media_preview_generator.jobs.file_results.notify_file_result"):
                 dispatcher._fail_unstarted_item(worker, tracker, _item("/data/a.mkv"), RuntimeError("no thread"))
         finally:
             dispatcher.shutdown()
@@ -302,7 +302,7 @@ class TestResumedWebhookJobReportsFailuresAsFailures:
             "node_failures": {"/data/tv/b.mkv": why},
         }
         with (
-            patch(f"{MODULE}._build_multi_server_registry", return_value=MagicMock()),
+            patch(f"{MODULE}.build_multi_server_registry", return_value=MagicMock()),
             patch(f"{MODULE}.checkpoint_items", return_value=[]),
             patch(f"{MODULE}._dispatch_processable_items", return_value=resumed),
         ):

@@ -3525,8 +3525,8 @@ class JobManager:
 
 
 # Global job manager instance
-_job_manager: JobManager | None = None
-_job_lock = threading.Lock()
+job_manager: JobManager | None = None
+job_lock = threading.Lock()
 
 
 # Each running job's log sink by job id (JobLogSink registers itself, stop() takes it off).
@@ -3630,14 +3630,14 @@ def get_job_manager(config_dir: str | None = None, socketio=None) -> JobManager:
         The global ``JobManager`` singleton.
 
     """
-    global _job_manager
-    with _job_lock:
-        if _job_manager is None:
-            _job_manager = JobManager(config_dir=config_dir or get_config_dir(), socketio=socketio)
+    global job_manager
+    with job_lock:
+        if job_manager is None:
+            job_manager = JobManager(config_dir=config_dir or get_config_dir(), socketio=socketio)
         else:
-            if config_dir and _job_manager.config_dir != config_dir:
-                _job_manager.close()
-                _job_manager = JobManager(config_dir=config_dir, socketio=socketio)
-            elif socketio and _job_manager.socketio is None:
-                _job_manager.set_socketio(socketio)
-        return _job_manager
+            if config_dir and job_manager.config_dir != config_dir:
+                job_manager.close()
+                job_manager = JobManager(config_dir=config_dir, socketio=socketio)
+            elif socketio and job_manager.socketio is None:
+                job_manager.set_socketio(socketio)
+        return job_manager

@@ -19,7 +19,7 @@ def test_start_job_async_does_not_start_a_job_that_is_gone(monkeypatch):
         patch("media_preview_generator.markers.job_runner.start_intro_credits_job_async") as start,
         patch.object(admission, "threading") as threading_mod,
     ):
-        preview_runner._start_job_async(job_id, None)
+        preview_runner.start_job_async(job_id, None)
     start.assert_not_called()
     threading_mod.Thread.assert_not_called()
     assert job_id not in admission._inflight_jobs
@@ -38,7 +38,7 @@ def test_start_job_async_rechecks_terminal_or_deleted_job_before_spawning(curren
         patch.object(admission, "threading") as threading_mod,
     ):
         try:
-            preview_runner._start_job_async(job_id)
+            preview_runner.start_job_async(job_id)
             debounce.assert_called_once_with(job_id)
             assert jm.get_job.call_args_list == [call(job_id), call(job_id)]
             if current_status == "pending":

@@ -1,6 +1,6 @@
 """Background job execution for the web interface.
 
-``_start_job_async`` runs web jobs on background threads through the orchestrator
+``start_job_async`` runs web jobs on background threads through the orchestrator
 (``jobs.orchestrator.run_processing``). Kept apart from the route handlers that start them.
 """
 
@@ -57,10 +57,10 @@ _CONFIG_ATTRIBUTE_OVERRIDES = frozenset({"regenerate_thumbnails", "sort_by"}) | 
 
 
 # How many file names a job stores for the UI to list; ``path_count`` keeps the real total.
-_FILE_NAMES_SHOWN = 20
+FILE_NAMES_SHOWN = 20
 
 
-def _file_name_fields(paths: list[str]) -> dict:
+def file_name_fields(paths: list[str]) -> dict:
     """The job config keys the UI reads to show which files a job runs.
 
     Args:
@@ -69,15 +69,15 @@ def _file_name_fields(paths: list[str]) -> dict:
     Returns:
         ``webhook_basenames`` (the first few names) and ``path_count``.
     """
-    return {"webhook_basenames": [os.path.basename(p) for p in paths[:_FILE_NAMES_SHOWN]], "path_count": len(paths)}
+    return {"webhook_basenames": [os.path.basename(p) for p in paths[:FILE_NAMES_SHOWN]], "path_count": len(paths)}
 
 
 def _derived_file_name_fields(config: dict) -> dict:
-    """:func:`_file_name_fields` for a job with webhook paths but no names yet, keeping a ``path_count`` it has."""
+    """:func:`file_name_fields` for a job with webhook paths but no names yet, keeping a ``path_count`` it has."""
     paths = config.get("webhook_paths")
     if not paths or config.get("webhook_basenames"):
         return {}
-    fields = _file_name_fields(paths)
+    fields = file_name_fields(paths)
     if config.get("path_count"):
         del fields["path_count"]
     return fields
@@ -92,7 +92,7 @@ class LibrarySelectionError(ValueError):
     """A job names a library that no saved server has."""
 
 
-def _resolve_library_names(
+def resolve_library_names(
     ids: list[str], titles: list[str], media_servers: list, pinned_server_id: str | None
 ) -> dict[str, list[str]]:
     """Turn a job's library names (or unusual ids) into the ids each saved server has for them.
@@ -167,7 +167,7 @@ def _apply_library_scope(config, overrides: dict, media_servers: list, pinned_se
     config.plex_libraries = titles
     # Scans only read ids. A webhook job runs its own files, and an install with no saved servers matches titles.
     if titles and media_servers and not overrides.get("webhook_paths"):
-        config.library_ids_by_server = _resolve_library_names(ids, titles, media_servers, pinned_server_id)
+        config.library_ids_by_server = resolve_library_names(ids, titles, media_servers, pinned_server_id)
         config.plex_library_ids = None
 
 
@@ -282,7 +282,7 @@ def _apply_job_config(config, job, config_overrides: dict | None, settings) -> N
             # Pin downstream dispatchers to publish for this server only.
             config.server_id_filter = str(value) if value else None
         elif key in ("lookback_hours", "library_ids") and overrides.get("source") == (RECENTLY_ADDED_JOB_SOURCE):
-            # A scheduled "Recently added" scan (_start_recently_added_job_async).
+            # A scheduled "Recently added" scan (start_recently_added_job_async).
             if key == "lookback_hours":
                 # The saved window: a schedule tick while this scan waited may have widened it
                 # (_widen_recently_added_window).
@@ -554,7 +554,7 @@ def _chapter_completion_warning(
 _FILE_COUNT_NAME = re.compile(r"\d+ files?$")
 
 
-def _retry_job_label(parent_name: str, paths: list[str]) -> str:
+def retry_job_label(parent_name: str, paths: list[str]) -> str:
     """Name a retry job after its parent, counting the files the retry itself runs.
 
     A parent named for its file count ("8 files", "Manual: 8 files") would otherwise label a 4-file retry
@@ -772,7 +772,7 @@ def _format_retry_wait_server_label(parent_job, run_job_config) -> str:
     return "the media server"
 
 
-def _format_eta(seconds: float) -> str:
+def format_eta(seconds: float) -> str:
     """Format seconds into a human-readable ETA string.
 
     Used by ``run_job``'s worker_callback to surface FFmpeg's
@@ -800,7 +800,7 @@ def _join_error_clauses(parts: list[str]) -> str:
     return ". ".join(c for c in cleaned if c)
 
 
-def _build_selected_gpus(settings, detected: list[dict] | None = None) -> list:
+def build_selected_gpus(settings, detected: list[dict] | None = None) -> list:
     """Build the selected_gpus list from the worker groups, gpu_config and the GPU cache.
 
     The worker groups say which GPUs have workers and how many; gpu_config holds each GPU's tuning. Only detected,
@@ -871,7 +871,7 @@ def fit_pool_to_settings(pool, settings, config=None) -> bool:
         while detected != (latest := ensure_gpu_cache()):
             detected = latest
             with settings.locked():
-                selected = _build_selected_gpus(settings, detected=detected)
+                selected = build_selected_gpus(settings, detected=detected)
                 if not refresh_worker_groups(pool, config, selected, force=True):
                     if selected:
                         pool.reconcile_gpu_workers(selected)
@@ -885,7 +885,7 @@ def fit_pool_to_settings(pool, settings, config=None) -> bool:
     return True
 
 
-def _is_force_fire_now_set(job_manager, job_id: str) -> bool:
+def is_force_fire_now_set(job_manager, job_id: str) -> bool:
     """Return True iff the Job's config carries ``force_fire_now: True``.
 
     Extracted from the retry backoff-wait loop so the writer
@@ -957,7 +957,7 @@ def start_pending_jobs() -> None:
     for pj in pending:
         if not (pj.config or {}).get("is_retry_chain") and not jm.is_pause_requested(pj.id):
             try:
-                _start_job_async(pj.id, pj.config or {})
+                start_job_async(pj.id, pj.config or {})
             except Exception:
                 finish_admission(pj.id, None)
                 logger.exception("Could not launch queued job {}; keeping the remaining queue available", pj.id)
@@ -1020,10 +1020,10 @@ def restart_if_resume_was_missed(job_id: str) -> None:
     if job is None or job.status != JobStatus.PENDING or jm.is_pause_requested(job_id):
         return
     if not get_settings_manager().processing_paused:
-        _start_job_async(job_id, dict(job.config or {}))
+        start_job_async(job_id, dict(job.config or {}))
 
 
-def _start_job_async(job_id: str, config_overrides: dict | None = None):
+def start_job_async(job_id: str, config_overrides: dict | None = None):
     """Start job execution in a background thread.
 
     If a thread is already in-flight for *job_id* (e.g. still scanning
@@ -1089,14 +1089,14 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
 
         try:
             from ...config import ConfigValidationError, load_config
+            from ...jobs.file_results import set_file_result_callback
             from ...jobs.orchestrator import run_processing
             from ...jobs.worker import JOB_LOG_SKIP, is_job_thread_for, register_job_thread
             from ...processing.generator import (
-                _verify_tmp_folder_health,
                 clear_failures,
                 failure_scope,
                 get_failures,
-                set_file_result_callback,
+                verify_tmp_folder_health,
             )
             from ..settings_manager import get_settings_manager
 
@@ -1194,7 +1194,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     remaining_time = worker_data.get("remaining_time")
                     worker_eta = ""
                     if isinstance(remaining_time, int | float) and remaining_time > 0:
-                        worker_eta = _format_eta(float(remaining_time))
+                        worker_eta = format_eta(float(remaining_time))
                     status = WorkerStatus(
                         worker_id=worker_data["worker_id"],
                         slot_number=worker_data.get("slot_number", 0),
@@ -1281,7 +1281,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     # operator clicks the modal button. Break out of the
                     # backoff loop immediately so the gate-acquire + run
                     # happens without waiting out the remaining countdown.
-                    if _is_force_fire_now_set(job_manager, job_id):
+                    if is_force_fire_now_set(job_manager, job_id):
                         job_manager.add_log(
                             job_id,
                             "INFO - Retry started now, as you asked",
@@ -1441,7 +1441,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         return
 
                     config.working_tmp_folder = _job_scope.enter_context(_working_folder(config.tmp_folder))
-                    tmp_ok, tmp_messages = _verify_tmp_folder_health(config.working_tmp_folder)
+                    tmp_ok, tmp_messages = verify_tmp_folder_health(config.working_tmp_folder)
                     for message in tmp_messages:
                         logger.warning(
                             "Working temp folder health check on {}: {}. Free up disk space or fix the folder's "
@@ -1452,7 +1452,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     if not tmp_ok:
                         raise RuntimeError(f"Working temp folder is not healthy: {config.working_tmp_folder}")
 
-                    selected_gpus = _build_selected_gpus(settings)
+                    selected_gpus = build_selected_gpus(settings)
 
                     # Flip to RUNNING the moment the slot is acquired —
                     # library enumeration / webhook resolution IS
@@ -1794,14 +1794,14 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         # A retry is named after its parent's title ("Retry: <title>"), or its file names when the
                         # parent has none. An existing "Retry: " is dropped first so it never stacks.
                         parent_id = job_config.get("parent_job_id") or job_id
-                        name_fields = _file_name_fields(paths)
+                        name_fields = file_name_fields(paths)
                         basenames = name_fields["webhook_basenames"]
                         parent_library = (current_job.library_name or "") if current_job else ""
                         if parent_library.startswith("Retry: "):
                             parent_library = parent_library[len("Retry: ") :]
                         if not parent_library:
                             parent_library = basenames[0] if len(paths) == 1 else f"{len(paths)} files"
-                        retry_library_name = _retry_job_label(parent_library, paths)
+                        retry_library_name = retry_job_label(parent_library, paths)
                         # The slow backoff schedule, scaled by the retry delay setting: a server that hasn't scanned a
                         # file yet often takes minutes, so attempts must not be seconds apart.
                         backoff_delay = scaled_backoff_delay(attempt, retry_delay_sec)
@@ -1953,7 +1953,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                                 type(exc).__name__,
                                 exc,
                             )
-                        _start_job_async(rj.id, retry_async_config)
+                        start_job_async(rj.id, retry_async_config)
                         return rj.id
 
                     spawned_retry_id = None
@@ -2336,7 +2336,7 @@ def _recently_added_since(job, lookback_hours) -> datetime | None:
     return created - timedelta(hours=hours)
 
 
-def _start_recently_added_job_async(
+def start_recently_added_job_async(
     *,
     schedule_id: str,
     server_id: str | None,
@@ -2349,7 +2349,7 @@ def _start_recently_added_job_async(
 ) -> str:
     """Create the Job for a scheduled "Recently Added" scan and start it through the preview runner.
 
-    The scan is a preview job like any other (:func:`_start_job_async`): it waits for a JobGate slot, shows in the
+    The scan is a preview job like any other (:func:`start_job_async`): it waits for a JobGate slot, shows in the
     Jobs UI, can be paused and cancelled, writes a Files-panel row per file, retries the files a server hasn't indexed
     yet, and is revived after a restart. ``run_processing`` runs it as a Recently Added scan
     (:func:`~media_preview_generator.jobs.orchestrator._run_recently_added_multi_server`) because its config carries
@@ -2409,7 +2409,7 @@ def _start_recently_added_job_async(
             parent_schedule_id=schedule_id,
             priority=resolved_priority,
         )
-        _start_job_async(job.id, dict(job.config))
+        start_job_async(job.id, dict(job.config))
         return job.id
 
 

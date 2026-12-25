@@ -173,7 +173,7 @@ class TestPlexWebhookRoutesToOriginatingServer:
         }
 
         with (
-            patch("media_preview_generator.web.webhooks._resolve_plex_files_from_rating_key") as mock_resolve,
+            patch("media_preview_generator.web.webhooks.resolve_plex_files_from_rating_key") as mock_resolve,
             patch("media_preview_generator.web.webhooks._schedule_webhook_job") as mock_schedule,
         ):
             resp = _multipart_post(client, payload)

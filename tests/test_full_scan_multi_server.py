@@ -232,8 +232,8 @@ class TestFileResultEmissionFromMultiServerDispatch:
         return [(cfg, ProcessableItem(canonical_path=f"/data/m{i}.mkv", server_id="srv-a")) for i in range(n)]
 
     def test_emits_file_result_per_completed_item(self):
+        from media_preview_generator.jobs.file_results import set_file_result_callback
         from media_preview_generator.jobs.orchestrator import _dispatch_processable_items
-        from media_preview_generator.processing.generator import set_file_result_callback
         from media_preview_generator.processing.multi_server import MultiServerStatus
 
         recorded: list[tuple] = []
@@ -305,8 +305,8 @@ class TestFileResultEmissionFromMultiServerDispatch:
         used to count toward the failed counter but never produce a
         Files-panel row, so the user could see "5 failed" on the chip
         but had no way to know which 5 files."""
+        from media_preview_generator.jobs.file_results import set_file_result_callback
         from media_preview_generator.jobs.orchestrator import _dispatch_processable_items
-        from media_preview_generator.processing.generator import set_file_result_callback
 
         recorded: list[tuple] = []
 
@@ -1288,7 +1288,7 @@ class TestEnumerationFailurePropagatesAsWarning:
         warnings: list[str] = []
 
         with (
-            patch.object(orchestrator, "_build_multi_server_registry", return_value=fake_registry(servers)),
+            patch.object(orchestrator, "build_multi_server_registry", return_value=fake_registry(servers)),
             patch("media_preview_generator.processing.get_processor_for", return_value=fake_processor(listings)),
             patch.object(orchestrator, "_dispatch_processable_items", return_value={}) as dispatch,
         ):

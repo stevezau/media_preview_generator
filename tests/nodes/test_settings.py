@@ -7,7 +7,7 @@ import json
 import pytest
 
 from media_preview_generator.nodes import settings as ns
-from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, SchemaDowngradeError, run_migrations
+from media_preview_generator.upgrade import CURRENT_SCHEMA_VERSION, SchemaDowngradeError, run_migrations
 from media_preview_generator.web.settings_manager import NodesConflict, SettingsManager
 
 
@@ -275,7 +275,7 @@ class TestValidateNodes:
         assert err == "" and nodes == [a]
 
 
-def _settings_json(nodes, *, revision=3, schema_version=_CURRENT_SCHEMA_VERSION):
+def _settings_json(nodes, *, revision=3, schema_version=CURRENT_SCHEMA_VERSION):
     """A settings.json as this app version writes it, holding nodes edited by hand."""
     return json.dumps(
         {"_schema_version": schema_version, "_env_migrated": True, "nodes": nodes, "nodes_revision": revision}
@@ -319,7 +319,7 @@ class TestSettingsManagerNodes:
 
     def test_a_newer_versions_file_is_refused_without_being_changed(self, tmp_path):
         """A node record this version finds wrong can be right for the version that wrote it."""
-        written = _settings_json([{"name": "nuc", "url": 5}], schema_version=_CURRENT_SCHEMA_VERSION + 1)
+        written = _settings_json([{"name": "nuc", "url": 5}], schema_version=CURRENT_SCHEMA_VERSION + 1)
         (tmp_path / "settings.json").write_text(written)
 
         with pytest.raises(SchemaDowngradeError):
@@ -329,7 +329,7 @@ class TestSettingsManagerNodes:
         assert [path.name for path in tmp_path.iterdir()] == ["settings.json"]
 
     def test_an_older_versions_file_is_copied_as_it_was_and_its_upgrade_saves_the_repair(self, tmp_path):
-        older = _CURRENT_SCHEMA_VERSION - 1
+        older = CURRENT_SCHEMA_VERSION - 1
         written = _settings_json([{"name": "nuc", "url": "http://nuc.lan:9494", "key": "k"}], schema_version=older)
         (tmp_path / "settings.json").write_text(written)
 

@@ -360,7 +360,7 @@ class TestRerunIntroCreditsJobs:
         get_settings_manager().set("media_servers", jellyfin_only)
         with (
             patch("media_preview_generator.markers.triggers.start_intro_credits_job_async"),
-            patch("media_preview_generator.web.routes.api_jobs._start_job_async"),
+            patch("media_preview_generator.web.routes.api_jobs.start_job_async"),
         ):
             yield get_job_manager()
 

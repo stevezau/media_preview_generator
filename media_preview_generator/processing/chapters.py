@@ -52,11 +52,11 @@ from .ffmpeg_runner import (
 )
 from .filter_chain import build_hdr10_zscale_chain
 from .generator import (
-    _FOLDER_WRITE_TEXT,
     FOLDER_PERMISSION_ERRNOS,
     FOLDER_WRITE_ERRNOS,
+    FOLDER_WRITE_TEXT,
     CancellationError,
-    _folder_write_errno,
+    folder_write_errno,
     folder_write_fix,
     read_media_info,
 )
@@ -142,7 +142,7 @@ class ChapterFolderError(RuntimeError):
 
     def __init__(self, code: int) -> None:
         super().__init__(
-            f"Couldn't write chapter thumbnails to the Plex config folder: {_FOLDER_WRITE_TEXT[code][0]}. "
+            f"Couldn't write chapter thumbnails to the Plex config folder: {FOLDER_WRITE_TEXT[code][0]}. "
             f"{folder_write_fix(code)}, then run the job again."
         )
 
@@ -164,7 +164,7 @@ def _refused_bundle_write(exc: OSError, folder: Path) -> ChapterFolderError | No
 
 def _check_folder_write(returncode: int, stderr: list[str], folder: Path) -> None:
     """Raise ``ChapterFolderError`` when FFmpeg's run failed because ``folder`` refused its image."""
-    code = _folder_write_errno(returncode, stderr, str(folder)) if returncode != 0 else None
+    code = folder_write_errno(returncode, stderr, str(folder)) if returncode != 0 else None
     if code is not None:
         raise ChapterFolderError(code)
 
@@ -264,7 +264,7 @@ class ChapterPlan:
         return chapter_manifest_path(self.folder)
 
 
-def _failure(exc: Exception, completed: int = 0, total: int = 0) -> ChapterOutcome:
+def chapter_failure(exc: Exception, completed: int = 0, total: int = 0) -> ChapterOutcome:
     from ..utils import redact_secrets
 
     code = getattr(exc, "code", "")
@@ -400,7 +400,7 @@ def prepare_chapters(
         if getattr(exc, "code", "") == ChapterCode.SEVERAL_ITEMS:
             raise
         plan.target = None
-        plan.outcome = _failure(exc)
+        plan.outcome = chapter_failure(exc)
     return plan
 
 
@@ -1087,7 +1087,7 @@ def publish_chapters(
             report("failed")
             return ChapterOutcome("failed", 0, total, all_past_end, False)
         if len(images) != total:
-            outcome = _failure(
+            outcome = chapter_failure(
                 (errors or past_end_errors or [RuntimeError("Chapter images are incomplete")])[0],
                 len(images),
                 total,
@@ -1127,7 +1127,7 @@ def publish_chapters(
     except (PublishError, OSError, ValueError, RuntimeError) as exc:
         if isinstance(exc, OSError):
             exc = _refused_bundle_write(exc, plan.folder) or exc
-        outcome = _failure(exc, len(images), total)
+        outcome = chapter_failure(exc, len(images), total)
         reason = _repeatable_reason(exc)
         if reason:
             _remember_failure(plan, images, reason)

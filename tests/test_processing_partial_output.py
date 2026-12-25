@@ -45,9 +45,9 @@ from media_preview_generator.processing.generator import (
     CancellationError,
     FfmpegStartError,
     WorkingFolderError,
-    _diagnose_ffmpeg_exit_code,
-    _folder_write_errno,
     _was_interrupted,
+    diagnose_ffmpeg_exit_code,
+    folder_write_errno,
     gpu_fallback_announcement,
 )
 from tests.helpers.ffmpeg_runs import (
@@ -299,7 +299,7 @@ class TestAFolderThatRefusesTheThumbnails:
 
         assert_refused(outcome)
         assert (outcome.result.errno, outcome.result.filename) == (code, str(tmp_path / "frames"))
-        assert _diagnose_ffmpeg_exit_code(attempt[0], list(attempt[2:])) == "folder_write_error"
+        assert diagnose_ffmpeg_exit_code(attempt[0], list(attempt[2:])) == "folder_write_error"
 
     @pytest.mark.parametrize(
         ("attempt", "code"),
@@ -324,7 +324,7 @@ class TestAFolderThatRefusesTheThumbnails:
         outcome = ffmpeg_run([(NOT_PERMITTED, 0, failed, "Conversion failed!")] * 4, gpu="NVIDIA")
 
         assert not isinstance(outcome.result, WorkingFolderError), outcome.result
-        assert _diagnose_ffmpeg_exit_code(NOT_PERMITTED, [failed]) != "folder_write_error"
+        assert diagnose_ffmpeg_exit_code(NOT_PERMITTED, [failed]) != "folder_write_error"
 
     @pytest.mark.parametrize("gpu", ["NVIDIA", None], ids=["gpu", "cpu"])
     def test_a_keyframe_pass_that_fills_the_folder_is_not_retried_with_full_decode(self, ffmpeg_run, gpu):
@@ -444,8 +444,8 @@ class TestAFolderThatRefusesTheThumbnails:
         outcome = ffmpeg_run([(PERMISSION_DENIED, 0, *VIDEO_PERMISSION_DENIED_STDERR)] * 4, gpu=None)
 
         assert_failed(outcome, PERMISSION_DENIED)
-        assert _folder_write_errno(PERMISSION_DENIED, VIDEO_PERMISSION_DENIED_STDERR) is None
-        assert _diagnose_ffmpeg_exit_code(PERMISSION_DENIED, VIDEO_PERMISSION_DENIED_STDERR) != "folder_write_error"
+        assert folder_write_errno(PERMISSION_DENIED, VIDEO_PERMISSION_DENIED_STDERR) is None
+        assert diagnose_ffmpeg_exit_code(PERMISSION_DENIED, VIDEO_PERMISSION_DENIED_STDERR) != "folder_write_error"
 
     def test_the_errors_text_is_read_as_ffmpeg_words_it_whatever_the_os_calls_the_errno(self, monkeypatch):
         # Windows has no EDQUOT: Python's is WSAEDQUOT, which os.strerror calls "Unknown error".
@@ -455,10 +455,10 @@ class TestAFolderThatRefusesTheThumbnails:
         )
         unknown = "[out#0/image2 @ 0x5edfed1ba180] Task finished with error code: -1313558101 (Unknown error)"
 
-        assert _folder_write_errno(SELF_EXIT, [unknown]) is None
-        assert _folder_write_errno(SELF_EXIT, [OVER_QUOTA_LINE]) == errno.EDQUOT
+        assert folder_write_errno(SELF_EXIT, [unknown]) is None
+        assert folder_write_errno(SELF_EXIT, [OVER_QUOTA_LINE]) == errno.EDQUOT
         # macOS words it the BSD way.
-        assert _folder_write_errno(SELF_EXIT, [OVER_QUOTA_LINE.replace("Disk", "Disc")]) == errno.EDQUOT
+        assert folder_write_errno(SELF_EXIT, [OVER_QUOTA_LINE.replace("Disk", "Disc")]) == errno.EDQUOT
 
 
 class TestStallWatchdogThroughTheRealRunner:

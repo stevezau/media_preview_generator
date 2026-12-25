@@ -474,19 +474,19 @@ class TestRetryNowEndpoint:
     def test_force_fire_now_reader_helper(self, app):
         """The back-off loop's reader and the retry-now route must agree on the ``force_fire_now`` key."""
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes.job_runner import _is_force_fire_now_set
+        from media_preview_generator.web.routes.job_runner import is_force_fire_now_set
 
         with app.app_context():
             jm = get_job_manager()
             job = jm.create_job(library_name="Foo", config={})
-            assert _is_force_fire_now_set(jm, job.id) is False, "Reader must return False when force_fire_now is absent"
+            assert is_force_fire_now_set(jm, job.id) is False, "Reader must return False when force_fire_now is absent"
             new_cfg = dict(job.config or {})
             new_cfg["force_fire_now"] = True
             jm.update_job_config(job.id, new_cfg)
-            assert _is_force_fire_now_set(jm, job.id) is True, (
+            assert is_force_fire_now_set(jm, job.id) is True, (
                 "Reader must return True once force_fire_now is set in config"
             )
-            assert _is_force_fire_now_set(jm, "nonexistent-uuid") is False, (
+            assert is_force_fire_now_set(jm, "nonexistent-uuid") is False, (
                 "Reader must return False (not raise) when the Job has been deleted"
             )
 
@@ -768,7 +768,7 @@ class TestRerunStartsFresh:
         from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.routes import api_jobs
 
-        monkeypatch.setattr(api_jobs, "_start_job_async", lambda *args, **kwargs: None)
+        monkeypatch.setattr(api_jobs, "start_job_async", lambda *args, **kwargs: None)
         jm = get_job_manager()
         job = jm.create_job(library_name="Shows", kind=kind, config=dict(asked))
         jm.merge_job_config(job.id, left_by_the_run)

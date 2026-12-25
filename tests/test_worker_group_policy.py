@@ -541,7 +541,7 @@ def test_groups_from_legacy_makes_no_cpu_group_for_no_cpu_workers(saved):
 
 @pytest.mark.parametrize("cpu_threads", [65, 80])
 def test_upgrade_with_more_saved_cpu_workers_than_the_limit_still_finishes(tmp_path, cpu_threads):
-    from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _migrate_schema
+    from media_preview_generator.upgrade import CURRENT_SCHEMA_VERSION, _migrate_schema
     from media_preview_generator.web.settings_manager import SettingsManager
 
     settings = SettingsManager(str(tmp_path))
@@ -549,7 +549,7 @@ def test_upgrade_with_more_saved_cpu_workers_than_the_limit_still_finishes(tmp_p
 
     _migrate_schema(settings)
 
-    assert settings.get("_schema_version") == _CURRENT_SCHEMA_VERSION
+    assert settings.get("_schema_version") == CURRENT_SCHEMA_VERSION
     assert settings.cpu_threads == 64
 
 

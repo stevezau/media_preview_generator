@@ -75,10 +75,10 @@ def run(monkeypatch, tmp_path):
         "get_job_gate": lambda: gate,
         "get_settings_manager": lambda: SimpleNamespace(processing_paused=False, get=settings.get),
         "load_config": lambda: MagicMock(ffmpeg_path="ffmpeg"),
-        "_build_multi_server_registry": lambda: MagicMock(),
+        "build_multi_server_registry": lambda: MagicMock(),
         "build_items": lambda cfg, **kw: (items, [], {}),
         "fit_pool_to_settings": lambda *args: None,
-        "_build_selected_gpus": lambda *a, **kw: [],
+        "build_selected_gpus": lambda *a, **kw: [],
         "get_or_create_dispatcher": lambda config, gpus: dispatcher,
         "wait_for_retry_time": lambda *a, **kw: True,
         "wait_for_tracker": lambda *a, **kw: None,
@@ -314,7 +314,7 @@ def test_a_retry_wait_leaves_a_head_that_kept_its_counts_alone(run, monkeypatch)
     monkeypatch.setattr(markers_runner, "get_job_manager", lambda: jm)
     monkeypatch.setattr(markers_runner, "get_job_gate", lambda: MagicMock())
     monkeypatch.setattr(markers_runner, "get_settings_manager", lambda: SimpleNamespace(processing_paused=False))
-    monkeypatch.setattr(markers_runner, "_is_force_fire_now_set", lambda *_: True)
+    monkeypatch.setattr(markers_runner, "is_force_fire_now_set", lambda *_: True)
 
     job.run_loudness_job("j1")
 
@@ -431,7 +431,7 @@ def test_waiting_for_a_slot_and_listing_files_show_on_the_job(run, monkeypatch):
 
 
 def test_a_missing_server_configuration_fails_the_job(run, monkeypatch):
-    monkeypatch.setattr(audio_runner, "_build_multi_server_registry", lambda: None)
+    monkeypatch.setattr(audio_runner, "build_multi_server_registry", lambda: None)
     job.run_loudness_job("j1")
     assert "media servers configuration" in run["jm"].complete_job.call_args.kwargs["error"]
     run["gate"].release.assert_called_once()
