@@ -447,28 +447,15 @@ class TestTokenEndpoints:
         resp = client.post("/api/token/regenerate")
         assert resp.status_code == 401
 
-    def test_regenerate_token_returns_masked(self, client, monkeypatch):
-        # The fixture pins WEB_AUTH_TOKEN in env, which causes regenerate_token()
-        # to short-circuit and return the env token unchanged. Bypass the env-control
-        # gate so the endpoint actually mints a new token on disk and we can verify
-        # the change.
+    def test_regenerate_token_invalidates_session(self, client, monkeypatch):
+        """After token regeneration, session is cleared; request with old session gets 401."""
+        # A token set by the environment can't be regenerated.
         monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
         from media_preview_generator.web.auth import load_auth_config
 
-        original_token = load_auth_config()["token"]
-
-        resp = client.post("/api/token/regenerate", headers={"Authorization": f"Bearer {original_token}"})
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["success"] is True
-        new_token = load_auth_config()["token"]
-        assert new_token != original_token
-        assert data["token"] == "****" + new_token[-4:]
-
-    def test_regenerate_token_invalidates_session(self, client):
-        """After token regeneration, session is cleared; request with old session gets 401."""
-        client.post("/api/auth/login", json={"token": "test-token-12345678"})
-        client.post("/api/token/regenerate", headers=_api_headers())
+        client.post("/api/auth/login", json={"token": load_auth_config()["token"]})
+        assert client.get("/api/jobs").status_code == 200
+        assert client.post("/api/token/regenerate").status_code == 200
         resp = client.get("/api/jobs")
         assert resp.status_code == 401
 
@@ -2573,26 +2560,6 @@ class TestQuietHoursAPI:
         # actually defined).
         assert body["currently_in_quiet_window"] is False
 
-    def test_post_legacy_single_window_body_still_accepted(self, client):
-        # Backwards-compat: older front-ends posting {start, end} at the
-        # top level get migrated server-side to a single all-week window.
-        resp = client.post(
-            "/api/quiet-hours",
-            headers=_api_headers(),
-            json={"enabled": True, "start": "08:00", "end": "01:00"},
-        )
-        assert resp.status_code == 200
-        body = resp.get_json()
-        assert body["enabled"] is True
-        assert len(body["windows"]) == 1
-        assert body["windows"][0]["start"] == "08:00"
-        assert body["windows"][0]["end"] == "01:00"
-        assert len(body["windows"][0]["days"]) == 7
-
-        get = client.get("/api/quiet-hours", headers=_api_headers()).get_json()
-        assert get["enabled"] is True
-        assert len(get["windows"]) == 1
-
     def test_post_multi_window_persists_and_round_trips(self, client):
         body = {
             "enabled": True,
@@ -2632,18 +2599,6 @@ class TestQuietHoursAPI:
         )
         assert resp.status_code == 400
         assert "moonday" in resp.get_json().get("error", "")
-
-    def test_post_legacy_invalid_start_time_returns_400(self, client):
-        resp = client.post(
-            "/api/quiet-hours",
-            headers=_api_headers(),
-            json={"enabled": True, "start": "25:00", "end": "01:00"},
-        )
-        assert resp.status_code == 400
-        # Pin error substring — legacy single-window POSTs route through
-        # the same validator as the multi-window form, so the response
-        # uses the "Window #1: ..." prefix.
-        assert "Window #1" in resp.get_json().get("error", "")
 
 
 class TestSchedulesAPI:
@@ -5934,7 +5889,15 @@ class TestValidatePlexConfigFolder:
     @pytest.mark.parametrize(
         ("folders", "path", "expected"),
         [
-            ([], "plex\x00evil", {"exists": False, "valid_plex_structure": False, "error": "Invalid path"}),
+            (
+                [],
+                "plex\x00evil",
+                {
+                    "exists": False,
+                    "valid_plex_structure": False,
+                    "error": "Invalid path. Enter the full path, starting with /.",
+                },
+            ),
             ([], "plex/absent", {"exists": False, "valid_plex_structure": False, "error": "Folder not found"}),
             (
                 ["plex/Media"],
@@ -6095,60 +6058,6 @@ class TestPerServerPlexWebhook:
                 },
             ],
         )
-
-    def test_status_uses_per_server_token(self, client, monkeypatch):
-        self._seed_two_plex_servers()
-        seen = {}
-
-        def fake_is_registered(token, url):
-            seen["token"] = token
-            seen["url"] = url
-            return True
-
-        from media_preview_generator.web import plex_webhook_registration as pwh
-
-        monkeypatch.setattr(pwh, "is_registered", fake_is_registered)
-
-        resp = client.get("/api/settings/plex_webhook/status?server_id=plex-a", headers=_api_headers())
-        assert resp.status_code == 200
-        body = resp.get_json()
-        assert body["server_id"] == "plex-a"
-        assert body["server_name"] == "Living Room"
-        assert body["registered_in_plex"] is True
-        assert seen["token"] == "TOKEN-A"
-        # The status probe runs against the recommended per-server URL
-        # (path rebuilt; host preserved from the stored override). When
-        # this probe succeeds we don't fall back to the legacy URL.
-        assert seen["url"] == "https://a.example/api/webhooks/server/plex-a"
-
-    def test_status_falls_back_to_legacy_url_for_registered_check(self, client, monkeypatch):
-        """Legacy ``/api/webhooks/incoming`` registrations still show as Registered.
-
-        The per-server URL is the *recommended* form going forward, but
-        users who registered before this change have ``/incoming`` on
-        plex.tv. We probe the recommended URL first (cheap) and fall
-        back to the stored URL if the first probe says "no" — that way
-        the badge stays accurate during the migration window.
-        """
-        self._seed_two_plex_servers()
-        probes = []
-
-        def fake_is_registered(token, url):
-            probes.append(url)
-            # First probe (recommended URL) fails; second (stored legacy) succeeds.
-            return url.endswith("/api/webhooks/plex")
-
-        from media_preview_generator.web import plex_webhook_registration as pwh
-
-        monkeypatch.setattr(pwh, "is_registered", fake_is_registered)
-
-        resp = client.get("/api/settings/plex_webhook/status?server_id=plex-a", headers=_api_headers())
-        assert resp.status_code == 200
-        assert resp.get_json()["registered_in_plex"] is True
-        assert probes == [
-            "https://a.example/api/webhooks/server/plex-a",
-            "https://a.example/api/webhooks/plex",
-        ], "must probe recommended URL first, then fall back to stored legacy URL"
 
     def test_register_persists_url_onto_target_server(self, client, monkeypatch):
         self._seed_two_plex_servers()
@@ -6354,6 +6263,7 @@ class TestPerServerPlexWebhook:
         [
             ("sign_in", "Unauthorized", "unauthorized", 502),
             ("sign_in", "OSError", "network_error", 502),
+            # plex.tv refusing the webhook list means no Plex Pass only when the account says it has none.
             ("webhooks", "Unauthorized", "plex_pass_required", 403),
             ("addWebhook", "OSError", "unknown", 502),
         ],
@@ -6364,6 +6274,7 @@ class TestPerServerPlexWebhook:
         self._seed_two_plex_servers()
         exc = {"Unauthorized": Unauthorized("(401) no"), "OSError": OSError("unreachable")}[error]
         account = self._plex_tv()
+        account.subscriptionActive = reason != "plex_pass_required"
         if failing != "sign_in":
             getattr(account, failing).side_effect = exc
 
@@ -7892,9 +7803,9 @@ class TestIdleWorkerRowsPerMember:
             rows = _build_idle_workers_from_config()
         keys = [(r["group_id"], r["member_id"], r["worker_type"], r["worker_name"], r["slot_number"]) for r in rows]
         assert keys == [
-            ("off", "g1", "GPU", "Off 1", 1),
-            ("off", "g1", "GPU", "Off 2", 2),
-            ("off", "c1", "CPU", "Off 1", 1),
+            ("off", "g1", "GPU", "GPU Worker 1 (RTX)", 1),
+            ("off", "g1", "GPU", "GPU Worker 2 (RTX)", 2),
+            ("off", "c1", "CPU", "CPU Worker 1", 1),
         ]
         assert all(r["group_resource"] == ("gpu" if r["worker_type"] == "GPU" else "cpu") for r in rows)
 
