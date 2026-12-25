@@ -1173,6 +1173,30 @@ def with_cut_short_note(message: str, status: MultiServerStatus, cut_short_s: fl
     return f"{message}. {note}" if message else note
 
 
+def _aggregate_status(results: list[PublisherResult]) -> MultiServerStatus:
+    """What the file came to across its servers' results."""
+    if any(r.status in _PUBLISHED_LIKE_STATUSES for r in results):
+        return MultiServerStatus.PUBLISHED
+    if any(r.status is PublisherStatus.FAILED for r in results):
+        # Nothing was written and a server still has no preview, whatever the others already had.
+        return MultiServerStatus.FAILED
+    if results and all(r.status is PublisherStatus.SKIPPED_NOT_IN_LIBRARY for r in results):
+        # Distinct from SKIPPED so the file outcome and the per-server chip render the same thing. Otherwise the row
+        # shows "Already Existed" while the chip says "Not indexed", confusing users into thinking the BIF is on disk
+        # when in fact the server just hasn't scanned the file yet.
+        return MultiServerStatus.SKIPPED_NOT_INDEXED
+    # Every publisher was skipped (output exists / mixed not-indexed + output-exists). PUBLISHED is kept for
+    # "at least one wrote" so callers don't conflate the two.
+    return MultiServerStatus.SKIPPED
+
+
+def _with_folder_reasons(message: str, unusable: list[PublisherResult]) -> str:
+    """Put why a server's folder can't be used on the file's own row, which shows no per-server messages."""
+    if not unusable:
+        return message
+    return " ".join([f"{message}.", *(f"{r.server_name}: {r.message}" for r in unusable)])
+
+
 def _summarise_results(results: list[PublisherResult], status: MultiServerStatus) -> str:
     """Build a user-facing one-liner describing what happened across servers.
 
@@ -1774,6 +1798,26 @@ def _process_canonical_path_previews(
                 message=f"Couldn't read the video file: {exc}",
             )
 
+    # A server whose preview folder can't be used fails here on its own; the others go on without it.
+    unusable: list[PublisherResult] = []
+    usable = []
+    for server, adapter, hint in publishers:
+        if problem := adapter.destination_problem(server):
+            logger.warning("{}: {} (file: {})", server.name, problem, canonical_path)
+            unusable.append(
+                PublisherResult(server.id, server.name, adapter.name, PublisherStatus.FAILED, message=problem)
+            )
+        else:
+            usable.append((server, adapter, hint))
+    publishers = usable
+    if not publishers:
+        return MultiServerResult(
+            canonical_path=canonical_path,
+            status=MultiServerStatus.FAILED,
+            publishers=unusable,
+            message=_with_folder_reasons(_summarise_results(unusable, MultiServerStatus.FAILED), unusable),
+        )
+
     def _result_if_source_gone() -> MultiServerResult | None:
         """The missing-source result when the file went away after the up-front check, else None."""
         if os.path.isfile(canonical_path):
@@ -1792,7 +1836,7 @@ def _process_canonical_path_previews(
         unreached: Sequence[tuple[MediaServer, OutputAdapter, str | None]] = (),
     ) -> MultiServerResult:
         """FAILED, so the file is retried, with the rows of the servers already written and of those never reached."""
-        rows = list(done)
+        rows = [*unusable, *done]
         rows += [
             PublisherResult(
                 server_id=server.id,
@@ -1916,7 +1960,7 @@ def _process_canonical_path_previews(
                 "All previews for {} are already current. Skipping FFmpeg.",
                 canonical_path,
             )
-            results: list[PublisherResult] = []
+            results: list[PublisherResult] = list(unusable)
             for server, adapter, item_id, paths in fresh_checks:
                 results.append(
                     _already_current_result(
@@ -1940,17 +1984,14 @@ def _process_canonical_path_previews(
                         canonical_path,
                         exc,
                     )
-            # Aggregate status: when at least one publisher returned
-            # PENDING_REGISTRATION (server hasn't indexed yet), treat
-            # the dispatch as PUBLISHED so the retry-scheduling block
-            # below re-arms. Otherwise everything is genuinely SKIPPED.
-            any_pending = any(r.status is PublisherStatus.PUBLISHED_PENDING_REGISTRATION for r in results)
-            fast_status = MultiServerStatus.PUBLISHED if any_pending else MultiServerStatus.SKIPPED
-            fast_message = (
-                "Previews already on disk; will retry until the server indexes the file"
-                if any_pending
-                else "All previews are already up to date"
-            )
+            # A server still waiting to index the file makes this PUBLISHED, so the retry-scheduling block re-arms.
+            fast_status = _aggregate_status(results)
+            if unusable:
+                fast_message = _with_folder_reasons(_summarise_results(results, fast_status), unusable)
+            elif fast_status is MultiServerStatus.PUBLISHED:
+                fast_message = "Previews already on disk; will retry until the server indexes the file"
+            else:
+                fast_message = "All previews are already up to date"
             # The job runner queues one retry job for the job's pending files.
             return MultiServerResult(
                 canonical_path=canonical_path,
@@ -2290,23 +2331,8 @@ def _process_canonical_path_previews(
             )
             results.append(outcome)
 
-        if any(r.status in _PUBLISHED_LIKE_STATUSES for r in results):
-            status = MultiServerStatus.PUBLISHED
-        elif any(r.status is PublisherStatus.FAILED for r in results):
-            # Nothing was written and a server still has no preview, whatever the others already had.
-            status = MultiServerStatus.FAILED
-        elif results and all(r.status is PublisherStatus.SKIPPED_NOT_IN_LIBRARY for r in results):
-            # Distinct from SKIPPED so the file outcome and the
-            # per-server chip render the same thing. Otherwise the row
-            # shows "Already Existed" while the chip says "Not indexed",
-            # confusing users into thinking the BIF is on disk when in
-            # fact the server just hasn't scanned the file yet.
-            status = MultiServerStatus.SKIPPED_NOT_INDEXED
-        else:
-            # Every publisher was skipped (output exists / mixed
-            # not-indexed + output-exists). Reserve PUBLISHED for
-            # "≥1 wrote" so callers don't conflate the two.
-            status = MultiServerStatus.SKIPPED
+        results = [*unusable, *results]
+        status = _aggregate_status(results)
 
         summary = _summarise_results(results, status)
         logger.info("Finished {}: {} ({} thumbnails)", canonical_path, summary, frame_count)
@@ -2335,7 +2361,7 @@ def _process_canonical_path_previews(
             status=status,
             publishers=results,
             frame_count=frame_count,
-            message=with_cut_short_note(summary, status, cut_short_s),
+            message=_with_folder_reasons(with_cut_short_note(summary, status, cut_short_s), unusable),
             slow_path_interval=int(config.plex_bif_frame_interval) if took_slow_path else None,
             cut_short_s=cut_short_s,
         )

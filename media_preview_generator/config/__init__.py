@@ -673,7 +673,7 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
     )
     if has_plex_server or not has_server_list:
         # No media_servers at all = fresh install; the Plex-first wizard wants it.
-        _validate_plex_config(plex_url, plex_token, plex_config_folder, missing_params, validation_errors)
+        _validate_plex_config(plex_url, plex_token, missing_params, validation_errors)
     _validate_processing_config(
         plex_bif_frame_interval,
         thumbnail_quality,

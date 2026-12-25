@@ -36,7 +36,7 @@ from media_preview_generator.output.jellyfin_trickplay import (
 )
 from media_preview_generator.output.plex_hash import SourceFileChangedError, get_source_fingerprint
 from tests.conftest import change_source
-from tests.helpers.multi_server import make_bif_bundle, populate_frames
+from tests.helpers.multi_server import jellyfin_config_folder, make_bif_bundle, populate_frames
 
 
 def _write_synthetic_frame(
@@ -752,8 +752,7 @@ class TestOffMediaPublish:
         media_file = media_dir / "Test (2024).mkv"
         media_file.write_bytes(b"")
 
-        config_dir = tmp_path / "jellyfin-config"
-        config_dir.mkdir()
+        config_dir = jellyfin_config_folder(tmp_path / "jellyfin-config")
 
         adapter = JellyfinTrickplayAdapter(width=320, save_with_media=False, jellyfin_config_folder=str(config_dir))
         bundle = make_bif_bundle(str(media_file), frame_dir)
@@ -805,7 +804,7 @@ class TestMultiServerFanout:
         media_dir.mkdir(parents=True)
         media_file = media_dir / "Foo (2024).mkv"
         media_file.write_bytes(b"")
-        config_dir = tmp_path / "jellyfin-config"
+        config_dir = jellyfin_config_folder(tmp_path / "jellyfin-config")
 
         def cfg(sid, output):
             return ServerConfig(
@@ -865,8 +864,7 @@ class TestPublishWriteDenied:
         media_file.write_bytes(b"")
 
         if off_media:
-            config_dir = tmp_path / "jellyfin-config"
-            config_dir.mkdir()
+            config_dir = jellyfin_config_folder(tmp_path / "jellyfin-config")
             adapter = JellyfinTrickplayAdapter(save_with_media=False, jellyfin_config_folder=str(config_dir))
         else:
             adapter = JellyfinTrickplayAdapter()
