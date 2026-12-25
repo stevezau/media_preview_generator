@@ -258,7 +258,7 @@ def test_custom_webhook_single_file_path(mock_schedule, client):
     assert data["success"] is True
     assert "1 file" in data["message"]
     mock_schedule.assert_called_once_with(
-        "custom", "Movie.mkv", os.path.normpath("/media/movies/Movie (2024)/Movie.mkv"), early_scan=False
+        "custom", "Movie.mkv", os.path.normpath("/media/movies/Movie (2024)/Movie.mkv")
     )
 
 
@@ -297,9 +297,7 @@ def test_custom_webhook_with_title(mock_schedule, client):
     }
     resp = client.post("/api/webhooks/custom", json=payload, headers=_auth_headers())
     assert resp.status_code == 202
-    mock_schedule.assert_called_once_with(
-        "custom", "My Show S01E01", os.path.normpath("/tv/Show/S01E01.mkv"), early_scan=False
-    )
+    mock_schedule.assert_called_once_with("custom", "My Show S01E01", os.path.normpath("/tv/Show/S01E01.mkv"))
 
 
 @patch("media_preview_generator.web.webhooks._schedule_webhook_job")
@@ -830,9 +828,9 @@ def test_duplicate_after_dispatch_is_dropped_end_to_end(webhook_mocks, app):
 
 @patch("media_preview_generator.web.webhooks._schedule_webhook_job")
 @patch("media_preview_generator.web.webhooks._resolve_plex_webhook_paths_and_title")
-@patch("media_preview_generator.web.webhooks._resolve_plex_source_server_id", return_value=None)
+@patch("media_preview_generator.web.webhooks._plex_url_sender", return_value=(None, False))
 def test_plex_library_new_schedules_all_paths_regardless_of_return_value(
-    mock_resolve_sid, mock_resolve_paths, mock_schedule, client
+    mock_sender, mock_resolve_paths, mock_schedule, client
 ):
     """A ``library.new`` for a show or season resolves to many episodes: every path is handed to
     ``_schedule_webhook_job``, whatever the earlier ones answered."""
@@ -1742,7 +1740,6 @@ class TestSonarrImportComplete:
             "sonarr",
             "Accused: Guilty or Innocent? S04E01, S04E02",
             _sonarr_episode_file(2)["path"],
-            early_scan=False,
             file_id=str(_sonarr_episode_file(2)["id"]),
         )
 
@@ -1756,7 +1753,6 @@ class TestSonarrImportComplete:
 
         assert mock_schedule.call_args.kwargs == {
             "server_id": "plex-b",
-            "early_scan": False,
             "file_id": str(_sonarr_episode_file(2)["id"]),
         }
 

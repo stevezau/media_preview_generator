@@ -145,18 +145,20 @@ def test_restart_restores_remaining_wait_paths_pin_and_deleted_paths(
     flow.scans.assert_not_called()
 
 
+def _deliver(title: str, *, delay: int, replaced: str) -> list[str | None]:
+    """One Sonarr delivery of the same file, as its address would queue it."""
+    found = wh.Resolution(files=[("/data/show/one.mkv", {})], title=title, deleted_paths=[replaced])
+    return wh.queue_webhook_files("sonarr", found, grouping=wh.Grouping.BATCHED, delay=delay)
+
+
 def test_same_path_after_dedup_ttl_resets_delay_and_merges_deleted_paths(delay_flow) -> None:
     flow = delay_flow
-    assert wh._schedule_webhook_job(
-        "sonarr", "Show", "/data/show/one.mkv", delay=900, deleted_paths=["/data/show/old-one.mkv"]
-    )
+    assert _deliver("Show", delay=900, replaced="/data/show/old-one.mkv")
     first_timer = flow.timers[-1]
     flow.clock.now += timedelta(seconds=500)
     assert _post(flow, "sonarr", "?delay=600", "/data/show/two.mkv").status_code == 202
     flow.clock.now += timedelta(seconds=101)
-    assert wh._schedule_webhook_job(
-        "sonarr", "Show upgraded", "/data/show/one.mkv", delay=30, deleted_paths=["/data/show/old-two.mkv"]
-    )
+    assert _deliver("Show upgraded", delay=30, replaced="/data/show/old-two.mkv")
     assert first_timer.cancelled
     assert flow.timers[-1].interval == 30
     all_jobs = jobs.get_job_manager().get_all_jobs()

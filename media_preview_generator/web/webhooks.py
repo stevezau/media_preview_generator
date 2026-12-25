@@ -12,13 +12,14 @@ import re
 import threading
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from enum import StrEnum
 from functools import wraps
 from pathlib import Path
 from typing import Any, cast
 
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, Response, g, jsonify, request
 from loguru import logger
 
 from ..config.limits import SETTING_INT_RANGES
@@ -843,6 +844,50 @@ class ArrEvent:
     import_complete: bool = False
 
 
+class Grouping(StrEnum):
+    """How an address turns the files of its deliveries into jobs.
+
+    Attributes:
+        BATCHED: Files from one sender join one job, and each new file restarts its wait (the Radarr, Sonarr,
+            Sportarr, custom and Plex addresses).
+        PER_FILE: Each file or version gets its own job and wait, and later deliveries leave it alone (the
+            ``/incoming`` and ``/server/<id>`` addresses).
+    """
+
+    BATCHED = "batched"
+    PER_FILE = "per_file"
+
+
+@dataclass(frozen=True)
+class Resolution:
+    """What a webhook delivery asks for, whichever address it came to.
+
+    Attributes:
+        files: ``(canonical_path, {server_id: item_id})`` per file; empty when nothing is to be queued.
+        reason: Why nothing is queued.
+        history_status: The webhook history's status for that.
+        relevant: False for an event that isn't about new media (playback and the like), which is left out of the
+            history and the log: every Play in Plex would fill them.
+        title: The title the payload names, for the job.
+        deleted_paths: Files an upgrade replaced.
+        file_ids: The *arr's file id of each file that has one.
+        arr_event: The Sonarr or Radarr event the files came from.
+        one_job: Whether all files go into one job (a whole show or season) rather than one each.
+        noun: What the files are to each other, for the answer to several jobs.
+    """
+
+    files: list[tuple[str, dict[str, str]]] = field(default_factory=list)
+    reason: str = ""
+    history_status: str = "ignored"
+    relevant: bool = True
+    title: str | None = None
+    deleted_paths: list[str] = field(default_factory=list)
+    file_ids: dict[str, str] = field(default_factory=dict)
+    arr_event: ArrEvent | None = None
+    one_job: bool = False
+    noun: str = "version"
+
+
 def _file_ids(entries: list[tuple[str, object]]) -> dict[str, str]:
     """``{normalised path: file id}`` for the ``(path, payload entry)`` pairs whose entry has an ``id``."""
     return {
@@ -943,6 +988,28 @@ def remember_queued_import_files(source: str, server_id: str | None, event: ArrE
         for path in event.paths:
             if _was_recently_dispatched(source, server_id, path, event.file_ids.get(path, "")):
                 _remember_import_file_event(source, server_id, event.download_id, path)
+
+
+def resolve_arr_event(kind: str, payload: dict[str, Any], pin: str | None) -> Resolution:
+    """What a Sonarr or Radarr payload asks for: its events, paths and Import Complete handling."""
+    event = read_radarr_event(payload) if kind == "radarr" else read_sonarr_event(payload)
+    if not event.about_new_file:
+        return Resolution(reason=f"Ignored event: {event.event_type}", arr_event=event)
+    if not event.paths:
+        return Resolution(
+            reason="payload did not carry a usable file path", history_status="ignored_no_path", arr_event=event
+        )
+    paths = new_import_paths(kind, pin, event)
+    if not paths:
+        return Resolution(reason="every file already has a job", relevant=False, arr_event=event)
+    return Resolution(
+        files=[(path, {}) for path in paths],
+        title=event.title if event.titled else None,
+        deleted_paths=[] if event.import_complete else event.deleted_paths,
+        file_ids=event.file_ids,
+        arr_event=event,
+        noun="file",
+    )
 
 
 _YEAR_RE = re.compile(r"\((19|20)\d{2}\)")
@@ -1090,14 +1157,6 @@ def validate_webhook_delay(handler: Callable) -> Callable:
     return decorated
 
 
-def _webhook_job_kwargs(server_id: str | None) -> dict:
-    kwargs = {"server_id": server_id} if server_id else {}
-    delay = getattr(g, "webhook_delay", None)
-    if delay is not None:
-        kwargs["delay"] = delay
-    return kwargs
-
-
 def _effective_webhook_delay(delay: int | None) -> int:
     """Resolve the shared initial wait for every webhook ingestion route."""
     if delay is None:
@@ -1189,7 +1248,6 @@ def _schedule_webhook_job(
     server_id: str | None = None,
     *,
     deleted_paths: list[str] | None = None,
-    early_scan: bool = True,
     delay: int | None = None,
     file_id: str = "",
 ) -> bool:
@@ -1198,10 +1256,9 @@ def _schedule_webhook_job(
     ``deleted_paths`` carries the Radarr/Sonarr ``deletedFiles[]`` array
     when this webhook is an upgrade event — they are merged into the
     batch and forwarded to ``process_canonical_path`` so the orphan
-    cleanup / deleted-path nudge can fire. ``early_scan=False`` leaves the
-    early scan-nudge to the caller (Sonarr's Import Complete sends one per
-    folder, not one per file). ``file_id`` is the *arr's id of the file, when
-    the payload has one.
+    cleanup / deleted-path nudge can fire. ``file_id`` is the *arr's id of the
+    file, when the payload has one. The early library refresh is the caller's
+    (:func:`queue_webhook_files` sends one per folder).
     """
     safe_source = str(source or "unknown")
     safe_title = str(title or "Unknown")
@@ -1255,11 +1312,10 @@ def _schedule_webhook_job(
     # the TTL; an upgrade has a new file id and gets its own job.
     #
     # Job-at-batch-open: a fresh batch creates the Job inside this lock so
-    # the early scan-nudge that fires right after lock release can attach
-    # its log lines to a real Job, not the global loguru sink. Subsequent
+    # the early scan-nudge can attach its log lines to a real Job, not the
+    # global loguru sink. Subsequent
     # webhooks merging into the same batch use ``merge_job_config`` /
     # ``update_job_library_name`` to refresh the displayed state.
-    early_scan_job_id: str | None = None
     with _pending_lock:
         job_manager = get_job_manager()
         batch = _pending_batches.get(debounce_key)
@@ -1393,7 +1449,6 @@ def _schedule_webhook_job(
                 batch["max_wait"] = max_wait
 
                 _arm_webhook_timer(debounce_key, batch, wait_s)
-                early_scan_job_id = batch["job_id"]
             except Exception:
                 _forget_dispatch(safe_source, server_id, normalized_path, file_id)
                 raise
@@ -1405,13 +1460,6 @@ def _schedule_webhook_job(
         add_history_entry(safe_source, "Download", safe_title, "deduped", **saved_server_labels(b_sid))
         return False
 
-    # Fire the early scan-nudge outside the debounce lock so a slow HTTP
-    # call to the destination server can't block other inbound webhooks.
-    # Per-path: every webhook that joins a batch gets its own scan-nudge
-    # for *just its path* (idempotent and cheap; late-joining files in a
-    # season-pack get their own head start).
-    if early_scan and early_scan_job_id is not None:
-        _kick_early_scan(normalized_path, b_sid, early_scan_job_id)
     _queue_webhook_jobs(safe_source, [normalized_path], b_sid, round(wait_s))
 
     logger.info(
@@ -1703,6 +1751,68 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
         return False
 
 
+def queue_webhook_files(
+    source: str,
+    found: Resolution,
+    *,
+    grouping: Grouping,
+    server_id: str | None = None,
+    server_id_filter: str | None = None,
+    delay: int | None = None,
+    regenerate: bool = False,
+) -> list[str | None]:
+    """Queue the files of one delivery: the only way from a webhook to a job.
+
+    Args:
+        source: The sender.
+        found: The files and what the payload says about them.
+        grouping: Whether the files join the sender's waiting job or get their own.
+        server_id: The server the delivery is from or its URL names. With ``PER_FILE`` it defaults to the server
+            the file's item id is for.
+        server_id_filter: ``PER_FILE`` only: the one server to publish to.
+        delay: The URL's ``delay``, else the saved one applies.
+        regenerate: ``PER_FILE`` only: extract again even if the preview is current.
+
+    Returns:
+        ``BATCHED``: the paths that joined a job. ``PER_FILE``: one entry per job asked for, as
+        :func:`create_vendor_webhook_job` returns it.
+    """
+    if grouping is Grouping.BATCHED:
+        queued: list[str | None] = []
+        for path, _hints in found.files:
+            options: dict[str, Any] = {"server_id": server_id} if server_id else {}
+            if delay is not None:
+                options["delay"] = delay
+            if path in found.file_ids:
+                options["file_id"] = found.file_ids[path]
+            if found.deleted_paths:
+                options["deleted_paths"] = found.deleted_paths
+            if _schedule_webhook_job(source, found.title or "Unknown", path, **options):
+                queued.append(path)
+        if queued:
+            _nudge_once_per_folder(cast(list[str], queued), source, server_id)
+    else:
+        queued = [
+            create_vendor_webhook_job(
+                source=source,
+                canonical_path=path,
+                item_id_by_server=hints,
+                server_id=server_id_filter or server_id or next(iter(hints), None),
+                server_id_filter=server_id_filter,
+                regenerate=regenerate,
+                delay=delay,
+                title=found.title,
+                deleted_paths=found.deleted_paths,
+                extra_files=others,
+                file_ids=found.file_ids,
+            )
+            for (path, hints), *others in ([found.files] if found.one_job else [[file] for file in found.files])
+        ]
+    if found.arr_event is not None:
+        remember_queued_import_files(source, server_id, found.arr_event)
+    return queued
+
+
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
@@ -1769,28 +1879,6 @@ def _not_queued_response(title: str):
     return jsonify({"success": True, "message": message}), 200
 
 
-def _schedule_webhook_files(
-    source: str, title: str, paths: list[str], server_id: str | None, file_ids: dict[str, str] | None = None
-) -> list[str]:
-    """Schedule each of one delivery's files, then send one early library refresh per folder.
-
-    A server scans a folder at a time, so a long file list needs no refresh per file.
-
-    Returns:
-        The paths that got a job.
-    """
-    kwargs = _webhook_job_kwargs(server_id)
-    ids = file_ids or {}
-    queued: list[str] = []
-    for path in paths:
-        options: dict[str, Any] = {**kwargs, "file_id": ids[path]} if path in ids else kwargs
-        if _schedule_webhook_job(source, title, path, early_scan=False, **options):
-            queued.append(path)
-    if queued:
-        _nudge_once_per_folder(queued, source, server_id)
-    return queued
-
-
 def _nudge_once_per_folder(queued_paths: list[str], source: str, server_id: str | None) -> None:
     """Send one early scan-nudge per folder for the paths just batched (a server scans a folder at a time)."""
     with _pending_lock:
@@ -1807,111 +1895,43 @@ def _nudge_once_per_folder(queued_paths: list[str], source: str, server_id: str 
         _kick_early_scan(first, pin, job_id, *others)
 
 
-@webhooks_bp.route("/radarr", methods=["POST"])
-@authenticate_webhook
-@validate_webhook_delay
-def radarr_webhook():
-    """Receive Radarr webhook payloads."""
-    data, event_type, response = _open_delivery(
-        "radarr",
-        "Radarr",
-        "Make sure Radarr is configured to send JSON (Settings → Connect → your webhook → Method = POST). "
-        "If you've added a custom proxy, check it isn't transforming the body.",
-    )
+def _queued_response(
+    source: str, event_type: str, title: str, labels: ServerLabels, message: str | None = None
+) -> tuple[Response, int]:
+    """List a delivery that joined a job and answer it."""
+    add_history_entry(source, event_type, title, "queued", **labels)
+    return jsonify({"success": True, "message": message or f"Job created for '{title}'"}), 202
+
+
+def _url_server_id() -> str | None:
+    return (request.args.get("server_id") or "").strip() or None
+
+
+def _receive_arr(source: str, label: str, advice: str):
+    """Receive a Radarr, Sonarr or Sportarr delivery on its own URL."""
+    data, event_type, response = _open_delivery(source, label, advice)
     if response is not None:
         return response
 
-    event = read_radarr_event(data)
-    if not event.about_new_file:
-        return _ignore_event_response("radarr", "Radarr", event_type)
-
-    movie_file_path = next(iter(event.paths), "")
-
-    server_id = (request.args.get("server_id") or "").strip() or None
-    kwargs = _webhook_job_kwargs(server_id)
-    if movie_file_path in event.file_ids:
-        kwargs["file_id"] = event.file_ids[movie_file_path]
-    if event.deleted_paths:
-        kwargs["deleted_paths"] = event.deleted_paths
-    if not _schedule_webhook_job("radarr", event.title, movie_file_path, **kwargs):
-        if not movie_file_path:
-            return _ignore_no_path_response("radarr", "Radarr", event.title, data)
-        return _not_queued_response(event.title)
-
-    add_history_entry("radarr", "Download", event.title, "queued", **_url_server_labels())
-
-    return (
-        jsonify({"success": True, "message": f"Job created for '{event.title}'"}),
-        202,
-    )
-
-
-def _handle_sonarr_compatible_webhook(source: str):
-    """Shared handler for Sonarr-compatible webhook payloads (Sonarr, Sportarr).
-
-    Args:
-        source: Identifier for history/debounce (e.g. ``"sonarr"``, ``"sportarr"``).
-
-    Returns:
-        Flask response tuple.
-    """
-    label = source.title()
-    data, event_type, response = _open_delivery(
-        source,
-        label,
-        f"Check the {label} Connect webhook is configured for POST with JSON body; if you've added a proxy in front, "
-        "confirm it isn't transforming the body.",
-    )
-    if response is not None:
-        return response
-
-    event = read_sonarr_event(data)
+    server_id = _url_server_id()
+    found = resolve_arr_event(source, data, server_id)
+    event = cast(ArrEvent, found.arr_event)
     if not event.about_new_file:
         return _ignore_event_response(source, label, event_type)
 
-    server_id = (request.args.get("server_id") or "").strip() or None
-    paths = new_import_paths(source, server_id, event)
-    if event.import_complete:
-        return _handle_sonarr_import_complete(source, event, paths, server_id)
-    episode_file_path = next(iter(paths), "")
-    kwargs = _webhook_job_kwargs(server_id)
-    if episode_file_path in event.file_ids:
-        kwargs["file_id"] = event.file_ids[episode_file_path]
-    if event.deleted_paths:
-        kwargs["deleted_paths"] = event.deleted_paths
-    scheduled = _schedule_webhook_job(source, event.title, episode_file_path, **kwargs)
-    remember_queued_import_files(source, server_id, event)
-    if not scheduled:
-        if not episode_file_path:
-            return _ignore_no_path_response(source, label, event.title, data)
-        return _not_queued_response(event.title)
-
-    add_history_entry(source, "Download", event.title, "queued", **_url_server_labels())
-
-    return (
-        jsonify({"success": True, "message": f"Job created for '{event.title}'"}),
-        202,
+    # A single import with no path still goes to the queue, which logs what the sender's template is missing.
+    files = found.files if event.paths else [("", {})]
+    queued = queue_webhook_files(
+        source,
+        replace(found, files=files, title=event.title),
+        grouping=Grouping.BATCHED,
+        server_id=server_id,
+        delay=g.webhook_delay,
     )
-
-
-def _handle_sonarr_import_complete(source: str, event: ArrEvent, fresh: list[str], server_id: str | None):
-    """Queue the files of a Sonarr "Import Complete" event that no per-file event queued already.
-
-    Sonarr's per-file events queue every file when they're on, so the summary is then dropped quietly
-    (:func:`new_import_paths`). With only "On Import Complete" on, its files are queued here, through the same
-    ``_schedule_webhook_job`` normalisation and dedup as a per-file event, with one early scan-nudge per folder.
-
-    Args:
-        source: ``"sonarr"`` or ``"sportarr"``.
-        event: The event as read from the payload.
-        fresh: The event's paths that no per-file event reported.
-        server_id: The ``?server_id=`` the webhook URL carries, if any.
-
-    Returns:
-        Flask response tuple.
-    """
-    queued = _schedule_webhook_files(source, event.title, fresh, server_id, event.file_ids)
-    if not queued:
+    if queued:
+        message = f"Job created for '{event.title}' ({len(queued)} file(s))" if event.import_complete else None
+        return _queued_response(source, "Download", event.title, _url_server_labels(), message)
+    if event.import_complete:
         logger.debug(
             "Webhook from {}: import-complete event for {!r} ignored: its {} file(s) were already queued by their "
             "own import events",
@@ -1920,11 +1940,31 @@ def _handle_sonarr_import_complete(source: str, event: ArrEvent, fresh: list[str
             len(event.paths),
         )
         return jsonify({"success": True, "message": f"'{event.title}': every file already has a job"}), 200
+    if not event.paths:
+        return _ignore_no_path_response(source, label, event.title, data)
+    return _not_queued_response(event.title)
 
-    add_history_entry(source, "Download", event.title, "queued", **_url_server_labels())
-    return (
-        jsonify({"success": True, "message": f"Job created for '{event.title}' ({len(queued)} file(s))"}),
-        202,
+
+@webhooks_bp.route("/radarr", methods=["POST"])
+@authenticate_webhook
+@validate_webhook_delay
+def radarr_webhook():
+    """Receive Radarr webhook payloads."""
+    return _receive_arr(
+        "radarr",
+        "Radarr",
+        "Make sure Radarr is configured to send JSON (Settings → Connect → your webhook → Method = POST). "
+        "If you've added a custom proxy, check it isn't transforming the body.",
+    )
+
+
+def _receive_sonarr_compatible(source: str):
+    label = source.title()
+    return _receive_arr(
+        source,
+        label,
+        f"Check the {label} Connect webhook is configured for POST with JSON body; if you've added a proxy in front, "
+        "confirm it isn't transforming the body.",
     )
 
 
@@ -1933,7 +1973,7 @@ def _handle_sonarr_import_complete(source: str, event: ArrEvent, fresh: list[str
 @validate_webhook_delay
 def sonarr_webhook():
     """Receive Sonarr webhook payloads."""
-    return _handle_sonarr_compatible_webhook("sonarr")
+    return _receive_sonarr_compatible("sonarr")
 
 
 @webhooks_bp.route("/sportarr", methods=["POST"])
@@ -1941,7 +1981,7 @@ def sonarr_webhook():
 @validate_webhook_delay
 def sportarr_webhook():
     """Receive Sportarr webhook payloads (Sonarr-compatible format)."""
-    return _handle_sonarr_compatible_webhook("sportarr")
+    return _receive_sonarr_compatible("sportarr")
 
 
 def plex_payload_field(req) -> str | None:
@@ -2131,51 +2171,32 @@ def match_sending_server(
     return candidates[0] if len(candidates) == 1 else None
 
 
-def _enabled_plex_configs() -> list[ServerConfig]:
+def _plex_url_sender(payload: dict) -> tuple[str | None, bool]:
+    """The Plex a delivery to ``/plex`` is pinned to, and whether it is from a Plex this app doesn't have.
+
+    ``?server_id=`` naming an enabled Plex is the user's own choice and wins. Otherwise the delivery is pinned only to
+    a Plex whose saved identity is the payload's ``Server.uuid``; None leaves the job unpinned.
+    """
     from ..servers.registry import saved_server_configs
 
     configs = saved_server_configs(get_settings_manager().get("media_servers"))
-    return [cfg for cfg in configs if cfg.type is ServerType.PLEX and cfg.enabled]
-
-
-def _plex_lookup_identity(server_id: str | None) -> str | None:
-    """The saved identity a Plex webhook's sender is checked against: the named server's, else the first Plex's."""
-    enabled = _enabled_plex_configs()
-    config = next((cfg for cfg in enabled if cfg.id == server_id), enabled[0] if enabled else None)
-    return config.server_identity if config else None
-
-
-def _resolve_plex_source_server_id(payload: dict) -> str | None:
-    """Map a native Plex webhook payload to a configured ``media_servers[].id``.
-
-    Two routing signals are checked, in precedence order:
-
-    1. ``?server_id=`` query string — explicit operator pin. The value must be an enabled Plex's id, as on the
-       Sonarr/Radarr URLs, and beats any payload heuristic.
-    2. ``payload["Server"]["uuid"]`` — the sending server's ``machineIdentifier``, matched against each enabled
-       Plex's saved ``server_identity``.
-
-    Returns:
-        None when neither names one server: the job is then not pinned.
-    """
-    pin_id = (request.args.get("server_id") or "").strip() or None
-    enabled = _enabled_plex_configs()
-
+    enabled = [cfg for cfg in configs if cfg.type is ServerType.PLEX and cfg.enabled]
+    pin_id = _url_server_id()
     if pin_id:
         if any(cfg.id == pin_id for cfg in enabled):
-            return pin_id
+            return pin_id, False
         logger.warning(
             "Plex webhook routing: ``?server_id={!r}`` doesn't match any enabled Plex server "
             "(it may be disabled, a different server type, or a typo). Falling back to payload-uuid "
             "matching. Check the URL registered with this Plex on the Servers page.",
             pin_id,
         )
-
-    uuid = str(_as_dict(_as_dict(payload).get("Server")).get("uuid") or "").strip()
-    if not uuid:
-        return None
-    sender = match_sending_server(enabled, ServerType.PLEX, uuid)
-    return sender.id if sender is not None and sender.server_identity == uuid else None
+    uuid = str(_as_dict(payload.get("Server")).get("uuid") or "").strip()
+    if uuid:
+        sender = match_sending_server(enabled, ServerType.PLEX, uuid)
+        if sender is not None and sender.server_identity == uuid:
+            return sender.id, False
+    return None, bool(enabled) and sent_by_another_plex(payload, enabled[0].server_identity)
 
 
 def _resolve_plex_webhook_paths_and_title(
@@ -2265,31 +2286,15 @@ def plex_webhook():
     metadata = _as_dict(data.get("Metadata"))
     rating_key = metadata.get("ratingKey")
 
-    # Multi-Plex routing: figure out which configured Plex this webhook
-    # came from BEFORE we fall back to a ratingKey lookup that needs
-    # to hit that exact server. Two signals, in precedence:
-    #   1. ``?server_id=`` query string — explicit operator pin, as on
-    #      the Sonarr URL. Wins because it's an explicit deployment
-    #      decision, not a heuristic.
-    #   2. ``Server.uuid`` in the payload matched against each
-    #      configured Plex's persisted ``server_identity`` (captured
-    #      from a successful test-connection probe — Plex's
-    #      ``machineIdentifier``). The locally-generated id never
-    #      appears in vendor payloads, so we match on identity, not id.
-    # ``None`` when nothing matches: the lookup then asks the only enabled
-    # Plex, and is skipped when there are several.
-    resolved_server_id = _resolve_plex_source_server_id(data)
-
-    # A ``?server_id=`` pin is the user's own choice of server; without one, don't look another server's item up.
-    pinned = resolved_server_id is not None and resolved_server_id == request.args.get("server_id", "").strip()
-    if not pinned and sent_by_another_plex(data, _plex_lookup_identity(resolved_server_id)):
+    server_id, another_plex = _plex_url_sender(data)
+    if another_plex:
         title = _format_plex_title_from_metadata(metadata) or str(metadata.get("title", "")).strip() or "Plex item"
         logger.info(
             "Webhook: Plex 'library.new' for {!r} ignored: sent by another Plex server. "
             "If you reinstalled Plex, open the Servers page so the app reads it again.",
             title,
         )
-        add_history_entry("plex", "library.new", title, "ignored", **saved_server_labels(resolved_server_id))
+        add_history_entry("plex", "library.new", title, "ignored", **saved_server_labels(server_id))
         return jsonify({"success": True, "message": f"Ignored '{title}': sent by another Plex server"}), 200
 
     if not rating_key:
@@ -2302,15 +2307,13 @@ def plex_webhook():
             fallback_display,
             _summarize_payload(data),
         )
-        add_history_entry(
-            "plex", "library.new", fallback_display, "ignored_no_path", **saved_server_labels(resolved_server_id)
-        )
+        add_history_entry("plex", "library.new", fallback_display, "ignored_no_path", **saved_server_labels(server_id))
         return jsonify({"success": False, "error": "Missing Metadata.ratingKey"}), 400
 
     paths, display_title = _resolve_plex_webhook_paths_and_title(
         metadata,
         rating_key,
-        server_id=resolved_server_id,
+        server_id=server_id,
     )
 
     if not paths:
@@ -2322,9 +2325,7 @@ def plex_webhook():
             display_title,
             rating_key,
         )
-        add_history_entry(
-            "plex", "library.new", display_title, "ignored_no_path", **saved_server_labels(resolved_server_id)
-        )
+        add_history_entry("plex", "library.new", display_title, "ignored_no_path", **saved_server_labels(server_id))
         return (
             jsonify(
                 {
@@ -2335,27 +2336,11 @@ def plex_webhook():
             200,
         )
 
-    # Thread the resolved Plex server through to the dispatcher so:
-    #   1. The Jobs UI's source chip / server column shows the right Plex.
-    #   2. The dedup key ``(source, server_id, canonical_path)`` doesn't
-    #      collapse Plex-A and Plex-B events for the same path within the
-    #      dedup window.
-    #   3. The orchestrator's full-scan gate sees a
-    #      pin and routes the webhook job to that Plex only — without
-    #      this the gate's ``enabled_plex_count >= 2`` branch fans the
-    #      path out to both Plex servers (double processing).
-    # Every resolved path is scheduled: a show or season add resolves to all its episodes
-    # (PlexServer.webhook_item_files).
-    queued = _schedule_webhook_files("plex", display_title, paths, resolved_server_id)
-
-    if not queued:
-        return _not_queued_response(display_title)
-
-    add_history_entry("plex", "library.new", display_title, "queued", **saved_server_labels(resolved_server_id))
-    return (
-        jsonify({"success": True, "message": f"Job created for '{display_title}'"}),
-        202,
-    )
+    # A show or season add resolves to all its episodes (PlexServer.webhook_item_files).
+    found = Resolution(files=[(path, {}) for path in paths], title=display_title)
+    if queue_webhook_files("plex", found, grouping=Grouping.BATCHED, server_id=server_id, delay=g.webhook_delay):
+        return _queued_response("plex", "library.new", display_title, saved_server_labels(server_id))
+    return _not_queued_response(display_title)
 
 
 @webhooks_bp.route("/custom", methods=["POST"])
@@ -2398,23 +2383,17 @@ def custom_webhook():
 
     title = str(data.get("title", "")).strip() or os.path.basename(paths[0])
 
-    server_id = (request.args.get("server_id") or "").strip() or None
-    queued = _schedule_webhook_files("custom", title, paths, server_id)
+    queued = queue_webhook_files(
+        "custom",
+        Resolution(files=[(path, {}) for path in paths], title=title),
+        grouping=Grouping.BATCHED,
+        server_id=_url_server_id(),
+        delay=g.webhook_delay,
+    )
     if not queued:
         return _not_queued_response(title)
-
-    add_history_entry("custom", "Custom", title, "queued", **_url_server_labels())
-
     noun = "file" if len(queued) == 1 else "files"
-    return (
-        jsonify(
-            {
-                "success": True,
-                "message": f"Job created for {len(queued)} {noun}",
-            }
-        ),
-        202,
-    )
+    return _queued_response("custom", "Custom", title, _url_server_labels(), f"Job created for {len(queued)} {noun}")
 
 
 def _extract_custom_paths(data: dict) -> list[str]:

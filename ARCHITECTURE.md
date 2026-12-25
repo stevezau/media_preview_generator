@@ -52,7 +52,8 @@ Inside `media_preview_generator/`:
 
 - `web/`: `app.py` (Flask app factory, SocketIO), `auth.py` (access tokens, `@login_required`,
   `@api_token_required`), `settings_manager.py` (`settings.json`), `scheduler.py` (APScheduler),
-  `webhooks.py` and `webhook_router.py`, `routes/` (one `api_*.py` module per area), `templates/`, `static/`.
+  `webhooks.py` and `webhook_router.py` (every webhook address queues through `queue_webhook_files`; its `Grouping` says
+  whether files join one job or get their own), `routes/` (one `api_*.py` module per area), `templates/`, `static/`.
 - `config/`: the `Config` dataclass, `load_config()`, paths and validation.
 - `upgrade.py`: first-start migration of env vars and the settings schema steps (`_migrate_schema`).
 - `jobs/`: `orchestrator.py` (`run_processing`), `dispatcher.py` (`JobDispatcher`, several jobs at once),

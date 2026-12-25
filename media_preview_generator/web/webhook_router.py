@@ -22,8 +22,8 @@ Detection cascade:
 
 For any vendor identified by server id, we look the corresponding
 :class:`ServerConfig` up in the registry and use its
-:meth:`MediaServer.parse_webhook` to extract the item id, then call
-:meth:`MediaServer.resolve_item_to_remote_path` for the file path.
+:meth:`MediaServer.parse_webhook` to extract the item id, then look up its files
+(Plex through the same lookup ``/api/webhooks/plex`` uses).
 The reported path is canonicalised via the server's own
 ``path_mappings`` before being handed to the processor.
 
@@ -35,7 +35,6 @@ typically only when two installations share a machine identifier).
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
 from typing import Any
 
 from flask import Response, g, jsonify, request
@@ -53,17 +52,17 @@ from ..utils import normalise_server_path
 from .routes._helpers import param_to_bool
 from .settings_manager import ServerLabels, get_settings_manager
 from .webhooks import (
-    ArrEvent,
+    Grouping,
+    Resolution,
     add_history_entry,
     authenticate_webhook,
-    create_vendor_webhook_job,
     match_sending_server,
-    new_import_paths,
     plex_payload_field,
+    queue_webhook_files,
     read_radarr_event,
     read_sonarr_event,
     record_server_contact,
-    remember_queued_import_files,
+    resolve_arr_event,
     resolve_plex_files_from_rating_key,
     sent_by_another_plex,
     validate_webhook_delay,
@@ -107,21 +106,8 @@ def _classify_payload(req) -> tuple[str, dict[str, Any] | None, str]:
         if isinstance(data, dict):
             return "plex", data, ""
 
-    # Everything else is JSON.
-    try:
-        data = req.get_json(silent=True, force=False) if req.is_json else None
-    except Exception:
-        data = None
-    if not isinstance(data, dict):
-        # Best-effort: try parsing the raw body as JSON.
-        try:
-            raw = req.get_data(as_text=True) or ""
-            if raw.strip().startswith("{"):
-                data = json.loads(raw)
-            else:
-                data = None
-        except (TypeError, ValueError):
-            data = None
+    # Everything else is JSON, whatever the sender calls it.
+    data = req.get_json(force=True, silent=True)
 
     if not isinstance(data, dict):
         return "unknown", None, "request body was neither multipart nor JSON"
@@ -230,57 +216,7 @@ def _canonicalize_path(remote_path: str, server_config: ServerConfig | None) -> 
     return normalise_server_path(candidates[0]) if candidates else path
 
 
-@dataclass(frozen=True)
-class _Resolution:
-    """What a webhook payload asks for.
-
-    Attributes:
-        files: ``(canonical_path, {server_id: item_id})`` per file; empty when nothing is to be queued.
-        reason: Why nothing is queued.
-        history_status: The webhook history's status for that.
-        relevant: False for an event that isn't about new media (playback and the like), which is left out of the
-            history and the log: every Play in Plex would fill them.
-        title: The title the payload names, for the job.
-        deleted_paths: Files an upgrade replaced.
-        file_ids: The *arr's file id of each file that has one.
-        arr_event: The Sonarr or Radarr event the files came from.
-        one_job: Whether all files go into one job (a whole show or season) rather than one each.
-        noun: What the files are to each other, for the answer to several jobs.
-    """
-
-    files: list[tuple[str, dict[str, str]]] = field(default_factory=list)
-    reason: str = ""
-    history_status: str = "ignored"
-    relevant: bool = True
-    title: str | None = None
-    deleted_paths: list[str] = field(default_factory=list)
-    file_ids: dict[str, str] = field(default_factory=dict)
-    arr_event: ArrEvent | None = None
-    one_job: bool = False
-    noun: str = "version"
-
-
 _ANOTHER_PLEX = "sent by another Plex server"
-
-
-def _resolve_arr_payload(kind: str, payload: dict[str, Any], pin: str | None) -> _Resolution:
-    """Read a Sonarr or Radarr payload the way their own URLs do: same events, paths and Import Complete handling."""
-    event = read_radarr_event(payload) if kind == "radarr" else read_sonarr_event(payload)
-    if not event.about_new_file:
-        return _Resolution(reason=f"Ignored event: {event.event_type}")
-    if not event.paths:
-        return _Resolution(reason="payload did not carry a usable file path", history_status="ignored_no_path")
-    paths = new_import_paths(kind, pin, event)
-    if not paths:
-        return _Resolution(reason="every file already has a job", relevant=False)
-    return _Resolution(
-        files=[(path, {}) for path in paths],
-        title=event.title if event.titled else None,
-        deleted_paths=[] if event.import_complete else event.deleted_paths,
-        file_ids=event.file_ids,
-        arr_event=event,
-        noun="file",
-    )
 
 
 def _resolve_to_canonical_paths(
@@ -290,7 +226,7 @@ def _resolve_to_canonical_paths(
     live_server: MediaServer | None,
     server_cfg: ServerConfig | None,
     pin: str | None = None,
-) -> _Resolution:
+) -> Resolution:
     """Convert any classified payload to the local files it is about.
 
     Usually one file. A native Plex/Jellyfin webhook that carries only an
@@ -314,64 +250,61 @@ def _resolve_to_canonical_paths(
     if kind in ("sonarr", "radarr", "path"):
         path = _path_from_path_payload(payload)
         if path:
-            return _Resolution(files=[(path, {})])
+            return Resolution(files=[(path, {})])
         if kind == "path":
-            return _Resolution(reason="payload did not carry a usable file path", history_status="ignored_no_path")
-        return _resolve_arr_payload(kind, payload, pin)
+            return Resolution(reason="payload did not carry a usable file path", history_status="ignored_no_path")
+        return resolve_arr_event(kind, payload, pin)
 
     if live_server is None or server_cfg is None:
-        return _Resolution(reason=f"could not match {kind} webhook to a configured server")
+        return Resolution(reason=f"could not match {kind} webhook to a configured server")
 
     try:
         event: WebhookEvent | None = live_server.parse_webhook(payload, headers=dict(request.headers))
     except Exception as exc:
         logger.debug("parse_webhook raised for {}: {}", live_server.name, exc)
-        return _Resolution(reason=f"{kind} webhook parsing failed: {exc}")
+        return Resolution(reason=f"{kind} webhook parsing failed: {exc}")
     if event is None:
-        return _Resolution(reason=f"{kind} payload not relevant (e.g. playback event)", relevant=False)
+        return Resolution(reason=f"{kind} payload not relevant (e.g. playback event)", relevant=False)
 
     if kind == "plex" and sent_by_another_plex(payload, server_cfg.server_identity):
-        return _Resolution(reason=_ANOTHER_PLEX)
+        return Resolution(reason=_ANOTHER_PLEX)
 
     # Path-bearing webhook (templated Jellyfin) — short-circuit, one path.
     if event.remote_path:
         canonical = _canonicalize_path(event.remote_path, server_cfg)
-        return _Resolution(files=[(canonical, {live_server.id: event.item_id} if event.item_id else {})])
+        return Resolution(files=[(canonical, {live_server.id: event.item_id} if event.item_id else {})])
 
     if not event.item_id:
-        return _Resolution(reason=f"{kind} webhook had neither item id nor path", history_status="ignored_no_path")
+        return Resolution(reason=f"{kind} webhook had neither item id nor path", history_status="ignored_no_path")
 
-    unresolved = _Resolution(
+    unresolved = Resolution(
         reason=f"{kind} item {event.item_id!r} could not be resolved to a path (it may not be indexed yet)",
         history_status="ignored_no_path",
     )
-    metadata = payload.get("Metadata")
-    item_type = str(metadata.get("type") or "").lower() if isinstance(metadata, dict) else ""
-    if kind == "plex" and item_type in ("show", "season"):
-        # A show or season has no file of its own: its episodes do.
-        episodes, title = resolve_plex_files_from_rating_key(event.item_id, server_id=server_cfg.id)
-        if not episodes:
-            return unresolved
-        return _Resolution(
-            files=[(_canonicalize_path(path, server_cfg), {live_server.id: key}) for key, path in episodes],
-            title=title,
-            one_job=True,
-        )
-
     # Item-id webhook: expand to EVERY version (multi-version fan-out).
     # Single-version items return one pair, so the common path is unchanged.
-    try:
-        versions = live_server.resolve_item_to_remote_paths(event.item_id)
-    except Exception as exc:
-        return _Resolution(reason=f"resolve_item_to_remote_paths failed: {exc}")
+    title = None
+    if kind == "plex":
+        versions, title = resolve_plex_files_from_rating_key(event.item_id, server_id=server_cfg.id)
+    else:
+        try:
+            versions = live_server.resolve_item_to_remote_paths(event.item_id)
+        except Exception as exc:
+            return Resolution(reason=f"resolve_item_to_remote_paths failed: {exc}")
     if not versions:
         return unresolved
 
-    return _Resolution(
+    metadata = payload.get("Metadata")
+    item_type = str(metadata.get("type") or "").lower() if isinstance(metadata, dict) else ""
+    # A Plex show or season has no file of its own: its episodes are one job, under the show's name.
+    one_job = kind == "plex" and item_type in ("show", "season")
+    return Resolution(
         files=[
             (_canonicalize_path(remote_path, server_cfg), {live_server.id: version_id})
             for version_id, remote_path in versions
-        ]
+        ],
+        title=title if one_job else None,
+        one_job=one_job,
     )
 
 
@@ -542,16 +475,13 @@ def _handle_delivery(
         len(resolution.files),
         [path for path, _ in resolution.files],
     )
-    response = _dispatch_resolved(
+    return _dispatch_resolved(
         resolution,
         kind=kind,
         server_id_filter=pin,
         regenerate=_extract_regenerate_flag(payload),
         delay=g.webhook_delay,
     )
-    if resolution.arr_event is not None:
-        remember_queued_import_files(kind, pin, resolution.arr_event)
-    return response
 
 
 @webhooks_bp.route("/incoming", methods=["POST"])
@@ -706,32 +636,30 @@ def _extract_regenerate_flag(payload: dict | None) -> bool:
 
 
 def _dispatch_resolved(
-    resolution: _Resolution,
+    found: Resolution,
     *,
     kind: str,
     server_id_filter: str | None = None,
     regenerate: bool = False,
     delay: int | None = None,
 ):
-    """Create the job or jobs for a resolved delivery and answer it.
+    """Queue a resolved delivery, a job per file, and answer it.
 
     One file, or a whole show or season, is one job and its own answer. Several versions of an item, or several
     imported files, get one job each and an aggregate ``{"status": ..., "jobs": [...]}``.
     """
-    options: dict[str, Any] = {
-        "kind": kind,
-        "server_id_filter": server_id_filter,
-        "regenerate": regenerate,
-        "delay": delay,
-        "title": resolution.title,
-        "deleted_paths": resolution.deleted_paths,
-        "file_ids": resolution.file_ids,
-    }
-    if resolution.one_job or len(resolution.files) == 1:
-        (canonical, hints), *others = resolution.files
-        return jsonify(_create_webhook_job(canonical, hints, extra_files=others, **options)), 202
+    job_ids = queue_webhook_files(
+        kind,
+        found,
+        grouping=Grouping.PER_FILE,
+        server_id_filter=server_id_filter,
+        regenerate=regenerate,
+        delay=delay,
+    )
+    if found.one_job or len(found.files) == 1:
+        return jsonify(_job_result(kind, found.files[0][0], job_ids[0], len(found.files))), 202
 
-    jobs = [_create_webhook_job(canonical, hints, **options) for canonical, hints in resolution.files]
+    jobs = [_job_result(kind, path, job_id) for (path, _), job_id in zip(found.files, job_ids, strict=True)]
     statuses = [job["status"] for job in jobs]
     if "queued" in statuses:
         status = "queued"
@@ -742,49 +670,17 @@ def _dispatch_resolved(
             {
                 "status": status,
                 "kind": kind,
-                f"{resolution.noun}_count": len(jobs),
+                f"{found.noun}_count": len(jobs),
                 "jobs": jobs,
-                "message": f"{statuses.count('queued')}/{len(jobs)} {resolution.noun}(s) queued",
+                "message": f"{statuses.count('queued')}/{len(jobs)} {found.noun}(s) queued",
             }
         ),
         202,
     )
 
 
-def _create_webhook_job(
-    canonical_path: str,
-    item_id_by_server: dict[str, str],
-    *,
-    kind: str,
-    server_id_filter: str | None = None,
-    regenerate: bool = False,
-    delay: int | None = None,
-    title: str | None = None,
-    deleted_paths: list[str] | None = None,
-    extra_files: list[tuple[str, dict[str, str]]] | None = None,
-    file_ids: dict[str, str] | None = None,
-) -> dict[str, Any]:
-    """Create one webhook Job and return a result dict (no Flask response).
-
-    No ownership pre-flight here: the path as sent may still need the server's ``webhook_prefixes``, which the
-    orchestrator applies. De-duplication of repeated Plex ``library.new`` fires happens inside
-    :func:`create_vendor_webhook_job`; webhooks from different sources (Plex + Sonarr for the same file)
-    intentionally still create separate Jobs.
-    """
-    owner_sid = server_id_filter or (next(iter(item_id_by_server), None) if item_id_by_server else None)
-    job_id = create_vendor_webhook_job(
-        source=kind,
-        canonical_path=canonical_path,
-        item_id_by_server=item_id_by_server,
-        server_id=owner_sid,
-        server_id_filter=server_id_filter,
-        regenerate=regenerate,
-        delay=delay,
-        title=title,
-        deleted_paths=deleted_paths,
-        extra_files=extra_files,
-        file_ids=file_ids,
-    )
+def _job_result(kind: str, canonical_path: str, job_id: str | None, file_count: int = 1) -> dict[str, Any]:
+    """One job's part of the answer, from what :func:`.webhooks.create_vendor_webhook_job` returned."""
     if job_id is None:
         return {
             "status": "ignored_duplicate",
@@ -799,7 +695,7 @@ def _create_webhook_job(
             "canonical_path": canonical_path,
             "message": "No job created: no feature is on for this file's library, or no library holds it.",
         }
-    files = f"{len(extra_files) + 1} files" if extra_files else canonical_path
+    files = f"{file_count} files" if file_count > 1 else canonical_path
     return {
         "status": "queued",
         "kind": kind,
