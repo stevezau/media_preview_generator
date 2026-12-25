@@ -833,81 +833,113 @@ def _load_bundled_releases() -> list[dict] | None:
     return data
 
 
-def _fetch_github_releases(limit: int = 10) -> list:
-    """Return recent release entries, preferring the in-image bundle.
+def _store_releases(releases: list[dict], ttl: int) -> None:
+    _RELEASES_CACHE.update(result=releases, fetched_at=time.monotonic(), ttl=ttl)
+
+
+def _cached_releases() -> list[dict] | None:
+    cached = _RELEASES_CACHE["result"]
+    if cached is None or time.monotonic() - _RELEASES_CACHE["fetched_at"] >= _RELEASES_CACHE["ttl"]:
+        return None
+    return cached
+
+
+def _fetch_github_releases() -> list[dict]:
+    """Return the app's recent releases, preferring the in-image bundle.
 
     Resolution order:
 
-    1. **In-memory cache** with ``_RELEASES_CACHE_TTL``-second TTL — once
-       warm, neither the bundle read nor any network call happens for an
-       hour.
+    1. **In-memory cache**: an hour for a list that loaded, a few minutes after a failed fetch.
     2. **Bundled JSON** (``media_preview_generator/release_notes.json``,
-       refreshed by ``scripts/refresh_release_notes.py`` at release prep)
-       — zero network, instant.
-    3. **Live GitHub API** — 5s timeout fallback for older containers
-       built before the bundle existed and for source checkouts where the
-       maintainer hasn't run the refresh script yet.
+       refreshed by ``scripts/refresh_release_notes.py`` at release prep):
+       zero network, instant.
+    3. **Live GitHub API**, 5s timeout, for images and source checkouts without the bundle.
 
-    Thread-safety: ``_RELEASES_CACHE_LOCK`` serialises cache populates so
-    concurrent dashboard loads (gthread worker, N threads) only do the
-    bundle parse / GH fetch once. Cache reads happen outside the lock
-    after the double-check, since the GIL makes the dict ``result`` read
-    atomic.
-
-    Args:
-        limit: Max releases to return.
+    The request is made outside ``_RELEASES_CACHE_LOCK``: callers that arrive while it runs get the previous list
+    (empty on a cold start) instead of queueing behind it.
 
     Returns:
         List of dicts with version, name, date, body (markdown), url.
     """
-    now = time.monotonic()
-    cached = _RELEASES_CACHE["result"]
-    if cached is not None and (now - _RELEASES_CACHE["fetched_at"]) < _RELEASES_CACHE_TTL:
-        return cached[:limit]
+    cached = _cached_releases()
+    if cached is not None:
+        return cached
 
     with _RELEASES_CACHE_LOCK:
-        # Re-check inside the lock — another thread may have populated
-        # while we were waiting.
-        now = time.monotonic()
-        cached = _RELEASES_CACHE["result"]
-        if cached is not None and (now - _RELEASES_CACHE["fetched_at"]) < _RELEASES_CACHE_TTL:
-            return cached[:limit]
+        cached = _cached_releases()
+        if cached is not None:
+            return cached
 
         bundled = _load_bundled_releases()
         if bundled is not None:
-            _RELEASES_CACHE["fetched_at"] = now
-            _RELEASES_CACHE["result"] = bundled
-            return bundled[:limit]
+            _store_releases(bundled, _RELEASES_CACHE_TTL)
+            return bundled
 
-        import requests as req
+        # Stored as a failure before asking: that is what others get meanwhile, and what stays if the request fails.
+        stale = _RELEASES_CACHE["result"] or []
+        _store_releases(stale, _RELEASES_FAILURE_TTL)
 
+    import requests as req
+
+    try:
+        resp = req.get(
+            _GITHUB_RELEASES_URL,
+            headers={"User-Agent": "media-preview-generator"},
+            params={"per_page": _RELEASES_PAGE_SIZE},
+            timeout=5,
+        )
+        resp.raise_for_status()
+        entries = [
+            {
+                "version": rel["tag_name"].lstrip("v"),
+                "name": rel.get("name") or rel["tag_name"],
+                "date": rel.get("published_at") or "",
+                "body": rel.get("body") or "",
+                "url": rel.get("html_url") or "",
+            }
+            for rel in resp.json()
+            if not rel.get("draft") and _APP_TAG_RE.match(rel.get("tag_name") or "")
+        ][:_RELEASES_KEPT]
+    except Exception as e:
+        logger.debug("Failed to fetch GitHub releases: {}", e)
+        return stale
+    _store_releases(entries, _RELEASES_CACHE_TTL)
+    return entries
+
+
+# ``get_current_version``'s "version unknown" fallbacks. They parse, so storing one would make every release look new.
+_UNKNOWN_VERSIONS = ("0.0.0", "0.0.0.dev0")
+
+
+def _version_to_mark_seen(current: str) -> str | None:
+    """The ``last_seen_version`` to store for a user who has seen everything the running build contains.
+
+    Args:
+        current: The running build's version.
+
+    Returns:
+        ``current`` when it is a version number; for a build that isn't one (``dev@sha``, ``PR-42``,
+        ``local build``) the newest known release, so the stored value can always be compared. None when the version
+        is unknown or no release is known: store nothing and try again later.
+    """
+    from ...version_check import parse_version
+
+    if not current or current in _UNKNOWN_VERSIONS:
+        return None
+    try:
+        parse_version(current)
+        return current
+    except ValueError:
+        pass
+
+    parsed: list[tuple[tuple[int, int, int], str]] = []
+    for entry in _fetch_github_releases():
+        version = (entry or {}).get("version") or ""
         try:
-            resp = req.get(
-                _GITHUB_RELEASES_URL,
-                headers={"User-Agent": "media-preview-generator"},
-                params={"per_page": limit},
-                timeout=5,
-            )
-            resp.raise_for_status()
-            entries = []
-            for rel in resp.json():
-                if rel.get("draft"):
-                    continue
-                entries.append(
-                    {
-                        "version": (rel.get("tag_name") or "").lstrip("v"),
-                        "name": rel.get("name") or rel.get("tag_name") or "",
-                        "date": rel.get("published_at") or "",
-                        "body": rel.get("body") or "",
-                        "url": rel.get("html_url") or "",
-                    }
-                )
-            _RELEASES_CACHE["fetched_at"] = time.monotonic()
-            _RELEASES_CACHE["result"] = entries
-            return entries[:limit]
-        except Exception as e:
-            logger.debug("Failed to fetch GitHub releases: {}", e)
-            return []
+            parsed.append((parse_version(version), version))
+        except ValueError:
+            continue
+    return max(parsed)[1] if parsed else None
 
 
 @api.route("/system/whats-new")
@@ -917,7 +949,7 @@ def get_whats_new():
 
     Compares the current running version against ``last_seen_version``
     stored in settings.  On first install (no ``last_seen_version``),
-    silently sets it to the current version and returns nothing.
+    silently marks the running build as seen and returns nothing.
     """
     from ..settings_manager import get_settings_manager
 
@@ -925,13 +957,15 @@ def get_whats_new():
     version_info = _get_version_info()
     current = version_info.get("current_version", "")
 
-    if not current or current in ("0.0.0", "0.0.0.dev0", "local build"):
+    if not current or current in (*_UNKNOWN_VERSIONS, "local build"):
         return jsonify({"has_new": False, "entries": []})
 
     last_seen = settings.get("last_seen_version", "")
 
     if not last_seen:
-        settings.update({"last_seen_version": current})
+        baseline = _version_to_mark_seen(current)
+        if baseline:
+            settings.update({"last_seen_version": baseline})
         return jsonify({"has_new": False, "entries": []})
 
     if last_seen == current:
@@ -939,20 +973,15 @@ def get_whats_new():
 
     from ...version_check import parse_version
 
-    # Pre-fix dev/PR-build images and direct settings.json edits could leave
-    # an unparseable ``last_seen_version`` (``dev@SHA``, ``PR-42``,
-    # ``local build``). Treat that as the "very old" baseline so the user
-    # actually sees the modal after upgrading to a real release — the prior
-    # behaviour was to silently swallow the ValueError per-entry and return
-    # an empty list every time.
+    # A stored value that isn't a version number (``dev@sha``, a hand edit) counts as older than every release, so
+    # the notes still show after an upgrade.
     try:
         last_seen_parsed = parse_version(last_seen)
     except ValueError:
         last_seen_parsed = parse_version("0.0.0")
 
-    releases = _fetch_github_releases(limit=10)
     unseen = []
-    for entry in releases:
+    for entry in _fetch_github_releases():
         v = entry["version"]
         if not v:
             continue
@@ -968,68 +997,15 @@ def get_whats_new():
 @api.route("/system/whats-new/dismiss", methods=["POST"])
 @setup_or_auth_required
 def dismiss_whats_new() -> Any:
-    """Mark the current version's changelog as seen.
+    """Mark the running build's changelog as seen (:func:`_version_to_mark_seen`).
 
-    Two flows:
-
-    1. ``current_version`` is parseable semver (release build) → persist
-       it directly. ``last_seen_version`` becomes the build the user just
-       dismissed, and any future release > that is shown.
-
-    2. ``current_version`` is non-semver (dev@SHA, PR-42, local build —
-       issue #237) → persist the MAX parseable release version returned
-       by ``_fetch_github_releases`` instead. Pre-fix this branch was a
-       silent no-op: the dismiss POST returned 200 but didn't write
-       anything, so the next ``/whats-new`` call recomputed the same
-       unseen list and the modal re-rendered on every Dashboard visit.
-       Writing the max release keeps ``last_seen_version`` always
-       semver-parseable and lets the comparison short-circuit on the
-       next visit. If we can't reach GitHub and no releases are bundled,
-       we still no-op — better than writing garbage.
-
-    0.0.0 / 0.0.0.dev0 are version-unknown sentinels from
-    ``get_current_version``'s fallback path; writing them would make
-    every real release look "newer" forever, so they stay a no-op
-    regardless.
+    A build without a version number stores the newest release, so the notes don't come back on every visit.
     """
-    from ...version_check import parse_version
     from ..settings_manager import get_settings_manager
 
-    settings = get_settings_manager()
-    version_info = _get_version_info()
-    current = version_info.get("current_version", "")
-    if not current:
-        return jsonify({"ok": True})
-    if current in ("0.0.0", "0.0.0.dev0"):
-        return jsonify({"ok": True})
-
-    try:
-        parse_version(current)
-        # Semver release build — store the current version directly.
-        settings.update({"last_seen_version": current})
-        return jsonify({"ok": True})
-    except ValueError:
-        pass
-
-    # Issue #237: non-semver current (dev@SHA, PR-42, local build).
-    # Persist the highest parseable release version among recent
-    # releases so ``last_seen_version`` stays semver-parseable for the
-    # GET handler's comparison. _fetch_github_releases is cached
-    # (1 h TTL) so this costs the same as the readiness GET above.
-    releases = _fetch_github_releases(limit=10)
-    max_release: str | None = None
-    max_parsed: tuple[int, int, int] | None = None
-    for entry in releases:
-        v = (entry or {}).get("version") or ""
-        try:
-            parsed = parse_version(v)
-        except ValueError:
-            continue
-        if max_parsed is None or parsed > max_parsed:
-            max_release = v
-            max_parsed = parsed
-    if max_release:
-        settings.update({"last_seen_version": max_release})
+    seen = _version_to_mark_seen(_get_version_info().get("current_version", ""))
+    if seen:
+        get_settings_manager().update({"last_seen_version": seen})
     return jsonify({"ok": True})
 
 

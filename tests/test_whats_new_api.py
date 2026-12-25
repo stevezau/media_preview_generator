@@ -324,7 +324,7 @@ class TestReleaseNotesBundle:
 
         monkeypatch.setattr(requests, "get", _no_network)
 
-        out = api_system._fetch_github_releases(limit=10)
+        out = api_system._fetch_github_releases()
         assert out == bundle
 
     def test_bundle_missing_falls_back_to_github(self, tmp_path, monkeypatch):
@@ -361,7 +361,7 @@ class TestReleaseNotesBundle:
 
         monkeypatch.setattr(requests, "get", fake_get)
 
-        out = api_system._fetch_github_releases(limit=10)
+        out = api_system._fetch_github_releases()
         assert called["n"] == 1, "GH fallback must run when bundle missing"
         assert out[0]["version"] == "8.8.8"
 
@@ -385,5 +385,148 @@ class TestReleaseNotesBundle:
 
         monkeypatch.setattr(requests, "get", lambda *_a, **_k: FakeResp())
 
-        out = api_system._fetch_github_releases(limit=10)
+        out = api_system._fetch_github_releases()
         assert out == []
+
+
+def _releases(*versions: str) -> list[dict]:
+    return [{"version": v, "name": v, "date": "", "body": "", "url": ""} for v in versions]
+
+
+def _patched(current: str, releases: list[dict]):
+    base = "media_preview_generator.web.routes.api_system"
+    return (
+        patch(f"{base}._get_version_info", return_value={"current_version": current, "install_type": "docker"}),
+        patch(f"{base}._fetch_github_releases", return_value=releases),
+    )
+
+
+def _whats_new(client, current: str, releases: list[dict]) -> dict:
+    version, fetch = _patched(current, releases)
+    with version, fetch:
+        return client.get("/api/system/whats-new", headers={"Authorization": "Bearer test-token-12345678"}).get_json()
+
+
+class TestFirstVisit:
+    """An install with no ``last_seen_version`` sees nothing, and only a comparable version is stored."""
+
+    @pytest.fixture(autouse=True)
+    def _no_baseline(self, client):
+        _settings_manager().update({"last_seen_version": ""})
+
+    @pytest.mark.parametrize(
+        ("current", "stored"),
+        [
+            pytest.param("4.0.0", "4.0.0", id="release"),
+            pytest.param("dev@abc1234", "4.0.0", id="dev-build"),
+            pytest.param("PR-12", "4.0.0", id="pr-build"),
+            pytest.param("local build", "", id="local-build"),
+            pytest.param("0.0.0", "", id="unknown-version"),
+        ],
+    )
+    def test_the_running_build_is_marked_seen(self, client, current, stored):
+        body = _whats_new(client, current, _releases("4.0.0", "3.7.5"))
+
+        assert body == {"has_new": False, "entries": []}
+        assert (_settings_manager().get("last_seen_version") or "") == stored
+
+    def test_a_dev_build_with_no_release_known_stores_nothing(self, client):
+        body = _whats_new(client, "dev@abc1234", [])
+
+        assert body["has_new"] is False
+        assert not _settings_manager().get("last_seen_version")
+
+    def test_the_next_dev_build_shows_no_past_release(self, client):
+        releases = _releases("4.0.0", "3.7.5")
+        _whats_new(client, "dev@aaaaaaa", releases)
+
+        assert _whats_new(client, "dev@bbbbbbb", releases) == {"has_new": False, "entries": []}
+
+
+def test_every_unseen_release_is_shown_however_many_there_are(client):
+    _settings_manager().update({"last_seen_version": "1.0.0"})
+    releases = _releases(*[f"2.{minor}.0" for minor in range(14)])
+
+    body = _whats_new(client, "2.13.0", releases)
+
+    assert [e["version"] for e in body["entries"]] == [e["version"] for e in releases]
+
+
+class TestLiveReleaseFetch:
+    """The GitHub fallback, used when the image has no bundled release notes."""
+
+    @pytest.fixture(autouse=True)
+    def _cold_without_bundle(self, tmp_path, monkeypatch):
+        from media_preview_generator.web.routes import api_system
+
+        monkeypatch.setattr(api_system, "_RELEASE_NOTES_BUNDLE", tmp_path / "missing.json")
+        monkeypatch.setitem(api_system._RELEASES_CACHE, "result", None)
+        monkeypatch.setitem(api_system._RELEASES_CACHE, "fetched_at", 0.0)
+        monkeypatch.setitem(api_system._RELEASES_CACHE, "ttl", 0)
+
+    @staticmethod
+    def _github(monkeypatch, tags: list[str], calls: list[dict]):
+        import requests
+
+        class Resp:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return [{"tag_name": tag, "draft": False} for tag in tags]
+
+        def get(url, **kwargs):
+            calls.append(kwargs)
+            return Resp()
+
+        monkeypatch.setattr(requests, "get", get)
+
+    def test_plugin_and_node_releases_do_not_use_up_places(self, monkeypatch):
+        from media_preview_generator.web.routes import api_system
+
+        calls: list[dict] = []
+        others = [f"plugin-v10.11.1.{n}" for n in range(20)] + ["emby-plugin-v1.0.0", "marker-agent-v1.3.0"]
+        self._github(monkeypatch, others + [f"5.{n}.0" for n in range(40)], calls)
+
+        versions = [e["version"] for e in api_system._fetch_github_releases()]
+
+        assert versions == [f"5.{n}.0" for n in range(30)]
+        assert calls[0]["params"] == {"per_page": 100}
+
+    def test_a_failed_fetch_is_not_repeated_on_the_next_load(self, monkeypatch):
+        import requests
+
+        from media_preview_generator.web.routes import api_system
+
+        calls: list[str] = []
+
+        def get(url, **kwargs):
+            calls.append(url)
+            raise requests.ConnectionError("unreachable")
+
+        monkeypatch.setattr(requests, "get", get)
+
+        assert api_system._fetch_github_releases() == []
+        assert api_system._fetch_github_releases() == []
+        assert len(calls) == 1
+
+        api_system._RELEASES_CACHE["fetched_at"] -= api_system._RELEASES_FAILURE_TTL
+        assert api_system._fetch_github_releases() == []
+        assert len(calls) == 2
+
+    def test_the_request_is_made_without_holding_the_cache_lock(self, monkeypatch):
+        import requests
+
+        from media_preview_generator.web.routes import api_system
+
+        held: list[bool] = []
+
+        def get(url, **kwargs):
+            held.append(api_system._RELEASES_CACHE_LOCK.locked())
+            raise requests.ConnectionError("unreachable")
+
+        monkeypatch.setattr(requests, "get", get)
+
+        api_system._fetch_github_releases()
+
+        assert held == [False]
