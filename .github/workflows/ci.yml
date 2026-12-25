@@ -29,6 +29,9 @@ on:
 env:
   # Canonical Docker Hub image name. Change DOCKER_IMAGE for forks; see CONTRIBUTING.md.
   DOCKER_IMAGE: stevezzau/media_preview_generator
+  # pytest's temp folders in RAM, for the suite's many fsyncs. Set here because tests/helpers/ram_temp.py won't choose
+  # it for a user whose files logind deletes at logout, which a runner's user is and never does mid-run.
+  PYTEST_DEBUG_TEMPROOT: /dev/shm
 
 concurrency:
   # Cancel superseded PR runs; never cancel in-flight pushes to dev or tags
@@ -113,9 +116,6 @@ jobs:
         with:
           working-directory: docs
           bundler-cache: true
-
-      - name: Install actionlint (tests/test_docs_workflow.py lints the Pages workflows)
-        uses: ./.github/actions/install-actionlint
 
       - name: Install FFmpeg + mediainfo
         timeout-minutes: 5
@@ -456,8 +456,8 @@ jobs:
           PLEX_CLAIM: ${{ secrets.PLEX_CLAIM_TOKEN }}
           # A server that isn't configured fails its tests here instead of skipping them.
           REQUIRE_LIVE_SERVERS: "1"
-        # The default 30s per-test limit kills a worker outright (timeout-method=thread) when a real CPU encode
-        # or the 50-file webhook flood runs on a shared 4-core runner; these tests drive real servers and FFmpeg.
+        # The default 30s per-test limit kills a worker outright (timeout-method=thread) when a real CPU encode runs
+        # on a shared 4-core runner; these tests drive real servers and FFmpeg.
         # Serial (-n 0): many tests publish for the same test films on the same three servers, and in parallel
         # one test's cleanup deleted the previews another was still checking.
         run: pytest -m integration -n 0 --no-cov --tb=short -rs --timeout=300
