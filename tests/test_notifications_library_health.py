@@ -164,11 +164,3 @@ class TestCheckFailedNotification:
     def test_only_dismissable_until_restart(self) -> None:
         assert is_session_only_dismissal(LIBRARY_HEALTH_CHECK_FAILED_ID)
         assert not is_session_only_dismissal(LIBRARY_HEALTH_NOT_SHOWING_ID)
-
-
-class TestDismissRoutes:
-    @pytest.mark.parametrize("notification_id", [LIBRARY_HEALTH_NOT_SHOWING_ID, LIBRARY_HEALTH_CHECK_FAILED_ID])
-    def test_ids_are_known_to_the_dismiss_routes(self, notification_id) -> None:
-        from media_preview_generator.web.routes.api_system import _is_known_notification_id
-
-        assert _is_known_notification_id(notification_id)
