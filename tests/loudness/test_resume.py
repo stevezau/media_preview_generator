@@ -1,6 +1,7 @@
 """Durable loudness resume must retain verified results without trusting UI history."""
 
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -70,7 +71,10 @@ def test_committed_result_survives_reopen_and_keeps_original_provenance(tmp_path
         reopened.close()
 
 
-@pytest.mark.parametrize("change", ["replacement", "native_cleared", "server_pin", "item_identity", "during_check"])
+@pytest.mark.parametrize(
+    "change",
+    ["replacement", "native_cleared", "check_waiting", "other_servers", "server_pin", "item_identity", "during_check"],
+)
 def test_saved_result_requires_current_source_and_native_readiness(tmp_path, selected, change):
     ledger = CompletionLedger(tmp_path, "resume", **KEYS)
     ledger.record(selected, outcome(), read_source(selected.canonical_path))
@@ -80,6 +84,12 @@ def test_saved_result_requires_current_source_and_native_readiness(tmp_path, sel
         Path(selected.canonical_path).write_bytes(b"replacement release")
     elif change == "native_cleared":
         check.return_value = None
+    elif change == "check_waiting":
+        check.return_value = outcome("loudness_waiting")
+    elif change == "other_servers":
+        current = outcome("loudness_up_to_date")
+        current.publisher_rows.append({**current.publisher_rows[0], "server_id": "second"})
+        check.return_value = current
     elif change == "server_pin":
         checked = replace(selected, server_id="other")
     elif change == "item_identity":
@@ -216,7 +226,18 @@ def test_restarted_job_restores_written_counts_without_relying_on_display_histor
     assert lifecycle.analyses == [(first, 1), (second, 1), (second, 1)]
 
 
-def test_partial_stream_failure_resumes_only_missing_stream(lifecycle: Lifecycle):
+def _saved_outcomes(lifecycle: Lifecycle, job_id: str) -> dict[str, str]:
+    """Each file's outcome as saved in the job's ledger, which must exist."""
+    path = resume._path(lifecycle.manager.config_dir, job_id)
+    assert Path(path).exists()
+    with sqlite3.connect(path) as conn:
+        return {
+            path: json.loads(payload)["outcome"]
+            for path, payload in conn.execute("SELECT path, payload FROM completions")
+        }
+
+
+def test_partial_stream_failure_resumes_only_missing_stream(crash_keeps_ledger, lifecycle: Lifecycle):
     lifecycle.api_ready = True
     path = lifecycle.add_file("partial.mkv", tracks=2)
     lifecycle.corrupt.add((path, 2))
@@ -224,6 +245,7 @@ def test_partial_stream_failure_resumes_only_missing_stream(lifecycle: Lifecycle
     assert lifecycle.rows(parent)[path]["outcome"] == job.FAILED
     assert {key: count for key, count in parent.progress.outcome.items() if count} == {job.FAILED: 1}
     assert parent.status is JobStatus.FAILED
+    assert _saved_outcomes(lifecycle, parent.id) == {path: job.FAILED}
     lifecycle.corrupt.clear()
     parent.status = JobStatus.PENDING
     parent.completed_at = None
@@ -273,12 +295,13 @@ def test_failed_ledger_write_fails_the_job_before_success_is_credited(lifecycle:
     assert lifecycle.analyses == [(path, 1)]
 
 
-def test_cleared_native_metadata_reanalyzes_saved_file(lifecycle: Lifecycle):
+def test_cleared_native_metadata_reanalyzes_saved_file(crash_keeps_ledger, lifecycle: Lifecycle):
     lifecycle.api_ready = True
     path = lifecycle.add_file("cleared.mkv")
     parent = lifecycle.start([path])
     with sqlite3.connect(lifecycle.database) as conn:
         conn.execute("UPDATE media_streams SET extra_data=NULL")
+    assert _saved_outcomes(lifecycle, parent.id) == {path: job.WRITTEN}
     parent.status = JobStatus.PENDING
     parent.completed_at = None
 
@@ -464,15 +487,20 @@ def test_global_pause_between_native_resume_checks_waits_for_resume_or_cancel(
         runner.join(3)
 
 
-def test_saved_files_are_rechecked_side_by_side_and_judged_in_order(tmp_path):
+def _many_saved(tmp_path, count=200):
     ledger = CompletionLedger(tmp_path, "resume", **KEYS)
     items = []
-    for n in range(20):
+    for n in range(count):
         source = tmp_path / f"source{n}.mkv"
         source.write_bytes(b"audio %d" % n)
         item = ProcessableItem(str(source), "plex", {"plex": str(n)})
         ledger.record(item, outcome(), read_source(item.canonical_path))
         items.append(item)
+    return ledger, items
+
+
+def test_saved_files_are_rechecked_side_by_side_and_judged_in_order(tmp_path):
+    ledger, items = _many_saved(tmp_path, count=20)
     running, peak, lock = 0, 0, threading.Lock()
     release = threading.Event()
 
@@ -496,18 +524,6 @@ def test_saved_files_are_rechecked_side_by_side_and_judged_in_order(tmp_path):
     assert peak > 1
     assert remaining == [items[3]]
     assert state["successful"] == 19
-
-
-def _many_saved(tmp_path, count=200):
-    ledger = CompletionLedger(tmp_path, "resume", **KEYS)
-    items = []
-    for n in range(count):
-        source = tmp_path / f"source{n}.mkv"
-        source.write_bytes(b"audio %d" % n)
-        item = ProcessableItem(str(source), "plex", {"plex": str(n)})
-        ledger.record(item, outcome(), read_source(item.canonical_path))
-        items.append(item)
-    return ledger, items
 
 
 def test_cancelling_a_resume_stops_within_one_check_per_thread(tmp_path):
@@ -552,10 +568,10 @@ def test_eight_threads_stop_at_a_cancel_and_wait_out_a_pause(
             checked.append(item.canonical_path)
             if len(checked) == threads:
                 in_flight.set()
+            if finish == "resume" and len(checked) == 1:
+                settings.processing_paused = True  # seen by every check not yet started
         if finish == "cancel":
             hold.wait(3)  # every thread is inside a check when the cancel arrives
-        elif len(checked) == 1:
-            settings.processing_paused = True  # seen by every check not yet started
         return original(item, **kwargs)
 
     monkeypatch.setattr(job, "check_item", check)
@@ -597,8 +613,6 @@ def _make_ledger(config_dir, job_id, age_s=3600):
     for suffix in ("", "-wal", "-shm"):
         candidate = Path(f"{path}{suffix}")
         if candidate.exists():
-            import os
-
             os.utime(candidate, (old, old))
     return path
 

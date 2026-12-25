@@ -157,11 +157,15 @@ def test_legacy_unscoped_records_are_refused(tmp_path):
     assert undo(["--db", str(empty), "--log", str(log)]) == 2
 
 
-def test_undo_refuses_while_plex_has_the_database_open(db, tmp_path, monkeypatch):  # noqa: F811
+def test_undo_refuses_while_plex_has_the_database_open(db, tmp_path, monkeypatch, capsys):  # noqa: F811
     from media_preview_generator.loudness import undo as undo_module
 
+    plex_db.write_stream(db, 11, FIELDS, deadline=1e12)  # something to undo
     monkeypatch.setattr(undo_module, "shm_lock_held_elsewhere", lambda path: True)
+
     assert undo(["--db", db._path(), "--log", str(tmp_path / "loudness-writes.jsonl")]) == 2
+    assert capsys.readouterr().err == "Plex has the database open; stop Plex first.\n"
+    assert _extra(db._path(), 11) == PLEX_ANALYSED
 
 
 def test_record_for_another_database_cannot_remove_native_analysis(db, tmp_path):  # noqa: F811
