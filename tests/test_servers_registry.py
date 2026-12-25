@@ -17,8 +17,9 @@ from media_preview_generator.servers import (
 
 
 class TestServerConfigFromDict:
+    @pytest.mark.parametrize("key", ["markers", "loudness", "voice"])
     @pytest.mark.parametrize(
-        ("markers", "expected"),
+        ("value", "expected"),
         [
             ({"enabled": True, "library_ids": ["1"]}, {"enabled": True, "library_ids": ["1"]}),
             (None, {}),
@@ -29,11 +30,13 @@ class TestServerConfigFromDict:
         ],
         ids=["dict", "missing", "bool", "int", "str", "pairs"],
     )
-    def test_hand_edited_markers_value_never_breaks_the_registry(self, markers, expected):
-        entry = {"id": "s1", "type": "jellyfin", "name": "JF", "enabled": True, "url": "http://x", "markers": markers}
-        assert server_config_from_dict(entry).markers == expected
-        # One bad server entry must not fail every preview job and webhook.
-        assert ServerRegistry.from_settings([entry]).get_config("s1").markers == expected
+    def test_hand_edited_feature_block_never_breaks_the_registry(self, key, value, expected):
+        entry = {"id": "s1", "type": "plex", "name": "Plex", "enabled": True, "url": "http://x", key: value}
+        assert getattr(server_config_from_dict(entry), key) == expected
+        # The server must still load: a skipped one gets no previews, markers or webhooks.
+        registry = ServerRegistry.from_settings([entry])
+        assert [server.id for server in registry.servers()] == ["s1"]
+        assert getattr(registry.get_config("s1"), key) == expected
 
     def test_minimal_entry(self):
         cfg = server_config_from_dict({"id": "s1", "type": "plex", "name": "Plex", "enabled": True, "url": "http://x"})
@@ -190,26 +193,7 @@ class TestServerRegistryFromSettings:
         assert registry.get_config("a").timeout == 30
         assert registry.get_config("a").auth == {}
 
-    def test_loads_plex_server_with_legacy_config(self, mock_config):
-        registry = ServerRegistry.from_settings(
-            [
-                {
-                    "id": "plex-default",
-                    "type": "plex",
-                    "name": "Home Plex",
-                    "enabled": True,
-                    "url": "http://plex:32400",
-                    "auth": {"token": "t"},
-                }
-            ],
-        )
-        servers = registry.servers()
-        assert len(servers) == 1
-        assert isinstance(servers[0], PlexServer)
-        assert servers[0].id == "plex-default"
-        assert servers[0].name == "Home Plex"
-
-    def test_unknown_server_type_skipped_with_warning(self, mock_config, loguru_caplog):
+    def test_unknown_server_type_skipped_with_warning(self, loguru_caplog):
         """An unknown vendor type is dropped with a warning, so the user can see why the entry isn't processed."""
         registry = ServerRegistry.from_settings(
             [
@@ -234,25 +218,12 @@ class TestServerRegistryFromSettings:
         warnings = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
         assert any("kodi" in message.lower() for message in warnings), warnings
 
-    def test_unknown_type_string_skipped(self, mock_config):
-        registry = ServerRegistry.from_settings(
-            [{"id": "x", "type": "kodi", "name": "K", "url": ""}],
-        )
-        assert registry.servers() == []
-        assert registry.configs() == []
-
-    def test_empty_input_yields_empty_registry(self, mock_config):
+    def test_empty_input_yields_empty_registry(self):
         registry = ServerRegistry.from_settings([])
         assert registry.servers() == []
         assert registry.find_owning_servers("/anything") == []
 
-    def test_loads_plex_server_without_legacy_config(self):
-        """Regression for the 'PlexServer requires a legacy Config' bug.
-
-        The Preview Inspector instantiates the registry with no legacy_config
-        — we must NOT throw UnsupportedServerTypeError. PlexServer accepts
-        ServerConfig directly now and synthesizes the legacy shape internally.
-        """
+    def test_plex_entry_becomes_a_plex_server_with_its_own_settings(self):
         registry = ServerRegistry.from_settings(
             [
                 {
@@ -271,7 +242,6 @@ class TestServerRegistryFromSettings:
                     ],
                 }
             ],
-            # No legacy_config — used to raise UnsupportedServerTypeError.
         )
         servers = registry.servers()
         assert len(servers) == 1
@@ -279,14 +249,14 @@ class TestServerRegistryFromSettings:
         assert isinstance(plex, PlexServer)
         assert plex.id == "plex-default"
         assert plex.name == "Home Plex"
-        # Synthesized legacy shape exposes the per-server fields.
+        # The client's Config carries this server's own fields.
         assert plex._config.plex_url == "http://plex:32400"
         assert plex._config.plex_token == "t-xyz"
         assert plex._config.plex_verify_ssl is True
         assert plex._config.plex_timeout == 15
         assert plex._config.plex_config_folder == "/plex"
         assert plex._config.plex_bif_frame_interval == 5
-        # Only enabled libraries flow through to the legacy id list.
+        # Only enabled libraries flow through to the id list.
         assert plex._config.plex_library_ids == ["1"]
 
     @pytest.mark.parametrize(
@@ -317,10 +287,23 @@ class TestServerRegistryFromSettings:
 
 class TestServerRegistryFromLegacyConfig:
     def test_synthesises_single_plex_server(self, mock_config):
+        mock_config.plex_url = "http://legacy-plex:32400"
+        mock_config.plex_token = "legacy-token"
+        # Set explicitly: an unset MagicMock attribute always reads as true.
+        mock_config.plex_verify_ssl = False
+        mock_config.plex_library_ids = ["1", "3"]
+        mock_config.plex_config_folder = "/legacy/plex"
+
         registry = ServerRegistry.from_legacy_config(mock_config)
-        servers = registry.servers()
-        assert len(servers) == 1
-        assert isinstance(servers[0], PlexServer)
+
+        (server,) = registry.servers()
+        assert isinstance(server, PlexServer)
+        cfg = registry.get_config("plex-default")
+        assert cfg.url == "http://legacy-plex:32400"
+        assert cfg.auth == {"method": "token", "token": "legacy-token"}
+        assert cfg.verify_ssl is False
+        assert [(lib.id, lib.enabled) for lib in cfg.libraries] == [("1", True), ("3", True)]
+        assert cfg.output["plex_config_folder"] == "/legacy/plex"
 
     def test_returns_empty_when_no_legacy_plex(self, mock_config):
         mock_config.plex_url = ""
@@ -339,7 +322,7 @@ class TestServerRegistryAccessors:
         registry = ServerRegistry.from_legacy_config(mock_config)
         assert registry.get("nope") is None
 
-    def test_get_config_includes_disabled_servers(self, mock_config):
+    def test_get_config_includes_disabled_servers(self):
         registry = ServerRegistry.from_settings(
             [
                 {
@@ -358,7 +341,7 @@ class TestServerRegistryAccessors:
 
 
 class TestFindOwningServers:
-    def test_dispatches_to_underlying_resolver(self, mock_config):
+    def test_dispatches_to_underlying_resolver(self):
         registry = ServerRegistry.from_settings(
             [
                 {
