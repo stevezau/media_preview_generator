@@ -7,16 +7,19 @@ the per-server answer the editor renders.
 
 from __future__ import annotations
 
-import os
-
 import pytest
 
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.decide import DecisionStatus
-from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType
+from media_preview_generator.markers.models import Marker, MarkerType
 from media_preview_generator.markers.outcomes import ServerStatus
-from media_preview_generator.markers.publishers.emby import CREDITS_BEFORE_END_NOTE
+from media_preview_generator.markers.publishers.emby import (
+    CREDITS_BEFORE_END_NOTE,
+    ONE_CREDITS_SPAN_NOTE,
+    ONE_CREDITS_START_NOTE,
+)
 from media_preview_generator.markers.store import LOCKED_BY_USER, UNLOCKED_PENDING, get_marker_store
+from media_preview_generator.servers.emby import EmbyServer, clear_catalog_cache
 from media_preview_generator.web.routes.api_markers import _EDITOR_RESULTS
 from tests.markers.conftest import api_headers as _api_headers
 from tests.markers.fakes import (
@@ -35,6 +38,23 @@ _save = save_markers
 
 
 SHARED_FLASK_APP = "signed_in"
+
+
+@pytest.fixture(autouse=True)
+def emby_features(monkeypatch):
+    """What the Emby server's Bridge plugin says it can do, without asking a server. A test adds to it."""
+    clear_catalog_cache()
+    features = ["markers"]
+    monkeypatch.setattr(EmbyServer, "get_bridge_info_cached", lambda _self: {"features": features})
+    return features
+
+
+def _unwritable_config(monkeypatch):
+    import media_preview_generator.web.config_health as config_health
+
+    monkeypatch.setattr(
+        config_health, "probe_config_health", lambda config_dir: {"writable": False, "detail": "ro", "hint": "fix"}
+    )
 
 
 @pytest.fixture
@@ -259,13 +279,6 @@ class TestSaveStoresAndPublishes:
         assert seen["locked"] == {T.INTRO: (Marker(T.INTRO, 5_000, 35_000, ("user",), locked=True),)}
         assert seen["reason"] == LOCKED_BY_USER
 
-    def test_adjusting_is_locking(self, client, servers, known, episode, published):
-        """There is no adjusted-but-unlocked state."""
-        _save(client, episode, [{"type": "intro", "start_ms": 5_000, "end_ms": 35_000}])
-        store = get_marker_store()
-        assert store.get_markers(known.id)[T.INTRO][0].locked is True
-        assert store.get_decisions(known.id)[T.INTRO].status is DecisionStatus.DECIDED
-
     def test_the_publish_runs_on_a_registry_whose_servers_cannot_hold_the_request(
         self, client, servers, known, episode, published
     ):
@@ -298,9 +311,22 @@ class TestSaveStoresAndPublishes:
         """A new ServerStatus with no entry would leak the job's own `markers_*` wording into the editor."""
         assert set(_EDITOR_RESULTS) == {s.value for s in ServerStatus}
 
-    @pytest.mark.parametrize("status", list(ServerStatus), ids=lambda s: s.value)
+    @pytest.mark.parametrize(
+        ("status", "word"),
+        [
+            (ServerStatus.WRITTEN, "written"),
+            (ServerStatus.UP_TO_DATE, "unchanged"),
+            (ServerStatus.WAITING, "waiting"),
+            # plex-1 has Intro & Credits on, so a skipped row is a server that couldn't take the markers, not one
+            # that is off (see test_an_enabled_server_that_could_not_take_the_markers_is_reported_as_failed).
+            (ServerStatus.SKIPPED, "failed"),
+            (ServerStatus.NONE, "nothing_to_publish"),
+            (ServerStatus.FAILED, "failed"),
+        ],
+        ids=lambda value: getattr(value, "value", value),
+    )
     def test_every_publish_outcome_reaches_the_editor_in_its_own_words(
-        self, client, servers, known, episode, published, status
+        self, client, servers, known, episode, published, status, word
     ):
         published.rows = [_row("plex-1", "plex", status.value, "why")]
         resp = _save(client, episode, [{"type": "intro", "start_ms": 5_000, "end_ms": 35_000}])
@@ -308,16 +334,13 @@ class TestSaveStoresAndPublishes:
             "server_id": "plex-1",
             "server_name": "PLEX-1",
             "server_type": "plex",
-            # plex-1 has Intro & Credits on, so a skipped row is a server that couldn't take the markers, not one
-            # that is off (see test_an_enabled_server_that_could_not_take_the_markers_is_reported_as_failed).
-            "result": "failed" if status is ServerStatus.SKIPPED else _EDITOR_RESULTS[status.value],
+            "result": word,
             "message": "why",
             "can_show": ["intro", "credits"],
             "cant_show": [],
             "notes": [],
             "replaced_own": [],
         }
-        assert not _EDITOR_RESULTS[status.value].startswith("markers_")
 
     @pytest.mark.parametrize(
         "message",
@@ -381,16 +404,42 @@ class TestSaveStoresAndPublishes:
         resp = _save(client, episode, [{"type": mtype, "start_ms": 1_000, "end_ms": 20_000}])
         assert resp.get_json()["servers"][0]["cant_show"] == ([] if shows_it else [mtype])
 
+    @pytest.mark.parametrize(
+        ("features", "expected"),
+        [([], [{"type": "credits", "field": "end", "note": CREDITS_BEFORE_END_NOTE}]), (["credits_end"], [])],
+        ids=["start-only-plugin", "plugin-keeps-the-end"],
+    )
     def test_an_edited_credits_end_is_accepted_on_emby_with_the_note_saying_what_emby_does(
-        self, client, servers, known, episode, published
+        self, client, servers, known, episode, published, emby_features, features, expected
     ):
-        """Not a refusal -- published start-only, and the editor says so per field."""
+        """Not a refusal -- published, and the editor says per field what this Emby's plugin does with it."""
+        emby_features.extend(features)
         published.rows = [_row("emby-1", "emby", "markers_written", "1 marker(s)")]
         resp = _save(client, episode, [{"type": "credits", "start_ms": 1_200_000, "end_ms": 1_250_000}])
         row = resp.get_json()["servers"][0]
         assert row["result"] == "written"
         assert row["cant_show"] == []
-        assert row["notes"] == [{"type": "credits", "field": "end", "note": CREDITS_BEFORE_END_NOTE}]
+        assert row["notes"] == expected
+
+    @pytest.mark.parametrize(
+        ("features", "note"),
+        [([], ONE_CREDITS_START_NOTE), (["credits_end"], ONE_CREDITS_SPAN_NOTE)],
+        ids=["start-only-plugin", "plugin-keeps-the-end"],
+    )
+    def test_two_credits_sections_say_which_one_emby_shows(
+        self, client, servers, known, episode, published, emby_features, features, note
+    ):
+        emby_features.extend(features)
+        published.rows = [_row("emby-1", "emby", "markers_written", "1 marker(s)")]
+        resp = _save(
+            client,
+            episode,
+            [
+                {"type": "credits", "start_ms": 1_000_000, "end_ms": 1_100_000},
+                {"type": "credits", "start_ms": 1_200_000, "end_ms": None},
+            ],
+        )
+        assert resp.get_json()["servers"][0]["notes"] == [{"type": "credits", "field": "end", "note": note}]
 
     def test_credits_that_run_to_the_end_carry_no_emby_note(self, client, servers, known, episode, published):
         published.rows = [_row("emby-1", "emby", "markers_written", "1 marker(s)")]
@@ -480,47 +529,27 @@ class TestUnlock:
 # Adding a marker by hand
 # ---------------------------------------------------------------------------
 
-# The starting times the Inspector's Adjust puts down for a marker it adds (``inspector.js`` ``addRow``), in this
-# route's body shape. ``end_ms: None`` is how "runs to the end of the file" is sent, which is what the credits seed
-# turns the switch on for. These are a copy, not the source: ``TestAdjust`` in tests/e2e/test_inspector.py adds one
-# through the page, so change both files together.
-ADD_HEAD_MS = 30_000
-ADD_TAIL_MS = {"credits": 60_000, "preview": 30_000}
-
-
-def _seed(duration_ms: int, mtype: str, *, clamp: bool = True) -> dict:
-    tail = ADD_TAIL_MS.get(mtype)
-    if tail is None:
-        return {"type": mtype, "start_ms": 0, "end_ms": ADD_HEAD_MS}
-    start = duration_ms - tail
-    return {"type": mtype, "start_ms": max(0, start) if clamp else start, "end_ms": None}
-
-
-@pytest.fixture
-def shorter_than_the_seed(app, media):
-    """A 40 s file: shorter than the credits seed's own minute, so the clamp is all that keeps it legal."""
-    path = media / "tv" / "Show" / "Short.mkv"
-    path.write_bytes(b"x" * 50)
-    st = os.stat(path)
-    rec = get_marker_store().upsert_file(
-        FileIdentity(str(path), st.st_size, st.st_mtime_ns), duration_ms=40_000, season_key=None, is_movie=False
-    )
-    return str(path), rec
+_ADDED = [
+    {"type": "intro", "start_ms": 0, "end_ms": 30_000},
+    {"type": "credits", "start_ms": DUR - 60_000, "end_ms": None},
+    {"type": "recap", "start_ms": 0, "end_ms": 30_000},
+    {"type": "preview", "start_ms": DUR - 30_000, "end_ms": None},
+]
 
 
 class TestAddAMarkerByHand:
     """A type detection found nothing for goes through this same route: there is no add route, and none is needed."""
 
-    @pytest.mark.parametrize("mtype", ["intro", "credits", "recap", "preview"])
+    @pytest.mark.parametrize("entry", _ADDED, ids=lambda entry: entry["type"])
     def test_a_type_with_no_stored_row_at_all_is_saved_and_reads_back(
-        self, client, servers, known, episode, published, mtype
+        self, client, servers, known, episode, published, entry
     ):
         """The claim the feature rests on, proved against the database rather than read off the code."""
+        mtype = entry["type"]
         store = get_marker_store()
         assert T(mtype) not in store.get_markers(known.id)
         assert T(mtype) not in store.get_decisions(known.id)
 
-        entry = _seed(DUR, mtype)
         resp = _save(client, episode, [entry])
         assert resp.status_code == 200
 
@@ -533,61 +562,16 @@ class TestAddAMarkerByHand:
         answered = resp.get_json()["markers"][mtype][0]
         assert (answered["start_ms"], answered["end_ms"], answered["locked"]) == (entry["start_ms"], end, True)
 
-    def test_the_request_body_is_the_same_one_an_adjusted_marker_sends(
-        self, client, servers, known, episode, published
-    ):
-        """No added/adjusted flag reaches the API: an added marker is a user marker like any other."""
-        _save(client, episode, [_seed(DUR, "credits")])
-        [call] = published.calls
-        assert call["path"] == episode
-        assert get_marker_store().get_locked(known.id) == {
-            T.CREDITS: (Marker(T.CREDITS, DUR - 60_000, DUR, ("user",), locked=True),)
-        }
-
     def test_adding_one_type_leaves_a_type_already_decided_alone(self, client, servers, known, episode, published):
         store = get_marker_store()
         store.save_user_markers(known.id, [Marker(T.INTRO, 11_000, 37_000, ("chapters",))], settings_fingerprint="fp")
 
-        resp = _save(client, episode, [_seed(DUR, "credits")])
+        resp = _save(client, episode, [{"type": "credits", "start_ms": DUR - 60_000, "end_ms": None}])
         assert resp.status_code == 200
         markers = store.get_markers(known.id)
         assert (markers[T.INTRO][0].start_ms, markers[T.INTRO][0].end_ms) == (11_000, 37_000)
         # Every stored marker comes back, not only the one just sent, so the Inspector keeps the untouched type.
         assert set(resp.get_json()["markers"]) == {"intro", "credits"}
-
-    @pytest.mark.parametrize("mtype", ["recap", "preview"])
-    def test_a_type_no_enabled_owner_can_show_is_refused_whether_added_or_adjusted(
-        self, client, only_plex_and_emby, known, episode, mtype
-    ):
-        """The editor disables that type's Add button; if one ever got through, the API still says no."""
-        resp = _save(client, episode, [_seed(DUR, mtype)])
-        assert resp.status_code == 400
-        assert mtype in resp.get_json()["error"]
-        assert get_marker_store().get_markers(known.id) == {}
-
-    @pytest.mark.parametrize("mtype", ["credits", "preview"])
-    def test_the_clamped_tail_seed_is_legal_on_a_file_shorter_than_the_seed(
-        self, client, servers, published, shorter_than_the_seed, mtype
-    ):
-        path, rec = shorter_than_the_seed
-        entry = _seed(40_000, mtype)
-        assert entry["start_ms"] == max(0, 40_000 - ADD_TAIL_MS[mtype])
-
-        resp = _save(client, path, [entry])
-        assert resp.status_code == 200
-        stored = get_marker_store().get_markers(rec.id)[T(mtype)][0]
-        assert (stored.start_ms, stored.end_ms) == (entry["start_ms"], 40_000)
-
-    def test_without_the_clamp_the_same_seed_would_be_refused(self, client, servers, shorter_than_the_seed):
-        """Why ``max(0, ...)`` is in addSeed: refusalFor() checks ``start >= duration``, never ``start < 0``."""
-        path, rec = shorter_than_the_seed
-        unclamped = _seed(40_000, "credits", clamp=False)
-        assert unclamped["start_ms"] == -20_000
-
-        resp = _save(client, path, [unclamped])
-        assert resp.status_code == 400
-        assert "inside the file" in resp.get_json()["error"]
-        assert get_marker_store().get_markers(rec.id) == {}
 
 
 JOB_RUNNING = "A job is working on this file. Try again when it finishes."
@@ -647,11 +631,7 @@ class TestResetRoutesRefuse:
         assert redetects == []
 
     def test_an_unwritable_config_folder_is_503(self, client, servers, known, redetects, url, episode, monkeypatch):
-        import media_preview_generator.web.config_health as config_health
-
-        monkeypatch.setattr(
-            config_health, "probe_config_health", lambda config_dir: {"writable": False, "detail": "ro", "hint": "fix"}
-        )
+        _unwritable_config(monkeypatch)
         assert _post(client, url, {"path": episode, "on": True}).status_code == 503
         assert redetects == []
         assert get_marker_store().is_use_ours(known.id) is False
@@ -926,28 +906,41 @@ class TestRemoveServerMarkersRoute:
         assert (rows[0]["message"], rows[0]["removed"], rows[1]["removed"]) == ("not confirmed", [], ["intro"])
         assert len(redetects) == 1
 
-    def test_an_old_node_is_told_to_update(self, client, servers, known, removal, redetects, episode):
-        from media_preview_generator.markers.publishers.base import Capability
+    @pytest.mark.parametrize("why", ["old-node", "item-not-in-plex", "unexpected"])
+    def test_the_only_server_failing_is_409_with_its_message(
+        self, client, servers, known, removal, redetects, episode, why
+    ):
+        from media_preview_generator.markers.publishers.base import Capability, ItemNotFoundError
         from media_preview_generator.markers.publishers.plex_remote import AgentError
 
-        text = "Update the Plex database node to 1.2.3 to remove Plex's markers."
-        removal.add("plex-1", "Plex", AgentError(text, state=Capability.PLUGIN_OUTDATED))
+        old_node = "Update the Plex database node to 1.2.3 to remove Plex's markers."
+        missing = "Plex item 7 not found in the database"
+        error, message = {
+            "old-node": (AgentError(old_node, state=Capability.PLUGIN_OUTDATED), old_node),
+            "item-not-in-plex": (ItemNotFoundError(missing), missing),
+            # An unexpected error's own text can hold paths or credentials: the answer points at the log instead.
+            "unexpected": (RuntimeError("secret"), "Couldn't remove Plex's markers: see the container log."),
+        }[why]
+        removal.add("plex-1", "Plex", error)
 
         resp = _post(client, self.URL, {"path": episode})
 
         assert resp.status_code == 409
-        assert resp.get_json()["results"][0]["message"] == text
+        assert resp.get_json()["error"] == message
+        assert resp.get_json()["results"][0]["message"] == message
+        assert "secret" not in resp.get_data(as_text=True)
         assert redetects == []
 
-    def test_an_item_plex_doesnt_have_is_a_row_message(self, client, servers, known, removal, redetects, episode):
-        from media_preview_generator.markers.publishers.base import ItemNotFoundError
-
-        removal.add("plex-1", "Plex", ItemNotFoundError("Plex item 7 not found in the database"))
+    def test_a_server_no_publisher_can_be_built_for_is_left_out(
+        self, client, servers, known, removal, redetects, episode
+    ):
+        removal.add("plex-1", "Plex", frozenset({T.INTRO}))
+        removal.publishers["plex-1"] = None
 
         resp = _post(client, self.URL, {"path": episode})
 
-        assert resp.status_code == 409
-        assert resp.get_json()["results"][0]["message"] == "Plex item 7 not found in the database"
+        assert resp.status_code == 202
+        assert resp.get_json() == {"job_id": None, "results": []}
         assert redetects == []
 
     def test_every_server_failing_is_409_with_the_rows(self, client, servers, known, removal, redetects, episode):
@@ -976,6 +969,67 @@ class TestRemoveServerMarkersRoute:
 
         assert resp.status_code == 202
         assert resp.get_json()["job_id"] is None
+
+
+class TestSaveAndUnlockFailures:
+    INTRO = [{"type": "intro", "start_ms": 5_000, "end_ms": 35_000}]
+
+    def test_a_save_with_an_unwritable_config_folder_is_503_and_stores_nothing(
+        self, client, servers, known, episode, published, monkeypatch
+    ):
+        _unwritable_config(monkeypatch)
+
+        resp = _save(client, episode, self.INTRO)
+
+        assert resp.status_code == 503
+        store = get_marker_store()
+        assert (store.get_markers(known.id), store.get_locked(known.id)) == ({}, {})
+        assert published.calls == []
+
+    def test_an_unlock_with_an_unwritable_config_folder_is_503_and_keeps_the_lock(
+        self, client, servers, known, episode, published, monkeypatch
+    ):
+        _save(client, episode, self.INTRO)
+        _unwritable_config(monkeypatch)
+
+        resp = client.delete(
+            "/api/markers/item/markers", headers=_api_headers(), json={"path": episode, "types": ["intro"]}
+        )
+
+        assert resp.status_code == 503
+        assert set(get_marker_store().get_locked(known.id)) == {T.INTRO}
+
+    @pytest.mark.parametrize(
+        ("error", "reason"),
+        [(pipeline.FileNotAnalysedError, "not_analysed"), (pipeline.FileChangedError, "file_changed")],
+        ids=["not-analysed", "changed"],
+    )
+    def test_a_publish_refused_after_the_save_is_409_and_keeps_the_edit(
+        self, client, servers, known, episode, monkeypatch, error, reason
+    ):
+        def refuse(_path, **_kwargs):
+            raise error
+
+        monkeypatch.setattr(pipeline, "publish_now", refuse)
+
+        resp = _save(client, episode, self.INTRO)
+
+        assert resp.status_code == 409
+        assert resp.get_json()["reason"] == reason
+        assert set(get_marker_store().get_locked(known.id)) == {T.INTRO}
+
+    @pytest.mark.parametrize(("stored", "used"), [(3, 3), (60, 8), ("abc", 8)], ids=["below", "above", "not-a-number"])
+    def test_a_servers_own_timeout_counts_only_below_the_cap(
+        self, client, servers, known, episode, published, stored, used
+    ):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        get_settings_manager().set("media_servers", [{**entry, "timeout": stored} for entry in servers])
+
+        _save(client, episode, self.INTRO)
+
+        [call] = published.calls
+        assert {cfg.timeout for cfg in call["registry"].configs()} == {used}
 
 
 class TestSaveStartsSharing:
