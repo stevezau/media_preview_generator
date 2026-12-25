@@ -22,6 +22,7 @@ html {
 .automation-page #trigger-plex .tile { color: var(--v-plex-text); }
 .automation-page #trigger-emby .tile { color: var(--v-emby-text); }
 .automation-page #trigger-jellyfin .tile { color: var(--v-jellyfin-text); }
+
 /* Sidebar — amber only on the active link; group labels stay neutral. */
 .automation-sidebar {
     top: calc(var(--navbar-h) + 1.5rem);
