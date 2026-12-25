@@ -7,45 +7,6 @@ from media_preview_generator.inspector.previews import interval_for
 from tests.conftest import write_bif as _write_bif
 
 
-class TestReadBifMetadataInterval:
-    def test_interval_is_the_multiplier_when_timestamps_count_frames(self, tmp_path):
-        # This app's writer: the interval in the header, 0, 1, 2... in the index.
-        bif = _write_bif(tmp_path / "app.bif", multiplier_ms=5000, timestamps=[0, 1, 2, 3])
-
-        assert read_bif_metadata(bif).frame_interval_ms == 5000
-
-    def test_interval_is_read_from_the_timestamps_when_the_header_says_0(self, tmp_path):
-        # The bug: other writers leave the multiplier at 0 (Roku: 1000 ms) and count seconds.
-        bif = _write_bif(tmp_path / "other.bif", multiplier_ms=0, timestamps=[0, 2, 4, 6])
-
-        meta = read_bif_metadata(bif)
-
-        assert meta.frame_interval_ms == 2000
-        assert meta.frame_count == 4
-
-    def test_interval_multiplies_the_step_by_a_nonzero_multiplier(self, tmp_path):
-        bif = _write_bif(tmp_path / "tens.bif", multiplier_ms=1000, timestamps=[0, 10, 20])
-
-        assert read_bif_metadata(bif).frame_interval_ms == 10000
-
-    def test_one_odd_step_does_not_skew_the_interval(self, tmp_path):
-        bif = _write_bif(tmp_path / "odd.bif", multiplier_ms=0, timestamps=[0, 2, 4, 5, 7, 9])
-
-        assert read_bif_metadata(bif).frame_interval_ms == 2000
-
-    @pytest.mark.parametrize("multiplier_ms", [5000, 0])
-    def test_single_frame_file_keeps_the_header_field(self, tmp_path, multiplier_ms):
-        bif = _write_bif(tmp_path / "one.bif", multiplier_ms=multiplier_ms, timestamps=[0])
-
-        assert read_bif_metadata(bif).frame_interval_ms == multiplier_ms
-
-    @pytest.mark.parametrize("multiplier_ms", [5000, 0])
-    def test_all_equal_timestamps_keep_the_header_field(self, tmp_path, multiplier_ms):
-        bif = _write_bif(tmp_path / "flat.bif", multiplier_ms=multiplier_ms, timestamps=[0, 0, 0, 0])
-
-        assert read_bif_metadata(bif).frame_interval_ms == multiplier_ms
-
-
 class TestHeaderIntervalKeptAsWritten:
     def test_the_header_field_is_kept_beside_the_derived_interval(self, tmp_path):
         """Frame reuse compares the header field as written; only the Inspector reads the index's steps."""
@@ -69,6 +30,8 @@ class TestIntervalFromIndex:
             (5000, [0], 5000),
             (0, [], 0),
             (2000, [3, 3, 3], 2000),
+            (0, [0], 0),
+            (0, [0, 0, 0, 0], 0),
         ],
     )
     def test_interval_from_index_when_given_header_and_timestamps(self, multiplier_ms, timestamps, expected):

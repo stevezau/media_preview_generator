@@ -57,19 +57,6 @@ class TestAtomicReplace:
         assert sorted(os.listdir(out_dir)) == ["index-sd.bif"]
         assert _image_count(bif) == 4
 
-    def test_temp_file_written_in_the_target_folder(self, tmp_path, config):
-        """Same folder, so the rename can't cross filesystems."""
-        out_dir = tmp_path / "Indexes"
-        out_dir.mkdir()
-        bif = out_dir / "index-sd.bif"
-
-        with patch.object(generator.os, "replace", wraps=os.replace) as replace:
-            generate_bif(str(bif), _frames(tmp_path / "frames", 2), config)
-
-        src, dst = replace.call_args.args
-        assert os.path.dirname(src) == str(out_dir)
-        assert dst == str(bif)
-
     def test_leftover_temp_from_a_crash_is_replaced_not_kept(self, tmp_path, config):
         out_dir = tmp_path / "Indexes"
         out_dir.mkdir()

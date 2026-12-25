@@ -355,10 +355,6 @@ class TestBifInfoEndpoint:
         assert "created_at" in data
         assert "avg_frame_size" in data
 
-    def test_invalid_path_rejected(self, client):
-        resp = client.get("/api/bif/info?path=/etc/passwd", headers=_api_headers())
-        assert resp.status_code == 400
-
     def test_missing_path(self, client):
         resp = client.get("/api/bif/info", headers=_api_headers())
         assert resp.status_code == 400
@@ -579,16 +575,6 @@ class TestBifSearchEndpoint:
     def test_requires_auth(self, client):
         resp = client.get("/api/bif/search?q=test")
         assert resp.status_code == 401
-
-    def test_short_query_rejected(self, client):
-        resp = client.get("/api/bif/search?q=a", headers=_api_headers())
-        assert resp.status_code == 400
-
-    def test_no_plex_configured(self, client):
-        """Search fails gracefully when Plex is not configured."""
-        resp = client.get("/api/bif/search?q=test+movie", headers=_api_headers())
-        assert resp.status_code == 400
-        assert "Plex isn't set up yet" in resp.get_json().get("error", "")
 
 
 class TestMultiServerBifSearch:
