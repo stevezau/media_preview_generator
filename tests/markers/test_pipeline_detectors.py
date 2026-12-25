@@ -37,6 +37,7 @@ from tests.markers.pipeline_helpers import (
     _registry,
     _run,
     detector_answer,
+    intro_sources,
 )
 
 T = MarkerType
@@ -183,10 +184,7 @@ class TestStoredAnswers:
             introdb=LookupResult("ok", (Candidate(T.INTRO, 126_000, 170_000, Source.INTRODB),)),
             skipdb=LookupResult("ok" if skipdb else "no_data", skipdb),
         )
-        raw = {
-            "sources": [{"id": source, "enabled": True} for source in ("season_audio", "introdb", "skipdb")],
-            "detect": {"intro": True, "credits": False},
-        }
+        raw = intro_sources("season_audio", "introdb", "skipdb")
         detector = MagicMock(return_value=detector_answer(AUDIO_INTRO))
         ctx = _ctx(
             store, _registry(media, ServerType.PLEX), detectors=(_spec(detector),), settings_raw=raw, clients=clients
@@ -203,10 +201,7 @@ class TestStoredAnswers:
     def test_a_source_after_a_short_opening_that_shares_only_a_part_is_still_asked(self, store, media):
         named = Candidate(T.INTRO, 0, 14_000, Source.SEASON_AUDIO, 1.0, "2/2", shows_name=True)
         clients = _clients(skipdb=LookupResult("ok", (Candidate(T.INTRO, 0, 30_000, Source.SKIPDB),)))
-        raw = {
-            "sources": [{"id": source, "enabled": True} for source in ("season_audio", "skipdb", "theintrodb")],
-            "detect": {"intro": True, "credits": False},
-        }
+        raw = intro_sources("season_audio", "skipdb", "theintrodb")
         detectors = (_spec(MagicMock(return_value=detector_answer(named))),)
         ctx = _ctx(store, _registry(media, ServerType.PLEX), detectors=detectors, settings_raw=raw, clients=clients)
         _run(ctx, media, _pubs(), stage="process")
@@ -235,10 +230,7 @@ class TestStoredAnswers:
                 if span
             }
         )
-        raw = {
-            "sources": [{"id": source, "enabled": True} for source in ("introdb", "skipdb", "season_audio")],
-            "detect": {"intro": True, "credits": False},
-        }
+        raw = intro_sources("introdb", "skipdb", "season_audio")
         named = Candidate(T.INTRO, 48_000, 66_000, Source.SEASON_AUDIO, 0.375, "3/8", shows_name=True)
         detectors = (_spec(MagicMock(return_value=detector_answer(named))),)
         ctx = _ctx(store, _registry(media, ServerType.PLEX), detectors=detectors, settings_raw=raw, clients=clients)
@@ -288,8 +280,7 @@ class TestStoredAnswers:
                 for name, found in spans.items()
             }
         )
-        sources = [{"id": source, "enabled": True} for source in (*spans, "season_audio")]
-        raw = {"sources": sources, "detect": {"intro": True, "credits": False}}
+        raw = intro_sources(*spans, "season_audio")
         ctx = _ctx(store, reg, detectors=(_spec(detector, due=is_due),), settings_raw=raw, clients=clients)
         _run(ctx, media, _pubs(), stage="process")
         decision = store.get_decisions(store.get_file(media).id)[T.INTRO]
@@ -774,11 +765,7 @@ class TestSeasonAudioChecksAnIntroChapter:
         Chapter(157_068, None, "Chapter 2"),
     )
     INTRODB = Candidate(T.INTRO, 126_500, 145_000, Source.INTRODB)
-    SETTINGS = {
-        "sources": [{"id": "chapters", "enabled": True}, {"id": "introdb", "enabled": True},
-                    {"id": "skipdb", "enabled": True}, {"id": "season_audio", "enabled": True}],
-        "detect": {"intro": True, "credits": False},
-    }  # fmt: skip
+    SETTINGS = intro_sources("chapters", "introdb", "skipdb", "season_audio")
 
     def _run(self, store, media, detect, introdb=INTRODB, skipdb=None):
         spec = _spec(detect, needs_worker=lambda file, ctx: False, failed_here=season.season_audio_failed_here)
@@ -910,10 +897,7 @@ class TestContradictionsAreSettledLast:
             store,
             _registry(media, ServerType.PLEX),
             detectors=(_spec(MagicMock(return_value=detector_answer())),),
-            settings_raw={
-                "sources": [{"id": source, "enabled": True} for source in self.ORDER],
-                "detect": {"intro": True, "credits": False},
-            },
+            settings_raw=intro_sources(*self.ORDER),
         )
         _run(ctx, media, _pubs(), stage="process")
         rec = store.get_file(media)

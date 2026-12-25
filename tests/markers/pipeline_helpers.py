@@ -85,7 +85,14 @@ OPENING_CH = Marker(T.INTRO, 0, 30_000, ("chapters",))
 END_CREDITS_CH = Marker(T.CREDITS, 1_000_000, DUR, ("chapters",))
 TIDB_INTRO = Candidate(T.INTRO, 127_894, 156_824, Source.THEINTRODB)
 TIDB_CREDITS = Candidate(T.CREDITS, 1_296_000, 1_320_000, Source.THEINTRODB)
-INTRO_ONLY = {"sources": [{"id": "theintrodb", "enabled": True}], "detect": {"intro": True, "credits": False}}
+
+
+def intro_sources(*ids: str) -> dict:
+    """Marker settings that detect intros only, from the sources ``ids`` in that order."""
+    return {"sources": [{"id": i, "enabled": True} for i in ids], "detect": {"intro": True, "credits": False}}
+
+
+INTRO_ONLY = intro_sources("theintrodb")
 
 
 def detector_answer(*candidates: Candidate) -> DetectorAnswer:
