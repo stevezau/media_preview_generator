@@ -16,6 +16,7 @@ from media_preview_generator.markers.decide import (
     DecisionContext,
     DecisionStatus,
     TypeDecision,
+    chapter_over_story,
     decide,
     late_intro,
     rests_on_an_intro_chapter,
@@ -36,8 +37,8 @@ def intro(src, start, end, **kwargs):
     return Candidate(T.INTRO, start, end, src, **kwargs)
 
 
-def credits(src, start, end=None):
-    return Candidate(T.CREDITS, start, end, src)
+def credits(src, start, end=None, **kwargs):
+    return Candidate(T.CREDITS, start, end, src, **kwargs)
 
 
 def recap(src, start, end):
@@ -292,6 +293,21 @@ def test_a_stale_server_marker_is_no_second_proof_for_a_late_intro():
     stale = intro(S.SERVER_MARKERS, start, end, stale=True)
     assert late([intro(S.INTRODB, start + 500, end + 500), stale]) is None
     assert late([intro(S.INTRODB, start + 500, end + 500), replace(stale, stale=False)]) is not None
+
+
+@pytest.mark.parametrize("dropped", ["stale", "story"])
+def test_a_credits_answer_the_rules_drop_doesnt_refuse_a_late_intro(dropped):
+    # The credits are undecided, so the earliest sane credits answer would say where they start. One the rules drop
+    # says nothing: a server's marker made for an earlier file, or a chapter people talk over until it ends.
+    start, end = at(85)
+    if dropped == "stale":
+        extra = [credits(S.SERVER_MARKERS, start + 9_000, stale=True)]
+    else:
+        extra = [credits(S.CHAPTERS, start + 9_000), chapter_over_story(start + 9_000, DUR)]
+    pair = [intro(S.INTRODB, start, end), intro(S.SKIPDB, start + 500, end + 500)]
+    card = Candidate(T.INTRO, start + 1_000, end - 1_000, S.SEASON_AUDIO, shows_name=True)
+    assert late([*pair, *extra]) is not None
+    assert late([intro(S.THEINTRODB, start, end), *extra], named=card) is not None
 
 
 @pytest.mark.parametrize(

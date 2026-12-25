@@ -2761,7 +2761,7 @@ def decide(
     # A server's own marker made for an earlier file at this path (``Candidate.stale``: Plex keeps an item's markers
     # when its file is replaced) counts for nothing, as an unusable server answer: it confirms, decides and shortens
     # nothing. Every rule below reads ``candidates``, so dropping it here covers them all; :func:`late_intro` takes its
-    # own list from the caller.
+    # own list from the caller and drops them there.
     candidates = [c for c in candidates if not c.stale]
     if ctx.listing_shifts_ms:
         as_listed = replace(ctx, listing_shifts_ms={})
@@ -2906,9 +2906,10 @@ def late_intro(
     if not _gives_way_to_a_late_intro(decisions[MarkerType.INTRO], ctx):
         return None
     anywhere = replace(ctx, intro_anywhere=True)
-    of_type = [
-        c for c in candidates if c.type is MarkerType.INTRO and c.source not in SEASON_AUDIO_SOURCES and not c.stale
-    ]
+    candidates = [c for c in candidates if not c.stale]
+    credits_answers = [c for c in candidates if c.type is MarkerType.CREDITS]
+    credits_answers = _without_story_chapters(credits_answers, credits_answers)
+    of_type = [c for c in candidates if c.type is MarkerType.INTRO and c.source not in SEASON_AUDIO_SOURCES]
     pool = _on_file_clock(of_type, anywhere)
     late = [c for c in pool if starts_late(c.start_ms, ctx.duration_ms)]
     by_sound = _heard_late_intro(late, heard, ctx)
@@ -2919,7 +2920,7 @@ def late_intro(
     if found is None:
         return None
     marker = _decided_marker(found)
-    credits_at = _credits_start_ms(candidates if by_sound is None else [], ctx, decisions, marker.start_ms)
+    credits_at = _credits_start_ms(credits_answers if by_sound is None else [], ctx, decisions, marker.start_ms)
     if credits_at is not None and marker.end_ms - credits_at > past_credits_ms:
         return None
     recap = decisions[MarkerType.RECAP]
