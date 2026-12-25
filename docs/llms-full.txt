@@ -5721,6 +5721,8 @@ registered URL carries the webhook secret, which registering creates if there is
 
 #### POST /api/settings/plex_webhook/register
 
+The three `plex_webhook` routes below need a signed-in session or the access token, also before setup is finished.
+
 Registers the direct Plex webhook with the plex.tv account of a Plex server, using that server's token. The registered URL
 points at `/api/webhooks/server/{server_id}` and carries the webhook secret.
 
@@ -5738,7 +5740,7 @@ is saved on the server entry.
 
 **Errors:**
 
-- `400` with `reason` `missing_token`, `missing_url` or `missing_auth_token`
+- `400` with `reason` `missing_token` or `missing_url`
 - `403` with `reason: "plex_pass_required"`
 - `404` with `reason: "server_not_found"`
 - `502` when the call to plex.tv failed
