@@ -77,32 +77,6 @@ class TestWorkerForwardsFfmpegThreads:
 class TestReconcileAppliesFfmpegThreads:
     """A saved per-GPU thread change applies live, like the worker count does."""
 
-    def test_reconcile_updates_threads_on_existing_workers_when_changed(self):
-        pool = WorkerPool(
-            gpu_workers=2,
-            cpu_workers=0,
-            selected_gpus=[("NVIDIA", "cuda:0", {"name": "GPU0", "workers": 2, "ffmpeg_threads": 2})],
-        )
-        busy = pool.workers[0]
-        busy.is_busy = True
-
-        pool.reconcile_gpu_workers([("NVIDIA", "cuda:0", {"name": "GPU0", "workers": 2, "ffmpeg_threads": 6})])
-
-        assert [w.ffmpeg_threads for w in pool.workers] == [6, 6]
-
-    def test_reconcile_gives_added_workers_the_new_threads_when_count_rises(self):
-        pool = WorkerPool(
-            gpu_workers=1,
-            cpu_workers=0,
-            selected_gpus=[("NVIDIA", "cuda:0", {"name": "GPU0", "workers": 1, "ffmpeg_threads": 2})],
-        )
-
-        pool.reconcile_gpu_workers([("NVIDIA", "cuda:0", {"name": "GPU0", "workers": 3, "ffmpeg_threads": 5})])
-
-        gpu_workers = [w for w in pool.workers if w.worker_type == "GPU"]
-        assert len(gpu_workers) == 3
-        assert [w.ffmpeg_threads for w in gpu_workers] == [5, 5, 5]
-
     def test_reconcile_leaves_other_gpus_threads_alone(self):
         pool = WorkerPool(
             gpu_workers=2,

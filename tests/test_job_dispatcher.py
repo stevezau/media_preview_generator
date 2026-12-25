@@ -1310,3 +1310,20 @@ class TestDispatchLoopWakesOnEvents:
         loop_thread.join(timeout=2)
 
         assert not loop_thread.is_alive(), "shutdown must not wait out the busy sleep"
+
+
+class TestWorkerStatusesWaitForTheProgressLock:
+    def test_a_status_read_never_sees_a_half_written_progress_update(self):
+        pool = WorkerPool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
+        dispatcher = JobDispatcher(pool)
+        statuses: list = []
+        read = threading.Thread(target=lambda: statuses.extend(dispatcher._build_worker_statuses()))
+
+        with pool._progress_lock:
+            read.start()
+            read.join(timeout=0.2)
+            assert read.is_alive()
+            assert statuses == []
+        read.join(timeout=5)
+
+        assert [row["worker_type"] for row in statuses] == ["CPU"]
