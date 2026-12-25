@@ -40,7 +40,7 @@
 .servers-page .pill { max-width: 100%; }
 .servers-page .pill > span { overflow: hidden; text-overflow: ellipsis; }
 /* The connection error carries the host the user needs, so it wraps instead of truncating. */
-.servers-page .pill.wrap { height: auto; align-items: flex-start; }
+.servers-page .pill.wrap { height: auto; padding-block: 3px; align-items: flex-start; }
 .servers-page .pill.wrap > span { overflow: visible; text-overflow: clip; }
 .server-readiness-glyph.pill { cursor: pointer; transition: filter .16s ease-out; }
 .server-readiness-glyph.pill:hover { filter: brightness(1.15); }
