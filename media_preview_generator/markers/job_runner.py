@@ -514,10 +514,12 @@ def _with_merged_sender_hints(cfg: dict, items: list[ProcessableItem], sender_pa
     A retry or verify job lists a file as its first sender gave it, with that path's hints (``_hints_for``); the ids a
     second sender gave (Plex's, next to Sonarr's) would otherwise be lost. The job's stored config is left as it is.
     """
+    if not sender_paths:  # a listing: no file was sent, so there are no hints to keep
+        return cfg
     merged = {
-        sender_paths[item.canonical_path]: dict(item.item_id_by_server)
+        sender_paths.get(item.canonical_path, item.canonical_path): dict(item.item_id_by_server)
         for item in items
-        if item.item_id_by_server and item.canonical_path in sender_paths
+        if item.item_id_by_server
     }
     if not merged:
         return cfg
@@ -794,24 +796,30 @@ def build_items(
         configs = [_all_libraries_listed(cfg) for cfg in registry.configs()]
         mappings = [m for cfg in configs for m in (cfg.path_mappings or [])]
         hints = job_config.get("webhook_item_id_hints") or {}
+        pin = server_pin(job_config)
         by_path: dict[str, ProcessableItem] = {}
         for raw in _expand_directory_to_media_files(file_paths, mappings, cancel_check=cancel_check):
             canonical, _owners = orchestrator._resolve_webhook_path_to_canonical(raw, configs, log_resolution=False)
-            sender_hints = dict(hints.get(raw) or {})
-            known = by_path.get(canonical)
-            if known is not None:
-                # Two senders (Sonarr and Plex, say) reported one file: one item, with each server's id either knows;
-                # the first sender's id wins a clash.
-                for server_id, item_id in sender_hints.items():
-                    known.item_id_by_server.setdefault(server_id, item_id)
-                continue
-            sender_paths[canonical] = raw
-            by_path[canonical] = ProcessableItem(
-                canonical_path=canonical,
-                server_id="",
-                item_id_by_server=sender_hints,
-                title=os.path.basename(canonical),
-            )
+            # More than one form when servers see the file under different local paths.
+            forms = orchestrator._webhook_path_forms(raw, canonical, configs, hints.get(raw) or {}, pin)
+            for index, (form, sender_hints) in enumerate(forms):
+                known = by_path.get(form)
+                if known is not None:
+                    # Two senders (Sonarr and Plex, say) reported one file: one item, with each server's id either
+                    # knows; the first sender's id wins a clash.
+                    for server_id, item_id in sender_hints.items():
+                        known.item_id_by_server.setdefault(server_id, item_id)
+                    continue
+                # Only the first form stands for the sent path: a later job for another form lists that form alone,
+                # so each file keeps its own row and count in the retry chain.
+                if index == 0:
+                    sender_paths[form] = raw
+                by_path[form] = ProcessableItem(
+                    canonical_path=form,
+                    server_id="",
+                    item_id_by_server=sender_hints,
+                    title=os.path.basename(form),
+                )
         items = list(by_path.values())
     elif RETIRED_JOB_CONFIG_KEYS & job_config.keys():
         warnings.append("This job type was retired; nothing to do")

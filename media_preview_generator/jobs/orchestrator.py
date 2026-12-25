@@ -1591,6 +1591,43 @@ def _other_local_forms(path: str, canonical_path: str, server_configs: list["Ser
     return forms
 
 
+def _webhook_path_forms(
+    path: str,
+    canonical_path: str,
+    server_configs: list["ServerConfig"],
+    hints: dict[str, str],
+    pin: str | frozenset[str] | None,
+) -> list[tuple[str, dict[str, str]]]:
+    """The local forms of one webhook path to process, each with the item ids that belong to it.
+
+    Every kind of webhook job (previews, Intro & Credits, loudness, voice activity) picks its files here.
+
+    Args:
+        path: The path as the webhook sent it.
+        canonical_path: The form ``_resolve_webhook_path_to_canonical`` picked for all servers.
+        server_configs: The configured servers.
+        hints: Server id -> item id the sender gave for the path.
+        pin: The one server the job publishes to, else None (or several).
+
+    Returns:
+        ``(local path, item ids)``, ``canonical_path``'s form first. With a pin there is one: the form the pinned
+        server's own libraries hold.
+    """
+    if isinstance(pin, str):
+        pinned = [cfg for cfg in server_configs if cfg.id == pin]
+        pinned_path, pinned_owners = _resolve_webhook_path_to_canonical(path, pinned, log_resolution=False)
+        if pinned_owners and pin not in {m.server_id for m in find_owning_servers(canonical_path, server_configs)}:
+            canonical_path = pinned_path
+        return [(canonical_path, dict(hints))]
+    forms = [(canonical_path, dict(hints))]
+    for form in _other_local_forms(path, canonical_path, server_configs):
+        # A hint naming a server that doesn't hold this form would publish it there a second time.
+        holders = {m.server_id for m in find_owning_servers(form, server_configs)}
+        logger.info("Webhook path {!r} is also at {!r} for another server, so it is processed there too.", path, form)
+        forms.append((form, {sid: item_id for sid, item_id in hints.items() if sid in holders}))
+    return forms
+
+
 def _run_webhook_paths_phase(
     config: "Config",
     registry: "ServerRegistry",
@@ -1753,34 +1790,18 @@ def _run_webhook_paths_phase(
             )
         server_id = next(iter(per_path), "")
 
-        def _item(form: str, origin: str, ids: dict) -> _PI:
+        def _item(form: str, ids: dict, origin: str) -> _PI:
             return _PI(
                 canonical_path=form,
-                server_id=origin,
+                server_id=origin if origin in ids else "",
                 item_id_by_server=ids,
                 title=os.path.basename(form.rstrip("/")) or form,
                 library_id=None,
             )
 
-        item = _item(canonical_path, server_id, dict(per_path))
-        pin = resolve_per_item_pin(config, item, registry)
-        extra_items: list[_PI] = []
-        if isinstance(pin, str):
-            # Only the pinned server publishes, so dispatch the form its own libraries hold.
-            pinned = [cfg for cfg in server_configs if cfg.id == pin]
-            pinned_path, pinned_owners = _resolve_webhook_path_to_canonical(path, pinned, log_resolution=False)
-            if pinned_owners and pin not in {m.server_id for m in find_owning_servers(canonical_path, server_configs)}:
-                item = _item(pinned_path, server_id, dict(per_path))
-        elif owners:
-            for form in _other_local_forms(path, canonical_path, server_configs):
-                # A hint naming a server that doesn't hold this form would publish it there a second time.
-                holders = {m.server_id for m in find_owning_servers(form, server_configs)}
-                ids = {sid: item_id for sid, item_id in per_path.items() if sid in holders}
-                logger.info(
-                    "Webhook path {!r} is also at {!r} for another server, so it is processed there too.", path, form
-                )
-                extra_items.append(_item(form, server_id if server_id in ids else "", ids))
-        for dispatched in (item, *extra_items):
+        pin = resolve_per_item_pin(config, _item(canonical_path, dict(per_path), server_id), registry)
+        for form, ids in _webhook_path_forms(path, canonical_path, server_configs, per_path, pin):
+            dispatched = _item(form, ids, server_id)
             webhook_items.append(dispatched)
             # Track canonical → raw input so a FAILED outcome can be
             # surfaced under the original webhook path.
