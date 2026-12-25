@@ -112,9 +112,7 @@
                 </section>
                 <section class="ov-sec">
                     <div class="ov-fld">
-                        <label for="builtinJobTime" class="ov-lbl">Time
-
-                        </label>
+                        <label for="builtinJobTime" class="ov-lbl">Time</label>
                         <input type="time" class="form-control ov-narrow" id="builtinJobTime" required>
                         <div class="ov-hint">Runs every day. Pick a time when the host is otherwise idle.</div>
                         <div class="ov-err" id="builtinJobError" role="alert" hidden><i class="bi bi-exclamation-circle" aria-hidden="true"></i><span></span></div>
@@ -122,12 +120,9 @@
                 </section>
                 <section class="ov-sec" id="builtinJobCatchUpSection" hidden>
                     <div class="ov-fld">
-                        <div class="d-flex align-items-center gap-1">
-                            <label class="ov-switch" for="builtinJobCatchUp">
-                                <input type="checkbox" id="builtinJobCatchUp"><span class="ov-track" aria-hidden="true"></span>Start catch-up jobs after the check
-                            </label>
-                            <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About catch-up jobs" aria-label="About catch-up jobs"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
-                        </div>
+                        <label class="ov-switch" for="builtinJobCatchUp">
+                            <input type="checkbox" id="builtinJobCatchUp"><span class="ov-track" aria-hidden="true"></span>Start catch-up jobs after the check
+                        </label>
                         <div class="ov-hint">Starts a low-priority Previews job for each Plex library with 500 files or fewer still to do. A library with more is left for your own schedules.</div>
                     </div>
                 </section>
