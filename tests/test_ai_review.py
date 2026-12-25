@@ -853,13 +853,25 @@ class TestAggregate:
         assert "comment `@claude review` on the Conversation tab" in comment
         assert "then add `ai-review-override` and merge." in comment
 
-    def test_a_diff_that_is_too_large_fails_and_says_what_to_do(self, tmp_path, capsys):
-        code, _ = self.run(tmp_path, capsys, reviewers=("code-review", "docs-review"), mode="too-large")
+    def test_a_diff_that_is_too_large_passes_and_says_nobody_read_it(self, tmp_path, capsys):
+        code, out = self.run(tmp_path, capsys, reviewers=("code-review", "docs-review"), mode="too-large")
+
+        assert code == 0
+        message = (
+            "No reviewer read this pull request: it needs 2 review jobs and the check runs at most "
+            f"{ai_review.MAX_REVIEW_JOBS}."
+        )
+        assert f"::warning::{message}" in out
+        for name in ("summary.md", "comment.md"):
+            assert message in (tmp_path / name).read_text()
+
+    def test_a_diff_that_is_too_large_still_fails_when_it_changes_the_gate(self, tmp_path, capsys):
+        code, _ = self.run(
+            tmp_path, capsys, reviewers=("code-review",), mode="too-large", gate=["scripts/ai_review.py"]
+        )
 
         assert code == 1
-        comment = (tmp_path / "comment.md").read_text()
-        assert f"needs 2 review jobs and the check runs at most {ai_review.MAX_REVIEW_JOBS}" in comment
-        assert f"add `{ai_review.OVERRIDE_LABEL}`" in comment
+        assert "changes the review gate itself (`scripts/ai_review.py`)" in (tmp_path / "comment.md").read_text()
 
     def test_an_override_passes_with_a_notice(self, tmp_path, capsys):
         code, out = self.run(tmp_path, capsys, mode="override", gate=[".claude/settings.json"])
