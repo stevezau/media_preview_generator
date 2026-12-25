@@ -7,6 +7,7 @@ classification is unit-testable without spinning up FFmpeg.
 
 import pytest
 
+from media_preview_generator.processing.generator import _is_signal_killed
 from media_preview_generator.processing.retry_cascade import (
     classify_cpu_fallback_reason,
     classify_dv_safe_retry_reason,
@@ -28,6 +29,21 @@ class TestClassifyDvSafeRetryReason:
         # Real zscale error shape from FFmpeg when tonemapping DV5.
         stderr = [
             "[Parsed_zscale_1 @ 0x55eb] no path between colorspaces",
+        ]
+        assert classify_dv_safe_retry_reason(stderr, use_libplacebo=False) == "zscale colorspace conversion error"
+
+    def test_zscale_name_and_an_unrelated_error_on_different_lines_is_not_a_zscale_error(self):
+        # At DEBUG a working HDR10 run names the filter; a later CUDA failure ends on the generic error.
+        stderr = [
+            "[Parsed_zscale_1 @ 0x55eb] Setting 't' to value 'linear'",
+            "[h264 @ 0x1] Failed setup for format cuda: Generic error in an external library",
+        ]
+        assert classify_dv_safe_retry_reason(stderr, use_libplacebo=False) is None
+
+    def test_zscale_reason_on_its_own_line_is_a_zscale_error(self):
+        stderr = [
+            "[Parsed_zscale_2 @ 0x55eb] code 1027: image dimensions must be divisible by subsampling factor",
+            "[vf#0:0 @ 0x55ec] Error while filtering: Generic error in an external library",
         ]
         assert classify_dv_safe_retry_reason(stderr, use_libplacebo=False) == "zscale colorspace conversion error"
 
@@ -97,16 +113,12 @@ class TestClassifyCpuFallbackReason:
         assert should is True
         assert reason == "hardware accelerator runtime error"
 
-    def test_signal_kill_reports_signal_number(self, predicates):
-        predicates["is_signal_killed"] = lambda rc: True
-        # 139 = 128 + 11 (SIGSEGV)
-        should, reason = classify_cpu_fallback_reason(139, [], [], **predicates)
+    @pytest.mark.parametrize(
+        ("returncode", "name"), [(-9, "SIGKILL"), (-11, "SIGSEGV"), (137, "SIGKILL"), (143, "SIGTERM")]
+    )
+    def test_signal_kill_names_the_signal(self, predicates, returncode, name):
+        """Negative from Python, 128+n from a shell."""
+        predicates["is_signal_killed"] = _is_signal_killed
+        should, reason = classify_cpu_fallback_reason(returncode, [], [], **predicates)
         assert should is True
-        assert reason == "signal kill (signal 11)"
-
-    def test_low_signal_number_does_not_subtract_128(self, predicates):
-        """rc <= 128 is not a signal-encoded exit but is still surfaced."""
-        predicates["is_signal_killed"] = lambda rc: True
-        should, reason = classify_cpu_fallback_reason(9, [], [], **predicates)
-        assert should is True
-        assert reason == "signal kill (signal 9)"
+        assert reason == f"signal kill ({name})"
