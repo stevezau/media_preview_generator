@@ -56,7 +56,7 @@ def _sign_in_step(vendor: str, fields: tuple[str, ...], run: Callable[..., Any])
     values: dict[str, str] = {}
     for key in ("url", *fields):
         value, err = _required_string(payload, key)
-        if err:
+        if value is None:
             return jsonify({"ok": False, "message": err}), 400
         values[key] = value
     url = values.pop("url")

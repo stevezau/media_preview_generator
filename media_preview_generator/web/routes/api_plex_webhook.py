@@ -137,7 +137,7 @@ def _remove_replaced_webhook(token: str, server_entry: dict | None, public_url: 
     from ..settings_manager import get_settings_manager
 
     previous = stored_webhook_url(server_entry)
-    if not previous or pwh._base_url(previous) == pwh._base_url(public_url):
+    if server_entry is None or not previous or pwh._base_url(previous) == pwh._base_url(public_url):
         return
     in_use_elsewhere = {
         pwh._base_url(stored_webhook_url(other))
