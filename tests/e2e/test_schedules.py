@@ -188,7 +188,7 @@ class TestScheduleMultiKind:
         expect(authed_page.locator("#scheduleFilesAll")).to_be_checked()
         expect(authed_page.locator("#scheduleLookbackGroup")).to_be_hidden()
         expect(authed_page.locator("#schedulePriority")).to_have_value("")
-        expect(authed_page.locator("#newScheduleModal .ov-hint", has_text="run Low")).to_be_visible()
+        expect(authed_page.locator("#newScheduleModal .ov-hint", has_text="run at Low")).to_be_visible()
         expect(authed_page.locator("#scheduleSummary")).to_contain_text("Whole library")
         # Info icons on the new controls use the app's tooltip pattern.
         for selector in ("#scheduleFilesGroup .info-icon", "#scheduleKindMarkersInfo", "#scheduleKindLoudnessInfo"):
