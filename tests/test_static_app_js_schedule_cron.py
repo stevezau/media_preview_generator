@@ -858,6 +858,31 @@ class TestEditModalDayPrefill:
 # ---------------------------------------------------------------------------
 
 
+class TestPauseOverlapWarning:
+    """The pause schedule warning names only the days a schedule and a pause window really meet (0 = Monday)."""
+
+    @staticmethod
+    def _warning(cron: str, *, days: list[str], start: str = "00:00", end: str = "08:00") -> str:
+        config = {"enabled": True, "windows": [{"days": days, "start": start, "end": end}]}
+        schedule = {"trigger_type": "cron", "trigger_value": cron}
+        call = f"window._quietHoursConfig = {json.dumps(config)}; _scheduleQuietHoursOverlap({json.dumps(schedule)})"
+        return _eval_js(call)["result"]
+
+    def test_a_monday_schedule_and_a_saturday_window_never_meet(self) -> None:
+        assert self._warning("0 2 * * 0", days=["sat"]) == ""
+
+    def test_a_saturday_schedule_inside_a_saturday_window_is_named_by_its_day(self) -> None:
+        warning = self._warning("0 2 * * 5", days=["sat"])
+        assert "starts at 02:00 on Sat," in warning
+        assert "(00:00 to 08:00 on Sat)" in warning
+
+    def test_an_overnight_window_runs_into_the_next_day_only(self) -> None:
+        friday_night = {"days": ["fri"], "start": "22:00", "end": "06:00"}
+        assert "on Sat," in self._warning("0 2 * * 5", **friday_night)
+        assert self._warning("0 2 * * 4", **friday_night) == ""
+        assert "on Fri," in self._warning("0 23 * * 4", **friday_night)
+
+
 class TestPendingProgressReplay:
     """31cd4a0 added a frontend cache so progress events arriving before
     the active-job DOM card existed could be replayed once loadJobs()
