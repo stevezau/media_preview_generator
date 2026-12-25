@@ -12,8 +12,8 @@ from ..auth import api_token_required
 from ..builtin_jobs import LIBRARY_HEALTH_ID, load_builtin_jobs
 from ..scheduler import _LIBRARY_HEALTH_NIGHTLY, job_next_run
 from . import api
-from ._helpers import SERVER_NOT_FOUND, require_writable_config
-from ._request import int_arg, json_object
+from ._helpers import SERVER_NOT_FOUND, read_json_object, require_writable_config
+from ._request import int_arg
 
 _TYPE_ORDER = {"plex": 0, "emby": 1, "jellyfin": 2}
 _MAX_QUERY_LENGTH = 200
@@ -124,7 +124,7 @@ def list_library_health_files():
 @api_token_required
 def start_plex_reread():
     """Ask Plex to re-read the items whose previews exist but aren't showing."""
-    data = json_object()
+    data = read_json_object()
     server_id = data.get("server_id")
     if not isinstance(server_id, str) or not server_id:
         return jsonify({"error": "server_id is required"}), 400
@@ -149,7 +149,7 @@ def start_chapters_job():
     """
     from ...library_health.runner import settings_registry, start_files_job
 
-    data = json_object()
+    data = read_json_object()
     server_id = data.get("server_id")
     library_id = data.get("library_id")
     if not isinstance(server_id, str) or not server_id or not isinstance(library_id, str) or not library_id:

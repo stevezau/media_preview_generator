@@ -151,6 +151,18 @@ PHOTO_LIBRARY_KIND = "photo"
 PLEX_SECTION_KINDS = {"movie": "movie", "show": "episode", "photo": PHOTO_LIBRARY_KIND}
 
 
+# Emby and Jellyfin library types that hold videos a scan can't list: their items aren't movies or episodes.
+_UNSCANNABLE_LIBRARY_KINDS = {"homevideos": "home video", "musicvideos": "music video", "photos": "photo"}
+
+
+def scan_unsupported_note(server_type: ServerType, kind: str | None) -> str:
+    """Why a scan finds nothing in an Emby or Jellyfin library of ``kind``, or "" for one it can scan."""
+    label = _UNSCANNABLE_LIBRARY_KINDS.get((kind or "").lower())
+    if not label or server_type is ServerType.PLEX:
+        return ""
+    return f"{server_type.value.title()} {label} libraries aren't supported yet, so a scan finds nothing in this one."
+
+
 @dataclass(frozen=True)
 class Library:
     """A library/section exposed by a media server.

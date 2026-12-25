@@ -6,12 +6,8 @@ html {
     margin-bottom: 1.5rem;
 }
 
-/* Shared dashboard components (.ibtn, .seg) are scoped to .dashboard-layout, so this page restates the
-   few it needs under .automation-page, using the same tokens. (.pill is shared in style.css.) */
-.automation-page .ibtn { width: 32px; height: 32px; display: inline-grid; place-items: center; flex: none; padding: 0; border: 1px solid transparent; border-radius: var(--radius-xs); background: transparent; color: var(--muted); transition: background-color .16s ease-out, color .16s ease-out; }
-.automation-page .ibtn:hover { background: var(--inset); color: var(--bs-body-color); }
-.automation-page .ibtn.danger:hover { background: var(--bad-soft); color: var(--bad); }
-.automation-page .ibtn i { font-size: 15px; }
+/* Shared dashboard components (.seg) are scoped to .dashboard-layout, so this page restates the few it needs under
+   .automation-page, using the same tokens. (.pill and .ibtn are shared in style.css.) */
 .automation-page .tile { width: 36px; height: 36px; flex: none; border-radius: 10px; display: grid; place-items: center; background: var(--panel-2); border: 1px solid var(--line); font-size: 17px; color: var(--muted); }
 .automation-page .help { font-size: 12px; color: var(--faint); margin: 0; }
 .automation-page .lead-copy { color: var(--muted); }

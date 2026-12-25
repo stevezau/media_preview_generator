@@ -21,9 +21,9 @@ from ...servers.base import ItemLookupError
 from ...utils import log_failure
 from ..auth import api_token_required
 from . import api
-from ._helpers import MEDIA_ROOT, PATH_NOT_IN_LIBRARY, _safe_resolve_within, limiter
+from ._helpers import MEDIA_ROOT, PATH_NOT_IN_LIBRARY, _safe_resolve_within, limiter, read_json_object
 from ._paths import clean_absolute_path, library_roots, path_under_roots
-from ._request import int_arg, json_object
+from ._request import int_arg
 from .api_bif import _get_plex_config_folder
 from .api_markers import _library_file, _registry, _without_secrets
 
@@ -48,7 +48,7 @@ _ACTIVE_STATUSES = ("pending", "running")
 
 
 def _json_paths(limit: int) -> tuple[list[str] | None, tuple[Any, int] | None]:
-    paths = json_object().get("paths")
+    paths = read_json_object().get("paths")
     if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p.strip() for p in paths):
         return None, (jsonify({"error": "paths must be a non-empty list of paths"}), 400)
     if len(paths) > limit:
@@ -311,7 +311,7 @@ def inspector_delete_preview() -> Any:
     from ...markers.ownership import owning_servers
     from ...output.delete_preview import delete_file_previews
 
-    data = json_object()
+    data = read_json_object()
     registry = _registry(timeout_s=_SERVER_TIMEOUT_S)
     path = _library_file(data.get("path"), registry)
     if path is None:

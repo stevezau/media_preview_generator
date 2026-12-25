@@ -10,15 +10,7 @@
 }
 
 /* ---------- shared bits ------------------------------------------------------------------------------------ */
-.sm-modal .pill,
-.sm-step .pill {
-    display: inline-flex; align-items: center; gap: 6px; height: 24px; max-width: 100%; padding: 0 10px; border-radius: 999px;
-    font-size: 12px; font-weight: 600; line-height: 1; white-space: nowrap; background: var(--inset); color: var(--muted);
-}
-.sm-modal .pill.ok, .sm-step .pill.ok { background: var(--ok-soft); color: var(--ok); }
-.sm-modal .pill.bad, .sm-step .pill.bad { background: var(--bad-soft); color: var(--bad); }
-.sm-modal .pill.warn, .sm-step .pill.warn { background: var(--warn-soft); color: var(--warn); }
-.sm-modal .pill.run, .sm-step .pill.run { background: var(--run-soft); color: var(--run); }
+.sm-modal .pill, .sm-step .pill { max-width: 100%; line-height: 1; }
 .sm-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; display: inline-block; }
 .pill.ok > .sm-dot { background: var(--ok); }
 .pill.bad > .sm-dot { background: var(--bad); }

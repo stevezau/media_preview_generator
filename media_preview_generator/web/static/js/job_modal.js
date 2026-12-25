@@ -86,7 +86,7 @@ function _renderModalHeader(job) {
     const title = cfg.retry_basename || job.library_name || '(Unknown job)';
     const meta = _statusMeta(job.status);
     const tone = ({ 'bg-success': 'ok', 'bg-danger': 'bad', 'bg-warning': 'warn', 'bg-primary': 'run', 'bg-info': 'run' })[meta.cls.split(' ')[0]] || '';
-    const statusBadge = `<span class="ov-pill ${tone}"`
+    const statusBadge = `<span class="pill ${tone}"`
         + (meta.tip ? ` title="${escapeHtml(meta.tip)}"` : '')
         + `>${escapeHtml(meta.label)}</span>`;
 

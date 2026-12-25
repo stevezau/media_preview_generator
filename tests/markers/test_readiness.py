@@ -154,7 +154,7 @@ class TestPlexMarkersReadiness(_MarkerReadinessHarness):
         assert [c["id"] for c in section["checks"]] == ["markers_off"]
         row = section["checks"][0]
         assert row["label"] == "Intro & Credits is off for this server"
-        # ``recommended`` + ``ok`` puts it in "All good"; ``info`` would be dropped by _partitionChecks.
+        # ``recommended`` + ``ok`` puts it in "All good"; ``info`` would be dropped by splitChecks.
         assert row["severity"] == "recommended"
         assert row["ok"] is True
         assert row["current"] is None and row["recommended"] is None
@@ -448,7 +448,7 @@ class TestPlexMarkersReadiness(_MarkerReadinessHarness):
         ],
     )
     def test_no_marker_row_is_ever_severity_info(self, capability_kwargs):
-        """``servers.js _partitionChecks`` drops every ``info`` row, so one here would never render."""
+        """``shared_ui.js splitChecks`` drops every ``info`` row, so one here would never render."""
         kwargs = dict(capability_kwargs)
         state = kwargs.pop("state")
         server = self._server({"enabled": True, "library_ids": None, "plex": self.CONFIRMED})

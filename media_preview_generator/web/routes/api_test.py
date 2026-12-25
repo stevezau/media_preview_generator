@@ -37,7 +37,7 @@ from loguru import logger
 
 from ...utils import get_config_dir
 from . import api, reset_routes_enabled
-from ._request import json_object
+from ._helpers import read_json_object
 
 
 @api.route("/__test/version-cache", methods=["POST"])
@@ -66,7 +66,7 @@ def __test_reset() -> Any:
     if not reset_routes_enabled():
         return jsonify({"error": "test reset is disabled"}), 403
 
-    seed_settings = json_object(may_be_empty=True).get("settings")
+    seed_settings = read_json_object(may_be_empty=True).get("settings")
     if seed_settings is not None and not isinstance(seed_settings, dict):
         return jsonify({"error": "settings must be an object"}), 400
 

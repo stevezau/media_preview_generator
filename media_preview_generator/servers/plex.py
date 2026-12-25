@@ -1879,7 +1879,7 @@ class PlexServer(MediaServer):
             item_id = self.resolve_remote_path_to_item_id(canonical_path)
         if not item_id:
             logger.info(
-                "Previews saved for {}. {} has not indexed the file yet; a later Plex scan/analyze will activate them.",
+                "Previews saved for {}. {} has not indexed the file yet; a later Plex scan or Analyze will activate them.",
                 canonical_path,
                 self.name,
             )

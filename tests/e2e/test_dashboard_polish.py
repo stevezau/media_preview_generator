@@ -457,7 +457,7 @@ def test_settings_stepper_and_icon_buttons_are_finger_sized_on_a_tablet(
     page.evaluate("document.querySelectorAll('details').forEach(d => { d.open = true; })")
 
     sizes = page.evaluate(
-        """() => [...document.querySelectorAll('.stepper-minus, .stepper-plus, .btn-icon')]
+        """() => [...document.querySelectorAll('.stepper-minus, .stepper-plus, .ibtn')]
             .map(e => e.getBoundingClientRect())
             .filter(r => r.width > 0)
             .map(r => [Math.round(r.width), Math.round(r.height)])"""

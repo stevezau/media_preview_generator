@@ -6,8 +6,6 @@
 .dashboard-layout .num, .dashboard-layout .dash-stat-value { font-variant-numeric: tabular-nums; }
 
 /* ---- primitives ---- */
-.dashboard-layout .pill.bad { background: var(--bad-soft); color: var(--bad); }
-.dashboard-layout .pill.run { background: var(--run-soft); color: var(--run); }
 .dashboard-layout .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; display: inline-block; }
 .dashboard-layout .dot.ok { background: var(--ok); }
 .dashboard-layout .dot.run { background: var(--run); }
@@ -18,10 +16,6 @@
     0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--run) 55%, transparent); }
     100% { box-shadow: 0 0 0 7px transparent; }
 }
-.dashboard-layout .ibtn { width: 32px; height: 32px; display: inline-grid; place-items: center; flex: none; padding: 0; border: 1px solid transparent; border-radius: var(--radius-xs); background: transparent; color: var(--muted); text-decoration: none; transition: background-color .16s ease-out, color .16s ease-out; }
-.dashboard-layout .ibtn:hover { background: var(--inset); color: var(--bs-body-color); }
-.dashboard-layout .ibtn.danger:hover { background: var(--bad-soft); color: var(--bad); }
-.dashboard-layout .ibtn i { font-size: 15px; }
 .dashboard-layout :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
 .dashboard-layout .sec-label { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--muted); }
 

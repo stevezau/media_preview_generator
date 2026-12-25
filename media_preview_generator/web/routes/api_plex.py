@@ -1,8 +1,11 @@
 """Plex OAuth, server discovery, and connection test API routes."""
 
+from urllib.parse import quote
+
 from flask import jsonify, request
 from loguru import logger
 
+from ... import __version__
 from ...servers.base import ServerConfig, ServerType
 from ...servers.plex import PlexServer
 from ...utils import redact_secrets
@@ -10,9 +13,12 @@ from ..auth import setup_or_auth_required
 from . import api
 from ._helpers import _param_to_bool, read_json_object, resolve_plex_credentials
 
+# The name plex.tv shows for this app, on the sign-in page and in the account's device list.
+_PRODUCT = "Media Preview Generator"
+
 PLEX_HEADERS = {
-    "X-Plex-Product": "Media Preview Generator",
-    "X-Plex-Version": "1.0.0",
+    "X-Plex-Product": _PRODUCT,
+    "X-Plex-Version": __version__,
     "X-Plex-Platform": "Web",
     "Accept": "application/json",
 }
@@ -44,7 +50,7 @@ def create_plex_pin():
         response.raise_for_status()
         pin_data = response.json()
 
-        auth_url = f"https://app.plex.tv/auth#?clientID={client_id}&code={pin_data['code']}&context%5Bdevice%5D%5Bproduct%5D=Plex%20Preview%20Generator"
+        auth_url = f"https://app.plex.tv/auth#?clientID={client_id}&code={pin_data['code']}&context%5Bdevice%5D%5Bproduct%5D={quote(_PRODUCT)}"
 
         return jsonify(
             {

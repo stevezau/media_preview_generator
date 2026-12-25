@@ -100,6 +100,46 @@ class TestSettingsSaveAndReloadPersists:
         expect(row.locator('[aria-label="Configured workers"]')).to_have_text("3")
         expect(shared_backend_page.locator("#tonemapAlgorithm")).to_have_value("mobius")
 
+    def test_a_tab_left_open_does_not_put_old_values_back(
+        self,
+        shared_backend_page: Page,
+        shared_backend_app: tuple[str, str],
+    ) -> None:
+        app_url, config_dir = shared_backend_app
+        old_tab = shared_backend_page
+        old_tab.goto(f"{app_url}/settings")
+        expect(old_tab.locator("#thumbnailInterval")).to_have_value("5", timeout=5000)
+        new_tab = old_tab.context.new_page()
+        new_tab.goto(f"{app_url}/settings")
+        expect(new_tab.locator("#thumbnailInterval")).to_have_value("5", timeout=5000)
+
+        def save_in(page: Page, change: Callable[[], object]) -> None:
+            with page.expect_response(
+                lambda r: r.url.endswith("/api/settings") and r.request.method == "POST"
+            ) as saved:
+                change()
+            assert saved.value.ok
+
+        # One change in each block the page saves, then an unrelated one in the same block from the old tab.
+        save_in(new_tab, lambda: new_tab.locator("#tonemapAlgorithm").select_option("mobius"))
+        save_in(new_tab, lambda: new_tab.locator("label[for='markersDetectRecap']").click())
+
+        def type_in(page: Page, box: str, value: str) -> None:
+            # A number box saves on change, which the browser fires when the typing leaves it.
+            page.locator(box).fill(value)
+            page.locator(box).blur()
+
+        save_in(new_tab, lambda: type_in(new_tab, "#frameReuseTtlMinutes", "30"))
+
+        save_in(old_tab, lambda: old_tab.locator("label[for='markersDetectIntro']").click())
+        save_in(old_tab, lambda: type_in(old_tab, "#frameReuseMaxDiskMb", "4096"))
+
+        disk = json.loads((Path(config_dir) / "settings.json").read_text())
+        assert disk["tonemap_algorithm"] == "mobius"
+        assert disk["markers"]["detect"] == {"intro": False, "credits": True, "recap": True}
+        assert disk["frame_reuse"]["ttl_minutes"] == 30
+        assert disk["frame_reuse"]["max_cache_disk_mb"] == 4096
+
     def test_choosing_a_log_level_applies_it_without_a_restart(
         self,
         shared_backend_page: Page,

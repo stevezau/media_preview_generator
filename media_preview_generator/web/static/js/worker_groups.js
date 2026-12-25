@@ -874,7 +874,7 @@
         if (saving && editor) editor.querySelectorAll('input,select,button').forEach(control => { control.disabled = true; });
     }
 
-    const infoIcon = (label, tip) => `<button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${escapeHtml(tip)}" aria-label="About ${escapeHtml(label)}"><i class="bi bi-info-circle"></i></button>`;
+    const infoIcon = (label, tip) => window.MPGShared.infoIcon(tip, { className: 'ms-1', label: `About ${label}` });
     const localKeyOf = member => (member.resource === 'cpu' ? 'cpu' : member.device);
     // Picker values: this app's keep their old shape ("cpu" / device); a node's are "node:<id>:cpu" / "node:<id>:gpu:<device>".
     const deviceKeyOf = member => (member.node ? `node:${member.node}:${member.resource === 'cpu' ? 'cpu' : 'gpu:' + member.device}` : localKeyOf(member));
@@ -1010,7 +1010,7 @@
     function editorMarkupSettings(group) {
         const free = nextDevice(group);
         return `
-            <div class="ed-head"><i class="bi bi-pencil" aria-hidden="true"></i><h4>Edit group</h4><span class="ed-name" id="workerGroupEditorName">· ${escapeHtml(group.name)}</span><span class="flex-fill"></span><button type="button" class="btn btn-sm btn-icon" id="workerGroupClose" aria-label="Close editor" title="Close editor"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div>
+            <div class="ed-head"><i class="bi bi-pencil" aria-hidden="true"></i><h4>Edit group</h4><span class="ed-name" id="workerGroupEditorName">· ${escapeHtml(group.name)}</span><span class="flex-fill"></span><button type="button" class="ibtn" id="workerGroupClose" aria-label="Close editor" title="Close editor"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div>
             <div class="err-foot" id="workerGroupEditorError" role="alert" hidden></div>
             <div class="setting-row"><div class="sr-label"><label class="sr-title" for="workerGroupName">Name</label></div><div class="sr-control"><input id="workerGroupName" class="form-control" maxlength="100" value="${escapeHtml(group.name)}"></div></div>
             <div class="ed-sec" id="workerGroupDevices"><h5 class="sr-title">Devices in this group${infoIcon('devices in this group', 'Each device has its own worker count and job types. Use one row per device.')}</h5>
@@ -1191,7 +1191,7 @@
     function windowEditorSettings(window, index) {
         const days = DAYS.map((day, number) => `<label class="day-chip"><input type="checkbox" data-day="${number}" ${window.days.includes(number) ? 'checked' : ''}><span>${day}</span></label>`).join('');
         const presets = [['all', 'Every day'], ['weekdays', 'Weekdays'], ['weekends', 'Weekends']].map(([key, label]) => `<button type="button" data-preset="${key}">${label}</button>`).join('');
-        return `<fieldset class="week-window worker-group-window" data-window="${index}"><div class="week-window-head"><legend>Window ${index + 1}</legend><button type="button" class="btn btn-sm btn-icon btn-icon-danger" data-remove-window aria-label="Remove window ${index + 1}" title="Remove window"><i class="bi bi-trash" aria-hidden="true"></i></button></div><div class="week-window-fields"><div class="week-field week-field-days"><span class="week-field-label">Days <span class="day-presets">${presets}</span></span><div class="day-chips" role="group" aria-label="Days">${days}</div></div><div class="week-field"><label class="week-field-label" for="wgStart${index}">Start</label><input type="time" class="form-control" id="wgStart${index}" data-time="start" value="${escapeHtml(window.start)}"></div><div class="week-field"><label class="week-field-label" for="wgEnd${index}">End</label><input type="time" class="form-control" id="wgEnd${index}" data-time="end" value="${escapeHtml(window.end)}"></div></div></fieldset>`;
+        return `<fieldset class="week-window worker-group-window" data-window="${index}"><div class="week-window-head"><legend>Window ${index + 1}</legend><button type="button" class="ibtn danger" data-remove-window aria-label="Remove window ${index + 1}" title="Remove window"><i class="bi bi-trash" aria-hidden="true"></i></button></div><div class="week-window-fields"><div class="week-field week-field-days"><span class="week-field-label">Days <span class="day-presets">${presets}</span></span><div class="day-chips" role="group" aria-label="Days">${days}</div></div><div class="week-field"><label class="week-field-label" for="wgStart${index}">Start</label><input type="time" class="form-control" id="wgStart${index}" data-time="start" value="${escapeHtml(window.start)}"></div><div class="week-field"><label class="week-field-label" for="wgEnd${index}">End</label><input type="time" class="form-control" id="wgEnd${index}" data-time="end" value="${escapeHtml(window.end)}"></div></div></fieldset>`;
     }
 
     function validate() {

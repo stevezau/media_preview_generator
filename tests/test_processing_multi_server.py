@@ -2704,7 +2704,7 @@ class TestSummariseResults:
 
         results = [self._result(PublisherStatus.SKIPPED_NOT_IN_LIBRARY)]
         msg = _summarise_results(results, MultiServerStatus.SKIPPED_NOT_INDEXED)
-        assert msg == "Waiting for 1 server to scan and analyze the file"
+        assert msg == "Waiting for 1 server to scan and analyse the file"
 
     def test_failed_names_the_count(self):
         from media_preview_generator.processing.multi_server import _summarise_results

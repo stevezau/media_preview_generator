@@ -471,8 +471,10 @@ def _clean_vulkan(raw: object) -> dict | None:
     cleaned: dict[str, Any] = {"ok": raw.get("ok") is True}
     for key in ("cause", "title", "why", "fix"):
         cleaned[key] = protocol.relayed_text(raw.get(key), VULKAN_TEXT_MAX)
-    if "dv5_uses_cuda" in raw:  # NVIDIA only: Dolby Vision 5 doesn't need Vulkan there
-        cleaned["dv5_uses_cuda"] = raw["dv5_uses_cuda"] is True
+    if "dv5_needs_vulkan" in raw:
+        cleaned["dv5_needs_vulkan"] = raw["dv5_needs_vulkan"] is not False
+    elif "dv5_uses_cuda" in raw:  # A node from before the field was renamed.
+        cleaned["dv5_needs_vulkan"] = raw["dv5_uses_cuda"] is not True
     return cleaned
 
 

@@ -206,6 +206,11 @@ Phone videos are often short: at the default 10 seconds, a 15-second video gets 
 If Library Health shows **No files** for a Photo library that has videos, update your
 [Plex database node](remote-nodes.md).
 
+### Why does an Emby or Jellyfin home video library find nothing?<a id="emby-jellyfin-home-videos"></a>
+
+Home video, music video and photo libraries on Emby and Jellyfin aren't supported yet. A scan lists movies and
+episodes only. The job log and the library pickers say so next to the library.
+
 ### How do I redo previews that already exist?<a id="how-do-i-regenerate-existing-thumbnails"></a>
 
 When you start a job, choose **Regenerate all** instead of **Missing only**.

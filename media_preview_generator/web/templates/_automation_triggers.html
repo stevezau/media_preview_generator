@@ -449,8 +449,8 @@ async function loadWebhookForm() {
     });
 }
 
-// The switch and slider the user changed. Only those are saved: the slider can't show every delay the API takes
-// (1 to 3600 seconds), so sending it untouched would change a stored one.
+// The switch and slider the user changed since the last save. Only those are saved: a tab left open must not put old
+// values back, and the slider can't show every delay the API takes (1 to 3600 seconds).
 const _webhookTouched = new Set();
 // The stored secret as the settings answer gave it: "****" when there is one, "" when there is none.
 let _webhookSecret = '';
@@ -496,10 +496,19 @@ async function loadWebhookSettings() {
 }
 
 async function saveWebhookSettings() {
+    // Taken before the post, so a change made while it is out is kept for the next save.
+    const touched = Array.from(_webhookTouched);
+    _webhookTouched.clear();
     const payload = {};
-    if (_webhookTouched.has('webhookEnabled')) payload.webhook_enabled = document.getElementById('webhookEnabled').checked;
-    if (_webhookTouched.has('webhookDelay')) payload.webhook_delay = parseInt(document.getElementById('webhookDelay').value, 10);
-    if (Object.keys(payload).length) await apiPost('/api/settings', payload);
+    if (touched.includes('webhookEnabled')) payload.webhook_enabled = document.getElementById('webhookEnabled').checked;
+    if (touched.includes('webhookDelay')) payload.webhook_delay = parseInt(document.getElementById('webhookDelay').value, 10);
+    if (!touched.length) return;
+    try {
+        await apiPost('/api/settings', payload);
+    } catch (e) {
+        touched.forEach((id) => _webhookTouched.add(id));
+        throw e;
+    }
 }
 
 // The secret has its own save: every change of it locks out senders using the old one, so a half-typed value must

@@ -36,7 +36,7 @@ BODY_OPTIONAL = [
     ("POST", "/api/settings/plex_webhook/register"),
     ("POST", "/api/settings/plex_webhook/unregister"),
 ]
-NOT_AN_OBJECT = {"error": "Send a JSON object as the request body, with Content-Type: application/json."}
+NOT_AN_OBJECT = "The request body must be "
 
 
 @pytest.fixture
@@ -62,7 +62,7 @@ def test_a_body_that_is_not_an_object_is_refused(send, method, url, body):
     resp = send(method, url, **body)
 
     assert resp.status_code == 400
-    assert resp.get_json() == NOT_AN_OBJECT
+    assert resp.get_json()["error"].startswith(NOT_AN_OBJECT)
     assert get_settings_manager().get_all() == before
 
 
@@ -71,7 +71,7 @@ def test_a_missing_body_is_refused_where_the_route_needs_one(send, method, url):
     resp = send(method, url)
 
     assert resp.status_code == 400
-    assert resp.get_json() == NOT_AN_OBJECT
+    assert resp.get_json()["error"].startswith(NOT_AN_OBJECT)
 
 
 @pytest.mark.parametrize(("method", "url"), BODY_OPTIONAL)

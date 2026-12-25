@@ -149,8 +149,12 @@ def _wait_for_post(page: Page, captured: list[dict], predicate: Callable[[dict],
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         for body in reversed(captured):
-            if "markers" in body and predicate(body["markers"]):
-                return body["markers"]
+            # A save holds only what changed, so a body may not have what the predicate reads.
+            try:
+                if "markers" in body and predicate(body["markers"]):
+                    return body["markers"]
+            except (KeyError, StopIteration):
+                continue
         page.wait_for_timeout(100)
     raise AssertionError(
         f"no POST /api/settings matched; last markers sent: {[b.get('markers') for b in captured][-1:]}"
@@ -206,7 +210,8 @@ class TestIntroCreditsSettings:
 
         authed_page.locator("label[for='markersDetectRecap']").click()
         sent = _wait_for_post(authed_page, captured, lambda m: m["detect"]["recap"] is True)
-        assert sent["sources"] == markers["sources"]
+        # The untouched sources aren't sent, so their stored order and switches stay.
+        assert sent == {"detect": {"recap": True}}
 
     def test_season_audio_note_is_one_line_with_its_cost_in_the_info_dialog(
         self, authed_page: Page, app_url: str
@@ -254,7 +259,7 @@ class TestIntroCreditsSettings:
             captured,
             lambda m: next(s for s in m["sources"] if s["id"] == "credits_text")["enabled"] is False,
         )
-        assert [s["id"] for s in sent["sources"]] == SOURCE_ORDER
+        assert sent["sources"] == [{"id": "credits_text", "enabled": False}]
 
     def test_credit_text_unavailable_says_why_and_keeps_the_stored_choice(
         self, authed_page: Page, app_url: str
@@ -273,7 +278,7 @@ class TestIntroCreditsSettings:
         expect(season.locator(".markers-source-unavailable")).to_be_hidden()
         authed_page.locator("label[for='markersDetectRecap']").click()
         sent = _wait_for_post(authed_page, captured, lambda m: m["detect"]["recap"] is True)
-        assert next(s for s in sent["sources"] if s["id"] == "credits_text")["enabled"] is True
+        assert sent == {"detect": {"recap": True}}
 
     @pytest.mark.parametrize(
         ("unknown", "unavailable"), [("season_audio", "credits_text"), ("credits_text", "season_audio")]
@@ -320,7 +325,7 @@ class TestIntroCreditsSettings:
             captured,
             lambda m: next(s for s in m["sources"] if s["id"] == "season_audio")["enabled"] is False,
         )
-        assert [s["id"] for s in sent["sources"]] == SOURCE_ORDER
+        assert sent["sources"] == [{"id": "season_audio", "enabled": False}]
 
     def test_season_audio_without_chromaprint_says_why(self, authed_page: Page, app_url: str) -> None:
         reason = "Needs an ffmpeg with the chromaprint muxer (the Docker image's jellyfin-ffmpeg has it)"
@@ -341,7 +346,7 @@ class TestIntroCreditsSettings:
         # An unavailable local check only flags the row; the stored choice round-trips.
         authed_page.locator("label[for='markersDetectRecap']").click()
         sent = _wait_for_post(authed_page, captured, lambda m: m["detect"]["recap"] is True)
-        assert next(s for s in sent["sources"] if s["id"] == "season_audio")["enabled"] is True
+        assert sent == {"detect": {"recap": True}}
 
     def test_local_source_check_500_leaves_the_row_as_is(self, authed_page: Page, app_url: str) -> None:
         # Exercises loadMarkersLocalSources()'s ``if (!response.ok) throw ...`` path.
@@ -455,8 +460,7 @@ class TestIntroCreditsSettings:
         sent = _wait_for_post(
             authed_page, captured, lambda m: next(s for s in m["sources"] if s["id"] == "theintrodb")["share"] is True
         )
-        theintrodb = next(s for s in sent["sources"] if s["id"] == "theintrodb")
-        assert theintrodb["share_mode"] == "sure"
+        assert sent == {"sources": [{"id": "theintrodb", "share": True, "share_mode": "sure"}]}
 
         authed_page.locator("label[for='markersShareModeMine']").click()
         sent = _wait_for_post(
@@ -464,13 +468,13 @@ class TestIntroCreditsSettings:
             captured,
             lambda m: next(s for s in m["sources"] if s["id"] == "theintrodb")["share_mode"] == "mine",
         )
-        assert next(s for s in sent["sources"] if s["id"] == "theintrodb")["share"] is True
+        assert sent == {"sources": [{"id": "theintrodb", "share_mode": "mine"}]}
 
         authed_page.locator("label[for='markersShare']").click()
         sent = _wait_for_post(
             authed_page, captured, lambda m: next(s for s in m["sources"] if s["id"] == "theintrodb")["share"] is False
         )
-        assert next(s for s in sent["sources"] if s["id"] == "theintrodb")["share_mode"] == "mine"
+        assert sent == {"sources": [{"id": "theintrodb", "share": False}]}
 
     def test_stored_sharing_choices_are_shown(self, authed_page: Page, app_url: str) -> None:
         markers = _default_markers()
@@ -608,9 +612,7 @@ class TestIntroCreditsSettings:
         authed_page.locator("label[for='markersDetectRecap']").click()
 
         sent = _wait_for_post(authed_page, captured, lambda m: m["detect"]["recap"] is True)
-        expected = _default_markers()
-        expected["detect"]["recap"] = True
-        assert sent == expected
+        assert sent == {"detect": {"recap": True}}
 
     def test_a_save_sends_no_publish_rule(self, authed_page: Page, app_url: str) -> None:
         # A block an older build stored still carries "high"; the page doesn't send it back.
@@ -620,7 +622,7 @@ class TestIntroCreditsSettings:
         assert saved.value.ok
         sent = captured[-1]["markers"]
         assert "publish_when" not in sent
-        assert sent == {**_default_markers(), "detect": {"intro": True, "credits": True, "recap": True}}
+        assert sent == {"detect": {"recap": True}}
 
     def test_advanced_is_collapsed_by_default_and_opens(self, authed_page: Page, app_url: str) -> None:
         _open_settings(authed_page, app_url, _default_markers())
@@ -677,9 +679,7 @@ class TestIntroCreditsSettings:
         authed_page.locator("#markersAdvancedToggle").click()
         authed_page.locator("#markersCreditsWindowTv").select_option("1200")
         sent = _wait_for_post(authed_page, captured, lambda m: m["credits_window"]["tv_s"] == 1200)
-        expected = _default_markers()
-        expected["credits_window"] = {"tv_s": 1200, "movie_s": None}
-        assert sent == expected
+        assert sent == {"credits_window": {"tv_s": 1200}}
 
     def test_changing_the_movie_window_then_back_to_automatic(self, authed_page: Page, app_url: str) -> None:
         captured = _open_settings(authed_page, app_url, _default_markers())
@@ -687,12 +687,12 @@ class TestIntroCreditsSettings:
         movie = authed_page.locator("#markersCreditsWindowMovie")
         movie.select_option("300")
         sent = _wait_for_post(authed_page, captured, lambda m: m["credits_window"]["movie_s"] == 300)
-        assert sent["credits_window"] == {"tv_s": None, "movie_s": 300}
+        assert sent == {"credits_window": {"movie_s": 300}}
         movie.select_option("")
         sent = _wait_for_post(
             authed_page, captured, lambda m: m["credits_window"]["movie_s"] is None and len(captured) > 1
         )
-        assert sent["credits_window"] == {"tv_s": None, "movie_s": None}
+        assert sent == {"credits_window": {"movie_s": None}}
 
     def test_move_skipdb_to_top_with_up_button(self, authed_page: Page, app_url: str) -> None:
         captured = _open_settings(authed_page, app_url, _default_markers())
@@ -704,8 +704,8 @@ class TestIntroCreditsSettings:
         sent = _wait_for_post(authed_page, captured, lambda m: m["sources"][0]["id"] == "skipdb")
         assert sorted(s["id"] for s in sent["sources"]) == sorted(SOURCE_ORDER)
         assert [s["id"] for s in sent["sources"]] == ["skipdb", "chapters", "theintrodb", "introdb", *SOURCE_ORDER[4:]]
-        # Moving keeps each source's own switch.
-        assert {s["id"]: s["enabled"] for s in sent["sources"]}["theintrodb"] is False
+        # Only the order is sent, so each source keeps its own switch.
+        assert all(set(source) == {"id"} for source in sent["sources"])
 
     def test_top_up_and_bottom_down_buttons_are_disabled(self, authed_page: Page, app_url: str) -> None:
         _open_settings(authed_page, app_url, _default_markers())
@@ -739,8 +739,8 @@ class TestIntroCreditsSettings:
 
         authed_page.locator("label[for='markersDetectRecap']").click()
         sent = _wait_for_post(authed_page, captured, lambda m: m["detect"]["recap"] is True)
-        theintrodb = next(s for s in sent["sources"] if s["id"] == "theintrodb")
-        assert theintrodb == {"id": "theintrodb", "enabled": True, "api_key": "****"}
+        # The stored key isn't sent at all, so it stays.
+        assert sent == {"detect": {"recap": True}}
 
     def test_typed_key_is_sent_and_clear_key_sends_empty(self, authed_page: Page, app_url: str) -> None:
         markers = _default_markers()
@@ -761,7 +761,7 @@ class TestIntroCreditsSettings:
         sent = _wait_for_post(
             authed_page, captured, lambda m: next(s for s in m["sources"] if s["id"] == "theintrodb")["api_key"] == ""
         )
-        assert next(s for s in sent["sources"] if s["id"] == "theintrodb")["enabled"] is True
+        assert sent == {"sources": [{"id": "theintrodb", "api_key": ""}]}
         expect(key).to_have_value("")
         expect(key).to_have_attribute("placeholder", "(optional)")
 

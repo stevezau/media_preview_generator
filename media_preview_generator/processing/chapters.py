@@ -366,7 +366,7 @@ def prepare_chapters(
         if plan.target is None:
             raise last_error or ChapterError("Waiting for Plex to index this source", code=ChapterCode.PENDING_INDEX)
         if plan.target.source_size != fingerprint[2] or bundle_hash not in (None, plan.target.bundle_hash):
-            raise ChapterError("Waiting for Plex to analyze the current source", code=ChapterCode.PENDING_INDEX)
+            raise ChapterError("Waiting for Plex to analyse the current source", code=ChapterCode.PENDING_INDEX)
         plan.folder = chapter_images_folder(server_config.output["plex_config_folder"], plan.target.bundle_hash)
         _check_source(plan)
         stamped = None if regenerate or not plan.target.chapters else _unsupported_stamp(plan)

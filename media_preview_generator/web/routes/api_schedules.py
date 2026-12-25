@@ -31,8 +31,7 @@ from ..scheduler import (
 )
 from ..settings_manager import get_settings_manager
 from . import api
-from ._helpers import _param_to_bool, config_unwritable_response
-from ._request import json_object
+from ._helpers import _param_to_bool, config_unwritable_response, read_json_object
 from .api_jobs import _requested_server
 
 
@@ -147,7 +146,7 @@ def get_schedule(schedule_id):
 @_writes_schedules
 def create_schedule():
     """Create a new schedule."""
-    data = json_object()
+    data = read_json_object()
     if "config" in data and data["config"] is not None:
         try:
             data["config"] = _normalised_config(data["config"])
@@ -187,7 +186,7 @@ def create_schedule():
 @_writes_schedules
 def update_schedule(schedule_id):
     """Update a schedule."""
-    data = json_object()
+    data = read_json_object()
     if "config" in data and data["config"] is not None:
         try:
             data["config"] = _normalised_config(data["config"])
@@ -426,7 +425,7 @@ def update_quiet_hours():
     """
     from .job_runner import start_pending_jobs
 
-    data = json_object()
+    data = read_json_object()
     raw_windows = data.get("windows")
     if not isinstance(raw_windows, list):
         return jsonify({"error": "windows must be a list"}), 400

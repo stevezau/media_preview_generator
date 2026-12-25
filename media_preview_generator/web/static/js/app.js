@@ -3194,6 +3194,7 @@ function _renderJobLibraryList(libs, prefix = 'job') {
                 <label class="form-check-label" for="${_libraryDomId(`${prefix}Lib`, lib)}">
                     ${escapeHtml(lib.name)} <span class="ov-lib-tag">${escapeHtml(libraryTypeLabel(lib))}</span>
                 </label>
+                ${lib.scan_note ? `<div class="form-text text-warning-emphasis">${escapeHtml(lib.scan_note)}</div>` : ''}
             </div>
         `).join('');
         sections.push(`<div class="ov-lg" data-server-group="${escapeHtml(grp.server_id)}">${head}${rows}</div>`);

@@ -1696,7 +1696,7 @@ start and stop times.
 | GET | `/api/health` | No | Health check. |
 | GET | `/api/system/status` | Yes | `gpus`, `gpu_check_unfinished` (why the GPUs aren't known yet, empty otherwise), `gpu_check_error` (why the last check failed, empty otherwise), `running_job` and `pending_jobs`. |
 | GET | `/api/system/config` | Yes | Current configuration. |
-| GET | `/api/libraries` | Yes | Libraries across every enabled server, each tagged with `server_id`, `server_name` and `server_type`. `type` is `movie`, `show`, `photo` or empty; `display_type` names the library's kind (for example `sports` or `home_videos`). `?server_id=` limits it to one server. `?url=&token=&verify_ssl=` lists a Plex server that isn't saved yet (the saved token is only sent to the saved address). A server that can't be listed is named in `errors` (`server_id`, `server_name`, `error`) beside the other servers' libraries; with `?server_id=` the answer is `502` with `error`. |
+| GET | `/api/libraries` | Yes | Libraries across every enabled server, each tagged with `server_id`, `server_name` and `server_type`. `type` is `movie`, `show`, `photo` or empty; `display_type` names the library's kind (for example `sports` or `home_videos`). `scan_note` says why a scan finds nothing in an Emby or Jellyfin home video, music video or photo library (empty for every other library). `?server_id=` limits it to one server. `?url=&token=&verify_ssl=` lists a Plex server that isn't saved yet (the saved token is only sent to the saved address). A server that can't be listed is named in `errors` (`server_id`, `server_name`, `error`) beside the other servers' libraries; with `?server_id=` the answer is `502` with `error`. |
 
 ### Multi-media-server endpoints
 
@@ -1706,7 +1706,7 @@ Per-server details are in [Multi-server](multi-server.md).
 |--------|----------|-------------|
 | GET | `/api/servers` | List configured servers (auth redacted). |
 | POST | `/api/servers` | Add a server. This app generates its id. |
-| GET | `/api/servers/{id}` | One server (auth redacted). |
+| GET | `/api/servers/{id}` | One server (auth redacted). `library_notes` maps the id of each library a scan can't list to the reason (`GET /api/servers` has it too). |
 | PUT, PATCH | `/api/servers/{id}` | Update. Redacted auth values are kept. A body without `markers` keeps the stored Intro & Credits block. A partial `markers` merges over it, `plex` and `emby` sub-blocks included (a key sent as `null` wins). `"markers": null` resets the block to the defaults, with Intro & Credits off. |
 | DELETE | `/api/servers/{id}` | Remove a server. |
 | POST | `/api/servers/test-connection` | Test a candidate config without saving. |
