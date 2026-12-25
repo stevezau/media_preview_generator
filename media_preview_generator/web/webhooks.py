@@ -2038,14 +2038,15 @@ def _resolve_plex_files_from_rating_key(
     Returns ``([], None)`` on any failure (item not found, Plex
     unreachable, no media parts).
     """
-    from ..config import derive_legacy_plex_view, load_config
+    from ..config import load_config
     from ..plex_client import plex_server, retry_plex_call
 
     try:
         # log_validation_errors=False — the warning below is the
         # user-facing message; the ❌ Configuration Error preamble
         # would just duplicate it on every Plex webhook fire.
-        config = load_config(log_validation_errors=False)
+        # The server that sent the webhook, so a second Plex is asked with its own address, token and certificate check.
+        config = load_config(log_validation_errors=False, server_id=server_id)
     except Exception as exc:
         logger.warning(
             "Plex webhook lookup: could not load this app's saved settings ({}: {}). "
@@ -2055,26 +2056,6 @@ def _resolve_plex_files_from_rating_key(
             exc,
         )
         return [], None
-
-    # Multi-Plex routing: when the caller knows which Plex sent the
-    # webhook (matched the payload's Server.uuid against
-    # server_identity), project that Plex's connection settings onto
-    # ``config`` so the plex_server() call connects to the right server.
-    # Without this, ``load_config`` returns the legacy view derived
-    # from media_servers[0], and a Plex-B-only ratingKey lookup
-    # silently fails with "ratingKey not recognised".
-    try:
-        raw_servers = get_settings_manager().get("media_servers") or []
-        plex_view = derive_legacy_plex_view(raw_servers, server_id=server_id)
-        for key in ("plex_url", "plex_token", "plex_verify_ssl", "plex_timeout"):
-            if key in plex_view:
-                setattr(config, key, plex_view[key])
-    except Exception as exc:
-        logger.debug(
-            "Plex webhook lookup: per-server view projection failed ({}). "
-            "Falling back to load_config()'s default Plex.",
-            exc,
-        )
 
     try:
         plex = plex_server(config)

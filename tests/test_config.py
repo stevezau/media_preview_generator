@@ -1453,3 +1453,35 @@ class TestNfdPathMapping:
             f"/données/{nfc}",
         ]
         assert expand_path_mapping_candidates(f"/mnt/été/{nfc}", mappings) == [f"/mnt/été/{nfc}", f"/données/{nfc}"]
+
+
+def test_load_config_for_a_pinned_server_takes_every_plex_setting_from_that_entry(monkeypatch, tmp_path):
+    """A second Plex must not be asked with the first one's certificate check or timeout."""
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    def entry(server_id, **extra):
+        return {
+            "id": server_id,
+            "type": "plex",
+            "enabled": True,
+            "url": f"http://{server_id}",
+            "auth": {"token": f"token-{server_id}"},
+            "output": {"plex_config_folder": str(tmp_path)},
+            **extra,
+        }
+
+    mappings = [{"plex_prefix": "/plex", "local_prefix": "/local", "webhook_prefixes": []}]
+    second = entry("plex-2", verify_ssl=False, timeout=17, path_mappings=mappings)
+    get_settings_manager().set("media_servers", [entry("plex-1"), second])
+    monkeypatch.setattr("media_preview_generator.config._validate_plex_config", lambda *a: None)
+
+    config = load_config(server_id="plex-2")
+
+    assert (config.plex_url, config.plex_token, config.plex_verify_ssl, config.plex_timeout) == (
+        "http://plex-2",
+        "token-plex-2",
+        False,
+        17,
+    )
+    assert config.path_mappings == normalize_path_mappings({"path_mappings": mappings})
+    assert load_config().plex_url == "http://plex-1"

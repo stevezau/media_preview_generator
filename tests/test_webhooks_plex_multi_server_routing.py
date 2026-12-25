@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import io
 import json
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -86,7 +86,7 @@ class TestLookupConnectsAsTheSendingServer:
     @pytest.mark.parametrize(
         ("server_id", "expected"),
         [
-            ("plex-b", ("http://plex-b:32400", "tok-b", False, 7)),
+            ("plex-b", ("http://plex-b:32400", "tok-b", False, 17)),
             (None, ("http://plex-a:32400", "tok-a", True, 45)),
         ],
         ids=["the-sending-server", "no-id-takes-the-first"],
@@ -96,15 +96,11 @@ class TestLookupConnectsAsTheSendingServer:
         from media_preview_generator.web.webhooks import _resolve_plex_paths_from_rating_key
 
         two_plex_servers[0].update(verify_ssl=True, timeout=45)
-        two_plex_servers[1].update(verify_ssl=False, timeout=7)
+        two_plex_servers[1].update(verify_ssl=False, timeout=17)
         get_settings_manager().set("media_servers", two_plex_servers)
-        # Starts on neither server, so both cases have to change it.
-        config = MagicMock(
-            plex_url="http://other:32400", plex_token="tok-other", plex_verify_ssl=None, plex_timeout=None
-        )
 
         with (
-            patch("media_preview_generator.config.load_config", return_value=config),
+            patch("media_preview_generator.config._validate_plex_config"),
             patch("media_preview_generator.plex_client.plex_server") as connect,
         ):
             _resolve_plex_paths_from_rating_key("777", server_id=server_id)

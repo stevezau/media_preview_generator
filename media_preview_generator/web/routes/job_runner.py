@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 from loguru import logger
 
-from ...config import derive_legacy_plex_view, normalize_exclude_paths, normalize_path_mappings, split_library_selectors
+from ...config import derive_legacy_plex_view, split_library_selectors
 from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, JOB_KIND_VOICE
 from ...jobs.orchestrator import SUCCESS_OUTCOME_KEYS, count_successes
 from ...jobs.parking import JobParked
@@ -199,10 +199,10 @@ def _working_folder(base: str) -> Iterator[str]:
 
 
 def _apply_job_config(config, job, config_overrides: dict | None, settings) -> None:
-    """Lay the saved Plex view and this job's overrides over a freshly loaded Config.
+    """Lay this job's server name and overrides over a Config loaded for its pinned server.
 
     Args:
-        config: The Config from ``load_config``.
+        config: The Config from ``load_config(server_id=...)``, which holds the pinned server's connection settings.
         job: The job as saved now.
         config_overrides: What the start call asked for.
         settings: The settings manager.
@@ -212,20 +212,10 @@ def _apply_job_config(config, job, config_overrides: dict | None, settings) -> N
     """
     overrides = config_overrides or {}
     media_servers = settings.get("media_servers") or []
-    # A job pinned to one server takes its URL, token, config folder and path mappings from that entry, not from
-    # whatever media_servers[0] has. The view is layered over the legacy flat keys as load_config does.
     pinned_server_id = overrides.get("server_id") or None
-    effective = {**settings.get_all(), **derive_legacy_plex_view(media_servers, server_id=pinned_server_id)}
-
-    if effective.get("plex_url"):
-        config.plex_url = effective["plex_url"]
-    if effective.get("plex_token"):
-        config.plex_token = effective["plex_token"]
-    if effective.get("plex_config_folder"):
-        config.plex_config_folder = effective["plex_config_folder"]
 
     # Log lines are prefixed "[<name>]" so servers can be told apart.
-    server_display_name = effective.get("server_display_name")
+    server_display_name = derive_legacy_plex_view(media_servers, server_id=pinned_server_id).get("server_display_name")
     if pinned_server_id:
         pinned = next(
             (e for e in media_servers if isinstance(e, dict) and e.get("id") == pinned_server_id),
@@ -233,6 +223,10 @@ def _apply_job_config(config, job, config_overrides: dict | None, settings) -> N
         )
         if pinned:
             server_display_name = pinned.get("name") or pinned_server_id
+            if str(pinned.get("type") or "").lower() != "plex":
+                # The Config's libraries are a Plex server's, and their ids mean nothing to this one.
+                config.plex_library_ids = None
+                config.plex_libraries = []
         if not pinned or not pinned.get("enabled", True):
             logger.warning(
                 "This job is set to a server that isn't set up or is turned off (id {!r}), so its files are "
@@ -241,21 +235,6 @@ def _apply_job_config(config, job, config_overrides: dict | None, settings) -> N
             )
     if server_display_name:
         config.server_display_name = server_display_name
-
-    selected_libs = effective.get("selected_libraries", [])
-    if selected_libs:
-        selected_ids, selected_titles = split_library_selectors(selected_libs)
-        config.plex_library_ids = selected_ids or None
-        config.plex_libraries = selected_titles
-
-    path_mappings = normalize_path_mappings(effective)
-    if path_mappings:
-        config.path_mappings = path_mappings
-    config.exclude_paths = normalize_exclude_paths(effective.get("exclude_paths"))
-    if effective.get("plex_videos_path_mapping"):
-        config.plex_videos_path_mapping = effective.get("plex_videos_path_mapping")
-    if effective.get("plex_local_videos_path_mapping"):
-        config.plex_local_videos_path_mapping = effective.get("plex_local_videos_path_mapping")
 
     for key, value in overrides.items():
         if key == "force_generate":
@@ -1461,7 +1440,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         continuation = read_checkpoint(job_manager.config_dir, job_id, parked_reference)
                     # Loaded only now: settings saved while the job waited are the ones it runs with.
                     try:
-                        config = load_config()
+                        config = load_config(server_id=(config_overrides or {}).get("server_id") or None)
                         settings = get_settings_manager()
                         _apply_job_config(config, job_manager.get_job(job_id) or job, config_overrides, settings)
                     except ConfigValidationError as exc:

@@ -427,7 +427,7 @@ def derive_legacy_plex_view(media_servers: list, server_id: str | None = None) -
     return view
 
 
-def load_config(*, log_validation_errors: bool = True) -> Config:
+def load_config(*, log_validation_errors: bool = True, server_id: str | None = None) -> Config:
     """Load and validate configuration from settings.json.
 
     ``upgrade._migrate_env_vars`` copies the documented environment variables into settings.json once, on the first
@@ -446,6 +446,9 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
             (e.g. webhook router falling back to a minimal shim) should
             pass ``False`` so a non-Plex deployment doesn't spam ERROR
             lines on every webhook.
+        server_id: The server a job or webhook is pinned to. Its Plex entry supplies the ``plex_*`` settings,
+            libraries, path mappings and excluded paths. None, or an id that isn't an enabled Plex server, means the
+            first enabled Plex entry.
 
     Returns:
         Validated configuration object.
@@ -470,9 +473,9 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
         logger.debug("Could not load settings.json: {}", e)
 
     # Overlay the derived per-server Plex view on top of the legacy flat keys
-    # so reads prefer media_servers[0] when it exists (without the legacy keys
+    # so reads prefer the server's own entry when it exists (without the legacy keys
     # being removed yet — they're still the back-compat fallback).
-    plex_view = derive_legacy_plex_view(ui_settings.get("media_servers") or [])
+    plex_view = derive_legacy_plex_view(ui_settings.get("media_servers") or [], server_id=server_id)
     if plex_view:
         ui_settings = {**ui_settings, **plex_view}
 
@@ -710,11 +713,8 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
         ffmpeg_path=ffmpeg_path,
         log_level=log_level,
         plex_library_ids=plex_library_ids,
-        # server_display_name intentionally NOT set here — load_config()
-        # always projects from media_servers[0] (no server_id param), so
-        # surfacing that name on the returned Config would be misleading
-        # for any job pinned to a non-first Plex server. job_runner sets
-        # this field explicitly per-job after looking up the right entry.
+        # server_display_name intentionally NOT set here: a job pinned to an Emby or Jellyfin server still gets the
+        # first Plex entry's settings, so that name would be wrong. job_runner sets it per job.
         server_display_name=None,
     )
 

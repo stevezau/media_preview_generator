@@ -15,7 +15,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.audio_jobs import runner as audio_runner
-from media_preview_generator.config import normalize_path_mappings
 from media_preview_generator.job_kinds import JOB_KINDS
 from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
 from media_preview_generator.web.app import create_app
@@ -2341,16 +2340,35 @@ class TestJobConfigPathMappings:
         ):
             yield run
 
-    def test_start_job_applies_settings_path_mappings(self, client, job_run):
-        """Settings-provided path_mappings are applied to config when starting a job."""
-        settings_path_mappings = [{"plex_prefix": "/plex", "local_prefix": "/local", "webhook_prefixes": ["/webhook"]}]
-        client.post("/api/settings", headers=_api_headers(), json={"path_mappings": settings_path_mappings})
+    @pytest.mark.parametrize(("body", "pinned"), [({}, None), ({"server_id": "plex-2"}, "plex-2")])
+    def test_start_job_loads_the_config_of_the_server_it_is_pinned_to(self, client, job_run, body, pinned):
+        import media_preview_generator.config as config_module
+        from media_preview_generator.web.settings_manager import get_settings_manager
 
-        resp = client.post("/api/jobs", headers=_api_headers(), json={})
+        get_settings_manager().set(
+            "media_servers",
+            [{"id": "plex-2", "type": "plex", "name": "P", "enabled": True, "url": "http://x", "auth": {"token": "t"}}],
+        )
+
+        resp = client.post("/api/jobs", headers=_api_headers(), json=body)
 
         assert resp.status_code == 201
-        (config,) = job_run.configs
-        assert config.path_mappings == normalize_path_mappings({"path_mappings": settings_path_mappings})
+        assert len(job_run.configs) == 1
+        config_module.load_config.assert_called_with(server_id=pinned)
+
+    @pytest.mark.parametrize(("server_type", "kept"), [("plex", ["1"]), ("emby", None), ("jellyfin", None)])
+    def test_a_job_pinned_to_emby_or_jellyfin_keeps_no_plex_library_filter(self, server_type, kept):
+        """A job that names no libraries of its own, as an older schedule's doesn't."""
+        from media_preview_generator.web.routes.job_runner import _apply_job_config
+
+        settings = MagicMock()
+        settings.get.return_value = [{"id": "s1", "type": server_type, "name": "S", "enabled": True}]
+        config = MagicMock(plex_library_ids=["1"])
+
+        _apply_job_config(config, MagicMock(), {"server_id": "s1"}, settings)
+
+        assert config.plex_library_ids == kept
+        assert config.server_display_name == "S"
 
     def test_worker_callback_carries_the_cpu_fallback_state_to_the_workers_api(self, client, job_run):
         """Mid-job the Workers panel reads ``job_manager`` rows, not the dispatcher's dicts, so the fallback fields
