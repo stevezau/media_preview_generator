@@ -64,22 +64,18 @@ if TYPE_CHECKING:
     from ..jobs import Job
 
 
-def _parse_worker_request(data: dict) -> tuple[str, int] | tuple[None, tuple]:
-    """Parse worker_type + count from a worker-scaling request body.
-
-    Returns ``(worker_type, count)`` on success, or ``(None, (error_body, status))``
-    on validation failure.
-    """
+def _parse_worker_request(data: dict) -> tuple[str, int]:
+    """``(worker_type, count)`` from a worker-scaling request body; a JSON 400 for one that can't be used."""
     worker_type = str(data.get("worker_type", "CPU")).upper()
     raw_count = data.get("count", 1)
     try:
         count = int(raw_count)
     except (TypeError, ValueError, OverflowError):
-        return None, ({"error": f"count must be an integer (got {raw_count!r})"}, 400)
+        refuse(f"count must be an integer (got {raw_count!r})")
     if count <= 0:
-        return None, ({"error": "count must be greater than 0"}, 400)
+        refuse("count must be greater than 0")
     if worker_type not in {"GPU", "CPU"}:
-        return None, ({"error": "Invalid worker_type"}, 400)
+        refuse("Invalid worker_type")
     return worker_type, count
 
 
@@ -1543,11 +1539,8 @@ def _scale_group_for_legacy_request(data: dict, worker_type: str, delta: int):
 def _scale_workers(sign: int):
     """Scale one worker group by the ``worker_type`` and ``count`` the request body names."""
     data = read_json_object(may_be_empty=True)
-    parsed_type, parsed_count = _parse_worker_request(data)
-    if parsed_type is None:
-        body, status = parsed_count
-        return jsonify(body), status
-    return _scale_group_for_legacy_request(data, parsed_type, sign * parsed_count)
+    worker_type, count = _parse_worker_request(data)
+    return _scale_group_for_legacy_request(data, worker_type, sign * count)
 
 
 @api.route("/workers/add", methods=["POST"])
