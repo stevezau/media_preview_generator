@@ -93,20 +93,20 @@ class TestFileResultRecording:
                 moment = datetime(2026, 9, 24, 23, 59, 59, tzinfo=UTC)
                 return moment if tz is not None else moment.astimezone().replace(tzinfo=None)
 
-        monkeypatch.setenv("TZ", "AEST-10")
-        time.tzset()
         try:
-            jm = JobManager(config_dir=config_dir)
-            job = jm.create_job(library_name="Test")
-            monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 1)
-            with patch.object(jobs_mod, "datetime", FixedClock):
-                jm.record_file_result(job.id, "/media/a.mkv", "generated")
-                jm.record_file_result(job.id, "/media/b.mkv", "generated")
-                jm.add_log(job.id, "INFO - x")
-            row, marker = jm.get_file_results(job.id)
-            log_line = jm.get_logs(job.id)[0]
+            with monkeypatch.context() as patched:
+                patched.setenv("TZ", "AEST-10")
+                time.tzset()
+                jm = JobManager(config_dir=config_dir)
+                job = jm.create_job(library_name="Test")
+                patched.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 1)
+                with patch.object(jobs_mod, "datetime", FixedClock):
+                    jm.record_file_result(job.id, "/media/a.mkv", "generated")
+                    jm.record_file_result(job.id, "/media/b.mkv", "generated")
+                    jm.add_log(job.id, "INFO - x")
+                row, marker = jm.get_file_results(job.id)
+                log_line = jm.get_logs(job.id)[0]
         finally:
-            monkeypatch.undo()
             time.tzset()
 
         assert row["ts"] == "2026-09-25 09:59:59"

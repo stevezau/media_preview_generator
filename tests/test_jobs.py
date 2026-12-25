@@ -36,12 +36,12 @@ def config_dir(tmp_path):
 
 
 @pytest.fixture
-def utc_plus_10(monkeypatch):
+def utc_plus_10():
     """The process's local time zone is UTC+10 (a POSIX rule, so no zoneinfo files are needed)."""
-    monkeypatch.setenv("TZ", "AEST-10")
-    time.tzset()
-    yield
-    monkeypatch.undo()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("TZ", "AEST-10")
+        time.tzset()
+        yield
     time.tzset()
 
 
