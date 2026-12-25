@@ -2018,11 +2018,22 @@ class TestShortOpeningAtTheFileStart:
             ((9_000, 17_000), True),
             ((2_000, 9_000), True),
             ((2_000, 8_999), False),
-            ((9_000, 24_000), True),
-            ((9_000, 24_001), False),
+            ((9_000, 29_000), True),
+            ((9_000, 29_001), False),
             ((14_000, 24_000), False),
+            ((1_000, 29_000), True),
+            ((1_000, 29_001), False),
         ],
-        ids=["runs-on", "5s-sooner", "ends-well-before", "10s-past", "holds-a-scene", "after-it"],
+        ids=[
+            "runs-on",
+            "5s-sooner",
+            "ends-well-before",
+            "15s-past",
+            "holds-a-scene",
+            "after-it",
+            "from-the-start",
+            "from-the-start-holds-a-scene",
+        ],
     )
     def test_a_listing_from_the_title_card_on_is_the_same_opening(self, source, listed, same):
         """A Real Bug's Life: the channel's logo, then the card with the show's name, where people start the intro.
@@ -2872,15 +2883,11 @@ def _ref_short_opening(cands, x):
     if all(c.source is S.SEASON_AUDIO and _ref_audio_opening(c, x) for c in confirmed):  # the season's own word
         last = max(_ref_end(c, x.duration_ms) for c in confirmed)
 
-        def from_inside(c):
-            return c.start_ms < last and last - 5_000 <= _ref_end(c, x.duration_ms) <= last + 10_000
+        def holds(c):
+            past = _ref_end(c, x.duration_ms) - last
+            return c.start_ms < last and past <= 15_000 and (past > 5_000 if c.start_ms < 2_000 else past >= -5_000)
 
-        counting = [
-            c
-            for c in counting
-            if not _ref_timed_on_any_release(c)
-            or (_ref_end(c, x.duration_ms) <= last + 5_000 if c.start_ms < 2_000 else not from_inside(c))
-        ]
+        counting = [c for c in counting if not _ref_timed_on_any_release(c) or not holds(c)]
     d = _ref_decide_sane(T.INTRO, of_type, counting, x)
     if d.status is not DecisionStatus.DECIDED:
         return None

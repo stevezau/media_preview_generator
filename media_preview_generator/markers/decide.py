@@ -277,6 +277,9 @@ MIN_SEASON_OPENINGS = 2
 # An online listing can run on past season audio's opening, over the episode's own title card: up to this far it is the
 # same opening, and season audio's part of it is safe to skip. Listings that run on for longer hold logos and a scene.
 LISTED_PAST_OPENING_MS = 10_000
+# How far past a confirmed short opening a listing may run and still be the same opening (:func:`_holds_the_opening`):
+# one show's listing ran 13.7 s past, the channel's ident and card included.
+HOLDS_OPENING_MS = 15_000
 # Credits or a preview of IntroDB, TheIntroDB or an importer plugin's copy of them run to the end of the release their
 # users timed, which can run a few seconds past this file's end (one show: IntroDB 2.8-4.8 s past on 20 episodes;
 # two of those episodes start within 1 s of credit text). Up to this far past the end such an answer is clamped like any
@@ -686,9 +689,8 @@ def _decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Typ
     play it after their opening scene (``DecisionContext.opening_plays_later``), or the show's name on screen during it
     (``Candidate.shows_name``). Every other answer of at least 10 s still counts,
     so one that disagrees leaves the type undecided as it would anywhere else. The exception is an opening they list
-    here that runs on past season audio's: it holds the whole of it. So is one they list from inside it to a few seconds
-    past it: people start at the title card, after a channel's logo (A Real Bug's Life). A copy (:func:`copied_opening`)
-    that sounds like no other episode of the season confirms nothing.
+    here that holds the whole of it and a little more (:func:`_holds_the_opening`, A Real Bug's Life). A copy
+    (:func:`copied_opening`) that sounds like no other episode of the season confirms nothing.
 
     Args:
         of_type: Every intro candidate of the file.
@@ -722,16 +724,8 @@ def _decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Typ
     pool = _without_another_releases_intro([*sane, *(c for c in found if all(c is not s for s in sane))], ctx)
     if why and all(is_short_opening(c, ctx.duration_ms) for c in confirmed):
         ends_ms = max(resolve_end_ms(c, ctx.duration_ms) for c in confirmed)
-        listed = [c for c in openings(pool, ctx.duration_ms) if timed_on_any_release(c)]
-        longer = [c for c in listed if resolve_end_ms(c, ctx.duration_ms) > ends_ms + INTRO_END_TOLERANCE_MS]
-        from_inside = [
-            c
-            for c in pool
-            if timed_on_any_release(c)
-            and ONLINE_LOGO_BEFORE_MS <= c.start_ms < ends_ms
-            and -INTRO_END_TOLERANCE_MS <= resolve_end_ms(c, ctx.duration_ms) - ends_ms <= LISTED_PAST_OPENING_MS
-        ]
-        pool = [c for c in pool if all(c is not o for o in (*longer, *from_inside))]
+        holding = [c for c in pool if _holds_the_opening(c, ends_ms, ctx.duration_ms)]
+        pool = [c for c in pool if all(c is not o for o in holding)]
     decision = _decide_type(MarkerType.INTRO, of_type, pool, ctx)
     if decision.status is not DecisionStatus.DECIDED:
         return None
@@ -739,6 +733,16 @@ def _decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Typ
     if not any(abs(resolve_end_ms(c, ctx.duration_ms) - marker.end_ms) <= INTRO_END_TOLERANCE_MS for c in confirmed):
         return None
     return replace(decision, markers=(marker,), reason=f"{why}; {decision.reason}" if why else decision.reason)
+
+
+def _holds_the_opening(listing: Candidate, ends_ms: int, duration_ms: int) -> bool:
+    """Whether an IntroDB or TheIntroDB answer is the short opening ending at ``ends_ms`` with a little more: it starts
+    before that end and runs on no more than ``HOLDS_OPENING_MS`` past it. From the file's first seconds it has to run
+    on past the end tolerance (one that agrees counts as it is); from later on, at the title card after a channel's
+    logo, it may also end that much sooner."""
+    past_ms = resolve_end_ms(listing, duration_ms) - ends_ms
+    least_ms = INTRO_END_TOLERANCE_MS + 1 if listing.start_ms < ONLINE_LOGO_BEFORE_MS else -INTRO_END_TOLERANCE_MS
+    return timed_on_any_release(listing) and listing.start_ms < ends_ms and least_ms <= past_ms <= HOLDS_OPENING_MS
 
 
 def _listed_past(audio: Candidate, found: list[Candidate], duration_ms: int) -> bool:
