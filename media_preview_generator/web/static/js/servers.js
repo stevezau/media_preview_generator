@@ -1247,46 +1247,50 @@
         const hintEl = document.getElementById('editVendorWebhookPluginHint');
         const stepsEl = document.getElementById('editVendorWebhookSteps');
         const copyBtn = document.getElementById('editVendorWebhookCopyBtn');
+        const recheckBtn = document.getElementById('editVendorWebhookRecheckBtn');
 
         if (headerEl) headerEl.textContent = (t === 'emby' ? 'Emby' : 'Jellyfin') + ' webhook';
         if (urlInput) urlInput.value = 'Loading…';
         if (hintEl) hintEl.textContent = '';
         if (stepsEl) stepsEl.innerHTML = '';
+        _renderVendorWebhookStatus(t, null, { checking: true });
 
-        let info;
-        try {
-            const url = '/api/settings/' + t + '_webhook/info?server_id=' + encodeURIComponent(server.id);
-            info = await apiGet(url);
-        } catch (err) {
-            if (urlInput) urlInput.value = '';
-            if (hintEl) {
-                hintEl.className = 'sm-warnline bad';
-                hintEl.textContent = "Couldn't check the webhook: " + (err && err.message || err);
+        // Fetches and paints URL, status and steps. An answer for a server the dialog no longer shows is dropped.
+        const load = async () => {
+            let info;
+            try {
+                info = await apiGet('/api/settings/' + t + '_webhook/info?server_id=' + encodeURIComponent(server.id));
+            } catch (err) {
+                if (!_editState || _editState.server.id !== server.id) return;
+                if (urlInput && urlInput.value === 'Loading…') urlInput.value = '';
+                _renderVendorWebhookStatus(t, null, { failure: (err && err.message) || String(err) });
+                return;
             }
-            const statusText = document.getElementById('editVendorWebhookStatusText');
-            if (statusText) statusText.textContent = "Couldn't check the webhook.";
-            return;
+            if (!_editState || _editState.server.id !== server.id) return;
+            _paintVendorWebhook(t, info);
+        };
+
+        // Bound before the first answer, so both work (on this server) when it fails.
+        if (recheckBtn) recheckBtn.onclick = () => whileBusy(recheckBtn, load);
+        if (copyBtn && urlInput) {
+            copyBtn.onclick = async () => {
+                if (!await copyToClipboard(urlInput.value)) return;
+                copyBtn.innerHTML = '<i class="bi bi-check2"></i>';
+                setTimeout(() => { copyBtn.innerHTML = '<i class="bi bi-clipboard"></i>'; }, 1500);
+            };
         }
+        await load();
+    }
+
+    function _paintVendorWebhook(t, info) {
+        const urlInput = document.getElementById('editVendorWebhookUrl');
+        const headerNameEl = document.getElementById('editVendorWebhookHeaderName');
+        const hintEl = document.getElementById('editVendorWebhookPluginHint');
+        const stepsEl = document.getElementById('editVendorWebhookSteps');
 
         if (urlInput) urlInput.value = info.webhook_url_per_server || info.webhook_url || '';
         _renderVendorWebhookStatus(t, info.contact);
-        const recheckBtn = document.getElementById('editVendorWebhookRecheckBtn');
-        if (recheckBtn) {
-            recheckBtn.onclick = async () => {
-                recheckBtn.disabled = true;
-                try {
-                    const fresh = await apiGet('/api/settings/' + t + '_webhook/info?server_id=' + encodeURIComponent(server.id));
-                    _renderVendorWebhookStatus(t, fresh.contact);
-                } catch (err) {
-                    showFailure('check the webhook', err);
-                } finally {
-                    recheckBtn.disabled = false;
-                }
-            };
-        }
-        // Header name is static prose (X-Auth-Token) — the API confirms
-        // it but never returns the value. We deliberately don't expose
-        // the webhook secret in this UI: the user copies it from
+        // The API names the auth header but never returns the webhook secret: the user copies that from
         // Automation → Triggers → Settings into their plugin.
         if (headerNameEl) headerNameEl.textContent = info.auth_header_name || 'X-Auth-Token';
         if (hintEl) {
@@ -1306,14 +1310,6 @@
             const stepsSummary = document.getElementById('editVendorWebhookStepsSummary');
             if (stepsSummary) stepsSummary.textContent = steps.length ? `Setup steps (${steps.length})` : 'Setup steps';
         }
-
-        if (copyBtn && urlInput) {
-            copyBtn.onclick = async () => {
-                if (!await copyToClipboard(urlInput.value)) return;
-                copyBtn.innerHTML = '<i class="bi bi-check2"></i>';
-                setTimeout(() => { copyBtn.innerHTML = '<i class="bi bi-clipboard"></i>'; }, 1500);
-            };
-        }
     }
 
     // 'ok' | 'bad' | '' (nothing heard): the Emby/Jellyfin webhook's latest request, for the card and the rail dot.
@@ -1321,14 +1317,23 @@
 
     // A rejection only counts while it is newer than the last accepted request, so a fixed secret turns the card
     // back to Working on the next webhook.
-    function _renderVendorWebhookStatus(vendor, contact) {
+    function _renderVendorWebhookStatus(vendor, contact, { checking = false, failure = '' } = {}) {
         const accepted = (contact || {}).accepted;
         const rejected = (contact || {}).rejected;
         const rejectedIsLatest = rejected && (!accepted || Date.parse(rejected.at) > Date.parse(accepted.at));
         _vendorWebhookState = rejectedIsLatest ? 'bad' : accepted ? 'ok' : '';
+        const shown = checking ? 'checking' : failure ? 'failed' : _vendorWebhookState;
 
         const vendorName = vendor === 'emby' ? 'Emby' : 'Jellyfin';
         const look = {
+            checking: {
+                line: 'neutral', icon: 'bi-hourglass-split', pill: 'pill', pillText: 'Checking…',
+                html: () => 'Checking…',
+            },
+            failed: {
+                line: 'bad', icon: 'bi-x-octagon-fill', pill: 'pill warn', pillText: 'Not checked',
+                html: () => `Couldn't check the webhook: ${escapeHtml(failure)}`,
+            },
             bad: {
                 line: 'bad', icon: 'bi-x-octagon-fill', pill: 'pill bad', pillText: 'Rejected',
                 html: () => `Rejected ${formatRelativeTime(rejected.at)}: ${escapeHtml(rejected.detail)}.`,
@@ -1343,7 +1348,7 @@
                     ? 'Press <strong>Test</strong> on the Emby webhook, then check again.'
                     : 'Add an item in Jellyfin, then check again.'),
             },
-        }[_vendorWebhookState];
+        }[shown];
 
         const line = document.getElementById('editVendorWebhookStatus');
         const icon = document.getElementById('editVendorWebhookStatusIcon');
@@ -1929,6 +1934,8 @@
         } catch (_e) {
             // Best-effort — Bootstrap not available shouldn't break Edit.
         }
+        // The webhook and scanner panels act on whichever server they were last told, so tell them first.
+        if (typeof setPlexWebhookPanelServerId === 'function') setPlexWebhookPanelServerId(server.id);
         if (isPlex) {
             const out = server.output || {};
             $('#editPlexChapterThumbnails').checked = out.chapter_thumbnails === true;
@@ -1946,7 +1953,15 @@
             }
             if (cfgInput.value) _validateLocalPathInput(cfgInput);
 
-            // Plex-only: load the Plex Direct webhook registration status.
+            // Plex-only: load the Plex Direct webhook registration status. An earlier server's URL and status go
+            // first: the panel only fills an empty URL field.
+            const hookUrl = document.getElementById('plexWebhookPublicUrl');
+            if (hookUrl) hookUrl.value = '';
+            const hookBadge = document.getElementById('plexWebhookStatusBadge');
+            if (hookBadge) {
+                hookBadge.className = 'badge badge-status bg-secondary';
+                hookBadge.textContent = 'Checking…';
+            }
             try {
                 if (typeof loadPlexWebhookStatus === 'function') loadPlexWebhookStatus();
                 const caption = document.getElementById('editPlexWebhookServerCaption');
@@ -1954,13 +1969,8 @@
             } catch (_e) { }
         }
 
-        // Recently Added Scanner panel applies to every vendor. Scope
-        // the panel's server-id state so list-filter + create-default
-        // target THIS server, then wire buttons + load the list. Pre-
-        // fix this lived inside the ``if (isPlex)`` block which is why
-        // Emby/Jellyfin users saw an empty "Loading scanners…" spinner.
+        // The Recently Added Scanner panel applies to every vendor.
         try {
-            if (typeof setPlexWebhookPanelServerId === 'function') setPlexWebhookPanelServerId(server.id);
             if (typeof _wirePlexWebhookPanel === 'function') _wirePlexWebhookPanel();
             if (typeof loadRecentlyAddedScanners === 'function') loadRecentlyAddedScanners();
         } catch (_e) { }
