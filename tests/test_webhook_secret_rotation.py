@@ -214,7 +214,7 @@ class TestReregisterAfterSecretRotation:
 
             attempted: list[str] = []
 
-            def maybe_fail(token, url, *, auth_token=None, server_id=None):
+            def maybe_fail(token, url, *, auth_token=None):
                 attempted.append(token)
                 if token == "broken-tok":
                     raise RuntimeError("network unreachable")
