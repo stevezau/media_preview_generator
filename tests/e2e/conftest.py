@@ -62,6 +62,20 @@ def e2e_app(config_dir: str | Path, extra_env: dict[str, str] | None = None) -> 
         yield url
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Refuse a browser test without the e2e mark: it would run with the unit tests, which have no browser."""
+    unmarked = [
+        item.nodeid
+        for item in items
+        if Path(__file__).parent in item.path.parents
+        and "browser" in getattr(item, "fixturenames", ())
+        and item.get_closest_marker("e2e") is None
+    ]
+    if unmarked:
+        raise pytest.UsageError("browser tests without @pytest.mark.e2e: " + ", ".join(unmarked))
+
+
 @pytest.fixture(scope="session")
 def app_url(tmp_path_factory) -> Generator[str, None, None]:
     """Main app with setup complete (used by non-wizard tests)."""

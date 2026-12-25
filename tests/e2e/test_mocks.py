@@ -77,6 +77,9 @@ class _Page:
             url = re.compile(re.escape(url).replace(r"\*\*", ".*").replace(r"\*", "[^/]*"))
         self.routes.append((url, handler))
 
+    def add_init_script(self, script: str) -> None:
+        """No page scripts run here."""
+
     def request(self, method: str, path: str, body: Any = None) -> tuple[int, Any] | None:
         """The mocked status and JSON, or None when the request would reach the real app."""
         url = f"http://localhost:8080{path}"
@@ -117,6 +120,7 @@ _BACKUP = "settings.json.20260101-100000.bak"
 
 CONTRACTS = [
     _Contract(_mocks.mock_plex_libraries, "POST", "/api/plex/libraries", {"url": "http://plex.invalid", "token": "t"}),
+    _Contract(_mocks.mock_plex_test, "POST", "/api/plex/test", {"url": "http://plex.invalid", "token": "t"}),
     _Contract(_mocks.mock_servers_list, "GET", "/api/servers"),
     _Contract(_mocks.capture_servers_save, "POST", "/api/servers", _EMBY, partial=True),
     _Contract(_mocks.mock_servers_test_connection, "POST", "/api/servers/test-connection", _EMBY),

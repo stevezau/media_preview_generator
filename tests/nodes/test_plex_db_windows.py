@@ -25,7 +25,7 @@ from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import Capability
 from media_preview_generator.markers.publishers.plex_chapters import ChapterError, LocalChapters
 from media_preview_generator.nodes.server import plex_db as plex_db_role
-from media_preview_generator.nodes.server import winplatform
+from media_preview_generator.nodes.server import winplatform, wsgi
 from media_preview_generator.servers.ownership import apply_inverse_path_mappings
 from tests.loudness.plex_fixture import BEFORE, FIELDS, FIX, PLEX_ANALYSED, PLEX_ITEM_TRIGGERS
 from tests.markers.plex_db_fixture import _mountinfo
@@ -246,6 +246,7 @@ class TestTheWindowsEntryPoint:
         import waitress
 
         monkeypatch.setattr(waitress, "create_server", create_server)
+        monkeypatch.setattr(wsgi, "_SO_EXCLUSIVEADDRUSE", None)  # on Windows the node would bind the port itself
         monkeypatch.setattr(node_app_module, "create_node_app", create_node_app)
         monkeypatch.setattr(plex_db_role, "_ON_WINDOWS", True)
         entry = entry_point()
@@ -263,8 +264,6 @@ class TestTheWindowsEntryPoint:
         assert seen["undo_problem"] == ""
 
     def test_it_serves_with_the_same_request_limits_as_the_docker_node(self, started):
-        from media_preview_generator.nodes.server import wsgi
-
         _node_dir, seen = started
         settings = seen["server_settings"]
         assert seen["served"] is True
@@ -296,9 +295,9 @@ class TestTheWindowsEntryPoint:
             return types.SimpleNamespace(run=lambda: None)
 
         monkeypatch.setattr(waitress, "create_server", create_server)
+        monkeypatch.setattr(wsgi, "_SO_EXCLUSIVEADDRUSE", None)  # on Windows the node would bind the port itself
         monkeypatch.setattr(node_app_module, "create_node_app", lambda **kwargs: object())
         monkeypatch.setattr(plex_db_role, "_ON_WINDOWS", True)
-        from media_preview_generator.nodes.server import wsgi
 
         entry = entry_point()
         monkeypatch.setattr(entry, "_log_to", lambda d: os.path.join(d, "node.log"))

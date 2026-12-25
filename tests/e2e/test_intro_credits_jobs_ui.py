@@ -25,6 +25,8 @@ from ._helpers import (
 )
 from ._mocks import _fulfill_json, capture_posts, pick_job_kind
 
+pytestmark = pytest.mark.e2e
+
 # Runs the dashboard's 1 s countdown ticker once and reads the element straight after, before any re-render.
 _TICK_AND_READ = "(selector) => { _updateElapsedTimers(); return document.querySelector(selector).textContent.trim(); }"
 # The same, with the countdown's time already past.
@@ -49,7 +51,6 @@ def _start_button(page: Page):
     return page.locator("#newJobModal .modal-footer .btn-primary")
 
 
-@pytest.mark.e2e
 @pytest.mark.parametrize("status", ["pending", "running", "completed", "failed", "cancelled"])
 def test_loudness_retry_row_explains_automatic_retry_without_preview_instructions(dashboard, status):
     eta = (datetime.now(UTC) + timedelta(seconds=80)).isoformat()
@@ -94,7 +95,6 @@ def test_loudness_retry_row_explains_automatic_retry_without_preview_instruction
         expect(modal_chip).not_to_contain_text("Next attempt")
 
 
-@pytest.mark.e2e
 def test_a_running_first_retry_is_the_second_attempt(dashboard):
     job = _markers_job(
         "bbbbbbbb-0000-4000-8000-00000000000a",
@@ -130,7 +130,6 @@ def test_retry_chip_in_job_details_has_no_preview_help_for_a_kind_with_its_own_r
     expect(chip).to_have_attribute("title", re.compile(r"^Checks "))
 
 
-@pytest.mark.e2e
 def test_loudness_waiting_tips_do_not_promise_another_attempt(dashboard):
     # A historical result must not promise a retry after the job has exhausted its attempts.
     page = dashboard([])
@@ -140,7 +139,6 @@ def test_loudness_waiting_tips_do_not_promise_another_attempt(dashboard):
         assert "a retry job checks it again" not in tip
 
 
-@pytest.mark.e2e
 def test_loudness_partial_completion_warning_is_amber_in_attempts_modal(dashboard):
     job = _job("partial-proof", kind="loudness", status="completed", error="One file still needs loudness")
     page = dashboard([job])
@@ -151,7 +149,6 @@ def test_loudness_partial_completion_warning_is_amber_in_attempts_modal(dashboar
     expect(chip).to_have_class(re.compile(r"\bbg-warning\b"))
 
 
-@pytest.mark.e2e
 @pytest.mark.parametrize(
     "config,visible",
     [
@@ -182,7 +179,6 @@ def test_hidden_retry_attempt_events_do_not_announce_a_finished_job(dashboard, c
         assert len(calls["notifications"]) == int(visible and event in {"job_completed", "job_failed"})
 
 
-@pytest.mark.e2e
 class TestStartJobModalIntroCredits:
     def test_choosing_intro_credits_hides_preview_controls_and_defaults_to_low(self, dashboard) -> None:
         page = dashboard()
@@ -379,7 +375,6 @@ def _row_ids(page: Page) -> list[str]:
     return page.locator("#jobQueue tr.job-row").evaluate_all("rows => rows.map(r => r.id.replace('job-row-', ''))")
 
 
-@pytest.mark.e2e
 class TestQueueRows:
     def test_follow_up_renders_under_its_preview_job_with_the_markers_breakdown(self, dashboard) -> None:
         other = _job("aaaaaaaa-0000-4000-8000-000000000009", library_name="Other show")
@@ -769,7 +764,6 @@ def _file_list(paths: list[str], shown: int = 10) -> dict:
     return {"files": files, "total": len(paths)}
 
 
-@pytest.mark.e2e
 class TestRowFilesAndLibraries:
     def test_an_intro_and_credits_row_lists_its_files_by_title_and_name_and_counts_the_rest(self, dashboard) -> None:
         job = _markers_job(
@@ -892,7 +886,6 @@ _MARKER_SOURCES = {
 }
 
 
-@pytest.mark.e2e
 class TestDecidedByCounts:
     def _open_detail(self, page: Page, job: dict):
         page.locator(f"#job-files-toggle-{job['id']}").click()
@@ -983,7 +976,6 @@ class TestDecidedByCounts:
         expect(card).to_contain_text("Markers written × 8")
 
 
-@pytest.mark.e2e
 class TestFilesPanel:
     def _open_files(self, page: Page, job: dict, files: list[dict]) -> list[str]:
         requests: list[str] = []
@@ -1449,7 +1441,6 @@ def _running(job: dict, paused: bool = False) -> dict:
     return job
 
 
-@pytest.mark.e2e
 class TestPerJobPause:
     def test_pausing_a_markers_job_pauses_only_that_job(self, dashboard) -> None:
         job = _running(_markers_job(config={"kind": "intro_credits", "source": "manual", "file_paths": []}))

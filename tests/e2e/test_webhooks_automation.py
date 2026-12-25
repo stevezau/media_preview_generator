@@ -11,8 +11,9 @@ from ._helpers import wait_until
 from ._mocks import capture_settings_save, mock_settings_get
 from .conftest import accept_app_confirm
 
+pytestmark = pytest.mark.e2e
 
-@pytest.mark.e2e
+
 class TestAutomationCopy:
     def test_overview_intro_is_concise(self, authed_page: Page, app_url: str) -> None:
         authed_page.goto(f"{app_url}/automation")
@@ -23,7 +24,6 @@ class TestAutomationCopy:
         )
 
 
-@pytest.mark.e2e
 class TestWebhookSettingsLoadFailure:
     def test_nothing_is_saved_until_the_settings_load(self, authed_page: Page, app_url: str) -> None:
         posted: list[dict] = []
@@ -63,7 +63,6 @@ class TestWebhookSettingsLoadFailure:
         assert posted == [{"webhook_enabled": False}]
 
 
-@pytest.mark.e2e
 class TestWebhookSecretGenerate:
     @staticmethod
     def _open(page: Page, app_url: str, stored: str) -> list[dict]:
@@ -103,7 +102,6 @@ class TestWebhookSecretGenerate:
         assert posted == [{"webhook_secret": authed_page.locator("#webhookSecret").input_value()}]
 
 
-@pytest.mark.e2e
 def test_a_refused_copy_leaves_the_copy_button_as_it_was(authed_page: Page, app_url: str) -> None:
     # Both ways of copying refuse: the clipboard API and the older copy command.
     authed_page.add_init_script(
@@ -126,7 +124,6 @@ def test_a_refused_copy_leaves_the_copy_button_as_it_was(authed_page: Page, app_
     assert authed_page.evaluate("window.copiedSeen") is False
 
 
-@pytest.mark.e2e
 class TestAutomationSections:
     def test_decision_list_sends_each_way_of_adding_media_to_its_setup(self, authed_page: Page, app_url: str) -> None:
         authed_page.goto(f"{app_url}/automation")
@@ -157,7 +154,6 @@ class TestAutomationSections:
         expect(authed_page.locator("#pane-triggers")).to_be_hidden()
 
 
-@pytest.mark.e2e
 class TestWebhookSecretSave:
     def test_a_typed_secret_is_saved_only_by_save_secret_after_a_confirm(self, authed_page: Page, app_url: str) -> None:
         mock_settings_get(authed_page, {"webhook_enabled": True, "webhook_delay": 60, "webhook_secret": "****"})
