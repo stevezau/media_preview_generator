@@ -589,12 +589,14 @@ class TestBifSearchEndpoint:
     def test_short_query_rejected(self, client):
         resp = client.get("/api/bif/search?q=a", headers=_api_headers())
         assert resp.status_code == 400
+        assert "2 characters" in resp.get_json()["error"]
 
     def test_no_plex_configured(self, client):
         """Search fails gracefully when Plex is not configured."""
         resp = client.get("/api/bif/search?q=test+movie", headers=_api_headers())
         assert resp.status_code == 400
         assert "Plex isn't set up yet" in resp.get_json().get("error", "")
+        assert resp.get_json()["results"] == []
 
 
 class TestMultiServerBifSearch:

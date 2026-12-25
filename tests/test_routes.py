@@ -5247,23 +5247,6 @@ class TestBifSearchPhases:
         assert sum(1 for u in tree_calls if u.endswith("/metadata/1/tree")) == 1
         assert sum(1 for u in tree_calls if u.endswith("/metadata/2/tree")) == 1
 
-    def test_short_query_returns_400(self, client):
-        resp = client.get("/api/bif/search?q=a", headers=_api_headers())
-        assert resp.status_code == 400
-        assert "2 characters" in resp.get_json()["error"]
-
-    def test_missing_plex_config_returns_400(self, client):
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.apply_changes(deletes=["plex_url", "plex_token"])
-        resp = client.get("/api/bif/search?q=Inception", headers=_api_headers())
-        assert resp.status_code == 400
-        # Pin reason — bare 400 collides with the short-query path.
-        body = resp.get_json()
-        assert "Plex isn't set up yet" in body["error"]
-        assert body["results"] == []
-
     @patch("requests.get")
     def test_plex_network_failure_returns_502(self, mock_get, client):
         import requests as req_mod
