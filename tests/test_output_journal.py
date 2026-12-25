@@ -169,6 +169,17 @@ class TestOutputsFreshForSource:
 
         assert outputs_fresh_for_source(outputs, source_arg) is fresh
 
+    def test_accepting_a_preview_with_no_note_writes_none(self, tmp_path):
+        # A note would say this app checked the preview against the video.
+        source = tmp_path / "movie.mkv"
+        source.write_bytes(b"x" * 100)
+        output = tmp_path / "movie-320-10.bif"
+        output.write_bytes(b"bif")
+
+        assert outputs_fresh_for_source([output], str(source)) is True
+
+        assert not meta_path_for(output).exists()
+
     def test_one_match_is_enough_when_others_have_no_meta(self, tmp_path):
         source = tmp_path / "movie.mkv"
         source.write_bytes(b"x" * 100)

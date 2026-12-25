@@ -508,6 +508,9 @@ thumbnails, loudness, voice activity or Intro & Credits. There is one card per s
   looked and found none. For Chapters, it is files with no chapters in the video plus files that can't get thumbnails (a
   chapter that starts after the video ends, a version split across several files, a title Plex shows from another version,
   or a video no preview job could decode).
+- A preview counts as there when its file is on disk (Jellyfin: when Jellyfin says it has one). On Emby and Jellyfin,
+  Library Health doesn't check that it was made from the video that's there now. A preview job does, using the note
+  this app saved beside its own preview. A preview with no note (made by the server or another tool) is kept as it is.
 - A file a job found broken (a protected or unknown video codec, no frames, damaged audio, no readable length) counts as
   **can't be read** until the file changes. Loudness doesn't count files with no audio.
 - A column that isn't counted says why. A feature turned off in Servers says so (**Loudness is off for this library**, for
