@@ -291,7 +291,7 @@ class TestHeadersSentSlowlyAreGivenUpOn:
         assert took < self.CONNECT_S + self.READ_S + SLACK_S
 
     def test_headers_sent_slowly_that_arrive_in_time_are_read(self):
-        with headers_dripping_server(json.dumps(NODE_INFO).encode(), drip_s=0.1, gap_s=0.003) as url:
+        with headers_dripping_server(json.dumps(NODE_INFO).encode(), drip_s=0.1, gap_s=0.0015) as url:
             assert NodeClient(NodeAddress(url, "k" * 24)).info()["node"]["id"] == "uid-1"
 
     def test_a_request_after_one_given_up_on_is_answered(self):
@@ -359,6 +359,13 @@ class TestAProxyKeepsTheHeadersDeadline:
         adapter = client_mod._HeadersDeadlineAdapter()
         pool = adapter.proxy_manager_for("socks5://proxy:1080").connection_from_url("http://node:9494")
         assert type(pool) is SOCKSHTTPConnectionPool
+
+
+def test_the_dripping_stand_in_refuses_a_drip_shorter_than_its_headers():
+    # The status line and headers are 59 bytes at least: asked for fewer gaps, it would silently drip longer.
+    with pytest.raises(ValueError, match="drip_s / gap_s"):
+        with headers_dripping_server(b"{}", drip_s=0.1, gap_s=0.003):
+            pass
 
 
 class TestTheHeadersWatchdog:
