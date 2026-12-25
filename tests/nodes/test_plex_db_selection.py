@@ -101,18 +101,18 @@ class TestChoosingANode:
         """``roles(("worker",))`` makes the registry report those roles for n1 (None: it hasn't answered yet)."""
         from media_preview_generator.nodes import registry as reg
 
-        reported: dict[str, object] = {"roles": None, "legacy": False}
+        reported: dict[str, object] = {"roles": None}
 
         class StubRegistry:
             def view(self, node_id):
                 if reported["roles"] is None:
                     return None
-                return SimpleNamespace(name="Plex box", roles=reported["roles"], legacy=reported["legacy"])
+                return SimpleNamespace(name="Plex box", roles=reported["roles"])
 
         monkeypatch.setattr(reg, "get_registry", lambda: StubRegistry())
 
-        def report(value, *, legacy=False):
-            reported.update(roles=value, legacy=legacy)
+        def report(value):
+            reported.update(roles=value)
 
         return report
 
@@ -130,13 +130,9 @@ class TestChoosingANode:
         # The fix is the setting that turns the role on.
         assert "NODE_ROLES=worker,plex_db" in err
 
-    @pytest.mark.parametrize(
-        ("reported", "legacy"),
-        [(None, False), (("plex_db",), False), (("plex_db",), True)],
-        ids=["unknown", "role", "old-helper"],
-    )
-    def test_a_node_with_the_role_or_not_heard_from_yet_is_accepted(self, roles, reported, legacy):
-        roles(reported, legacy=legacy)
+    @pytest.mark.parametrize("reported", [None, ("plex_db",)], ids=["unknown", "role"])
+    def test_a_node_with_the_role_or_not_heard_from_yet_is_accepted(self, roles, reported):
+        roles(reported)
         block, err = self._save({"enabled": True, "node_id": "n1"}, {"enabled": False, "node_id": None})
         assert err == "" and block["plex"]["agent"] == {"enabled": True, "node_id": "n1"}
 

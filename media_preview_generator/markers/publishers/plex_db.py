@@ -144,31 +144,6 @@ def is_supported_pms_version(version: object) -> bool:
     return release is not None and release >= MIN_PMS_VERSION
 
 
-# The first Plex database node build that accepts Plex releases from this one on. Nodes before 1.2.2 refuse any Plex
-# newer than the ones they were built for (1.2.1 stops at 1.43.6), with their own "only verified" message, so the app
-# names the update instead.
-NODE_FOR_PMS = {(1, 43, 5): "1.1.2", (1, 43, 6): "1.2.1", (1, 43, 7): "1.2.2"}
-
-
-def node_needed_for_pms(version: object) -> tuple[str, str]:
-    """The Plex release ``version`` belongs to and the node version that accepts it, or ``("", "")`` for any node.
-
-    Args:
-        version: Plex's version as ``/identity`` reports it, e.g. ``1.43.6.11212-fa660d0cd``.
-
-    Returns:
-        ``(release, node_version)``, e.g. ``("1.44.0", "1.2.2")``.
-    """
-    release = _pms_release(version)
-    if release is None:
-        return "", ""
-    needed = ""
-    for first, node_version in sorted(NODE_FOR_PMS.items()):
-        if release >= first:
-            needed = node_version
-    return (".".join(map(str, release)), needed) if needed else ("", "")
-
-
 # A job's worker holds a GPU or CPU worker previews need, so its publish waits this long instead, when the job retries a
 # write the database refused a few minutes later (the checking stage, which holds no worker, keeps BUSY_TIMEOUT_S).
 WORKER_BUSY_TIMEOUT_S = 10.0
@@ -192,10 +167,8 @@ _trust_guard = threading.Lock()
 # Check servers reads Plex items back one read-only connection each, like a single file's read-back, and leaves this
 # process's lock on the database free this long between them, so a write from another job waiting for it gets it.
 READ_BACK_PAUSE_S = 0.001
-# What a Plex database node advertises when it can run ``PlexDatabase.remove_own_rows``, and the node build that
-# first does; named in the "update the node" message.
+# What a Plex database node advertises when it can run ``PlexDatabase.remove_own_rows``.
 REMOVE_OWN_CAPABILITY = "remove_own_markers"
-REMOVE_OWN_AGENT_VERSION = "1.2.3"
 # The node build that first reads Plex's own part length (``Part.duration_ms``, ``size``) and sends it, so a publish
 # clamps markers to the part of a cut-short file. An older node sends none, so no clamp happens there.
 PART_LENGTH_AGENT_VERSION = "1.3.1"

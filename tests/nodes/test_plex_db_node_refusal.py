@@ -212,7 +212,7 @@ class TestTurnedOffAfterTheDatabaseWasOpened:
 
 
 def _ok_answer(capabilities: tuple[str, ...] = ()) -> requests.Response:
-    agent = {"version": "1.2.0", "protocols": [1, 2], "capabilities": list(capabilities)}
+    agent = {"version": "1.3.0", "protocols": [1, 2], "capabilities": list(capabilities)}
     body = {"ok": True, "agent": agent, "result": {}}
     return fake_answer(200, json.dumps(body).encode())
 
@@ -240,6 +240,7 @@ class TestNodeEditedAfterTheDatabaseWasOpened:
         node(enabled=True)
         session = MagicMock()
         session.post.return_value = _ok_answer()
+        session.get.return_value = _ok_answer()
         db = plex_database(
             load_server(MARKERS, "plex"), path_provider=lambda: "/local/db", label="Home", session=session
         )
@@ -253,6 +254,7 @@ class TestNodeEditedAfterTheDatabaseWasOpened:
         backend, *_ = plex_chapters._context(MagicMock(), SimpleNamespace(markers=MARKERS, output={}))
         session = MagicMock()
         session.post.return_value = _ok_answer()
+        session.get.return_value = _ok_answer()
         backend._session = session
         self._edit()
         backend.post("/v1/chapters/check", {}, timeout=1)
@@ -298,6 +300,7 @@ class TestServerRepointedAfterTheDatabaseWasOpened:
         publisher = publisher_for(MagicMock(), _cfg(tmp_path), settings_provider=self._saved_settings)
         session = MagicMock()
         session.post.return_value = _ok_answer()
+        session.get.return_value = _ok_answer()
         publisher._db._client._session = session
         publisher._db._client.post("/v1/item/read", {}, timeout=1)
         assert session.post.call_args.args[0].startswith(NODE["url"])
@@ -316,6 +319,7 @@ class TestServerRepointedAfterTheDatabaseWasOpened:
         backend, *_ = plex_chapters._context(server)
         session = MagicMock()
         session.post.return_value = _ok_answer()
+        session.get.return_value = _ok_answer()
         backend._session = session
         backend.post("/v1/chapters/check", {}, timeout=1)
         assert session.post.call_args.args[0].startswith(NODE["url"])
@@ -379,7 +383,7 @@ def test_a_node_still_to_be_checked_is_refused_as_not_answering_so_the_work_wait
 
 
 def _wrong_node_answer() -> requests.Response:
-    body = {"ok": False, "agent": {"version": "1.2.0", "protocols": [1, 2]}, "error": {"kind": KIND_WRONG_NODE}}
+    body = {"ok": False, "agent": {"version": "1.3.0", "protocols": [1, 2]}, "error": {"kind": KIND_WRONG_NODE}}
     return fake_answer(409, json.dumps(body).encode())
 
 
@@ -387,6 +391,7 @@ def test_markers_name_the_saved_id_and_another_machine_there_has_the_node_checke
     node(enabled=True)
     session = MagicMock()
     session.post.return_value = _wrong_node_answer()
+    session.get.return_value = _ok_answer()
     db = plex_database(load_server(MARKERS, "plex"), path_provider=lambda: "/local/db", label="Home", session=session)
 
     with pytest.raises(AgentUnreachableError):
@@ -402,6 +407,7 @@ def test_chapters_name_the_saved_id_and_another_machine_there_has_the_node_check
     backend, *_ = plex_chapters._context(MagicMock(), SimpleNamespace(markers=MARKERS, output={}))
     session = MagicMock()
     session.post.return_value = _wrong_node_answer()
+    session.get.return_value = _ok_answer()
     backend._session = session
 
     with pytest.raises(AgentUnreachableError):
@@ -453,7 +459,7 @@ class TestAHeldNodeIsUsedOnceACheckConfirmsIt:
 def _plex_db_info(uid: str, machine: str) -> dict:
     info = _info(uid=uid, roles=(ROLE_PLEX_DB,))
     info["plex_db"] = {"machine_identifier": machine}
-    info["agent"] = {"version": "1.2.0", "protocols": [1, 2], "capabilities": []}
+    info["agent"] = {"version": "1.3.0", "protocols": [1, 2], "capabilities": []}
     return info
 
 

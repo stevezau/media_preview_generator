@@ -32,7 +32,6 @@ def _view(state, *, node_id="abc123", name="old-laptop", reason="It went quiet."
         roles=("worker",),
         gpus=(),
         cpu_cores=4,
-        legacy=False,
         last_seen=None,
     )
 
@@ -412,15 +411,15 @@ def test_a_plex_database_node_with_a_new_id_gets_a_card_that_opens_its_key():
 
 
 @pytest.mark.parametrize("saved_uid", ["uid-1", None], ids=["rolled-back", "never-gave-an-id"])
-def test_a_plex_database_node_rolled_back_to_an_older_release_gets_a_card(saved_uid):
+def test_a_plex_database_node_on_the_old_helper_gets_a_card(saved_uid):
     """Lab: a node rolled back to the released helper had every Plex database request refused and markers jobs
-    skipping every file, while its card read Ready and the bell stayed quiet. One that never gave an id keeps
-    working."""
+    skipping every file, while its card read Ready and the bell stayed quiet."""
     from media_preview_generator.web.settings_manager import get_settings_manager
 
     get_settings_manager().apply_changes(updates={"worker_groups": [], "media_servers": _plex_on("n1", enabled=True)})
     h = Harness(nodes=[_record(node_uid=saved_uid)])
     try:
+        h.legacy = ("incompatible", "1.1.2")
         h.client().default_info = NodeProtocolError("404")  # an older Plex helper doesn't know /v1/info
         check_now(h.registry, "n1")
         reg.set_registry(h.registry)
@@ -428,13 +427,11 @@ def test_a_plex_database_node_rolled_back_to_an_older_release_gets_a_card(saved_
     finally:
         h.registry.stop()
 
-    if saved_uid is None:
-        assert cards == []
-        return
     (card,) = cards
     assert card["id"] == "node:n1:update_needed"
     assert card["title"] == "nuc needs an update"
-    assert card["body_html"] == f"<p class='mb-0'>{escape(reg.no_id_reason('nuc'))}</p>"
+    reason = "nuc's Plex database role is version 1.1.2; this app needs 1.3.0 or newer. Update the node."
+    assert card["body_html"] == f"<p class='mb-0'>{escape(reason)}</p>"
     assert card["action"] == {"href": "/nodes#node-n1/health", "label": "Open Nodes"}
 
 

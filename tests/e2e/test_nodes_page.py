@@ -76,7 +76,6 @@ def _node(node_id: str, name: str, state: str = "ready", **overrides) -> dict:
         "reason": "",
         "version": APP_VERSION,
         "roles": ["worker"],
-        "legacy": False,
         "platform": {"os": "linux", "arch": "x86_64", "python": "3.12"},
         "gpus": [],
         "cpu": {"cores": 8, "load1": 0.4, "ram_total": 32e9, "ram_available": 20e9},
@@ -244,7 +243,6 @@ def _probe_info(roles: list[str] | None = None, version: str = APP_VERSION, vers
     """The probe's ``info`` as ``POST /api/nodes/probe`` answers it for a worker node."""
     return {
         "node": {"id": "uid-1", "name": "tower", "version": version, "roles": roles or ["worker"]},
-        "legacy": False,
         "version_match": version_match,
         "already_added": None,
         "suggested_path_mappings": [{"app_prefix": "/data/TV Shows", "node_prefix": "/mnt/nas/tv"}],
@@ -437,7 +435,7 @@ class TestNodeList:
         errors: list[str] = []
         authed_page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
         message = "This Plex database node is an older release and can't share its log. Update it to see its log here."
-        api = _open_nodes(authed_page, app_url, [_node("n-old", "helper", roles=["plex_db"], legacy=True)])
+        api = _open_nodes(authed_page, app_url, [_node("n-old", "helper", "update_needed", roles=["plex_db"])])
         api.log_answer = {"lines": [], "message": message}
         _open_node(authed_page, "n-old")
         _node_tab(authed_page, "log")
@@ -682,7 +680,6 @@ class TestNodeList:
 
     def test_info_icons_follow_the_app_rule(self, authed_page: Page, app_url: str) -> None:
         nodes = _four_nodes()
-        nodes[1]["legacy"] = True
         _open_nodes(authed_page, app_url, nodes)
         open_add_node(authed_page)
         icons = authed_page.evaluate(_AUDIT_JS)

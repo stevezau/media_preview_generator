@@ -437,7 +437,7 @@ class _NodeSaying:
         body = json.dumps(
             {
                 "ok": True,
-                "agent": {"version": "1.2.0", "protocols": [1, 2], "capabilities": ["loudness_v1"]},
+                "agent": {"version": "1.3.0", "protocols": [1, 2], "capabilities": ["loudness_v1"]},
                 "result": {"report": self.report, "capability": "loudness_v1"},
             }
         ).encode()

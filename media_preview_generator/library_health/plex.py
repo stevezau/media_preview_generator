@@ -60,8 +60,6 @@ ACCESS_API_ONLY = "No access to Plex's database"
 NEEDS_DATABASE = "Needs access to Plex's database"
 
 _DB_WAIT_S = 30.0
-# The Plex database node version that first runs these counts on Plex's machine; named in the "update the node" message.
-LIBRARY_HEALTH_AGENT_VERSION = "1.2.0"
 # The node build whose counts first include a Photo library's videos; named in the "update the node" message.
 PHOTO_LIBRARY_AGENT_VERSION = "1.3.2"
 _BIF_THREADS = 8
@@ -130,7 +128,7 @@ def _open_db(cfg: ServerConfig) -> LocalPlexDb | RemotePlexDb | None:
 def _node_refusal(db: RemotePlexDb) -> str:
     """Why the node can't run the counts ("update the node", "can't reach it"), or "" when it can."""
     try:
-        db.require_library_health(needs=LIBRARY_HEALTH_AGENT_VERSION)
+        db.node_machine_identifier()
     except PublishError as exc:
         return error_reason(exc)
     return ""
@@ -306,7 +304,6 @@ def _read_rows(
             want_markers=want_markers,
             want_chapters=want_chapters,
             deadline=deadline,
-            needs=LIBRARY_HEALTH_AGENT_VERSION,
             machine_identifier=machine_identifier,
         )
         return _rows_from(raw, skipped_count_by_part_hash(ffmpeg))

@@ -51,7 +51,6 @@ from .plex_remote import (
     CHAPTERS_WAIT_FOR_THE_NODE,
     PING_TIMEOUT_S,
     AgentClient,
-    AgentError,
     node_connection,
     node_refusal,
     report_from_json,
@@ -59,7 +58,6 @@ from .plex_remote import (
 )
 
 CHAPTER_CAPABILITY = "chapters_v1"
-CHAPTERS_AGENT_VERSION = "1.1.0"  # the Plex database node version that first ran chapter thumbnails
 # Chapters are read and registered by a job's worker, which previews need, and a failed attempt is retried: every
 # database wait here is a worker's.
 _DB_WAIT_S = WORKER_BUSY_TIMEOUT_S
@@ -779,11 +777,6 @@ def _remote(
         **body: The operation's own fields.
     """
     identity = client.ping(timeout=PING_TIMEOUT_S)
-    try:
-        client.require(CHAPTER_CAPABILITY, feature="chapter thumbnails", needs=CHAPTERS_AGENT_VERSION, verb="need")
-        client.require_for_plex(version, feature="chapter thumbnails", verb="need")
-    except AgentError as exc:
-        raise ChapterError(str(exc), state=exc.state) from exc
     if not machine:
         raise ChapterError(
             f"Plex didn't say which server it is, so this app can't tell whether the Plex database node "

@@ -75,7 +75,7 @@ class Harness:
         self.revision = 1
         self.clients: dict[str, FakeClient] = {}
         self.uids: list[tuple[str, str]] = []
-        self.legacy = ("connected", "1.2.0")
+        self.legacy = ("connected", "1.3.0")
         self.quick = True
         self.unseen_asked: list[list[str]] = []
         self.libraries: list[str] = []

@@ -401,7 +401,7 @@ def _node_choice_error(node_id: str) -> str:
         return "That node isn't on the Nodes page any more. Choose another node or add it again."
     view = get_registry().view(node_id)
     # Roles are known once the node has answered; an old Plex helper only has this role.
-    if view is not None and view.roles and not view.legacy and protocol.ROLE_PLEX_DB not in view.roles:
+    if view is not None and view.roles and protocol.ROLE_PLEX_DB not in view.roles:
         return (
             f"{view.name or 'That node'} doesn't have its Plex database role turned on. Start it with that role "
             "(NODE_ROLES=worker,plex_db), or choose another node."

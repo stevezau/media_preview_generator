@@ -155,7 +155,6 @@ class NodeView:
     roles: tuple[str, ...]
     gpus: tuple[dict, ...]
     cpu_cores: int
-    legacy: bool
     last_seen: float | None
     # A health check is running or queued for it.
     checking: bool = False
@@ -201,7 +200,6 @@ class _Outcome:
     state: str
     reason: str = ""
     info: dict | None = None
-    legacy: bool = False
     version: str = ""
     roles: tuple[str, ...] = ()
     uid: str = ""
@@ -237,7 +235,6 @@ class _Live:
     probe_reason: str = ""
     probe_cause: str = ""
     info: dict | None = None
-    legacy: bool = False
     version: str = ""
     roles: tuple[str, ...] = ()
     gpus: tuple[dict, ...] = ()
@@ -408,14 +405,6 @@ def minutes_text(seconds: float) -> str:
 def _restarting_reason(name: object) -> str:
     """A restarting node's reason (``OFFLINE_RESTARTING``)."""
     return f"{name or 'The node'} is restarting; it gets no files until it is back."
-
-
-def no_id_reason(name: object) -> str:
-    """Why a node with a saved id that answers as an older release, which gives none, gets no Plex database work."""
-    return (
-        f"{name or 'The node'} answers as an older release that gives no id, so this app can't confirm it is the same "
-        "Plex. Update the node, or type its key again on its Settings tab if it is the same Plex."
-    )
 
 
 def other_protocol(name: str, node_block: dict, app_version: str) -> tuple[str, str]:
@@ -728,7 +717,8 @@ class NodeRegistry:
         A Plex database node that reports a new id could be a different machine that was given the same key and
         address; unless its Plex is the one the server uses, the user confirms it by typing its key again. A node
         that answers as another saved node is refused too: its answer is that other machine's, not this one's. So is
-        one with a saved id that answers with none (an older release): nothing says which Plex it is beside.
+        one with a saved id that answers with none (a release too old to be given work): nothing says which Plex it
+        is beside.
 
         Either is known only from a check that reached the node, so until one has since this app started (or since
         the node last didn't answer, or got another address) a node with a saved id gets nothing either: its work
@@ -769,8 +759,6 @@ class NodeRegistry:
                 # nothing about which Plex is there.
                 elif not live.record.get("node_uid") or live.heard_uid:
                     return None
-                elif live.heard_uid == "" and live.probe_state == STATE_READY:
-                    hold = PlexDbHold(no_id_reason(name))
                 elif live.heard_uid == "":
                     hold = PlexDbHold(f"{live.probe_reason} Until then this app doesn't use it for Plex's database.")
                 # A new id or none is lifted only by a check that hears the saved machine again (another machine gone
@@ -1252,7 +1240,6 @@ class NodeRegistry:
             roles=live.roles,
             gpus=tuple({k: g[k] for k in ("type", "device", "name", "status")} for g in live.gpus),
             cpu_cores=cores,
-            legacy=live.legacy,
             last_seen=live.last_seen,
             checking=live.checking,
             cause=live.probe_cause if state in _CAUSE_STATES else "",
@@ -1273,7 +1260,6 @@ class NodeRegistry:
                     v.version,
                     v.roles,
                     v.gpus,
-                    v.legacy,
                     str(self._nodes[v.id].record.get("path_mappings")),
                 )
                 for v in (self._view(live) for live in self._nodes.values())
@@ -1496,9 +1482,8 @@ class NodeRegistry:
         # Tasks report the refused key as it reaches each of their polls; checking again would only be refused again.
         recheck = number <= live.reported_at_check and outcome.state != STATE_KEY_REFUSED
         live.next_check = 0.0 if recheck else now + delay
-        if outcome.info is not None or outcome.legacy:
+        if outcome.info is not None or outcome.roles:
             live.info = outcome.info
-            live.legacy = outcome.legacy
             live.version = outcome.version
             live.roles = outcome.roles
             live.gpus = _gpus_in(outcome.info)
@@ -1614,9 +1599,9 @@ class NodeRegistry:
     def _read_info(self, record: dict, info: dict) -> _Outcome:
         from ..markers.publishers.plex_remote import (
             AGENT_PROTOCOL_NODE_UID,
-            MIN_AGENT_VERSION,
             agent_older_than,
             agent_too_old,
+            too_old_reason,
         )
 
         name = str(record.get("name") or "The node")
@@ -1689,8 +1674,7 @@ class NodeRegistry:
         if protocol.ROLE_PLEX_DB in roles and agent_version and agent_too_old(agent_version):
             return _Outcome(
                 STATE_UPDATE_NEEDED,
-                f"{name}'s Plex database role is version {agent_version}; this app needs {MIN_AGENT_VERSION} or "
-                "newer. Update the node.",
+                too_old_reason(f"{name}'s Plex database role", agent_version),
                 **outcome,
             )
         agent_protocols = agent.get("protocols") if isinstance(agent, dict) else None
@@ -1713,19 +1697,19 @@ class NodeRegistry:
         return _Outcome(STATE_READY, **outcome)
 
     def _probe_legacy(self, record: dict) -> _Outcome:
-        """A node that doesn't know ``/v1/info``: an old Plex helper keeps working as a Plex database node, unless an id
-        was saved for the node (``no_id_reason``)."""
-        from ..markers.publishers.plex_remote import AGENT_CONNECTED, AGENT_REJECTED
+        """A node that doesn't know ``/v1/info``: an old Plex helper, too old to be given work, or not a node."""
+        from ..markers.publishers.plex_remote import (
+            AGENT_CONNECTED,
+            AGENT_INCOMPATIBLE,
+            AGENT_REJECTED,
+            too_old_reason,
+        )
 
         name = str(record.get("name") or "The node")
         state, version = self._legacy_ping(str(record.get("url") or ""), str(record.get("key") or ""))
-        legacy: dict[str, Any] = {"legacy": True, "version": version, "roles": (protocol.ROLE_PLEX_DB,), "info": None}
-        if state == AGENT_CONNECTED:
-            if record.get("node_uid"):
-                # A node that gave an id answered here before: every Plex database request names it, which this
-                # release refuses, so it reads as needing an update rather than ready.
-                return _Outcome(STATE_UPDATE_NEEDED, no_id_reason(record.get("name")), **legacy)
-            return _Outcome(STATE_READY, **legacy)
+        legacy: dict[str, Any] = {"version": version, "roles": (protocol.ROLE_PLEX_DB,)}
+        if state in (AGENT_CONNECTED, AGENT_INCOMPATIBLE):
+            return _Outcome(STATE_UPDATE_NEEDED, too_old_reason(f"{name}'s Plex database role", version), **legacy)
         if state == AGENT_REJECTED:
             return _Outcome(STATE_KEY_REFUSED, f"{name} refused the key. Set the same key on both sides.", **legacy)
         return _Outcome(

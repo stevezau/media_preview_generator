@@ -485,7 +485,7 @@ server, the loudness measurements Plex reports for its audio tracks, and whether
   already wrote: they stay until the server detects its own again, or a job replaces them.
 - **Remove Plex's markers** (one entry per Plex server showing markers it made itself, named after the server)
   deletes those markers from Plex's database and reads the file again. Markers this app sent stay. It needs Plex database writes confirmed on **Servers** and
-  a Plex database node on version 1.2.3 or newer when Plex runs on another machine. Plex may detect its own again the next
+  a [Plex database node](remote-nodes.md) when Plex runs on another machine. Plex may detect its own again the next
   time it analyses the file.
 - **Clear what this app found** forgets everything this app found for the file, locked and adjusted markers included, and reads
   it again as a job. Servers keep their current markers until that job finishes.
@@ -1495,9 +1495,9 @@ macOS and the app runs in Docker Desktop (see [Plex on another machine](#plex-on
    gets nothing until you type its key again on its Settings tab.
 
 For Intro & Credits, the node writes one item's marker rows into Plex's library database. A compatible node also supports
-[chapter thumbnails](#plex-chapter-thumbnails), updating only existing chapter image references. A Plex database node on
-1.2.2 or newer also writes [loudness](plex-loudness-normalization.md) and runs Library Health's database counts, and one on
-1.3.0 or newer also writes [voice activity](plex-subtitle-auto-sync.md). It refuses a database that isn't on a local disk of
+[chapter thumbnails](#plex-chapter-thumbnails), updating only existing chapter image references. It also writes
+[loudness](plex-loudness-normalization.md) and [voice activity](plex-subtitle-auto-sync.md), and runs Library Health's
+database counts. The app needs the node on version 1.3.0 or newer. It refuses a database that isn't on a local disk of
 its own machine, a database schema it doesn't know, and a Plex with no marker list yet, with the same messages a
 same-machine setup gives. While the node isn't answering, markers wait in this app and the next Intro & Credits job sends
 them. Setup Health shows a row for it (see [Setup Health](guides/previews-readiness.md#intro-credits)).

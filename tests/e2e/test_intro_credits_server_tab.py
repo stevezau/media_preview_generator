@@ -462,7 +462,7 @@ class TestPlexTab:
             server,
             _status(server, "ready", "Written into this Plex server's database", _plex_ready_details()),
         )
-        nodes = {"nodes": [{"id": "node-pc", "name": "gaming-pc", "roles": ["plex_db"], "legacy": False}]}
+        nodes = {"nodes": [{"id": "node-pc", "name": "gaming-pc", "roles": ["plex_db"]}]}
         authed_page.route("**/api/nodes", lambda route: _fulfill_json(route, nodes))
         _open_tab(authed_page, app_url, server)
 

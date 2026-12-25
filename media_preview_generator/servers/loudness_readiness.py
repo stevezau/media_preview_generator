@@ -6,9 +6,7 @@ from typing import Any, cast
 
 from loguru import logger
 
-from ..loudness.guard import LOUDNESS_AGENT_VERSION
-from ..markers.publishers.plex_db import NODE_FOR_PMS
-from ..version_check import parse_version
+from ..markers.publishers.plex_remote import MIN_AGENT_VERSION
 from .base import NATIVE_MODES, MediaServer, ServerConfig
 from .plex_native_job_row import (
     PlexNativeJob,
@@ -20,7 +18,6 @@ from .plex_native_job_row import (
 from .plex_scheduled_jobs import PLEX_JOBS_BY_KEY
 
 # The one node version to ask for: it meets loudness's own minimum and every per-Plex-release one.
-LOUDNESS_NODE_VERSION = max((LOUDNESS_AGENT_VERSION, *NODE_FOR_PMS.values()), key=parse_version)
 
 # Plex's own server-wide "Analyze audio tracks for loudness": one setting for every library, music included.
 PLEX_LOUDNESS_PREF = PLEX_JOBS_BY_KEY["loudness"].server_pref
@@ -114,7 +111,7 @@ def loudness_readiness_section(
             "Loudness measurements can be stored" if ready else "Loudness measurements cannot be stored",
             "Checks Plex's database and server identity without changing them.",
             "<p>Loudness requires Plex's config folder mounted locally on the same machine, or a Plex database node "
-            f"(version {LOUDNESS_NODE_VERSION} or newer) beside a Plex on another machine. The database must match the "
+            f"(version {MIN_AGENT_VERSION} or newer) beside a Plex on another machine. The database must match the "
             "connected server and supported Plex version.</p>"
             "<p>Intro &amp; Credits can stay off.</p>",
             ready,
