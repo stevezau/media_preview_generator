@@ -14,6 +14,7 @@ from media_preview_generator.markers.publishers.base import Capability, Capabili
 from ..markers.test_plex_detection_route import JELLYFIN, _plex, conn, seed  # noqa: F401 - fixtures
 
 URL = "/api/servers/plex-1/plex-loudness-analysis"
+LIB_URL = "/api/servers/plex-1/plex-loudness-library-analysis"
 _REAL_CAPABILITY = guard.loudness_capability
 
 
@@ -31,21 +32,25 @@ def _loudness_plex(enabled: bool = True) -> dict:
     return {**_plex(enabled=False), "loudness": {"enabled": enabled, "library_ids": None}}
 
 
-def test_needs_authentication(app, seed, conn):  # noqa: F811
+@pytest.mark.parametrize("url", [URL, LIB_URL], ids=["server", "library"])
+def test_needs_authentication(app, seed, conn, live_off, url):
     seed(_loudness_plex())
-    assert app.test_client().post(URL).status_code == 401
+    assert app.test_client().post(url, json={"library_ids": ["1"]}).status_code == 401
     conn.query.assert_not_called()
+    live_off.set_library_loudness_analysis_off.assert_not_called()
 
 
-def test_no_cpu_capacity_refuses_native_disable(client, seed, conn):
+@pytest.mark.parametrize("url", [URL, LIB_URL], ids=["server", "library"])
+def test_no_cpu_capacity_refuses_native_disable(client, seed, conn, live_off, url):
     from media_preview_generator.web.settings_manager import get_settings_manager
 
     seed(_loudness_plex())
     get_settings_manager().update_worker_groups([])
-    response = client.post(URL)
+    response = client.post(url, json={"library_ids": ["1"]})
     assert response.status_code == 409
     assert "CPU worker group" in response.get_json()["error"]
     conn.query.assert_not_called()
+    live_off.set_library_loudness_analysis_off.assert_not_called()
 
 
 def test_cpu_hours_fully_blocked_by_global_quiet_hours_refuse_native_disable(client, seed, conn):
@@ -67,7 +72,7 @@ def test_cpu_hours_fully_blocked_by_global_quiet_hours_refuse_native_disable(cli
 @pytest.mark.parametrize(
     "library_ids", [None, ["1"], ["1", "2"]], ids=["default-libraries", "partial-selection", "all-video"]
 )
-def test_sets_only_the_loudness_pref_to_never(client, seed, conn, library_ids, ready_writer):  # noqa: F811
+def test_sets_only_the_loudness_pref_to_never(client, seed, conn, library_ids, ready_writer):
     seed({**_loudness_plex(), "loudness": {"enabled": True, "library_ids": library_ids}})
     resp = client.post(URL)
     assert resp.get_json() == {"ok": True, "error": ""}
@@ -88,14 +93,14 @@ def test_sets_only_the_loudness_pref_to_never(client, seed, conn, library_ids, r
     ],
     ids=["not-plex", "disabled-server", "loudness-off", "unknown-server"],
 )
-def test_refuses_a_server_the_row_could_not_show_for(client, seed, conn, server, url, status, error):  # noqa: F811
+def test_refuses_a_server_the_row_could_not_show_for(client, seed, conn, server, url, status, error):
     seed(server)
     resp = client.post(url)
     assert resp.status_code == status and error in resp.get_json()["error"]
     conn.query.assert_not_called()
 
 
-def test_plexs_refusal_is_reported_not_raised(client, seed, conn):  # noqa: F811
+def test_plexs_refusal_is_reported_not_raised(client, seed, conn):
     seed(_loudness_plex())
     conn.query.side_effect = RuntimeError("(401) unauthorized")
     assert client.post(URL).get_json() == {"ok": False, "error": "(401) unauthorized"}
@@ -168,9 +173,6 @@ def test_plex_error_masks_credentials_in_response_and_log(client, seed, conn):
     conn.query.assert_called_once_with("/:/prefs?LoudnessAnalysisBehavior=never", method=conn._session.put)
 
 
-LIB_URL = "/api/servers/plex-1/plex-loudness-library-analysis"
-
-
 @pytest.fixture
 def live_off(monkeypatch):
     from media_preview_generator.web.routes import api_servers
@@ -181,7 +183,7 @@ def live_off(monkeypatch):
     return live
 
 
-def test_library_off_turns_off_the_chosen_libraries(client, seed, live_off):  # noqa: F811
+def test_library_off_turns_off_the_chosen_libraries(client, seed, live_off):
     seed(_loudness_plex())
     resp = client.post(LIB_URL, json={"library_ids": ["1"]})
     assert resp.get_json() == {"ok": True, "error": ""}
@@ -189,27 +191,27 @@ def test_library_off_turns_off_the_chosen_libraries(client, seed, live_off):  # 
 
 
 @pytest.mark.parametrize("body", [{}, {"library_ids": []}, {"library_ids": "1"}, {"library_ids": [1]}])
-def test_library_off_needs_a_nonempty_list_of_ids(client, seed, live_off, body):  # noqa: F811
+def test_library_off_needs_a_nonempty_list_of_ids(client, seed, live_off, body):
     seed(_loudness_plex())
     assert client.post(LIB_URL, json=body).status_code == 400
     live_off.set_library_loudness_analysis_off.assert_not_called()
 
 
-def test_library_off_refuses_ids_outside_the_selection(client, seed, live_off):  # noqa: F811
+def test_library_off_refuses_ids_outside_the_selection(client, seed, live_off):
     seed({**_loudness_plex(), "loudness": {"enabled": True, "library_ids": ["1"]}})
     resp = client.post(LIB_URL, json={"library_ids": ["1", "2"]})
     assert resp.status_code == 400
     live_off.set_library_loudness_analysis_off.assert_not_called()
 
 
-def test_library_off_refuses_when_loudness_is_off(client, seed, live_off):  # noqa: F811
+def test_library_off_refuses_when_loudness_is_off(client, seed, live_off):
     seed(_loudness_plex(enabled=False))
     resp = client.post(LIB_URL, json={"library_ids": ["1"]})
     assert resp.status_code == 400 and "Loudness is off" in resp.get_json()["error"]
     live_off.set_library_loudness_analysis_off.assert_not_called()
 
 
-def test_library_off_reports_plexs_refusal(client, seed, live_off):  # noqa: F811
+def test_library_off_reports_plexs_refusal(client, seed, live_off):
     seed(_loudness_plex())
     live_off.set_library_loudness_analysis_off.return_value = "Filmer: (401) unauthorized"
     assert client.post(LIB_URL, json={"library_ids": ["1"]}).get_json() == {
@@ -218,7 +220,7 @@ def test_library_off_reports_plexs_refusal(client, seed, live_off):  # noqa: F81
     }
 
 
-def test_library_off_needs_a_ready_writer(client, seed, live_off, ready_writer):  # noqa: F811
+def test_library_off_needs_a_ready_writer(client, seed, live_off, ready_writer):
     seed(_loudness_plex())
     ready_writer.return_value = CapabilityReport(next(c for c in Capability if c is not Capability.READY), "Not ready")
     assert client.post(LIB_URL, json={"library_ids": ["1"]}).status_code == 409
@@ -234,7 +236,7 @@ def test_library_off_needs_a_ready_writer(client, seed, live_off, ready_writer):
     ],
     ids=["emby", "jellyfin", "unknown-id"],
 )
-def test_library_off_refuses_non_plex_and_unknown_servers(client, seed, live_off, server, url, status):  # noqa: F811
+def test_library_off_refuses_non_plex_and_unknown_servers(client, seed, live_off, server, url, status):
     seed(server)
     assert client.post(url, json={"library_ids": ["1"]}).status_code == status
     live_off.set_library_loudness_analysis_off.assert_not_called()

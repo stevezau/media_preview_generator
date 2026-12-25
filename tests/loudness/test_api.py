@@ -13,15 +13,8 @@ CONFIRMED = {"plex": {"db_write_confirmed_at": "2026-09-29T00:00:00+00:00"}}
 SHARED_FLASK_APP = "signed_in"
 
 
-@pytest.mark.parametrize(
-    "counts,expected",
-    [
-        ({"loudness_waiting": 2, "loudness_not_in_library": 1, "loudness_written": 4}, 3),
-        ({"loudness_up_to_date": 2, "loudness_written": 1}, 0),
-        ({"failed": 2}, 0),
-    ],
-)
-def test_loudness_attempts_explain_pending_plex_and_retry_now_targets_its_child(client, counts, expected):
+def _retry_chain():
+    """A loudness retry chain: its head job and the pending child waiting to run."""
     from media_preview_generator.web.jobs import get_job_manager
 
     jm = get_job_manager()
@@ -30,6 +23,19 @@ def test_loudness_attempts_explain_pending_plex_and_retry_now_targets_its_child(
         kind="loudness",
         config={"is_retry": True, "parent_job_id": head.id, "retry_attempt": 1, "server_id": "plex-1"},
     )
+    return jm, head, child
+
+
+@pytest.mark.parametrize(
+    "counts,expected",
+    [
+        ({"loudness_waiting": 2, "loudness_not_in_library": 1, "loudness_written": 4}, 3),
+        ({"loudness_up_to_date": 2, "loudness_written": 1}, 0),
+        ({"failed": 2}, 0),
+    ],
+)
+def test_loudness_attempts_explain_pending_plex(client, counts, expected):
+    jm, head, child = _retry_chain()
     jm.set_publishers(
         child.id,
         [{"server_id": "plex-1", "server_name": "Home Plex", "server_type": "plex", "counts": counts}],
@@ -42,7 +48,13 @@ def test_loudness_attempts_explain_pending_plex_and_retry_now_targets_its_child(
         if expected
         else []
     )
+
+
+def test_retry_now_keeps_the_loudness_childs_config(client):
+    _jm, head, child = _retry_chain()
+
     response = client.post(f"/api/jobs/{head.id}/retry-now", headers=api_headers())
+
     assert response.status_code == 200
     assert response.get_json()["retry_job_id"] == child.id
     assert child.config == {

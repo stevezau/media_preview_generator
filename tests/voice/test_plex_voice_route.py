@@ -42,13 +42,13 @@ def live(monkeypatch):
     return server
 
 
-def test_needs_authentication(app, seed, conn):  # noqa: F811
+def test_needs_authentication(app, seed, conn):
     seed(_voice_plex())
     assert app.test_client().post(URL).status_code == 401
     assert app.test_client().post(LIB_URL, json={"library_ids": ["1"]}).status_code == 401
 
 
-def test_sets_only_the_voice_pref_to_never(client, seed, conn, ready_writer):  # noqa: F811
+def test_sets_only_the_voice_pref_to_never(client, seed, conn, ready_writer):
     seed(_voice_plex())
     assert client.post(URL).get_json() == {"ok": True, "error": ""}
     conn.query.assert_called_once_with("/:/prefs?GenerateVADBehavior=never", method=conn._session.put)
@@ -56,7 +56,7 @@ def test_sets_only_the_voice_pref_to_never(client, seed, conn, ready_writer):  #
     assert live_server.id == cfg.id == "plex-1"
 
 
-def test_never_reports_plexs_refusal(client, seed, conn):  # noqa: F811
+def test_never_reports_plexs_refusal(client, seed, conn):
     seed(_voice_plex())
     conn.query.side_effect = RuntimeError("(401) unauthorized")
     assert client.post(URL).get_json() == {"ok": False, "error": "(401) unauthorized"}
@@ -72,13 +72,13 @@ def test_never_reports_plexs_refusal(client, seed, conn):  # noqa: F811
     ],
     ids=["not-plex", "disabled-server", "voice-off", "unknown-server"],
 )
-def test_never_refuses_a_server_the_row_could_not_show_for(client, seed, conn, server, url, status):  # noqa: F811
+def test_never_refuses_a_server_the_row_could_not_show_for(client, seed, conn, server, url, status):
     seed(server)
     assert client.post(url).status_code == status
     conn.query.assert_not_called()
 
 
-def test_never_needs_a_chosen_library(client, seed, conn, ready_writer):  # noqa: F811
+def test_never_needs_a_chosen_library(client, seed, conn, ready_writer):
     seed(_voice_plex(library_ids=[]))
     response = client.post(URL)
     assert response.status_code == 409
@@ -86,7 +86,7 @@ def test_never_needs_a_chosen_library(client, seed, conn, ready_writer):  # noqa
     conn.query.assert_not_called()
 
 
-def test_never_needs_cpu_capacity(client, seed, conn):  # noqa: F811
+def test_never_needs_cpu_capacity(client, seed, conn):
     from media_preview_generator.web.settings_manager import get_settings_manager
 
     seed(_voice_plex())
@@ -98,7 +98,7 @@ def test_never_needs_cpu_capacity(client, seed, conn):  # noqa: F811
 
 
 @pytest.mark.parametrize("state", [state for state in Capability if state is not Capability.READY])
-def test_never_needs_a_ready_writer(client, seed, conn, ready_writer, state):  # noqa: F811
+def test_never_needs_a_ready_writer(client, seed, conn, ready_writer, state):
     seed(_voice_plex())
     ready_writer.return_value = CapabilityReport(state, "Writer is unavailable now")
     response = client.post(URL)
@@ -107,7 +107,7 @@ def test_never_needs_a_ready_writer(client, seed, conn, ready_writer, state):  #
     conn.query.assert_not_called()
 
 
-def test_never_probe_failure_does_not_leak_details(client, seed, conn, ready_writer):  # noqa: F811
+def test_never_probe_failure_does_not_leak_details(client, seed, conn, ready_writer):
     seed(_voice_plex())
     ready_writer.side_effect = RuntimeError("?X-Plex-Token=private")
     response = client.post(URL)
@@ -118,33 +118,33 @@ def test_never_probe_failure_does_not_leak_details(client, seed, conn, ready_wri
     }
 
 
-def test_library_off_turns_off_the_chosen_libraries(client, seed, live):  # noqa: F811
+def test_library_off_turns_off_the_chosen_libraries(client, seed, live):
     seed(_voice_plex())
     assert client.post(LIB_URL, json={"library_ids": ["1"]}).get_json() == {"ok": True, "error": ""}
     live.set_library_voice_activity_off.assert_called_once_with(["1"])
 
 
 @pytest.mark.parametrize("body", [{}, {"library_ids": []}, {"library_ids": "1"}, {"library_ids": [1]}])
-def test_library_off_needs_a_nonempty_list_of_ids(client, seed, live, body):  # noqa: F811
+def test_library_off_needs_a_nonempty_list_of_ids(client, seed, live, body):
     seed(_voice_plex())
     assert client.post(LIB_URL, json=body).status_code == 400
     live.set_library_voice_activity_off.assert_not_called()
 
 
-def test_library_off_refuses_ids_outside_the_selection(client, seed, live):  # noqa: F811
+def test_library_off_refuses_ids_outside_the_selection(client, seed, live):
     seed(_voice_plex(library_ids=["1"]))
     resp = client.post(LIB_URL, json={"library_ids": ["1", "2"]})
     assert resp.status_code == 400
     live.set_library_voice_activity_off.assert_not_called()
 
 
-def test_library_off_refuses_when_voice_is_off(client, seed, live):  # noqa: F811
+def test_library_off_refuses_when_voice_is_off(client, seed, live):
     seed(_voice_plex(enabled=False))
     resp = client.post(LIB_URL, json={"library_ids": ["1"]})
     assert resp.status_code == 400 and "Voice activity is off" in resp.get_json()["error"]
 
 
-def test_library_off_needs_cpu_capacity(client, seed, live):  # noqa: F811
+def test_library_off_needs_cpu_capacity(client, seed, live):
     from media_preview_generator.web.settings_manager import get_settings_manager
 
     seed(_voice_plex())
@@ -153,7 +153,7 @@ def test_library_off_needs_cpu_capacity(client, seed, live):  # noqa: F811
     live.set_library_voice_activity_off.assert_not_called()
 
 
-def test_library_off_reports_plexs_refusal(client, seed, live):  # noqa: F811
+def test_library_off_reports_plexs_refusal(client, seed, live):
     seed(_voice_plex())
     live.set_library_voice_activity_off.return_value = "Filmer: (401) unauthorized"
     assert client.post(LIB_URL, json={"library_ids": ["1"]}).get_json() == {
@@ -162,7 +162,7 @@ def test_library_off_reports_plexs_refusal(client, seed, live):  # noqa: F811
     }
 
 
-def test_library_off_needs_a_ready_writer(client, seed, live, ready_writer):  # noqa: F811
+def test_library_off_needs_a_ready_writer(client, seed, live, ready_writer):
     seed(_voice_plex())
     ready_writer.return_value = CapabilityReport(next(c for c in Capability if c is not Capability.READY), "Not ready")
     assert client.post(LIB_URL, json={"library_ids": ["1"]}).status_code == 409
@@ -170,7 +170,7 @@ def test_library_off_needs_a_ready_writer(client, seed, live, ready_writer):  # 
 
 
 @pytest.mark.parametrize("server", [JELLYFIN, {**JELLYFIN, "type": "emby"}], ids=["jellyfin", "emby"])
-def test_library_off_refuses_non_plex_servers(client, seed, live, server):  # noqa: F811
+def test_library_off_refuses_non_plex_servers(client, seed, live, server):
     seed(server)
     assert client.post(LIB_URL, json={"library_ids": ["1"]}).status_code == 400
     live.set_library_voice_activity_off.assert_not_called()
