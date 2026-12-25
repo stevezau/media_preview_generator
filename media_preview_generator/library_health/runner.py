@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -16,13 +17,21 @@ from . import plex as plex_counter
 from .failures import unreadable_paths
 from .markers_db import MarkersDbError, nothing_found
 from .markers_db import markers_db_path as default_markers_db_path
-from .models import CellState, CheckCancelled, CheckProgress, Feature, LibraryResult, ServerResult
+from .models import (
+    CellState,
+    CheckCancelled,
+    CheckProgress,
+    Feature,
+    LibraryResult,
+    ServerResult,
+    error_reason,
+)
 from .store import HealthStore, default_store
 
 REREAD_INTERVAL_S = 0.5  # Plex analyzes before it answers; the pause leaves it room for everything else
 FILES_PER_JOB = 1000
 # Re-read items whose chapter thumbnails go back per job, so they're missing minutes, not hours.
-RESTORE_EVERY = 200  # the same cap the page uses before it switches to a whole-library job
+RESTORE_EVERY = 200
 # A nightly catch-up only mops up stragglers. A library with more files to do is a fresh install or a newly enabled
 # feature, which belongs to the user's own scan or schedule, not to a job nobody asked for.
 CATCH_UP_MAX_FILES = 500
@@ -179,7 +188,7 @@ class HealthRunner:
             except Exception as exc:
                 logger.exception("Library Health run failed")
                 with self._lock:
-                    self._last_error = f"{type(exc).__name__}: {exc}"
+                    self._last_error = error_reason(f"{type(exc).__name__}: {exc}")
             finally:
                 with self._lock:
                     self._current = None
@@ -218,7 +227,7 @@ class HealthRunner:
         from ..web.builtin_jobs import LIBRARY_HEALTH_ID, load_builtin_jobs
 
         registry = self._registry_factory()
-        self._check_servers(None, reason=reason, registry=registry)
+        self._check_servers(None, registry=registry)
         if (
             reason == "nightly"
             and registry is not None
@@ -270,7 +279,7 @@ class HealthRunner:
         assert self._start_files_job is not None
         self._start_files_job(cfg, list(files), title)
 
-    def _check_servers(self, server_ids: list[str] | None, *, reason: str, registry: ServerRegistry | None) -> None:
+    def _check_servers(self, server_ids: list[str] | None, *, registry: ServerRegistry | None) -> None:
         """Count the given servers (all enabled ones when None) and save what succeeded."""
         if registry is None:
             registry = self._registry_factory()
@@ -331,7 +340,7 @@ class HealthRunner:
             raise
         except Exception as exc:
             logger.exception("Library Health check failed for {}", cfg.name)
-            self._remember_failure(cfg, str(exc) or type(exc).__name__)
+            self._remember_failure(cfg, error_reason(exc) or type(exc).__name__)
 
     def _forget_failure(self, cfg: ServerConfig) -> None:
         with self._lock:
@@ -413,7 +422,7 @@ class HealthRunner:
             self._report(step, index + 1, total)
         logger.info("Asked Plex to re-read {} items ({} failed)", total, failures)
         self._restore_chapters(cfg, unrestored, paths)
-        self._check_servers([cfg.id], reason="after_reread", registry=registry)
+        self._check_servers([cfg.id], registry=registry)
 
     def _restore_chapters(self, cfg: ServerConfig, item_ids: list[str], paths: dict[str, list[str]]) -> None:
         """Re-read drops the chapter thumbnails the app registered, so a preview job registers them again.
@@ -519,10 +528,12 @@ def catch_up_in_progress(cfg: ServerConfig, title: str) -> bool:
     """Whether an earlier catch-up job (named by ``title``) for this server is still queued or running."""
     from ..web.jobs import JobStatus, get_job_manager
 
+    # The whole name as ``start_files_job`` writes it: "TV" must not match the job of a library called "TV: Kids".
+    job_name = re.compile(rf"{re.escape(title)}: [\d,]+ files")
     return any(
         job.server_id == cfg.id
         and job.status in (JobStatus.PENDING, JobStatus.RUNNING)
-        and (job.library_name or "").startswith(f"{title}:")
+        and job_name.fullmatch(job.library_name or "")
         for job in get_job_manager().get_all_jobs()
     )
 
@@ -530,11 +541,14 @@ def catch_up_in_progress(cfg: ServerConfig, title: str) -> bool:
 def nightly_check() -> None:
     """Scheduler entry point; logs instead of raising so APScheduler never sees a failure."""
     try:
-        from ..web.builtin_jobs import load_builtin_jobs
+        from ..web.builtin_jobs import LIBRARY_HEALTH_ID, load_builtin_jobs
 
-        if not load_builtin_jobs()["library_health"]["enabled"]:
+        if not load_builtin_jobs()[LIBRARY_HEALTH_ID]["enabled"]:
             logger.info("Library Health check is switched off")
             return
-        get_runner().start_check("nightly")
+        started, progress = get_runner().start_check("nightly")
+        if not started:
+            running = "a check" if progress.kind == "check" else "a Plex re-read"
+            logger.info("Library Health: skipped the nightly check because {} is still running", running)
     except Exception:
         logger.exception("Nightly library health check could not start")
