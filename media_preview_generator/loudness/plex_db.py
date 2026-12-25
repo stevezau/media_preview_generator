@@ -333,13 +333,17 @@ _STREAM_SELECT = (
 
 
 # Plex's metadata_type of a trailer, featurette or other extra.
+# Plex's metadata_type values.
+PLEX_TYPE_MOVIE = 1
+PLEX_TYPE_EPISODE = 4
+PLEX_TYPE_TRACK = 10
 PLEX_TYPE_EXTRA = 12
-# What Plex calls an item loudness isn't read for, by its metadata_type (1 movie and 4 episode are).
-_NOT_ANALYSED = {10: "music isn't analyzed", PLEX_TYPE_EXTRA: "trailers and other extras aren't analyzed"}
+# What Plex calls an item loudness isn't read for, by its metadata_type.
+_NOT_ANALYSED = {PLEX_TYPE_TRACK: "music isn't analyzed", PLEX_TYPE_EXTRA: "trailers and other extras aren't analyzed"}
 
 
 # Plex's metadata types that get loudness analysis and voice activity: movies and episodes.
-ANALYSED_TYPES = frozenset({1, 4})
+ANALYSED_TYPES = frozenset({PLEX_TYPE_MOVIE, PLEX_TYPE_EPISODE})
 
 
 def _stream_of(row: tuple, *, marked: bool) -> AudioStream:
@@ -521,7 +525,7 @@ def mark_item(
     skipped: frozenset[tuple[str, int, str]] = frozenset(),
 ) -> bool:
     """Mark an item analysed (``ln:loudnessAnalysisVersion`` in its extra_data) once all its audio streams are
-    measured or known undecodable (``skipped``: ``(part hash, stream index, codec)``).
+    measured or known to be one this ffmpeg can't measure (``skipped``: ``(part hash, stream index, codec)``).
 
     All its live parts count, so an item with several versions is marked when the last one is done. Only
     ``extra_data`` is set: Plex's triggers on the table fire on title changes only (``check_schema``).

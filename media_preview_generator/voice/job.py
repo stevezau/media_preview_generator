@@ -37,7 +37,13 @@ from ..job_kinds import JOB_KIND_VOICE, ItemOutcome, KindHandlers
 from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
 from ..loudness.job import loudness_nice_level
-from ..loudness.plex_db import ANALYSED_TYPES, PLEX_TYPE_EXTRA, SourceChangedError, SourceFingerprint
+from ..loudness.plex_db import (
+    ANALYSED_TYPES,
+    PLEX_TYPE_EXTRA,
+    PLEX_TYPE_TRACK,
+    SourceChangedError,
+    SourceFingerprint,
+)
 from ..loudness.settings import library_chosen
 from ..markers.external_ids import is_extra
 from ..markers.job_log import display_name, titled, write_line
@@ -88,7 +94,7 @@ OUTCOME_KEYS = (
 EXTRAS_NOT_ANALYSED = "Extras aren't analyzed for voice activity"
 _NOT_ANALYSED_MESSAGES = {
     PLEX_TYPE_EXTRA: EXTRAS_NOT_ANALYSED,
-    10: "Music isn't analyzed for voice activity",
+    PLEX_TYPE_TRACK: "Music isn't analyzed for voice activity",
 }
 NOT_ANALYSED_FALLBACK = "This kind of item isn't analyzed for voice activity"
 NO_AUDIO = "No audio track"

@@ -311,7 +311,7 @@ def _read_rows(
 
 
 def _loudness_done(part_id: int, part_hash: str, rows: _PlexRows) -> bool:
-    """Every audio stream of the part carries a complete result of this app's analysis or is known undecodable."""
+    """Every audio stream of the part carries a complete result of this app's analysis or is known to be one it can't measure."""
     passing = 0
     for extra in rows.loudness_streams.get(part_id, ()):
         try:
@@ -319,7 +319,7 @@ def _loudness_done(part_id: int, part_hash: str, rows: _PlexRows) -> bool:
                 passing += 1
         except PublishError:
             continue
-    # >=: a stream recorded undecodable could later gain loudness data.
+    # >=: a stream recorded as unmeasurable could later gain loudness data.
     return passing + rows.undecodable.get(part_hash, 0) >= rows.audio_counts[part_id]
 
 
