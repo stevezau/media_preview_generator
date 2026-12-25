@@ -29,10 +29,9 @@ from unittest.mock import patch
 
 import pytest
 
-# tests/test_preview_retry_deadline.py imports ``app`` and ``_reset_singletons`` from this file. It sits outside this
-# folder, so neither may depend on a fixture of the journeys conftest.
+# tests/test_preview_retry_deadline.py imports ``app`` from this file. It sits outside this folder, so ``app`` may not
+# depend on a fixture of the journeys conftest.
 from .conftest import build_journey_app, make_plex_config_folder
-from .conftest import reset_web_singletons as _reset_singletons  # noqa: F401
 from .waiting import wait_for
 
 pytestmark = pytest.mark.journey
