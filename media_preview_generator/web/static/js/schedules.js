@@ -312,11 +312,9 @@ function _scheduleQuietHoursOverlap(schedule) {
 }
 window._scheduleQuietHoursOverlap = _scheduleQuietHoursOverlap;
 
-// Render a recovery banner above the schedules table when the backend
-// failed to load schedules.json. Pre-fix the user saw an empty list
-// with no indication their schedules existed but were unreadable
-// (typical cause: file owned root:root after host-side `chown` /
-// upgrade; container runs as abc:abc per linuxserver.io PUID/PGID).
+// Render a recovery banner above the schedules table when the backend failed to load schedules.json, so an empty
+// list is never shown without saying that the saved schedules couldn't be read (typical cause: the file is owned by
+// root after a host-side copy, while the container runs as PUID/PGID).
 //
 // The banner offers a one-click recovery from the newest .bak file, plus
 // a fallback explanation of the manual `chown` recovery path.
@@ -389,10 +387,6 @@ async function recoverSchedulesFromBackup() {
     }
     const count = result.restored_count || 0;
     showToast('Schedules restored', `Restored ${count} ${count === 1 ? 'schedule' : 'schedules'} from ${result.backup_path}.`, 'success');
-    // The file is restored even where the container may not change its owner; say how to fix that on the host.
-    if (result.chown && result.chown.ok === false) {
-        showToast('Schedules restored', result.chown.hint || "Couldn't set the file's owner.", 'warning');
-    }
     await loadSchedules();
 }
 window.recoverSchedulesFromBackup = recoverSchedulesFromBackup;
