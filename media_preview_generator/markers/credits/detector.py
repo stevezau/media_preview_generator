@@ -1,6 +1,6 @@
 """The credit text detector: keyframes of the tail → rule J → one frame a second just before its start (and around its
-end when a scene follows the roll) → one credits candidate from ``credits_text``. The pipeline registers it as a local
-detector that runs on a worker whenever it decodes (:func:`credits_text_needs_worker`).
+end when a scene follows the roll) → one credits candidate per section from ``credits_text``. The pipeline
+registers it as a local detector that runs on a worker whenever it decodes (:func:`credits_text_needs_worker`).
 
 The rows the result carries are the ones that were decoded. Rule J reads the chosen run without the text that sits in
 one place right across the story (``rule_j.overlay_boxes``), and the 1 fps refine and end rows the same way -- which is
@@ -14,7 +14,6 @@ import dataclasses
 import functools
 import math
 import os
-import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
@@ -46,93 +45,50 @@ from ..probe import AudioStream, ProbeError, ProbeStalledError, audio_streams, f
 from ..progress import WorkerProgress
 from ..speed import online_time_scale
 from . import cards, credit_words, final_scene, frames, rule_j
+from .cards import RETRY_SCALE
 from .textdet_helper import TextDetCancelledError, TextDetShuttingDownError, TextDetUnavailableError, get_textdet_pool
 
 if TYPE_CHECKING:
     from ..pipeline import DetectorAnswer, LocalDetectorSpec, PipelineContext
     from ..store import FileRecord
 
-# Stored with every answer. Bump it when rule J, the tail lengths, the frame format or the model change: stored answers
-# of another version are asked again, even for decided types. What the current rules do that older ones didn't:
-# - rule J reads where a frame's text is, so text fixed in one place across the story (a channel or score bug, a
-#   ticker, a burnt-in timecode) doesn't count as text inside the credit run, and a roll the 24 s join split is put
-#   back together from the band its text keeps to;
-# - every decode path scales frames the same way (the whole decoded frame, downloaded from the GPU when it was decoded
-#   there, to 320x180 by the nearest pixel, ``frames._scale_filter``), because each vendor's own scaler blurred text a
-#   few pixels tall differently; a tail with no answer at 320x180 is read again at 640x360 (``RETRY_SCALE``);
-# - at 640x360 a keyframe is read whole when it holds text only that frame boxes, and a roll starts on dense text or
-#   the text it runs into without a break (``rule_j.start_on_dense_text``);
-# - the 1 fps refine walks back over a roll's first cards that read one or two boxes on a lit frame, in the roll's
-#   band, and never starts from a caption cut off from the coarse start (``rule_j.refine_start``); a file with a
-#   credits chapter is read against it (``rule_j.chapter_moves_to``, ``decide.chapter_hint``);
-# - the anchor keeps a card on black that only black separates from the next card (``rule_j._anchored``), and a 1 fps
-#   walk that reaches its window's floor reads one 24 s join further back (``rule_j.refine_reaches_floor``);
-# - the card the start lands on is read, and a start on prose cards on black (an epilogue's sentences) moves on to the
-#   first card after them that isn't prose (``cards``, :func:`_past_prose`, :func:`chapter_origin`);
-# - a run whose story carries text on most keyframes and that holds more than one join of text-free lit keyframes is
-#   the story's captions, not a roll (``rule_j.captions_all_through``).
-# Reading on before the tail step by step while the run still starts too close to the first row read is not a version:
-# no answer that was found moves. A "nothing found" stored before it is asked again once instead, and only where a
-# step after the first can be read (:func:`credits_text_due`).
-# Version 10 answers with every credits section, not only the roll (:func:`_sections`): the part of the tail before the
-# roll is read at ``SECTION_FPS``, stretches of text split by scenes (``rule_j.stretches``) are read for credit words
-# (``credit_words``), and each stretch a role over a name, or two credit cards, proves is a section starting at its
-# first credit card. Every file whose answer is not locked is read once more at version 10, whoever decided it.
-# Version 11 joins sections whose gap reads as more credits (:func:`_bridged`: small or faint credits the 320x180 decode
-# misses) and reads a card of mostly names as a credit card (``cards.ROLL_NAME_LINES``); every file is read once more.
-# Version 12 reads the end of each episode of a file holding several (:func:`decide.episode_parts`). It also covers
-# the reader changes made at version 11 without a bump: credit cards in more languages and between bullets, a roll
-# followed past where the 320x180 decode lost it, a start at the file's own title card. Every file is read once more.
-# Version 13 reads a long double episode's edges every 2 s, and keeps a roll found only as a short run at the file's
-# end only where its words prove credits; every file is read once more.
-# Version 14 counts names listed between commas, in lower case, and parts beside actors in capitals, matches a role
-# read without its spaces or with a small kana read full size, and walks every section's start back over the cards
-# that open it; every file is read once more.
-# Version 15 starts an episode's last credits after the scene its first names are shown over, while people still talk or
-# the place from before the names goes on (:func:`_without_scenes`).
-# Version 16 leaves an episode's credits out where people talk behind the names until they end, or where the text is
-# the story's own (:func:`_prove_roll`, :func:`_all_in_latin_letters`), and no longer takes a dark scene for black
-# cards.
-# Version 17 no longer takes a night scene for black cards either when all of it lies just above black.
+# Stored with every answer. Bump it when a change to how credits are read can move an answer (rule J, the tail lengths,
+# the frame format, the models, which sections are found). A bump reads no file again by itself: older answers are kept
+# until the user redoes older results or forces a run.
 CREDITS_TEXT_VERSION = 17
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic and CREDITS_TEXT_VERSION + window seconds * this
-# for a window the user chose; a version bump reads every file again. The smallest window
-# (300 s) gives 300,000 plus the version, so a chosen window's version never equals Automatic's, and another window's
-# answer is asked again.
+# for a window the user chose. The smallest window (300 s) gives 300,000 plus the version, so a chosen window's version
+# never equals Automatic's, and another window's answer is asked again.
 _WINDOW_VERSION_STEP = 1000
 # Stored with every answer as what it was based on (``detector_runs``). An answer without it was read when the look-back
 # stopped after one step (:func:`credits_text_due`).
 LOOK_BACK_BASIS = "steps back to the earliest kept start"
 # The first step before the tail keeps the one decode's time limit it always had, counted from its start, and every
-# later step gets what is left of it, so a reading's worst case stays what it was (a file with no answer at 320x180
-# has two readings, :func:`find_credits`). Every later step that would start past
-# it, or runs past it, is a timeout like any decode's: the file is asked again the next day. Time paused
-# (:class:`..freeze.Freeze`) doesn't count, as it doesn't for one decode's own limit.
+# later step gets what is left of it, so a reading's worst case stays what it was (a file with no answer at 320x180 has
+# two readings, :func:`find_credits`). Every later step that would start past it, or runs past it, is a timeout like any
+# decode's: the file is asked again the next day. Time paused (:class:`..freeze.Freeze`) doesn't count, as it doesn't
+# for one decode's own limit.
 LOOK_BACK_TIMEOUT_S = frames.DECODE_TIMEOUT_S
-# A tail whose 320x180 frames give no answer is read once more at this many times the size, 640x360. Small credit
-# cards can box nothing at 320x180 ("PRODUCER / DIRECTOR", "COLORIST" read as 4-11 boxes a frame at 640x360, none at
-# 320x180), and the roll is then no run at all, or story captions become the last run and are refused. So
-# does the rest of the file after a 320x180 answer that ends in a scene (a roll invisible at 320x180 may follow it);
-# an answer that runs to the end of the file is never read again and stays exactly as it was.
-RETRY_SCALE = 2
 # An episode whose tail gave no roll is read again around the online sources' credits start
-# (:func:`_read_at_online_start`): from this long before it (30 s of story for rule J, the 10 s agreement tolerance,
-# 5 s of slack) to this long after it (enough of the roll for a run), at this many frames a second.
-ONLINE_READ_BEFORE_S = 45.0
+# (:func:`_read_at_online_start`): from this long before it (the story rule J needs before a run, the agreement
+# tolerance and some slack) to this long after it (enough of the roll for a run), at this many frames a second.
+ONLINE_READ_SLACK_S = 5.0
+ONLINE_READ_BEFORE_S = rule_j.STORY_BEFORE_RUN_S + CREDITS_START_TOLERANCE_MS / 1000.0 + ONLINE_READ_SLACK_S
 ONLINE_READ_AFTER_S = 80.0
 ONLINE_READ_FPS = 2
-# ... where a box more than this many pixels tall (in 320x180 pixels) is not the small text that reading is for, and
-# is dropped unless the 320x180 reading boxed it too (a keyframe's logo or title, text either way): small text makes
-# boxes 4-11 px tall there (2,054 of the 2,084 boxes only the larger frame found on 18 real rolls; 20 more are 12-15
-# px), while at 640x360 the model also boxes dark footage -- blobs up to the frame's height -- which on a dark frame
-# (one box makes a credit frame) join into runs. Measured on the files the larger reading answered: 11 px loses a real
-# roll, 19 px lets a making-of's blobs back in as a run 336 s before its credits, 15 px has neither.
+# In the 640x360 reading (``cards.RETRY_SCALE``) a box more than this many pixels tall (in 320x180 pixels) is not the
+# small text that reading is for, and is dropped unless the 320x180 reading boxed it too (a keyframe's logo or title,
+# text either way): small text makes boxes 4-11 px tall there (2,054 of the 2,084 boxes only the larger frame found on
+# 18 real rolls; 20 more are 12-15 px), while at 640x360 the model also boxes dark footage -- blobs up to the frame's
+# height -- which on a dark frame (one box makes a credit frame) join into runs. Measured on the files the larger
+# reading answered: 11 px loses a real roll, 19 px lets a making-of's blobs back in as a run 336 s before its credits,
+# 15 px has neither.
 SMALL_TEXT_MAX_HEIGHT_PX = 15
 # ... and whose roll starts on a frame this dense (``rule_j.start_on_dense_text``): a dark credit frame, or a lit one
 # with this many boxes, twice the 3 a lit credit frame needs. Swept at 4, 5, 6 and 8 over a set of real rolls: 4 and 5
 # leave a start on court footage whose small print boxes four and five a frame, 68 s early; 6 and 8 give every file the
 # same verdict, but 8 starts one 241 s later.
-DENSE_BOXES = rule_j.RULE_J.dense * RETRY_SCALE
+DENSE_BOXES = 6
 # A scene (lit frames without text) of this many seconds splits one credits section from the next (a mid-credits
 # scene); a shorter one is a cut inside the same cards. Dev-tuned.
 SCENE_MIN_S = 12.0
@@ -168,7 +124,7 @@ ROLL_LEAD_S = 5.0
 # The frames between two sections are read every this many seconds, at most BRIDGE_MAX_READS of them (gaps longer than
 # that stay): the 320x180 decode that split them misses small or faint credits (a roll beside bloopers, names over a
 # textured background), which the larger read sees. A mid-credits scene shows no text on a read, so it stays a gap.
-BRIDGE_STEP_S = 12.0
+BRIDGE_STEP_S = SCENE_MIN_S  # no longer than it, or a scene that splits two sections falls between reads
 BRIDGE_MAX_READS = 24
 # How far back a credits section's start looks for the cards that open it (:func:`_from_cards_before`): 12 s.
 TITLE_BEFORE_STEP_S = 1.5
@@ -195,13 +151,11 @@ SERVER_START_HALVINGS = 3
 # A part of a server's section starting this close to the end of one of the answer's sections goes on from it: it joins
 # it when most of its frames read as credit cards, proven or not.
 JOIN_GAP_S = 1.0
-# Plex reads the last tenth of a file for credits; Automatic never reads less than that on a long file.
-TAIL_FRACTION = 0.10
 SERVER_SECTIONS_TIMEOUT_S = 60.0
 # How far past the credits start the end of a scene under the names is looked for, and the time limit of that step.
-FINAL_SCENE_MAX_S = 300.0
 FINAL_SCENE_TIMEOUT_S = 120.0
 READING_SERVER_SECTIONS_PHASE = "Checking the server's credits sections…"
+READING_EPISODE_ENDS_PHASE = "Checking where each episode ends…"
 READING_PHASE = "Reading the credits…"
 READING_SECTIONS_PHASE = "Finding the credits sections…"
 REFINING_PHASE = "Refining the credits start…"
@@ -218,6 +172,9 @@ ONLINE_READING_PHASE = "Reading the credits at the time online sources give…"
 # A file whose decode timed out isn't decoded again for this long unless it changes or the run is forced.
 TIMEOUT_RETRY = timedelta(days=1)
 _GIVES_UP = "credits_text_gives_up"
+# Failures of a later step that are the whole file's, as the main reading's are: the worker's CPU rerun, a mount that
+# stalled and a text detector that can't answer. A step that keeps its answer on a failed read raises these.
+_FILES_OWN_FAILURES = (frames.GpuDecodeError, frames.ReadStalledError, TextDetUnavailableError)
 # Why a file's credit text can't be read when its tail gave no frame on the CPU because its video stops before the tail
 # (a download or copy cut short: 105 MB of a 42-minute remux). Kept as the file's detector
 # failure: it isn't read again until it changes (a new download) or a forced re-detect (:func:`_gives_up`).
@@ -228,12 +185,58 @@ CHECK_GAVE_UP = "reading it to check the decided credits ran out of time; read a
 
 
 @dataclass(frozen=True)
+class ReadKind:
+    """How a stretch handed to the reader to check (:func:`_proven_server_sections`) is read and proven.
+
+    Attributes:
+        step_s: It is read about this often.
+        max_reads: And at most this many times.
+        needs_role: Only a card holding a role can prove it.
+        ends_at_last_card: It ends a step past its last card; nothing else says where it ends.
+        phase: The worker row's step text while it is read.
+        name: What the job log calls it.
+        flags_unread: Left unread, the result is flagged ``server_sections_unread``.
+    """
+
+    step_s: float
+    max_reads: int
+    needs_role: bool
+    ends_at_last_card: bool
+    phase: str
+    name: str
+    flags_unread: bool
+
+
+SERVER_SECTION = ReadKind(
+    step_s=SERVER_SECTION_STEP_S,
+    max_reads=SERVER_SECTION_MAX_READS,
+    needs_role=False,
+    ends_at_last_card=False,
+    phase=READING_SERVER_SECTIONS_PHASE,
+    name="the server's credits sections",
+    flags_unread=True,
+)
+# The end of an episode in a file holding several. A staff card holds a role, while signs mid-story read as cards and as
+# billing; and no server says where its cards end.
+EPISODE_EDGE = ReadKind(
+    step_s=EDGE_STEP_S,
+    max_reads=EDGE_MAX_READS,
+    needs_role=True,
+    ends_at_last_card=True,
+    phase=READING_EPISODE_ENDS_PHASE,
+    name="the episode endings",
+    flags_unread=False,
+)
+
+
+@dataclass(frozen=True)
 class CreditsTextResult:
     """What one file's ending gave.
 
     Attributes:
-        start_s: The credits start, or None when the tail holds no credit run or its text is on screen all through the
-            tail (``rule_j.text_all_through``).
+        start_s: The credits start, or None for no credits: no credit run in the tail, text on screen all through it
+            (``rule_j.text_all_through``) or a captioned story (``rule_j.no_roll``), or a roll left out as story
+            (:func:`_sections`, :func:`_without_scenes`).
         end_s: Where the skip ends, or None: it runs to the end of the file.
         key_rows: The tail's keyframe rows, each ``(pts, box count, luma, boxes)``.
         fine_rows: The 1 fps rows before the coarse start (empty without an answer).
@@ -243,11 +246,12 @@ class CreditsTextResult:
             reading ``key_rows`` back has to be handed these rather than gather them again: on the branch that reads
             the steps before the tail, ``key_rows`` is the joined rows, and a roll that began before the tail is
             exactly the shape that must not be read as its own overlay.
-        scale: The frames the answer was read at, in multiples of 320x180: 1, or ``RETRY_SCALE`` when the larger
-            reading answered (the 320x180 one had no answer, or its answer ended in a scene and the rest of the file
-            held a roll: ``key_rows`` before that end are then the 320x180 reading's). The boxes are in 320x180 pixels
-            either way. At ``RETRY_SCALE`` every row decoded at that size is as decoded less the boxes too tall for
-            small text (:func:`_small_text`), and ``key_rows`` still holds the text the 320x180 reading had boxed.
+        scale: The frames the answer was read at, in multiples of 320x180: 1, or ``RETRY_SCALE`` when the larger reading
+            answered (the 320x180 one had no answer, or its answer ended in a scene or came from a short run at the
+            file's end and the larger reading found a roll: ``key_rows`` before that end are then the 320x180
+            reading's). The boxes are in 320x180 pixels either way. At ``RETRY_SCALE`` every row decoded at that size is
+            as decoded less the boxes too tall for small text (:func:`_small_text`), and ``key_rows`` still holds the
+            text the 320x180 reading had boxed.
         run_rows: At ``RETRY_SCALE``, the keyframe rows rule J found the runs on: ``key_rows`` without the text the
             320x180 reading had already boxed (:func:`_not_seen`; after a 320x180 answer's end, a keyframe that also
             holds text only the larger frame boxes keeps all of its text), which can't be gathered again from
@@ -263,7 +267,8 @@ class CreditsTextResult:
         scene_start_s: Where the names of the section holding the roll began when they were shown over a scene and its
             start moved to the scene's end (:func:`_without_scenes`); None when it didn't move.
         story_start_s: Where a section that went began, because people talk behind its names until they end
-            (:func:`_without_scenes`): a credits chapter on it is story too (:func:`_chapter_over_story`). None for none.
+            (:func:`_without_scenes`): a credits chapter on it is story too (:func:`_chapter_over_story`). None for
+            none.
         story_end_s: Where that section ended.
     """
 
@@ -360,14 +365,16 @@ def find_credits(
     has the rest of the file, from that end, read again at 640x360 the same way, the keyframes before it being the
     320x180 reading's (all of their text seen). The roll whose names only the larger frame boxes is then the last run,
     after the scene: at 320x180 verdict and epilogue cards, or a card mid-episode, were the last run and answered 20 s
-    to 6 min early (Accused (2020): 26 of 47 answers). After the end, a keyframe holding any text only the larger
-    frame boxes is read whole: a roll the 320x180 reading half boxed there -- its cards boxed as blocks, a frame short
-    of a 15 s run -- is made of that text too (I Survived a Serial Killer S01E04: without it, the roll kept too few boxes
-    for a run and story captions stayed the answer, 92 s early), while a card it boxed whole (an epilogue card on
-    black) is still seen text. The larger reading's roll starts on dense text (``rule_j.start_on_dense_text``, in
-    either case). The larger reading's answer is kept only when it starts at or
-    after that end (its keyframes before it are all seen text, but its start's 1 fps walk can reach back past it); an
-    answer that runs to the end of the file has nowhere after it for a roll to be, and is not read again.
+    to 6 min early (Accused (2020): 26 of 47 answers). After the end, a keyframe holding any text only the larger frame
+    boxes is read whole: a roll the 320x180 reading half boxed there -- its cards boxed as blocks, a frame short of a 15
+    s run -- is made of that text too (I Survived a Serial Killer S01E04: without it, the roll kept too few boxes for a
+    run and story captions stayed the answer, 92 s early), while a card it boxed whole (an epilogue card on black) is
+    still seen text. The larger reading's roll starts on dense text (``rule_j.start_on_dense_text``, in either case).
+    The larger reading's answer is kept only when it starts at or after that end (its keyframes before it are all seen
+    text, but its start's 1 fps walk can reach back past it). An answer that runs to the end of the file has nowhere
+    after it for a roll to be, and is not read again, unless it came from only a short run at the file's end
+    (``rule_j.short_end_run_only``): that may be a card after a roll the 320x180 reading missed, so the whole tail is
+    read at the larger size and that reading's answer is kept when it has one.
 
     A GPU failure, a cancel or the app stopping in either reading is the file's, and so is a timeout of the larger
     reading of a tail without an answer (it waits a day, as a 320x180 timeout does). A larger reading that times out
@@ -444,7 +451,7 @@ def find_credits(
               "duration_s": duration_ms / 1000.0}  # fmt: skip
     tail_start = frames.tail_start_s(
         duration_ms,
-        tail_s=tail_length_s(is_episode=is_episode, duration_ms=duration_ms) if tail_s is None else tail_s,
+        tail_s=frames.tail_length_s(is_episode=is_episode, duration_ms=duration_ms) if tail_s is None else tail_s,
     )
     read = functools.partial(_read_credits, path, duration_ms=duration_ms, tail_start=tail_start, decode=decode,
                              thinning=thinning, earliest_start_s=earliest_start_s, show=show)  # fmt: skip
@@ -476,13 +483,11 @@ def find_credits(
 
     def check(found: CreditsTextResult) -> CreditsTextResult:
         checked = sections_of(found, server_sections_s=server_sections_s)
-        # Each edge has a time limit of its own, and one running out leaves the servers' sections read.
+        # Each edge has a time limit of its own.
         for edge in edges_s:
-            unread = checked.server_sections_unread
             reads = min(EDGE_MAX_READS, (edge[1] - edge[0]) / EDGE_STEP_S)
             limit_s = max(SERVER_SECTIONS_TIMEOUT_S, reads * EDGE_READ_S)
-            read_edge = sections_of(checked, server_sections_s=[edge], timeout_s=limit_s)
-            checked = dataclasses.replace(read_edge, server_sections_unread=unread)
+            checked = sections_of(checked, server_sections_s=[edge], timeout_s=limit_s, kind=EPISODE_EDGE)
         return checked
 
     # Right before its credits, a show's logo card is the ending's as much as a film's title card is.
@@ -510,7 +515,7 @@ def find_credits(
         found = _sections(path, found, decode=decode, read_text=read_text, show=show, tail_start_s=tail_start,
                           earliest_start_s=earliest_start_s, picture_end=picture_end,
                           is_episode=is_episode)  # fmt: skip
-    except (frames.GpuDecodeError, frames.ReadStalledError, TextDetUnavailableError):
+    except _FILES_OWN_FAILURES:
         # The worker's CPU rerun, a mount that stalled and a reader that can't answer are the file's, as in the main
         # read: the sections are asked again, not stored as missing.
         raise
@@ -520,6 +525,80 @@ def find_credits(
         logger.warning("Kept the credits of {} without sections: reading them failed: {}", os.path.basename(path), exc)
         return _without_scenes(path, found, decode=decode, show=show, picture_end=picture_end) if is_episode else found
     return finish(found)
+
+
+class _StepReader:
+    """The words on single frames, for one step of the reading with a time limit of its own.
+
+    The limit is left out of the clock while paused, and every card read and decode of the step shares it.
+    """
+
+    def __init__(
+        self,
+        path: str,
+        *,
+        decode: dict[str, Any],
+        read_text: Callable[[np.ndarray], list[list[str]]],
+        show: Callable[[str], None],
+        phase: str,
+        step: str,
+        limit_s: float,
+        blank_where_no_frame: bool = False,
+    ) -> None:
+        """Start the step's clock.
+
+        Args:
+            path: The media file.
+            decode: :func:`find_credits`' decode arguments.
+            read_text: The words on luma planes.
+            show: Shows the step on the worker row.
+            phase: The step text shown before each read.
+            step: What the timeout message says ran out of time ("finding the credits sections").
+            limit_s: The step's time limit.
+            blank_where_no_frame: A frame the GPU gives none at (past the last frame) reads as no text, so one seek
+                past the end can't send the whole file to the CPU (:func:`_past_prose` reruns it there on purpose).
+        """
+        self._path = path
+        self._name = os.path.basename(path)
+        self._reading = _reading_args(decode)
+        self._read_text = read_text
+        self._show = show
+        self._phase = phase
+        self._step = step
+        self._limit_s = limit_s
+        self._blank_where_no_frame = blank_where_no_frame
+        self._freeze = Freeze.of(decode["pause_check"])
+        self._deadline = self._freeze.clock() + limit_s
+
+    def time_left(self) -> float:
+        """What is left of the step's time limit.
+
+        Raises:
+            frames.DecodeTimeoutError: None is.
+        """
+        left_s = self._deadline - self._freeze.clock()
+        if left_s <= 0:
+            raise frames.DecodeTimeoutError(f"{self._step} of {self._name} ran past {self._limit_s:g} s")
+        return left_s
+
+    def read(self, at_s: float) -> list[str]:
+        """The words on the frame at ``at_s``.
+
+        Raises:
+            frames.DecodeTimeoutError: The step's time ran out before or during the read.
+            frames.FrameDecodeError, TextDetUnavailableError, ...: As :func:`frames.read_text_at`.
+        """
+        left_s = self.time_left()
+        self._show(self._phase)
+        try:
+            lines = frames.read_text_at(self._path, at_s=at_s, scale=cards.READ_SCALE, read_text=self._read_text,
+                                        timeout_s=left_s, **self._reading)  # fmt: skip
+        except frames.GpuReadNothingError:
+            if not self._blank_where_no_frame:
+                raise
+            lines = []
+        logger.debug("{}: the frame at {:.1f} s reads {}", self._name, at_s, lines)
+        return lines
 
 
 def _read_on(
@@ -535,29 +614,19 @@ def _read_on(
     """``found`` with its sections going on while the frames after them read as credit cards (:func:`_extended`), once
     the servers' sections have joined them: a server's section the answer's own runs into keeps its end. Its start then
     takes in the cards that open it right before it (:func:`_from_cards_before`). The reads share
-    ``SECTIONS_TIMEOUT_S``; a read that fails the way the sections' reading may keeps ``found`` as it was."""
+    ``SECTIONS_TIMEOUT_S``; a read that fails the way the sections' reading may keeps ``found`` as it was. A GPU that
+    gives no frame at a read (past the last frame) reads no text there."""
     if not found.sections:
         return found
-    reading = _reading_args(decode)
-    freeze = Freeze.of(decode["pause_check"])
-    deadline = freeze.clock() + SECTIONS_TIMEOUT_S
     name = os.path.basename(path)
-
-    def read(at_s: float) -> list[str]:
-        left_s = deadline - freeze.clock()
-        if left_s <= 0:
-            raise frames.DecodeTimeoutError(f"reading on past the credits sections of {name} ran past "
-                                            f"{SECTIONS_TIMEOUT_S:g} s")  # fmt: skip
-        show(READING_SECTIONS_PHASE)
-        lines = frames.read_text_at(path, at_s=at_s, scale=cards.READ_SCALE, read_text=read_text, timeout_s=left_s,
-                                    **reading)  # fmt: skip
-        logger.debug("{}: the frame at {:.1f} s reads {}", name, at_s, lines)
-        return lines
+    read = _StepReader(path, decode=decode, read_text=read_text, show=show, phase=READING_SECTIONS_PHASE,
+                       step="reading on past the credits sections", limit_s=SECTIONS_TIMEOUT_S,
+                       blank_where_no_frame=True).read  # fmt: skip
 
     try:
         sections = _from_cards_before(_extended(list(found.sections), read, picture_end=picture_end, name=name),
                                       read, titles)  # fmt: skip
-    except (frames.GpuDecodeError, frames.ReadStalledError, TextDetUnavailableError):
+    except _FILES_OWN_FAILURES:
         raise
     except frames.FrameDecodeError as exc:
         logger.warning("Kept the credits sections of {} without reading on past them: {}", name, exc)
@@ -678,15 +747,15 @@ def _scene_under(
     to there for people talking (``final_scene.is_spoken``). With little talk, the seconds before the names tell whether
     the scene playing there goes on (``final_scene.carries_on``) and the text under it whether the names are captions on
     it (``final_scene.shows_pages``), but only when credits are left after it: at the end of a file that also fits a
-    documentary's closing montage. Credits that open on cards, and names over a backdrop or a montage with music, hold no
-    scene.
+    documentary's closing montage. Credits that open on cards, and names over a backdrop or a montage with music, hold
+    no scene.
     """
-    length_s = min(FINAL_SCENE_MAX_S, end_s - start_s)
+    length_s = min(final_scene.LOOKED_AT_S, end_s - start_s)
     if length_s < final_scene.MIN_SCENE_S:
         return None
     show(CHECKING_SCENE_PHASE)
 
-    def seconds(start_s: float, length_s: float) -> tuple[list[bool], list[final_scene.Look]]:
+    def seconds(from_s: float, for_s: float) -> tuple[list[bool], list[final_scene.Look]]:
         planes: list[np.ndarray] = []
         looks: list[final_scene.Look] = []
 
@@ -695,7 +764,7 @@ def _scene_under(
             looks.extend(final_scene.look(frame) for frame in shown)
             return [() for _ in shown]
 
-        frames.decode_rows(path, **{**decode, "detect_boxes": see}, start_s=start_s, length_s=length_s,
+        frames.decode_rows(path, **{**decode, "detect_boxes": see}, start_s=from_s, length_s=for_s,
                            keyframes_only=False, skip_non_ref=True, fps=1, with_colour=True,
                            timeout_s=max(1.0, time_left()))  # fmt: skip
         return final_scene.shows_cards(planes), looks
@@ -718,7 +787,8 @@ def _scene_under(
     _, before = seconds(start_s - before_s, before_s - final_scene.BEFORE_GAP_S)
     if not final_scene.carries_on(before, looks[:scene_s]):
         return None
-    # At the size the credits were found at: the smaller one boxes no small names, and pages of them would pass for none.
+    # At the size the credits were found at: the smaller one boxes no small names, and pages of them would pass for
+    # none.
     rows = frames.decode_rows(path, **decode, start_s=start_s, length_s=float(scene_s), keyframes_only=False,
                               skip_non_ref=True, fps=1, scale=found.scale, timeout_s=max(1.0, time_left()))  # fmt: skip
     rows = rows if found.scale == 1 else _small_text(rows, {})
@@ -776,11 +846,10 @@ def _from_cards_before(
     sections: list[Section], read: Callable[[float], list[str]], titles: frozenset[str]
 ) -> list[Section]:
     """``sections`` with each (mid-credits and after-credits ones too) starting at the cards that open it when they show
-    right before it, with only frames
-    without words between: the file's own title card (Sons of Anarchy: its logo, black, then the cast) or a card that
-    opens credits (:func:`_opens_credits`: "WRITTEN & DIRECTED BY", a cast heading). Read every ``TITLE_BEFORE_STEP_S``
-    back for ``TITLE_BEFORE_READS`` reads, after the section before it, stopping at a frame with other words; the
-    earliest such frame is the start."""
+    right before it, with only frames without words between: the file's own title card (Sons of Anarchy: its logo,
+    black, then the cast) or a card that opens credits (:func:`_opens_credits`: "WRITTEN & DIRECTED BY", a cast
+    heading). Read every ``TITLE_BEFORE_STEP_S`` back for ``TITLE_BEFORE_READS`` reads, after the section before it,
+    stopping at a frame with other words; the earliest such frame is the start."""
     walked: list[Section] = []
     for section in sections:
         floor_s = max((s.end_s for s in sections if s.end_s is not None and s.end_s <= section.start_s), default=0.0)
@@ -799,10 +868,10 @@ def _from_cards_before(
 
 
 def _opens_credits(lines: list[str]) -> bool:
-    """Whether a card is one credits open with: a role over a name, a role read as "... by" ("WRITTEN & DIRECTED BY
-    MIKE MILLS", "WRITTEN BY" over a name too faint to read), a staff card in Japanese, Chinese or Korean
-    (:func:`credit_words.cjk_staff_card`), billing, characters beside their actors, or a roll of names. A role word alone ("DIRECTOR") is a door's sign as
-    often."""
+    """Whether a card is one credits open with: a role over a name, a role read as "... by" ("WRITTEN & DIRECTED BY MIKE
+    MILLS", "WRITTEN BY" over a name too faint to read), a staff card in Japanese, Chinese or Korean
+    (:func:`credit_words.cjk_staff_card`), billing, characters beside their actors, or a roll of names. A role word
+    alone ("DIRECTOR") is a door's sign as often."""
     if _is_story(lines):
         return False
     roles = credit_words.roles_in(lines)
@@ -828,22 +897,24 @@ def _with_server_sections(
     titles: frozenset[str] = frozenset(),
     edges_s: Sequence[tuple[float, float]] = (),
     timeout_s: float = SERVER_SECTIONS_TIMEOUT_S,
+    kind: ReadKind = SERVER_SECTION,
 ) -> CreditsTextResult:
-    """``found`` with the servers' credits sections its words prove (:func:`_proven_server_sections`). A read that fails
-    the way the sections' reading may (a file no decoder reads) leaves ``found`` as it was, flagged
-    ``server_sections_unread``; a GPU failure, a stalled read or a missing text detector is raised as everywhere else."""
+    """``found`` with the servers' credits sections, or the episode ends, its words prove
+    (:func:`_proven_server_sections`). A read that fails the way the sections' reading may (a file no decoder reads)
+    leaves ``found`` as it was (the servers' sections flagged ``server_sections_unread``); a GPU failure, a stalled read
+    or a missing text detector is raised as everywhere else."""
     if not server_sections_s:
         return found
     try:
         return _proven_server_sections(path, found, server_sections_s, decode=decode, read_text=read_text, show=show,
                                        earliest_start_s=earliest_start_s, titles=titles, edges_s=edges_s,
-                                       timeout_s=timeout_s)  # fmt: skip
-    except (frames.GpuDecodeError, frames.ReadStalledError, TextDetUnavailableError):
+                                       timeout_s=timeout_s, kind=kind)  # fmt: skip
+    except _FILES_OWN_FAILURES:
         raise
     except frames.FrameDecodeError as exc:
-        logger.warning("Kept the credits of {} without the server's sections: reading them failed: {}",
-                       os.path.basename(path), exc)  # fmt: skip
-        return dataclasses.replace(found, server_sections_unread=True)
+        logger.warning("Kept the credits of {} without {}: reading them failed: {}", os.path.basename(path), kind.name,
+                       exc)  # fmt: skip
+        return dataclasses.replace(found, server_sections_unread=True) if kind.flags_unread else found
 
 
 def _proven_server_sections(
@@ -858,6 +929,7 @@ def _proven_server_sections(
     titles: frozenset[str] = frozenset(),
     edges_s: Sequence[tuple[float, float]] = (),
     timeout_s: float = SERVER_SECTIONS_TIMEOUT_S,
+    kind: ReadKind = SERVER_SECTION,
 ) -> CreditsTextResult:
     """Add the parts of the servers' credits sections that the answer's sections don't cover and whose words prove
     them credits.
@@ -869,16 +941,17 @@ def _proven_server_sections(
     first role, billing or cast-list card (:func:`_first_card_s`) to a step past its last card
     (:func:`_last_card_end_s`), or to the server's end when it runs into an answer section. A part going on from an
     answer section joins it when most of its frames are credit cards (a cast list of names beside characters holds no
-    role). A part nothing proves keeps only the file's own title card (:func:`_title_card`). An episode's edge in
-    ``edges_s`` is read every ``EDGE_STEP_S`` (at most ``EDGE_MAX_READS`` frames) before the earliest start too, and
-    ends a step past its last card. Every read shares ``timeout_s``; running past it keeps what was
-    proven and flags the result ``server_sections_unread``. With no roll, the proven sections are the answer, its start
-    the first's.
+    role). A part nothing proves keeps only the file's own title card (:func:`_title_card`). The end of an episode
+    (``kind`` ``EPISODE_EDGE``) is read every ``EDGE_STEP_S`` (at most ``EDGE_MAX_READS`` frames), needs a card holding
+    a role, and ends a step past its last card. Every read shares ``timeout_s``; running past it keeps what was
+    proven, and for the servers' sections flags the result ``server_sections_unread``. With no roll, the proven sections
+    are the answer, its start the first's.
 
     Args:
         path: The media file.
         found: The answer, with or without a start.
-        server_sections_s: The servers' credits sections, in seconds (end None: the file's end).
+        server_sections_s: The stretches to check, in seconds (end None: the file's end): the servers' credits sections,
+            or one episode's end.
         decode: :func:`find_credits`' decode arguments.
         read_text: The words on luma planes.
         show: Shows the step on the worker row.
@@ -888,49 +961,28 @@ def _proven_server_sections(
         titles: A film's own title, as its file name and its server's original-language title give it
             (:func:`credit_words.title_keys`, :func:`credit_words.title_keys_of`); empty for an episode.
         timeout_s: The time limit every read shares.
+        kind: What the stretches are, and so how they are read and proven.
 
     Returns:
         ``found``, with the proven sections among its sections.
     """
     duration_s = decode["duration_s"]
     sections = list(found.sections) or ([Section(found.start_s, found.end_s)] if found.start_s is not None else [])
-    reading = _reading_args(decode)
-    freeze = Freeze.of(decode["pause_check"])
-    deadline = freeze.clock() + timeout_s
     name = os.path.basename(path)
-
-    @functools.cache
-    def read(at_s: float) -> list[str]:
-        left_s = deadline - freeze.clock()
-        if left_s <= 0:
-            raise frames.DecodeTimeoutError(f"checking the server's credits sections of {name} ran past "
-                                            f"{timeout_s:g} s")  # fmt: skip
-        show(READING_SERVER_SECTIONS_PHASE)
-        try:
-            lines = frames.read_text_at(path, at_s=at_s, scale=cards.READ_SCALE, read_text=read_text,
-                                        timeout_s=left_s, **reading)  # fmt: skip
-        except frames.GpuReadNothingError:
-            # No frame at that moment (a server's section running past the last frame): taken as no text, by design,
-            # so one seek past the end can't send the whole file to the CPU (``_past_prose`` reruns it there). A GPU
-            # giving no frames on every seek proves nothing here, and the roll it read stands.
-            lines = []
-        logger.debug("{}: the server's section frame at {:.1f} s reads {}", name, at_s, lines)
-        return lines
+    reader = _StepReader(path, decode=decode, read_text=read_text, show=show, phase=kind.phase,
+                         step=f"checking {kind.name}", limit_s=timeout_s, blank_where_no_frame=True)  # fmt: skip
+    read = functools.cache(reader.read)
 
     added: list[Section] = []
     try:
         for start_s, end_s in server_sections_s:
-            is_edge = (start_s, end_s) in edges_s
             stop_s = duration_s if end_s is None else min(end_s, duration_s)
             if earliest_start_s is not None and not any(lo <= start_s <= hi for lo, hi in edges_s):
                 start_s = max(start_s, earliest_start_s)
             for piece_s, piece_stop_s in _uncovered(start_s, stop_s, [*sections, *added]):
                 if piece_stop_s - piece_s < SERVER_PART_MIN_S:
                     continue
-                reads = int(min(SERVER_SECTION_MAX_READS,
-                                max(SERVER_SECTION_READS, (piece_stop_s - piece_s) // SERVER_SECTION_STEP_S)))  # fmt: skip
-                if is_edge:
-                    reads = min(EDGE_MAX_READS, max(SERVER_SECTION_READS, int((piece_stop_s - piece_s) // EDGE_STEP_S)))
+                reads = min(kind.max_reads, max(SERVER_SECTION_READS, int((piece_stop_s - piece_s) // kind.step_s)))
                 step_s = (piece_stop_s - piece_s) / (reads + 1)
                 picks = [piece_s + step_s * (k + 1) for k in range(reads)]
                 piece_end_s = None if end_s is None and piece_stop_s >= stop_s else piece_stop_s
@@ -940,9 +992,7 @@ def _proven_server_sections(
                 # A part going on from the answer's section needs only to look like its cards (a cast list of names
                 # beside characters holds no role); one standing alone needs the words' proof, or two cards of
                 # characters beside their actors.
-                # An edge is proven only by a card holding a role: a staff card holds one, and signs mid-story read as
-                # cards and as billing.
-                if is_edge and proof.first_credit_s is None:
+                if kind.needs_role and proof.first_credit_s is None:
                     continue
                 if not (
                     proof.proven
@@ -959,9 +1009,8 @@ def _proven_server_sections(
                     card_s = piece_s if _is_card(read(picks[0])) else _first_card_s(piece_s, picks, read, _is_card)
                 else:
                     card_s = _first_card_s(piece_s, picks, read, _starts_section)
-                if is_edge:
-                    # An edge is no server's section: nothing but its cards says where it ends, and with no card
-                    # read in it nothing does.
+                if kind.ends_at_last_card:
+                    # With no card read in it, nothing says where it ends.
                     cards_at = [at_s for at_s in picks if _is_card(read(at_s))]
                     if not cards_at:
                         continue
@@ -970,12 +1019,13 @@ def _proven_server_sections(
                     piece_end_s = _last_card_end_s(piece_end_s, picks, step_s, read)
                 added.append(Section(card_s, piece_end_s, proof.words))
     except frames.DecodeTimeoutError as exc:
-        logger.warning("Checked only part of the server's credits sections of {}: {}", name, exc)
-        found = dataclasses.replace(found, server_sections_unread=True)
+        logger.warning("Checked only part of {} of {}: {}", kind.name, name, exc)
+        if kind.flags_unread:
+            found = dataclasses.replace(found, server_sections_unread=True)
     if not added:
         return found
     merged = _joined(_kept([*sections, *added]), added)
-    logger.debug("{}: credits sections with the server's {}", name, [(s.start_s, s.end_s, s.words) for s in merged])
+    logger.debug("{}: credits sections with {} {}", name, kind.name, [(s.start_s, s.end_s, s.words) for s in merged])
     if found.start_s is None:
         return dataclasses.replace(found, start_s=merged[0].start_s, end_s=merged[0].end_s, sections=tuple(merged))
     return dataclasses.replace(found, sections=tuple(merged))
@@ -1096,8 +1146,8 @@ def _first_card_s(
 ) -> float:
     """Where a proven server section's first credit card shows: a server starts a section at its first text, which may
     be a title card, a dedication or the story's last caption. Between the server's start and the first pick holding a
-    card that can start one (:func:`_starts_section`), the frame halfway is read ``SERVER_START_HALVINGS`` times, keeping the earlier half while
-    it holds one."""
+    card that can start one (:func:`_starts_section`), the frame halfway is read ``SERVER_START_HALVINGS`` times,
+    keeping the earlier half while it holds one."""
     first = next((i for i, at_s in enumerate(picks) if starts(read(at_s))), len(picks) - 1)
     before_s, card_s = (start_s if first == 0 else picks[first - 1]), picks[first]
     for _ in range(SERVER_START_HALVINGS):
@@ -1329,14 +1379,14 @@ def _read_credits(
     black_reads = scale == 1
     coarse = rule_j.coarse_start(new_text(key_rows), without=rule_rows, black_reads=black_reads)
     # Everything that reads the *runs* rather than one run's frames reads the rows the runs were found on:
-    # opens_on_the_run and joined_before both find the runs again, and they have to find the run coarse came from. The tail's overlays carry over to the
-    # joined rows and are not gathered again from them: a roll that began before the tail is exactly the shape that
-    # must not be read as its own overlay. A real bug excludes itself from the tail's own overlays on this branch --
-    # opens_on_the_run only says yes when every row before the run *in decode order* is dark, and a dark row a bug is
-    # boxed on is a credit frame, which dark frames then merge into the run. What is left is a shape nothing measured
-    # has: four or more keyframes emitted after the whole chosen run yet timestamped before its earliest frame, since
-    # overlay_boxes takes its story by time while that check reads decode order (the reordering measured on the 80 is
-    # 10-21 s, and this branch's story is under 30 s all told).
+    # opens_on_the_run and joined_before both find the runs again, and they have to find the run coarse came from. The
+    # tail's overlays carry over to the joined rows and are not gathered again from them: a roll that began before the
+    # tail is exactly the shape that must not be read as its own overlay. A real bug excludes itself from the tail's own
+    # overlays on this branch -- opens_on_the_run only says yes when every row before the run *in decode order* is dark,
+    # and a dark row a bug is boxed on is a credit frame, which dark frames then merge into the run. What is left is a
+    # shape nothing measured has: four or more keyframes emitted after the whole chosen run yet timestamped before its
+    # earliest frame, since overlay_boxes takes its story by time while that check reads decode order (the reordering
+    # measured on the 80 is 10-21 s, and this branch's story is under 30 s all told).
     if coarse is not None and tail_start > 0 and rule_j.opens_on_the_run(new_text(key_rows), coarse):
         deadline = freeze.clock() + LOOK_BACK_TIMEOUT_S
         # The first step reads what it always has, even where the whole of it lies before the earliest start the
@@ -1361,7 +1411,7 @@ def _read_credits(
                 break
             read_from, before_start = before_start, next_start
             before_rows = _step_rows(keyframes, before_start, read_from, deadline, cancel_check, os.path.basename(path),
-                                     clock=freeze.clock)  # fmt: skip
+                                     now=freeze.clock)  # fmt: skip
             # The run crossed the tail's edge at the first step, so a later step is kept whatever it holds: more of the
             # roll moves the start back, and story is what the start needs before it.
             joined = rule_j.rows_before(before_rows, key_rows)
@@ -1369,25 +1419,14 @@ def _read_credits(
     if coarse is not None and scale > 1:
         shown = rule_j.without_overlays(key_rows, overlays)
         coarse = rule_j.start_on_dense_text(rule_rows, coarse, run_rows, shown, dense_boxes=DENSE_BOXES)
-    if coarse is None or rule_j.text_all_through(key_rows, coarse) or _captions(key_rows, rule_rows, coarse, overlays):
+    if coarse is None or rule_j.no_roll(key_rows, rule_rows, coarse, overlays):
         return CreditsTextResult(None, None, tuple(key_rows), (), (), overlays, scale, run_rows)
     show(REFINING_PHASE)
-    # max() can't bind while text_all_through holds an answered run 30 s past its first row; it keeps -ss non-negative.
-    fine_start = max(0.0, coarse.pts_s - rule_j.REFINE_BEFORE_S)
-    fine_length = coarse.pts_s + rule_j.REFINE_AFTER_S - fine_start
-    fine_rows = decode_rows(start_s=fine_start, length_s=fine_length, keyframes_only=False, fps=1)
-    own_fine = rule_j.without_overlays(fine_rows, overlays)
-    start_s = rule_j.refine_start(rule_rows, coarse, own_fine)
-    if fine_start > 0 and rule_j.refine_reaches_floor(rule_rows, coarse, own_fine):
-        # The walk over the roll's own frames ran to the window's first second: read once more, one 24 s join further
-        # back, the most rule J's coarse start can sit after the roll's first frame (rule_j.refine_reaches_floor).
-        more_start = max(0.0, fine_start - rule_j.RULE_J.gap_s)
-        first_s = min(row[0] for row in fine_rows)
-        more = decode_rows(start_s=more_start, length_s=fine_start - more_start, keyframes_only=False, fps=1)
-        fine_rows = [*(row for row in more if row[0] < first_s), *fine_rows]
-        start_s = rule_j.refine_start(
-            rule_rows, coarse, rule_j.without_overlays(fine_rows, overlays), before_s=coarse.pts_s - more_start
-        )
+
+    def read_1fps(start_s: float, length_s: float) -> list[rule_j.Row]:
+        return decode_rows(start_s=start_s, length_s=length_s, keyframes_only=False, fps=1)
+
+    start_s, fine_rows = rule_j.refined_start(rule_rows, coarse, overlays, read_1fps)
     duration_s = duration_ms / 1000.0 if window_end_s is not None else picture_end_s(key_rows, duration_ms / 1000.0)
     last_keyframe = rule_j.coarse_end_s(rule_rows, coarse)
     # A reading that stops at ``window_end_s`` saw a scene after the roll only when one fits before it: past it the
@@ -1441,8 +1480,7 @@ def _past_prose(
     if text_at_start is None or text_at_start[2] >= rule_j.RULE_J.dark:
         return found
     name = os.path.basename(path)
-    reading = {key: decode[key] for key in ("ffmpeg", "gpu", "gpu_device_path", "cancel_check", "start_time_s",
-                                            "download_format", "pause_check", "ffmpeg_threads", "progress_callback")}  # fmt: skip
+    reading = _reading_args(decode)
 
     def one_fps(start_s: float, end_s: float, scale: int = 1) -> list[rule_j.Row]:
         return frames.decode_rows(path, **decode, start_s=start_s, length_s=end_s - start_s, keyframes_only=False,
@@ -1557,8 +1595,9 @@ def _prove(times: Sequence[float], read: Callable[[float], list[str]], reads: in
     """Read a stretch's frames in time order until it is proven a credits section, or every pick is read.
 
     A role word or two name lines are not proof (a documentary's lower third holds both): a stretch is proven by one
-    card with a role line over a name line, or by ``SECTION_CREDIT_CARDS`` different cards holding a role. Cards of
-    names alone prove nothing: signs, tickers and scoreboards read as names.
+    card with a role line over a name line, by ``SECTION_CREDIT_CARDS`` different cards holding a role, or by two
+    billing cards naming different people. Other cards of names alone prove nothing: signs, tickers and scoreboards
+    read as names.
     """
     first_credit: float | None = None
     roles: list[str] = []
@@ -1660,7 +1699,8 @@ def _sections(
     text, split by scenes of ``SCENE_MIN_S`` (``rule_j.stretches``), are each read for words (:func:`_prove`), at most
     ``SECTION_MAX_STRETCHES`` of them, the ones nearest the roll's. A stretch is a section when the words prove it
     (:func:`_prove`). The stretch holding the roll is a section whatever it reads, so nothing the roll found is lost,
-    except in an episode's story: text of its own (:func:`_prove_roll`), text that proves nothing when the reader can
+    except a short run at the file's end (``rule_j.short_end_run_only``) whose words don't prove it, and in an
+    episode's story: text of its own (:func:`_prove_roll`), text that proves nothing when the reader can
     read the show's language (:func:`_all_in_latin_letters`), and a stretch in doubt with proven credits after it. The
     last section the words prove then stands in for it.
     Its start moves earlier only to an earlier credit card of the same stretch, and never over prose the start was moved
@@ -1696,16 +1736,11 @@ def _sections(
     name = os.path.basename(path)
     duration_s = decode["duration_s"] if picture_end is None else picture_end
     scale = found.scale
-    freeze = Freeze.of(decode["pause_check"])
-    deadline = freeze.clock() + SECTIONS_TIMEOUT_S
+    # Every read here is of a frame that was decoded, so a GPU giving none there is the GPU's failure and is raised.
+    reader = _StepReader(path, decode=decode, read_text=read_text, show=show, phase=READING_SECTIONS_PHASE,
+                         step="finding the credits sections", limit_s=SECTIONS_TIMEOUT_S)  # fmt: skip
+    read, time_left = reader.read, reader.time_left
     show(READING_SECTIONS_PHASE)
-
-    def time_left() -> float:
-        """What is left of the sections' one time limit, or a timeout when none is."""
-        left_s = deadline - freeze.clock()
-        if left_s <= 0:
-            raise frames.DecodeTimeoutError(f"finding the credits sections of {name} ran past {SECTIONS_TIMEOUT_S:g} s")
-        return left_s
 
     def shown(rows: Sequence[rule_j.Row]) -> list[rule_j.Row]:
         return [row for row in rule_j.without_overlays(rows, found.overlays) if row[0] >= floor_s]
@@ -1715,14 +1750,6 @@ def _sections(
     from_s = max(floor_s, tail_start_s if first_text is None else first_text, roll_start - SECTION_DENSE_MAX_S)
     dense = shown(_dense_rows(path, from_s, roll_start, decode, scale=scale, timeout_s=time_left()))
     rows = sorted([*dense, *shown(found.fine_rows), *key, *shown(found.end_rows)], key=lambda row: row[0])
-    reading = _reading_args(decode)
-
-    def read(at_s: float) -> list[str]:
-        show(READING_SECTIONS_PHASE)
-        lines = frames.read_text_at(path, at_s=at_s, scale=cards.READ_SCALE, read_text=read_text,
-                                    timeout_s=time_left(), **reading)  # fmt: skip
-        logger.debug("{}: the frame at {:.1f} s reads {}", name, at_s, lines)
-        return lines
 
     def one_fps(start_s: float, end_s: float) -> list[rule_j.Row]:
         rows = frames.decode_rows(path, **decode, start_s=start_s, length_s=end_s - start_s, keyframes_only=False,
@@ -1982,8 +2009,9 @@ def _section_end(
     duration_s: float,
     one_fps: Callable[[float, float], list[rule_j.Row]],
 ) -> float | None:
-    """A section's end: the roll's end when it lies in the stretch (from its first frame to the next stretch's); else the stretch's last text frame, refined at 1 fps
-    (``rule_j.credits_end``), or None when the file ends within ``rule_j.KEEP_AFTER_CREDITS_S`` of it."""
+    """A section's end: the roll's end when it lies in the stretch (from its first frame to the next stretch's); else
+    the stretch's last text frame, refined at 1 fps (``rule_j.credits_end``), or None when the file ends within
+    ``rule_j.KEEP_AFTER_CREDITS_S`` of it."""
     last_s = rows[last][0]
     if found.end_s is not None and rows[first][0] <= found.end_s < next_first_s:
         return found.end_s
@@ -1996,32 +2024,6 @@ def _section_end(
     return rule_j.credits_end(rows, coarse, fine, duration_s)
 
 
-def _captions(
-    key_rows: Sequence[rule_j.Row],
-    rule_rows: Sequence[rule_j.Row],
-    coarse: rule_j.Coarse,
-    overlays: Sequence[rule_j.Box],
-) -> bool:
-    """Whether the run is a captioned story's own captions (``rule_j.captions_all_through``, version 9).
-
-    The story's share is counted on the rows as decoded, as ``rule_j.text_all_through`` counts it. The text-free lit
-    keyframes inside the run are read on the rows as decoded without the overlays -- at 640x360 with the text the
-    320x180 reading boxed still in them, so a keyframe only that reading boxed text on is no story -- up to the run's
-    latest credit keyframe, found on the rows rule J read.
-
-    Args:
-        key_rows: The keyframe rows as decoded (joined with the steps before the tail when those were read).
-        rule_rows: The rows rule J read (``coarse`` indexes them).
-        coarse: The coarse start.
-        overlays: The tail's overlays.
-
-    Returns:
-        True when there should be no answer.
-    """
-    shown = rule_j.without_overlays(key_rows, overlays)
-    return rule_j.captions_all_through(key_rows, shown, coarse, rule_j.coarse_end_s(rule_rows, coarse))
-
-
 def _small_text(rows: Sequence[rule_j.Row], seen_boxes: dict[float, tuple[rule_j.Box, ...]]) -> list[rule_j.Row]:
     """The larger reading's rows without the boxes taller than ``SMALL_TEXT_MAX_HEIGHT_PX`` that the 320x180 reading
     didn't box, each recounted.
@@ -2030,8 +2032,7 @@ def _small_text(rows: Sequence[rule_j.Row], seen_boxes: dict[float, tuple[rule_j
     640x360 frame gives is either text the 320x180 reading boxes too -- kept: a logo or a title boxed at every size is
     text, and the overlays and ``rule_j.text_all_through`` have to see it, as they do at 320x180 -- or no text at all:
     the model boxes dark footage at 640x360. A tall box is the 320x180 reading's when it lies
-    ``rule_j.OVERLAY_CONTAINMENT`` or more inside one of that frame's boxes there, the test :func:`_not_seen` uses. A
-    row that never recorded its boxes keeps its count (``rule_j.boxes_of``).
+    ``rule_j.OVERLAY_CONTAINMENT`` or more inside one of that frame's boxes there, the test :func:`_not_seen` uses.
 
     Args:
         rows: Rows decoded at ``RETRY_SCALE``, boxes in 320x180 pixels.
@@ -2042,9 +2043,6 @@ def _small_text(rows: Sequence[rule_j.Row], seen_boxes: dict[float, tuple[rule_j
     """
     out = []
     for row in rows:
-        if len(row) <= 3:
-            out.append(row)
-            continue
         tall = tuple(box for box in row[3] if box[3] - box[1] + 1 > SMALL_TEXT_MAX_HEIGHT_PX)
         unseen = set(rule_j.without_overlays([(row[0], len(tall), row[2], tall)], seen_boxes.get(row[0], ()))[0][3])
         kept = tuple(box for box in row[3] if box not in unseen)
@@ -2091,10 +2089,10 @@ def _next_step_start(read_from_s: float, earliest_start_s: float | None) -> floa
     """Where the step after the first that ends at ``read_from_s`` starts, or None when no such step is read.
 
     A step is ``rule_j.READ_BEFORE_TAIL_S`` long and reads no further back than the ``rule_j.STORY_BEFORE_RUN_S`` of
-    story a start at ``earliest_start_s`` needs before it: any start further back is one the decision refuses. Nor is
-    it ever shorter than that 30 s: a remainder under it is read with the step before it (up to 150 s long), and one
-    left over after the first step is not read. What that saves is a decode of its own -- an ffmpeg start, a seek and
-    a hardware decoder brought up -- for a sliver that holds a keyframe or two at most, and often none: a keyframe pass
+    story a start at ``earliest_start_s`` needs before it: any start further back is one the decision refuses. Nor is it
+    ever shorter than that 30 s: a remainder under it is read with the step before it (up to 150 s long), and one left
+    over after the first step is not read. What that saves is a decode of its own -- an ffmpeg start, a seek and a
+    hardware decoder brought up -- for a sliver that holds a keyframe or two at most, and often none: a keyframe pass
     over a window without one gives the first keyframe after it (exit 0, on the GPU and the CPU alike), which is the
     first row already read, so :func:`rule_j.rows_before` drops it.
     None (no bound given) reads no step after the first.
@@ -2116,9 +2114,9 @@ def _step_rows(
     cancel_check: Callable[[], bool] | None,
     name: str,
     *,
-    clock: Callable[[], float] = time.monotonic,
+    now: Callable[[], float],
 ) -> list[rule_j.Row]:
-    """One later step's keyframes, decoded within what is left of the look-back's time (``deadline`` on ``clock``,
+    """One later step's keyframes, decoded within what is left of the look-back's time (``deadline`` on ``now``'s clock,
     which leaves time paused out).
 
     Raises:
@@ -2130,7 +2128,7 @@ def _step_rows(
     """
     if cancel_check and cancel_check():
         raise frames.DecodeCancelledError(f"cancelled before decoding {name}")
-    remaining_s = deadline - clock()
+    remaining_s = deadline - now()
     if remaining_s <= 0:
         raise frames.DecodeTimeoutError(
             f"reading before the tail of the credits of {name} ran past {LOOK_BACK_TIMEOUT_S:g} s before {end_s:.0f} s"
@@ -2207,8 +2205,9 @@ def _cut_short(
     rec: FileRecord, ctx: PipelineContext, ffmpeg: str, cancel_check: Callable[[], bool] | None
 ) -> str | None:
     """Why a file whose tail gave no frame on the CPU has none there: ``CUT_SHORT`` with how much of it can be read,
-    when its video stops ``media_length.CUT_SHORT_MIN_S`` or more before its stated length; None when it doesn't, or that can't be
-    told (its tail is then "nothing found", as a VP9 tail whose container flags no keyframe always was)."""
+    when its video stops ``media_length.CUT_SHORT_MIN_S`` or more before its stated length; None when it doesn't, or
+    that can't be told (its tail is then "nothing found", as a VP9 tail whose container flags no keyframe always
+    was)."""
     duration_ms = cast(int, rec.duration_ms)
     tail_start = frames.tail_start_s(duration_ms, tail_s=_tail_s(rec, ctx))
     readable_s = frames.readable_video_s(rec.canonical_path, ffmpeg, from_s=tail_start, cancel_check=cancel_check)
@@ -2298,10 +2297,9 @@ def detect_credits_text(
 
     A GPU decode that exits cleanly without a frame (``frames.GpuReadNothingError``) isn't taken as the GPU's failure:
     the same file is read again here on the CPU, as the worker's CPU rerun would read it. Frames there make it a GPU
-    fallback (on the worker's row, and a warning); none there either, with the file's video stopping before its tail,
-    is a file cut short (``CUT_SHORT``), recorded and not read again until it or its stated length changes. A CPU
-    worker's reading, or a
-    CPU rerun's, that finds no frame of the tail is measured the same way.
+    fallback (on the worker's row, and a warning); none there either, with the file's video stopping before its tail, is
+    a file cut short (``CUT_SHORT``), recorded and not read again until it or its stated length changes. A CPU worker's
+    reading, or a CPU rerun's, that finds no frame of the tail is measured the same way.
 
     Args:
         rec: The file (its identity matches the disk: the pipeline just checked).
@@ -2322,8 +2320,9 @@ def detect_credits_text(
 
     Returns:
         One candidate per credits section (the one holding the roll flagged ``credit_roll``; its end None when it
-        runs to the end of the file), or none when the tail holds no credit roll ("nothing found"); either way based
-        on :data:`LOOK_BACK_BASIS`.
+        runs to the end of the file). With no credit roll ("nothing found"), none, or only the candidate saying the
+        file's credits chapter sits on story (:func:`_chapter_over_story`), which can also go beside the sections.
+        Either way based on :data:`LOOK_BACK_BASIS`.
 
     Raises:
         CodecNotSupportedError: The GPU decode failed (not by reading no frames); the worker reruns the file on the
@@ -2337,7 +2336,7 @@ def detect_credits_text(
     """
     from ...nodes import remote_ops
     from ...nodes.executor import current_placement
-    from ...processing.generator import CodecNotSupportedError
+    from ...processing.generator import FALLBACK_CODEC, CodecNotSupportedError
     from ..pipeline import DetectorAnswer, DetectorUnavailableError
 
     reason = _gives_up(rec, ctx)
@@ -2422,7 +2421,8 @@ def detect_credits_text(
                 logger.warning("Credit text can't be read for {}: {}", name, cut_short)
                 raise DetectorUnavailableError(cut_short, this_file=True)
     except frames.GpuDecodeError as exc:
-        raise CodecNotSupportedError(str(exc)) from exc
+        # The kind tells the worker whether another GPU is worth a try: a read error or a stall isn't this GPU's doing.
+        raise CodecNotSupportedError(str(exc), kind=exc.fallback_kind or FALLBACK_CODEC) from exc
     except (frames.DecodeCancelledError, TextDetCancelledError) as exc:
         raise DetectorUnavailableError("cancelled") from exc
     except frames.DecodeTimeoutError as exc:
@@ -2556,6 +2556,15 @@ def _basis(chapter_ms: int | None) -> str:
     return LOOK_BACK_BASIS if chapter_ms is None else f"{LOOK_BACK_BASIS}; credits chapter at {chapter_ms} ms"
 
 
+def _credits_limits_ms(rec: FileRecord, ctx: PipelineContext) -> tuple[int, int]:
+    """``decide.credits_limits_ms`` for a file, with the user's windows."""
+    return credits_limits_ms(
+        is_episode=rec.season_key is not None,
+        tv_window_s=ctx.settings.credits_tv_s,
+        movie_window_s=ctx.settings.credits_movie_s,
+    )
+
+
 def credits_chapter_hint_ms(rec: FileRecord, ctx: PipelineContext) -> int | None:
     """The start of the credits chapter the decision rules would decide this file's credits from, when chapters are
     among the sources turned on: the detector reads the frames against it (``rule_j.chapter_moves_to``).
@@ -2569,11 +2578,7 @@ def credits_chapter_hint_ms(rec: FileRecord, ctx: PipelineContext) -> int | None
     """
     if not rec.duration_ms or not ctx.settings.source_enabled(Source.CHAPTERS.value):
         return None
-    window_ms, movie_cap_ms = credits_limits_ms(
-        is_episode=rec.season_key is not None,
-        tv_window_s=ctx.settings.credits_tv_s,
-        movie_window_s=ctx.settings.credits_movie_s,
-    )
+    window_ms, movie_cap_ms = _credits_limits_ms(rec, ctx)
     return credits_chapter_start_ms(
         ctx.store.get_evidence(rec.id),
         duration_ms=rec.duration_ms,
@@ -2662,34 +2667,10 @@ def online_credits_starts_ms(rec: FileRecord, ctx: PipelineContext) -> tuple[int
     return tuple(ms for ms in candidates if earliest_ms <= ms < rec.duration_ms)
 
 
-def tail_length_s(
-    *, is_episode: bool, duration_ms: int | None = None, tv_s: int | None = None, movie_s: int | None = None
-) -> float:
-    """How much of the end is read: the user's window for the file's kind, else :func:`frames.tail_length_s`'s default
-    or the last ``TAIL_FRACTION`` of the file when that is longer.
-
-    Args:
-        is_episode: The file is a TV episode (a file of unknown kind is not).
-        duration_ms: The file's duration, None when unknown (the default length then).
-        tv_s: The user's window for episodes, None for Automatic.
-        movie_s: The user's window for movies and files of unknown kind, None for Automatic.
-
-    Returns:
-        Seconds.
-    """
-    chosen = tv_s if is_episode else movie_s
-    if chosen is not None:
-        return float(chosen)
-    default_s = frames.tail_length_s(is_episode=is_episode)
-    if duration_ms is None:
-        return default_s
-    return max(default_s, duration_ms / 1000.0 * TAIL_FRACTION)
-
-
 def _tail_s(rec: FileRecord, ctx: PipelineContext) -> float:
-    """The tail length for a file (:func:`tail_length_s`). A file whose path names no episode (``season_key`` None) is a
-    movie, as it is everywhere else."""
-    return tail_length_s(
+    """The tail length for a file (:func:`frames.tail_length_s`). A file whose path names no episode (``season_key``
+    None) is a movie, as it is everywhere else."""
+    return frames.tail_length_s(
         is_episode=rec.season_key is not None,
         duration_ms=rec.duration_ms,
         tv_s=ctx.settings.credits_tv_s,
@@ -2699,11 +2680,7 @@ def _tail_s(rec: FileRecord, ctx: PipelineContext) -> float:
 
 def _earliest_start_s(rec: FileRecord, ctx: PipelineContext) -> float:
     """The earliest credits start the decision keeps for a file, from the same numbers the pipeline decides it with."""
-    window_ms, movie_cap_ms = credits_limits_ms(
-        is_episode=rec.season_key is not None,
-        tv_window_s=ctx.settings.credits_tv_s,
-        movie_window_s=ctx.settings.credits_movie_s,
-    )
+    window_ms, movie_cap_ms = _credits_limits_ms(rec, ctx)
     earliest_ms = earliest_credits_start_ms(
         cast(int, rec.duration_ms),
         is_movie=rec.is_movie,

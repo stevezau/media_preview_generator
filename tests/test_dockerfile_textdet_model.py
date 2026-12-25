@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.tooling
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("fetch_textdet_model", ROOT / "scripts/fetch_textdet_model.py")
 fetch = importlib.util.module_from_spec(spec)
@@ -72,13 +74,20 @@ def test_the_model_is_fetched_in_its_own_stage_and_copied_to_app_models():
 
 def test_both_models_licences_ship_with_the_code():
     folder = ROOT / "media_preview_generator/markers/credits"
-    for notice in ("PP-OCRv4-det-NOTICE.txt", "PP-OCRv5-rec-NOTICE.txt"):
-        assert (folder / notice).is_file(), notice
-    assert "Apache License" in (folder / "PP-OCRv5-rec-LICENSE-Apache-2.0.txt").read_text()
-    assert fetch.REC_SHA256 in (folder / "PP-OCRv5-rec-NOTICE.txt").read_text()
-    for name, sha256, _ in fetch.SCRIPT_MODELS:
-        assert name in (folder / "PP-OCRv5-rec-NOTICE.txt").read_text()
-        assert sha256 in (folder / "PP-OCRv5-rec-NOTICE.txt").read_text()
+    licence = "PP-OCR-LICENSE-Apache-2.0.txt"
+    assert "Apache License" in (folder / licence).read_text()
+    pinned = {
+        "PP-OCRv4-det-NOTICE.txt": {fetch.MODEL_FILE: fetch.MODEL_SHA256},
+        "PP-OCRv5-rec-NOTICE.txt": {
+            fetch.REC_FILE: fetch.REC_SHA256,
+            **{name: sha256 for name, sha256, _ in fetch.SCRIPT_MODELS},
+        },
+    }
+    for notice, models in pinned.items():
+        text = (folder / notice).read_text()
+        assert f"The full licence text is in {licence} next to this file." in text, notice
+        for name, sha256 in models.items():
+            assert name in text and sha256 in text, (notice, name)
 
 
 def test_the_version_arg_comes_after_the_dependency_wheels():

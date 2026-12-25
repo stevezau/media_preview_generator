@@ -1,10 +1,12 @@
-"""Frames of a file's ending for credit text detection: the keyframes of the tail, then one frame a second
-just before the coarse answer. Decoded with the worker's GPU through the same hwaccel arguments as previews.
+"""Frames of a file decoded for marker detection with the worker's GPU, through the same hwaccel arguments as previews:
+the ending's keyframes and 1 fps windows for credit text, and the windows the intro checks read
+(``audio.end_picture``, ``audio.title_text``).
 
-Only 320×180 NV12 leaves ffmpeg (or a whole multiple of it, ``scale``) and only the Y plane is kept; each chunk of
-frames goes to text detection as it arrives, so memory stays bounded whatever the file's keyframe spacing. A row keeps
-the boxes that chunk found, not only how many (``rule_j.Row``); they come from the same detection call, so they cost no
-extra decoding or detection. Whatever the scale, a row's boxes are in the 320×180 frame's own pixels.
+Only 320×180 NV12 leaves ffmpeg (or a whole multiple of it, ``scale``), and only the Y plane is kept unless the caller
+asks for colour (``with_colour``). Each chunk of frames goes to the caller's detector as it arrives, so memory stays
+bounded whatever the file's keyframe spacing. A row keeps the boxes that chunk found, not only how many
+(``rule_j.Row``); they come from the same detection call, so they cost no extra decoding or detection. Whatever the
+scale, a row's boxes are in the 320×180 frame's own pixels.
 """
 
 from __future__ import annotations
@@ -20,13 +22,30 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable
-from typing import BinaryIO, NamedTuple
+from collections.abc import Callable, Sequence
+from typing import Any, BinaryIO, NamedTuple
 
 import numpy as np
 from loguru import logger
 
 from ...processing.ffmpeg_runner import GPU_CANT_DECODE_VERDICT, SAYS_NOTHING_RE
+from ...processing.generator import (
+    DAMAGED_VIDEO_SUMMARY,
+    FALLBACK_CODEC,
+    FALLBACK_HWACCEL,
+    FALLBACK_IO_ERROR,
+    FALLBACK_SIGNAL,
+    GPU_LACKS_FORMAT,
+    NO_DECODER_SUMMARY,
+    _extract_ffmpeg_error_summary,
+    _gpu_hand_off,
+    gpu_lacks_the_format,
+    hwaccel_in,
+    is_greyscale_h264,
+    read_media_info,
+    video_has_no_decoder,
+    video_is_damaged,
+)
 from ...processing.hwaccel import hwaccel_decode_args
 from ...utils import cause_chain, dies_with_caller, scratch_dir
 from ..freeze import Freeze
@@ -41,12 +60,12 @@ from ..probe import (
     video_packets,
 )
 from ..progress import StepProgress, WorkerProgress
-from .rule_j import Box, Row
+from .rule_j import FRAME_H, FRAME_W, Box, Row
 
-FRAME_W = 320
-FRAME_H = 180
 MOVIE_TAIL_S = 900.0
 EPISODE_TAIL_S = 450.0
+# Plex reads the last tenth of a file for credits; Automatic never reads less than that on a long file.
+TAIL_FRACTION = 0.10
 CHUNK_FRAMES = 64
 DECODE_TIMEOUT_S = 600.0
 PROBE_TIMEOUT_S = 30.0
@@ -218,12 +237,15 @@ def surface_format(pix_fmt: str | None, *, turned: bool) -> str | None:
     return None if turned else DOWNLOAD_FORMATS.get(pix_fmt or "")
 
 
-def tail_length_s(*, is_episode: bool, tv_s: int | None = None, movie_s: int | None = None) -> float:
-    """How much of the end is the tail: the last 450 s of an episode, the last 900 s of anything else, unless
-    the user chose a window in Settings.
+def tail_length_s(
+    *, is_episode: bool, duration_ms: int | None = None, tv_s: int | None = None, movie_s: int | None = None
+) -> float:
+    """How much of the end is read: the user's window for the file's kind, else the last 450 s of an episode or 900 s
+    of anything else, or the last ``TAIL_FRACTION`` of the file when that is longer.
 
     Args:
         is_episode: The file is a TV episode (a file of unknown kind is not).
+        duration_ms: The file's duration, None when unknown (the default length then).
         tv_s: The user's window for episodes, None for Automatic.
         movie_s: The user's window for movies and files of unknown kind, None for Automatic.
 
@@ -233,7 +255,10 @@ def tail_length_s(*, is_episode: bool, tv_s: int | None = None, movie_s: int | N
     chosen = tv_s if is_episode else movie_s
     if chosen is not None:
         return float(chosen)
-    return EPISODE_TAIL_S if is_episode else MOVIE_TAIL_S
+    default_s = EPISODE_TAIL_S if is_episode else MOVIE_TAIL_S
+    if duration_ms is None:
+        return default_s
+    return max(default_s, duration_ms / 1000.0 * TAIL_FRACTION)
 
 
 def tail_start_s(duration_ms: int, *, tail_s: float) -> float:
@@ -559,37 +584,29 @@ def _said_cant_decode(stderr_file: BinaryIO, offset: int) -> tuple[bool, int]:
             return False, offset
 
 
-def _gpu_misdecoded(command: list[str], stderr_file: BinaryIO, luma: bytes, chroma: bytes) -> str | None:
+def _gpu_misdecoded(command: list[str], stderr_file: BinaryIO, frame: bytes) -> str | None:
     """Why a GPU decode's frames are wrong although ffmpeg reports success, judged at its first frame; None when they
     aren't. Previews hand the same two cases to the CPU (``processing.generator``).
 
     - Greyscale H.264 on NVDEC comes out in coloured stripes with its brightness off too (a Quadro P5000 and a TITAN
       RTX; Intel's VAAPI decodes it right). ffmpeg lists it as 4:2:0, so MediaInfo tells it, read only for an input
       ffmpeg lists as H.264 on NVDEC.
-    - The decoder lost the colours: no chroma byte above ``_LOST_COLOUR_CHROMA_MAX``, and no luma byte either (it
+    - The decoder lost the colours: no byte of the frame, luma or chroma, above ``_LOST_COLOUR_CHROMA_MAX`` (it
       hands back a quarter of every value or less; a real all-green frame keeps its brightness).
 
     Args:
         command: The decode's argv (its ``-hwaccel`` names the GPU decoder, its ``-i`` the file).
         stderr_file: ffmpeg's stderr so far, its listing of the input among it.
-        luma: The first frame's luma plane.
-        chroma: The first frame's chroma plane.
+        frame: The first frame whole, as NV12: the luma plane, then the chroma.
 
     Returns:
         The reason, worded like ``_gpu_failure``'s, or None.
     """
-    from ...processing.generator import hwaccel_in
-
     if hwaccel_in(command) == "cuda":
         listing = os.pread(stderr_file.fileno(), _STDERR_PEEK_BYTES, 0).decode("utf-8", "replace")
-        found = _VIDEO_STREAM_RE.search(listing)
-        if found is not None and found.group(1) == "h264" and _input_is_greyscale_h264(command):
+        if _input_video_codec(listing.splitlines()) == "h264" and _input_is_greyscale_h264(command):
             return "the GPU decodes grayscale H.264 into the wrong colors"
-    lost = _LOST_COLOUR_CHROMA_MAX
-    if (
-        int(np.max(np.frombuffer(chroma, dtype=np.uint8))) <= lost
-        and int(np.max(np.frombuffer(luma, dtype=np.uint8))) <= lost
-    ):
+    if int(np.max(np.frombuffer(frame, dtype=np.uint8))) <= _LOST_COLOUR_CHROMA_MAX:
         return "the GPU decoded this file's video without its colors"
     return None
 
@@ -599,8 +616,6 @@ def _input_is_greyscale_h264(command: list[str]) -> bool:
 
     Parse speed 0 reads only the file's start, which ffmpeg has just read: 11 ms warm on a 1080p H.264 movie's mkv.
     """
-    from ...processing.generator import is_greyscale_h264, read_media_info
-
     try:
         return is_greyscale_h264(read_media_info(command[command.index("-i") + 1], parse_speed=0))
     except (ValueError, IndexError, OSError, RuntimeError):
@@ -630,8 +645,9 @@ def _latest_pts(stderr_file: BinaryIO, offset: int) -> tuple[bytes | None, int]:
 
 def _kill(proc: subprocess.Popen) -> None:
     """Kill ffmpeg's whole process group (it runs in its own session) and wait a bounded time for it."""
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(proc.pid, signal.SIGKILL)
+    if proc.poll() is None:  # a collected process's id may already be another process's
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
     with contextlib.suppress(subprocess.TimeoutExpired):
         proc.wait(timeout=_KILL_WAIT_S)
 
@@ -674,11 +690,26 @@ def _release(proc: subprocess.Popen, reader: threading.Thread, stop: threading.E
         logger.warning(
             "ffmpeg for {} still holds its output after being stopped; leaving it to finish on its own", name
         )
-        threading.Thread(target=_reap, args=(proc, reader), daemon=True, name="credits-frames-reaper").start()
+        try:
+            threading.Thread(target=_reap, args=(proc, reader), daemon=True, name="credits-frames-reaper").start()
+        except RuntimeError as exc:  # no thread to be had (a process limit)
+            logger.warning("Couldn't start a thread to collect ffmpeg for {}: {}", name, exc)
         return
     with contextlib.suppress(OSError, ValueError):
         assert proc.stdout is not None
         proc.stdout.close()
+
+
+# How setpriv, which FFmpeg starts behind in Docker and on a node (``utils.dies_with_caller``), reports a command it
+# could not start; it exits 126 or 127 then. Popen only raises for setpriv itself.
+_SETPRIV_UNSTARTED = "setpriv: failed to execute "
+
+
+def _setpriv_could_not_start(returncode: int, lines: Sequence[str]) -> str | None:
+    """setpriv's reason when the exit is its own failure to start the command, else None."""
+    if returncode not in (126, 127):
+        return None
+    return next((line.removeprefix(_SETPRIV_UNSTARTED) for line in lines if line.startswith(_SETPRIV_UNSTARTED)), None)
 
 
 def run_decode(
@@ -813,7 +844,15 @@ def run_decode(
             target=_read_frames, args=(proc.stdout, frames, stop, y_bytes), kwargs={"with_colour": with_colour},
             daemon=True, name="credits-frames",
         )  # fmt: skip
-        reader.start()
+        try:
+            reader.start()
+        except RuntimeError as exc:
+            # No thread to be had (a process limit). Nothing about the file, so it isn't recorded as the file's failure;
+            # and outside the block below, whose release would join a thread that never started.
+            _kill(proc)
+            assert proc.stdout is not None
+            proc.stdout.close()
+            raise ReadStalledError(f"couldn't start a thread to read {name}: {exc}") from exc
         done, cancelled = threading.Event(), threading.Event()
         watcher = None
         try:
@@ -852,9 +891,7 @@ def run_decode(
                     break
                 if first_frame:
                     first_frame = False
-                    misdecoded = (
-                        _gpu_misdecoded(command, stderr_file, item[:y_bytes], item[y_bytes:]) if hw_active else None
-                    )
+                    misdecoded = _gpu_misdecoded(command, stderr_file, item) if hw_active else None
                     if misdecoded is not None:
                         logger.debug("{}: {}; its GPU decode is stopped at the first frame", name, misdecoded)
                         _kill(proc)
@@ -898,31 +935,24 @@ def run_decode(
         stderr_file.seek(0)
         stderr = stderr_file.read()
     if misdecoded is not None:
-        from ...processing.generator import FALLBACK_CODEC
-
         raise GpuDecodeError(misdecoded, fallback_kind=FALLBACK_CODEC)
     if returncode != 0:
         lines = [line for line in stderr.decode("utf-8", "replace").splitlines() if not SAYS_NOTHING_RE.search(line)]
         logger.debug("ffmpeg exited {} decoding {}; its last lines: {}", returncode, name, "\n".join(lines[-8:]))
-        from ...processing.generator import (
-            DAMAGED_VIDEO_SUMMARY,
-            NO_DECODER_SUMMARY,
-            hwaccel_in,
-            video_has_no_decoder,
-            video_is_damaged,
-        )
-
+        unstarted = _setpriv_could_not_start(returncode, lines)
+        if unstarted is not None:
+            raise FrameDecodeError(f"could not run {command[0]} for {name}: {unstarted}")
         if video_has_no_decoder(lines):
             raise NoDecoderError(NO_DECODER_SUMMARY)
         if video_is_damaged(returncode, lines):
             raise DamagedVideoError(DAMAGED_VIDEO_SUMMARY)
         if hw_active:
             said = [line.strip()[:STDERR_LINE_CHARS] for line in lines if not _CLOSING_LINE_RE.search(line)]
-            hwaccel = hwaccel_in(command)
+            kind = _gpu_failure_kind(returncode, lines, hwaccel_in(command))
             raise GpuDecodeError(
-                _gpu_failure(returncode, lines, name, hwaccel),
+                _gpu_failure(returncode, lines, name, kind),
                 stderr_tail=tuple(line for line in said if line)[-STDERR_LINES:],
-                fallback_kind=_gpu_failure_kind(returncode, lines, hwaccel),
+                fallback_kind=kind,
             )
         raise FrameDecodeError(_with_ffmpegs_error(f"ffmpeg exited {returncode} decoding {name} on the CPU", lines))
     if not boxes and hw_active:
@@ -944,31 +974,19 @@ def _gpu_failure_kind(returncode: int, stderr_lines: list[str], hwaccel: str | N
     The decoder's own "can't decode" verdict is a codec the GPU lacks, whatever else ffmpeg printed after it.
     ``hwaccel`` is the command's GPU decoder (``-hwaccel``), which decides the codecs it decodes.
     """
-    from ...processing.generator import FALLBACK_CODEC, _gpu_hand_off
-
     if any(GPU_CANT_DECODE_VERDICT in line for line in stderr_lines):
         return FALLBACK_CODEC
     hand_off = _gpu_hand_off(returncode, stderr_lines, stderr_lines, stopped_part_way=False, hwaccel=hwaccel)
     return hand_off[0] if hand_off else None
 
 
-def _gpu_failure(returncode: int, stderr_lines: list[str], name: str, hwaccel: str | None) -> str:
+def _gpu_failure(returncode: int, stderr_lines: list[str], name: str, kind: str | None) -> str:
     """Why a GPU decode failed, as previews names the same failure before its CPU rerun (``_gpu_hand_off``).
 
-    Every GPU failure is rerun on the CPU, as before; this only words it. Previews' classifier judges the exit code and
-    stderr (an unsupported codec, a hardware accelerator error, an I/O error, a signal); a failure it names none of
-    (a stall or a part-way stop can't come from here) quotes ffmpeg's error line.
+    Every GPU failure is rerun on the CPU; this only words it. Previews' classifier judges the exit code and stderr
+    (``kind``, from :func:`_gpu_failure_kind`: an unsupported codec, a hardware accelerator error, an I/O error, a
+    signal); a failure it names none of (a stall or a part-way stop can't come from here) quotes ffmpeg's error line.
     """
-    from ...processing.generator import (
-        FALLBACK_CODEC,
-        FALLBACK_HWACCEL,
-        FALLBACK_IO_ERROR,
-        FALLBACK_SIGNAL,
-        GPU_LACKS_FORMAT,
-        gpu_lacks_the_format,
-    )
-
-    kind = _gpu_failure_kind(returncode, stderr_lines, hwaccel)
     said_cant_decode = any(GPU_CANT_DECODE_VERDICT in line for line in stderr_lines)
     if kind == FALLBACK_CODEC:
         codec = _video_codec(stderr_lines)
@@ -990,20 +1008,24 @@ def _gpu_failure(returncode: int, stderr_lines: list[str], name: str, hwaccel: s
     return _with_ffmpegs_error(f"ffmpeg exited {returncode} decoding {name} on the GPU", stderr_lines)
 
 
-def _video_codec(stderr_lines: list[str]) -> str | None:
-    """The decoded video stream's codec as people know it (AV1, HEVC, H.264), from ffmpeg's listing of the input."""
+def _input_video_codec(stderr_lines: list[str]) -> str | None:
+    """The codec ffmpeg lists for the input's video ("h264"). Cover art is listed as a video stream too, and is not the
+    video that is decoded."""
     for line in stderr_lines:
         found = _VIDEO_STREAM_RE.search(line)
-        if found:
-            codec = found.group(1)
-            return _CODEC_NAMES.get(codec, codec.upper())
+        if found and "(attached pic)" not in line:
+            return found.group(1)
     return None
+
+
+def _video_codec(stderr_lines: list[str]) -> str | None:
+    """The decoded video stream's codec as people know it (AV1, HEVC, H.264), from ffmpeg's listing of the input."""
+    codec = _input_video_codec(stderr_lines)
+    return None if codec is None else _CODEC_NAMES.get(codec, codec.upper())
 
 
 def _with_ffmpegs_error(message: str, stderr_lines: list[str]) -> str:
     """``message`` with the error line ffmpeg ended on, whole (previews' ``_extract_ffmpeg_error_summary``)."""
-    from ...processing.generator import _extract_ffmpeg_error_summary
-
     error = _extract_ffmpeg_error_summary(stderr_lines)
     return f"{message}: {error}" if error else message
 
@@ -1021,7 +1043,7 @@ def decode_rows(
     detect_boxes: Callable[[np.ndarray], list[tuple[Box, ...]]],
     cancel_check: Callable[[], bool] | None = None,
     timeout_s: float = DECODE_TIMEOUT_S,
-    start_time_s: float | None = None,
+    start_time_s: float,
     keep_every: int | None = None,
     drop_non_key: bool = False,
     skip_non_ref: bool = False,
@@ -1042,39 +1064,56 @@ def decode_rows(
     source-frame interval early (the safe direction for a credits start).
 
     Args:
-        start_time_s: The container's first timestamp (``format.start_time``). None probes the file here, which is the
-            right choice unless the caller has a probe of its own **from this run**: ``pipeline._attempt`` leaves its
-            probe None for a file that hasn't changed and has a stored duration, and the store never keeps a start
-            time, so a stale or absent probe passed as 0.0 would put a recording's answers 30000 s out.
+        start_time_s: The container's first timestamp (:func:`container_start_s`), from a probe made **in this run**:
+            the store never keeps a start time, and a stale or defaulted 0.0 would put a recording's answers 30000 s
+            out.
         progress_callback: As :func:`run_decode`.
         duration_s: The file's length, for a decode to its end (``length_s`` None); without it such a decode reports no
             progress.
         with_colour: As :func:`run_decode`.
 
     Raises:
-        DecodeCancelledError: Already cancelled (nothing is probed or decoded).
-        DecodeTimeoutError: The start time probe ran past its limit, plus everything :func:`run_decode` raises.
-        FrameDecodeError: The start time couldn't be read. Probing adds at most ``min(30 s, timeout_s)`` plus
-            ``probe.KILL_WAIT_S`` before :func:`run_decode`'s own release bound.
+        DecodeCancelledError: Already cancelled (nothing is decoded), plus everything :func:`run_decode` raises.
     """
+    # A quarter of the frames per text detection request at 640x360: the same pixels, so the helper's per-request
+    # timeout (``textdet_helper.REQUEST_TIMEOUT_S``, sized for 64 frames at 320x180) and the frame queue's bytes hold.
+    return _decode_window(
+        path, ffmpeg=ffmpeg, chunk_frames=max(1, CHUNK_FRAMES // (scale * scale)), start_s=start_s, length_s=length_s,
+        keyframes_only=keyframes_only, fps=fps, gpu=gpu, gpu_device_path=gpu_device_path, detect_boxes=detect_boxes,
+        cancel_check=cancel_check, timeout_s=timeout_s, start_time_s=start_time_s, keep_every=keep_every,
+        drop_non_key=drop_non_key, skip_non_ref=skip_non_ref, scale=scale, download_format=download_format,
+        pause_check=pause_check, ffmpeg_threads=ffmpeg_threads, progress_callback=progress_callback,
+        duration_s=duration_s, with_colour=with_colour,
+    )  # fmt: skip
+
+
+def _decode_window(
+    path: str,
+    *,
+    ffmpeg: str,
+    chunk_frames: int,
+    start_s: float,
+    length_s: float | None,
+    detect_boxes: Callable[[np.ndarray], list[tuple[Box, ...]]],
+    cancel_check: Callable[[], bool] | None,
+    timeout_s: float,
+    start_time_s: float,
+    scale: int,
+    pause_check: Callable[[], bool] | Freeze | None,
+    progress_callback: WorkerProgress | None,
+    duration_s: float | None = None,
+    with_colour: bool = False,
+    **command_args: Any,
+) -> list[Row]:
+    """:func:`decode_rows` with its text detection request's frame count given; ``command_args`` are the rest of
+    :func:`decode_command`'s."""
     name = os.path.basename(path)
     if cancel_check and cancel_check():
         raise DecodeCancelledError(f"cancelled before decoding {name}")
-    command, hw_active = decode_command(
-        ffmpeg, path, start_s=start_s, length_s=length_s, keyframes_only=keyframes_only, fps=fps, gpu=gpu,
-        gpu_device_path=gpu_device_path, keep_every=keep_every, drop_non_key=drop_non_key,
-        skip_non_ref=skip_non_ref, scale=scale, download_format=download_format, ffmpeg_threads=ffmpeg_threads,
-    )  # fmt: skip
-    offset_s = (
-        container_start_s(path, ffmpeg, timeout_s=min(PROBE_TIMEOUT_S, timeout_s))
-        if start_time_s is None
-        else start_time_s
-    )
-    # A quarter of the frames per text detection request at 640x360: the same pixels, so the helper's per-request
-    # timeout (``textdet_helper.REQUEST_TIMEOUT_S``, sized for 64 frames at 320x180) and the frame queue's bytes hold.
+    command, hw_active = decode_command(ffmpeg, path, start_s=start_s, length_s=length_s, scale=scale, **command_args)
     return run_decode(command, hw_active=hw_active, detect_boxes=detect_boxes, cancel_check=cancel_check,
-                      pause_check=pause_check, timeout_s=timeout_s, pts_offset_s=offset_s, name=name, scale=scale,
-                      chunk_frames=max(1, CHUNK_FRAMES // (scale * scale)), progress_callback=progress_callback,
+                      pause_check=pause_check, timeout_s=timeout_s, pts_offset_s=start_time_s, name=name, scale=scale,
+                      chunk_frames=chunk_frames, progress_callback=progress_callback,
                       window_start_s=start_s, with_colour=with_colour,
                       window_length_s=_window_length_s(start_s, length_s, duration_s))  # fmt: skip
 
@@ -1099,7 +1138,7 @@ def read_text_at(
     read_text: Callable[[np.ndarray], list[list[str]]],
     cancel_check: Callable[[], bool] | None = None,
     timeout_s: float = DECODE_TIMEOUT_S,
-    start_time_s: float | None = None,
+    start_time_s: float,
     download_format: str | None = None,
     pause_check: Callable[[], bool] | Freeze | None = None,
     ffmpeg_threads: int | None = None,
@@ -1131,18 +1170,6 @@ def read_text_at(
     Raises:
         Everything :func:`decode_rows` raises.
     """
-    name = os.path.basename(path)
-    if cancel_check and cancel_check():
-        raise DecodeCancelledError(f"cancelled before decoding {name}")
-    command, hw_active = decode_command(
-        ffmpeg, path, start_s=at_s, length_s=1.0, keyframes_only=False, fps=1, gpu=gpu, gpu_device_path=gpu_device_path,
-        scale=scale, download_format=download_format, ffmpeg_threads=ffmpeg_threads,
-    )  # fmt: skip
-    offset_s = (
-        container_start_s(path, ffmpeg, timeout_s=min(PROBE_TIMEOUT_S, timeout_s))
-        if start_time_s is None
-        else start_time_s
-    )
     lines: list[list[str]] = []
 
     def read(planes: np.ndarray) -> list[tuple[Box, ...]]:
@@ -1151,7 +1178,8 @@ def read_text_at(
         return [() for _ in planes]
 
     # One frame per request: a card's full-size frame is read on its own, not with others.
-    run_decode(command, hw_active=hw_active, detect_boxes=read, cancel_check=cancel_check, pause_check=pause_check,
-               timeout_s=timeout_s, pts_offset_s=offset_s, name=name, scale=scale, chunk_frames=1,
-               progress_callback=progress_callback, window_start_s=at_s, window_length_s=1.0)  # fmt: skip
+    _decode_window(path, ffmpeg=ffmpeg, chunk_frames=1, start_s=at_s, length_s=1.0, keyframes_only=False, fps=1,
+                   gpu=gpu, gpu_device_path=gpu_device_path, scale=scale, download_format=download_format,
+                   ffmpeg_threads=ffmpeg_threads, detect_boxes=read, cancel_check=cancel_check, pause_check=pause_check,
+                   timeout_s=timeout_s, start_time_s=start_time_s, progress_callback=progress_callback)  # fmt: skip
     return lines[0] if lines else []

@@ -7,15 +7,30 @@ import glob
 import pathlib
 import sys
 import textwrap
+import types
 
 from media_preview_generator.markers.credits import rule_j
 
 RENDER = "/dev/dri/renderD128"
 
 VERDICT = "Your platform doesn't support hardware accelerated AV1 decoding."
-VENDORS = [("NVIDIA", "cuda:0", "cuda"), ("INTEL", RENDER, "vaapi"), ("AMD", "/dev/dri/renderD129", "vaapi")]
 
 VAAPI_DRIVERS = {"i915": "INTEL", "xe": "INTEL", "amdgpu": "AMD", "radeon": "AMD"}
+
+
+class FakeOptions:
+    """Stands in for ``ort.SessionOptions``, which rejects a fake device."""
+
+    def __init__(self) -> None:
+        self.devices: list[tuple[list, dict]] = []
+
+    def add_provider_for_devices(self, devices: list, options: dict) -> None:
+        self.devices.append((devices, options))
+
+
+def ep_device(ep_name: str) -> types.SimpleNamespace:
+    """An ``OrtEpDevice`` as far as the session builders read it."""
+    return types.SimpleNamespace(ep_name=ep_name)
 
 
 def vaapi_node() -> tuple[str, str] | None:
@@ -28,16 +43,47 @@ def vaapi_node() -> tuple[str, str] | None:
     return None
 
 
+def decode_arguments(**overrides) -> dict:
+    """What every decode of a file is handed (``detector``'s ``decode`` dict): the CPU with nothing to pause, cancel or
+    report, unless ``overrides`` says otherwise."""
+    arguments = {
+        "ffmpeg": "/ff", "gpu": None, "gpu_device_path": None, "detect_boxes": None, "cancel_check": None,
+        "start_time_s": 0.0, "download_format": None, "pause_check": None, "ffmpeg_threads": None,
+        "progress_callback": None,
+    }  # fmt: skip
+    return {**arguments, **overrides}
+
+
 def cards(boxes: int) -> tuple[rule_j.Box, ...]:
     """Text boxes stacked down the frame, one per box, centred: where a row with this many boxes might hold them.
 
-    Version 3 reads them in three places (:class:`TestWhereRuleJReadsPositions`, :class:`TestOverlayBoxes`). Centred
-    is the roll's own band, so these rows carry text the band steps can reach for; and box *n* is in the same place
-    on every row these make, which to :func:`rule_j.overlay_boxes` is a channel bug -- text right across the story in
-    one spot. That is why a tail of them carrying text all through has no answer (:class:`TestTextAllThrough`'s
-    subtitled rows), and why a fixture that wants two different bands must move its boxes (:func:`band`).
+    Centred is the roll's own band, so these rows carry text the band steps can reach for; and box *n* is in the same
+    place on every row these make, which to :func:`rule_j.overlay_boxes` is a channel bug -- text right across the story
+    in one spot. So a tail of them carrying text all through has no answer, and a fixture that wants two different bands
+    must move its boxes.
     """
     return tuple((40, 20 + 30 * n, 280, 44 + 30 * n) for n in range(boxes))
+
+
+def unplaced(rows) -> list[rule_j.Row]:
+    """Rows of (time, box count, luma, ...) as frames whose text could be anywhere: no boxes, so no overlay and no
+    band."""
+    return [(row[0], row[1], row[2], ()) for row in rows]
+
+
+def credits_start(rows: list[rule_j.Row], fine_rows: list[rule_j.Row]) -> float | None:
+    """The credits start of rows already decoded, by the detector's own shared steps: rule J's coarse start, its two
+    "no roll" guards and the refine. The detector's look-back before the tail and larger reading are its own."""
+    overlays = rule_j.overlay_boxes(rows)
+    rule_rows = rule_j.without_overlays(rows, overlays)
+    coarse = rule_j.coarse_start(rows, without=rule_rows)
+    if coarse is None or rule_j.no_roll(rows, rule_rows, coarse, overlays):
+        return None
+
+    def read_1fps(start_s: float, length_s: float) -> list[rule_j.Row]:
+        return [row for row in fine_rows if start_s <= row[0] <= start_s + length_s]
+
+    return rule_j.refined_start(rule_rows, coarse, overlays, read_1fps)[0]
 
 
 def dark(t: float, boxes: int = 0, luma: float = 10.0) -> rule_j.Row:
@@ -101,6 +147,7 @@ def fake_ffmpeg(
     pid_file: str = "",
     child_pid_file: str = "",
     close_stdout: bool = False,
+    closed_file: str = "",
     linger_s: float = 0.0,
     ignore_sigterm: bool = False,
     progress_file: str = "",
@@ -116,7 +163,7 @@ def fake_ffmpeg(
 
     ``pts`` entries past the frames become showinfo lines with no whole frame behind them (ffmpeg dying mid-write);
     ``child_pid_file`` spawns a grandchild in the same process group, so the group kill can be asserted;
-    ``ignore_sigterm`` stands in for an ffmpeg that won't take a polite signal; ``progress_file`` records how many
+    ``closed_file`` is created once ``close_stdout`` has closed stdout; ``ignore_sigterm`` stands in for an ffmpeg that won't take a polite signal; ``progress_file`` records how many
     frames have been written, so how far the decoder ran ahead of text detection can be read; ``width`` and ``height``
     are the frames' size; ``stderr_tail`` is written to stderr after the frames (what ffmpeg says as it exits);
     ``stderr_head`` is written before them, which then wait ``head_wait_s`` (what a decoder says before any frame).
@@ -158,6 +205,8 @@ def fake_ffmpeg(
         sys.stderr.write({stderr_tail!r})
         if {close_stdout!r}:
             os.close(1)
+            if {closed_file!r}:
+                open({closed_file!r}, "w").close()
         time.sleep({linger_s})
         sys.exit({exit_code})
     """)

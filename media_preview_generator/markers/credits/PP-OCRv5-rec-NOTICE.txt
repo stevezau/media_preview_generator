@@ -10,7 +10,7 @@ textrec.py adapts the recognition crop, pre- and post-processing of rapidocr_onn
 (ch_ppocr_rec/text_recognize.py, ch_ppocr_rec/utils.py, utils.py; Copyright (c) 2020 PaddlePaddle Authors; Licensed
 under the Apache License, Version 2.0, http://www.apache.org/licenses/LICENSE-2.0).
 
-The full licence text is in PP-OCRv5-rec-LICENSE-Apache-2.0.txt next to this file.
+The full licence text is in PP-OCR-LICENSE-Apache-2.0.txt next to this file.
 
 The upstream licences, both Apache License 2.0:
 - RapidOCR (Copyright (c) 2021 RapidOCR Authors): https://github.com/RapidAI/RapidOCR/blob/main/LICENSE

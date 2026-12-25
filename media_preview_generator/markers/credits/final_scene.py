@@ -52,6 +52,10 @@ MAX_QUIET_S = 12
 MIN_SCENE_S = 6
 # One longer than this is an ending song: they run about 90 s, and singing can be heard as talk.
 MAX_SCENE_S = 75
+# Seconds past these can't change :func:`scene_end`'s answer, so no more are decoded: the latest end it gives, the
+# seconds that end looks ahead, one more for the night-scene check's neighbour and one in case the decode's last second
+# is missing.
+LOOKED_AT_S = MAX_SCENE_S + ENDS_WITHIN_S + 2
 # A scene with little talk goes on from the seconds before the names. They are read from this long before the first name
 # up to a few seconds before it: names are often read a little late, and a credits backdrop would match itself.
 BEFORE_S = 20

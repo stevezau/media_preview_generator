@@ -68,6 +68,23 @@ class TestBuildSelectedGpus:
 
 
 class TestConfiguredCpuWorkers:
+    def test_a_nodes_cpu_members_run_their_own_helpers(self, monkeypatch):
+        local, node = member("m1", "cpu", 2, ["intro_credits"]), member("m2", "cpu", 16, ["intro_credits"])
+        settings = fake_settings([group("mixed", [local, {**node, "node": "node-1"}])])
+        monkeypatch.setattr("media_preview_generator.web.settings_manager.peek_settings_manager", lambda: settings)
+
+        assert _configured_cpu_workers() == 2
+
+    def test_a_group_outside_its_hours_still_counts_the_workers_finishing_their_files(self, monkeypatch):
+        closed = {
+            **group("night", [member("m1", "cpu", 3, ["intro_credits"])]),
+            "availability": {"mode": "scheduled", "windows": [{"days": [0], "start": "02:00", "end": "03:00"}]},
+        }
+        settings = fake_settings([closed])
+        monkeypatch.setattr("media_preview_generator.web.settings_manager.peek_settings_manager", lambda: settings)
+
+        assert _configured_cpu_workers() == 3
+
     def test_counts_only_cpu_members_that_can_run_intro_credits(self, monkeypatch):
         groups = [
             group(

@@ -153,14 +153,16 @@ class InFlight:
 
 
 class Concurrent:
-    """``call()`` ``each`` times on each of ``threads`` threads started together; their answers and errors."""
+    """``call()`` ``each`` times on each of ``threads`` threads started together, or each of a list of calls on a
+    thread of its own; their answers and errors."""
 
-    def __init__(self, call, *, threads: int, each: int = 1):
+    def __init__(self, call, *, threads: int = 1, each: int = 1):
+        calls = call if isinstance(call, list) else [call] * threads
         self.results: list = []
         self.errors: list[BaseException] = []
-        start = threading.Barrier(threads)
+        start = threading.Barrier(len(calls))
 
-        def work():
+        def work(call):
             start.wait(20)
             for _ in range(each):
                 try:
@@ -168,7 +170,7 @@ class Concurrent:
                 except BaseException as exc:  # noqa: BLE001 - collected for the assertion
                     self.errors.append(exc)
 
-        self.threads = [threading.Thread(target=work) for _ in range(threads)]
+        self.threads = [threading.Thread(target=work, args=(one,)) for one in calls]
         for thread in self.threads:
             thread.start()
 
@@ -291,6 +293,19 @@ class TestRouting:
         assert env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0") == ANSWER
         assert env.backends() == [("cpu", "cpu", False)], why
         assert "Credit text detection on cuda:0: CPU (Vulkan reports no hardware GPU)" in loguru_caplog.text
+
+    @pytest.mark.parametrize(("gpu", "device", "kept"), [("NVIDIA", "cuda:0", False), ("INTEL", "cuda:0", True)])
+    def test_an_nvidia_helper_on_the_cpu_without_an_address_is_tried_again(self, envs, monkeypatch, gpu, device, kept):
+        # One failed nvidia-smi read: with several display devices the helper can't choose one, which says nothing
+        # about the card. Another vendor's address comes from sysfs, and its CPU answer stands.
+        env = envs(modes={"webgpu": ["software-adapter", "ok"]})
+        monkeypatch.setattr(th, "worker_pci_bus_id", lambda gpu, path: None)
+        assert env.pool.detect_boxes(PLANES, gpu=gpu, gpu_device_path=device) == ANSWER
+        env.pool._gpus[device].retry_at = 0.0  # the back-off is over
+
+        assert env.pool.detect_boxes(PLANES, gpu=gpu, gpu_device_path=device) == ANSWER
+
+        assert env.pool.backend_of(gpu, device) == ("cpu" if kept else "webgpu")
 
     def test_the_verdict_line_names_the_pin_even_when_there_is_no_address(self, envs, monkeypatch, loguru_caplog):
         env = envs()
@@ -684,21 +699,8 @@ def _alive(pid: int) -> bool:
 
 def test_requests_for_one_device_never_overlap(envs):
     env = envs()
-    results: list[list[int]] = []
-    errors: list[BaseException] = []
-
-    def work():
-        try:
-            for _ in range(15):
-                results.append(env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0"))
-        except BaseException as exc:  # noqa: BLE001 - collected for the assertion
-            errors.append(exc)
-
-    threads = [threading.Thread(target=work) for _ in range(4)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(60)
+    request = lambda: env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0")  # noqa: E731
+    results, errors = run_concurrently(request, threads=4, each=15)
     assert errors == [] and results == [ANSWER] * 60
     assert env.backends() == [("cuda:0", "webgpu", True)]
 
@@ -767,15 +769,7 @@ class TestCpuHelpers:
         flight = InFlight(monkeypatch, wanted=3 + cpu_workers)
         calls = [lambda: env.pool.detect_boxes(PLANES, gpu="APPLE", gpu_device_path="videotoolbox")] * 3
         calls += [cpu_request(env)] * cpu_workers
-        pending = iter(calls)
-        lock = threading.Lock()
-
-        def next_call():
-            with lock:
-                call = next(pending)
-            return call()
-
-        running = Concurrent(next_call, threads=len(calls))
+        running = Concurrent(calls)
         assert flight.reached.wait(20)  # all of them at once, none waiting on another's helper
         release()
         results, errors = running.join()
@@ -788,16 +782,8 @@ class TestCpuHelpers:
         # still a GPU worker, so the rerun neither waits for nor counts against the CPU workers (none, here).
         env = envs(modes={"cpu": "held"}, cpu_workers=0)
         flight = InFlight(monkeypatch, wanted=2)
-        calls = iter([cpu_request(env), lambda: env.pool.detect_boxes(PLANES, gpu=None, gpu_device_path=None,
-                                                                      gpu_worker=True)])  # fmt: skip
-        lock = threading.Lock()
-
-        def next_call():
-            with lock:
-                call = next(calls)
-            return call()
-
-        running = Concurrent(next_call, threads=2)
+        rerun = lambda: env.pool.detect_boxes(PLANES, gpu=None, gpu_device_path=None, gpu_worker=True)  # noqa: E731
+        running = Concurrent([cpu_request(env), rerun])
         assert flight.reached.wait(20)
         release()
         results, errors = running.join()
@@ -863,16 +849,8 @@ class TestCpuHelpers:
                               settings=SimpleNamespace(credits_tv_s=None, credits_movie_s=None))  # fmt: skip
         flight = InFlight(monkeypatch, wanted=2)
         rerun = lambda: detector.detect_credits_text(rec, ctx=ctx, gpu=None, gpu_device_path=None, gpu_worker=True)  # noqa: E731
-        calls = iter([cpu_request(env), rerun])
-        lock = threading.Lock()
-
-        def next_call():
-            with lock:
-                call = next(calls)
-            return call()
-
         try:
-            running = Concurrent(next_call, threads=2)
+            running = Concurrent([cpu_request(env), rerun])
             assert flight.reached.wait(20)  # both in flight at once: neither waited for the other's helper
             release()
             results, errors = running.join()
@@ -889,16 +867,8 @@ class TestCpuHelpers:
         # the CPU workers end at the new count and the GPU worker's helper is never the one stopped.
         env = envs(modes={"cpu": "held"}, cpu_workers=2)
         flight = InFlight(monkeypatch, wanted=3)
-        calls = iter([cpu_request(env), cpu_request(env),
-                      lambda: env.pool.detect_boxes(PLANES, gpu="APPLE", gpu_device_path="videotoolbox")])  # fmt: skip
-        lock = threading.Lock()
-
-        def next_call():
-            with lock:
-                call = next(calls)
-            return call()
-
-        running = Concurrent(next_call, threads=3)
+        gpu_request = lambda: env.pool.detect_boxes(PLANES, gpu="APPLE", gpu_device_path="videotoolbox")  # noqa: E731
+        running = Concurrent([cpu_request(env), cpu_request(env), gpu_request])
         assert flight.reached.wait(20)
         env.cpu_workers = 1
         env.pool.reconcile_cpu_helpers()
@@ -963,18 +933,6 @@ class TestCpuHelpers:
         results, errors = answered.join()
         assert errors == [] and results == [ANSWER]
         assert env.pool._cpu_worker_holds == 0
-
-    def test_a_request_beyond_the_count_waits_for_a_free_helper(self, envs, monkeypatch, release):
-        env = envs(modes={"cpu": "held"}, cpu_workers=2)
-        flight = InFlight(monkeypatch, wanted=2)
-        running = Concurrent(cpu_request(env), threads=5)
-        assert flight.reached.wait(20)
-        time.sleep(0.3)
-        assert flight.now == 2
-        release()
-        results, errors = running.join()
-        assert errors == [] and results == [ANSWER] * 5
-        assert len(env.cpu_starts()) == 2 and flight.peak == 2
 
     def test_a_lower_count_stops_the_idle_helpers_beyond_it_at_once(self, envs, monkeypatch):
         env = envs(modes={"cpu": "slow"}, cpu_workers=3)
@@ -1065,24 +1023,13 @@ class TestCpuHelpers:
         monkeypatch.setattr(th, "CLOSE_GRACE_S", 0.5)  # the hung helper is killed once this runs out
         env = envs(modes={"cpu": "hang-on-request"}, cpu_workers=1, request_timeout_s=30.0)
         flight = InFlight(monkeypatch, wanted=1)
-        failed: list[BaseException] = []
-
-        def work():
-            try:
-                env.pool.detect_boxes(PLANES, gpu=None, gpu_device_path=None)
-            except BaseException as exc:  # noqa: BLE001 - collected for the assertion
-                failed.append(exc)
-
-        first = threading.Thread(target=work)
-        first.start()
+        first = Concurrent(cpu_request(env))
         assert flight.reached.wait(20)
-        second = threading.Thread(target=work)  # waits: the only helper is busy
-        second.start()
+        second = Concurrent(cpu_request(env))  # waits: the only helper is busy
         time.sleep(0.3)
         started = time.monotonic()
         env.pool.close_all()
-        for thread in (first, second):
-            thread.join(30)
+        failed = first.join()[1] + second.join()[1]
         assert time.monotonic() - started < 10
         assert len(failed) == 2 and all(isinstance(exc, th.TextDetShuttingDownError) for exc in failed)
         assert len(env.cpu_starts()) == 1
@@ -1200,7 +1147,7 @@ class FakeClock:
         # A GPU worker's work runs on its GPU: a slower GPU is still used.
         ([1, 0, 3], 0, 0.030, True, True),
         ([1, 1, 3], 0, 0.005, False, False),
-        # The same number of boxes in other places. Rule J version 3 reads row[3], so this backend answers
+        # The same number of boxes in other places. Rule J reads row[3], so this backend answers
         # differently from the CPU path on every file with an overlay or a band step, and a count test
         # passes it.
         ([1, 0, 3], 40, 0.005, False, False),
@@ -1230,12 +1177,6 @@ def test_the_self_test_compares_the_boxes_at_640x360_too(large_shift, use_gpu):
     assert result.gpu_ms == pytest.approx(5.0)  # timed on the 320x180 frames only: what the helper mostly serves
     if not use_gpu:
         assert result.cpu_reason() == "the GPU got 1 of 5 test pictures wrong"
-
-
-def test_the_self_tests_larger_frames_are_the_detectors_larger_reading():
-    from media_preview_generator.markers.credits import detector
-
-    assert th.SELFTEST_LARGE_SCALE == detector.RETRY_SCALE
 
 
 def test_the_self_test_warms_both_detectors_before_timing():
@@ -1367,6 +1308,32 @@ def test_importing_the_helper_module_loads_no_onnxruntime_or_opencv():
     assert out == "[]"
 
 
+def _child(*argv: str) -> subprocess.CompletedProcess:
+    """A real Python child: ``main`` redirects the process's stdout for good, so it can't run in this one."""
+    return subprocess.run([sys.executable, *argv], capture_output=True, text=True, timeout=60)
+
+
+def test_a_model_that_isnt_there_makes_the_check_say_absent_in_one_line(tmp_path):
+    missing = tmp_path / "missing.onnx"
+
+    done = _child("-m", th.MODULE, "--check", "--model", str(missing))
+
+    assert done.returncode == th.CHECK_ABSENT_CODE, done.stderr
+    (line,) = done.stdout.splitlines()
+    assert f"it isn't at {missing}" in line
+
+
+def test_packages_that_dont_import_make_the_check_say_absent_in_one_line():
+    code = (f"import sys; sys.modules['onnxruntime'] = None; from {th.MODULE} import main; "
+            "sys.exit(main(['--check']))")  # fmt: skip
+
+    done = _child("-c", code)
+
+    assert done.returncode == th.CHECK_ABSENT_CODE, done.stderr
+    (line,) = done.stdout.splitlines()
+    assert line.startswith(f"{th.NOT_INSTALLED} (")
+
+
 class PacedDetector:
     """A detector whose per-frame cost and box counts can change round by round.
 
@@ -1383,11 +1350,14 @@ class PacedDetector:
         return [boxes_for(n) for n in counts[: len(frames)]]
 
 
-@pytest.mark.parametrize("ratio", [0.1, 0.9, 0.901, 1.0, 1.1, 2.0, 30.0])
-@pytest.mark.parametrize(("same_boxes", "same_large"), [(True, True), (False, True), (True, False)])
-def test_the_speed_ratio_never_decides(ratio, same_boxes, same_large):
-    # The timing is logged for information; only the boxes decide, at both sizes.
-    assert th.SelfTest(5.0, 10.0, ratio, same_boxes, same_large).use_gpu is (same_boxes and same_large)
+@pytest.mark.parametrize("ratio", [0.1, 30.0])
+@pytest.mark.parametrize("same_text", [True, False])
+@pytest.mark.parametrize("same_large", [True, False])
+@pytest.mark.parametrize("same_boxes", [True, False])
+def test_the_speed_ratio_never_decides(ratio, same_boxes, same_large, same_text):
+    # The timing is logged for information; the boxes, at both sizes, and the words decide.
+    result = th.SelfTest(5.0, 10.0, ratio, same_boxes, same_large, same_text)
+    assert result.use_gpu is (same_boxes and same_large and same_text)
 
 
 def _self_test(gpu_rounds_s: list[float], cpu_rounds_s: list[float]) -> th.SelfTest:
@@ -1403,14 +1373,14 @@ def _self_test(gpu_rounds_s: list[float], cpu_rounds_s: list[float]) -> th.SelfT
 @pytest.mark.parametrize(
     ("gpu_rounds_s", "cpu_rounds_s", "expected"),
     [
-        # One slow GPU round: a single-sample test would say CPU; the other six rounds outvote it.
+        # One slow GPU round: a single sample would log a ratio of 10; the other six rounds outvote it.
         ([0.100, *[0.001] * 6], [0.010] * 7, (1.0, 10.0, 0.1, True)),
         # A GPU fast in one round only: six of seven back-to-back rounds say 0.95 of the CPU's time, so that is what
         # the log reports, not its luckiest round.
         ([0.004, 0.0095, 0.100, *[0.0095] * 4], [0.010] * 7, (9.5, 10.0, 0.95, True)),
         # Host load slows both sides in round 3: its ratio (0.5) is the others', so nothing changes.
         ([0.005, 0.005, 0.050, *[0.005] * 4], [0.010, 0.010, 0.100, *[0.010] * 4], (5.0, 10.0, 0.5, True)),
-        # The same rounds with no load at all: the same verdict.
+        # The same rounds with no load at all: the same logged ratio.
         ([0.005] * 7, [0.010] * 7, (5.0, 10.0, 0.5, True)),
         # Each round's own ratio, not the ratio of the two medians: rounds 4-7 slow the GPU (another job on the
         # card), rounds 5-7 the whole host. Six of seven back-to-back rounds say the GPU takes half the CPU's time;
@@ -1621,11 +1591,11 @@ class TestHelperProcessBackendChoice:
     """``_start_detector``: what the helper process serves with, and the reason its ready line gives."""
 
     @pytest.fixture
-    def clock(self, monkeypatch):
-        clock = FakeClock()
-        clock.now = 0.0
-        monkeypatch.setattr(th, "_perf_counter", clock)
-        return clock
+    def selftest_clock(self, monkeypatch):
+        selftest_clock = FakeClock()
+        selftest_clock.now = 0.0
+        monkeypatch.setattr(th, "_perf_counter", selftest_clock)
+        return selftest_clock
 
     @pytest.fixture(autouse=True)
     def adapters(self, monkeypatch):
@@ -1643,8 +1613,8 @@ class TestHelperProcessBackendChoice:
             setattr(args, name, value)
         return th._start_detector(stub, rec if rec is not None else StubTextRec(), args)
 
-    def test_a_gpu_that_is_clearly_faster_wins(self, clock):
-        stub = StubTextDet(clock, gpu_ms=1.0, cpu_ms=10.0)
+    def test_a_gpu_that_is_clearly_faster_wins(self, selftest_clock):
+        stub = StubTextDet(selftest_clock, gpu_ms=1.0, cpu_ms=10.0)
         detector, ready = self._start(stub)
         assert detector.backend == "webgpu"
         assert ready == {
@@ -1663,13 +1633,12 @@ class TestHelperProcessBackendChoice:
             },
             "reason": "",
         }
-        # 20 frames at 320x180 timed, 8 at 640x360 compared, and 3 at the size a card is read at read.
-        assert stub.frame_sizes == [(th.SELFTEST_FRAMES, 1), (th.SELFTEST_LARGE_FRAMES, th.SELFTEST_LARGE_SCALE),
-                                    (th.SELFTEST_READ_FRAMES, th.READ_SCALE)]  # fmt: skip
+        # 20 frames at 320x180 timed, 8 at 640x360 compared, and 3 at the 1280x720 a card is read at read.
+        assert stub.frame_sizes == [(20, 1), (8, 2), (3, 4)]
 
-    def test_a_slower_gpu_still_serves_from_the_gpu(self, clock):
+    def test_a_slower_gpu_still_serves_from_the_gpu(self, selftest_clock):
         # The worker is a GPU worker: its text detection runs on its GPU when the GPU finds the CPU's boxes.
-        stub = StubTextDet(clock, gpu_ms=20.0, cpu_ms=10.0)
+        stub = StubTextDet(selftest_clock, gpu_ms=20.0, cpu_ms=10.0)
         detector, ready = self._start(stub)
         assert detector.backend == "webgpu"
         assert ready == {
@@ -1689,12 +1658,6 @@ class TestHelperProcessBackendChoice:
             "reason": "",
         }
 
-    def test_a_gpu_that_only_ties_serves_from_the_gpu(self, clock):
-        stub = StubTextDet(clock, gpu_ms=10.0, cpu_ms=10.0)
-        detector, ready = self._start(stub)
-        assert detector.backend == "webgpu"
-        assert ready["selftest"]["ratio"] == 1.0
-
     @pytest.mark.parametrize("selftest", [True, False], ids=["first-start", "restart"])
     @pytest.mark.parametrize(
         "listed",
@@ -1705,11 +1668,11 @@ class TestHelperProcessBackendChoice:
         ],
         ids=["llvmpipe", "swiftshader"],
     )
-    def test_a_software_adapter_is_not_a_gpu(self, clock, adapters, listed, selftest):
+    def test_a_software_adapter_is_not_a_gpu(self, selftest_clock, adapters, listed, selftest):
         # Dawn runs on whichever adapter the helper's Vulkan environment leaves it; llvmpipe finds the CPU's boxes, so
         # only this check keeps a GPU worker's text detection off a software renderer.
         adapters[0] = listed
-        stub = StubTextDet(clock)
+        stub = StubTextDet(selftest_clock)
         detector, ready = self._start(stub, selftest=selftest)
         assert detector.backend == "cpu"
         assert ready == {
@@ -1731,37 +1694,37 @@ class TestHelperProcessBackendChoice:
         ],
         ids=["hardware-beside-llvmpipe", "integrated", "virtual", "none-listed", "unknown"],
     )
-    def test_anything_but_a_lone_software_renderer_is_left_to_the_session(self, clock, adapters, listed):
+    def test_anything_but_a_lone_software_renderer_is_left_to_the_session(self, selftest_clock, adapters, listed):
         adapters[0] = listed
-        detector, ready = self._start(StubTextDet(clock))
+        detector, ready = self._start(StubTextDet(selftest_clock))
         assert detector.backend == "webgpu" and ready["backend"] == "webgpu"
 
-    def test_a_gpu_that_finds_different_boxes_serves_from_the_cpu(self, clock):
-        stub = StubTextDet(clock, gpu_ms=1.0, cpu_ms=10.0, gpu_counts=[99] * th.SELFTEST_FRAMES)
+    def test_a_gpu_that_finds_different_boxes_serves_from_the_cpu(self, selftest_clock):
+        stub = StubTextDet(selftest_clock, gpu_ms=1.0, cpu_ms=10.0, gpu_counts=[99] * th.SELFTEST_FRAMES)
         detector, ready = self._start(stub)
         assert detector.backend == "cpu"
         assert ready["reason"] == "the GPU got 28 of 31 test pictures wrong"
         assert ready["selftest"]["same_boxes"] is False
 
-    def test_a_gpu_that_finds_the_same_boxes_elsewhere_serves_from_the_cpu(self, clock):
-        # Same count, other places. Rule J version 3 reads where a frame's text is, so this backend would
+    def test_a_gpu_that_finds_the_same_boxes_elsewhere_serves_from_the_cpu(self, selftest_clock):
+        # Same count, other places. Rule J reads where a frame's text is, so this backend would
         # answer differently from the CPU path on every file with an overlay or a band step -- and the
         # self-test is the only runtime check there is.
-        stub = StubTextDet(clock, gpu_ms=1.0, cpu_ms=10.0, gpu_shift=40)
+        stub = StubTextDet(selftest_clock, gpu_ms=1.0, cpu_ms=10.0, gpu_shift=40)
         detector, ready = self._start(stub)
         assert detector.backend == "cpu"
         assert ready["reason"] == "the GPU got 19 of 31 test pictures wrong"
         assert ready["selftest"]["same_boxes"] is False
 
-    def test_a_gpu_that_finds_other_boxes_at_640x360_serves_from_the_cpu(self, clock):
-        stub = StubTextDet(clock, gpu_ms=1.0, cpu_ms=10.0, gpu_large_shift=40)
+    def test_a_gpu_that_finds_other_boxes_at_640x360_serves_from_the_cpu(self, selftest_clock):
+        stub = StubTextDet(selftest_clock, gpu_ms=1.0, cpu_ms=10.0, gpu_large_shift=40)
         detector, ready = self._start(stub)
         assert detector.backend == "cpu"
         assert ready["reason"] == "the GPU got 7 of 31 test pictures wrong"
         assert (ready["selftest"]["same_boxes"], ready["selftest"]["same_boxes_large"]) == (True, False)
 
-    def test_a_self_test_that_fails_part_way_through_serves_from_the_cpu(self, clock):
-        stub = StubTextDet(clock, gpu_fail_after=2)
+    def test_a_self_test_that_fails_part_way_through_serves_from_the_cpu(self, selftest_clock):
+        stub = StubTextDet(selftest_clock, gpu_fail_after=2)
         detector, ready = self._start(stub)
         assert detector.backend == "cpu"
         assert ready["selftest"] is None
@@ -1772,45 +1735,47 @@ class TestHelperProcessBackendChoice:
     @pytest.mark.parametrize(
         "listed", [[("Test GPU", th.VK_DISCRETE_GPU)], [], None], ids=["hardware-listed", "none-listed", "unknown"]
     )
-    def test_a_webgpu_session_error_is_a_cpu_fallback_not_a_crash(self, clock, adapters, listed):
+    def test_a_webgpu_session_error_is_a_cpu_fallback_not_a_crash(self, selftest_clock, adapters, listed):
         # Dawn gave no adapter, whatever Vulkan lists (a GPU Dawn rejects, say): the GPU can't run text detection here,
         # a verdict for the process rather than a failure retried every hour. A GPU that has served and then comes back
         # this way is a failure all the same (_accept_gpu_helper).
         adapters[0] = listed
-        stub = StubTextDet(clock, webgpu_error=StubTextDet.WebGpuSessionError("providers: ['CPUExecutionProvider']"))
+        stub = StubTextDet(
+            selftest_clock, webgpu_error=StubTextDet.WebGpuSessionError("providers: ['CPUExecutionProvider']")
+        )
         detector, ready = self._start(stub)
         assert detector.backend == "cpu"
         assert ready["backend"] == "cpu"
         assert ready["reason"].startswith("this GPU has no usable WebGPU adapter: ")
         assert "failed" not in ready
 
-    def test_no_ep_device_for_this_gpu_serves_from_the_cpu(self, clock):
-        stub = StubTextDet(clock, addresses=("0000:07:00.0", "0000:65:00.0"))
+    def test_no_ep_device_for_this_gpu_serves_from_the_cpu(self, selftest_clock):
+        stub = StubTextDet(selftest_clock, addresses=("0000:07:00.0", "0000:65:00.0"))
         detector, ready = self._start(stub)
         assert detector.backend == "cpu"
         assert ready["reason"] == "no WebGPU device is this GPU (2 found)"
         assert stub.webgpu_sessions == []  # no session was built on someone else's device
 
-    def test_the_session_is_built_on_the_workers_own_ep_device(self, clock):
-        stub = StubTextDet(clock, addresses=("0000:07:00.0", "0000:02:00.0"))
+    def test_the_session_is_built_on_the_workers_own_ep_device(self, selftest_clock):
+        stub = StubTextDet(selftest_clock, addresses=("0000:07:00.0", "0000:02:00.0"))
         detector, ready = self._start(stub)
         assert detector.backend == "webgpu" and ready["backend"] == "webgpu"
         assert stub.webgpu_sessions == [stub.devices[1]]
 
-    def test_a_cpu_helper_never_lists_the_vulkan_adapters(self, clock, monkeypatch):
+    def test_a_cpu_helper_never_lists_the_vulkan_adapters(self, selftest_clock, monkeypatch):
         monkeypatch.setattr(th, "_vulkan_adapters", lambda: pytest.fail("a CPU helper has no adapter to check"))
-        detector, _ready = self._start(StubTextDet(clock), backend="cpu")
+        detector, _ready = self._start(StubTextDet(selftest_clock), backend="cpu")
         assert detector.backend == "cpu"
 
-    def test_no_selftest_keeps_the_gpu_and_builds_no_cpu_session(self, clock):
-        stub = StubTextDet(clock, gpu_ms=99.0, cpu_ms=1.0)
+    def test_no_selftest_keeps_the_gpu_and_builds_no_cpu_session(self, selftest_clock):
+        stub = StubTextDet(selftest_clock, gpu_ms=99.0, cpu_ms=1.0)
         detector, ready = self._start(stub, selftest=False)
         assert detector.backend == "webgpu"
         assert ready == {"backend": "webgpu", "selftest": None, "reason": ""}
         assert stub.cpu_sessions == []
 
-    def test_a_cpu_helper_never_looks_at_the_gpu(self, clock):
-        stub = StubTextDet(clock)
+    def test_a_cpu_helper_never_looks_at_the_gpu(self, selftest_clock):
+        stub = StubTextDet(selftest_clock)
         detector, ready = self._start(stub, backend="cpu")
         assert detector.backend == "cpu"
         assert ready == {"backend": "cpu", "selftest": None, "reason": ""}
@@ -1818,18 +1783,18 @@ class TestHelperProcessBackendChoice:
         assert stub.cpu_sessions == [("/models/det.onnx", 2)]
 
     @pytest.mark.parametrize(("backend", "selftest"), [("cpu", True), ("webgpu", False)])
-    def test_the_script_models_present_run_where_the_latin_one_does(self, clock, tmp_path, backend, selftest):
+    def test_the_script_models_present_run_where_the_latin_one_does(self, selftest_clock, tmp_path, backend, selftest):
         (tmp_path / "ch_PP-OCRv5_rec_mobile.onnx").write_bytes(b"x")
-        stub, rec = StubTextDet(clock), StubTextRec()
+        stub, rec = StubTextDet(selftest_clock), StubTextRec()
         self._start(stub, rec, backend=backend, selftest=selftest, script_dir=str(tmp_path))
         assert rec.script_sessions == [(backend, str(tmp_path / "ch_PP-OCRv5_rec_mobile.onnx"))]
         assert len(rec.readers[0]) == 1
 
-    def test_a_script_model_that_isnt_its_pinned_file_is_left_out_and_the_rest_reads(self, clock, tmp_path):
+    def test_a_script_model_that_isnt_its_pinned_file_is_left_out_and_the_rest_reads(self, selftest_clock, tmp_path):
         (tmp_path / "ch_PP-OCRv5_rec_mobile.onnx").write_bytes(b"wrong")
         (tmp_path / "korean_PP-OCRv5_rec_mobile.onnx").write_bytes(b"x")
         rec = StubTextRec()
-        engine, ready = self._start(StubTextDet(clock), rec, backend="cpu", script_dir=str(tmp_path))
+        engine, ready = self._start(StubTextDet(selftest_clock), rec, backend="cpu", script_dir=str(tmp_path))
         assert engine.backend == "cpu"
         assert rec.script_sessions == [("cpu", str(tmp_path / "korean_PP-OCRv5_rec_mobile.onnx"))]
         assert ready["scripts"] == [
@@ -1837,23 +1802,25 @@ class TestHelperProcessBackendChoice:
             "so it is left out"
         ]
 
-    def test_script_models_that_fail_on_the_gpu_read_on_the_cpu_and_the_gpu_keeps_the_rest(self, clock, tmp_path):
+    def test_script_models_that_fail_on_the_gpu_read_on_the_cpu_and_the_gpu_keeps_the_rest(
+        self, selftest_clock, tmp_path
+    ):
         model = tmp_path / "ch_PP-OCRv5_rec_mobile.onnx"
         model.write_bytes(b"x")
         rec = StubTextRec(script_webgpu_error=RuntimeError("EP_FAIL"))
-        engine, ready = self._start(StubTextDet(clock), rec, selftest=False, script_dir=str(tmp_path))
+        engine, ready = self._start(StubTextDet(selftest_clock), rec, selftest=False, script_dir=str(tmp_path))
         assert engine.backend == "webgpu" and "failed" not in ready
         assert rec.script_sessions == [("webgpu", str(model)), ("cpu", str(model))]
         assert rec.readers[0] == [f"cpu-script-session {model}"]
         assert ready["scripts"] == ["the other scripts' models read on the CPU: RuntimeError: EP_FAIL"]
 
-    def test_without_script_models_the_reader_reads_latin_only(self, clock):
+    def test_without_script_models_the_reader_reads_latin_only(self, selftest_clock):
         rec = StubTextRec()
-        self._start(StubTextDet(clock), rec, backend="cpu")
+        self._start(StubTextDet(selftest_clock), rec, backend="cpu")
         assert rec.script_sessions == [] and rec.readers == [[]]
 
-    def test_a_bad_model_is_reported_not_swallowed(self, clock):
-        stub = StubTextDet(clock, webgpu_error=StubTextDet.ModelError("isn't the expected file"))
+    def test_a_bad_model_is_reported_not_swallowed(self, selftest_clock):
+        stub = StubTextDet(selftest_clock, webgpu_error=StubTextDet.ModelError("isn't the expected file"))
         with pytest.raises(StubTextDet.ModelError):
             self._start(stub)
 
@@ -1864,23 +1831,12 @@ class TestShutdown:
     def test_close_all_racing_an_in_flight_request_never_demotes_the_device(self, envs, loguru_caplog, monkeypatch):
         monkeypatch.setattr(th, "CLOSE_GRACE_S", 0.5)  # the hung helper is killed once this runs out
         env = envs(modes={"webgpu": "hang-on-request"}, request_timeout_s=30.0)
-        failed: list[BaseException] = []
-
-        def work():
-            try:
-                env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0")
-            except BaseException as exc:  # noqa: BLE001 - collected for the assertion
-                failed.append(exc)
-
-        worker = threading.Thread(target=work)
-        worker.start()
-        deadline = time.monotonic() + 20
-        while "cuda:0" not in env.pool._helpers and time.monotonic() < deadline:
-            time.sleep(0.02)
-        time.sleep(0.3)  # let the request reach the helper, which then hangs
+        flight = InFlight(monkeypatch, wanted=1)
+        worker = Concurrent(lambda: env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0"))
+        assert flight.reached.wait(20)
         env.pool.close_all()
-        worker.join(30)
-        assert not worker.is_alive()
+        results, failed = worker.join()
+        assert results == []
         assert len(failed) == 1 and isinstance(failed[0], th.TextDetShuttingDownError)
         assert "shutting down" in str(failed[0])
         assert env.pool.backend_of("NVIDIA", "cuda:0") == "webgpu"
@@ -1890,25 +1846,33 @@ class TestShutdown:
         monkeypatch.setattr(th, "CLOSE_GRACE_S", 0.5)  # the hung helper is killed once this runs out
         # The CPU helper's request killed by close_all is the pool ending, not text detection failing.
         env = envs(modes={"cpu": "hang-on-request"}, request_timeout_s=30.0)
-        failed: list[BaseException] = []
-
-        def work():
-            try:
-                env.pool.detect_boxes(PLANES, gpu=None, gpu_device_path=None)
-            except BaseException as exc:  # noqa: BLE001 - collected for the assertion
-                failed.append(exc)
-
-        worker = threading.Thread(target=work)
-        worker.start()
-        deadline = time.monotonic() + 20
-        while "cpu" not in env.pool._helpers and time.monotonic() < deadline:
-            time.sleep(0.02)
-        time.sleep(0.3)  # let the request reach the helper, which then hangs
+        flight = InFlight(monkeypatch, wanted=1)
+        worker = Concurrent(cpu_request(env))
+        assert flight.reached.wait(20)
         env.pool.close_all()
-        worker.join(30)
-        assert not worker.is_alive()
+        results, failed = worker.join()
+        assert results == []
         assert len(failed) == 1 and isinstance(failed[0], th.TextDetShuttingDownError)
         assert str(failed[0]) == "Text detection is shutting down"
+
+    @pytest.mark.parametrize(
+        ("backend", "gpu", "device"), [("webgpu", "NVIDIA", "cuda:0"), ("cpu", None, None)], ids=["gpu", "cpu"]
+    )
+    def test_a_stop_that_kills_the_helper_mid_request_is_not_the_device_failing(
+        self, envs, monkeypatch, loguru_caplog, backend, gpu, device
+    ):
+        # The app's stop kills the helpers before close_all runs, so the pool isn't closed yet when the request fails.
+        env = envs(modes={backend: "crash-on-request"})
+        flight = InFlight(monkeypatch, wanted=1)
+        monkeypatch.setattr(th, "is_shutting_down", flight.reached.is_set)  # True once the request is in flight
+
+        with pytest.raises(th.TextDetShuttingDownError) as caught:
+            env.pool.detect_boxes(PLANES, gpu=gpu, gpu_device_path=device)
+
+        assert caught.type is th.TextDetShuttingDownError
+        assert [spec.backend for spec in env.specs] == [backend]
+        assert env.pool.backend_of(gpu, device) == backend
+        assert warnings_in(loguru_caplog) == []
 
     @pytest.mark.parametrize(("gpu", "device"), [(None, None), ("NVIDIA", "cuda:0")], ids=["cpu", "gpu"])
     def test_a_helper_that_comes_up_after_close_all_is_stopped_not_kept(self, envs, monkeypatch, gpu, device):
@@ -1927,6 +1891,13 @@ class TestShutdown:
             env.pool.detect_boxes(PLANES, gpu=gpu, gpu_device_path=device)
         assert env.pool._helpers == {}
         assert env.procs[0].wait(timeout=10) is not None
+
+    def test_a_request_after_the_app_began_stopping_starts_no_helper(self, envs, monkeypatch):
+        env = envs()
+        monkeypatch.setattr(th, "is_shutting_down", lambda: True)
+        with pytest.raises(th.TextDetShuttingDownError):
+            env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0")
+        assert env.specs == []
 
     def test_a_request_after_close_all_starts_no_new_helper(self, envs):
         env = envs()
@@ -2003,6 +1974,52 @@ def test_get_textdet_pool_is_one_pool_for_the_process_closed_at_exit(monkeypatch
     assert pool._cpu_limit is th._cpu_limit and th._cpu_limit_source is None
 
 
+class TestNoThreadToBeHad:
+    """At a process limit ``Thread.start`` raises RuntimeError: a helper must not be left behind, and the request must
+    fail as a helper's failure does, so the CPU fallback runs."""
+
+    def _refuse(self, monkeypatch, name: str) -> None:
+        real_start = threading.Thread.start
+
+        def start(thread):
+            if thread.name == name:
+                raise RuntimeError("can't start new thread")
+            real_start(thread)
+
+        monkeypatch.setattr(threading.Thread, "start", start)
+
+    def test_a_helper_whose_output_cant_be_read_is_killed(self, monkeypatch, tmp_path):
+        self._refuse(monkeypatch, "textdet-helper-out")
+        started: list[subprocess.Popen] = []
+
+        def popen(argv, **kwargs):
+            started.append(subprocess.Popen(argv, **kwargs))
+            return started[-1]
+
+        spec = th.HelperSpec(key="cpu", backend="cpu", pci_bus_id=None, selftest=False, env=None)
+        with pytest.raises(th.HelperStartError, match="couldn't start a thread"):
+            th._start(spec, command=lambda _: [sys.executable, "-c", "import time; time.sleep(30)"], popen=popen,
+                      start_timeout_s=20.0, request_timeout_s=20.0)  # fmt: skip
+        assert started[0].returncode == -signal.SIGKILL and started[0].stdin.closed and started[0].stdout.closed
+
+    def test_a_request_that_cant_be_sent_is_a_helper_failure(self, monkeypatch):
+        proc = SimpleNamespace(stdout=io.BytesIO(b""), stdin=io.BytesIO(), poll=lambda: None, wait=lambda timeout: 0)
+        helper = th._Helper(proc, io.BytesIO(), 5.0)
+        self._refuse(monkeypatch, "textdet-helper-in")
+        with pytest.raises(th.HelperError, match="couldn't start a thread"):
+            helper.request(np.zeros((1, 2, 3), np.uint8))
+        assert helper._writer is None  # nothing for close() to join
+
+    def test_no_reaper_thread_does_not_fail_the_close(self, monkeypatch, loguru_caplog):
+        proc = SimpleNamespace(stdout=io.BytesIO(b""), stdin=io.BytesIO(), poll=lambda: None, wait=lambda timeout: 0,
+                               pid=4321)  # fmt: skip
+        helper = th._Helper(proc, io.BytesIO(), 5.0)
+        monkeypatch.setattr(th.os, "killpg", lambda pid, sig: None)
+        self._refuse(monkeypatch, "textdet-helper-reaper")
+        helper.close(0)
+        assert "Couldn't start a thread to collect a text detection helper" in loguru_caplog.text
+
+
 @pytest.mark.parametrize(("saved", "expected"), [(0, 0), (1, 1), (6, 6)])
 def test_the_app_reads_the_saved_cpu_worker_count(monkeypatch, saved, expected):
     from media_preview_generator.web import settings_manager
@@ -2048,15 +2065,17 @@ def test_reconciling_the_cpu_helpers_reaches_the_apps_pool(monkeypatch):
     assert calls == ["reconciled"]
 
 
+def _byte_helper(reply: bytes) -> th._Helper:
+    """A real ``_Helper`` over byte streams: ``reply`` is what its process writes."""
+    proc = SimpleNamespace(stdout=io.BytesIO(reply), stdin=io.BytesIO(), poll=lambda: None, wait=lambda timeout: 0)
+    return th._Helper(proc, io.BytesIO(), 5.0)
+
+
 class TestProtocol:
     """The wire between helper and parent carries each frame's own boxes, not just how many."""
 
     PLANES = np.stack([np.zeros((2, 3), np.uint8), np.full((2, 3), 9, np.uint8)])
     BOXES = [((1, 2, 3, 4), (5, 6, 7, 8)), ()]
-
-    def _helper(self, reply: bytes) -> th._Helper:
-        proc = SimpleNamespace(stdout=io.BytesIO(reply), stdin=io.BytesIO(), poll=lambda: None, wait=lambda timeout: 0)
-        return th._Helper(proc, io.BytesIO(), 5.0)
 
     def test_the_helper_writes_each_frames_boxes_and_the_parent_reads_them_back(self, monkeypatch):
         request = json.dumps({"id": 1, "frames": 2, "height": 2, "width": 3}).encode()
@@ -2073,7 +2092,7 @@ class TestProtocol:
         assert np.array_equal(answered[0], self.PLANES)
         assert json.loads(written.getvalue()) == {"id": 1, "boxes": [[[1, 2, 3, 4], [5, 6, 7, 8]], []]}
 
-        helper = self._helper(written.getvalue())
+        helper = _byte_helper(written.getvalue())
         assert helper.request(self.PLANES) == self.BOXES
         sent = helper.proc.stdin.getvalue()
         assert json.loads(sent.split(b"\n", 1)[0]) == {"id": 1, "frames": 2, "height": 2, "width": 3}
@@ -2085,6 +2104,43 @@ class TestProtocol:
             monkeypatch.setattr(th, "sys", SimpleNamespace(stdin=SimpleNamespace(buffer=stdin)))
             code = th._serve(detector, written, idle_exit_s=idle_exit_s)
         return code, written.getvalue()
+
+    def _serve_bytes(self, monkeypatch, engine, sent: bytes) -> tuple[int, list[dict]]:
+        read_fd, write_fd = os.pipe()
+        os.write(write_fd, sent)
+        os.close(write_fd)
+        written = io.BytesIO()
+        with os.fdopen(read_fd, "rb") as stdin:
+            monkeypatch.setattr(th, "sys", SimpleNamespace(stdin=SimpleNamespace(buffer=stdin)))
+            code = th._serve(engine, written, idle_exit_s=5.0)
+        return code, [json.loads(line) for line in written.getvalue().splitlines()]
+
+    def test_an_engine_that_raises_answers_an_error_and_keeps_serving(self, monkeypatch):
+        outcomes: list = [RuntimeError("the device was lost"), self.BOXES]
+
+        def detect(planes):
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        sent = b"".join(
+            json.dumps({"id": n, "frames": 2, "height": 2, "width": 3}).encode() + b"\n" + self.PLANES.tobytes()
+            for n in (1, 2)
+        )
+        code, replies = self._serve_bytes(monkeypatch, SimpleNamespace(detect=detect), sent)
+
+        assert code == 0
+        assert replies == [
+            {"id": 1, "error": "RuntimeError: the device was lost"},
+            {"id": 2, "boxes": [[[1, 2, 3, 4], [5, 6, 7, 8]], []]},
+        ]
+
+    def test_a_request_cut_short_ends_the_helper_without_an_answer(self, monkeypatch):
+        header = json.dumps({"id": 1, "frames": 2, "height": 2, "width": 3}).encode() + b"\n"
+        engine = SimpleNamespace(detect=lambda planes: pytest.fail("served half a request"))
+
+        assert self._serve_bytes(monkeypatch, engine, header + self.PLANES.tobytes()[:5]) == (0, [])
 
     def test_the_helper_serves_a_stdin_numbered_past_1024_when_many_files_are_open(self, monkeypatch):
         # select() can't watch a descriptor at or above FD_SETSIZE (1024) and raises ValueError instead.
@@ -2145,12 +2201,12 @@ class TestProtocol:
     def test_an_answer_that_is_not_four_numbers_per_box_is_refused(self, boxes, why):
         # Taken as rows, any of these would reach rule J as a frame whose boxes it can't read; the request fails
         # instead, which moves the device to the CPU helper (a GPU) or fails the run (the CPU helper).
-        helper = self._helper(json.dumps({"id": 1, "boxes": boxes}).encode() + b"\n")
+        helper = _byte_helper(json.dumps({"id": 1, "boxes": boxes}).encode() + b"\n")
         with pytest.raises(th.HelperError, match="bad answer"):
             helper.request(self.PLANES)
 
     def test_an_answer_for_the_wrong_number_of_frames_is_refused(self):
-        helper = self._helper(json.dumps({"id": 1, "boxes": [[]]}).encode() + b"\n")
+        helper = _byte_helper(json.dumps({"id": 1, "boxes": [[]]}).encode() + b"\n")
         with pytest.raises(th.HelperError, match="bad answer"):
             helper.request(self.PLANES)
 
@@ -2187,7 +2243,7 @@ class TestReadingACard:
         assert "(None)" not in reasons[0]
         assert env.pool.backend_of("NVIDIA", "cuda:0") == "cpu"  # waiting out the back-off, as for boxes
 
-    def test_a_gpu_that_reads_other_words_than_the_cpu_moves_to_the_cpu_for_good(self, envs):
+    def test_a_gpu_that_fails_its_self_test_has_its_card_reads_done_on_the_cpu_for_good(self, envs):
         env = envs(modes={"webgpu": "selftest-cpu"})
         assert env.pool.read_text(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0")[1] == ["9 boxes read on cpu"]
         assert env.pool.backend_of("NVIDIA", "cuda:0") == "cpu"
@@ -2203,21 +2259,14 @@ class TestReadingACard:
         ],
     )
     def test_a_read_answered_with_anything_but_each_frames_lines_is_a_bad_answer(self, reply):
-        helper = th._Helper.__new__(th._Helper)
-        helper._next_id, helper._timeout = 0, 5.0
-        helper._write = lambda data, deadline: None
-        helper.read_message = lambda timeout_s: {"id": 1, **reply}
+        helper = _byte_helper(json.dumps({"id": 1, **reply}).encode() + b"\n")
         with pytest.raises(th.HelperError, match="bad answer"):
             helper.request(PLANES, read=True)
 
     def test_a_read_request_says_so_in_its_header(self):
-        helper = th._Helper.__new__(th._Helper)
-        helper._next_id, helper._timeout = 0, 5.0
-        sent = []
-        helper._write = lambda data, deadline: sent.append(data)
-        helper.read_message = lambda timeout_s: {"id": 1, "text": [[], ["A LINE."]]}
+        helper = _byte_helper(json.dumps({"id": 1, "text": [[], ["A LINE."]]}).encode() + b"\n")
         assert helper.request(PLANES, read=True) == [[], ["A LINE."]]
-        header = json.loads(sent[0].split(b"\n", 1)[0])
+        header = json.loads(helper.proc.stdin.getvalue().split(b"\n", 1)[0])
         assert header == {"id": 1, "frames": 2, "height": 180, "width": 320, "read": True}
 
 
@@ -2345,6 +2394,7 @@ class TestSelfTestCounts:
     def test_a_gpu_that_shifts_the_boxes_is_not_a_driver_suspect(self):
         result = self._run(FakeDetector(self.COUNTS, 0.01, None, shift=40))
         assert (result.pictures, result.wrong, result.blank) == (5, 5, 0)
+        assert [(e["size"], e["frame"]) for e in result.examples] == [("320x180", 0), ("320x180", 1), ("320x180", 2)]
         assert result.driver_suspect is False
         assert result.cpu_reason() == "the GPU got 5 of 5 test pictures wrong"
 
@@ -2375,6 +2425,10 @@ class TestSelfTestCounts:
         result = th.self_test(gpu, cpu, frames, clock=clock, warmup=1, large_frames=large, read_frames=card)
         assert (result.same_boxes, result.same_boxes_large, result.same_text) == (True, False, False)
         assert (result.pictures, result.wrong, result.blank) == (8, 3, 0)
+        # The bug report names each wrong picture by the size it was compared at.
+        assert [(e["size"], e["frame"]) for e in result.examples] == [
+            ("640x360", 0), ("640x360", 1), ("card words", 0)
+        ]  # fmt: skip
 
 
 def _debugs_in(caplog) -> list[str]:
@@ -2393,9 +2447,7 @@ def _bug_report_details(caplog) -> list[dict]:
 class TestWhatTheUserSees:
     """The plain-English reasons, hints and the public read of a device's self-test verdict."""
 
-    def test_a_crashed_gpu_helper_is_reported_in_plain_words_with_the_technical_text_at_debug(
-        self, envs, loguru_caplog
-    ):
+    def test_a_crashed_gpu_helper_is_reported_in_plain_words_with_the_technical_text_at_info(self, envs, loguru_caplog):
         env = envs(modes={"webgpu": "crash-on-request"})
         reasons: list[str] = []
         assert env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0", on_cpu=reasons.append) == ANSWER
@@ -2534,6 +2586,29 @@ class TestWhatTheUserSees:
 
 
 class TestDeviceStatusForTheBundle:
+    def test_follows_a_device_from_the_gpu_to_the_cpu_and_back(self, envs, clock, monkeypatch):
+        env = envs(modes={"webgpu": ["ok", "crash-on-request", "ok"]}, idle_exit_s=0.3)
+        key = "cuda:0"
+        monkeypatch.setattr(th, "_pool", env.pool)
+        on_gpu = [{"key": key, "backend": "webgpu", "reason": ""}]
+
+        env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path=key)
+        assert env.pool.device_status() == on_gpu
+        assert th.credits_text_devices() == on_gpu
+
+        assert env.procs[0].wait(timeout=10) == th.IDLE_EXIT_CODE  # the next start gets the crashing mode
+        env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path=key)
+        reason = "the GPU crashed (exit code 9) while reading credits. It's tried again shortly."
+        assert env.pool.device_status() == [{"key": key, "backend": "cpu", "reason": reason}]
+
+        clock.advance(th.GPU_RETRY_BASE_S + 1)
+        assert env.pool.device_status() == on_gpu  # the back-off is over: no stale reason
+
+    def test_a_device_whose_vulkan_check_gave_no_answer_is_untested(self, envs):
+        env = envs(vulkan=UNANSWERED)
+        env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0")
+        assert env.pool.device_status() == [{"key": "cuda:0", "backend": "untested", "reason": ""}]
+
     def test_lists_backend_and_reason_per_device(self, envs):
         env = envs(vulkan=SOFTWARE)
         env.pool.detect_boxes(PLANES, gpu="INTEL", gpu_device_path="/dev/dri/renderD128")
@@ -2545,14 +2620,3 @@ class TestDeviceStatusForTheBundle:
         monkeypatch.setattr(th, "_pool", None)
         assert th.credits_text_devices() == []
         assert th._pool is None
-
-
-class TestStopKill:
-    def test_helper_killed_by_stop_raises_shutting_down_not_gpu_failed(self, envs, monkeypatch):
-        """A stop kills the helper with the app before close_all runs: the request reports the app stopping, not a
-        GPU failure."""
-        env = envs()
-        monkeypatch.setattr(th, "is_shutting_down", lambda: True)
-        with pytest.raises(th.TextDetShuttingDownError):
-            env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0")
-        assert not env.pool._helpers

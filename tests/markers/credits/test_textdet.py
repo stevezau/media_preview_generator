@@ -16,6 +16,7 @@ from shapely.geometry import Polygon
 
 from media_preview_generator.markers.credits import textdet
 from tests.markers.credits import rapidocr_reference as ref
+from tests.markers.credits.helpers import FakeOptions, ep_device
 
 SHAPES = ((192, 320), (96, 160), (64, 96))
 MODEL_BYTES = b"not a model"
@@ -167,22 +168,18 @@ class FakeSession:
 
 
 class TestTextDetector:
-    def test_count_feeds_each_luma_plane_as_three_equal_channels(self):
+    def test_detect_answers_each_luma_planes_boxes_on_its_backend(self):
         pred = np.zeros((1, 1, 192, 320), np.float32)
         pred[0, 0, 40:60, 30:200] = 0.9
-        session = FakeSession(pred)
-        detector = textdet.TextDetector(session, backend="cpu")
+        detector = textdet.TextDetector(FakeSession(pred), backend="cpu")
         planes = np.stack([np.full((180, 320), 10, np.uint8), np.full((180, 320), 200, np.uint8)])
-        assert detector.count(planes) == [1, 1]
-        assert [f.shape for f in session.feeds] == [(1, 3, 192, 320)] * 2
-        first = session.feeds[0][0]
-        assert np.array_equal(first[0], first[1]) and np.array_equal(first[1], first[2])
+        assert [len(found) for found in detector.detect(planes)] == [1, 1]
         assert detector.backend == "cpu"
 
-    def test_count_feeds_each_plane_through_preprocess_unchanged(self):
+    def test_detect_feeds_each_plane_through_preprocess_unchanged(self):
         planes = np.random.default_rng(5).integers(0, 256, (2, 180, 320), dtype=np.uint8)
         session = FakeSession(np.zeros((1, 1, 192, 320), np.float32))
-        textdet.TextDetector(session, backend="cpu").count(planes)
+        textdet.TextDetector(session, backend="cpu").detect(planes)
         assert len(session.feeds) == 2
         for feed, plane in zip(session.feeds, planes, strict=True):
             assert np.array_equal(feed, textdet.preprocess(np.stack([plane] * 3, axis=-1)))
@@ -200,10 +197,9 @@ class TestTextDetector:
         assert boxes.shape == (0, 4, 2) and boxes.dtype == np.float32
         assert session.feeds == []
 
-    def test_no_text_gives_zero(self):
+    def test_no_text_gives_no_boxes(self):
         detector = textdet.TextDetector(FakeSession(np.zeros((1, 1, 192, 320), np.float32)), backend="webgpu")
         assert detector.backend == "webgpu"
-        assert detector.count(np.zeros((3, 180, 320), np.uint8)) == [0, 0, 0]
         assert detector.detect(np.zeros((3, 180, 320), np.uint8)) == [(), (), ()]
 
     @pytest.mark.parametrize(
@@ -217,15 +213,13 @@ class TestTextDetector:
         ],
     )
     def test_a_frame_with_no_one_or_several_boxes_gives_each_box_its_place(self, bands, expected):
-        # Rule J's own view (how many) and the positions the next rules read come from one model run: the count is
-        # the length of the boxes, and each box is its quadrilateral's bounds in the frame's own 320x180 pixels.
+        # Rule J's count of a frame's text is the number of boxes, and each box is its quadrilateral's bounds in the frame's own 320x180 pixels.
         pred = np.zeros((1, 1, 192, 320), np.float32)
         for top, bottom in bands:
             pred[0, 0, top:bottom, 30:200] = 0.9
         detector = textdet.TextDetector(FakeSession(pred), backend="cpu")
         planes = np.zeros((1, 180, 320), np.uint8)
         assert detector.detect(planes) == [expected]
-        assert detector.count(planes) == [len(expected)]
         # Python ints, not numpy's: the helper answers these over a JSON pipe, where a numpy int is an error the
         # parent reads as a failed request (and == wouldn't tell the two apart).
         assert json.dumps(detector.detect(planes)[0])
@@ -253,37 +247,6 @@ class TestTextDetector:
         assert textdet.bounds(quads) == ((10, 20, 62, 45),)
 
 
-class FakeOptions:
-    """Stands in for ``ort.SessionOptions``, which rejects a fake device."""
-
-    def __init__(self) -> None:
-        self.devices: list[tuple[list, dict]] = []
-
-    def add_provider_for_devices(self, devices: list, options: dict) -> None:
-        self.devices.append((devices, options))
-
-
-def _device(ep_name: str) -> types.SimpleNamespace:
-    return types.SimpleNamespace(ep_name=ep_name)
-
-
-@pytest.fixture
-def fake_ort(monkeypatch):
-    """Records the sessions textdet builds, after a model check that always passes."""
-    record = types.SimpleNamespace(verified=[], sessions=[], providers=["CPUExecutionProvider"])
-
-    class Session:
-        def __init__(self, path, sess_options=None, providers=None):
-            record.sessions.append(types.SimpleNamespace(path=path, options=sess_options, providers=providers))
-
-        def get_providers(self):
-            return list(record.providers)
-
-    monkeypatch.setattr(textdet, "verify_model", record.verified.append)
-    monkeypatch.setattr(textdet.ort, "InferenceSession", Session)
-    return record
-
-
 def _assert_rapidocr_options(opts, intra_op_threads: int = 2) -> None:
     assert opts.graph_optimization_level == ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     assert (opts.intra_op_num_threads, opts.inter_op_num_threads) == (intra_op_threads, 1)
@@ -306,7 +269,7 @@ class TestSessions:
     def test_webgpu_session_adds_the_device_to_rapidocrs_options(self, fake_ort, monkeypatch):
         monkeypatch.setattr(textdet.ort, "SessionOptions", FakeOptions)
         fake_ort.providers = ["WebGpuExecutionProvider", "CPUExecutionProvider"]
-        gpu = _device("WebGpuExecutionProvider")
+        gpu = ep_device("WebGpuExecutionProvider")
         textdet.webgpu_session("/models/det.onnx", gpu, intra_op_threads=3)
         assert fake_ort.verified == ["/models/det.onnx"]
         [session] = fake_ort.sessions
@@ -318,7 +281,7 @@ class TestSessions:
         monkeypatch.setattr(textdet.ort, "SessionOptions", FakeOptions)
         fake_ort.providers = ["CPUExecutionProvider"]
         with pytest.raises(textdet.WebGpuSessionError, match="didn't start WebGpuExecutionProvider"):
-            textdet.webgpu_session("/models/det.onnx", _device("WebGpuExecutionProvider"))
+            textdet.webgpu_session("/models/det.onnx", ep_device("WebGpuExecutionProvider"))
 
 
 class TestWebGpuDevices:
@@ -326,13 +289,13 @@ class TestWebGpuDevices:
         plugin = types.ModuleType("onnxruntime_ep_webgpu")
         plugin.get_library_path = lambda: "/plugins/libonnxruntime_providers_webgpu.so"
         plugin.get_ep_name = lambda: "WebGpuExecutionProvider"
-        gpu = _device("WebGpuExecutionProvider")
+        gpu = ep_device("WebGpuExecutionProvider")
         registered = []
         monkeypatch.setitem(sys.modules, "onnxruntime_ep_webgpu", plugin)
         monkeypatch.setattr(textdet, "_webgpu_registered", False)
         monkeypatch.setattr(textdet.ort, "register_execution_provider_library", lambda *args: registered.append(args))
-        monkeypatch.setattr(textdet.ort, "get_ep_devices", lambda: [_device("CPUExecutionProvider"), gpu,
-                                                                     _device("CUDAExecutionProvider")])  # fmt: skip
+        monkeypatch.setattr(textdet.ort, "get_ep_devices", lambda: [ep_device("CPUExecutionProvider"), gpu,
+                                                                     ep_device("CUDAExecutionProvider")])  # fmt: skip
         assert textdet.webgpu_devices() == [gpu]
         assert textdet.webgpu_devices() == [gpu]
         assert registered == [("webgpu", "/plugins/libonnxruntime_providers_webgpu.so")]
@@ -385,17 +348,8 @@ class TestModel:
         assert isinstance(caught.value.__cause__, PermissionError)
 
 
-def test_the_self_test_frames_are_the_size_the_decoder_hands_over():
-    # textdet can't import frames (it would pull loguru and the probe into the helper process), so the two size
-    # constants are kept apart; a self-test timed at another size would measure a workload the app never runs.
-    from media_preview_generator.markers.credits import frames
-
-    assert (textdet.FRAME_HEIGHT, textdet.FRAME_WIDTH) == (frames.FRAME_H, frames.FRAME_W)
-    assert textdet.synthetic_frames(1).shape[1:] == (frames.FRAME_H, frames.FRAME_W)
-
-
 def test_synthetic_frames_at_twice_the_size_are_the_same_frames_drawn_larger():
-    # The self-test's check of the detector's larger reading (textdet_helper.SELFTEST_LARGE_SCALE): the same cards and
+    # The self-test's check of the detector's larger reading (``cards.RETRY_SCALE``): the same cards and
     # captions at 640x360, so a GPU is compared on the text that reading is for.
     small, large = textdet.synthetic_frames(4), textdet.synthetic_frames(4, scale=2)
     assert large.shape == (4, 360, 640) and large.dtype == np.uint8
@@ -420,7 +374,7 @@ def test_real_model_finds_text_on_the_dark_synthetic_cards():
         pytest.skip("no text detection model (set MEDIA_PREVIEW_TEXTDET_MODEL)")
     detector = textdet.TextDetector(textdet.cpu_session(path), backend="cpu")
     frames = textdet.synthetic_frames(20)
-    counts = detector.count(frames)
+    counts = [len(found) for found in detector.detect(frames)]
     dark = [c for c, f in zip(counts, frames, strict=True) if f.mean() < 30]
     assert all(c >= 1 for c in dark)
     # The bright gradient frames: every third one carries a dark "CAPTION", the rest have no text at all.

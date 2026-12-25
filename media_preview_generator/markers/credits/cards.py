@@ -23,10 +23,16 @@ FIRST_CARD_WINDOW_S = 30.0
 # How far after the start the cards are read: twice the longest epilogue measured (Gandhari's cards run 46 s from the
 # start to the first credit card). A start whose cards are still prose there stays where it was.
 CARD_WINDOW_S = 90.0
-# A card is read at this many times 320x180 (1280x720): through the app's own decode it calls every one of M2's 84
+# A tail whose 320x180 frames give no answer is read once more at this many times the size, 640x360
+# (``detector.find_credits``). Small credit cards can box nothing at 320x180 ("PRODUCER / DIRECTOR", "COLORIST" read as
+# 4-11 boxes a frame at 640x360, none at 320x180), and the roll is then no run at all, or story captions become the last
+# run and are refused. So is the rest of the file after a 320x180 answer that ends in a scene (a roll invisible at
+# 320x180 may follow it); an answer that runs to the end of the file is never read again and stays exactly as it was.
+RETRY_SCALE = 2
+# A card is read at this many times 320x180 (1280x720): through the app's own decode it calls every one of 84 measured
 # cards as 1920x1080 does (10 of 11 epilogue cards prose, 1 of 41 first credit cards), at under half the CPU time.
 READ_SCALE = 4
-# Prose (M2): a sentence (ending in a full stop at the end of a line), or a line of this many words or more, most of
+# Prose: a sentence (ending in a full stop at the end of a line), or a line of this many words or more, most of
 # them starting lower-case.
 PROSE_WORDS = 7
 # ... where a sentence runs from the last line-end full stop and holds at least this many words, and its full stop
@@ -126,7 +132,7 @@ def _ends_a_sentence(token: str) -> bool:
 
 
 def is_prose(lines: Sequence[str]) -> bool:
-    """Whether a card's text reads as prose (M2: 10 of 11 epilogue cards, 1 of 41 first credit cards, itself an
+    """Whether a card's text reads as prose (measured: 10 of 11 epilogue cards, 1 of 41 first credit cards, itself an
     epilogue's sentence): a sentence of at least ``SENTENCE_WORDS`` words and ``SENTENCE_WORDS_PER_LINE`` to a line, or
     a line of at least ``PROSE_WORDS`` words, more than half of them starting lower-case.
 
@@ -182,8 +188,8 @@ def is_sentence(lines: Sequence[str]) -> bool:
 def is_billing(lines: Sequence[str]) -> bool:
     """Whether a card bills names: names in capitals (``credit_words.billed_names``) and nothing else but a studio's
     presenting words or a code ("CHRIS PRATT"; "NINTENDO TEAM" over five names; "COLUMBIA PICTURES" over "PRESENTS").
-    A lower third's caption ("U.S. RYDER CUP RANK #10"), a dedication ("EN MEMORIA DE") or a sentence makes it no billing
-    card.
+    A lower third's caption ("U.S. RYDER CUP RANK #10"), a dedication ("EN MEMORIA DE") or a sentence makes it no
+    billing card.
 
     Args:
         lines: The card's lines as read, top to bottom.
@@ -215,8 +221,9 @@ def is_roll(lines: Sequence[str]) -> bool:
 
 def card_kind(lines: Sequence[str]) -> CardKind:
     """What a card is by its words: a roll (``ROLL_NAME_LINES``) first, then prose (an epilogue's sentences), then a
-    credit (a role on it, or two or more name lines), else something else (a title, a logo, a document: ``DOCUMENT_CODE_LINES`` lines of bare codes; a sign:
-    ``SIGN_LINES`` lines of everyday words in capitals, "IF YOU PLAN" / "TO SHOPLIFT" / "BIG THANKS").
+    credit (a role on it, or two or more name lines), else something else (a title, a logo, a document:
+    ``DOCUMENT_CODE_LINES`` lines of bare codes; a sign: ``SIGN_LINES`` lines of everyday words in capitals, "IF YOU
+    PLAN" / "TO SHOPLIFT" / "BIG THANKS").
 
     Args:
         lines: The card's lines as read, top to bottom.
