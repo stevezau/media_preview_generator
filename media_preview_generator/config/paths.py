@@ -21,6 +21,17 @@ from typing import Any
 from loguru import logger
 
 
+def _split_paths(mapping: str) -> list[str]:
+    """The paths in a semicolon-separated mapping setting."""
+    return [s.strip() for s in (mapping or "").split(";") if s.strip()]
+
+
+def path_mapping_counts_differ(plex_mapping: str, local_mapping: str) -> bool:
+    """Whether the two sides can't be paired up, so :func:`get_path_mapping_pairs` keeps only the first of each."""
+    plex_count, local_count = len(_split_paths(plex_mapping)), len(_split_paths(local_mapping))
+    return bool(plex_count and local_count) and local_count not in (1, plex_count)
+
+
 def get_path_mapping_pairs(plex_mapping: str, local_mapping: str) -> list[tuple[str, str]]:
     """Parse path mapping config into (plex_root, local_root) pairs.
 
@@ -36,8 +47,8 @@ def get_path_mapping_pairs(plex_mapping: str, local_mapping: str) -> list[tuple[
         List of (plex_root, local_root) tuples to try in order.
 
     """
-    plex_list = [s.strip() for s in (plex_mapping or "").split(";") if s.strip()]
-    local_list = [s.strip() for s in (local_mapping or "").split(";") if s.strip()]
+    plex_list = _split_paths(plex_mapping)
+    local_list = _split_paths(local_mapping)
     if not plex_list or not local_list:
         return []
     if len(local_list) == 1:
@@ -67,7 +78,7 @@ def _normalize_prefix(p: str) -> str:
     return unicodedata.normalize("NFC", p.replace("\\", "/").rstrip("/")) or "/"
 
 
-def _legacy_settings_to_path_mappings(plex_mapping: str, local_mapping: str) -> list[dict[str, Any]]:
+def legacy_settings_to_path_mappings(plex_mapping: str, local_mapping: str) -> list[dict[str, Any]]:
     """Convert legacy semicolon pair config into path_mappings list."""
     pairs = get_path_mapping_pairs(plex_mapping or "", local_mapping or "")
     return [
@@ -124,7 +135,7 @@ def normalize_path_mappings(settings: dict[str, Any]) -> list[dict[str, Any]]:
     plex_str = (settings.get("plex_videos_path_mapping") or "").strip()
     local_str = (settings.get("plex_local_videos_path_mapping") or "").strip()
     if plex_str and local_str:
-        return _legacy_settings_to_path_mappings(plex_str, local_str)
+        return legacy_settings_to_path_mappings(plex_str, local_str)
     return []
 
 

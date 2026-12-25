@@ -14,12 +14,13 @@ from dotenv import load_dotenv
 from loguru import logger
 
 from ..utils import is_docker_environment
+from .limits import VALID_LOG_LEVELS
 from .paths import (  # noqa: F401
-    _legacy_settings_to_path_mappings,
     detect_unhealthy_media_mounts,
     expand_path_mapping_candidates,
     get_path_mapping_pairs,
     is_path_excluded,
+    legacy_settings_to_path_mappings,
     local_path_to_webhook_aliases,
     normalize_exclude_paths,
     normalize_path_mappings,
@@ -155,7 +156,7 @@ class Config:
     # A Regenerate job's retry: the files its chain already regenerated, which only wait on a server indexing them or
     # on Plex chapters. They aren't regenerated again (see ``jobs.worker.resolve_per_item_regenerate``).
     regenerated_paths: frozenset[str] | None = None
-    # The features (results_versions.registry.REDO_SCOPE) whose results an earlier version made that this job redoes,
+    # The features (results_versions.registry.REDO_SCOPE_KEYS) whose results an earlier version made that this job redoes,
     # and when previews' version was last bumped (epoch seconds; a Plex bundle older than it, bar clock skew, is older).
     redo_older: frozenset[str] = frozenset()
     redo_previews_since: float | None = None
@@ -507,7 +508,7 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
 
     path_mappings = normalize_path_mappings(ui_settings)
     if not path_mappings and (plex_videos_path_mapping or plex_local_videos_path_mapping):
-        path_mappings = _legacy_settings_to_path_mappings(plex_videos_path_mapping, plex_local_videos_path_mapping)
+        path_mappings = legacy_settings_to_path_mappings(plex_videos_path_mapping, plex_local_videos_path_mapping)
     exclude_paths = normalize_exclude_paths(ui_settings.get("exclude_paths"))
 
     plex_bif_frame_interval = _global_frame_interval(ui_settings.get)
@@ -562,9 +563,8 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
     validation_errors = []
 
     # Validate log level
-    valid_log_levels = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
-    if log_level not in valid_log_levels:
-        validation_errors.append(f"The log level must be one of {', '.join(valid_log_levels)} (it is {log_level}).")
+    if log_level not in VALID_LOG_LEVELS:
+        validation_errors.append(f"The log level must be one of {', '.join(VALID_LOG_LEVELS)} (it is {log_level}).")
 
     # Validate sort_by
     valid_sort_by = ["default", "newest", "oldest", "random"]

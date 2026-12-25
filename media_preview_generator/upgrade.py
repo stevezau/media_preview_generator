@@ -20,12 +20,16 @@ import sqlite3
 import uuid
 from contextlib import closing
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
-from .config.validation import MAX_CPU_THREADS, validate_processing_thread_totals
+from .config.limits import SETTING_INT_RANGES, VALID_LOG_LEVELS
+from .config.paths import legacy_settings_to_path_mappings, path_mapping_counts_differ
+from .config.validation import VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
+from .config.worker_split import split_workers
 
 # -------------------------------------------------------------------------
 # Schema version — bump when adding new migrations
@@ -35,59 +39,75 @@ _CURRENT_SCHEMA_VERSION = 26
 #: A flag earlier dev builds of v16, v17, v18 and v20 wrote and nothing reads; v23 deletes it.
 DECIDE_AGAIN_KEY = "_markers_decide_again"
 
-#: Count of consecutive v14 attempts that failed on IO. The version gate
-#: alone would forfeit the migration forever after one transient error,
-#: leaving the install permanently inert with only a log line to show for
-#: it — a non-zero count lets the next boot retry. Reset to 0 on every
-#: outcome that isn't an IO failure (success, clean no-op, nothing to do),
-#: so a schedule the user re-pins to Normal AFTER upgrading is never
-#: touched again.
+#: The steps that couldn't finish, as {version number as text: attempts so far}. The version gate alone would forfeit
+#: a step forever after one passing error (a locked jobstore, a read-only schedules.json), so the next start runs the
+#: listed ones again.
+_UNFINISHED_STEPS_KEY = "_unfinished_steps"
+
+#: Where builds up to schema 26 counted v14's attempts; read so its pending retry isn't lost.
 _V14_RETRY_KEY = "_v14_retry_attempts"
 
-#: Give up after this many failed attempts. Unbounded retrying is not free:
-#: each one rewrites settings.json and rotates a timestamped backup, so a
-#: permanently unreadable schedules.json in a restart loop would churn the
-#: user's genuine pre-upgrade backups out of ``config_backup_keep`` (10) in
-#: a handful of boots.
-_V14_MAX_ATTEMPTS = 3
+#: Give up after this many attempts. Each one rewrites settings.json and rotates a timestamped backup, so a file that
+#: stays unreadable in a restart loop would push the user's own backups out of ``config_backup_keep`` (10).
+_MAX_STEP_ATTEMPTS = 3
+
+#: Set while an upgrade's steps run: the version it started at, the copy taken first and the card notes so far.
+#: The next start of an upgrade that was cut off goes on with that copy and those notes.
+_UPGRADE_IN_PROGRESS_KEY = "_upgrade_in_progress"
 
 
-def _v14_retry_pending(sm) -> bool:
-    """Whether v14 should re-run despite the version gate being closed."""
-    try:
-        attempts = int(sm.get(_V14_RETRY_KEY) or 0)
-    except (TypeError, ValueError):
-        return False
-    return 0 < attempts < _V14_MAX_ATTEMPTS
+class _StepUnfinished(Exception):
+    """A step couldn't do its work; the next start runs it again (up to :data:`_MAX_STEP_ATTEMPTS` times).
 
-
-def _v14_mark_settled(sm) -> None:
-    """Clear the retry counter. Safe to call on every non-IO-failure path."""
-    _v14_set_attempts(sm, 0)
-
-
-def _v14_set_attempts(sm, value: int) -> None:
-    """Persist the retry counter, swallowing a failure to do so.
-
-    ``sm.set`` writes settings.json and re-raises on failure. The whole
-    point of the surrounding handlers is that a cosmetic priority rewrite
-    must never abort startup — and the likeliest causes of a schedules.json
-    IO error (read-only /config, wrong PUID/PGID, full disk) hit
-    settings.json identically. The error is already logged either way.
+    Args:
+        notes: What the step has to say about it, as a finishing step returns.
     """
-    try:
-        sm.set(_V14_RETRY_KEY, value)
-    except Exception as exc:  # pragma: no cover - defensive
-        logger.warning("v14: could not persist the retry counter ({}); it will not be retried.", exc)
+
+    def __init__(self, notes: list[str] | None = None):
+        super().__init__("migration step unfinished")
+        self.notes = notes or []
 
 
-def _v14_record_failure(sm) -> None:
-    """Bump the retry counter after an IO failure."""
-    try:
-        attempts = int(sm.get(_V14_RETRY_KEY) or 0)
-    except (TypeError, ValueError):
-        attempts = 0
-    _v14_set_attempts(sm, attempts + 1)
+# -------------------------------------------------------------------------
+# Settings readers for migration steps
+#
+# A step runs before the app is up, so a value edited by hand into the wrong
+# type must never raise: the app would not start at all.
+# -------------------------------------------------------------------------
+def _int_setting(value: Any, default: int, low: int | None = None, high: int | None = None) -> int:
+    """``value`` as a whole number inside ``low``-``high``, or ``default`` when it isn't a number."""
+    if isinstance(value, bool):
+        number = default
+    else:
+        try:
+            number = int(value)
+        except (ValueError, TypeError, OverflowError):
+            number = default
+    if low is not None:
+        number = max(number, low)
+    if high is not None:
+        number = min(number, high)
+    return number
+
+
+def _text(value: Any) -> str:
+    """``value`` without surrounding spaces, or "" when it isn't text."""
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _dict(value: Any) -> dict:
+    """``value`` when it is an object, else an empty one."""
+    return value if isinstance(value, dict) else {}
+
+
+def _list(value: Any) -> list:
+    """A copy of ``value`` when it is a list, else an empty one."""
+    return list(value) if isinstance(value, list) else []
+
+
+def stored_schema_version(sm) -> int:
+    """The schema version settings.json is at: a number, or numeric text; 1 when missing or anything else."""
+    return _int_setting(sm.get("_schema_version", 1), 1)
 
 
 # -------------------------------------------------------------------------
@@ -107,17 +127,6 @@ def _v14_record_failure(sm) -> None:
 # backup; that's enough on its own.
 # -------------------------------------------------------------------------
 _USER_FACING_NOTES: dict[int, str] = {
-    26: (
-        "Previews now work for videos in Plex Photo libraries. Your Photo libraries are switched off: switch on Previews "
-        "under Servers → Edit → Libraries."
-    ),
-    24: (
-        "Your Plex helper is now a Plex database node on the Nodes page, which holds its address and key. "
-        "It works as before."
-    ),
-    23: "The Max concurrent jobs setting is gone. A job now starts as soon as a worker that handles it is free.",
-    22: "Worker groups can now include several devices. Your existing groups are unchanged.",
-    21: "Your worker counts are now worker groups. Your hours and pauses are kept.",
     7: ("You can now add Jellyfin or Emby next to Plex on the Servers page. Your Plex setup is unchanged."),
     11: (
         "The frame cache is now on by default. When several files need the same frame, it is "
@@ -129,6 +138,11 @@ _USER_FACING_NOTES: dict[int, str] = {
         "keep working. To move the URL on plex.tv to the new form, open the Servers page, Edit your Plex "
         "server, and click Re-register on the Webhook & Scanner tab. This is optional."
     ),
+    13: (
+        "Your Thumbnail interval setting now applies to every server. Some servers kept an old copy "
+        "of the interval, or had none, so their previews drifted out of sync with playback. Existing "
+        "previews are regenerated the next time a job runs."
+    ),
     14: (
         "Your Recently Added schedules now follow the Incoming job priority setting (High by default), "
         "so newly imported media is processed ahead of a running full-library scan. Schedules set to "
@@ -136,20 +150,21 @@ _USER_FACING_NOTES: dict[int, str] = {
         "did want Normal, set it again on the Automation page. Schedules set to High or Low were not "
         "changed."
     ),
-    16: (
-        "Intro & Credits no longer waits for two sources to agree when a source that checks your own file "
-        "(on-screen credit text or chapters) found a marker, so far fewer files wait in Needs review. Files "
-        "already waiting there are checked again by your next Find markers job, reusing saved answers."
-    ),
     20: (
         "Intro & Credits no longer has a Needs review list. When it can't confirm an intro or credits from "
         "your own file, it writes nothing, and you can still add or adjust one in the Inspector. Files that "
         "were waiting there are checked again by your next Find markers job, reusing saved answers."
     ),
-    13: (
-        "Your Thumbnail interval setting now applies to every server. Some servers kept an old copy "
-        "of the interval, or had none, so their previews drifted out of sync with playback. Existing "
-        "previews are regenerated the next time a job runs."
+    21: "Your worker counts are now worker groups. Your hours and pauses are kept.",
+    22: "Worker groups can now include several devices. Your existing groups are unchanged.",
+    23: "The Max concurrent jobs setting is gone. A job now starts as soon as a worker that handles it is free.",
+    24: (
+        "Your Plex helper is now a Plex database node on the Nodes page, which holds its address and key. "
+        "It works as before."
+    ),
+    26: (
+        "Previews now work for videos in Plex Photo libraries. Your Photo libraries are switched off: switch on Previews "
+        "under Servers → Edit → Libraries."
     ),
 }
 
@@ -167,36 +182,36 @@ class SchemaDowngradeError(RuntimeError):
 # -------------------------------------------------------------------------
 # Env-var-to-settings migration map
 # -------------------------------------------------------------------------
-# Each entry: (env_var_name, settings_key, type, default)
-# Types: str, int, bool, csv (comma-separated -> list)
+# Each entry: (env_var_name, settings_key, type)
 _ENV_MIGRATION_MAP = [
-    ("PLEX_URL", "plex_url", str, None),
-    ("PLEX_TOKEN", "plex_token", str, None),
-    ("PLEX_CONFIG_FOLDER", "plex_config_folder", str, None),
-    ("PLEX_VERIFY_SSL", "plex_verify_ssl", bool, True),
-    ("PLEX_TIMEOUT", "plex_timeout", int, 60),
+    ("PLEX_URL", "plex_url", str),
+    ("PLEX_TOKEN", "plex_token", str),
+    ("PLEX_CONFIG_FOLDER", "plex_config_folder", str),
+    ("PLEX_VERIFY_SSL", "plex_verify_ssl", bool),
+    ("PLEX_TIMEOUT", "plex_timeout", int),
     # Both seed thumbnail_interval; the first one set wins, so the current name goes first.
-    ("THUMBNAIL_INTERVAL", "thumbnail_interval", int, None),
-    ("PLEX_BIF_FRAME_INTERVAL", "thumbnail_interval", int, None),
-    ("THUMBNAIL_QUALITY", "thumbnail_quality", int, None),
-    ("TONEMAP_ALGORITHM", "tonemap_algorithm", str, None),
-    ("CPU_THREADS", "cpu_threads", int, None),
-    ("MEDIA_PATH", "media_path", str, None),
-    ("TMP_FOLDER", "tmp_folder", str, None),
-    ("LOG_LEVEL", "log_level", str, None),
+    ("THUMBNAIL_INTERVAL", "thumbnail_interval", int),
+    ("PLEX_BIF_FRAME_INTERVAL", "thumbnail_interval", int),
+    ("THUMBNAIL_QUALITY", "thumbnail_quality", int),
+    ("TONEMAP_ALGORITHM", "tonemap_algorithm", str),
+    ("CPU_THREADS", "cpu_threads", int),
+    ("MEDIA_PATH", "media_path", str),
+    ("TMP_FOLDER", "tmp_folder", str),
+    ("LOG_LEVEL", "log_level", str),
 ]
 
-# Env vars that have been removed; warn if still set.
-_DEPRECATED_ENV_VARS = [
-    "GPU_SELECTION",
-    "GPU_THREADS",
-    "FFMPEG_THREADS",
-    "PLEX_LIBRARIES",
-    "REGENERATE_THUMBNAILS",
-    "SORT_BY",
-    "NICE_LEVEL",
-    "FALLBACK_CPU_THREADS",
-]
+# Text settings that take one of a few values: how the variable's text is read, and what it may then be.
+_ENV_CHOICES = {
+    "tonemap_algorithm": (str.lower, VALID_TONEMAP_ALGORITHMS),
+    "log_level": (str.upper, VALID_LOG_LEVELS),
+}
+
+# Removed variables with no effect at all: every start warns while one is still set.
+_IGNORED_ENV_VARS = ["REGENERATE_THUMBNAILS", "SORT_BY", "NICE_LEVEL", "FALLBACK_CPU_THREADS"]
+
+# Every removed variable. The GPU and library ones still seed their settings on the first start.
+_SEEDED_GPU_ENV_VARS = ["GPU_SELECTION", "GPU_THREADS", "FFMPEG_THREADS"]
+_DEPRECATED_ENV_VARS = [*_SEEDED_GPU_ENV_VARS, "PLEX_LIBRARIES", *_IGNORED_ENV_VARS]
 
 
 # =========================================================================
@@ -272,24 +287,47 @@ def _seed_last_seen_version_for_upgraders(sm) -> None:
 # =========================================================================
 
 
-def _clamp_seeded_cpu_threads(value: int, source: str) -> int:
-    """Clamp a seeded CPU worker count into 0-MAX_CPU_THREADS, logging when it had to.
-
-    load_config refuses a count outside that range, so seeding one would stop every job from starting.
+def _clamp_seeded(settings_key: str, value: int, source: str) -> int:
+    """Clamp a number about to be saved into the range ``load_config`` accepts, logging when it had to.
 
     Args:
-        value: The count the source asks for.
+        settings_key: A key of :data:`SETTING_INT_RANGES`.
+        value: The number the source asks for.
         source: Where it came from, for the log line.
 
     Returns:
-        The count to save.
+        The number to save.
     """
-    clamped = min(max(value, 0), MAX_CPU_THREADS)
+    low, high = SETTING_INT_RANGES[settings_key]
+    clamped = min(max(value, low), high)
     if clamped != value:
-        logger.warning(
-            "{} asks for {} CPU workers, outside 0-{}. Saved {} instead.", source, value, MAX_CPU_THREADS, clamped
-        )
+        logger.warning("{} is {}, outside {}-{}. Saved {} instead.", source, value, low, high, clamped)
     return clamped
+
+
+def _seeded_value(env_name: str, settings_key: str, val_type: type, raw: str) -> Any:
+    """The value to save for an environment variable set to ``raw``.
+
+    Raises:
+        ValueError: ``raw`` isn't a value the setting takes; the message says what it has to be.
+    """
+    if val_type is bool:
+        return raw.lower() in ("true", "1", "yes")
+    if val_type is int:
+        try:
+            number = int(raw)
+        except ValueError:
+            raise ValueError("a whole number") from None
+        if settings_key in SETTING_INT_RANGES:
+            return _clamp_seeded(settings_key, number, f"The {env_name} environment variable")
+        return number
+    if settings_key in _ENV_CHOICES:
+        read, choices = _ENV_CHOICES[settings_key]
+        value = read(raw)
+        if value not in choices:
+            raise ValueError(f"one of {', '.join(choices)}")
+        return value
+    return raw
 
 
 def _migrate_env_vars(sm, notes: list[str] | None = None) -> bool:
@@ -310,44 +348,45 @@ def _migrate_env_vars(sm, notes: list[str] | None = None) -> bool:
     Returns:
         True when at least one setting was seeded from the environment.
     """
+    for env_name in _IGNORED_ENV_VARS:
+        if os.environ.get(env_name):
+            logger.warning(
+                "Environment variable {} is deprecated and ignored. Use the Settings page in the web UI instead.",
+                env_name,
+            )
     if sm.get("_env_migrated"):
         return False
 
     updates: dict[str, Any] = {}
     migrated_keys: list[str] = []
 
-    for env_name, settings_key, val_type, _default in _ENV_MIGRATION_MAP:
+    for env_name, settings_key, val_type in _ENV_MIGRATION_MAP:
         if sm.get(settings_key) is not None or settings_key in updates:
             continue
         raw = os.environ.get(env_name, "").strip()
         if not raw:
             continue
         try:
-            if val_type is bool:
-                value: Any = raw.lower() in ("true", "1", "yes")
-            elif val_type is int:
-                value = int(raw)
-                if settings_key == "cpu_threads":
-                    value = _clamp_seeded_cpu_threads(value, f"The {env_name} environment variable")
-            else:
-                value = raw
-            updates[settings_key] = value
+            updates[settings_key] = _seeded_value(env_name, settings_key, val_type, raw)
             migrated_keys.append(f"{env_name} -> {settings_key}")
-        except (ValueError, TypeError):
+        except ValueError as exc:
             logger.warning(
-                "Could not import the {} environment variable (value {!r} isn't a valid {}). "
+                "Could not import the {} environment variable (value {!r} isn't {}). "
                 "Other settings migrated normally: only this one was skipped. "
                 "Set the value in Settings instead, then remove the env var.",
                 env_name,
                 raw,
-                val_type.__name__,
+                exc,
             )
 
+    copied: set[str] = set()  # the removed variables whose value this run saved
     if sm.get("gpu_config") is None:
         gpu_config = _build_gpu_config_from_env(notes)
         if gpu_config is not None:
             updates["gpu_config"] = gpu_config
             migrated_keys.append("GPU_THREADS/GPU_SELECTION/FFMPEG_THREADS -> gpu_config")
+            if gpu_config:  # empty when no GPU was found: nothing of the variables was kept
+                copied.update(_SEEDED_GPU_ENV_VARS)
 
     if sm.get("path_mappings") is None:
         path_mappings = _build_path_mappings_from_env()
@@ -360,6 +399,7 @@ def _migrate_env_vars(sm, notes: list[str] | None = None) -> bool:
         if libs:
             updates["selected_libraries"] = [s.strip() for s in libs.split(",") if s.strip()]
             migrated_keys.append("PLEX_LIBRARIES -> selected_libraries")
+            copied.add("PLEX_LIBRARIES")
 
     updates["_env_migrated"] = True
     sm.apply_changes(updates=updates)
@@ -367,8 +407,12 @@ def _migrate_env_vars(sm, notes: list[str] | None = None) -> bool:
     if migrated_keys:
         logger.info("Migrated {} env var(s) into settings.json: {}", len(migrated_keys), ", ".join(migrated_keys))
 
-    for env_name in _DEPRECATED_ENV_VARS:
-        if os.environ.get(env_name):
+    for env_name in (*_SEEDED_GPU_ENV_VARS, "PLEX_LIBRARIES"):
+        if not os.environ.get(env_name):
+            continue
+        if env_name in copied:
+            logger.warning("Environment variable {} was copied into settings.json and can be removed.", env_name)
+        else:
             logger.warning(
                 "Environment variable {} is deprecated and ignored. Use the Settings page in the web UI instead.",
                 env_name,
@@ -471,6 +515,10 @@ _NO_GROUP_FOR_GPU = _CardNote(
     "The GPU check didn't finish during the upgrade. A GPU that wasn't in your GPU settings has no worker group and "
     "won't be used. Add one under Settings → Workers."
 )
+_SCANNER_NOT_CARRIED_OVER = _CardNote(
+    "Your old Recently Added scanner couldn't be turned into a schedule. The app tries again on its next starts; if "
+    "it still isn't on the Automation page, add it there (Add schedule, Recently added scan)."
+)
 
 
 def _migrate_schema(
@@ -488,10 +536,7 @@ def _migrate_schema(
               key exists without ``gpu_config``, detect GPUs and build
               the per-GPU structure.  Removes stale ``gpu_threads`` and
               ``ffmpeg_threads`` flat keys.
-        v3 -- Seeds defaults for the Plex direct webhook (historical —
-              the Recently Added keys previously seeded here are now
-              cleaned up by v4 since the scanner is a first-class
-              schedule type).
+        v3, v17, v18 -- Need no settings change.
         v4 -- Converts the beta-era ``recently_added_*`` settings into
               real schedule entries and deletes the legacy keys.  Also
               removes the obsolete ``system_recently_added_scan``
@@ -536,14 +581,10 @@ def _migrate_schema(
                unconditional ``priority: 2`` seed so they inherit the new
                ``incoming_job_priority`` setting. Issue #285.
         v15 -- Seeds Intro & Credits (markers) defaults, disabled per server.
-        v16 -- Drops the removed ``markers.publish_when`` and retains a legacy redecision flag.
-        v17 -- Retains the legacy flag for season audio guard changes (network idents and cold-open music).
-        v18 -- Retains the legacy flag for season audio timing and online/server marker rule changes.
-               These flags no longer create jobs; the next manual or scheduled run uses current rules.
-        v19 -- Marks a pause with no workers configured as the zero-workers auto-pause, or removes a persisted flag the
-               settings no longer match, so a later save can't resume the user's own pause.
-        v20 -- Retains the legacy flag for removing Needs review. The next manual or scheduled run decides
-               existing files again; each type ends decided or with nothing found.
+        v16 -- Drops the removed ``markers.publish_when``.
+        v19 -- Removes a zero-workers auto-pause flag the settings no longer match, so a later save can't resume the
+               user's own pause.
+        v20 -- Changes no setting; tells an install with Intro & Credits on that the Needs review list is gone.
         v21 -- Introduces authoritative worker groups (from ``cpu_threads``/``gpu_config`` when absent) and separately
                owned global pause reasons.
         v22 -- Gives every worker group a member list: each v21 group keeps its id, name, hours and becomes one group
@@ -556,8 +597,10 @@ def _migrate_schema(
                audio answers an earlier version made.
         v26 -- Switches off Plex photo libraries: their Previews switch was saved on but did nothing, and an update
                must not start on thousands of videos.
+
+    A step that raises :class:`_StepUnfinished` is run again on a later start.
     """
-    current = sm.get("_schema_version", 1)
+    current = stored_schema_version(sm)
     if current > _CURRENT_SCHEMA_VERSION:
         # Refuse to boot when settings.json is newer than the binary.
         # Silent acceptance would drop unknown fields on the next save —
@@ -578,108 +621,99 @@ def _migrate_schema(
             f"({upgrade_copy}; the app's other backups sit next to it as {settings_path}.<timestamp>.bak) "
             f"and start the older app version that wrote it."
         )
-    # A pending v14 retry has to get past the version gate: the failure that
-    # set it happened AFTER _schema_version was already bumped, so `current`
-    # is 14 and the plain equality check would return before retrying.
-    v14_retry = _v14_retry_pending(sm)
-    if current == _CURRENT_SCHEMA_VERSION and not v14_retry:
+    unfinished = _unfinished_steps(sm)
+    retries = {version for version, attempts in unfinished.items() if attempts < _MAX_STEP_ATTEMPTS}
+    if current == _CURRENT_SCHEMA_VERSION and not retries:
         return
 
-    bak_path = _backup_settings_before_migrating(sm, current)
+    interrupted = _dict(sm.get(_UPGRADE_IN_PROGRESS_KEY))
+    bak_path = _text(interrupted.get("backup"))
+    resuming = interrupted.get("from") == current and os.path.isfile(bak_path)
+    if not resuming:
+        bak_path = _backup_settings_before_migrating(sm, current)
     log_notes: list[str] = []
-    user_notes: list[str] = []
+    user_notes: list[str] = _list(interrupted.get("notes")) if resuming else []
 
     def _add_notes(notes: list[str]) -> None:
         log_notes.extend(notes)
-        user_notes.extend(note for note in notes if isinstance(note, _CardNote))
+        user_notes.extend(note for note in notes if isinstance(note, _CardNote) and note not in user_notes)
+
+    def _record_progress() -> None:
+        if current < _CURRENT_SCHEMA_VERSION and bak_path:
+            record = {"from": current, "backup": bak_path, "notes": list(user_notes)}
+            if sm.get(_UPGRADE_IN_PROGRESS_KEY) != record:
+                sm.set(_UPGRADE_IN_PROGRESS_KEY, record)
 
     _add_notes(earlier_notes or [])
+    _record_progress()
 
-    def _run(target_v: int, fn) -> None:
-        notes = fn(sm)
-        # A migration may run without producing notes (e.g., the user
-        # already has the new keys from a partial upgrade). Don't emit
-        # a user-facing note in that case — the schema bump alone isn't
-        # interesting enough to surface in the dashboard.
-        if notes and (msg := _USER_FACING_NOTES.get(target_v)):
-            user_notes.append(msg)
-        _add_notes(notes)
+    steps = (
+        (2, _migrate_to_v2),
+        (4, _migrate_to_v4),
+        (5, _migrate_to_v5),
+        (6, _migrate_to_v6),
+        (7, partial(_migrate_to_v7, id_override=plex_server_id)),
+        (8, _migrate_to_v8),
+        (9, _migrate_to_v9),
+        (10, _migrate_to_v10),
+        (11, _migrate_to_v11),
+        (12, _migrate_to_v12),
+        (13, _migrate_to_v13),
+        (14, _migrate_to_v14),
+        (15, _migrate_to_v15),
+        (16, _migrate_to_v16),
+        (19, _migrate_to_v19),
+        (20, _migrate_to_v20),
+        (21, _migrate_to_v21),
+        (22, _migrate_to_v22),
+        (23, _migrate_to_v23),
+        (24, _migrate_to_v24),
+        (25, _migrate_to_v25),
+        (26, _migrate_to_v26),
+    )
+    for version, step in steps:
+        if version <= current and version not in retries:
+            continue
+        try:
+            notes = step(sm)
+        except _StepUnfinished as exc:
+            unfinished[version] = unfinished.get(version, 0) + 1
+            _add_notes(exc.notes)
+        else:
+            unfinished.pop(version, None)
+            # A migration may run without producing notes (e.g., the user already has the new keys from a partial
+            # upgrade). Don't emit a user-facing note then: the schema bump alone isn't worth a dashboard card.
+            if notes and (msg := _USER_FACING_NOTES.get(version)) and msg not in user_notes:
+                user_notes.append(msg)
+            _add_notes(notes)
+        _record_progress()
 
-    if current < 2:
-        _run(2, _migrate_to_v2)
-    if current < 3:
-        _run(3, _migrate_to_v3)
-    if current < 4:
-        _run(4, _migrate_to_v4)
-    if current < 5:
-        _run(5, _migrate_to_v5)
-    if current < 6:
-        _run(6, _migrate_to_v6)
-    if current < 7:
-        _run(7, lambda settings: _migrate_to_v7(settings, id_override=plex_server_id))
-    if current < 8:
-        _run(8, _migrate_to_v8)
-    if current < 9:
-        _run(9, _migrate_to_v9)
-    if current < 10:
-        _run(10, _migrate_to_v10)
-    if current < 11:
-        _run(11, _migrate_to_v11)
-    if current < 12:
-        _run(12, _migrate_to_v12)
-    if current < 13:
-        _run(13, _migrate_to_v13)
-    if current < 14 or v14_retry:
-        _run(14, _migrate_to_v14)
-    if current < 15:
-        _run(15, _migrate_to_v15)
-    if current < 16:
-        _run(16, _migrate_to_v16)
-    if current < 17:
-        _run(17, _migrate_to_v17)
-    if current < 18:
-        _run(18, _migrate_to_v18)
-    # Only clean up an auto-pause flag that was already persisted. Inferring one
-    # here would make v21 mistake an ambiguous manual pause for a proven auto-pause.
-    if current < 19 and sm.get("processing_auto_paused") is True:
-        _run(19, _migrate_to_v19)
-    if current < 20:
-        _run(20, _migrate_to_v20)
-    if current < 21:
-        _run(21, _migrate_to_v21)
-    if current < 22:
-        _run(22, _migrate_to_v22)
-    if current < 23:
-        _run(23, _migrate_to_v23)
-    if current < 24:
-        _run(24, _migrate_to_v24)
-    if current < 25:
-        _run(25, _migrate_to_v25)
-    if current < 26:
-        _run(26, _migrate_to_v26)
-
-    sm.set("_schema_version", _CURRENT_SCHEMA_VERSION)
+    updates: dict[str, Any] = {"_schema_version": _CURRENT_SCHEMA_VERSION}
+    deletes = [_UPGRADE_IN_PROGRESS_KEY, _V14_RETRY_KEY]
+    if unfinished:
+        updates[_UNFINISHED_STEPS_KEY] = {str(version): attempts for version, attempts in unfinished.items()}
+    else:
+        deletes.append(_UNFINISHED_STEPS_KEY)
+    sm.apply_changes(updates=updates, deletes=deletes)
 
     if log_notes:
         logger.info("Settings schema migrated to v{}: {}", _CURRENT_SCHEMA_VERSION, ", ".join(log_notes))
     # A version move with no notes still has to reach an unread card: left alone, it keeps naming the older
     # upgrade's copy as the way back (a fresh install's first-boot copy holds nothing) and the older "to".
-    if announce and (log_notes or current < _CURRENT_SCHEMA_VERSION):
+    if announce and (log_notes or user_notes or current < _CURRENT_SCHEMA_VERSION):
         # Drop a one-shot flag the dashboard's notification bell reads
         # so the user sees a single "we migrated your config" card on next
         # login. Dismissal removes the flag (see notifications.py).
-        from datetime import datetime as _dt
-
         from .web.notifications import SCHEMA_MIGRATION_ID
 
-        existing = sm.get("_pending_migration_notice") or {}
+        existing = _dict(sm.get("_pending_migration_notice"))
         # Older versions stored a permanent dismissal of this card, which would hide this new notice as well. They
         # also left the dismissed notice in place: the user has read it, so its notes don't go into the new card.
         dismissed = sm.get("dismissed_notifications")
         stale_dismissal = isinstance(dismissed, list) and SCHEMA_MIGRATION_ID in dismissed
         if stale_dismissal:
             existing = {}
-        if not log_notes and not existing:
+        if not log_notes and not user_notes and not existing:
             return
         if stale_dismissal:
             sm.set("dismissed_notifications", [n for n in dismissed if n != SCHEMA_MIGRATION_ID])
@@ -688,15 +722,15 @@ def _migrate_schema(
         # first boot, holding nothing), and only the build that wrote them reads them as they are.
         # An existing notice's notes are unread, so merge into it rather than overwrite it —
         # regardless of whether this boot is a real version move or a retry-only boot.
-        merged_notes = list(existing.get("notes") or [])
+        merged_notes = _list(existing.get("notes"))
         merged_notes.extend(note for note in user_notes if note not in merged_notes)
         if current == _CURRENT_SCHEMA_VERSION:
-            # Retry-only boot (the version gate was already closed; a pending
-            # v14 attempt got us here). A fresh header would claim "migrated
-            # from schema v14 to v14"; where a notice already exists,
+            # Retry-only boot (the version gate was already closed; an unfinished
+            # step got us here). A fresh header would claim "migrated
+            # from schema v26 to v26"; where a notice already exists,
             # replacing it would also drop v12/v13 notes the user hadn't
             # opened the bell to read yet. Merge into it, and when the
-            # original boot never wrote one (its migration failed, so it
+            # original boot never wrote one (its step failed, so it
             # produced no notes), omit from/to entirely — the renderer drops
             # the sentence rather than printing "v? to v?".
             if existing:
@@ -705,7 +739,7 @@ def _migrate_schema(
                 sm.set(
                     "_pending_migration_notice",
                     {
-                        "at": _dt.now(UTC).isoformat(),
+                        "at": datetime.now(UTC).isoformat(),
                         "backup": bak_path,
                         "notes": merged_notes,
                     },
@@ -719,11 +753,21 @@ def _migrate_schema(
                 {
                     "from": existing.get("from", current),
                     "to": _CURRENT_SCHEMA_VERSION,
-                    "at": _dt.now(UTC).isoformat(),
+                    "at": datetime.now(UTC).isoformat(),
                     "backup": bak_path,
                     "notes": merged_notes,
                 },
             )
+
+
+def _unfinished_steps(sm) -> dict[int, int]:
+    """The steps an earlier start couldn't finish, as {version: attempts so far}."""
+    stored = _dict(sm.get(_UNFINISHED_STEPS_KEY))
+    steps = {int(version): _int_setting(count, 0) for version, count in stored.items() if str(version).isdecimal()}
+    v14_attempts = _int_setting(sm.get(_V14_RETRY_KEY), 0)
+    if v14_attempts > 0:
+        steps.setdefault(14, v14_attempts)
+    return {version: count for version, count in steps.items() if count > 0}
 
 
 def _migrate_to_v2(sm) -> list:
@@ -743,7 +787,7 @@ def _migrate_to_v2(sm) -> list:
         try:
             old_threads = int(old_threads_val)
             old_ffmpeg = int(sm.get("ffmpeg_threads", 2))
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             logger.warning(
                 "Old GPU settings (gpu_threads={!r}, ffmpeg_threads={!r}) aren't valid numbers: "
                 "they can't be migrated to the new per-GPU layout. Defaulting to 0 GPU workers + 2 ffmpeg threads. "
@@ -760,26 +804,12 @@ def _migrate_to_v2(sm) -> list:
 
         if detected and old_threads > 0:
             count = len(detected)
-            per_gpu = old_threads // count
-            remainder = old_threads - per_gpu * count
-            gpu_config = []
-            for gpu in detected:
-                workers = per_gpu
-                if remainder > 0:
-                    workers += 1
-                    remainder -= 1
-                gpu_config.append(
-                    {
-                        "device": gpu["device"],
-                        "name": gpu["name"],
-                        "type": gpu["type"],
-                        "enabled": True,
-                        "workers": workers,
-                        "ffmpeg_threads": old_ffmpeg,
-                    }
-                )
-            updates["gpu_config"] = gpu_config
-            notes.append(f"gpu_threads={old_threads} -> gpu_config ({count} GPU(s), {per_gpu}+ workers each)")
+            shares = split_workers(old_threads, count)
+            updates["gpu_config"] = [
+                _gpu_entry(gpu, enabled=True, workers=workers, ffmpeg_threads=old_ffmpeg)
+                for gpu, workers in zip(detected, shares, strict=True)
+            ]
+            notes.append(f"gpu_threads={old_threads} -> gpu_config ({count} GPU(s), {shares[-1]}+ workers each)")
 
     for stale_key in ("gpu_threads", "ffmpeg_threads"):
         if sm.get(stale_key) is not None:
@@ -792,18 +822,6 @@ def _migrate_to_v2(sm) -> list:
         sm.apply_changes(updates=updates, deletes=deletes)
 
     return notes
-
-
-def _migrate_to_v3(sm) -> list:
-    """No-op as of multi-server.
-
-    Used to seed top-level ``plex_webhook_enabled`` / ``plex_webhook_public_url``
-    defaults. Those keys are now per-server (under ``media_servers[i].output``)
-    and SettingsManager._load() migrates legacy installs at boot. Kept here so
-    the schema-version chain stays linear and existing installs at v2 still
-    advance to v3 cleanly.
-    """
-    return []
 
 
 def _v4_scanner_name(entry: str | None) -> str:
@@ -857,11 +875,14 @@ def _migrate_to_v4(sm) -> list:
          through the existing ``ScheduleManager`` — one per entry in
          ``recently_added_libraries``, or a single all-libraries
          schedule when that list is empty.
-      3. Deletes all four legacy keys from settings.
+      3. Deletes all four legacy keys from settings, once the schedules exist.
       4. Best-effort removes the obsolete ``system_recently_added_scan``
          APScheduler job if it exists in the persistent jobstore.
 
     A schedule it would make that is already there (a restored settings file from before v4) is not made twice.
+
+    Raises:
+        _StepUnfinished: The schedules couldn't be made; the old keys are kept for the next start.
     """
     notes: list[str] = []
     legacy_keys = [
@@ -875,10 +896,8 @@ def _migrate_to_v4(sm) -> list:
         return notes
 
     enabled = bool(sm.get("recently_added_enabled", False))
-    interval = int(sm.get("recently_added_interval_minutes", 15) or 15)
-    interval = max(5, min(1440, interval))
-    lookback = int(sm.get("recently_added_lookback_hours", 24) or 24)
-    lookback = max(1, min(720, lookback))
+    interval = _int_setting(sm.get("recently_added_interval_minutes") or 15, 15, 5, 1440)
+    lookback = _int_setting(sm.get("recently_added_lookback_hours") or 24, 24, 1, 720)
     raw_libs = sm.get("recently_added_libraries", None)
     library_entries: list[str] = []
     if isinstance(raw_libs, list):
@@ -936,10 +955,11 @@ def _migrate_to_v4(sm) -> list:
         except Exception as exc:
             logger.warning(
                 "Could not migrate your old 'Recently Added' scanner settings into the new schedules system: {}. "
-                "Your other settings are intact and the app will start normally; you'll just need to recreate the "
-                "scanner manually on the Automation page (Add schedule, Recently added scan).",
+                "Your other settings are intact and the app will start normally. This is tried again on the next "
+                "start; you can also add the scanner on the Automation page (Add schedule, Recently added scan).",
                 exc,
             )
+            raise _StepUnfinished([*notes, _SCANNER_NOT_CARRIED_OVER]) from exc
 
     sm.apply_changes(deletes=legacy_keys)
     notes.append(f"v4: removed {len(legacy_keys)} legacy recently_added_* keys")
@@ -962,20 +982,13 @@ def _migrate_to_v5(sm) -> list:
     if legacy_val is None:
         return notes
 
-    try:
-        legacy_int = int(legacy_val)
-    except (ValueError, TypeError):
-        legacy_int = 0
+    legacy_int = _int_setting(legacy_val, 0)
 
     updates: dict[str, Any] = {}
     if legacy_int > 0:
-        current_cpu = sm.get("cpu_threads")
-        try:
-            current_cpu_int = int(current_cpu) if current_cpu is not None else 1
-        except (ValueError, TypeError):
-            current_cpu_int = 1
+        current_cpu_int = _int_setting(sm.get("cpu_threads"), 1)
         if legacy_int > current_cpu_int:
-            folded = _clamp_seeded_cpu_threads(legacy_int, "The old cpu_fallback_threads setting")
+            folded = _clamp_seeded("cpu_threads", legacy_int, "The old cpu_fallback_threads setting")
             updates["cpu_threads"] = folded
             notes.append(
                 f"v5: folded cpu_fallback_threads={legacy_int} into cpu_threads={folded} (was {current_cpu_int})"
@@ -1025,8 +1038,8 @@ def _legacy_plex_to_media_server(sm, *, id_override: str | None = None) -> dict[
     stub is built repeatedly per request and the id must stay identical
     between calls so dispatch lookups don't drift).
     """
-    plex_url = (sm.get("plex_url") or "").strip()
-    plex_token = (sm.get("plex_token") or "").strip()
+    plex_url = _text(sm.get("plex_url"))
+    plex_token = _text(sm.get("plex_token"))
     if not plex_url and not plex_token:
         # Nothing to migrate; fresh install will add servers via the UI.
         return None
@@ -1065,13 +1078,13 @@ def _legacy_plex_to_media_server(sm, *, id_override: str | None = None) -> dict[
         "url": plex_url,
         "auth": auth,
         "verify_ssl": bool(sm.get("plex_verify_ssl", True)),
-        "timeout": int(sm.get("plex_timeout", 60) or 60),
+        "timeout": _int_setting(sm.get("plex_timeout") or 60, 60),
         "libraries": libraries,
-        "path_mappings": list(sm.get("path_mappings") or []),
+        "path_mappings": _list(sm.get("path_mappings")),
         "output": {
             "adapter": "plex_bundle",
             "plex_config_folder": sm.get("plex_config_folder") or "",
-            "frame_interval": int(sm.get("plex_bif_frame_interval") or sm.get("thumbnail_interval") or 10),
+            "frame_interval": _int_setting(sm.get("plex_bif_frame_interval") or sm.get("thumbnail_interval") or 10, 10),
         },
     }
 
@@ -1103,7 +1116,7 @@ def _migrate_to_v7(sm, *, id_override: str | None = None) -> list:
         notes.append("v7: initialised empty media_servers array")
         return notes
 
-    webhook_url = (sm.get("plex_webhook_public_url") or "").strip()
+    webhook_url = _text(sm.get("plex_webhook_public_url"))
     if webhook_url:
         entry["output"]["webhook_public_url"] = webhook_url
     if sm.get("plex_webhook_enabled") is not None:
@@ -1149,8 +1162,8 @@ def _migrate_to_v8(sm) -> list:
       stays at 7 and the next startup retries from v8.
     """
     notes: list[str] = []
-    global_path_mappings = sm.get("path_mappings") or []
-    global_exclude_paths = sm.get("exclude_paths") or []
+    global_path_mappings = _list(sm.get("path_mappings"))
+    global_exclude_paths = _list(sm.get("exclude_paths"))
 
     # Pre-v6 fields that may still be hanging around — clean them up
     # regardless of whether there's a media_servers entry to migrate
@@ -1160,12 +1173,15 @@ def _migrate_to_v8(sm) -> list:
     if not global_path_mappings and not global_exclude_paths and not legacy_pre_v6_present:
         return notes
 
-    media_servers = list(sm.get("media_servers") or [])
+    media_servers = _list(sm.get("media_servers"))
+    if len(media_servers) == 1 and not isinstance(media_servers[0], dict):
+        media_servers = []
 
     if not media_servers and (global_path_mappings or global_exclude_paths):
         notes.append(
             "v8: keeping global path_mappings/exclude_paths at top level: no media_servers configured yet "
-            "(they'll be picked up automatically once you add a server, or moved by re-running the migration)"
+            "(the setup wizard offers them when it sets up Plex; for any other server, enter them in that server's "
+            "settings on the Servers page)"
         )
         # Still clean up the pre-v6 keys.
         if legacy_pre_v6_present:
@@ -1188,8 +1204,8 @@ def _migrate_to_v8(sm) -> list:
     # the user deleted Plex). Apply the rules to it.
     if media_servers:
         target = dict(media_servers[0])  # shallow copy so we don't mutate input
-        existing_pm = list(target.get("path_mappings") or [])
-        existing_ep = list(target.get("exclude_paths") or [])
+        existing_pm = _list(target.get("path_mappings"))
+        existing_ep = _list(target.get("exclude_paths"))
         if global_path_mappings:
             target["path_mappings"] = existing_pm + list(global_path_mappings)
         if global_exclude_paths:
@@ -1241,7 +1257,7 @@ def _migrate_to_v9(sm) -> list:
     when no duplicates exist (just rewrites the same list).
     """
     notes: list[str] = []
-    media_servers = list(sm.get("media_servers") or [])
+    media_servers = _list(sm.get("media_servers"))
     if not media_servers:
         return notes
 
@@ -1256,7 +1272,7 @@ def _migrate_to_v9(sm) -> list:
             continue
         target = dict(entry)
 
-        original_pm = list(target.get("path_mappings") or [])
+        original_pm = _list(target.get("path_mappings"))
         if original_pm:
             seen_pm: set[tuple] = set()
             deduped_pm: list[dict[str, Any]] = []
@@ -1265,9 +1281,9 @@ def _migrate_to_v9(sm) -> list:
                     deduped_pm.append(row)
                     continue
                 key = (
-                    (row.get("remote_prefix") or row.get("plex_prefix") or "").strip(),
-                    (row.get("local_prefix") or "").strip(),
-                    tuple(sorted([str(w).strip() for w in (row.get("webhook_prefixes") or [])])),
+                    str(row.get("remote_prefix") or row.get("plex_prefix") or "").strip(),
+                    str(row.get("local_prefix") or "").strip(),
+                    tuple(sorted([str(w).strip() for w in _list(row.get("webhook_prefixes"))])),
                 )
                 if key in seen_pm:
                     continue
@@ -1278,7 +1294,7 @@ def _migrate_to_v9(sm) -> list:
                 pm_removed_total += len(original_pm) - len(deduped_pm)
                 changed = True
 
-        original_ep = list(target.get("exclude_paths") or [])
+        original_ep = _list(target.get("exclude_paths"))
         if original_ep:
             seen_ep: set[tuple] = set()
             deduped_ep: list[dict[str, Any]] = []
@@ -1286,7 +1302,7 @@ def _migrate_to_v9(sm) -> list:
                 if not isinstance(row, dict):
                     deduped_ep.append(row)
                     continue
-                ep_key = ((row.get("value") or "").strip(), (row.get("type") or "path").strip())
+                ep_key = (str(row.get("value") or "").strip(), str(row.get("type") or "path").strip())
                 if ep_key in seen_ep:
                     continue
                 seen_ep.add(ep_key)
@@ -1332,7 +1348,7 @@ def _migrate_to_v10(sm) -> list:
     Idempotent.
     """
     notes: list[str] = []
-    media_servers = list(sm.get("media_servers") or [])
+    media_servers = _list(sm.get("media_servers"))
     if not media_servers:
         return notes
 
@@ -1345,13 +1361,13 @@ def _migrate_to_v10(sm) -> list:
     secrets_removed = 0
 
     for entry in media_servers:
-        if not isinstance(entry, dict):
+        if not isinstance(entry, dict) or not isinstance(entry.get("output") or {}, dict):
             cleaned_servers.append(entry)
             continue
         target = dict(entry)
         output = dict(target.get("output") or {})
 
-        url = (output.get("webhook_public_url") or "").strip()
+        url = _text(output.get("webhook_public_url"))
         if url.endswith(LEGACY_SUFFIX):
             output["webhook_public_url"] = url[: -len(LEGACY_SUFFIX)] + NEW_SUFFIX
             urls_rewritten.append(target.get("name") or target.get("id") or "<unnamed>")
@@ -1447,7 +1463,7 @@ def _migrate_to_v12(sm) -> list:
 
     Idempotent — a re-run with no ``plex-default`` entry is a no-op.
     """
-    media_servers = list(sm.get("media_servers") or [])
+    media_servers = _list(sm.get("media_servers"))
     plex_default_idx = next(
         (i for i, e in enumerate(media_servers) if isinstance(e, dict) and e.get("id") == "plex-default"),
         None,
@@ -1485,7 +1501,7 @@ def _migrate_to_v12(sm) -> list:
             logger.warning(
                 "v12: jobs.db rewrite failed ({}). The new server id is in settings.json but historical "
                 "jobs still reference 'plex-default' and will show 'unknown server' in the Jobs view. "
-                "Restart the app or rerun manually: "
+                "To fix them, run: "
                 "sqlite3 {} \"UPDATE jobs SET server_id = '{}' WHERE server_id = 'plex-default'\"",
                 exc,
                 jobs_db,
@@ -1591,7 +1607,7 @@ def _migrate_to_v13(sm) -> list:
     updated: list = []
     drift_count = 0
     for entry in media_servers:
-        if isinstance(entry, dict):
+        if isinstance(entry, dict) and isinstance(entry.get("output") or {}, dict):
             output = dict(entry.get("output") or {})
             if output.get("frame_interval") != global_interval:
                 output["frame_interval"] = global_interval
@@ -1660,19 +1676,15 @@ def _migrate_to_v14(sm) -> list:
 
     Idempotent — a re-run against already-unpinned schedules is a no-op
     (no notes).
+
+    Raises:
+        _StepUnfinished: schedules.json couldn't be read or written.
     """
     config_dir = getattr(sm, "config_dir", None)
     if not config_dir:
-        _v14_mark_settled(sm)
         return []
     schedules_file = Path(config_dir) / "schedules.json"
     if not schedules_file.exists():
-        # "No schedules at all" is a settled outcome, not a deferred one.
-        # Leaving a pending marker here means every subsequent boot re-runs
-        # v14, returns right back to this line, and still rewrites
-        # settings.json + rotates a backup — churning the user's genuine
-        # pre-upgrade backups out of config_backup_keep, forever.
-        _v14_mark_settled(sm)
         return []
 
     try:
@@ -1681,7 +1693,6 @@ def _migrate_to_v14(sm) -> list:
     except Exception as exc:
         # Broad on purpose: _migrate_schema runs unguarded from create_app,
         # so anything escaping here aborts startup for a cosmetic rewrite.
-        _v14_record_failure(sm)
         logger.error(
             "v14: could not read schedules.json ({}). Recently Added schedules keep their "
             "existing Normal priority: set Job Priority to 'Default (from Settings)' on each "
@@ -1689,7 +1700,7 @@ def _migrate_to_v14(sm) -> list:
             "the next start.",
             exc,
         )
-        return []
+        raise _StepUnfinished from exc
 
     unpinned = 0
     for sched in _iter_schedule_records(data):
@@ -1700,7 +1711,6 @@ def _migrate_to_v14(sm) -> list:
             unpinned += 1
 
     if not unpinned:
-        _v14_mark_settled(sm)
         return []
 
     try:
@@ -1712,7 +1722,6 @@ def _migrate_to_v14(sm) -> list:
 
         atomic_json_save_with_backup(str(schedules_file), data)
     except Exception as exc:
-        _v14_record_failure(sm)
         logger.error(
             "v14: could not write schedules.json ({}). Your Recently Added schedules were NOT "
             "changed and may not follow the Incoming job priority setting; a timestamped backup "
@@ -1720,9 +1729,8 @@ def _migrate_to_v14(sm) -> list:
             "be retried on the next start.",
             exc,
         )
-        return []
+        raise _StepUnfinished from exc
 
-    _v14_mark_settled(sm)
     return [f"v14: unpinned {unpinned} Recently Added schedule(s) so they inherit incoming_job_priority (#285)"]
 
 
@@ -1787,82 +1795,34 @@ def _migrate_to_v16(sm) -> list:
     return ["v16: removed the Intro & Credits publish rule High; every file is decided at Medium's rules now"]
 
 
-def _migrate_to_v17(sm) -> list:
-    """Have the files whose intro rests on season audio decided again .
-
-    Season audio's version 5 passes over a repeated stretch that is only a network ident, or music under the cold
-    open, where version 4 took it for the intro (``markers.audio.season``: 13 of 15 intros of one A&E show were such a
-    stretch). A stored answer from version 4 is matched again on the file's next manual or scheduled run; nothing in the
-    settings changes.
-
-    Runs once, gated on ``_schema_version``.
-
-    Returns:
-        No notes.
-    """
-    return []
-
-
-def _migrate_to_v18(sm) -> list:
-    """Have the files in Needs review, those whose intro rests on season audio, and those whose intro or credits rests
-    on an online answer and a server's own marker alone decided again .
-
-    A 25 fps release of a film-rate show plays 4.3 % fast. Season audio matches a season that mixes such releases with
-    film-rate ones at one speed (``markers.audio.season.SeasonClock``), where version 5 matched no pair across the two
-    speeds, and IntroDB/TheIntroDB times timed on a release at the other speed are read on the file's own clock
-    (``markers.decide``): Bones seasons 5-8 sat in Needs review with "sources disagree". Season audio version 7 also
-    lets a long early stretch, and a later one found by at least 2 other episodes, pass without a dense core, and an
-    online intro that is a logo at the file's start (under 10 s, from its first 2 s) no longer counts. A pair of an
-    online answer and a server's own marker alone may be film-rate times confirmed by a Plex marker made for an earlier
-    file of the item: on the file's run Plex's answer is read again and flagged (``Candidate.stale``), or, from a Plex
-    server that shows our markers now, an older version's answer stops counting (``pipeline._drop_older_reader_answer``).
-    A stored older answer is matched again on the file's next manual or scheduled run; nothing in the settings changes.
-
-    Runs once, gated on ``_schema_version``.
-
-    Returns:
-        No notes.
-    """
-    return []
-
-
 def _migrate_to_v19(sm) -> list:
-    """Mark a pause with no workers configured as the zero-workers auto-pause.
+    """Remove a zero-workers auto-pause flag the settings no longer match.
 
     A settings save that leaves no workers pauses processing and flags the pause
     (``SettingsManager.pause_for_no_workers``); only a flagged pause is undone by the save that adds workers back
-    (``api_settings._auto_resume_if_needed``). Installs auto-paused before the flag existed have none, so they stayed
-    paused after workers came back. Such a pause can't be told apart from a Pause all made while no workers were
-    configured, so both count as the auto-pause: with no workers nothing could run under either. "No workers" is
-    ``validate_processing_thread_totals``, the check the save uses to auto-pause.
+    (``api_settings._auto_resume_if_needed``). The flag means "paused and no workers": one that doesn't match (a
+    ``settings.json.bak`` restored next to a pause of the user's, or to no pause at all) is removed, so a later save
+    can't resume the user's own pause. "No workers" is ``validate_processing_thread_totals``, the check the save uses.
 
-    The flag ends up exactly "paused and no workers": one that doesn't match (a ``settings.json.bak`` restored next
-    to a pause of the user's, or to no pause at all) is removed, so a later save can't resume the user's own pause.
-
-    Runs once, gated on ``_schema_version``, and a re-run finds the flag already right. ``_migrate_schema`` runs it
-    only when the flag is already persisted (inferring one would make v21 mistake an ambiguous manual pause for a
-    proven auto-pause), so in practice only the cleanup branch fires there.
+    A pause with no flag stays as it is: a flag inferred here would make v21 mistake the user's own pause for a proven
+    auto-pause.
 
     Returns:
-        A note when the flag was set or removed.
+        A note when the flag was removed.
     """
     from .web.settings_manager import _AUTO_PAUSED_KEY
 
+    if sm.get(_AUTO_PAUSED_KEY) is not True:
+        return []
     has_workers, _warning = validate_processing_thread_totals(sm.get_all())
-    auto_paused = sm.processing_paused and not has_workers
-    if auto_paused and not sm.processing_auto_paused:
-        sm.pause_for_no_workers()
-        return [
-            "v19: marked the pause as the no-workers auto-pause, so the save that adds workers back resumes processing"
-        ]
-    if not auto_paused and sm.get(_AUTO_PAUSED_KEY) is not None:
-        sm.apply_changes(deletes=[_AUTO_PAUSED_KEY])
-        return ["v19: removed a no-workers auto-pause flag the settings no longer match"]
-    return []
+    if sm.processing_paused and not has_workers:
+        return []
+    sm.apply_changes(deletes=[_AUTO_PAUSED_KEY])
+    return ["v19: removed a no-workers auto-pause flag the settings no longer match"]
 
 
 def _migrate_to_v20(sm) -> list:
-    """Have the files the old rules left in Needs review decided again .
+    """Tell an install with Intro & Credits on that the Needs review list is gone.
 
     Needs review is gone: every marker type ends decided or with nothing found. Existing rows are decided again on
     the next manual or scheduled Find markers run. Until then the old row reads as nothing found (``store._status``).
@@ -1913,10 +1873,11 @@ def _migrate_to_v21(sm) -> list[str]:
         if detected is None:
             notes.append(_NO_GROUP_FOR_GPU)
         detected = [gpu for gpu in detected or [] if gpu.get("status") != "failed"]
-        groups = groups_from_legacy(stored, detected)
-        configured = {
-            str(e["device"]) for e in stored.get("gpu_config") or [] if isinstance(e, dict) and e.get("device")
-        }
+        gpu_config = _list(stored.get("gpu_config"))
+        cpu_low, cpu_high = SETTING_INT_RANGES["cpu_threads"]
+        cpu_threads = _int_setting(stored.get("cpu_threads"), 1, cpu_low, cpu_high)
+        groups = groups_from_legacy({**stored, "cpu_threads": cpu_threads, "gpu_config": gpu_config}, detected)
+        configured = {str(e["device"]) for e in gpu_config if isinstance(e, dict) and e.get("device")}
         added = sorted({str(g["device"]) for g in detected if g.get("device")} - configured)
         if added:
             notes.append(
@@ -1930,7 +1891,7 @@ def _migrate_to_v21(sm) -> list[str]:
     quiet_hours_pause = bool(ambiguous_pause and quiet_hours and is_now_in_any_quiet_window(quiet_hours))
     if not isinstance(reasons, list):
         reasons = (["quiet_hours"] if quiet_hours_pause else ["manual"]) if ambiguous_pause else []
-    reasons = sorted(set(reasons) & {"manual", "quiet_hours"})
+    reasons = sorted({"manual", "quiet_hours"} & {reason for reason in reasons if isinstance(reason, str)})
     updates: dict[str, Any] = {
         "worker_groups": groups,
         "worker_groups_revision": sm.worker_groups_revision,
@@ -1946,7 +1907,7 @@ def _migrate_to_v21(sm) -> list[str]:
 
 
 def _migrate_to_v22(sm) -> list[str]:
-    """Give every worker group a member list: each v21 group becomes one group with one member .
+    """Give every worker group a member list: each v21 group becomes one group with one member.
 
     Ids, names, hours, counts and job types are kept, and each member is ``m1``, so live worker ownership and the
     dashboard are unchanged. The revision moves on so an editor left open across the upgrade reloads instead of
@@ -2002,7 +1963,8 @@ def _migrate_to_v24(sm) -> list[str]:
     is dropped), and a helper already on the nodes list (same address and key) is reused. Settings already at v24
     never run it again, so an install whose earlier build of this migration kept ``url``/``token`` beside
     ``node_id`` keeps them until it restores the backup taken before that upgrade (``settings.json.pre-v<N>.bak``)
-    and upgrades again. No released build ever wrote v24.
+    and upgrades again. 5.2.0 to 5.2.3 wrote v24 with this same step, which leaves no ``url``/``token``: only a dev
+    build from before them could leave them beside ``node_id``.
     """
     from .nodes.settings import NAME_MAX_LEN, default_record, name_key, normalise_url, visible_name
 
@@ -2010,7 +1972,7 @@ def _migrate_to_v24(sm) -> list[str]:
     servers = stored.get("media_servers")
     if not isinstance(servers, list):
         return []
-    nodes = copy.deepcopy([n for n in stored.get("nodes") or [] if isinstance(n, dict)])
+    nodes = copy.deepcopy([n for n in _list(stored.get("nodes")) if isinstance(n, dict)])
     by_address = {(normalise_url(n.get("url"))[0], str(n.get("key") or "")): n for n in nodes}
     names = {name_key(str(n.get("name") or "").strip()) for n in nodes}
     servers_out = copy.deepcopy(servers)
@@ -2060,7 +2022,7 @@ def _migrate_to_v24(sm) -> list[str]:
     updates: dict[str, Any] = {"media_servers": servers_out}
     if created or nodes_changed:
         updates["nodes"] = nodes
-        updates["nodes_revision"] = int(stored.get("nodes_revision", 0)) + 1
+        updates["nodes_revision"] = sm.nodes_revision + 1
     sm.apply_changes(updates=updates)
     if not created:
         return []
@@ -2104,6 +2066,18 @@ def _intro_credits_on_any_server(sm) -> bool:
 # =========================================================================
 
 
+def _gpu_entry(gpu: dict, *, enabled: bool, workers: int, ffmpeg_threads: int) -> dict[str, Any]:
+    """A ``gpu_config`` entry for a detected GPU."""
+    return {
+        "device": gpu["device"],
+        "name": gpu["name"],
+        "type": gpu["type"],
+        "enabled": enabled,
+        "workers": workers,
+        "ffmpeg_threads": ffmpeg_threads,
+    }
+
+
 def _build_gpu_config_from_env(notes: list[str] | None = None) -> list[dict[str, Any]] | None:
     """Build gpu_config list from legacy GPU env vars.
 
@@ -2132,6 +2106,7 @@ def _build_gpu_config_from_env(notes: list[str] | None = None) -> list[dict[str,
         )
         gpu_threads = 1
         ffmpeg_threads = 2
+    ffmpeg_threads = _clamp_seeded("ffmpeg_threads", ffmpeg_threads, "The FFMPEG_THREADS environment variable")
 
     detected = _detect_gpus_for_upgrade(_OLD_GPU_SETTINGS_LOST)
     if detected is None and gpu_threads > 0 and notes is not None:
@@ -2147,30 +2122,17 @@ def _build_gpu_config_from_env(notes: list[str] | None = None) -> list[dict[str,
         except ValueError:
             enabled_indices = set(range(len(detected)))
 
-    enabled_count = sum(1 for i in range(len(detected)) if i in enabled_indices)
-    if enabled_count == 0:
-        enabled_count = len(detected)
+    enabled_indices &= set(range(len(detected)))
+    if not enabled_indices:
         enabled_indices = set(range(len(detected)))
 
-    per_gpu_workers = gpu_threads // enabled_count if gpu_threads > 0 else 0
-    remainder = gpu_threads - (per_gpu_workers * enabled_count) if gpu_threads > 0 else 0
-
+    shares = iter(split_workers(gpu_threads, len(enabled_indices)))
     gpu_config = []
     for i, gpu in enumerate(detected):
         is_enabled = i in enabled_indices
-        workers = per_gpu_workers if is_enabled else 0
-        if is_enabled and remainder > 0:
-            workers += 1
-            remainder -= 1
+        workers = next(shares) if is_enabled else 0
         gpu_config.append(
-            {
-                "device": gpu["device"],
-                "name": gpu["name"],
-                "type": gpu["type"],
-                "enabled": is_enabled and gpu_threads > 0,
-                "workers": workers,
-                "ffmpeg_threads": ffmpeg_threads,
-            }
+            _gpu_entry(gpu, enabled=is_enabled and gpu_threads > 0, workers=workers, ffmpeg_threads=ffmpeg_threads)
         )
 
     return gpu_config
@@ -2184,33 +2146,26 @@ def _build_gpu_config_from_env(notes: list[str] | None = None) -> list[dict[str,
 def _build_path_mappings_from_env() -> list[dict[str, Any]] | None:
     """Build path_mappings list from legacy path mapping env vars.
 
-    Returns None if no relevant env vars are set.
+    Returns None unless both variables are set. Seeding runs once, so a setup the variables can't express is warned
+    about here.
     """
     plex_str = os.environ.get("PLEX_VIDEOS_PATH_MAPPING", "").strip()
     local_str = os.environ.get("PLEX_LOCAL_VIDEOS_PATH_MAPPING", "").strip()
 
+    if not plex_str and not local_str:
+        return None
     if not plex_str or not local_str:
+        logger.warning(
+            "Only one of PLEX_VIDEOS_PATH_MAPPING and PLEX_LOCAL_VIDEOS_PATH_MAPPING is set, so no path mapping was "
+            "saved. Add it in the server's path mappings on the Servers page."
+        )
         return None
-
-    try:
-        from .config import get_path_mapping_pairs
-
-        pairs = get_path_mapping_pairs(plex_str, local_str)
-    except Exception:
-        logger.debug("Path mapping migration failed", exc_info=True)
-        return None
-
-    if not pairs:
-        return None
-
-    return [
-        {
-            "plex_prefix": plex_root,
-            "local_prefix": local_root,
-            "webhook_prefixes": [],
-        }
-        for plex_root, local_root in pairs
-    ]
+    if path_mapping_counts_differ(plex_str, local_str):
+        logger.warning(
+            "PLEX_VIDEOS_PATH_MAPPING and PLEX_LOCAL_VIDEOS_PATH_MAPPING hold a different number of paths, so only "
+            "the first of each was saved. Add the others in the server's path mappings on the Servers page."
+        )
+    return legacy_settings_to_path_mappings(plex_str, local_str) or None
 
 
 def _migrate_to_v25(sm) -> list[str]:
@@ -2226,27 +2181,14 @@ def _migrate_to_v25(sm) -> list[str]:
     the offer reaches the user through its own bell card, not the "Settings migrated" card.
     """
     from .markers.versions import count_files_with_older_answers
-    from .results_versions.registry import FEATURES, current_version
-    from .results_versions.state import SETTINGS_KEY, _parse
-    from .web.auth import get_config_dir
+    from .results_versions.state import seed_missing_entries
 
-    stored = sm.get(SETTINGS_KEY)
-    existing = dict(stored) if isinstance(stored, dict) else {}
-    moment = datetime.now(UTC).isoformat()
-    entries = {}
-    seeded = set()
-    for key in FEATURES:
-        if _parse(existing.get(key)) is not None:
-            entries[key] = existing[key]
-            continue
-        entries[key] = {"seen": list(current_version(key)), "since": moment, "offer": None, "redone": None}
-        seeded.add(key)
-    if "intro_credits" in seeded:
-        older = count_files_with_older_answers(os.path.join(get_config_dir(), "markers.db"))
-        if older:
-            entries["intro_credits"]["offer"] = "pending"
-    if seeded:
-        sm.apply_changes(updates={SETTINGS_KEY: entries})
+    def _is_pending(feature: str) -> bool:
+        if feature != "intro_credits":
+            return False
+        return bool(count_files_with_older_answers(os.path.join(str(sm.config_dir), "markers.db")))
+
+    seed_missing_entries(sm, _is_pending)
     return []
 
 
