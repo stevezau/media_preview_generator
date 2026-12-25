@@ -34,7 +34,7 @@ from ...servers import (
 from ..auth import setup_or_auth_required
 from ..settings_manager import get_settings_manager
 from . import api
-from ._helpers import SERVER_CLIENT_FAILED, SERVER_NOT_FOUND, read_json_object
+from ._helpers import SERVER_CLIENT_FAILED, SERVER_NOT_FOUND, log_failure, read_json_object
 
 LOUDNESS_NO_LIBRARIES = "Choose at least one movie or TV library for loudness analysis first."
 LOUDNESS_NO_CPU_GROUP = "Add a CPU worker group for loudness analysis with hours outside the Pause schedule first."
@@ -1693,7 +1693,7 @@ def _plex_native_job_target(
     try:
         report = route.capability(live, cfg)
     except Exception as exc:
-        logger.debug("{} readiness probe failed for {} ({})", route.kind, cfg.id, type(exc).__name__)
+        log_failure("DEBUG", f"{route.kind} readiness probe failed for {cfg.id}", exc)
         return None, None, (jsonify({"ok": False, "error": route.check_failed}), 409)
     if not report.ready:
         return None, None, (jsonify({"ok": False, "error": redact_secrets(report.message)}), 409)

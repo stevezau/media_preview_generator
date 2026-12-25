@@ -39,6 +39,7 @@ from ...nodes.registry import NodeDetails, _default_legacy_ping, get_registry
 from ...nodes.settings import (
     KEY_MASK,
     find_node,
+    node_mappings,
     node_users,
     normalise_key,
     normalise_mappings,
@@ -639,11 +640,15 @@ def test_node_access(node_id: str):
     if no_address:
         return no_address
     data = read_json_object(may_be_empty=True)
-    stored = record.get("path_mappings") or []
-    rows, err = normalise_mappings(data["path_mappings"]) if "path_mappings" in data else (stored, "")
-    if rows is None:
-        return jsonify({"error": err}), 400
-    mappings = [protocol.PathMapping.from_json(r) for r in rows]
+    if "path_mappings" in data:
+        rows, err = normalise_mappings(data["path_mappings"])
+        if rows is None:
+            return jsonify({"error": err}), 400
+        mappings = [protocol.PathMapping.from_json(r) for r in rows]
+    else:
+        # Saved rows can be hand-edited: the incomplete ones are skipped here as they are everywhere else.
+        rows = record.get("path_mappings") or []
+        mappings = node_mappings(record)
     try:
         result = run_test_access(
             _make_client(record["url"], record["key"]),

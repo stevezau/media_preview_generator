@@ -41,6 +41,7 @@ from ._helpers import (
     _param_to_bool,
     limit_failed_sign_ins,
     limiter,
+    log_failure,
     note_failed_sign_in,
     read_json_object,
     read_priority,
@@ -349,7 +350,7 @@ def _filter_jobs_by_query(
         try:
             configs = saved_server_configs(get_settings_manager().get("media_servers"))
         except Exception as exc:
-            logger.debug("Couldn't load server labels for job search: {}", type(exc).__name__)
+            log_failure("DEBUG", "Couldn't load server labels for job search", exc)
             configs = []
     server_names = {cfg.id: cfg.name for cfg in configs}
     if scopes is None:
@@ -418,7 +419,7 @@ def get_jobs() -> Any:
         try:
             configs = saved_server_configs(get_settings_manager().get("media_servers"))
         except Exception as exc:
-            logger.debug("Couldn't load saved job filter labels: {}", type(exc).__name__)
+            log_failure("DEBUG", "Couldn't load saved job filter labels", exc)
             configs = []
         scopes: dict[str, list[dict]] = {}
         path_cache: dict = {}

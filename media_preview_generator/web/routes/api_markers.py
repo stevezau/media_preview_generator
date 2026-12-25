@@ -23,6 +23,7 @@ from ._helpers import (
     _param_to_bool,
     _safe_resolve_within,
     config_unwritable_response,
+    log_failure,
     read_json_object,
     read_priority,
     require_writable_config,
@@ -277,7 +278,7 @@ def marker_server_status(server_id: str):
     try:
         payload = inspect.server_status_payload(registry.get(server_id), cfg)
     except Exception as exc:
-        logger.warning("Intro & Credits status for {} failed: {}", cfg.name, type(exc).__name__)
+        log_failure("WARNING", f"Intro & Credits status for {cfg.name} failed", exc)
         return jsonify({"error": "Couldn't check this server's Intro & Credits status"}), 500
     return jsonify(_without_secrets(payload, registry))
 
@@ -395,7 +396,7 @@ def marker_item():
         payload = inspect.item_payload(safe, registry=registry, store=get_marker_store())
     except Exception as exc:
         # One server's failure only degrades its row; this is the file-level part (e.g. markers.db unreadable).
-        logger.warning("Inspector data for a file failed: {}", type(exc).__name__)
+        log_failure("WARNING", "Inspector data for a file failed", exc)
         return jsonify({"error": "Couldn't build the Intro & Credits data for this file"}), 500
     return jsonify(_without_secrets(payload, registry))
 
@@ -535,7 +536,7 @@ def _remove_row(target: Any, publisher: Any) -> dict:
         row["error"] = True
         return row
     except Exception as exc:
-        logger.warning("Removing Plex's own markers on {} failed: {}", name, type(exc).__name__)
+        log_failure("WARNING", f"Removing Plex's own markers on {name} failed", exc)
         row["message"] = f"Couldn't remove {name}'s markers: see the container log."
         row["error"] = True
         return row
@@ -728,13 +729,13 @@ def _editor_server_row(
     if row["status"] == ServerStatus.SKIPPED.value and row["server_id"] in enabled_ids:
         result = "failed"
     notes = []
-    # A note describes what the server will do with the marker, so it is only true of a server that took it.
-    native = (
-        server_type is ServerType.EMBY
-        and registry is not None
-        and native_credits_supported(registry.get(row["server_id"]))
+    # A note describes what the server will do with the credits, so it is only true of a server that took them. Asking
+    # Emby what it keeps is a network call, so only a server that gets a note is asked.
+    took_credits = result not in ("not_enabled", "nothing_to_publish") and any(
+        m.type is MarkerType.CREDITS for m in saved
     )
-    if server_type is ServerType.EMBY and result not in ("not_enabled", "nothing_to_publish"):
+    if server_type is ServerType.EMBY and took_credits:
+        native = registry is not None and native_credits_supported(registry.get(row["server_id"]))
         # On legacy Emby an edited credits END is accepted but published start-only, and any Emby shows one credits span,
         # so the editor says what Emby will do with it. `can_show` is type-level and can't carry this.
         note = credits_note(saved, duration_ms, native=native)
@@ -952,7 +953,7 @@ def marker_season():
     try:
         payload = inspect.season_payload(safe, registry=registry, store=get_marker_store())
     except Exception as exc:
-        logger.warning("Season view data failed: {}", type(exc).__name__)
+        log_failure("WARNING", "Season view data failed", exc)
         return jsonify({"error": "Couldn't build the Season view for this file"}), 500
     return jsonify(_without_secrets(payload, registry))
 
@@ -1014,5 +1015,5 @@ def _local_source_status(name: str, check: Callable[[], dict], unknown_extra: di
     try:
         return check()
     except Exception as exc:
-        logger.warning("Couldn't check whether {} can run here: {}", name, type(exc).__name__)
+        log_failure("WARNING", f"Couldn't check whether {name} can run here", exc)
         return {"available": None, **unknown_extra, "message": f"Couldn't check whether {name} can run here"}
