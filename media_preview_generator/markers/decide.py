@@ -487,7 +487,9 @@ class TypeDecision:
     """Decision for one marker type.
 
     ``markers`` is the type's answer, in start order: empty unless DECIDED. ``told_by_others`` says it is an intro taken
-    from other episodes' intros, which tells no further episode (``audio.season.known_titles``).
+    from other episodes' intros, which tells no further episode (``audio.season.known_titles``). ``confirmed_by`` names
+    the sources other than servers' markers that agree with an intro or credits chapter, whether or not they moved an
+    edge of it (``decided_by`` names them only when they did); it isn't stored.
     """
 
     type: MarkerType
@@ -496,6 +498,7 @@ class TypeDecision:
     proposed: Marker | None
     reason: str
     told_by_others: bool = False
+    confirmed_by: tuple[str, ...] = field(default=(), compare=False)
 
     @property
     def is_locked(self) -> bool:
@@ -1439,7 +1442,9 @@ def _decide_from_chapters(
                 marker = chapter_marker  # the chapter stands as it is; the agreeing sources' edge isn't taken
         elif suspect:  # an intro: the chapter keeps its own start
             marker = _composed_marker(mtype, chapter_value, chapter_marker.start_ms, sources, ctx)
-    return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, "chapters")
+    confirming = {c.source for c in agreeing} - SERVER_SOURCES
+    confirmed_by = tuple(s.value for s in sorted(confirming, key=_source_sort_key(ctx)))
+    return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, "chapters", confirmed_by=confirmed_by)
 
 
 def _chapter_a_read_confirms(chapter: Candidate, reads: Sequence[Candidate], ctx: DecisionContext) -> TypeDecision:
@@ -1448,7 +1453,9 @@ def _chapter_a_read_confirms(chapter: Candidate, reads: Sequence[Candidate], ctx
     decided_by = tuple(s.value for s in sorted(sources, key=_source_sort_key(ctx)))
     marker = replace(_own_marker(chapter, ctx), decided_by=decided_by)
     labels = " and ".join(dict.fromkeys(_SOURCE_LABELS[c.source] for c in reads))
-    return TypeDecision(chapter.type, DecisionStatus.DECIDED, (marker,), None, f"chapters, {labels} agrees")
+    reason = f"chapters, {labels} agrees"
+    confirmed_by = tuple(source for source in decided_by if source != chapter.source.value)
+    return TypeDecision(chapter.type, DecisionStatus.DECIDED, (marker,), None, reason, confirmed_by=confirmed_by)
 
 
 def _text_over_chapter(clusters: list[list[Candidate]], mtype: MarkerType, ctx: DecisionContext) -> TypeDecision | None:
@@ -2939,12 +2946,14 @@ def late_intro(
 
 def rests_on_an_intro_chapter(decision: TypeDecision) -> bool:
     """Whether an intro was decided by the file's intro chapter alone: it can be the opening scene, so it gives way to a
-    late intro (:func:`late_intro`). Not the user's lock, nor one a server's marker confirmed."""
+    late intro (:func:`late_intro`). Not the user's lock, nor one another source agrees with (``confirmed_by``; a
+    server's marker confirms nothing here)."""
     return (
         decision.type is MarkerType.INTRO
         and decision.status is DecisionStatus.DECIDED
         and not decision.is_locked
         and set(_decided_marker(decision).decided_by) == {Source.CHAPTERS.value}
+        and not decision.confirmed_by
     )
 
 

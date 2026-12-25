@@ -184,6 +184,20 @@ class TestEarlyAnswers:
         found = late([*self.PAIR, intro(S.CHAPTERS, 100_000, 160_000)])
         assert found is not None and found.markers[0].start_ms > DUR * 0.35
 
+    @pytest.mark.parametrize(
+        ("agreeing", "stays"),
+        [((S.SEASON_AUDIO, S.SERVER_MARKERS, S.INTRODB), True), ((S.INTRODB,), True), ((S.SERVER_MARKERS,), False)],
+        ids=["everything-agrees", "one-database", "a-servers-marker"],
+    )
+    def test_a_chapter_the_others_agree_with_at_its_own_times_stays(self, agreeing, stays):
+        # Nothing moves an edge, so the marker is credited to the chapters alone; the agreement still confirms it.
+        cands = [intro(S.CHAPTERS, 100_000, 160_000), *(intro(src, 100_000, 160_000) for src in agreeing)]
+        heard = intro(S.SEASON_AUDIO, *at(55))
+        cands.append(intro(S.SKIPDB, *at(55)))
+        before = decide(cands, ctx(), {})[T.INTRO]
+        assert before.markers[0].decided_by == ("chapters",)
+        assert (late(cands, heard=heard) is None) is stays
+
     def test_a_short_opening_season_audio_alone_found_gives_way(self):
         cands = [*self.PAIR, intro(S.SEASON_AUDIO, 0, 12_000, shows_name=True)]
         before = decide(cands, ctx(), {})[T.INTRO]
