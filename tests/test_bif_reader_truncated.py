@@ -12,7 +12,8 @@ from PIL import Image
 from media_preview_generator.bif_reader import read_bif_frame, read_bif_metadata, unpack_bif_to_jpegs
 from media_preview_generator.output.journal import write_meta
 from media_preview_generator.processing.frame_cache import reset_frame_cache
-from media_preview_generator.processing.multi_server import PublisherStatus, process_canonical_path
+from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.publish_results import PublisherStatus
 from media_preview_generator.servers import Library, ServerRegistry, ServerType
 from tests.conftest import write_bif
 from tests.helpers.generate_images import generate_images_result
@@ -122,7 +123,7 @@ def test_reuse_falls_back_to_ffmpeg_when_the_other_servers_bif_is_cut_short(mock
 
     try:
         with patch(
-            "media_preview_generator.processing.multi_server.generate_images", side_effect=fake_generate_images
+            "media_preview_generator.processing.preview_publish.generate_images", side_effect=fake_generate_images
         ) as ffmpeg:
             result = process_canonical_path(
                 canonical_path=str(media_file),

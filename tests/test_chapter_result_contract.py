@@ -13,12 +13,12 @@ from media_preview_generator.jobs.orchestrator import (
 from media_preview_generator.output.plex_bundle import PlexBundleAdapter
 from media_preview_generator.output.plex_hash import calculate_plex_hash, get_source_fingerprint
 from media_preview_generator.processing.chapters import ChapterOutcome, ChapterPlan
-from media_preview_generator.processing.multi_server import (
+from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.publish_results import (
     MultiServerResult,
     MultiServerStatus,
     PublisherResult,
     PublisherStatus,
-    process_canonical_path,
 )
 from media_preview_generator.processing.retry_queue import publisher_needs_retry, publisher_retry_count
 from media_preview_generator.servers import ServerRegistry
@@ -259,7 +259,7 @@ def test_the_files_message_still_names_an_unusable_folder_after_the_chapter_step
         (Path(output_folder) / "00000.jpg").write_bytes(b"\xff\xd8\xff\xd9")
         return generate_images_result(1)
 
-    monkeypatch.setattr("media_preview_generator.processing.multi_server.generate_images", one_frame)
+    monkeypatch.setattr("media_preview_generator.processing.preview_publish.generate_images", one_frame)
 
     result = process_canonical_path(str(source), ServerRegistry.from_settings(servers), mock_config)
 

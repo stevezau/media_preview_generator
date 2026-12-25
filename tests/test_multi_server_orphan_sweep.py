@@ -9,7 +9,7 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.processing.generator import clear_failures, failure_scope
-from media_preview_generator.processing.multi_server import cleanup_orphaned_outputs
+from media_preview_generator.processing.preview_cleanup import cleanup_orphaned_outputs
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
 

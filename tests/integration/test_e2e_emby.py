@@ -23,11 +23,11 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.processing.multi_server import (
+from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.publish_results import (
     PUBLISHED_LIKE_STATUSES,
     MultiServerStatus,
     PublisherStatus,
-    process_canonical_path,
 )
 from tests.helpers.generate_images import generate_images_result
 from tests.helpers.multi_server import populate_frames
@@ -82,7 +82,7 @@ class TestEmbyEndToEndPublish:
             return generate_images_result(5)
 
         with patch(
-            "media_preview_generator.processing.multi_server.generate_images",
+            "media_preview_generator.processing.preview_publish.generate_images",
             side_effect=_fake_generate_images,
         ):
             result = process_canonical_path(

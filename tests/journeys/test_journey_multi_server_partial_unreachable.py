@@ -26,11 +26,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
-from media_preview_generator.processing.multi_server import (
-    MultiServerStatus,
-    PublisherStatus,
-    process_canonical_path,
-)
+from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.publish_results import MultiServerStatus, PublisherStatus
 from media_preview_generator.servers import Library, ServerRegistry, ServerType
 from media_preview_generator.servers.jellyfin import JellyfinServer
 from tests.helpers.generate_images import generate_images_result
@@ -101,7 +98,7 @@ def test_one_publisher_unreachable_others_succeed_aggregate_is_published(mock_co
 
     with (
         patch(
-            "media_preview_generator.processing.multi_server.generate_images",
+            "media_preview_generator.processing.preview_publish.generate_images",
             side_effect=fake_generate_images,
         ),
         patch.object(EmbyBifAdapter, "publish", autospec=True, side_effect=fake_emby_publish),
@@ -177,7 +174,7 @@ def test_all_publishers_fail_aggregate_is_failed(mock_config, tmp_path):
 
     with (
         patch(
-            "media_preview_generator.processing.multi_server.generate_images",
+            "media_preview_generator.processing.preview_publish.generate_images",
             side_effect=fake_generate_images,
         ),
         patch.object(EmbyBifAdapter, "publish", autospec=True, side_effect=fake_publish_fails),

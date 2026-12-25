@@ -18,10 +18,7 @@ import threading
 import time
 from unittest.mock import MagicMock, patch
 
-from media_preview_generator.processing.multi_server import (
-    MultiServerResult,
-    MultiServerStatus,
-)
+from media_preview_generator.processing.publish_results import MultiServerResult, MultiServerStatus
 from tests.conftest import _ms, _pi
 from tests.helpers.pools import counted_pool
 
@@ -280,7 +277,7 @@ def test_frame_sources_aggregated_per_server(make_dispatcher):
     publishers aggregate — the source of the per-server "Generated / Reused /
     Already Existed" badges. A freshly extracted publish counts as the server's
     "extracted"; a cache_hit (frames reused, no second FFmpeg) as "cache_hit"."""
-    from media_preview_generator.processing.multi_server import (
+    from media_preview_generator.processing.publish_results import (
         MultiServerResult,
         MultiServerStatus,
         PublisherResult,

@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from ..config.paths import is_path_excluded
 from ..loudness.settings import library_chosen, load_server_loudness
 from ..markers.settings import library_allowed, load_server
-from ..processing.multi_server import MOVIE_LIBRARY_KINDS
+from ..processing.preview_sources import MOVIE_LIBRARY_KINDS
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType, chapter_thumbnails_on
 from ..voice.settings import load_server_voice
 from .models import Cell, CellState, Feature, LibraryResult, error_reason

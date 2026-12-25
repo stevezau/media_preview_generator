@@ -29,7 +29,7 @@ from media_preview_generator.jobs.dispatcher import (
 from media_preview_generator.jobs.routing import NEEDS, PREFERS, Requirement, Rule, file_requirement
 from media_preview_generator.jobs.worker import Worker, WorkerPool
 from media_preview_generator.processing.generator import CodecNotSupportedError
-from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
+from media_preview_generator.processing.publish_results import MultiServerResult, MultiServerStatus
 from tests.helpers import worker_groups as shapes
 from tests.helpers.dispatch_builders import (
     QUADRO,

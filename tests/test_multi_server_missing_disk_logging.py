@@ -7,10 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.processing.multi_server import (
-    _missing_on_disk_message,
-    _probe_sibling_mounts,
-)
+from media_preview_generator.processing.preview_sources import _missing_on_disk_message, probe_sibling_mounts
 
 
 def _registry_with_three_disks():
@@ -33,10 +30,10 @@ class TestProbeSiblingMountsContract:
     def test_returns_rebound_path_and_the_siblings_tried(self):
         registry = _registry_with_three_disks()
         with patch(
-            "media_preview_generator.processing.multi_server.os.path.isfile",
+            "os.path.isfile",
             side_effect=lambda p: p == ON_DISK3,
         ):
-            rebound, tried = _probe_sibling_mounts(CANON, registry)
+            rebound, tried = probe_sibling_mounts(CANON, registry)
         assert rebound == ON_DISK3
         # Every sibling stat'd up to and including the hit is reported.
         assert ON_DISK3 in tried
@@ -44,10 +41,10 @@ class TestProbeSiblingMountsContract:
     def test_returns_none_and_full_tried_list_when_no_sibling_holds_it(self, loguru_caplog):
         registry = _registry_with_three_disks()
         with patch(
-            "media_preview_generator.processing.multi_server.os.path.isfile",
+            "os.path.isfile",
             return_value=False,
         ):
-            rebound, tried = _probe_sibling_mounts(CANON, registry)
+            rebound, tried = probe_sibling_mounts(CANON, registry)
         assert rebound is None
         # Both siblings (not the matched /disk) were probed and reported.
         # Order between equal-length prefixes isn't contractual, so compare sets.
@@ -65,10 +62,10 @@ class TestProbeSiblingMountsContract:
         )
         registry = SimpleNamespace(configs=lambda: [cfg])
         with patch(
-            "media_preview_generator.processing.multi_server.os.path.isfile",
+            "os.path.isfile",
             side_effect=lambda p: p == "/mnt/disk2/tv/a.mkv",
         ):
-            rebound, _tried = _probe_sibling_mounts("/mnt/disk1/tv/a.mkv", registry)
+            rebound, _tried = probe_sibling_mounts("/mnt/disk1/tv/a.mkv", registry)
 
         assert rebound == "/mnt/disk2/tv/a.mkv"
 
@@ -76,7 +73,7 @@ class TestProbeSiblingMountsContract:
         """Single-mount install → nothing to probe, empty tried list."""
         cfg = SimpleNamespace(enabled=True, path_mappings=[{"local_prefix": "/disk"}])
         registry = SimpleNamespace(configs=lambda: [cfg])
-        rebound, tried = _probe_sibling_mounts(CANON, registry)
+        rebound, tried = probe_sibling_mounts(CANON, registry)
         assert rebound is None
         assert tried == []
 

@@ -45,10 +45,7 @@ def _fake_process_item(*args, **kwargs):
     # (where these tests assert worker/dispatch behaviour); the processing
     # call then returns a normal generated result.
     if kwargs.get("check_only"):
-        from media_preview_generator.processing.multi_server import (
-            MultiServerResult,
-            MultiServerStatus,
-        )
+        from media_preview_generator.processing.publish_results import MultiServerResult, MultiServerStatus
 
         return MultiServerResult(
             canonical_path=kwargs.get("canonical_path", "") or "",
@@ -1194,7 +1191,7 @@ class TestDispatchLoopWakesOnEvents:
 
         def process(**kwargs):
             if kwargs.get("check_only"):
-                from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
+                from media_preview_generator.processing.publish_results import MultiServerResult, MultiServerStatus
 
                 return MultiServerResult(
                     canonical_path=kwargs["canonical_path"], status=MultiServerStatus.NEEDS_GENERATION

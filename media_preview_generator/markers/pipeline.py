@@ -40,7 +40,7 @@ from ..job_kinds import PRIORITY_LOW, ItemOutcome, KindHandlers
 from ..jobs.worker import JOB_LOG_SKIP
 from ..library_health.failures import NO_DURATION_MESSAGE, clear_failure, record_failure
 from ..library_health.models import Feature
-from ..processing.multi_server import source_replaced_reason
+from ..processing.preview_sources import source_replaced_reason
 from ..processing.types import ProcessableItem
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType, different_title
 from ..servers.ownership import OwnershipMatch

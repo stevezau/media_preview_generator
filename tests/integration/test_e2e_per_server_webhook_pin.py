@@ -10,11 +10,8 @@ from __future__ import annotations
 import pytest
 
 from media_preview_generator.output.jellyfin_trickplay import JellyfinTrickplayAdapter
-from media_preview_generator.processing.multi_server import (
-    MultiServerStatus,
-    PublisherStatus,
-    process_canonical_path,
-)
+from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.publish_results import MultiServerStatus, PublisherStatus
 from media_preview_generator.servers import ServerRegistry
 from tests.integration.conftest import jellyfin_server, movie_path, plex_server
 

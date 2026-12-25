@@ -21,7 +21,7 @@ from ..markers.outcomes import FileOutcome
 from ..markers.ownership import owning_servers
 from ..markers.publishers.base import Capability
 from ..markers.publishers.plex_db import BUSY_TIMEOUT_S
-from ..processing.multi_server import source_replaced_reason
+from ..processing.preview_sources import source_replaced_reason
 from ..servers.base import ServerConfig, ServerType
 
 FILE_NOT_FOUND = FileOutcome.FILE_NOT_FOUND.value

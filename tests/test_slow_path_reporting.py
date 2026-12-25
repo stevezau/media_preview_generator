@@ -12,12 +12,8 @@ import pytest
 
 from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
 from media_preview_generator.jobs.worker import Worker
-from media_preview_generator.processing.multi_server import (
-    MultiServerStatus,
-    PublisherResult,
-    PublisherStatus,
-    process_canonical_path,
-)
+from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.publish_results import MultiServerStatus, PublisherResult, PublisherStatus
 from media_preview_generator.web.jobs import JobManager, JobStorage
 from tests.conftest import _ms, _pi
 from tests.helpers.fake_ffmpeg import run_with_fake_ffmpeg
@@ -113,7 +109,7 @@ class TestResultCarriesTheInterval:
                 slow_path_callback()  # a post-extract rerun after the upfront check: still one file
             return (True, 3, False, 1.0, "1.0x", None)
 
-        with patch("media_preview_generator.processing.multi_server.generate_images", side_effect=extract):
+        with patch("media_preview_generator.processing.preview_publish.generate_images", side_effect=extract):
             result = process_canonical_path(
                 canonical_path=str(media_file), registry=_registry(tmp_path, with_plex=True), config=config
             )

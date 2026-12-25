@@ -326,7 +326,7 @@ class TestStartJobAsyncRetryBranch:
         ``skipped_file_not_found`` (not ``failed``) so job_runner retries it like any other not-found file.
         """
         from media_preview_generator.jobs.worker import Worker
-        from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
+        from media_preview_generator.processing.publish_results import MultiServerResult, MultiServerStatus
         from media_preview_generator.processing.types import ProcessableItem
 
         path = "/data/tv/Show/Season 01/Show - S01E01.mkv"
@@ -2381,7 +2381,7 @@ class TestARegenerateRetryRegeneratesOnlyFilesWithoutOutput:
         ``process_canonical_path`` per dispatch, as ``(checking stage, worker)``."""
         from media_preview_generator.jobs.worker import WorkerPool
         from media_preview_generator.nodes.executor import FileNotVisibleError
-        from media_preview_generator.processing.multi_server import (
+        from media_preview_generator.processing.publish_results import (
             MultiServerResult,
             MultiServerStatus,
             PublisherResult,

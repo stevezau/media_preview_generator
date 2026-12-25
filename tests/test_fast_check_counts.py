@@ -21,7 +21,8 @@ from media_preview_generator.markers.publishers.plex_chapters import LocalChapte
 from media_preview_generator.output.plex_bundle import PlexBundleAdapter
 from media_preview_generator.output.plex_hash import calculate_plex_hash, get_source_fingerprint
 from media_preview_generator.processing import chapters
-from media_preview_generator.processing.multi_server import MultiServerStatus, process_canonical_path
+from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.publish_results import MultiServerStatus
 from media_preview_generator.servers import ServerRegistry
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.servers.plex_chapters import Chapter, ChapterTarget

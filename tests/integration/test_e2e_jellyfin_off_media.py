@@ -33,7 +33,8 @@ import pytest
 import requests
 from loguru import logger
 
-from media_preview_generator.processing.multi_server import PUBLISHED_LIKE_STATUSES, process_canonical_path
+from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.publish_results import PUBLISHED_LIKE_STATUSES
 from media_preview_generator.servers import ServerRegistry
 from tests.integration.conftest import jellyfin_server, set_library_options
 

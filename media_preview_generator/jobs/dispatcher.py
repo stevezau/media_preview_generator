@@ -34,7 +34,7 @@ from .worker import Worker, WorkerPool, logging_for_job
 from .worker_naming import cpu_worker_label, friendly_device_label, gpu_worker_label, node_worker_label
 
 if TYPE_CHECKING:
-    from ..processing.multi_server import MultiServerResult
+    from ..processing.publish_results import MultiServerResult
     from ..processing.types import ProcessableItem
     from ..servers import ServerRegistry
 
@@ -2049,7 +2049,8 @@ class JobDispatcher:
             return
 
         from ..processing.generator import failure_scope
-        from ..processing.multi_server import MultiServerStatus, process_canonical_path
+        from ..processing.multi_server import process_canonical_path
+        from ..processing.publish_results import MultiServerStatus
         from .worker import register_job_thread, resolve_per_item_pin, resolve_per_item_regenerate
 
         # Register under the job so the per-job log captures the check's

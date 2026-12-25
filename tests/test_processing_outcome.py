@@ -284,7 +284,7 @@ class TestSourceGoneOutcomeMapping:
 
     def test_multi_server_status_maps_to_its_own_processing_result(self):
         from media_preview_generator.jobs.orchestrator import outcome_for_multi_server_status
-        from media_preview_generator.processing.multi_server import MultiServerStatus
+        from media_preview_generator.processing.publish_results import MultiServerStatus
 
         outcome = outcome_for_multi_server_status(MultiServerStatus.SKIPPED_SOURCE_GONE)
 

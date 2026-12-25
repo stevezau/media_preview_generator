@@ -13,14 +13,14 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.output import EmbyBifAdapter
-from media_preview_generator.processing import chapters
+from media_preview_generator.processing import chapters, preview_publish, publish_results
 from media_preview_generator.processing import multi_server as ms
-from media_preview_generator.processing.multi_server import (
+from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.publish_results import (
     MultiServerResult,
     MultiServerStatus,
     PublisherResult,
     PublisherStatus,
-    process_canonical_path,
 )
 from media_preview_generator.servers import Library, ServerRegistry, ServerType
 from tests.helpers.generate_images import generate_images_result
@@ -49,7 +49,7 @@ def _generate(video_file, output_folder, *args, **kwargs):
 
 
 def _process(media, registry, config, **kwargs):
-    with patch.object(ms, "generate_images", side_effect=_generate):
+    with patch.object(preview_publish, "generate_images", side_effect=_generate):
         return process_canonical_path(str(media), registry, config, **kwargs)
 
 
@@ -78,7 +78,7 @@ def test_mixed_server_outcomes(media, mock_config, statuses, status, message):
     registry = _registry(media, ServerType.EMBY, ServerType.JELLYFIN)
     rows = [_row("emby", statuses[0]), _row("jellyfin", statuses[1])]
 
-    with patch.object(ms, "_publish_one", side_effect=rows):
+    with patch.object(preview_publish, "_publish_one", side_effect=rows):
         result = _process(media, registry, mock_config)
 
     assert result.status is status
@@ -102,14 +102,14 @@ def test_a_write_that_fails_beside_a_current_preview_fails_the_file(media, mock_
 
 def test_source_replaced_between_two_servers_keeps_both_rows(media, mock_config):
     registry = _registry(media, ServerType.EMBY, ServerType.JELLYFIN)
-    publish_one = ms._publish_one
+    publish_one = preview_publish._publish_one
 
     def publish_then_replace(*args, **kwargs):
         row = publish_one(*args, **kwargs)
         media.write_bytes(b"a different, longer video")
         return row
 
-    with patch.object(ms, "_publish_one", side_effect=publish_then_replace):
+    with patch.object(preview_publish, "_publish_one", side_effect=publish_then_replace):
         result = _process(media, registry, mock_config)
 
     assert result.status is MultiServerStatus.FAILED
@@ -127,7 +127,7 @@ def test_an_output_path_that_cannot_be_worked_out_is_logged(media, mock_config, 
     try:
         with (
             patch.object(EmbyBifAdapter, "compute_output_paths", side_effect=error),
-            patch.object(ms, "_publish_one", return_value=_row("emby", FAILED)),
+            patch.object(preview_publish, "_publish_one", return_value=_row("emby", FAILED)),
         ):
             _process(media, registry, mock_config)
     finally:
@@ -143,7 +143,7 @@ def test_plex_chapter_thumbnails_after_a_failed_file(media, mock_config, source_
         ServerType.PLEX,
         output={"adapter": "plex_bundle", "plex_config_folder": "/cfg", "chapter_thumbnails": True},
     )
-    message = ms._SOURCE_CHANGED_MESSAGE if source_changed else "Up to date on 1 server, failed on 1"
+    message = publish_results.SOURCE_CHANGED_MESSAGE if source_changed else "Up to date on 1 server, failed on 1"
     previews = MultiServerResult(
         canonical_path=str(media),
         status=MultiServerStatus.FAILED,
@@ -154,7 +154,7 @@ def test_plex_chapter_thumbnails_after_a_failed_file(media, mock_config, source_
     made = chapters.ChapterOutcome("ready", 1, 1, "Chapter thumbnails ready")
 
     with (
-        patch.object(ms, "_process_canonical_path_previews", return_value=previews),
+        patch.object(ms, "process_canonical_path_previews", return_value=previews),
         patch.object(ms, "wait_for_plex_refresh", return_value=True),
         patch.object(chapters, "prepare_chapters", return_value=plan),
         patch.object(chapters, "chapter_work_needed", return_value=True),

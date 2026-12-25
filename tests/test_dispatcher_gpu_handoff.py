@@ -27,7 +27,7 @@ from media_preview_generator.processing.generator import (
     GPU_LACKS_FORMAT,
     CodecNotSupportedError,
 )
-from media_preview_generator.processing.multi_server import MultiServerStatus
+from media_preview_generator.processing.publish_results import MultiServerStatus
 from tests.helpers.dispatch_builders import (
     INTEL,
     KEYS,

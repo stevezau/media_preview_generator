@@ -2,7 +2,7 @@
 
 import pytest
 
-from media_preview_generator.processing.multi_server import MultiServerStatus, with_cut_short_note
+from media_preview_generator.processing.publish_results import MultiServerStatus, with_cut_short_note
 from tests.helpers.multi_server import emby_registry, populate_frames, seed_canonical_file
 
 NOTE = "The file looks cut short at {clock}; the preview covers only that part."
@@ -49,7 +49,7 @@ def _run(config, tmp_path, extract, *, node=None):
     # A placed worker's extraction goes to its node through ``remote_ops``, not to the local generator.
     target = "remote_ops.generate_images" if node else "generate_images"
     with (
-        patch(f"media_preview_generator.processing.multi_server.{target}", side_effect=extract),
+        patch(f"media_preview_generator.processing.preview_publish.{target}", side_effect=extract),
         placed_on(node),
     ):
         return process_canonical_path(canonical_path=str(media_file), registry=emby_registry(tmp_path), config=config)

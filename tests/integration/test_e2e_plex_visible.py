@@ -29,10 +29,8 @@ from pathlib import Path
 import pytest
 import requests
 
-from media_preview_generator.processing.multi_server import (
-    MultiServerStatus,
-    process_canonical_path,
-)
+from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.publish_results import MultiServerStatus
 from tests.integration.conftest import BIF_MAGIC, JPEG_SOI, movie_path, skip_or_fail
 
 # Plex's docker-compose container name + the in-container config dir.

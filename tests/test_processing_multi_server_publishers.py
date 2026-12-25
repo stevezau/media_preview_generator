@@ -2,7 +2,7 @@
 
 import pytest
 
-from media_preview_generator.processing.multi_server import _resolve_publishers
+from media_preview_generator.processing.preview_publish import resolve_publishers
 from media_preview_generator.servers import ServerRegistry
 
 
@@ -36,7 +36,7 @@ class TestResolvePublishersWithHints:
             ],
         )
 
-        publishers = _resolve_publishers(
+        publishers = resolve_publishers(
             "/data/movies/Foo.mkv",
             registry,
             item_id_by_server={"jelly-off": "jf-item-1"},
@@ -87,7 +87,7 @@ class TestResolvePublishersWithHints:
             ],
         )
 
-        publishers = _resolve_publishers(
+        publishers = resolve_publishers(
             "/data/movies-4k/Casino Royale (2006)/Casino Royale (2006).mkv",
             registry,
             item_id_by_server={"plex-1": "123"},

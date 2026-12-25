@@ -10,13 +10,13 @@ import pytest
 
 from media_preview_generator.processing import chapters, multi_server
 from media_preview_generator.processing.generator import CancellationError
-from media_preview_generator.processing.multi_server import (
+from media_preview_generator.processing.plex_refresh import PlexRefreshQueue
+from media_preview_generator.processing.publish_results import (
     MultiServerResult,
     MultiServerStatus,
     PublisherResult,
     PublisherStatus,
 )
-from media_preview_generator.processing.plex_refresh import PlexRefreshQueue
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only
 from tests.helpers.chapters import _registry
 
@@ -103,8 +103,8 @@ def _pipeline(plan, monkeypatch, *, required=True, outputs=(), status=PublisherS
         plex_refresh_requested=required,
     )
     previews = MagicMock(return_value=MultiServerResult(plan.canonical_path, MultiServerStatus.PUBLISHED, [publisher]))
-    monkeypatch.setattr(multi_server, "_process_canonical_path_previews", previews)
-    monkeypatch.setattr(multi_server, "_resolve_publishers", lambda *_a, **_kw: [(plan.server, None, "1")])
+    monkeypatch.setattr(multi_server, "process_canonical_path_previews", previews)
+    monkeypatch.setattr(multi_server, "resolve_publishers", lambda *_a, **_kw: [(plan.server, None, "1")])
     return registry, previews, publisher
 
 

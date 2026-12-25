@@ -361,7 +361,7 @@ class _ThreadThatWontStart:
 def test_an_item_whose_worker_cannot_start_it_fails_on_its_row_and_frees_the_worker(kind, make_dispatcher):
     """Without a started thread the worker's own completion counted a failure with no outcome and no Files row."""
     from media_preview_generator.jobs import worker as worker_module
-    from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
+    from media_preview_generator.processing.publish_results import MultiServerResult, MultiServerStatus
 
     pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
     dispatcher = make_dispatcher(pool)

@@ -184,11 +184,13 @@ def test_shared_frame_slot_is_always_under_the_generation_lock(mock_config, tmp_
     the JPGs deleted out from under it mid-publish.
     """
     from media_preview_generator.processing import multi_server as ms
+    from media_preview_generator.processing import preview_publish, publish_results
+    from media_preview_generator.processing.frame_cache import get_frame_cache
 
     media = seed_canonical_file(tmp_path / "data" / "movies" / "Test (2024)")
 
     lock = MagicMock()
-    real_cache = ms.get_frame_cache(base_dir=tmp_path / "frame_cache")
+    real_cache = get_frame_cache(base_dir=tmp_path / "frame_cache")
     spy = MagicMock(wraps=real_cache)
     spy.generation_lock.return_value = lock
     spy.frame_dir_for.side_effect = real_cache.frame_dir_for
@@ -203,8 +205,8 @@ def test_shared_frame_slot_is_always_under_the_generation_lock(mock_config, tmp_
         return generate_images_result(5)
 
     with (
-        patch.object(ms, "get_frame_cache", return_value=spy),
-        patch.object(ms, "generate_images", side_effect=fake_generate_images),
+        patch.object(preview_publish, "get_frame_cache", return_value=spy),
+        patch.object(preview_publish, "generate_images", side_effect=fake_generate_images),
     ):
         result = ms.process_canonical_path(
             canonical_path=str(media),
@@ -214,7 +216,7 @@ def test_shared_frame_slot_is_always_under_the_generation_lock(mock_config, tmp_
         )
 
     assert held_while_writing == [True], "frames were written without the generation lock held"
-    assert result.status is ms.MultiServerStatus.PUBLISHED
+    assert result.status is publish_results.MultiServerStatus.PUBLISHED
     assert lock.release.called, "the generation lock was not released"
     if regenerate:
         # Regenerate must re-extract, never take a cache hit.

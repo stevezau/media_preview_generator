@@ -21,7 +21,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.processing.multi_server import _list_media_files, cleanup_orphaned_outputs
+from media_preview_generator.processing.preview_cleanup import _list_media_files, cleanup_orphaned_outputs
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
 
@@ -537,7 +537,7 @@ class TestPlexOnlySkipsFolderListing:
         _touch(tmp_path / "Movie.mkv")
         registry = _make_registry_with_servers(["plex"])
         listed = MagicMock(return_value=[])
-        monkeypatch.setattr("media_preview_generator.processing.multi_server._list_media_files", listed)
+        monkeypatch.setattr("media_preview_generator.processing.preview_cleanup._list_media_files", listed)
 
         removed = cleanup_orphaned_outputs(str(tmp_path / "Movie.mkv"), deleted_paths=[], registry=registry)
 
@@ -548,7 +548,7 @@ class TestPlexOnlySkipsFolderListing:
         _touch(tmp_path / "Movie.mkv")
         registry = _make_registry_with_servers(["plex", "emby"])
         listed = MagicMock(return_value=[tmp_path / "Movie.mkv"])
-        monkeypatch.setattr("media_preview_generator.processing.multi_server._list_media_files", listed)
+        monkeypatch.setattr("media_preview_generator.processing.preview_cleanup._list_media_files", listed)
 
         cleanup_orphaned_outputs(str(tmp_path / "Movie.mkv"), deleted_paths=[], registry=registry)
 
@@ -654,7 +654,7 @@ class TestUnreachableVideosKeepTheirPreviews:
                 is_dir=MagicMock(side_effect=OSError(errno.ESTALE, "Stale file handle")),
             )
         ]
-        monkeypatch.setattr("media_preview_generator.processing.multi_server.os.scandir", lambda folder: listing)
+        monkeypatch.setattr("os.scandir", lambda folder: listing)
 
         assert _list_media_files(tmp_path) == [tmp_path / "Show E02.mkv"]
 
@@ -802,7 +802,7 @@ class TestDeletedPathWithTheNewFilesName:
                 raise OSError(errno.EIO, "Input/output error")
             return real_listing(folder)
 
-        monkeypatch.setattr("media_preview_generator.processing.multi_server._list_media_files", listing)
+        monkeypatch.setattr("media_preview_generator.processing.preview_cleanup._list_media_files", listing)
 
         removed = cleanup_orphaned_outputs(
             str(other),

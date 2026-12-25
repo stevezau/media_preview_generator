@@ -18,7 +18,7 @@ from media_preview_generator.jobs.routing import (
     profile5_waits_for_gpu,
 )
 from media_preview_generator.jobs.worker import Worker, WorkerPool
-from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
+from media_preview_generator.processing.publish_results import MultiServerResult, MultiServerStatus
 from media_preview_generator.processing.types import ProcessableItem
 from tests.helpers.dv_rows import DV5, HDR, REAL_ROWS
 

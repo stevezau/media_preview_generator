@@ -35,7 +35,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.processing.multi_server import MultiServerStatus
+from media_preview_generator.processing.publish_results import MultiServerStatus
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
 from tests.helpers.scan import run_full_scan, scan_config, scan_server

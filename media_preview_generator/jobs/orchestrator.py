@@ -28,7 +28,7 @@ from .worker import WorkerPool
 
 if TYPE_CHECKING:
     from ..config import Config
-    from ..processing.multi_server import MultiServerResult, MultiServerStatus, PublisherResult
+    from ..processing.publish_results import MultiServerResult, MultiServerStatus, PublisherResult
     from ..processing.types import ProcessableItem
     from ..servers import ServerConfig, ServerRegistry
     from ..servers.ownership import OwnershipMatch
@@ -185,7 +185,7 @@ def outcome_for_multi_server_status(
     whichever stage finished it. ``SKIPPED_FILE_NOT_FOUND`` keeps its own outcome in both, since job_runner's retry
     scan looks for it.
     """
-    from ..processing.multi_server import PUBLISHED_LIKE_STATUSES, MultiServerStatus, PublisherStatus
+    from ..processing.publish_results import PUBLISHED_LIKE_STATUSES, MultiServerStatus, PublisherStatus
 
     statuses = [publisher.status for publisher in publishers]
     has_preview = PUBLISHED_LIKE_STATUSES | {PublisherStatus.SKIPPED_OUTPUT_EXISTS}

@@ -18,7 +18,7 @@ from unittest.mock import MagicMock, patch
 
 from media_preview_generator.jobs import orchestrator
 from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
-from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
+from media_preview_generator.processing.publish_results import MultiServerResult, MultiServerStatus
 from media_preview_generator.processing.types import ProcessableItem
 from tests.helpers.pools import counted_pool
 

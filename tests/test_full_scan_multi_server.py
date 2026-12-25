@@ -89,7 +89,7 @@ class TestMultiServerFullScan:
         totals. A 128k-item scan produced "128007 processed / 128002 in
         outcome" divergence because 5 items fell through this gap.
         """
-        from media_preview_generator.processing.multi_server import MultiServerStatus
+        from media_preview_generator.processing.publish_results import MultiServerStatus
 
         statuses = [
             MultiServerStatus.SKIPPED_FILE_NOT_FOUND,
@@ -196,7 +196,7 @@ class TestEnumerationStatusBanner:
 
         progress_calls: list[tuple[int, int, str]] = []
 
-        from media_preview_generator.processing.multi_server import MultiServerStatus
+        from media_preview_generator.processing.publish_results import MultiServerStatus
 
         with patch(
             "media_preview_generator.processing.multi_server.process_canonical_path",
@@ -234,7 +234,7 @@ class TestFileResultEmissionFromMultiServerDispatch:
     def test_emits_file_result_per_completed_item(self):
         from media_preview_generator.jobs.file_results import set_file_result_callback
         from media_preview_generator.jobs.orchestrator import _dispatch_processable_items
-        from media_preview_generator.processing.multi_server import MultiServerStatus
+        from media_preview_generator.processing.publish_results import MultiServerStatus
 
         recorded: list[tuple] = []
 
@@ -345,7 +345,7 @@ class TestPerJobLogCapture:
     def test_checking_and_generating_threads_are_registered_to_the_job(self):
         from media_preview_generator.jobs.orchestrator import _dispatch_processable_items
         from media_preview_generator.jobs.worker import is_job_thread_for
-        from media_preview_generator.processing.multi_server import MultiServerStatus
+        from media_preview_generator.processing.publish_results import MultiServerStatus
 
         cfg = scan_server("srv-a")
         items = [(cfg, ProcessableItem(canonical_path=f"/data/m{i}.mkv", server_id="srv-a")) for i in range(3)]
@@ -529,20 +529,20 @@ class TestPickedServersAllowList:
         assert resolve_per_item_pin(config, item, self._registry()) is None
 
     def test_pin_includes_covers_none_a_server_and_a_set(self):
-        from media_preview_generator.processing.multi_server import _pin_includes
+        from media_preview_generator.processing.preview_publish import pin_includes
 
-        assert _pin_includes(None, "x")
-        assert _pin_includes("a", "a") and not _pin_includes("a", "b")
-        assert not _pin_includes("plex-10", "plex-1")
-        assert _pin_includes(frozenset({"a", "b"}), "b") and not _pin_includes(frozenset({"a", "b"}), "c")
+        assert pin_includes(None, "x")
+        assert pin_includes("a", "a") and not pin_includes("a", "b")
+        assert not pin_includes("plex-10", "plex-1")
+        assert pin_includes(frozenset({"a", "b"}), "b") and not pin_includes(frozenset({"a", "b"}), "c")
 
     def test_publishers_outside_the_picked_servers_are_dropped(self):
-        from media_preview_generator.processing import multi_server
-        from media_preview_generator.processing.multi_server import MultiServerStatus
+        from media_preview_generator.processing import preview_publish
+        from media_preview_generator.processing.publish_results import MultiServerStatus
 
         owners = [(SimpleNamespace(id=sid, name=sid), MagicMock(), MagicMock()) for sid in ("plex-2", "emby-1")]
-        with patch.object(multi_server, "_resolve_publishers", return_value=owners):
-            result = multi_server._process_canonical_path_previews(
+        with patch.object(preview_publish, "resolve_publishers", return_value=owners):
+            result = preview_publish.process_canonical_path_previews(
                 self.PATH,
                 MagicMock(),
                 MagicMock(),
@@ -701,7 +701,9 @@ class TestRealEndToEndMultiServerFullScan:
                 "media_preview_generator.processing.get_processor_for",
                 return_value=fake_processor({"srv-real": [item]}),
             ),
-            patch("media_preview_generator.processing.multi_server.generate_images", side_effect=fake_generate_images),
+            patch(
+                "media_preview_generator.processing.preview_publish.generate_images", side_effect=fake_generate_images
+            ),
             patch.object(
                 JellyfinTrickplayAdapter,
                 "compute_output_paths",
@@ -1218,7 +1220,7 @@ class TestFullScanSetsOneEntryPerServer:
 
     def test_the_payload_is_one_entry_per_server_with_counts(self):
         from media_preview_generator.jobs.orchestrator import _dispatch_processable_items
-        from media_preview_generator.processing.multi_server import MultiServerStatus
+        from media_preview_generator.processing.publish_results import MultiServerStatus
 
         cfg = scan_server("srv-a")
         items = [(cfg, ProcessableItem(canonical_path=f"/data/m{i}.mkv", server_id="srv-a")) for i in range(5)]
@@ -1329,7 +1331,7 @@ class TestWorkerFFmpegStartedFlag:
         """False until FFmpeg reports progress (the panel shows "Working…"), True afterwards."""
 
         from media_preview_generator.jobs.orchestrator import _dispatch_processable_items
-        from media_preview_generator.processing.multi_server import MultiServerStatus
+        from media_preview_generator.processing.publish_results import MultiServerStatus
 
         cfg = scan_server("srv-a", ServerType.JELLYFIN)
         items = [(cfg, ProcessableItem(canonical_path="/data/x.mkv", server_id="srv-a", title="X"))]
@@ -1395,7 +1397,7 @@ class TestWorkerFFmpegStartedFlag:
     def test_worker_resets_ffmpeg_started_between_items(self):
         """A file that never starts FFmpeg must not show the previous file's progress layout."""
         from media_preview_generator.jobs.orchestrator import _dispatch_processable_items
-        from media_preview_generator.processing.multi_server import MultiServerStatus
+        from media_preview_generator.processing.publish_results import MultiServerStatus
 
         cfg = scan_server("srv-a")
         titles = {"/data/item1.mkv": "Item1", "/data/item2.mkv": "Item2"}

@@ -1208,7 +1208,7 @@ class TestJobDispatcherPath:
             # Terminal SKIPPED so the checking stage records it inline and the
             # dispatch completes (the hook we assert on fires at dispatch start
             # regardless; the run must return for the assertion to be reached).
-            from media_preview_generator.processing.multi_server import MultiServerStatus
+            from media_preview_generator.processing.publish_results import MultiServerStatus
 
             return SimpleNamespace(
                 canonical_path=canonical_path,

@@ -199,9 +199,9 @@ def test_a_date_named_file_replaced_in_its_folder_is_skipped_not_retried(tmp_pat
     gone = folder / "Dateline NBC (1992) - 2026-10-09 - Heartless -EDITH.mkv"
     registry = MagicMock()
     with (
-        patch("media_preview_generator.processing.multi_server.disk_roots", return_value=[str(tmp_path)]),
-        patch("media_preview_generator.processing.multi_server.gone_from_disk", return_value=True),
-        patch("media_preview_generator.processing.multi_server._in_movie_library", return_value=False),
+        patch("media_preview_generator.processing.preview_sources.disk_roots", return_value=[str(tmp_path)]),
+        patch("media_preview_generator.processing.preview_sources.gone_from_disk", return_value=True),
+        patch("media_preview_generator.processing.preview_sources._in_movie_library", return_value=False),
         patch.object(audio_kind, "write_line"),
     ):
         ctx = job.LoudnessContext(registry=registry, ffmpeg="ffmpeg")

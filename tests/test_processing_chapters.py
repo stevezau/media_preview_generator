@@ -19,9 +19,10 @@ from pymediainfo import MediaInfo
 from media_preview_generator.markers.publishers.base import Capability
 from media_preview_generator.output.plex_bundle import PlexBundleAdapter
 from media_preview_generator.output.plex_hash import calculate_plex_hash, get_source_fingerprint
-from media_preview_generator.processing import chapters, multi_server
+from media_preview_generator.processing import chapters, multi_server, preview_publish
 from media_preview_generator.processing.generator import CancellationError
-from media_preview_generator.processing.multi_server import MultiServerStatus, PublisherStatus, process_canonical_path
+from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.publish_results import MultiServerStatus, PublisherStatus
 from media_preview_generator.servers.base import Library
 from media_preview_generator.servers.plex_chapters import ChapterError
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only, change_source, write_chapter_image
@@ -543,17 +544,17 @@ def test_existing_bif_chapter_backfill_does_not_extract_or_pack_bif(
     monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: chapter_plan)
     generate = MagicMock(side_effect=AssertionError("BIF extraction must not run"))
     pack = MagicMock(side_effect=AssertionError("BIF packing must not run"))
-    monkeypatch.setattr("media_preview_generator.processing.multi_server.generate_images", generate)
+    monkeypatch.setattr("media_preview_generator.processing.preview_publish.generate_images", generate)
     monkeypatch.setattr("media_preview_generator.processing.generator.generate_bif", pack)
     progress = []
-    previews = multi_server._process_canonical_path_previews
+    previews = preview_publish.process_canonical_path_previews
 
     def check_scrubber_progress(*args, **kwargs):
         assert progress[-1] is None  # Clear chapter preparation before any scrubber work.
         return previews(*args, **kwargs)
 
     preview_boundary = MagicMock(side_effect=check_scrubber_progress)
-    monkeypatch.setattr(multi_server, "_process_canonical_path_previews", preview_boundary)
+    monkeypatch.setattr(multi_server, "process_canonical_path_previews", preview_boundary)
     result = process_canonical_path(
         chapter_plan.canonical_path,
         registry,
@@ -585,14 +586,14 @@ def test_the_chapter_pass_keeps_the_cut_short_note_when_it_rewrites_the_message(
     registry = _registry(chapter_plan)
     existing_bif(chapter_plan, registry)
     monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: chapter_plan)
-    previews = multi_server._process_canonical_path_previews
+    previews = preview_publish.process_canonical_path_previews
 
     def cut_short_previews(*args, **kwargs):
         result = previews(*args, **kwargs)
         result.cut_short_s = 632.1
         return result
 
-    monkeypatch.setattr(multi_server, "_process_canonical_path_previews", cut_short_previews)
+    monkeypatch.setattr(multi_server, "process_canonical_path_previews", cut_short_previews)
 
     result = process_canonical_path(chapter_plan.canonical_path, registry, mock_config)
 
@@ -1635,10 +1636,10 @@ class TestEveryPlexItemOfAFile:
     ):
         registry, _prepared, _holding, _by_item = two_items
         run, register = chapter_extraction
-        previews = multi_server._process_canonical_path_previews
+        previews = preview_publish.process_canonical_path_previews
         monkeypatch.setattr(  # the scrubber BIF is kept: only the chapter half is under test
             multi_server,
-            "_process_canonical_path_previews",
+            "process_canonical_path_previews",
             lambda *args, **kwargs: previews(*args, **{**kwargs, "regenerate": False}),
         )
 
@@ -1655,10 +1656,10 @@ class TestEveryPlexItemOfAFile:
         by_item[1] = replace(
             by_item[1], target=None, outcome=chapters.ChapterOutcome("skipped", message="Other version")
         )
-        previews = multi_server._process_canonical_path_previews
+        previews = preview_publish.process_canonical_path_previews
         monkeypatch.setattr(
             multi_server,
-            "_process_canonical_path_previews",
+            "process_canonical_path_previews",
             lambda *args, **kwargs: previews(*args, **{**kwargs, "regenerate": False}),
         )
 

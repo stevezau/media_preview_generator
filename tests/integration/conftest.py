@@ -49,7 +49,8 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 
-from media_preview_generator.processing import multi_server
+from media_preview_generator.processing import preview_publish
+from media_preview_generator.processing.generator import generate_images
 from media_preview_generator.servers import ServerRegistry
 from tests.journeys.webhook_client import WEBHOOK_SECRET
 
@@ -424,13 +425,13 @@ def plex_registry(plex_credentials, plex_legacy_config, media_root):
 def ffmpeg_calls(monkeypatch) -> list[tuple]:
     """The positional arguments of every frame extraction the dispatcher starts; FFmpeg still runs."""
     calls: list[tuple] = []
-    original = multi_server.generate_images
+    original = generate_images
 
     def _spy(*args, **kwargs):
         calls.append(args)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(multi_server, "generate_images", _spy)
+    monkeypatch.setattr(preview_publish, "generate_images", _spy)
     return calls
 
 

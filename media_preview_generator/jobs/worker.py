@@ -50,7 +50,7 @@ from .worker_naming import friendly_device_label
 if TYPE_CHECKING:
     from loguru import Logger
 
-    from ..processing.multi_server import MultiServerResult
+    from ..processing.publish_results import MultiServerResult
     from ..servers import ServerRegistry
 
 # Map thread_id -> job_id. Each job's log handler filters on its own id, so concurrent jobs
@@ -596,7 +596,7 @@ class Worker:
             # "Picked up" rather than "started" — this fires when the worker
             # thread RECEIVES the assignment, before any ownership check, cache
             # check, or FFmpeg invocation. The actual encoding-start log lives
-            # in multi_server.py ("<path>: starting FFmpeg on ..."); this
+            # in preview_publish.py ("<path>: starting FFmpeg on ..."); this
             # one only signals the worker is now responsible for the item.
             ctx_logger.info("{} picked up: {}", self.display_name, display_name)
 

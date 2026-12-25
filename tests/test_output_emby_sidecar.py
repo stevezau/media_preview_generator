@@ -17,7 +17,7 @@ from media_preview_generator.output import BifBundle, EmbyBifAdapter
 from media_preview_generator.output.plex_hash import SourceFileChangedError, get_source_fingerprint
 from media_preview_generator.output.temp_files import BIF_TEMP_NAME, bif_temp_path
 from media_preview_generator.processing.generator import generate_bif
-from media_preview_generator.processing.multi_server import cleanup_orphaned_outputs
+from media_preview_generator.processing.preview_cleanup import cleanup_orphaned_outputs
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from tests.conftest import change_source
 from tests.helpers.multi_server import make_bif_bundle, populate_frames
@@ -369,7 +369,7 @@ class TestInterruptedWriteTempsSwept:
         import shutil
 
         from media_preview_generator.output import temp_files
-        from media_preview_generator.processing import multi_server
+        from media_preview_generator.processing import preview_cleanup
 
         def temp_of(sidecar: Path) -> Path:
             return folder / (_unique_temp_name(sidecar, folder.parent) if unique else _temp_name(sidecar))
@@ -382,14 +382,14 @@ class TestInterruptedWriteTempsSwept:
         unlinked: list[str] = []
         real_unlink = temp_files.os.unlink
         monkeypatch.setattr(temp_files.os, "unlink", lambda path: unlinked.append(str(path)) or real_unlink(path))
-        real_safe_remove = multi_server._safe_remove
+        real_safe_remove = preview_cleanup._safe_remove
 
         def safe_remove(path):
             if path.name.endswith(".bif-tmp"):
                 pytest.fail(f"generic removal of {path}")
             return real_safe_remove(path)
 
-        monkeypatch.setattr(multi_server, "_safe_remove", safe_remove)
+        monkeypatch.setattr(preview_cleanup, "_safe_remove", safe_remove)
         monkeypatch.setattr(shutil, "rmtree", lambda *a, **k: pytest.fail("rmtree under a media folder"))
 
         assert EmbyBifAdapter().list_orphans_in_folder(folder, {"Movie"}) == []

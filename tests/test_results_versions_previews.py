@@ -11,11 +11,8 @@ import pytest
 from media_preview_generator.output import EmbyBifAdapter, PlexBundleAdapter, journal
 from media_preview_generator.output.journal import PLEX_MTIME_SKEW_S, outputs_older, write_meta
 from media_preview_generator.output.plex_hash import calculate_plex_hash
-from media_preview_generator.processing.multi_server import (
-    MultiServerStatus,
-    PublisherStatus,
-    process_canonical_path,
-)
+from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.publish_results import MultiServerStatus, PublisherStatus
 from media_preview_generator.results_versions.registry import PREVIEWS_VERSION, redo_scope
 from media_preview_generator.servers import Library, PlexServer, ServerRegistry, ServerType
 from tests.conftest import write_bif
@@ -117,7 +114,7 @@ def emby(tmp_path):
 
 
 def _run(media: Path, registry, config, generate, **kwargs):
-    with patch("media_preview_generator.processing.multi_server.generate_images", generate):
+    with patch("media_preview_generator.processing.preview_publish.generate_images", generate):
         return process_canonical_path(str(media), registry, config, **kwargs)
 
 
@@ -141,7 +138,7 @@ def _seed_preview(media: Path, registry, config, version: int | None) -> Path:
 @pytest.fixture
 def newer_build(monkeypatch):
     """A build whose previews version is 2 (the registry's current is 1)."""
-    monkeypatch.setattr("media_preview_generator.processing.multi_server.PREVIEWS_VERSION", 2)
+    monkeypatch.setattr("media_preview_generator.processing.preview_publish.PREVIEWS_VERSION", 2)
     monkeypatch.setattr(journal, "PREVIEWS_VERSION", 2)
 
 

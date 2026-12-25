@@ -35,11 +35,8 @@ from media_preview_generator.processing.generator import (
     CancellationError,
     CodecNotSupportedError,
 )
-from media_preview_generator.processing.multi_server import (
-    MultiServerStatus,
-    PublisherStatus,
-    process_canonical_path,
-)
+from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.publish_results import MultiServerStatus, PublisherStatus
 from media_preview_generator.servers import (
     Library,
     PlexServer,
@@ -111,7 +108,7 @@ class TestPerServerExcludePaths:
         )
 
         with patch(
-            "media_preview_generator.processing.multi_server.generate_images",
+            "media_preview_generator.processing.preview_publish.generate_images",
             side_effect=_fake_extract(5),
         ):
             result = process_canonical_path(
@@ -152,7 +149,7 @@ class TestPublisherOrder:
     """The order servers are published in, logged in and tried for a preview to reuse is the configured one."""
 
     def test_matched_and_hinted_servers_come_in_configured_order(self, tmp_path):
-        from media_preview_generator.processing.multi_server import _resolve_publishers
+        from media_preview_generator.processing.preview_publish import resolve_publishers
 
         holds_it = [Library(id="1", name="Movies", remote_paths=(str(tmp_path / "movies"),), enabled=True)]
         elsewhere = [Library(id="1", name="Movies", remote_paths=("/elsewhere",), enabled=True)]
@@ -169,7 +166,7 @@ class TestPublisherOrder:
             ]
         )
 
-        publishers = _resolve_publishers(
+        publishers = resolve_publishers(
             str(tmp_path / "movies" / "Movie (2024)" / "Movie (2024).mkv"),
             registry,
             item_id_by_server={**{server_id: "7" for server_id in reversed(ids[1::2])}, "deleted-server": "9"},
@@ -215,7 +212,7 @@ class TestSiblingMountProbe:
         ]
         registry = ServerRegistry.from_settings([cfg_dict])
         with patch(
-            "media_preview_generator.processing.multi_server.generate_images", side_effect=_fake_extract(3)
+            "media_preview_generator.processing.preview_publish.generate_images", side_effect=_fake_extract(3)
         ) as generate:
             result = process_canonical_path(
                 canonical_path=stale_path,
@@ -278,7 +275,7 @@ class TestSiblingMountProbe:
         # we want to assert the PUBLISHER LIST not the BIF content.
 
         with patch(
-            "media_preview_generator.processing.multi_server.generate_images",
+            "media_preview_generator.processing.preview_publish.generate_images",
             side_effect=_fake_extract(3),
         ):
             result = process_canonical_path(
@@ -417,7 +414,7 @@ class TestSourceGoneFromDisk:
 
     @staticmethod
     def _run(canonical_path: Path | str, registry, config, *, check_only: bool = False):
-        with patch("media_preview_generator.processing.multi_server.generate_images") as mock_ffmpeg:
+        with patch("media_preview_generator.processing.preview_publish.generate_images") as mock_ffmpeg:
             result = process_canonical_path(
                 canonical_path=str(canonical_path),
                 registry=registry,
@@ -714,7 +711,7 @@ class TestSourceGoneFromDisk:
         root, stale = self._replaced_episode(tmp_path)
         registry = _emby_registry(root)
 
-        with patch("media_preview_generator.processing.multi_server.disk_roots", return_value=()) as mock_roots:
+        with patch("media_preview_generator.processing.preview_sources.disk_roots", return_value=()) as mock_roots:
             result = self._run(stale, registry, mock_config)
 
         self._assert_retries(result, stale)
@@ -724,7 +721,7 @@ class TestSourceGoneFromDisk:
         root, stale = self._replaced_episode(tmp_path)
 
         with patch(
-            "media_preview_generator.processing.multi_server.disk_roots", side_effect=RuntimeError("bad config")
+            "media_preview_generator.processing.preview_sources.disk_roots", side_effect=RuntimeError("bad config")
         ):
             result = self._run(stale, _emby_registry(root), mock_config)
 
@@ -760,7 +757,7 @@ class TestReplacementInNeighbouringFolders:
         return TestSourceGoneFromDisk._tv_root(tmp_path)
 
     def test_replacement_in_a_season_subfolder_when_the_missing_file_was_in_the_series_root(self, tmp_path):
-        from media_preview_generator.processing.multi_server import _replacement_video
+        from media_preview_generator.processing.preview_sources import _replacement_video
 
         root = self._tv_root(tmp_path)
         show = root / "Show (2020)"
@@ -786,7 +783,7 @@ class TestReplacementInNeighbouringFolders:
 
     @pytest.mark.parametrize("season_folder", ["S01", "Staffel 1"])
     def test_every_season_folder_name_is_searched_from_and_into(self, tmp_path, season_folder):
-        from media_preview_generator.processing.multi_server import _replacement_video
+        from media_preview_generator.processing.preview_sources import _replacement_video
 
         root = self._tv_root(tmp_path)
         show = root / "Show (2020)"
@@ -800,7 +797,7 @@ class TestReplacementInNeighbouringFolders:
         assert found(show / season_folder / "Show (2020) - S01E06 - Old.mkv") == "Show (2020) - S01E06 - Series.mkv"
 
     def test_never_searches_above_a_library_folder(self, tmp_path):
-        from media_preview_generator.processing.multi_server import _episode_search_folders, _replacement_video
+        from media_preview_generator.processing.preview_sources import _episode_search_folders, _replacement_video
 
         root = self._tv_root(tmp_path)
         # The season folder sits directly in the library folder: its parent is the library folder itself.
@@ -814,7 +811,7 @@ class TestReplacementInNeighbouringFolders:
         assert _episode_search_folders(str(root), [str(root)]) == [str(root)]
 
     def test_an_extra_in_another_folder_is_not_a_replacement(self, tmp_path):
-        from media_preview_generator.processing.multi_server import _replacement_video
+        from media_preview_generator.processing.preview_sources import _replacement_video
 
         root = self._tv_root(tmp_path)
         show = root / "Show (2020)"
@@ -825,7 +822,7 @@ class TestReplacementInNeighbouringFolders:
         assert _replacement_video(str(missing), movie_library=False, library_roots=[str(root)]) is None
 
     def test_a_dated_extra_in_another_folder_is_not_a_replacement(self, tmp_path):
-        from media_preview_generator.processing.multi_server import _replacement_video
+        from media_preview_generator.processing.preview_sources import _replacement_video
 
         root = self._tv_root(tmp_path)
         show = root / "Daily"
@@ -836,7 +833,7 @@ class TestReplacementInNeighbouringFolders:
         assert _replacement_video(str(missing), movie_library=False, library_roots=[str(root)]) is None
 
     def test_another_show_s_dated_episode_in_the_series_folder_is_not_a_replacement(self, tmp_path):
-        from media_preview_generator.processing.multi_server import _replacement_video
+        from media_preview_generator.processing.preview_sources import _replacement_video
 
         root = self._tv_root(tmp_path)
         show = root / "Anime"
@@ -847,7 +844,7 @@ class TestReplacementInNeighbouringFolders:
         assert _replacement_video(str(missing), movie_library=False, library_roots=[str(root)]) is None
 
     def test_the_same_show_s_dated_episode_in_the_series_folder_is_a_replacement(self, tmp_path):
-        from media_preview_generator.processing.multi_server import _replacement_video
+        from media_preview_generator.processing.preview_sources import _replacement_video
 
         root = self._tv_root(tmp_path)
         show = root / "Daily"
@@ -860,7 +857,7 @@ class TestReplacementInNeighbouringFolders:
         assert found == "Daily - 2024-05-01.mkv"
 
     def test_a_season_folder_that_is_a_symlink_is_not_searched(self, tmp_path):
-        from media_preview_generator.processing.multi_server import _episode_search_folders
+        from media_preview_generator.processing.preview_sources import _episode_search_folders
 
         root = self._tv_root(tmp_path)
         show = root / "Show (2020)"
@@ -873,7 +870,7 @@ class TestReplacementInNeighbouringFolders:
         assert _episode_search_folders(str(show), [str(root)]) == [str(show), str(show / "Season 02")]
 
     def test_another_show_s_episode_in_the_series_folder_is_not_a_replacement(self, tmp_path):
-        from media_preview_generator.processing.multi_server import _replacement_video
+        from media_preview_generator.processing.preview_sources import _replacement_video
 
         root = self._tv_root(tmp_path)
         anime = root / "Anime"
@@ -884,7 +881,7 @@ class TestReplacementInNeighbouringFolders:
         assert _replacement_video(str(missing), movie_library=False, library_roots=[str(root)]) is None
 
     def test_the_same_show_under_another_spelling_of_its_title_is_a_replacement(self, tmp_path):
-        from media_preview_generator.processing.multi_server import _replacement_video
+        from media_preview_generator.processing.preview_sources import _replacement_video
 
         root = self._tv_root(tmp_path)
         show = root / "Show Name"
@@ -897,7 +894,7 @@ class TestReplacementInNeighbouringFolders:
         )
 
     def test_a_different_episode_is_not_a_replacement(self, tmp_path):
-        from media_preview_generator.processing.multi_server import _replacement_video
+        from media_preview_generator.processing.preview_sources import _replacement_video
 
         root = self._tv_root(tmp_path)
         show = root / "Show (2020)"
@@ -920,7 +917,7 @@ class TestReplacementInNeighbouringFolders:
         self._assert_retries(self._run(missing, _emby_registry(root), mock_config), missing)
 
     def test_at_most_fifty_season_subfolders_are_searched(self, tmp_path):
-        from media_preview_generator.processing.multi_server import _MAX_SEASON_SUBFOLDERS, _episode_search_folders
+        from media_preview_generator.processing.preview_sources import _MAX_SEASON_SUBFOLDERS, _episode_search_folders
 
         root = self._tv_root(tmp_path)
         show = root / "Show (2020)"
@@ -1091,7 +1088,7 @@ class TestSourceReplacedOnAnotherDisk:
     def test_same_named_file_on_another_disk_is_not_a_replacement(self, tmp_path):
         """The file itself on another disk of its library has moved, not been replaced (Intro & Credits asks this
         without previews' sibling-mount rebind in front of it)."""
-        from media_preview_generator.processing.multi_server import source_replaced_reason
+        from media_preview_generator.processing.preview_sources import source_replaced_reason
 
         disk1, disk2 = self._disks(tmp_path)
         missing = disk1 / "TV Shows" / self.SHOW / "Season 01" / self.OLD
@@ -1126,7 +1123,7 @@ class TestSinglePublisher:
         # Mock FFmpeg frame generation: drop synthetic frames into the tmp dir.
 
         with patch(
-            "media_preview_generator.processing.multi_server.generate_images",
+            "media_preview_generator.processing.preview_publish.generate_images",
             side_effect=_fake_extract(5),
         ) as gen:
             result = process_canonical_path(
@@ -1173,7 +1170,7 @@ class TestSinglePublisher:
             return False
 
         with patch(
-            "media_preview_generator.processing.multi_server.generate_images", side_effect=_fake_extract(5)
+            "media_preview_generator.processing.preview_publish.generate_images", side_effect=_fake_extract(5)
         ) as gen:
             process_canonical_path(
                 canonical_path=str(media_file),
@@ -1218,7 +1215,7 @@ class TestMultiPublisherFanOut:
         registry.get("jelly-1")._media_preview_bridge_installed = False
 
         with patch(
-            "media_preview_generator.processing.multi_server.generate_images",
+            "media_preview_generator.processing.preview_publish.generate_images",
             side_effect=_fake_extract(12),
         ) as gen:
             result = process_canonical_path(
@@ -1281,7 +1278,7 @@ class TestOwnersAfterASiblingMountRebind:
         write_meta([emby_bif], str(media_file), publisher="emby_sidecar")
         mock_config.thumbnail_interval = 10
 
-        with patch("media_preview_generator.processing.multi_server.generate_images") as generate:
+        with patch("media_preview_generator.processing.preview_publish.generate_images") as generate:
             result = process_canonical_path(
                 canonical_path=str(tmp_path / "stale" / "Movie.mkv"),
                 registry=self._registry(tmp_path),
@@ -1298,7 +1295,7 @@ class TestOwnersAfterASiblingMountRebind:
     def test_job_limited_to_a_server_without_the_new_mount_has_no_owner(self, mock_config, tmp_path):
         _seed_canonical_file(tmp_path / "live", name="Movie.mkv")
 
-        with patch("media_preview_generator.processing.multi_server.generate_images") as generate:
+        with patch("media_preview_generator.processing.preview_publish.generate_images") as generate:
             result = process_canonical_path(
                 canonical_path=str(tmp_path / "stale" / "Movie.mkv"),
                 registry=self._registry(tmp_path, pin_only_stale=True),
@@ -1324,7 +1321,7 @@ class TestOwnersAfterASiblingMountRebind:
         write_meta([emby_bif], str(media_file), publisher="emby_sidecar")
         mock_config.thumbnail_interval = 10
 
-        with patch("media_preview_generator.processing.multi_server.generate_images") as generate:
+        with patch("media_preview_generator.processing.preview_publish.generate_images") as generate:
             result = process_canonical_path(
                 canonical_path=str(tmp_path / "stale" / "Movie.mkv"),
                 registry=self._registry(tmp_path),
@@ -1347,7 +1344,7 @@ class TestOwnersAfterASiblingMountRebind:
             {"plex_prefix": str(tmp_path / disk), "local_prefix": str(tmp_path / disk)} for disk in ("stale", "live")
         ]
 
-        with patch("media_preview_generator.processing.multi_server.generate_images") as generate:
+        with patch("media_preview_generator.processing.preview_publish.generate_images") as generate:
             result = process_canonical_path(
                 canonical_path=str(tmp_path / "stale" / "Movie.mkv"),
                 registry=ServerRegistry.from_settings([cfg]),
@@ -1375,7 +1372,7 @@ class TestCancelledWhileAnotherJobHasTheFile:
         other_job = lock.generation_lock(str(media_file))
         other_job.acquire()
         try:
-            with patch("media_preview_generator.processing.multi_server.generate_images") as generate:
+            with patch("media_preview_generator.processing.preview_publish.generate_images") as generate:
                 with pytest.raises(CancellationError):
                     process_canonical_path(
                         canonical_path=str(media_file),
@@ -1457,7 +1454,7 @@ class TestCrossServerBifReuse:
         registry.get("jelly-1")._media_preview_bridge_installed = False
 
         with patch(
-            "media_preview_generator.processing.multi_server.generate_images",
+            "media_preview_generator.processing.preview_publish.generate_images",
         ) as gen:
             result = process_canonical_path(
                 canonical_path=str(media_file),
@@ -1497,8 +1494,8 @@ class TestCrossServerBifReuse:
         )
 
         with (
-            patch("media_preview_generator.processing.multi_server.generate_images", side_effect=_fake_extract(4)),
-            patch("media_preview_generator.processing.multi_server._try_reuse_existing_bif", return_value=0) as reuse,
+            patch("media_preview_generator.processing.preview_publish.generate_images", side_effect=_fake_extract(4)),
+            patch("media_preview_generator.processing.preview_publish.try_reuse_existing_bif", return_value=0) as reuse,
         ):
             process_canonical_path(
                 canonical_path=str(media_file),
@@ -1604,7 +1601,7 @@ class TestCrossServerBifReuse:
                 return_value=[plex_bif],
             ),
             patch(
-                "media_preview_generator.processing.multi_server.generate_images",
+                "media_preview_generator.processing.preview_publish.generate_images",
                 side_effect=fake_generate_images,
             ),
         ):
@@ -1814,7 +1811,7 @@ class TestJellyfinWithoutItemLookup:
             patch.object(EmbyApiClient, "find_item_id") as lookup_mock,
             patch.object(JellyfinServer, "trigger_refresh", autospec=True, side_effect=fake_trigger_refresh),
             patch(
-                "media_preview_generator.processing.multi_server.generate_images",
+                "media_preview_generator.processing.preview_publish.generate_images",
                 side_effect=_fake_extract(3),
             ),
         ):
@@ -1861,7 +1858,7 @@ class TestJellyfinWithoutItemLookup:
         registry.get("jelly-1")._media_preview_bridge_installed = False
 
         with patch(
-            "media_preview_generator.processing.multi_server.generate_images",
+            "media_preview_generator.processing.preview_publish.generate_images",
             side_effect=_fake_extract(3),
         ):
             result = process_canonical_path(
@@ -1894,7 +1891,7 @@ class TestSkipIfExists:
         )
 
         with patch(
-            "media_preview_generator.processing.multi_server.generate_images",
+            "media_preview_generator.processing.preview_publish.generate_images",
             side_effect=_fake_extract(3),
         ):
             result = process_canonical_path(
@@ -1928,7 +1925,7 @@ class TestSkipIfExists:
         )
 
         with patch(
-            "media_preview_generator.processing.multi_server.generate_images",
+            "media_preview_generator.processing.preview_publish.generate_images",
             side_effect=_fake_extract(3),
         ):
             result = process_canonical_path(
@@ -1963,7 +1960,7 @@ class TestSkipIfExists:
 
         with (
             patch(
-                "media_preview_generator.processing.multi_server.generate_images",
+                "media_preview_generator.processing.preview_publish.generate_images",
                 side_effect=_fake_extract(3),
             ),
             patch.object(JellyfinServer, "_request", return_value=MagicMock(status_code=204, text="")),
@@ -2001,7 +1998,7 @@ class TestCopiesSharingOnePlexBundle:
             patch.object(PlexServer, "get_bundle_metadata", return_value=parts) as tree,
             patch.object(PlexServer, "trigger_refresh"),
             patch(
-                "media_preview_generator.processing.multi_server.generate_images",
+                "media_preview_generator.processing.preview_publish.generate_images",
                 side_effect=fake_generate_images,
             ),
         ):
@@ -2097,7 +2094,7 @@ class TestPartialSuccessRetryIdempotency:
 
         with (
             patch(
-                "media_preview_generator.processing.multi_server.generate_images", side_effect=_fake_extract(4)
+                "media_preview_generator.processing.preview_publish.generate_images", side_effect=_fake_extract(4)
             ) as gen,
             patch.object(JellyfinTrickplayAdapter, "publish", autospec=True, side_effect=fail_once),
             patch("media_preview_generator.servers.jellyfin.JellyfinServer.trigger_refresh", return_value=None),
@@ -2145,7 +2142,7 @@ class TestPublisherFailureModes:
 
         with (
             patch(
-                "media_preview_generator.processing.multi_server.generate_images",
+                "media_preview_generator.processing.preview_publish.generate_images",
                 side_effect=_fake_extract(3),
             ),
             patch(
@@ -2187,7 +2184,7 @@ class TestPublisherFailureModes:
         # adapter is constructed by adapter_for_server every dispatch.
         with (
             patch(
-                "media_preview_generator.processing.multi_server.generate_images",
+                "media_preview_generator.processing.preview_publish.generate_images",
                 side_effect=_fake_extract(3),
             ),
             patch.object(
@@ -2225,7 +2222,7 @@ class TestNoFrames:
             return generate_images_result(0, error="no frames")
 
         with patch(
-            "media_preview_generator.processing.multi_server.generate_images",
+            "media_preview_generator.processing.preview_publish.generate_images",
             side_effect=fake_generate_images,
         ):
             result = process_canonical_path(
@@ -2272,7 +2269,7 @@ class TestNoFrames:
         ]
         try:
             with patch(
-                "media_preview_generator.processing.multi_server.generate_images",
+                "media_preview_generator.processing.preview_publish.generate_images",
                 return_value=(False, 0, False, 0.1, "0.0x", summary),
             ):
                 result = process_canonical_path(canonical_path=str(media_file), registry=registry, config=mock_config)
@@ -2309,7 +2306,7 @@ class TestNoFrames:
         )
 
         with patch(
-            "media_preview_generator.processing.multi_server.generate_images",
+            "media_preview_generator.processing.preview_publish.generate_images",
             return_value=(False, 0, False, 0.1, "0.0x", summary),
         ):
             process_canonical_path(canonical_path=str(media_file), registry=registry, config=mock_config)
@@ -2319,7 +2316,7 @@ class TestNoFrames:
         store.clear_failure(Feature.PREVIEWS, str(media_file))
         failures.record_failure((Feature.PREVIEWS,), str(media_file), "x")
         with patch(
-            "media_preview_generator.processing.multi_server.generate_images",
+            "media_preview_generator.processing.preview_publish.generate_images",
             return_value=generate_images_result(3),
         ):
             process_canonical_path(canonical_path=str(media_file), registry=registry, config=mock_config)
@@ -2406,7 +2403,7 @@ class TestSourceVanishesDuringGeneration:
         sink = logger.add(lambda m: records.append((m.record["level"].name, m.record["message"])), level="DEBUG")
         try:
             with patch(
-                "media_preview_generator.processing.multi_server.generate_images", side_effect=generate
+                "media_preview_generator.processing.preview_publish.generate_images", side_effect=generate
             ) as mock_generate:
                 result = process_canonical_path(canonical_path=str(source), registry=registry, config=config)
         finally:
@@ -2696,48 +2693,48 @@ class TestSummariseResults:
     """Friendly per-result message text used as the file's Details column."""
 
     def _result(self, status, msg=""):
-        from media_preview_generator.processing.multi_server import PublisherResult
+        from media_preview_generator.processing.publish_results import PublisherResult
 
         return PublisherResult(server_id="s", server_name="S", adapter_name="a", status=status, message=msg)
 
     def test_published_one_server_says_published_to_1(self):
-        from media_preview_generator.processing.multi_server import _summarise_results
+        from media_preview_generator.processing.publish_results import summarise_results
 
         results = [self._result(PublisherStatus.PUBLISHED)]
-        assert _summarise_results(results, MultiServerStatus.PUBLISHED) == "Published to 1 server"
+        assert summarise_results(results, MultiServerStatus.PUBLISHED) == "Published to 1 server"
 
     def test_published_two_servers_uses_plural(self):
-        from media_preview_generator.processing.multi_server import _summarise_results
+        from media_preview_generator.processing.publish_results import summarise_results
 
         results = [self._result(PublisherStatus.PUBLISHED), self._result(PublisherStatus.PUBLISHED)]
-        assert _summarise_results(results, MultiServerStatus.PUBLISHED) == "Published to 2 servers"
+        assert summarise_results(results, MultiServerStatus.PUBLISHED) == "Published to 2 servers"
 
     def test_partial_published_shows_n_of_m(self):
-        from media_preview_generator.processing.multi_server import _summarise_results
+        from media_preview_generator.processing.publish_results import summarise_results
 
         results = [self._result(PublisherStatus.PUBLISHED), self._result(PublisherStatus.FAILED)]
-        assert _summarise_results(results, MultiServerStatus.PUBLISHED) == "Published to 1 of 2 servers"
+        assert summarise_results(results, MultiServerStatus.PUBLISHED) == "Published to 1 of 2 servers"
 
     def test_skipped_outputs_existed_uses_friendly_phrase(self):
-        from media_preview_generator.processing.multi_server import _summarise_results
+        from media_preview_generator.processing.publish_results import summarise_results
 
         results = [self._result(PublisherStatus.SKIPPED_OUTPUT_EXISTS)]
-        assert _summarise_results(results, MultiServerStatus.SKIPPED) == "Already up to date on 1 server"
+        assert summarise_results(results, MultiServerStatus.SKIPPED) == "Already up to date on 1 server"
 
     def test_skipped_not_indexed_phrasing(self):
         """The message points at the media server's own scan and analysis, not at "indexing": Plex may already know the
         file and only not have analysed it."""
-        from media_preview_generator.processing.multi_server import _summarise_results
+        from media_preview_generator.processing.publish_results import summarise_results
 
         results = [self._result(PublisherStatus.SKIPPED_NOT_IN_LIBRARY)]
-        msg = _summarise_results(results, MultiServerStatus.SKIPPED_NOT_INDEXED)
+        msg = summarise_results(results, MultiServerStatus.SKIPPED_NOT_INDEXED)
         assert msg == "Waiting for 1 server to scan and analyse the file"
 
     def test_failed_names_the_count(self):
-        from media_preview_generator.processing.multi_server import _summarise_results
+        from media_preview_generator.processing.publish_results import summarise_results
 
         results = [self._result(PublisherStatus.FAILED)]
-        assert _summarise_results(results, MultiServerStatus.FAILED) == "Failed on 1 server"
+        assert summarise_results(results, MultiServerStatus.FAILED) == "Failed on 1 server"
 
 
 class TestItemIdLookupMissIsNotAWarning:
@@ -2747,7 +2744,7 @@ class TestItemIdLookupMissIsNotAWarning:
 
     @staticmethod
     def _lookup(found: str | None) -> list[tuple[str, str]]:
-        from media_preview_generator.processing.multi_server import _resolve_item_id_for
+        from media_preview_generator.processing.preview_publish import _resolve_item_id_for
 
         server = MagicMock()
         server.name = "Plex"
@@ -2816,7 +2813,7 @@ class TestItemIdLookupPolicy:
         ],
     )
     def test_only_jellyfin_with_the_plugin_is_asked(self, server_type, plugin, hint, expected, looked_up):
-        from media_preview_generator.processing import multi_server as ms
+        from media_preview_generator.processing import preview_publish
         from media_preview_generator.servers import EmbyServer, JellyfinServer
 
         cls = {ServerType.PLEX: PlexServer, ServerType.EMBY: EmbyServer, ServerType.JELLYFIN: JellyfinServer}
@@ -2825,8 +2822,8 @@ class TestItemIdLookupPolicy:
         )
         if server_type is ServerType.JELLYFIN:
             server.plugin_installed = MagicMock(return_value=plugin)
-        with patch.object(ms, "_resolve_item_id_for", return_value="item-42") as lookup:
-            resolved = ms._make_item_id_resolver("/data/movies/x.mkv")(server, hint=hint)
+        with patch.object(preview_publish, "_resolve_item_id_for", return_value="item-42") as lookup:
+            resolved = preview_publish._make_item_id_resolver("/data/movies/x.mkv")(server, hint=hint)
 
         assert resolved == expected
         assert lookup.called is looked_up
@@ -2837,10 +2834,10 @@ class TestItemIdResolverMemoisation:
     BIF-reuse probe and the publish loop all ask, and a Jellyfin lookup is a network round trip."""
 
     def test_same_server_queried_repeatedly_hits_backend_once(self):
-        from media_preview_generator.processing import multi_server as ms
+        from media_preview_generator.processing import preview_publish
 
-        with patch.object(ms, "_resolve_item_id_for", return_value="item-42") as backend:
-            resolve = ms._make_item_id_resolver("/data/movies/x.mkv")
+        with patch.object(preview_publish, "_resolve_item_id_for", return_value="item-42") as backend:
+            resolve = preview_publish._make_item_id_resolver("/data/movies/x.mkv")
             server = _jellyfin_with_plugin("jelly-1")
 
             results = [resolve(server, hint=None) for _ in range(5)]
@@ -2849,14 +2846,16 @@ class TestItemIdResolverMemoisation:
         assert backend.call_count == 1
 
     def test_different_servers_each_query_their_own_backend(self):
-        from media_preview_generator.processing import multi_server as ms
+        from media_preview_generator.processing import preview_publish
 
         # A different id per server, so a cache shared between servers shows up as the wrong id.
         per_server = {"jelly-1": "j-1", "jelly-2": "j-2", "jelly-3": "j-3"}
         with patch.object(
-            ms, "_resolve_item_id_for", side_effect=lambda server, _path, _hint, _errors: per_server[server.id]
+            preview_publish,
+            "_resolve_item_id_for",
+            side_effect=lambda server, _path, _hint, _errors: per_server[server.id],
         ) as backend:
-            resolve = ms._make_item_id_resolver("/data/movies/x.mkv")
+            resolve = preview_publish._make_item_id_resolver("/data/movies/x.mkv")
 
             results = [resolve(_jellyfin_with_plugin(sid), hint=None) for sid in per_server]
 
@@ -2865,10 +2864,10 @@ class TestItemIdResolverMemoisation:
 
     def test_cache_remembers_none_for_not_in_library(self):
         """ "Not in this library" is a normal answer (Plex has the file, Jellyfin doesn't) and isn't asked twice."""
-        from media_preview_generator.processing import multi_server as ms
+        from media_preview_generator.processing import preview_publish
 
-        with patch.object(ms, "_resolve_item_id_for", return_value=None) as backend:
-            resolve = ms._make_item_id_resolver("/data/movies/not_on_this_server.mkv")
+        with patch.object(preview_publish, "_resolve_item_id_for", return_value=None) as backend:
+            resolve = preview_publish._make_item_id_resolver("/data/movies/not_on_this_server.mkv")
             server = _jellyfin_with_plugin("jelly-1")
 
             results = [resolve(server, hint=None) for _ in range(4)]
@@ -2878,12 +2877,12 @@ class TestItemIdResolverMemoisation:
 
     def test_cache_is_per_dispatch_not_global(self):
         """A second dispatch asks again, so an answer from before a library scan can't stick."""
-        from media_preview_generator.processing import multi_server as ms
+        from media_preview_generator.processing import preview_publish
 
-        with patch.object(ms, "_resolve_item_id_for", return_value=None) as backend:
+        with patch.object(preview_publish, "_resolve_item_id_for", return_value=None) as backend:
             server = _jellyfin_with_plugin("jelly-1")
-            ms._make_item_id_resolver("/data/movies/x.mkv")(server, hint=None)
-            ms._make_item_id_resolver("/data/movies/x.mkv")(server, hint=None)
+            preview_publish._make_item_id_resolver("/data/movies/x.mkv")(server, hint=None)
+            preview_publish._make_item_id_resolver("/data/movies/x.mkv")(server, hint=None)
 
         assert backend.call_count == 2
 
@@ -2922,7 +2921,7 @@ class TestGpuHandOffAnnouncementNamesItsCause:
         try:
             with (
                 patch(
-                    "media_preview_generator.processing.multi_server.generate_images",
+                    "media_preview_generator.processing.preview_publish.generate_images",
                     side_effect=CodecNotSupportedError("GPU processing failed", kind=kind),
                 ),
                 pytest.raises(CodecNotSupportedError),
@@ -2977,7 +2976,9 @@ class TestPlexLocalPublishing:
             _populate_frames(output_folder, count=3)
             return generate_images_result(3)
 
-        with patch("media_preview_generator.processing.multi_server.generate_images", side_effect=extract) as generate:
+        with patch(
+            "media_preview_generator.processing.preview_publish.generate_images", side_effect=extract
+        ) as generate:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
@@ -3007,7 +3008,7 @@ class TestPlexLocalPublishing:
 
             def rerun(*, check_only_run: bool):
                 queued_plex_refresh.reset_mock()
-                with patch("media_preview_generator.processing.multi_server.generate_images") as again:
+                with patch("media_preview_generator.processing.preview_publish.generate_images") as again:
                     outcome = process_canonical_path(
                         canonical_path=str(media_file),
                         registry=registry,
@@ -3033,7 +3034,7 @@ class TestPlexLocalPublishing:
                 # A file already queued for, or given, an Analyze since the app started isn't asked about again.
                 with (
                     patch(
-                        "media_preview_generator.processing.multi_server.plex_refresh_asked", return_value=True
+                        "media_preview_generator.processing.preview_publish.plex_refresh_asked", return_value=True
                     ) as asked,
                     patch.object(PlexServer, "unshown_item", return_value="77") as unshown,
                 ):
@@ -3064,7 +3065,7 @@ class TestPlexLocalPublishing:
             media_file.write_bytes(b"replacement video contents")
             return generate_images_result(3)
 
-        with patch("media_preview_generator.processing.multi_server.generate_images", side_effect=extract):
+        with patch("media_preview_generator.processing.preview_publish.generate_images", side_effect=extract):
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
@@ -3073,9 +3074,9 @@ class TestPlexLocalPublishing:
         assert result.status is MultiServerStatus.FAILED
         assert "Source file changed" in result.message
         assert not list(destination.rglob("*.bif"))
-        from media_preview_generator.processing.multi_server import _frame_extraction_key
+        from media_preview_generator.processing.preview_sources import frame_extraction_key
 
-        assert get_frame_cache().get(str(media_file), extraction_key=_frame_extraction_key(mock_config)) is None
+        assert get_frame_cache().get(str(media_file), extraction_key=frame_extraction_key(mock_config)) is None
 
 
 class TestSourceChangesMidRun:
@@ -3128,7 +3129,7 @@ class TestSourceChangesMidRun:
 
             monkeypatch.setattr(PlexBundleAdapter, method, after)
 
-        with patch("media_preview_generator.processing.multi_server.generate_images", side_effect=extract):
+        with patch("media_preview_generator.processing.preview_publish.generate_images", side_effect=extract):
             result = process_canonical_path(canonical_path=str(media_file), registry=registry, config=config)
         assert changes == [when]
         return result
@@ -3167,7 +3168,7 @@ class TestSourceReplacedWhileItsPreviewsAreChecked:
 
     @pytest.mark.parametrize("check_only", [True, False])
     def test_the_run_fails_and_the_server_is_not_refreshed(self, mock_config, tmp_path, check_only):
-        from media_preview_generator.processing import multi_server as ms
+        from media_preview_generator.processing import preview_publish, preview_sources
 
         media_file = _seed_canonical_file(tmp_path / "media")
         registry = ServerRegistry.from_settings(
@@ -3180,11 +3181,11 @@ class TestSourceReplacedWhileItsPreviewsAreChecked:
             ]
         )
         with (
-            patch.object(ms, "generate_images", side_effect=_fake_extract(3)),
+            patch.object(preview_publish, "generate_images", side_effect=_fake_extract(3)),
             patch.object(EmbyServer, "trigger_refresh"),
         ):
             process_canonical_path(str(media_file), registry, mock_config)
-        real_fresh = ms._outputs_fresh
+        real_fresh = preview_sources.outputs_fresh
 
         def fresh_then_replaced(*args):
             answer = real_fresh(*args)
@@ -3193,7 +3194,7 @@ class TestSourceReplacedWhileItsPreviewsAreChecked:
             return answer
 
         with (
-            patch.object(ms, "_outputs_fresh", side_effect=fresh_then_replaced),
+            patch.object(preview_publish, "outputs_fresh", side_effect=fresh_then_replaced),
             patch.object(EmbyServer, "trigger_refresh") as refresh,
         ):
             result = process_canonical_path(str(media_file), registry, mock_config, check_only=check_only)
@@ -3253,7 +3254,7 @@ class TestReplacedWhileASidecarIsWritten:
             return generate_images_result(3)
 
         def run():
-            with patch("media_preview_generator.processing.multi_server.generate_images", side_effect=extract):
+            with patch("media_preview_generator.processing.preview_publish.generate_images", side_effect=extract):
                 return process_canonical_path(
                     canonical_path=str(media_file),
                     registry=registry,
@@ -3303,7 +3304,7 @@ class TestOnARemoteNode:
 
         with (
             patch.object(remote_ops, "run_on_node", side_effect=run_on_node),
-            patch("media_preview_generator.processing.multi_server.generate_images") as local,
+            patch("media_preview_generator.processing.preview_publish.generate_images") as local,
             placed_on(Placement("n1", "NAS")),
         ):
             result = process_canonical_path(
@@ -3346,16 +3347,16 @@ class TestOnARemoteNode:
 
 
 def test_a_full_plex_queue_holds_a_new_previews_refresh_for_the_scheduler(monkeypatch):
-    from media_preview_generator.processing import multi_server
+    from media_preview_generator.processing import multi_server, plex_held_rereads, preview_publish
 
     plex = SimpleNamespace(id="plex-1", name="Plex", type=multi_server.ServerType.PLEX)
-    monkeypatch.setattr(multi_server, "_plex_library_id", lambda *_a: "7")
-    monkeypatch.setattr(multi_server, "_log_held_refresh", lambda *_a: None)
-    monkeypatch.setattr(multi_server, "enqueue_plex_refresh", lambda *_a, **_k: False)
+    monkeypatch.setattr(preview_publish, "_plex_library_id", lambda *_a: "7")
+    monkeypatch.setattr(preview_publish, "_log_held_refresh", lambda *_a: None)
+    monkeypatch.setattr(preview_publish, "enqueue_plex_refresh", lambda *_a, **_k: False)
     hold = MagicMock()
-    monkeypatch.setattr(multi_server.plex_held_rereads, "hold", hold)
+    monkeypatch.setattr(plex_held_rereads, "hold", hold)
 
-    assert multi_server._refresh_after_publish(plex, "42", "/media/a.mkv", None, new_output=True) is True
+    assert preview_publish._refresh_after_publish(plex, "42", "/media/a.mkv", None, new_output=True) is True
 
     hold.assert_called_once_with("plex-1", "/media/a.mkv", item_id="42", library_id="7")
 
@@ -3369,24 +3370,24 @@ def test_a_catch_up_refresh_respects_the_hold_and_is_held_when_the_queue_is_full
 ):
     """A file already waiting for Plex's maintenance window isn't asked about again, but its chapters still wait for
     that Analyze; a catch-up the full queue turns away is held too, or a folder of copies stays unshown."""
-    from media_preview_generator.processing import multi_server
+    from media_preview_generator.processing import multi_server, plex_held_rereads, preview_publish
 
     plex = SimpleNamespace(
         id="plex-1", name="Plex", type=multi_server.ServerType.PLEX, unshown_item=MagicMock(return_value="42")
     )
-    monkeypatch.setattr(multi_server, "_plex_library_id", lambda *_a: "7")
-    monkeypatch.setattr(multi_server, "plex_refresh_asked", lambda *_a: False)
-    monkeypatch.setattr(multi_server.plex_held_rereads, "is_held", MagicMock(return_value=held))
+    monkeypatch.setattr(preview_publish, "_plex_library_id", lambda *_a: "7")
+    monkeypatch.setattr(preview_publish, "plex_refresh_asked", lambda *_a: False)
+    monkeypatch.setattr(plex_held_rereads, "is_held", MagicMock(return_value=held))
     enqueue = MagicMock(return_value=queued)
-    monkeypatch.setattr(multi_server, "enqueue_plex_refresh", enqueue)
+    monkeypatch.setattr(preview_publish, "enqueue_plex_refresh", enqueue)
     hold = MagicMock()
-    monkeypatch.setattr(multi_server.plex_held_rereads, "hold", hold)
+    monkeypatch.setattr(plex_held_rereads, "hold", hold)
     log_held = MagicMock(return_value=window_closed)
-    monkeypatch.setattr(multi_server, "_log_held_refresh", log_held)
+    monkeypatch.setattr(preview_publish, "_log_held_refresh", log_held)
 
-    requested = multi_server._refresh_after_publish(plex, None, "/media/a.mkv", None)
+    requested = preview_publish._refresh_after_publish(plex, None, "/media/a.mkv", None)
 
-    multi_server.plex_held_rereads.is_held.assert_called_once_with("plex-1", "/media/a.mkv")
+    plex_held_rereads.is_held.assert_called_once_with("plex-1", "/media/a.mkv")
     asking = [r for r in loguru_caplog.records if "asking it to re-read the file" in r.getMessage()]
     if held:
         enqueue.assert_not_called()
@@ -3431,7 +3432,7 @@ class TestPlexBundleNeedsNoNote:
     ):
         from media_preview_generator.output import EmbyBifAdapter, PlexBundleAdapter
         from media_preview_generator.output.journal import write_meta
-        from media_preview_generator.processing.multi_server import _outputs_fresh
+        from media_preview_generator.processing.preview_sources import outputs_fresh
 
         media_file = _seed_canonical_file(tmp_path / "media")
         adapter = PlexBundleAdapter(str(tmp_path / "plexcfg"), 10) if adapter_name == "plex" else EmbyBifAdapter()
@@ -3440,15 +3441,15 @@ class TestPlexBundleNeedsNoNote:
         write_meta([output], str(media_file))
         media_file.write_bytes(b"a different, longer replacement")
 
-        assert _outputs_fresh(adapter, [output], str(media_file)) is expected_after_replacement
+        assert outputs_fresh(adapter, [output], str(media_file)) is expected_after_replacement
         output.write_bytes(b"")
-        assert _outputs_fresh(adapter, [output], str(media_file)) is False
-        assert _outputs_fresh(adapter, [], str(media_file)) is False
+        assert outputs_fresh(adapter, [output], str(media_file)) is False
+        assert outputs_fresh(adapter, [], str(media_file)) is False
 
     def test_publishing_a_bundle_writes_no_note_and_removes_one_an_older_version_left(self, tmp_path):
         from media_preview_generator.output import PlexBundleAdapter
         from media_preview_generator.output.journal import meta_path_for
-        from media_preview_generator.processing.multi_server import _publish_one
+        from media_preview_generator.processing.preview_publish import _publish_one
 
         media_file = _seed_canonical_file(tmp_path / "media")
         adapter = PlexBundleAdapter(str(plex_config_folder(tmp_path / "plexcfg")), 10)
@@ -3467,7 +3468,7 @@ class TestPlexBundleNeedsNoNote:
     def test_replacing_a_plex_preview_warns_that_plex_may_need_a_restart(self, tmp_path, loguru_caplog, existing):
         """Plex keeps a viewed preview's frame layout in memory and never re-reads a rewritten file."""
         from media_preview_generator.output import PlexBundleAdapter
-        from media_preview_generator.processing.multi_server import _publish_one
+        from media_preview_generator.processing.preview_publish import _publish_one
 
         media_file = _seed_canonical_file(tmp_path / "media")
         adapter = PlexBundleAdapter(str(plex_config_folder(tmp_path / "plexcfg")), 10)
@@ -3492,7 +3493,7 @@ class TestPlexBundleNeedsNoNote:
     ):
         """The per-publisher skip (another server still needs work) reads Plex's flag like the all-fresh path."""
         from media_preview_generator.output import PlexBundleAdapter
-        from media_preview_generator.processing.multi_server import _publish_one
+        from media_preview_generator.processing.preview_publish import _publish_one
 
         media_file = _seed_canonical_file(tmp_path / "media")
         adapter = PlexBundleAdapter(str(plex_config_folder(tmp_path / "plexcfg")), 10)
@@ -3505,9 +3506,9 @@ class TestPlexBundleNeedsNoNote:
         server.unshown_item.return_value = unshown
 
         with (
-            patch("media_preview_generator.processing.multi_server.plex_refresh_asked", return_value=False),
+            patch("media_preview_generator.processing.preview_publish.plex_refresh_asked", return_value=False),
             patch(
-                "media_preview_generator.processing.multi_server.enqueue_plex_refresh", return_value=queued
+                "media_preview_generator.processing.preview_publish.enqueue_plex_refresh", return_value=queued
             ) as enqueue,
         ):
             result = _publish_one(server, adapter, bundle, item_id, skip_if_exists=True)
@@ -3528,7 +3529,7 @@ class TestPlexBundleNeedsNoNote:
     def test_publishing_an_emby_bif_still_writes_its_note(self, tmp_path):
         from media_preview_generator.output import EmbyBifAdapter
         from media_preview_generator.output.journal import meta_path_for, outputs_fresh_for_source
-        from media_preview_generator.processing.multi_server import _publish_one
+        from media_preview_generator.processing.preview_publish import _publish_one
 
         media_file = _seed_canonical_file(tmp_path / "media")
         adapter = EmbyBifAdapter()
@@ -3547,7 +3548,7 @@ class TestPlexBundleNeedsNoNote:
 @pytest.mark.parametrize("requested", [True, False], ids=["asked", "not-asked"])
 def test_the_not_in_library_message_says_whether_a_scan_was_requested(tmp_path, requested):
     from media_preview_generator.output import BifBundle
-    from media_preview_generator.processing.multi_server import _publish_one
+    from media_preview_generator.processing.preview_publish import _publish_one
 
     server = MagicMock()
     server.name = "Jelly"
@@ -3586,7 +3587,7 @@ class TestAServersUnusableFolderFailsOnlyThatServer:
             (ServerType.EMBY, {"adapter": "emby_sidecar"}),
         )
         with (
-            patch("media_preview_generator.processing.multi_server.generate_images", side_effect=_fake_extract()),
+            patch("media_preview_generator.processing.preview_publish.generate_images", side_effect=_fake_extract()),
             patch.object(EmbyServer, "trigger_refresh"),
         ):
             result = process_canonical_path(str(media_file), registry, mock_config)
@@ -3630,7 +3631,7 @@ class TestAServersUnusableFolderFailsOnlyThatServer:
         empty_mount = tmp_path / "config"
         empty_mount.mkdir()
         output = {key: str(empty_mount) if value == "{empty}" else value for key, value in output.items()}
-        with patch("media_preview_generator.processing.multi_server.generate_images") as extract:
+        with patch("media_preview_generator.processing.preview_publish.generate_images") as extract:
             result = process_canonical_path(
                 str(media_file), self._registry(tmp_path, (server_type, output)), mock_config
             )
@@ -3648,7 +3649,7 @@ class TestBifReuseHashesTheFileItself:
     @staticmethod
     def _reuse(tmp_path, media_file: Path, server_hash: str):
         from media_preview_generator.output import BifBundle, PlexBundleAdapter
-        from media_preview_generator.processing.multi_server import _try_reuse_existing_bif
+        from media_preview_generator.processing.preview_sources import try_reuse_existing_bif
 
         server = MagicMock()
         server.name = "Plex"
@@ -3658,7 +3659,7 @@ class TestBifReuseHashesTheFileItself:
         def probe() -> BifBundle:
             return BifBundle(canonical_path=str(media_file), frame_dir=Path(os.devnull), trust_server_hash=True)
 
-        recovered = _try_reuse_existing_bif(
+        recovered = try_reuse_existing_bif(
             [(server, adapter, "42")],
             str(media_file),
             str(tmp_path / "slot"),
@@ -3716,7 +3717,7 @@ class TestJellyfinDownWithCurrentPreviews:
             with (
                 patch.object(JellyfinServer, "_request", side_effect=request) as sent,
                 patch(
-                    "media_preview_generator.processing.multi_server.generate_images",
+                    "media_preview_generator.processing.preview_publish.generate_images",
                     side_effect=_fake_extract(3),
                 ),
             ):

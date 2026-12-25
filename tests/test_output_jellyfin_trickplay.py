@@ -576,7 +576,7 @@ class TestInterruptedWritesSwept:
         assert (elsewhere / "320 - 10x10" / "0.jpg").exists()
 
     def test_the_folder_clean_up_reaches_them(self, folder, an_hour_later):
-        from media_preview_generator.processing.multi_server import cleanup_orphaned_outputs
+        from media_preview_generator.processing.preview_cleanup import cleanup_orphaned_outputs
         from media_preview_generator.servers.base import ServerConfig, ServerType
 
         leftover = self._write_folder(folder / ".Gone.trickplay.staging")

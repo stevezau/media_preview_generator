@@ -37,10 +37,8 @@ from __future__ import annotations
 
 import pytest
 
-from media_preview_generator.processing.multi_server import (
-    MultiServerStatus,
-    process_canonical_path,
-)
+from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.publish_results import MultiServerStatus
 from media_preview_generator.servers import ServerRegistry
 from tests.integration.conftest import emby_server, jellyfin_server, movie_path
 

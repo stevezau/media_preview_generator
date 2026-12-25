@@ -30,7 +30,7 @@ from media_preview_generator.processing.generator import (
     CancellationError,
     CodecNotSupportedError,
 )
-from media_preview_generator.processing.multi_server import PublisherResult, PublisherStatus
+from media_preview_generator.processing.publish_results import PublisherResult, PublisherStatus
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.web.jobs import JobManager
 from tests.conftest import _ms, _pi

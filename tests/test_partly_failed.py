@@ -10,7 +10,7 @@ from media_preview_generator.jobs.orchestrator import count_successes, outcome_f
 from media_preview_generator.loudness import job as loudness_job
 from media_preview_generator.markers.job_results import job_verdict
 from media_preview_generator.markers.outcomes import OUTCOME_KEYS, file_outcome
-from media_preview_generator.processing.multi_server import MultiServerStatus, PublisherResult, PublisherStatus
+from media_preview_generator.processing.publish_results import MultiServerStatus, PublisherResult, PublisherStatus
 from media_preview_generator.voice import job as voice_job
 from media_preview_generator.web.routes.job_runner import (
     _chain_leftover_warning,

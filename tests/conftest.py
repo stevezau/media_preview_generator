@@ -1065,7 +1065,7 @@ def _pi(key="test_key", title="Test", canonical_path=None, server_id="plex-1"):
 
 def _ms(status="generated", canonical_path="/data/test.mkv", message=""):
     """Build a ``MultiServerResult`` whose status maps back to a specific ``ProcessingResult``."""
-    from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
+    from media_preview_generator.processing.publish_results import MultiServerResult, MultiServerStatus
 
     status_map = {
         "generated": MultiServerStatus.PUBLISHED,
@@ -1159,10 +1159,11 @@ def queued_plex_refresh(monkeypatch):
     """
     from unittest.mock import Mock
 
-    from media_preview_generator.processing import multi_server
+    from media_preview_generator.processing import preview_publish
+    from media_preview_generator.processing.plex_refresh import enqueue_plex_refresh
 
-    enqueue = Mock(spec=multi_server.enqueue_plex_refresh, return_value=True)
-    monkeypatch.setattr(multi_server, "enqueue_plex_refresh", enqueue)
+    enqueue = Mock(spec=enqueue_plex_refresh, return_value=True)
+    monkeypatch.setattr(preview_publish, "enqueue_plex_refresh", enqueue)
     return enqueue
 
 

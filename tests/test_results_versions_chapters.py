@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from media_preview_generator.processing import chapters, multi_server
+from media_preview_generator.processing import chapters, publish_results
 from media_preview_generator.processing.multi_server import process_canonical_path
 from media_preview_generator.results_versions.registry import CHAPTER_THUMBNAILS_VERSION
 from tests.helpers.chapters import PLEX_THUMB, _prepare_for, _registry, _with_thumbs, existing_bif
@@ -145,7 +145,7 @@ def test_normal_job_leaves_older_chapters_alone(made, mock_config, monkeypatch):
     result = process_canonical_path(made.canonical_path, registry, mock_config)
 
     assert seen == [False]
-    assert result.status is multi_server.MultiServerStatus.SKIPPED
+    assert result.status is publish_results.MultiServerStatus.SKIPPED
     assert result.publishers[0].artifacts["chapters"]["updated"] is False
     assert _manifest(made)["profile"]["version"] == CHAPTER_THUMBNAILS_VERSION - 1
 
@@ -162,6 +162,6 @@ def test_previews_scope_does_not_redo_chapters(made, mock_config, monkeypatch):
     result = process_canonical_path(made.canonical_path, registry, mock_config)
 
     assert seen == [False]
-    assert result.status is multi_server.MultiServerStatus.SKIPPED
+    assert result.status is publish_results.MultiServerStatus.SKIPPED
     assert result.publishers[0].artifacts["chapters"]["updated"] is False
     assert _manifest(made)["profile"]["version"] == CHAPTER_THUMBNAILS_VERSION - 1
