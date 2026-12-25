@@ -17,6 +17,7 @@ from media_preview_generator.web.routes._helpers import _gpu_cache
 from media_preview_generator.web.routes.api_vulkan import (
     _cpu_preview_workers_configured as _REAL_CPU_PREVIEW_WORKERS_CONFIGURED,
 )
+from tests.vulkan_diag import nvidia_diagnosis
 
 SOFTWARE_DEVICE = "llvmpipe (LLVM 18.1.3, 256 bits) (software) (0x0)"
 SOFTWARE = VulkanProbeResult(device=SOFTWARE_DEVICE, is_software=True)
@@ -42,17 +43,13 @@ NO_NODE = vc.VulkanCheck(
 )
 NVIDIA_NO_CAPS = vc.VulkanCheck(False, "nvidia_no_graphics_cap", "No NVIDIA Vulkan driver", "why", "fix")
 READY = vc.VulkanCheck(True, "ready", "Vulkan ready", "Intel(R) Graphics", "")
-DIAG = {
-    "nvidia_capabilities": "compute,video,utility",
-    "nvidia_capabilities_has_graphics": False,
-    "nvidia_icd_json_path": None,
-    "libnvidia_glvkspirv_found": False,
-    "libegl_nvidia_found": False,
-    "nvidia_egl_vendor_json_path": None,
-    "nvidia_drm_loaded": True,
-    "nvidia_driver_version": "570.1",
-    "wsl2": False,
-}
+DIAG = nvidia_diagnosis(
+    nvidia_capabilities_has_graphics=False,
+    nvidia_icd_json_path=None,
+    libnvidia_glvkspirv_found=False,
+    libegl_nvidia_found=False,
+    nvidia_driver_version="570.1",
+)
 
 
 SHARED_FLASK_APP = True
@@ -60,13 +57,17 @@ SHARED_FLASK_APP = True
 
 @pytest.fixture(autouse=True)
 def _software_vulkan():
+    from media_preview_generator.gpu import vulkan_probe
     from media_preview_generator.web.routes import api_vulkan
 
     api_vulkan._loader_rejected_logged = False
     _reset_vulkan_device_cache()
+    no_files = SimpleNamespace(glob=lambda pattern: [])
     with (
         patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device", return_value=SOFTWARE_DEVICE),
-        patch("media_preview_generator.web.routes.api_vulkan.glob.glob", return_value=[]),
+        # Stand-ins for the two modules' own ``glob`` names, so neither looks at this machine's devices or drivers.
+        patch.object(api_vulkan, "glob", no_files),
+        patch.object(vulkan_probe, "glob", no_files),
         patch("media_preview_generator.web.routes.api_vulkan._diagnose_vulkan_environment", return_value=DIAG),
         # A default install has one CPU worker that makes previews.
         patch("media_preview_generator.web.routes.api_vulkan._cpu_preview_workers_configured", return_value=True),
@@ -459,14 +460,20 @@ class TestProbeWarnings:
         from media_preview_generator.gpu import vulkan_probe
 
         found = "/x/nvidia.json" if nvidia_files else None
+        _reset_vulkan_device_cache()
         with (
             patch.object(vulkan_probe, "_find_nvidia_icd_json", return_value=found),
             patch.object(vulkan_probe, "_find_nvidia_egl_vendor_json", return_value=None),
             patch.object(vulkan_probe, "_find_libegl_nvidia", return_value=None),
-            patch.object(vulkan_probe, "_run_vulkan_probe", return_value=(SOFTWARE_DEVICE, "")),
+            patch.object(vulkan_probe, "_find_libglx_nvidia", return_value=None),
+            patch.object(vulkan_probe, "_run_vulkan_probe", return_value=(None, "[Vulkan Loader] No ICDs found")),
+            patch.object(vulkan_probe, "_is_hwaccel_available", return_value=True),
+            # The file's autouse fixture stubs the probe; this test is about the real one.
+            patch.object(vulkan_probe, "_probe_vulkan_device", real_probe_vulkan_device),
             patch.object(vulkan_probe, "is_node_mode", return_value=False),
         ):
-            messages = self._warnings(real_probe_vulkan_device)
+            messages = self._warnings(vulkan_probe.get_vulkan_device_info)
+        _reset_vulkan_device_cache()
         text = next(m for m in messages if "couldn't be detected" in m)
         assert ("NVIDIA-specific fixes" in text) is expected
         assert "Settings → Processing options → GPU device tuning" in text

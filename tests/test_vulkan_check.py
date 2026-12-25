@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import errno
-import fcntl
 import os
+import sys
+import threading
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 from loguru import logger
@@ -14,6 +14,7 @@ from loguru import logger
 from media_preview_generator.gpu import vulkan_check as vc
 from media_preview_generator.gpu.vulkan_check import get_vulkan_checks as real_get_vulkan_checks
 from media_preview_generator.gpu.vulkan_probe import VulkanProbeResult
+from tests.vulkan_diag import nvidia_diagnosis
 
 SOFTWARE = VulkanProbeResult(device="llvmpipe (LLVM 18.1.3, 256 bits) (software) (0x0)", is_software=True)
 NOTHING = VulkanProbeResult(device=None, is_software=False)
@@ -21,17 +22,6 @@ INTEL = {"type": "INTEL", "name": "Intel UHD Graphics 600", "device": "/dev/dri/
 AMD = {"type": "AMD", "name": "AMD Radeon RX 6600", "device": "/dev/dri/renderD129", "status": "ok"}
 NVIDIA = {"type": "NVIDIA", "name": "RTX 3060", "device": "cuda:0", "status": "ok"}
 ALL_PRESENT = {name: 1 for name, *_ in vc.I915_REQUIRED_PARAMS} | {"I915_PARAM_HAS_LLC": 1}
-
-
-def _diag(**overrides):
-    base = {
-        "nvidia_capabilities_has_graphics": True,
-        "nvidia_icd_json_path": "/etc/vulkan/icd.d/nvidia_icd.json",
-        "libnvidia_glvkspirv_found": True,
-        "libegl_nvidia_found": True,
-        "wsl2": False,
-    }
-    return base | overrides
 
 
 @pytest.fixture
@@ -42,27 +32,21 @@ def host(monkeypatch):
         open_error=None,
         driver="i915",
         params=dict(ALL_PRESENT),
+        opened=[],
         ioctl_calls=[],
         closed=[],
     )
-    monkeypatch.setattr(
-        vc.os,
-        "stat",
-        lambda node: state.stat_error and (_ for _ in ()).throw(state.stat_error) or SimpleNamespace(st_gid=44),
-    )
+
+    def fake_stat(node):
+        if state.stat_error:
+            raise state.stat_error
+        return SimpleNamespace(st_gid=44)
 
     def fake_open(node, flags):
+        state.opened.append(node)
         if state.open_error:
             raise state.open_error
         return 99
-
-    monkeypatch.setattr(vc.os, "open", fake_open)
-    monkeypatch.setattr(vc.os, "close", lambda fd: state.closed.append(fd))
-    monkeypatch.setattr(vc.os, "uname", lambda: SimpleNamespace(release="4.4.302+"))
-    monkeypatch.setattr(vc.os, "getuid", lambda: 1000)
-    monkeypatch.setattr(vc.os, "getgid", lambda: 100)
-    monkeypatch.setattr(vc.os, "getgroups", lambda: [100, 5])
-    monkeypatch.setattr(vc.os.path, "realpath", lambda path: f"/sys/bus/pci/drivers/{state.driver}")
 
     numbers = {number: name for name, number, *_ in vc.I915_REQUIRED_PARAMS} | {
         vc.I915_PARAM_HAS_LLC: "I915_PARAM_HAS_LLC"
@@ -75,7 +59,28 @@ def host(monkeypatch):
             raise OSError(errno.EINVAL, "invalid")
         arg.value[0] = value
 
-    monkeypatch.setattr(fcntl, "ioctl", fake_ioctl)
+    # Stand-ins for the check's own ``os`` and ``fcntl``: replacing ``os.open`` or ``os.close`` themselves would change
+    # them for every module and thread until teardown.
+    monkeypatch.setattr(
+        vc,
+        "os",
+        SimpleNamespace(
+            O_RDWR=os.O_RDWR,
+            strerror=os.strerror,
+            stat=fake_stat,
+            open=fake_open,
+            close=state.closed.append,
+            uname=lambda: SimpleNamespace(release="4.4.302+"),
+            getuid=lambda: 1000,
+            getgid=lambda: 100,
+            getgroups=lambda: [100, 5],
+            path=SimpleNamespace(
+                basename=os.path.basename, realpath=lambda path: f"/sys/bus/pci/drivers/{state.driver}"
+            ),
+        ),
+    )
+    # The i915 check imports fcntl when it runs, so the module still loads on Windows.
+    monkeypatch.setitem(sys.modules, "fcntl", SimpleNamespace(ioctl=fake_ioctl))
     return state
 
 
@@ -201,8 +206,9 @@ class TestRenderNodeCauses:
         assert len(host.ioctl_calls) == 6
         assert host.closed == [99]
 
-    def test_nothing_is_opened_when_vulkan_has_no_hardware_issue_for_an_unknown_vendor(self, host):
+    def test_an_unknown_vendor_gets_no_check_and_nothing_is_opened(self, host):
         assert vc.check_gpus([{"type": "APPLE", "name": "M1", "device": "videotoolbox"}], SOFTWARE) == [None]
+        assert (host.opened, host.ioctl_calls) == ([], [])
 
 
 class TestOtherCauses:
@@ -215,18 +221,18 @@ class TestOtherCauses:
     @pytest.mark.parametrize(
         ("diag", "cause"),
         [
-            (_diag(nvidia_capabilities_has_graphics=False), "nvidia_no_graphics_cap"),
+            (nvidia_diagnosis(nvidia_capabilities_has_graphics=False), "nvidia_no_graphics_cap"),
             # Issue #419: CUDA arrived but not one graphics file — the runtime wasn't asked, or the host has none.
             (
-                _diag(nvidia_icd_json_path=None, libnvidia_glvkspirv_found=False, libegl_nvidia_found=False),
+                nvidia_diagnosis(nvidia_icd_json_path=None, libnvidia_glvkspirv_found=False, libegl_nvidia_found=False),
                 "nvidia_graphics_libs_missing",
             ),
-            (_diag(nvidia_icd_json_path=None), "nvidia_icd_missing"),
+            (nvidia_diagnosis(nvidia_icd_json_path=None), "nvidia_icd_missing"),
             # Any graphics library arriving means the toolkit did inject graphics, so it's the missing-JSON bug.
-            (_diag(nvidia_icd_json_path=None, libnvidia_glvkspirv_found=False), "nvidia_icd_missing"),
-            (_diag(nvidia_icd_json_path=None, libegl_nvidia_found=False), "nvidia_icd_missing"),
+            (nvidia_diagnosis(nvidia_icd_json_path=None, libnvidia_glvkspirv_found=False), "nvidia_icd_missing"),
+            (nvidia_diagnosis(nvidia_icd_json_path=None, libegl_nvidia_found=False), "nvidia_icd_missing"),
             (
-                _diag(
+                nvidia_diagnosis(
                     nvidia_capabilities_has_graphics=False,
                     nvidia_icd_json_path=None,
                     libnvidia_glvkspirv_found=False,
@@ -234,15 +240,17 @@ class TestOtherCauses:
                 ),
                 "nvidia_no_graphics_cap",
             ),
-            (_diag(libnvidia_glvkspirv_found=False), "nvidia_spirv_missing"),
-            (_diag(), "nvidia_loader_rejected"),
+            (nvidia_diagnosis(libnvidia_glvkspirv_found=False), "nvidia_spirv_missing"),
+            (nvidia_diagnosis(), "nvidia_loader_rejected"),
             # Issue #460: under WSL2 no capability or mount brings NVIDIA's Vulkan driver, so no other cause's fix applies.
             (
-                _diag(wsl2=True, nvidia_icd_json_path=None, libnvidia_glvkspirv_found=False, libegl_nvidia_found=False),
+                nvidia_diagnosis(
+                    wsl2=True, nvidia_icd_json_path=None, libnvidia_glvkspirv_found=False, libegl_nvidia_found=False
+                ),
                 "nvidia_wsl2",
             ),
-            (_diag(wsl2=True, nvidia_capabilities_has_graphics=False), "nvidia_wsl2"),
-            (_diag(wsl2=True), "nvidia_wsl2"),
+            (nvidia_diagnosis(wsl2=True, nvidia_capabilities_has_graphics=False), "nvidia_wsl2"),
+            (nvidia_diagnosis(wsl2=True), "nvidia_wsl2"),
         ],
     )
     def test_nvidia_cases(self, diag, cause):
@@ -253,7 +261,7 @@ class TestOtherCauses:
 
     def test_nvidia_diag_is_read_only_for_nvidia_gpus(self, host):
         calls = []
-        vc.check_gpus([INTEL], SOFTWARE, nvidia_diag=lambda: calls.append(1) or _diag())
+        vc.check_gpus([INTEL], SOFTWARE, nvidia_diag=lambda: calls.append(1) or nvidia_diagnosis())
         assert calls == []
 
     def test_a_cause_comes_from_software_or_nothing_alike(self, host):
@@ -284,8 +292,7 @@ class TestHardwareProbe:
 
 class TestCacheAndLogs:
     def test_checks_are_cached_per_probe_and_gpu_list_and_cleared_on_rescan(self, host, monkeypatch):
-        probes = []
-        monkeypatch.setattr(vc, "get_vulkan_device_info", lambda: probes.append(1) or SOFTWARE)
+        monkeypatch.setattr(vc, "get_vulkan_device_info", lambda: SOFTWARE)
         monkeypatch.setattr(vc, "get_vulkan_debug_buffer", lambda: "")
         monkeypatch.setattr("media_preview_generator.gpu.ffmpeg_capabilities._is_hwaccel_available", lambda name: True)
         vc.clear_vulkan_check_cache()
@@ -312,13 +319,25 @@ class TestCacheAndLogs:
         assert real_get_vulkan_checks([INTEL]) is not first
 
     def test_two_callers_share_one_compute(self, host, monkeypatch):
-        import threading
-
         monkeypatch.setattr(vc, "get_vulkan_device_info", lambda: SOFTWARE)
         monkeypatch.setattr(vc, "get_vulkan_debug_buffer", lambda: "")
         monkeypatch.setattr("media_preview_generator.gpu.ffmpeg_capabilities._is_hwaccel_available", lambda name: True)
-        vc.clear_vulkan_check_cache()
-        computing, release, calls = threading.Event(), threading.Event(), []
+        computing, release, second_is_waiting = threading.Event(), threading.Event(), threading.Event()
+        calls = []
+
+        class WatchedLock:
+            """The compute lock, saying when a caller finds it taken."""
+
+            def __init__(self):
+                self.lock = threading.Lock()
+
+            def __enter__(self):
+                if not self.lock.acquire(blocking=False):
+                    second_is_waiting.set()
+                    self.lock.acquire()
+
+            def __exit__(self, *_exc):
+                self.lock.release()
 
         def slow_check_gpus(*args, **kwargs):
             calls.append(1)
@@ -326,16 +345,25 @@ class TestCacheAndLogs:
             release.wait(5)
             return [None]
 
+        monkeypatch.setattr(vc, "_compute_lock", WatchedLock())
         monkeypatch.setattr(vc, "check_gpus", slow_check_gpus)
+        vc.clear_vulkan_check_cache()
         results = []
         first = threading.Thread(target=lambda: results.append(real_get_vulkan_checks([INTEL])))
         second = threading.Thread(target=lambda: results.append(real_get_vulkan_checks([INTEL])))
-        first.start()
-        assert computing.wait(5)
-        second.start()
-        release.set()
-        first.join(5)
-        second.join(5)
+        try:
+            first.start()
+            assert computing.wait(5)
+            second.start()
+            # Only then is the first let go: a second caller arriving after it finished would just read the cache.
+            waited = second_is_waiting.wait(5)
+            release.set()
+            first.join(5)
+            second.join(5)
+        finally:
+            release.set()
+            vc.clear_vulkan_check_cache()
+        assert waited
         assert len(calls) == 1
         assert results[0] is results[1]
 
@@ -405,17 +433,27 @@ class TestLoaderLine:
         )
 
 
-@pytest.mark.parametrize("path", ["/sys/class/drm/renderD128/device/driver"])
-def test_a_node_with_no_sysfs_driver_link_has_no_driver(path):
-    with patch.object(vc.os.path, "realpath", side_effect=lambda p: p):
-        assert vc.drm_driver_of("/dev/dri/renderD128") is None
+def test_a_node_with_no_sysfs_driver_link_has_no_driver(monkeypatch):
+    # ``realpath`` gives a link that isn't there back unchanged.
+    monkeypatch.setattr(vc, "os", SimpleNamespace(path=SimpleNamespace(basename=os.path.basename, realpath=str)))
+
+    assert vc.drm_driver_of("/dev/dri/renderD128") is None
 
 
 def test_the_module_imports_where_there_is_no_fcntl():
     """The Windows node imports the GPU modules; fcntl exists only on POSIX, so the check may not need it at import."""
     import subprocess
-    import sys
 
     code = "import sys; sys.modules['fcntl'] = None; import media_preview_generator.gpu.vulkan_check"
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert done.returncode == 0, done.stderr
+
+
+def test_an_nvidia_gpu_is_diagnosed_when_no_reader_is_passed(monkeypatch):
+    facts = {"wsl2": True}
+    monkeypatch.setattr(vc, "diagnose_nvidia_environment", lambda: facts)
+    software = VulkanProbeResult(device="llvmpipe (software)", is_software=True)
+
+    (check,) = vc.check_gpus([{"type": "NVIDIA", "device": "cuda:0"}], software)
+
+    assert check.cause == "nvidia_wsl2"

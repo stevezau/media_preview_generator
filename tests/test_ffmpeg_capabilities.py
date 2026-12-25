@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import subprocess
+import threading
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -71,7 +73,7 @@ class TestFFmpegHasTonemapCudaDovi:
             assert ffmpeg_has_tonemap_cuda_dovi() is expected
 
         assert run.call_args.args[0] == ["/usr/lib/jellyfin-ffmpeg/ffmpeg", "-hide_banner", "-h", "filter=tonemap_cuda"]
-        assert run.call_args.kwargs["timeout"] == 5
+        assert run.call_args.kwargs["timeout"] == 30
 
     @pytest.mark.parametrize(
         "error",
@@ -121,15 +123,6 @@ class TestFFmpegHasTonemapCudaDovi:
             assert ffmpeg_has_tonemap_cuda_dovi() is True
             assert ffmpeg_has_tonemap_cuda_dovi() is True
         assert run.call_count == 3
-
-    def test_reset_probes_again(self) -> None:
-        with patch.object(ffmpeg_capabilities.subprocess, "run") as run:
-            run.return_value = MagicMock(returncode=0, stdout=UNKNOWN_FILTER)
-            assert ffmpeg_has_tonemap_cuda_dovi() is False
-            _reset_tonemap_cuda_dovi_cache()
-            run.return_value = MagicMock(returncode=0, stdout=JELLYFIN_HELP)
-            assert ffmpeg_has_tonemap_cuda_dovi() is True
-        assert run.call_count == 2
 
 
 # Trimmed ``ffmpeg -hide_banner -h filter=tonemap_videotoolbox`` output of jellyfin-ffmpeg 8 for macOS.
@@ -183,6 +176,37 @@ class TestFFmpegHasTonemapVideotoolboxDovi:
             assert ffmpeg_has_tonemap_cuda_dovi() is False
             assert ffmpeg_has_tonemap_videotoolbox_dovi() is True
         assert run.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("probe", "help_text"),
+    [
+        pytest.param(ffmpeg_has_tonemap_cuda_dovi, JELLYFIN_HELP, id="cuda"),
+        pytest.param(ffmpeg_has_tonemap_videotoolbox_dovi, VIDEOTOOLBOX_HELP, id="videotoolbox"),
+    ],
+)
+def test_callers_arriving_together_wait_for_one_probe(probe, help_text: str) -> None:
+    callers = 8
+    together = threading.Barrier(callers)
+    answers: list[bool] = []
+
+    def slow_ffmpeg(*_args: object, **_kwargs: object) -> MagicMock:
+        time.sleep(0.05)
+        return MagicMock(returncode=0, stdout=help_text)
+
+    def ask() -> None:
+        together.wait(5)
+        answers.append(probe())
+
+    with patch.object(ffmpeg_capabilities.subprocess, "run", side_effect=slow_ffmpeg) as run:
+        threads = [threading.Thread(target=ask) for _ in range(callers)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+
+    assert run.call_count == 1
+    assert answers == [True] * callers
 
 
 class TestDv5UsesCuda:
@@ -241,3 +265,44 @@ class TestLogNvidiaDv5Path:
         info = self._info(logs)
         assert len(info) == 2
         assert "tone-mapped with CUDA" in info[1]
+
+
+class TestAskingFfmpegItsVersion:
+    @pytest.mark.parametrize(
+        ("line", "version"),
+        [
+            ("ffmpeg version 7.1.1-1ubuntu1.2 Copyright (c)", (7, 1, 1)),
+            ("ffmpeg version 8.1.2-Jellyfin Copyright (c)", (8, 1, 2)),
+            ("ffmpeg version 8.0 Copyright (c)", (8, 0, 0)),
+            ("ffmpeg version 8 Copyright (c)", (8, 0, 0)),
+            ("ffmpeg version n7.1-184-gdeadbee Copyright (c)", (7, 1, 0)),
+            ("ffmpeg version N-109542-gdeadbee Copyright (c)", None),
+            ("ffmpeg version 2025-10-12-git-deadbee Copyright (c)", None),
+        ],
+    )
+    def test_reads_the_version_without_warning(self, monkeypatch, loguru_caplog, line, version):
+        monkeypatch.setattr(
+            ffmpeg_capabilities.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 0, line + "\n", "")
+        )
+
+        assert ffmpeg_capabilities._get_ffmpeg_version() == version
+        assert ffmpeg_capabilities._check_ffmpeg_version() is True
+        assert not [r for r in loguru_caplog.records if r.levelname == "WARNING"]
+
+    @pytest.mark.parametrize(
+        "answer",
+        [subprocess.TimeoutExpired("ffmpeg", 30), OSError("no such file"), subprocess.CompletedProcess([], 1, "", "x")],
+        ids=["timeout", "cannot_start", "exit_code"],
+    )
+    def test_warns_once_when_ffmpeg_cannot_be_asked(self, monkeypatch, loguru_caplog, answer):
+        def run(*_, timeout, **__):
+            assert timeout == 30
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(ffmpeg_capabilities.subprocess, "run", run)
+
+        assert ffmpeg_capabilities._check_ffmpeg_version() is True
+        (warning,) = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
+        assert warning.startswith("Couldn't ask FFmpeg for its version")

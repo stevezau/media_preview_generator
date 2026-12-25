@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 import threading
 from unittest.mock import patch
 
@@ -299,3 +300,63 @@ def test_the_diagnostic_bundle_says_the_check_did_not_finish(ffmpeg):
     assert "finished:    no (FFmpeg didn't answer within 30 seconds)" in body
     assert "(empty: the check didn't finish, so there is nothing to show)" in body
     assert "Vulkan either worked" not in body
+
+
+class TestOneOutcomePerProbe:
+    """The probe says once what it ended up with, after every retry (audit F0042)."""
+
+    ICD = "/etc/vulkan/icd.d/nvidia_icd.json"
+
+    @pytest.fixture
+    def probe(self, monkeypatch):
+        """Run the probe on a host with NVIDIA's driver file, every FFmpeg run selecting ``device``; the log lines."""
+        monkeypatch.setattr(vp, "_is_hwaccel_available", lambda _: True)
+        monkeypatch.setattr(vp, "_find_nvidia_egl_vendor_json", lambda: None)
+        monkeypatch.setattr(vp, "_find_libegl_nvidia", lambda: None)
+        monkeypatch.setattr(vp, "dv5_no_vulkan_effect", lambda: "Effect.")
+        monkeypatch.setattr(vp, "dv5_no_vulkan_fix", lambda: "")
+
+        def run(device: str | None, *, icd: str | None = self.ICD):
+            monkeypatch.setattr(vp, "_find_nvidia_icd_json", lambda: icd)
+            monkeypatch.setattr(vp, "_run_vulkan_probe", lambda env=None: (device, "[Vulkan Loader] trace"))
+            vp._reset_vulkan_device_cache()
+            lines: list[tuple[str, str]] = []
+            sink = logger.add(lambda m: lines.append((m.record["level"].name, m.record["message"])), level="INFO")
+            try:
+                vp.get_vulkan_device_info()
+            finally:
+                logger.remove(sink)
+                vp._reset_vulkan_device_cache()
+            return lines
+
+        return run
+
+    def test_another_vendors_gpu_is_ready_and_only_nvidia_is_warned_about(self, probe):
+        intel = "Intel(R) Graphics (RPL-S) (integrated) (0xa780)"
+
+        ready, nvidia = probe(intel)
+
+        assert ready[0] == "INFO" and ready[1].startswith("Vulkan ready")
+        assert nvidia[0] == "WARNING"
+        assert nvidia[1].startswith("NVIDIA's Vulkan driver is in the container but didn't start")
+        assert intel in nvidia[1]
+
+    def test_no_device_is_one_warning_naming_the_fixes_tried(self, probe):
+        ((level, message),) = probe(None)
+
+        assert level == "WARNING"
+        assert "even after trying NVIDIA-specific fixes. Effect." in message
+
+    def test_a_software_renderer_is_one_warning(self, probe):
+        ((level, message),) = probe("llvmpipe (software) (0x0)", icd=None)
+
+        assert level == "WARNING"
+        assert message.startswith("Vulkan picked a software rasterizer")
+
+
+def test_a_byte_that_isnt_utf8_in_the_loader_trace_keeps_the_answer(monkeypatch):
+    script = "import sys; sys.stderr.buffer.write(b'\\xff loader\\n[Vulkan @ 0x1] Device 0 selected: AMD Radeon\\n')"
+    real_run = subprocess.run
+    monkeypatch.setattr(vp.subprocess, "run", lambda cmd, **kwargs: real_run([sys.executable, "-c", script], **kwargs))
+
+    assert vp._run_vulkan_probe()[0] == "AMD Radeon"

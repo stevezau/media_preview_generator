@@ -22,7 +22,8 @@ from typing import Any
 
 from loguru import logger
 
-from .enumeration import _is_wsl2
+from . import vulkan_probe
+from .enumeration import WEBGPU_VENDORS, _is_wsl2
 from .vulkan_probe import (
     NVIDIA_GRAPHICS_FILES_DOCS,
     NVIDIA_WSL2_DOCS,
@@ -46,16 +47,6 @@ I915_REQUIRED_PARAMS = (
     ("I915_PARAM_HAS_EXEC_FENCE_ARRAY", 49, "syncobj support", "4.14"),
 )
 
-# Standard locations the Vulkan loader searches for the NVIDIA ICD JSON.
-# nvidia-container-toolkit mounts at /etc/vulkan/icd.d/; some loaders and
-# distributions only scan /usr/share/vulkan/icd.d/. Both are checked so
-# the Case A dispatch can tell "file exists somewhere" from "file missing
-# everywhere" without needing to know which path a given loader prefers.
-_NVIDIA_ICD_JSON_SEARCH_PATHS = (
-    "/etc/vulkan/icd.d/nvidia_icd.json",
-    "/usr/share/vulkan/icd.d/nvidia_icd.json",
-)
-
 # Glob patterns for libnvidia-glvkspirv.so, the sibling library the NVIDIA
 # Vulkan ICD needs to `dlopen`. Checking multiple locations covers amd64
 # Debian, arm64, and non-standard layouts.
@@ -64,30 +55,6 @@ _LIBNVIDIA_GLVKSPIRV_GLOBS = (
     "/usr/lib/aarch64-linux-gnu/libnvidia-glvkspirv.so*",
     "/usr/lib/libnvidia-glvkspirv.so*",
     "/usr/lib64/libnvidia-glvkspirv.so*",
-)
-
-# Glob patterns for libEGL_nvidia.so, the library GLVND routes to when
-# NVIDIA's vendor config is present.  Strategy 2c in vulkan_probe.py only
-# runs when this library is present (otherwise synthesising a vendor JSON
-# would be pointing at a non-existent target).  Exposed in the diagnostic
-# bundle so users / upstream issue readers can see whether Strategy 2c
-# could have helped.
-_LIBEGL_NVIDIA_GLOBS = (
-    "/usr/lib/x86_64-linux-gnu/libEGL_nvidia.so*",
-    "/usr/lib/aarch64-linux-gnu/libEGL_nvidia.so*",
-    "/usr/lib/libEGL_nvidia.so*",
-    "/usr/lib64/libEGL_nvidia.so*",
-)
-
-# Standard locations the GLVND libEGL dispatcher searches for vendor
-# configs.  nvidia-container-toolkit injects its NVIDIA config at
-# /usr/share/glvnd/egl_vendor.d/10_nvidia.json when the ``graphics``
-# capability is set; some setups instead drop it under /etc/glvnd.  Both
-# are checked so the diagnostic bundle can show whether the file is
-# present before Strategy 2c synthesises a replacement.
-_NVIDIA_EGL_VENDOR_JSON_SEARCH_PATHS = (
-    "/usr/share/glvnd/egl_vendor.d/10_nvidia.json",
-    "/etc/glvnd/egl_vendor.d/10_nvidia.json",
 )
 
 _VENDOR_LABELS = {"INTEL": "Intel", "AMD": "AMD"}
@@ -171,18 +138,10 @@ class VulkanCheck:
 
 
 def diagnose_nvidia_environment() -> dict[str, Any]:
-    """Gather facts about the container's Vulkan configuration.
+    """Gather facts about the container's NVIDIA Vulkan setup.
 
-    Used by the web page to dispatch the pure-NVIDIA warning
-    branch into one of six sub-cases (WSL2 / A1 / A1b / A2 / A3 / A4) naming the
-    specific misconfiguration rather than a generic "upstream packaging
-    issue" — and by the ``GET /api/system/vulkan/debug`` endpoint to
-    produce a plain-text diagnostic bundle users can paste into GitHub
-    issues.
-
-    All facts are derived from ``os.environ`` and the filesystem, so
-    this is safe to call from any thread and does not perform any
-    expensive subprocess work.
+    :func:`nvidia_cause` names the problem from them, and ``GET /api/system/vulkan/debug`` puts them in the
+    diagnostic bundle. Only the environment and the filesystem are read, so it is cheap and safe from any thread.
 
     Returns:
         dict with the following keys:
@@ -191,12 +150,13 @@ def diagnose_nvidia_environment() -> dict[str, Any]:
           ``NVIDIA_DRIVER_CAPABILITIES`` env var, or None if unset.
         - ``nvidia_capabilities_has_graphics`` (bool) — True if the
           capability string contains ``graphics`` (or is ``all``).
-        - ``nvidia_icd_json_path`` (str or None) — the first path in
-          :data:`_NVIDIA_ICD_JSON_SEARCH_PATHS` where
-          ``nvidia_icd.json`` exists, or None.
+        - ``nvidia_icd_json_path`` (str or None) — where ``nvidia_icd.json``
+          is, or None.
         - ``libnvidia_glvkspirv_found`` (bool) — True if a
           ``libnvidia-glvkspirv.so*`` file is present in any of the
           standard library paths.
+        - ``libegl_nvidia_found`` (bool) — True if ``libEGL_nvidia.so*`` is present.
+        - ``nvidia_egl_vendor_json_path`` (str or None) — where NVIDIA's GLVND EGL vendor file is, or None.
         - ``nvidia_drm_loaded`` (bool) — True if ``/proc/driver/nvidia``
           exists, meaning the host's NVIDIA kernel module is loaded and
           exposed to the container.
@@ -204,37 +164,9 @@ def diagnose_nvidia_environment() -> dict[str, Any]:
           where NVIDIA has no Linux Vulkan driver at all.
         - ``nvidia_driver_version`` (str or None) — parsed from
           ``/proc/driver/nvidia/version`` if available. Surfaced in the
-          debug bundle and in the Case A2 warning that blames a specific
-          driver version range.
+          debug bundle.
     """
-    caps = os.environ.get("NVIDIA_DRIVER_CAPABILITIES")
-    caps_lower = (caps or "").lower()
-    caps_has_graphics = "graphics" in caps_lower or caps_lower == "all"
-
-    nvidia_icd_json_path: str | None = None
-    for path in _NVIDIA_ICD_JSON_SEARCH_PATHS:
-        if os.path.exists(path):
-            nvidia_icd_json_path = path
-            break
-
-    libnvidia_glvkspirv_found = False
-    for pattern in _LIBNVIDIA_GLVKSPIRV_GLOBS:
-        if glob.glob(pattern):
-            libnvidia_glvkspirv_found = True
-            break
-
-    libegl_nvidia_found = False
-    for pattern in _LIBEGL_NVIDIA_GLOBS:
-        if glob.glob(pattern):
-            libegl_nvidia_found = True
-            break
-
-    nvidia_egl_vendor_json_path: str | None = None
-    for path in _NVIDIA_EGL_VENDOR_JSON_SEARCH_PATHS:
-        if os.path.exists(path):
-            nvidia_egl_vendor_json_path = path
-            break
-
+    libnvidia_glvkspirv_found = any(glob.glob(pattern) for pattern in _LIBNVIDIA_GLVKSPIRV_GLOBS)
     nvidia_drm_loaded = os.path.exists("/proc/driver/nvidia")
     nvidia_driver_version: str | None = None
     version_path = "/proc/driver/nvidia/version"
@@ -257,12 +189,12 @@ def diagnose_nvidia_environment() -> dict[str, Any]:
             logger.debug("Could not read {}: {}", version_path, exc)
 
     return {
-        "nvidia_capabilities": caps,
-        "nvidia_capabilities_has_graphics": caps_has_graphics,
-        "nvidia_icd_json_path": nvidia_icd_json_path,
+        "nvidia_capabilities": os.environ.get("NVIDIA_DRIVER_CAPABILITIES"),
+        "nvidia_capabilities_has_graphics": vulkan_probe.nvidia_graphics_requested(),
+        "nvidia_icd_json_path": vulkan_probe._find_nvidia_icd_json(),
         "libnvidia_glvkspirv_found": libnvidia_glvkspirv_found,
-        "libegl_nvidia_found": libegl_nvidia_found,
-        "nvidia_egl_vendor_json_path": nvidia_egl_vendor_json_path,
+        "libegl_nvidia_found": vulkan_probe._find_libegl_nvidia() is not None,
+        "nvidia_egl_vendor_json_path": vulkan_probe._find_nvidia_egl_vendor_json(),
         "nvidia_drm_loaded": nvidia_drm_loaded,
         "nvidia_driver_version": nvidia_driver_version,
         "wsl2": _is_wsl2(),
@@ -517,7 +449,8 @@ def check_gpus(
         gpus: The detected GPUs (``type``, ``name``, ``device``, ``status``).
         probe: The cached Vulkan probe result.
         ffmpeg_has_vulkan: Whether this FFmpeg build has Vulkan at all.
-        nvidia_diag: Reads the container facts :func:`nvidia_cause` needs; called only when an NVIDIA GPU needs it.
+        nvidia_diag: Reads the container facts :func:`nvidia_cause` needs (:func:`diagnose_nvidia_environment` when
+            not given); called only when an NVIDIA GPU needs it.
         debug_buffer: The loader's debug capture, for its own failing line.
 
     Returns:
@@ -536,7 +469,7 @@ def check_gpus(
     checks: list[VulkanCheck | None] = []
     for gpu in gpus:
         vendor = gpu.get("type")
-        if vendor not in ("NVIDIA", "INTEL", "AMD"):
+        if vendor not in WEBGPU_VENDORS:
             checks.append(None)
         elif not ffmpeg_has_vulkan:
             checks.append(
@@ -550,7 +483,7 @@ def check_gpus(
                 )
             )
         elif vendor == "NVIDIA":
-            cause = nvidia_cause(nvidia_diag()) if nvidia_diag else "nvidia_loader_rejected"
+            cause = nvidia_cause((nvidia_diag or diagnose_nvidia_environment)())
             title, why, fix = _NVIDIA_CHECKS[cause]
             checks.append(_unless_unfinished(VulkanCheck(False, cause, title, why, fix, {}), probe))
         else:
@@ -618,11 +551,10 @@ def get_vulkan_checks(
 
 def startup_warning(gpu: dict[str, Any], check: VulkanCheck) -> str:
     """The one-line startup WARNING for a GPU that can't use Vulkan."""
-    from ..markers.credits.textdet_helper import _WEBGPU_VENDORS
     from .ffmpeg_capabilities import dv5_uses_cuda
 
     credits_clause = (
-        "credits text is read on the CPU (just as accurate, slower) and " if gpu.get("type") in _WEBGPU_VENDORS else ""
+        "credits text is read on the CPU (just as accurate, slower) and " if gpu.get("type") in WEBGPU_VENDORS else ""
     )
     dv5_clause = (
         "Dolby Vision Profile 5 is tone-mapped with CUDA, without a Vulkan retry if that fails for a file"
@@ -642,11 +574,11 @@ def log_vulkan_warnings(gpus: list[dict[str, Any]], nvidia_diag: Callable[[], di
 
     try:
         log_nvidia_dv5_path(gpus)
-    except Exception as exc:  # noqa: BLE001 - a log line must never stop startup
+    except Exception as exc:  # A log line must never stop startup.
         logger.debug("Couldn't check which Dolby Vision path NVIDIA takes: {}", exc)
     try:
         for gpu, check in zip(gpus, get_vulkan_checks(gpus, nvidia_diag), strict=True):
             if check is not None and not check.ok and check.cause != "check_unfinished":
                 logger.warning(startup_warning(gpu, check))
-    except Exception as exc:  # noqa: BLE001 - a log line must never stop startup
+    except Exception as exc:  # A log line must never stop startup.
         logger.debug("Couldn't check why Vulkan is unavailable: {}", exc)

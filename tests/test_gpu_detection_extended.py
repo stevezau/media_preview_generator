@@ -6,7 +6,9 @@ and device enumeration using extensive mocking.
 """
 
 import json
+import logging
 import subprocess
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -21,37 +23,53 @@ from media_preview_generator.gpu import (
     _probe_vaapi_driver,
     _test_acceleration_method,
     _test_hwaccel_functionality,
+    detect,
     detect_all_gpus,
-    format_gpu_info,
+    enumeration,
+    ffmpeg_capabilities,
     get_gpu_name,
+    get_vulkan_device_info,
+    pci,
 )
+from tests.vulkan_diag import nvidia_diagnosis
+
+NODE = "/dev/dri/renderD128"
+
+
+@pytest.fixture(autouse=True)
+def _no_host_commands(monkeypatch):
+    """Fail a test that would run this machine's FFmpeg, nvidia-smi, vainfo or lspci.
+
+    Most of the helpers catch every exception, so raising alone would pass unnoticed: the call is recorded and fails
+    the test when it ends.
+    """
+    unmocked = []
+
+    def refuse(cmd, *_args, **_kwargs):
+        unmocked.append(cmd)
+        raise FileNotFoundError(cmd[0])
+
+    monkeypatch.setattr(subprocess, "run", refuse)
+    monkeypatch.setattr(detect, "_log_system_info", lambda: None)
+    monkeypatch.setattr(detect, "_format_driver_label", lambda render_device, driver: f"driver: {driver}")
+    yield
+    assert not unmocked, f"commands run on this machine: {unmocked}"
+
+
+@pytest.fixture
+def vaapi_only_ffmpeg(monkeypatch):
+    """An FFmpeg with VAAPI and no CUDA, so nvidia-smi isn't asked."""
+    monkeypatch.setattr(ffmpeg_capabilities, "_get_ffmpeg_hwaccels", lambda: ["vaapi"])
+
+
+def _warnings(caplog):
+    return [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
 
 
 class TestDetectAllGPUs:
     """Test comprehensive GPU detection."""
 
-    @patch("media_preview_generator.gpu.detect._enumerate_nvidia_gpus_via_smi")
-    @patch("media_preview_generator.gpu.detect._test_hwaccel_functionality")
-    @patch("media_preview_generator.gpu.detect._is_hwaccel_available")
-    @patch("media_preview_generator.gpu.detect._get_gpu_devices")
-    @patch("platform.system", return_value="Linux")
-    def test_detect_all_gpus_nvidia(self, mock_platform, mock_devices, mock_avail, mock_hwtest, mock_enum):
-        """Test NVIDIA CUDA GPU detection via the primary nvidia-smi path."""
-        mock_avail.side_effect = lambda h: h == "cuda"
-        mock_enum.return_value = [
-            {"index": "0", "name": "NVIDIA GeForce RTX 3080", "uuid": "GPU-abc"},
-        ]
-        mock_hwtest.return_value = True
-        mock_devices.return_value = []
-
-        gpus = detect_all_gpus()
-
-        nvidia_gpus = [g for g in gpus if g[0] == "NVIDIA"]
-        assert len(nvidia_gpus) == 1
-        assert nvidia_gpus[0][1] == "cuda:0"
-        assert "RTX 3080" in nvidia_gpus[0][2]["name"]
-        assert nvidia_gpus[0][2]["acceleration"] == "CUDA"
-
+    @pytest.mark.usefixtures("vaapi_only_ffmpeg")
     @patch("media_preview_generator.gpu.detect._test_acceleration_method")
     @patch("media_preview_generator.gpu.detect._get_gpu_devices")
     @patch("media_preview_generator.gpu.detect.get_gpu_name")
@@ -70,6 +88,7 @@ class TestDetectAllGPUs:
         assert "/dev/dri/renderD128" in amd_gpus[0][1]
         assert amd_gpus[0][2]["acceleration"] == "VAAPI"
 
+    @pytest.mark.usefixtures("vaapi_only_ffmpeg")
     @patch("media_preview_generator.gpu.detect._test_acceleration_method")
     @patch("media_preview_generator.gpu.detect._get_gpu_devices")
     @patch("media_preview_generator.gpu.detect.get_gpu_name")
@@ -88,27 +107,16 @@ class TestDetectAllGPUs:
         assert intel_gpus[0][1] == "/dev/dri/renderD128"
         assert intel_gpus[0][2]["acceleration"] == "VAAPI"
 
-    @patch("media_preview_generator.gpu.detect._get_gpu_devices")
-    def test_detect_all_gpus_none(self, mock_devices):
-        """Test when no GPUs are detected."""
-        mock_devices.return_value = []
-        # Ensure platform-specific paths (macOS) are not taken in this test
-        with (
-            patch("media_preview_generator.gpu.detect.is_macos", return_value=False),
-            patch("media_preview_generator.gpu.detect.is_windows", return_value=False),
-            patch(
-                "media_preview_generator.gpu.ffmpeg_capabilities._get_ffmpeg_hwaccels",
-                return_value=[],
-            ),
-            patch(
-                "media_preview_generator.gpu.detect._detect_nvidia_via_nvidia_smi",
-                return_value="",
-            ),
-        ):
-            gpus = detect_all_gpus()
+    def test_no_gpu_and_no_cuda_in_ffmpeg_lists_nothing_and_never_asks_nvidia_smi(self, monkeypatch):
+        smi = MagicMock(return_value=[{"index": "0", "name": "RTX 3080", "uuid": ""}])
+        monkeypatch.setattr(detect, "_enumerate_nvidia_gpus_via_smi", smi)
+        monkeypatch.setattr(detect, "_get_gpu_devices", lambda: [])
+        monkeypatch.setattr(detect, "_scan_dev_dri_render_devices", lambda: [])
+        monkeypatch.setattr(detect.platform, "system", lambda: "Linux")
+        monkeypatch.setattr(ffmpeg_capabilities, "_get_ffmpeg_hwaccels", lambda: [])
 
-        # Should return empty list
-        assert gpus == []
+        assert detect_all_gpus() == []
+        smi.assert_not_called()
 
 
 class TestNvidiaDeviceWithoutDriver:
@@ -123,29 +131,21 @@ class TestNvidiaDeviceWithoutDriver:
         ],
     )
     def test_warns_to_add_the_nvidia_runtime_only_when_the_device_is_there_without_the_driver(
-        self, control_node, smi, warns, tmp_path, monkeypatch
+        self, control_node, smi, warns, tmp_path, monkeypatch, loguru_caplog
     ):
-        from loguru import logger
-
-        from media_preview_generator.gpu import detect
-
         nvidiactl = tmp_path / "nvidiactl"
         if control_node:
             nvidiactl.touch()
         monkeypatch.setattr(detect, "_NVIDIA_CONTROL_NODE", str(nvidiactl))
         monkeypatch.setattr(detect.shutil, "which", lambda name: smi if name == "nvidia-smi" else None)
-        messages = []
-        sink_id = logger.add(lambda msg: messages.append(str(msg)), level="WARNING", format="{message}")
-        try:
-            with (
-                patch.object(detect, "_is_hwaccel_available", return_value=False),
-                patch.object(detect, "_get_gpu_devices", return_value=[]),
-                patch.object(detect, "_scan_dev_dri_render_devices", return_value=[]),
-            ):
-                assert detect._detect_linux_gpus() == []
-        finally:
-            logger.remove(sink_id)
+        with (
+            patch.object(detect, "_is_hwaccel_available", return_value=False),
+            patch.object(detect, "_get_gpu_devices", return_value=[]),
+            patch.object(detect, "_scan_dev_dri_render_devices", return_value=[]),
+        ):
+            assert detect._detect_linux_gpus() == []
 
+        messages = _warnings(loguru_caplog)
         hits = [m for m in messages if "passed into this container" in m]
         assert len(hits) == (1 if warns else 0), messages
         if warns:
@@ -218,31 +218,17 @@ class TestHwaccelFunctionality:
         assert "-hwaccel" in cmd and cmd[cmd.index("-hwaccel") + 1] == "cuda"
 
     @patch("subprocess.run")
-    def test_test_hwaccel_functionality_cuda_devnull_error(self, mock_run):
-        """Test CUDA failure with /dev/null error (container without nvidia runtime)."""
+    def test_cuda_dev_null_error_points_at_the_nvidia_container_toolkit(self, mock_run, loguru_caplog):
+        """A container without the NVIDIA runtime fails with "Operation not permitted" on /dev/null."""
         mock_run.return_value = MagicMock(
             returncode=255,
             stderr=b"Error opening output file /dev/null.\nError opening output files: Operation not permitted",
         )
 
-        result = _test_hwaccel_functionality("cuda")
-        assert result is False
+        assert _test_hwaccel_functionality("cuda") is False
 
-        cmd = mock_run.call_args.args[0]
-        assert cmd[0].endswith("ffmpeg")
-        assert "-hwaccel" in cmd and cmd[cmd.index("-hwaccel") + 1] == "cuda"
-
-    @patch("subprocess.run")
-    def test_test_hwaccel_functionality_cuda_init_error(self, mock_run):
-        """Test CUDA initialization failure."""
-        mock_run.return_value = MagicMock(returncode=255, stderr=b"cuda_check_ret failed\nCUDA initialization failed")
-
-        result = _test_hwaccel_functionality("cuda")
-        assert result is False
-
-        cmd = mock_run.call_args.args[0]
-        assert cmd[0].endswith("ffmpeg")
-        assert "-hwaccel" in cmd and cmd[cmd.index("-hwaccel") + 1] == "cuda"
+        (advice,) = [m for m in _warnings(loguru_caplog) if "NVIDIA Container Toolkit" in m]
+        assert detect.NVIDIA_DRIVER_MISSING_FIX in advice
 
     @patch("os.access")
     @patch("os.path.exists")
@@ -269,59 +255,80 @@ class TestHwaccelFunctionality:
             f"-vaapi_device must be followed by the device path; got {cmd[cmd.index('-vaapi_device') + 1]!r}"
         )
 
-    @patch("os.access")
-    @patch("os.path.exists")
-    def test_test_hwaccel_functionality_vaapi_device_not_found(self, mock_exists, mock_access):
-        """Test VAAPI when device doesn't exist (should fail silently)."""
-        mock_exists.return_value = False  # Device doesn't exist
+    @patch("subprocess.run", return_value=MagicMock(returncode=0))
+    def test_a_missing_vaapi_device_is_not_tried_and_not_warned_about(self, mock_run, loguru_caplog):
+        """A missing node is expected (another vendor's GPU), unlike a node the app may not open."""
+        real_exists = detect.os.path.exists
 
-        result = _test_hwaccel_functionality("vaapi", "/dev/dri/renderD128")
-        assert result is False
+        with patch("os.path.exists", side_effect=lambda path: path != NODE and real_exists(path)):
+            assert _test_hwaccel_functionality("vaapi", NODE) is False
 
-    @patch("os.getgroups", create=True)
-    @patch("os.getuid", create=True)
-    @patch("os.access")
-    @patch("os.path.exists")
-    def test_test_hwaccel_functionality_vaapi_permission_denied(self, mock_exists, mock_access, mock_uid, mock_groups):
-        """Test VAAPI when device exists but permission denied."""
-        mock_exists.return_value = True  # Device exists
-        mock_access.return_value = False  # But not accessible
-        mock_uid.return_value = 1000
-        mock_groups.return_value = [1000]
+        mock_run.assert_not_called()
+        assert _warnings(loguru_caplog) == []
 
-        result = _test_hwaccel_functionality("vaapi", "/dev/dri/renderD128")
-        assert result is False
+    @pytest.mark.parametrize(
+        ("groups", "says"),
+        [
+            pytest.param([1000], "Device is owned by group 105", id="not-in-the-group"),
+            pytest.param(
+                [105], "permission denied even though the container is in the device's group (105)", id="in-it"
+            ),
+        ],
+    )
+    def test_a_vaapi_device_the_app_may_not_open_is_not_tried_and_names_its_group(
+        self, groups, says, monkeypatch, loguru_caplog
+    ):
+        mock_run = MagicMock(return_value=MagicMock(returncode=0))
+        real_stat, real_exists = detect.os.stat, detect.os.path.exists
+        node_stat = SimpleNamespace(st_gid=105, st_uid=0, st_mode=0o020660)
+        monkeypatch.setattr(subprocess, "run", mock_run)
+        monkeypatch.setattr(detect.os.path, "exists", lambda path: path == NODE or real_exists(path))
+        monkeypatch.setattr(detect.os, "access", lambda *_: False)
+        monkeypatch.setattr(
+            detect.os, "stat", lambda path, **kwargs: node_stat if path == NODE else real_stat(path, **kwargs)
+        )
+        monkeypatch.setattr(detect.os, "getgroups", lambda: groups, raising=False)
+        monkeypatch.setattr(detect.os, "getuid", lambda: 1000, raising=False)
 
-    @patch("os.access")
-    @patch("os.path.exists")
+        assert _test_hwaccel_functionality("vaapi", NODE) is False
+
+        mock_run.assert_not_called()
+        (warning,) = _warnings(loguru_caplog)
+        assert says in warning
+        assert NODE in warning
+
+    @patch("os.access", return_value=True)
+    @patch("os.path.exists", return_value=True)
     @patch("subprocess.run")
-    def test_test_hwaccel_functionality_vaapi_stderr_error(self, mock_run, mock_exists, mock_access):
-        """Test VAAPI failure with stderr containing permission denied."""
-        mock_exists.return_value = True
-        mock_access.return_value = True
+    def test_vaapi_permission_denied_from_ffmpeg_adds_the_device_advice(
+        self, mock_run, _exists, _access, loguru_caplog
+    ):
         mock_run.return_value = MagicMock(
             returncode=1,
-            stderr=b"Failed to initialize VAAPI connection\nvaapi: permission denied",
+            stderr=b"Failed to initialize VAAPI connection\n\nvaapi: permission denied",
         )
 
-        result = _test_hwaccel_functionality("vaapi", "/dev/dri/renderD128")
-        assert result is False
+        assert _test_hwaccel_functionality("vaapi", NODE) is False
 
-        cmd = mock_run.call_args.args[0]
-        assert cmd[0].endswith("ffmpeg")
-        assert "-hwaccel" in cmd and cmd[cmd.index("-hwaccel") + 1] == "vaapi"
-        assert "-vaapi_device" in cmd
-        assert cmd[cmd.index("-vaapi_device") + 1] == "/dev/dri/renderD128"
+        warnings = _warnings(loguru_caplog)
+        # FFmpeg's own lines, blank ones left out.
+        assert [w.strip() for w in warnings[1:3]] == [
+            "Failed to initialize VAAPI connection",
+            "vaapi: permission denied",
+        ]
+        assert "--device /dev/dri:/dev/dri" in warnings[3]
 
+    @patch("os.access", return_value=True)
+    @patch("os.path.exists", return_value=True)
     @patch("subprocess.run")
-    def test_test_hwaccel_functionality_timeout(self, mock_run):
-        """Test timeout handling."""
-        from subprocess import TimeoutExpired
+    def test_a_hung_vaapi_test_names_the_device_and_the_vainfo_command(self, mock_run, _exists, _access, loguru_caplog):
+        mock_run.side_effect = subprocess.TimeoutExpired("ffmpeg", 20)
 
-        mock_run.side_effect = TimeoutExpired("ffmpeg", 10)
+        assert _test_hwaccel_functionality("vaapi", NODE) is False
 
-        result = _test_hwaccel_functionality("cuda")
-        assert result is False
+        warnings = _warnings(loguru_caplog)
+        assert f"timed out after 20s on {NODE}" in warnings[0]
+        assert f"vainfo --display drm --device {NODE}" in warnings[-1]
 
     @patch("subprocess.run")
     def test_test_hwaccel_functionality_d3d11va_error(self, mock_run):
@@ -347,84 +354,47 @@ class TestHwaccelFunctionality:
         result = _test_hwaccel_functionality("cuda")
         assert result is True
 
-    @patch("subprocess.run")
-    def test_test_hwaccel_functionality_exception(self, mock_run):
-        """Test exception handling during test."""
-        mock_run.side_effect = RuntimeError("Unexpected error")
-
-        result = _test_hwaccel_functionality("cuda")
-        assert result is False
-
-    @patch("subprocess.run")
-    def test_test_hwaccel_functionality_empty_stderr(self, mock_run):
-        """Test failure with no stderr output."""
-        mock_run.return_value = MagicMock(returncode=1, stderr=b"")
-
-        result = _test_hwaccel_functionality("cuda")
-        assert result is False
-
-    @patch("subprocess.run")
-    def test_test_hwaccel_functionality_stderr_with_empty_lines(self, mock_run):
-        """Test stderr parsing with empty lines."""
-        mock_run.return_value = MagicMock(returncode=1, stderr=b"\n\nError occurred\n\n")
-
-        result = _test_hwaccel_functionality("cuda")
-        assert result is False
-
-    @patch("os.access")
-    @patch("os.path.exists")
-    @patch("subprocess.run")
-    def test_test_hwaccel_functionality_vaapi_generic_error(self, mock_run, mock_exists, mock_access):
-        """Test VAAPI failure without permission denied in stderr."""
-        mock_exists.return_value = True
-        mock_access.return_value = True
-        mock_run.return_value = MagicMock(returncode=1, stderr=b"Failed to initialize VAAPI\nDevice error occurred")
-
-        result = _test_hwaccel_functionality("vaapi", "/dev/dri/renderD128")
-        assert result is False
-
-        cmd = mock_run.call_args.args[0]
-        assert cmd[0].endswith("ffmpeg")
-        assert "-hwaccel" in cmd and cmd[cmd.index("-hwaccel") + 1] == "vaapi"
-        assert "-vaapi_device" in cmd
-        assert cmd[cmd.index("-vaapi_device") + 1] == "/dev/dri/renderD128"
-
 
 class TestGetGPUDevices:
     """Test GPU device enumeration."""
 
-    @patch("media_preview_generator.gpu.detect.os.path.islink")
-    @patch("media_preview_generator.gpu.detect.os.readlink")
-    @patch("media_preview_generator.gpu.detect.os.listdir")
-    @patch("media_preview_generator.gpu.detect.os.path.exists")
-    @patch("media_preview_generator.gpu.detect.os.path.realpath")
-    def test_get_gpu_devices(self, mock_realpath, mock_exists, mock_listdir, mock_readlink, mock_islink):
-        """Enumerating /sys/class/drm should yield (card, render_path, driver) tuples
-        for every card with a matching renderD* sibling — and skip connector
-        children like card0-HDMI-A-1."""
-        mock_exists.return_value = True
-        mock_listdir.return_value = [
-            "card0",
-            "card0-HDMI-A-1",  # connector child — must NOT enumerate
-            "renderD128",
-            "card1",
-            "renderD129",
-        ]
-        mock_islink.return_value = True
-        mock_readlink.return_value = "amdgpu"
-        mock_realpath.side_effect = lambda x: "/sys/devices/pci0000:00/0000:00:01.0"
-        with patch("media_preview_generator.gpu.detect.platform.system", return_value="Linux"):
-            devices = _get_gpu_devices()
+    @pytest.mark.parametrize(
+        ("nodes", "mounted", "expected"),
+        [
+            pytest.param(
+                {"card0": "renderD129", "card1": "renderD128"},
+                {"/dev/dri/renderD128", "/dev/dri/renderD129"},
+                [("card0", "/dev/dri/renderD129"), ("card1", "/dev/dri/renderD128")],
+                id="each-card-gets-its-own-node",
+            ),
+            pytest.param(
+                {"card0": "renderD129", "card1": "renderD128"},
+                {"/dev/dri/renderD128"},
+                [("card1", "/dev/dri/renderD128")],
+                id="node-not-mounted-in-the-container",
+            ),
+            pytest.param(
+                {"card0": None, "card1": "renderD128"},
+                {"/dev/dri/renderD128"},
+                [("card1", "/dev/dri/renderD128")],
+                id="card-without-a-render-node",
+            ),
+        ],
+    )
+    def test_get_gpu_devices(self, monkeypatch, nodes, mounted, expected):
+        """Cards are matched to the render node on the same device; connector entries are not cards."""
+        sysfs = "/sys/class/drm"
+        devices = {f"{sysfs}/{card}/device": f"/sys/devices/{card}" for card in nodes}
+        devices |= {f"{sysfs}/{node}/device": f"/sys/devices/{card}" for card, node in nodes.items() if node}
+        entries = ["card0-HDMI-A-1", *nodes, *sorted(node for node in nodes.values() if node)]
+        monkeypatch.setattr(enumeration.platform, "system", lambda: "Linux")
+        monkeypatch.setattr(enumeration.os.path, "exists", lambda path: path == sysfs or path in mounted)
+        monkeypatch.setattr(enumeration.os, "listdir", lambda path: entries)
+        monkeypatch.setattr(enumeration.os.path, "realpath", lambda path: devices[path])
+        monkeypatch.setattr(enumeration.os.path, "islink", lambda path: True)
+        monkeypatch.setattr(enumeration.os, "readlink", lambda path: "../../../bus/pci/drivers/amdgpu")
 
-        # Two cards (card0, card1) → two device tuples; connector child dropped.
-        assert len(devices) == 2
-        cards = sorted(d[0] for d in devices)
-        assert cards == ["card0", "card1"]
-        # Render-node paths must be the canonical /dev/dri/renderD* form,
-        # not raw sysfs paths.
-        for _card, render_path, driver in devices:
-            assert render_path.startswith("/dev/dri/renderD")
-            assert driver == "amdgpu"
+        assert _get_gpu_devices() == [(card, node, "amdgpu") for card, node in expected]
 
     @patch("media_preview_generator.gpu.detect.os.path.exists")
     def test_get_gpu_devices_no_drm(self, mock_exists):
@@ -466,8 +436,9 @@ class TestGetGPUName:
         assert "Windows" in name
         assert "GPU" in name
 
+    @patch("media_preview_generator.gpu.enumeration.drm_pci_bus_id", return_value="0000:00:02.0")
     @patch("subprocess.run")
-    def test_get_gpu_name_intel_vaapi(self, mock_run):
+    def test_get_gpu_name_intel_vaapi(self, mock_run, _mock_address):
         """Test getting Intel GPU name for VAAPI."""
         mock_run.return_value = MagicMock(
             returncode=0,
@@ -476,10 +447,11 @@ class TestGetGPUName:
 
         name = get_gpu_name("INTEL", "/dev/dri/renderD128")
 
-        assert "Intel" in name or "UHD" in name
+        assert name == "Intel Corporation UHD Graphics 770"
 
+    @patch("media_preview_generator.gpu.enumeration.drm_pci_bus_id", return_value="0000:01:00.0")
     @patch("subprocess.run")
-    def test_get_gpu_name_amd_vaapi(self, mock_run):
+    def test_get_gpu_name_amd_vaapi(self, mock_run, _mock_address):
         """Test getting AMD GPU name from lspci."""
         mock_run.return_value = MagicMock(
             returncode=0,
@@ -488,59 +460,42 @@ class TestGetGPUName:
 
         name = get_gpu_name("AMD", "/dev/dri/renderD128")
 
-        assert "AMD" in name or "Radeon" in name
+        assert name == "Advanced Micro Devices [AMD/ATI] Navi 21 [Radeon RX 6800/6800 XT]"
 
-    @patch("media_preview_generator.gpu.detect.os.sep", "/")
-    @patch(
-        "media_preview_generator.gpu.detect.os.path.join",
-        side_effect=__import__("posixpath").join,
+    @pytest.mark.parametrize("bus", ["06", "0a", "c1"])
+    @pytest.mark.parametrize("vendor", ["AMD", "INTEL"])
+    def test_names_the_gpu_itself_not_the_bridge_above_it(self, tmp_path, monkeypatch, vendor, bus):
+        address = f"0000:{bus}:00.0"
+        device = tmp_path / "devices" / "pci0000:00" / "0000:00:01.1" / address
+        device.mkdir(parents=True)
+        node = tmp_path / "drm" / "renderD128"
+        node.mkdir(parents=True)
+        (node / "device").symlink_to(device)
+        monkeypatch.setattr(pci, "SYSFS_DRM", str(tmp_path / "drm"))
+        names = {address: "The card's own name", "0000:00:01.1": "GPP Bridge"}
+
+        def lspci(cmd, **_):
+            assert cmd[:2] == ["lspci", "-s"]
+            return MagicMock(returncode=0, stdout=f"{cmd[2][5:]} VGA compatible controller: {names[cmd[2]]}\n")
+
+        monkeypatch.setattr(enumeration.subprocess, "run", lspci)
+
+        assert get_gpu_name(vendor, "/dev/dri/renderD128") == "The card's own name"
+
+    @pytest.mark.parametrize(
+        ("vendor", "expected"),
+        [("AMD", "Advanced Micro Devices, Inc. [AMD/ATI] Navi 31"), ("INTEL", "Intel Corporation DG2 [Arc A380]")],
     )
-    @patch(
-        "media_preview_generator.gpu.detect.os.path.basename",
-        side_effect=__import__("posixpath").basename,
-    )
-    @patch("media_preview_generator.gpu.detect.os.path.exists")
-    @patch("media_preview_generator.gpu.detect.os.path.realpath")
-    @patch("subprocess.run")
-    def test_get_gpu_name_multi_gpu_distinct_per_render_node(
-        self, mock_run, mock_realpath, mock_exists, mock_basename, mock_join
-    ):
-        """Test that multiple /dev/dri/renderD* nodes can resolve to distinct GPU names."""
-        # Pretend sysfs paths exist for both devices
-        mock_exists.return_value = True
+    def test_without_an_address_the_first_display_device_of_the_vendor_names_it(self, monkeypatch, vendor, expected):
+        listing = (
+            "0000:00:00.0 Host bridge: Advanced Micro Devices, Inc. [AMD] Root Complex\n"
+            "0000:00:02.0 Display controller: Intel Corporation DG2 [Arc A380]\n"
+            "0000:c1:00.0 3D controller: Advanced Micro Devices, Inc. [AMD/ATI] Navi 31\n"
+        )
+        monkeypatch.setattr(enumeration.subprocess, "run", lambda *a, **k: MagicMock(returncode=0, stdout=listing))
+        monkeypatch.setattr(enumeration, "drm_pci_bus_id", lambda node: None)
 
-        def realpath_side_effect(path: str) -> str:
-            # Return distinct PCI device paths based on the queried render node
-            if "renderD128" in path:
-                return "/sys/devices/pci0000:00/0000:00:02.0"
-            if "renderD129" in path:
-                return "/sys/devices/pci0000:00/0000:06:00.0"
-            return "/sys/devices/pci0000:00/0000:00:00.0"
-
-        mock_realpath.side_effect = realpath_side_effect
-
-        def run_side_effect(cmd, capture_output=True, text=True, timeout=5, **kwargs):
-            # Our implementation queries lspci -s <pci_address>
-            if cmd[:3] == ["lspci", "-s", "0000:00:02.0"]:
-                return MagicMock(
-                    returncode=0,
-                    stdout="00:02.0 Display controller: Intel Corporation TigerLake-LP GT2 [Iris Xe Graphics] (rev 01)\n",
-                )
-            if cmd[:3] == ["lspci", "-s", "0000:06:00.0"]:
-                return MagicMock(
-                    returncode=0,
-                    stdout="06:00.0 VGA compatible controller: Intel Corporation DG2 [Arc A380] (rev 05)\n",
-                )
-            return MagicMock(returncode=1, stdout="")
-
-        mock_run.side_effect = run_side_effect
-
-        name_0 = get_gpu_name("INTEL", "/dev/dri/renderD128")
-        name_1 = get_gpu_name("INTEL", "/dev/dri/renderD129")
-
-        assert name_0 != name_1
-        assert "Iris Xe" in name_0 or "TigerLake" in name_0
-        assert "Arc" in name_1 or "A380" in name_1
+        assert get_gpu_name(vendor, "/dev/dri/renderD128") == expected
 
 
 class TestGetFFmpegHwaccels:
@@ -683,19 +638,7 @@ class TestLspciGPUDetection:
             ({"return_value": MagicMock(returncode=0, stdout="00:02.0 Display controller: ARM Mali GPU")}, "ARM"),
             ({"return_value": MagicMock(returncode=1)}, "UNKNOWN"),
             ({"return_value": MagicMock(returncode=0, stdout="")}, "UNKNOWN"),
-            (
-                {"return_value": MagicMock(returncode=1, stderr="pcilib: Cannot open /proc/bus/pci", stdout="")},
-                "UNKNOWN",
-            ),
             ({"return_value": MagicMock(returncode=0, stdout="00:1f.3 Audio device: Intel Corporation")}, "UNKNOWN"),
-            (
-                {
-                    "return_value": MagicMock(
-                        returncode=0, stdout="00:1f.3 Audio device: Sound Corp\n00:00.0 Host bridge: Foo\n"
-                    )
-                },
-                "UNKNOWN",
-            ),
             (
                 {
                     "return_value": MagicMock(
@@ -715,9 +658,7 @@ class TestLspciGPUDetection:
             "arm",
             "command_failure",
             "empty_output",
-            "failure_with_stderr",
             "audio_device_only",
-            "no_vga_devices",
             "unrecognized_vendor",
             "lspci_not_installed",
             "timeout",
@@ -739,7 +680,7 @@ class TestLogSystemInfo:
     @patch("media_preview_generator.gpu.enumeration.platform.python_version")
     @patch("media_preview_generator.gpu.enumeration.platform.platform")
     @patch("media_preview_generator.gpu.enumeration.logger")
-    def test_log_system_info(self, mock_logger, mock_platform, mock_python_version):
+    def test_log_system_info(self, mock_logger, mock_platform, mock_python_version, monkeypatch):
         """_log_system_info must funnel the mocked platform.platform() and
         platform.python_version() values into actual debug calls — not just
         emit literal labels from a format string.
@@ -752,6 +693,10 @@ class TestLogSystemInfo:
         any mocked value flowed through.
         """
         from media_preview_generator.gpu import _log_system_info
+
+        monkeypatch.setattr(ffmpeg_capabilities, "_check_ffmpeg_version", lambda: True)
+        monkeypatch.setattr(ffmpeg_capabilities, "_get_ffmpeg_hwaccels", lambda: [])
+        monkeypatch.setattr(enumeration, "_get_gpu_devices", lambda: [])
 
         platform_sentinel = "Linux-99.99.99-test-sentinel"
         python_sentinel = "9.99.99-test-sentinel"
@@ -910,40 +855,19 @@ class TestAccelerationMethodTesting:
         assert result is False
         mock_test.assert_called_once_with("vaapi", "/dev/dri/renderD128")
 
+    @patch("media_preview_generator.gpu.detect._test_hwaccel_functionality", return_value=True)
     @patch("media_preview_generator.gpu.detect._is_hwaccel_available", return_value=False)
-    def test_test_acceleration_method_returns_false_when_hwaccel_unavailable(self, _mock_avail):
+    def test_test_acceleration_method_returns_false_when_hwaccel_unavailable(self, _mock_avail, mock_test):
         """When FFmpeg lacks the hwaccel entirely, return False without probing."""
-        result = _test_acceleration_method("NVIDIA", "CUDA", None)
-        assert result is False
+        assert _test_acceleration_method("NVIDIA", "CUDA", None) is False
+        mock_test.assert_not_called()
 
+    @patch("media_preview_generator.gpu.detect._test_hwaccel_functionality", return_value=True)
     @patch("media_preview_generator.gpu.detect._is_hwaccel_available", return_value=True)
-    def test_test_acceleration_method_unknown_vendor(self, _mock_avail):
-        """Unknown vendor → False (was masking the real CUDA-failure tests)."""
-        result = _test_acceleration_method("nvidia", "CUDA", None)  # lowercase = unknown
-        assert result is False
-
-
-class TestNvidiaSmiDetection:
-    """Test nvidia-smi fallback detection."""
-
-    @pytest.mark.parametrize(
-        ("run", "expected"),
-        [
-            ({"return_value": MagicMock(returncode=0, stdout="0, NVIDIA GeForce RTX 3080, GPU-abcdef\n")}, "NVIDIA"),
-            ({"side_effect": FileNotFoundError()}, "UNKNOWN"),
-            ({"return_value": MagicMock(returncode=1, stderr="error")}, "UNKNOWN"),
-            ({"return_value": MagicMock(returncode=0, stdout="")}, "UNKNOWN"),
-            ({"side_effect": subprocess.TimeoutExpired("nvidia-smi", 5)}, "UNKNOWN"),
-            ({"side_effect": RuntimeError("unexpected")}, "UNKNOWN"),
-        ],
-        ids=["success", "not_installed", "failure", "empty_output", "timeout", "exception"],
-    )
-    @patch("subprocess.run")
-    def test_detect_nvidia_via_nvidia_smi(self, mock_run, run, expected):
-        from media_preview_generator.gpu import _detect_nvidia_via_nvidia_smi
-
-        mock_run.configure_mock(**run)
-        assert _detect_nvidia_via_nvidia_smi() == expected
+    def test_test_acceleration_method_unknown_vendor(self, _mock_avail, mock_test):
+        """A vendor missing from the acceleration map (here lower-case) is not tried."""
+        assert _test_acceleration_method("nvidia", "CUDA", None) is False
+        mock_test.assert_not_called()
 
 
 class TestGPUVendorFromDriver:
@@ -993,8 +917,6 @@ class TestCheckDeviceAccess:
 class TestBuildGpuErrorDetail:
     """Test _build_gpu_error_detail error messages."""
 
-    VAAPI_CONFIG = {"primary": "VAAPI", "fallback": None}
-
     @patch("os.getgroups", return_value=[1000])
     @patch("os.stat")
     @patch("os.access", return_value=False)
@@ -1003,9 +925,7 @@ class TestBuildGpuErrorDetail:
         """Error detail must not suggest --group-add (it doesn't work through gosu)."""
         mock_stat.return_value = MagicMock(st_gid=105)
 
-        error, detail = _build_gpu_error_detail(
-            "VAAPI", "/dev/dri/renderD128", "/dev/dri/renderD128", self.VAAPI_CONFIG
-        )
+        error, detail = _build_gpu_error_detail("VAAPI", "/dev/dri/renderD128")
         assert "permission denied" in error.lower()
         assert "--group-add" not in detail
         assert "auto-detect" in detail.lower()
@@ -1018,9 +938,7 @@ class TestBuildGpuErrorDetail:
         """When already in the device group, suggest checking host permissions."""
         mock_stat.return_value = MagicMock(st_gid=105)
 
-        error, detail = _build_gpu_error_detail(
-            "VAAPI", "/dev/dri/renderD128", "/dev/dri/renderD128", self.VAAPI_CONFIG
-        )
+        error, detail = _build_gpu_error_detail("VAAPI", "/dev/dri/renderD128")
         assert "permission denied" in error.lower()
         assert "host device permissions" in detail.lower()
 
@@ -1029,9 +947,7 @@ class TestBuildGpuErrorDetail:
     @patch("os.path.exists", return_value=True)
     def test_vaapi_permission_denied_stat_fails(self, _exists, _access, _stat):
         """Fallback message when stat() fails must not suggest --group-add."""
-        error, detail = _build_gpu_error_detail(
-            "VAAPI", "/dev/dri/renderD128", "/dev/dri/renderD128", self.VAAPI_CONFIG
-        )
+        error, detail = _build_gpu_error_detail("VAAPI", "/dev/dri/renderD128")
         assert "permission denied" in error.lower()
         assert "--group-add" not in detail
 
@@ -1039,11 +955,26 @@ class TestBuildGpuErrorDetail:
     @patch("os.path.exists", return_value=False)
     def test_vaapi_device_not_found(self, _exists, _access):
         """Missing device should suggest --device flag."""
-        error, detail = _build_gpu_error_detail(
-            "VAAPI", "/dev/dri/renderD128", "/dev/dri/renderD128", self.VAAPI_CONFIG
-        )
+        error, detail = _build_gpu_error_detail("VAAPI", "/dev/dri/renderD128")
         assert "not found" in error.lower()
         assert "--device" in detail
+
+    @patch("media_preview_generator.gpu.detect._check_device_access", return_value=(True, "accessible"))
+    def test_vaapi_device_accessible(self, _access):
+        """A device the app can open failed in FFmpeg, so the advice is about the driver, not permissions."""
+        error, detail = _build_gpu_error_detail("VAAPI", "/dev/dri/renderD128")
+        assert error == "VAAPI test failed on /dev/dri/renderD128 (device accessible)"
+        assert "vainfo --display drm --device /dev/dri/renderD128" in detail
+
+    def test_cuda_points_at_the_nvidia_runtime(self):
+        error, detail = _build_gpu_error_detail("CUDA", "cuda:0")
+        assert error == "CUDA acceleration test failed"
+        assert "NVIDIA_DRIVER_CAPABILITIES=all" in detail
+
+    def test_any_other_method_is_named_and_points_at_the_log(self):
+        error, detail = _build_gpu_error_detail("VIDEOTOOLBOX", "videotoolbox")
+        assert error == "VIDEOTOOLBOX acceleration test failed"
+        assert "container logs" in detail
 
 
 class TestCheckFFmpegVersion:
@@ -1134,163 +1065,103 @@ class TestDetectAllGPUsEdgeCases:
         ],
     )
     @patch("media_preview_generator.gpu.detect._test_acceleration_method", return_value=False)
-    def test_a_failed_gpu_test_points_at_the_screen_that_shows_it(self, _mock_test, monkeypatch, mode, where):
+    def test_a_failed_gpu_test_points_at_the_screen_that_shows_it(
+        self, _mock_test, monkeypatch, loguru_caplog, mode, where
+    ):
         # A node's log pointed at the app's GPU settings, a screen the node doesn't have.
-        from loguru import logger
-
-        from media_preview_generator.gpu import detect
-
         monkeypatch.setenv("MODE", mode)
-        warnings: list[str] = []
-        handler = logger.add(lambda m: warnings.append(m.record["message"]), level="WARNING", format="{message}")
-        try:
-            detect._detect_macos_gpus()
-        finally:
-            logger.remove(handler)
 
+        detect._detect_macos_gpus()
+
+        warnings = _warnings(loguru_caplog)
         assert any(w.endswith(f"See {where} for details.") for w in warnings), warnings
 
-    @patch("media_preview_generator.gpu.detect.is_macos")
-    @patch("media_preview_generator.gpu.detect.is_windows")
-    @patch("media_preview_generator.gpu.detect.platform.system")
-    @patch("media_preview_generator.gpu.detect._get_gpu_devices")
-    @patch("media_preview_generator.gpu.detect._test_acceleration_method")
-    def test_detect_all_gpus_nvidia_nvenc(
-        self,
-        mock_test,
-        mock_devices,
-        mock_platform_system,
-        mock_is_windows,
-        mock_is_macos,
-    ):
-        """Test NVIDIA NVENC detection."""
-        mock_is_macos.return_value = False
-        mock_is_windows.return_value = False
-        mock_platform_system.return_value = "Linux"
-        mock_devices.return_value = [("card0", "/dev/dri/renderD128", "nvidia")]
+    def test_an_nvidia_card_in_sysfs_is_used_when_nvidia_smi_lists_none(self, monkeypatch):
+        monkeypatch.setattr(detect.platform, "system", lambda: "Linux")
+        monkeypatch.setattr(detect, "_get_gpu_devices", lambda: [("card0", NODE, "nvidia")])
+        monkeypatch.setattr(detect, "_is_hwaccel_available", lambda hwaccel: True)
+        monkeypatch.setattr(detect, "_enumerate_nvidia_gpus_via_smi", lambda: [])
+        monkeypatch.setattr(detect, "_test_acceleration_method", lambda *_: True)
+        monkeypatch.setattr(detect, "get_gpu_name", lambda *_: "NVIDIA GPU")
 
-        def test_side_effect(vendor, accel, device):
-            if accel == "CUDA":
-                return True
-            elif accel == "NVENC":
-                return True
-            return False
+        ((vendor, device, info),) = detect_all_gpus()
 
-        mock_test.side_effect = test_side_effect
-
-        gpus = detect_all_gpus()
-
-        nvidia_gpus = [g for g in gpus if g[0] == "NVIDIA"]
-        assert len(nvidia_gpus) == 1
-        assert nvidia_gpus[0][2]["acceleration"] == "CUDA"
+        assert (vendor, device) == ("NVIDIA", "cuda")
+        assert (info["card"], info["acceleration"], info["status"]) == ("card0", "CUDA", "ok")
 
 
-class TestWSL2NoDRMDevices:
-    """Test WSL2 CUDA detection when /dev/dri has no card/renderD devices.
+class TestNvidiaWithoutRenderNodes:
+    """nvidia-smi finds NVIDIA cards where /dev/dri has nothing: WSL2, and the NVIDIA container runtime."""
 
-    WSL2 kernels 6.6+ no longer load CONFIG_DRM_VGEM by default, so /dev/dri
-    may contain only a 'version' file. CUDA still works via /dev/dxg
-    paravirtualization, so detection should succeed without DRM entries.
-    """
+    CARD = {"index": "0", "name": "NVIDIA GeForce RTX 5080", "uuid": "GPU-abc"}
 
-    @patch("media_preview_generator.gpu.detect.is_macos", return_value=False)
-    @patch("media_preview_generator.gpu.detect.is_windows", return_value=False)
-    @patch("platform.system", return_value="Linux")
-    @patch("media_preview_generator.gpu.detect._get_gpu_devices", return_value=[])
-    @patch("media_preview_generator.gpu.detect._is_wsl2", return_value=True)
-    @patch(
-        "media_preview_generator.gpu.ffmpeg_capabilities._get_ffmpeg_hwaccels",
-        return_value=["cuda", "vaapi"],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._enumerate_nvidia_gpus_via_smi",
-        return_value=[{"index": "0", "name": "NVIDIA GeForce RTX 5080", "uuid": "GPU-abc"}],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._test_hwaccel_functionality",
-        return_value=True,
-    )
-    def test_wsl2_no_drm_cuda_detected(
-        self,
-        _mock_test,
-        _mock_enum,
-        _mock_hwaccels,
-        _mock_wsl2,
-        _mock_devices,
-        _mock_platform,
-        _mock_windows,
-        _mock_macos,
-    ):
-        """WSL2 + no DRM devices + CUDA available + nvidia-smi confirms -> GPU detected."""
-        gpus = detect_all_gpus()
+    @pytest.fixture
+    def host(self, monkeypatch):
+        state = SimpleNamespace(hwaccels=["cuda", "vaapi"], cards=[self.CARD], cuda_works=True, wsl2=False, smi_calls=0)
 
-        assert len(gpus) == 1
-        gpu_type, gpu_device, gpu_info = gpus[0]
-        assert gpu_type == "NVIDIA"
-        assert gpu_device == "cuda:0"
-        assert gpu_info["acceleration"] == "CUDA"
-        assert gpu_info["render_device"] is None
-        assert gpu_info["card"] == "nvidia-0"
-        assert "RTX 5080" in gpu_info["name"]
+        def smi():
+            state.smi_calls += 1
+            return state.cards
 
-    @patch("media_preview_generator.gpu.detect.is_macos", return_value=False)
-    @patch("media_preview_generator.gpu.detect.is_windows", return_value=False)
-    @patch("platform.system", return_value="Linux")
-    @patch("media_preview_generator.gpu.detect._get_gpu_devices", return_value=[])
-    @patch("media_preview_generator.gpu.detect._is_wsl2", return_value=True)
-    @patch(
-        "media_preview_generator.gpu.ffmpeg_capabilities._get_ffmpeg_hwaccels",
-        return_value=[],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._scan_dev_dri_render_devices",
-        return_value=[],
-    )
-    def test_wsl2_no_drm_no_cuda_hwaccel(
-        self,
-        _mock_scan,
-        _mock_hwaccels,
-        _mock_wsl2,
-        _mock_devices,
-        _mock_platform,
-        _mock_windows,
-        _mock_macos,
-    ):
-        """WSL2 + no DRM devices + CUDA not in FFmpeg hwaccels -> no GPU."""
-        gpus = detect_all_gpus()
-        assert gpus == []
+        monkeypatch.setattr(detect.platform, "system", lambda: "Linux")
+        monkeypatch.setattr(detect, "_get_gpu_devices", lambda: [])
+        monkeypatch.setattr(detect, "_scan_dev_dri_render_devices", lambda: [])
+        monkeypatch.setattr(detect, "nvidia_gpu_without_driver", lambda: False)
+        monkeypatch.setattr(detect, "_is_wsl2", lambda: state.wsl2)
+        monkeypatch.setattr(ffmpeg_capabilities, "_get_ffmpeg_hwaccels", lambda: state.hwaccels)
+        monkeypatch.setattr(detect, "_enumerate_nvidia_gpus_via_smi", smi)
+        monkeypatch.setattr(detect, "_test_hwaccel_functionality", lambda *a, **k: state.cuda_works)
+        return state
 
-    @patch("media_preview_generator.gpu.detect.is_macos", return_value=False)
-    @patch("media_preview_generator.gpu.detect.is_windows", return_value=False)
-    @patch("platform.system", return_value="Linux")
-    @patch("media_preview_generator.gpu.detect._get_gpu_devices", return_value=[])
-    @patch("media_preview_generator.gpu.detect._is_wsl2", return_value=False)
-    @patch(
-        "media_preview_generator.gpu.ffmpeg_capabilities._get_ffmpeg_hwaccels",
-        return_value=["cuda"],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._enumerate_nvidia_gpus_via_smi",
-        return_value=[],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._scan_dev_dri_render_devices",
-        return_value=[],
-    )
-    def test_not_wsl2_no_drm_no_render_devices(
-        self,
-        _mock_scan,
-        _mock_enum,
-        _mock_hwaccels,
-        _mock_wsl2,
-        _mock_devices,
-        _mock_platform,
-        _mock_windows,
-        _mock_macos,
-    ):
-        """Not WSL2 + no DRM + no render devices in /dev/dri -> no GPU."""
-        gpus = detect_all_gpus()
-        assert gpus == []
+    def test_a_working_card_is_listed_on_its_cuda_index(self, host):
+        assert detect_all_gpus() == [
+            (
+                "NVIDIA",
+                "cuda:0",
+                {
+                    "name": "NVIDIA GeForce RTX 5080",
+                    "acceleration": "CUDA",
+                    "device_path": "cuda:0",
+                    "render_device": None,
+                    "card": "nvidia-0",
+                    "driver": "nvidia",
+                    "uuid": "GPU-abc",
+                    "status": "ok",
+                },
+            )
+        ]
+
+    def test_a_card_that_fails_its_cuda_test_is_a_failed_row_that_says_what_to_do(self, host):
+        # nvidia-smi works but the container is missing the 'video' driver capability, so NVDEC can't start.
+        host.cuda_works = False
+
+        ((vendor, device, info),) = detect_all_gpus()
+
+        assert (vendor, device, info["status"]) == ("NVIDIA", "cuda:0", "failed")
+        assert "NVIDIA_DRIVER_CAPABILITIES=all" in info["error_detail"]
+
+    def test_nvidia_smi_is_not_asked_when_ffmpeg_has_no_cuda(self, host):
+        host.hwaccels = ["vaapi"]
+
+        assert detect_all_gpus() == []
+        assert host.smi_calls == 0
+
+    def test_nothing_is_listed_when_nvidia_smi_lists_no_card(self, host):
+        host.cards = []
+
+        assert detect_all_gpus() == []
+
+    @pytest.mark.parametrize("wsl2", [True, False], ids=["wsl2", "linux"])
+    def test_the_wsl2_advice_is_logged_only_under_wsl2(self, host, loguru_caplog, wsl2):
+        host.wsl2 = wsl2
+
+        detect_all_gpus()
+
+        assert any("WSL2 detected" in r.getMessage() for r in loguru_caplog.records) is wsl2
+
+
+class TestRenderNodeFallback:
+    """Containers with /dev/dri passed in but no /sys/class/drm."""
 
     @patch("media_preview_generator.gpu.detect.is_macos", return_value=False)
     @patch("media_preview_generator.gpu.detect.is_windows", return_value=False)
@@ -1468,238 +1339,6 @@ class TestWSL2NoDRMDevices:
         for _, _, info in gpus:
             assert info["acceleration"] == "VAAPI"
 
-    @patch("media_preview_generator.gpu.detect.is_macos", return_value=False)
-    @patch("media_preview_generator.gpu.detect.is_windows", return_value=False)
-    @patch("platform.system", return_value="Linux")
-    @patch("media_preview_generator.gpu.detect._get_gpu_devices", return_value=[])
-    @patch("media_preview_generator.gpu.detect._is_wsl2", return_value=True)
-    @patch(
-        "media_preview_generator.gpu.ffmpeg_capabilities._get_ffmpeg_hwaccels",
-        return_value=["cuda"],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._enumerate_nvidia_gpus_via_smi",
-        return_value=[],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._scan_dev_dri_render_devices",
-        return_value=[],
-    )
-    def test_wsl2_no_drm_nvidia_smi_fails(
-        self,
-        _mock_scan,
-        _mock_enum,
-        _mock_hwaccels,
-        _mock_wsl2,
-        _mock_devices,
-        _mock_platform,
-        _mock_windows,
-        _mock_macos,
-    ):
-        """WSL2 + CUDA available + nvidia-smi returns nothing -> no GPU."""
-        gpus = detect_all_gpus()
-        assert gpus == []
-
-    @patch("media_preview_generator.gpu.detect.is_macos", return_value=False)
-    @patch("media_preview_generator.gpu.detect.is_windows", return_value=False)
-    @patch("platform.system", return_value="Linux")
-    @patch("media_preview_generator.gpu.detect._get_gpu_devices", return_value=[])
-    @patch("media_preview_generator.gpu.detect._is_wsl2", return_value=True)
-    @patch(
-        "media_preview_generator.gpu.ffmpeg_capabilities._get_ffmpeg_hwaccels",
-        return_value=["cuda"],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._enumerate_nvidia_gpus_via_smi",
-        return_value=[{"index": "0", "name": "RTX 5080", "uuid": ""}],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._test_hwaccel_functionality",
-        return_value=False,
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._scan_dev_dri_render_devices",
-        return_value=[],
-    )
-    def test_wsl2_no_drm_cuda_test_fails(
-        self,
-        _mock_scan,
-        _mock_test,
-        _mock_enum,
-        _mock_hwaccels,
-        _mock_wsl2,
-        _mock_devices,
-        _mock_platform,
-        _mock_windows,
-        _mock_macos,
-    ):
-        """WSL2 + nvidia-smi confirms + CUDA functional test fails -> no GPU (silent skip)."""
-        gpus = detect_all_gpus()
-        assert gpus == []
-
-
-class TestLinuxContainerNvidiaFallback:
-    """Test NVIDIA CUDA fallback for Linux containers without DRM render nodes.
-
-    nvidia-container-runtime exposes GPUs via /dev/nvidia* but does NOT mount
-    /dev/dri/renderD* nodes. When /sys/class/drm is passed through (common on
-    Unraid), _get_gpu_devices() sees card0/card1 but skips them because their
-    render nodes are absent. Detection must fall back to probing CUDA directly.
-    """
-
-    @patch("media_preview_generator.gpu.detect.is_macos", return_value=False)
-    @patch("media_preview_generator.gpu.detect.is_windows", return_value=False)
-    @patch("platform.system", return_value="Linux")
-    @patch("media_preview_generator.gpu.detect._get_gpu_devices", return_value=[])
-    @patch("media_preview_generator.gpu.detect._is_wsl2", return_value=False)
-    @patch(
-        "media_preview_generator.gpu.ffmpeg_capabilities._get_ffmpeg_hwaccels",
-        return_value=["cuda", "vaapi"],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._enumerate_nvidia_gpus_via_smi",
-        return_value=[{"index": "0", "name": "NVIDIA GeForce RTX 3080", "uuid": "GPU-xyz"}],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._test_hwaccel_functionality",
-        return_value=True,
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._scan_dev_dri_render_devices",
-        return_value=[],
-    )
-    def test_linux_container_cuda_detected(
-        self,
-        _mock_scan,
-        _mock_test,
-        _mock_enum,
-        _mock_hwaccels,
-        _mock_wsl2,
-        _mock_devices,
-        _mock_platform,
-        _mock_windows,
-        _mock_macos,
-    ):
-        """Non-WSL2 Linux + no physical GPUs + nvidia-smi + CUDA works -> NVIDIA GPU."""
-        gpus = detect_all_gpus()
-
-        assert len(gpus) == 1
-        gpu_type, gpu_device, gpu_info = gpus[0]
-        assert gpu_type == "NVIDIA"
-        assert gpu_device == "cuda:0"
-        assert gpu_info["acceleration"] == "CUDA"
-        assert gpu_info["render_device"] is None
-        assert gpu_info["card"] == "nvidia-0"
-        assert gpu_info["driver"] == "nvidia"
-        assert gpu_info["status"] == "ok"
-        assert "RTX 3080" in gpu_info["name"]
-
-    @patch("media_preview_generator.gpu.detect.is_macos", return_value=False)
-    @patch("media_preview_generator.gpu.detect.is_windows", return_value=False)
-    @patch("platform.system", return_value="Linux")
-    @patch("media_preview_generator.gpu.detect._get_gpu_devices", return_value=[])
-    @patch("media_preview_generator.gpu.detect._is_wsl2", return_value=False)
-    @patch(
-        "media_preview_generator.gpu.ffmpeg_capabilities._get_ffmpeg_hwaccels",
-        return_value=["cuda"],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._enumerate_nvidia_gpus_via_smi",
-        return_value=[],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._scan_dev_dri_render_devices",
-        return_value=[],
-    )
-    def test_linux_container_nvidia_smi_unknown(
-        self,
-        _mock_scan,
-        _mock_enum,
-        _mock_hwaccels,
-        _mock_wsl2,
-        _mock_devices,
-        _mock_platform,
-        _mock_windows,
-        _mock_macos,
-    ):
-        """Non-WSL2 Linux + CUDA available + nvidia-smi finds nothing -> no GPU."""
-        gpus = detect_all_gpus()
-        assert gpus == []
-
-    @patch("media_preview_generator.gpu.detect.is_macos", return_value=False)
-    @patch("media_preview_generator.gpu.detect.is_windows", return_value=False)
-    @patch("platform.system", return_value="Linux")
-    @patch("media_preview_generator.gpu.detect._get_gpu_devices", return_value=[])
-    @patch("media_preview_generator.gpu.detect._is_wsl2", return_value=False)
-    @patch(
-        "media_preview_generator.gpu.ffmpeg_capabilities._get_ffmpeg_hwaccels",
-        return_value=["vaapi"],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._detect_nvidia_via_nvidia_smi",
-        return_value="NVIDIA",
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._scan_dev_dri_render_devices",
-        return_value=[],
-    )
-    def test_linux_container_no_cuda_hwaccel(
-        self,
-        _mock_scan,
-        _mock_nvidia_smi,
-        _mock_hwaccels,
-        _mock_wsl2,
-        _mock_devices,
-        _mock_platform,
-        _mock_windows,
-        _mock_macos,
-    ):
-        """Non-WSL2 Linux + CUDA not compiled into FFmpeg -> NVIDIA fallback skipped, no GPU."""
-        gpus = detect_all_gpus()
-        assert gpus == []
-
-    @patch("media_preview_generator.gpu.detect.is_macos", return_value=False)
-    @patch("media_preview_generator.gpu.detect.is_windows", return_value=False)
-    @patch("platform.system", return_value="Linux")
-    @patch("media_preview_generator.gpu.detect._get_gpu_devices", return_value=[])
-    @patch("media_preview_generator.gpu.detect._is_wsl2", return_value=False)
-    @patch(
-        "media_preview_generator.gpu.ffmpeg_capabilities._get_ffmpeg_hwaccels",
-        return_value=["cuda"],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._enumerate_nvidia_gpus_via_smi",
-        return_value=[{"index": "0", "name": "RTX 3080", "uuid": ""}],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._test_hwaccel_functionality",
-        return_value=False,
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._scan_dev_dri_render_devices",
-        return_value=[],
-    )
-    def test_linux_container_cuda_test_fails(
-        self,
-        _mock_scan,
-        _mock_test,
-        _mock_enum,
-        _mock_hwaccels,
-        _mock_wsl2,
-        _mock_devices,
-        _mock_platform,
-        _mock_windows,
-        _mock_macos,
-    ):
-        """Non-WSL2 Linux + nvidia-smi confirms + CUDA functional test fails -> no GPU (silent skip).
-
-        This is the scenario where the container has nvidia-smi but is missing the
-        'video' driver capability (NVIDIA_DRIVER_CAPABILITIES lacks 'video'), so
-        NVDEC/NVENC cannot initialize.
-        """
-        gpus = detect_all_gpus()
-        assert gpus == []
-
 
 class TestDetectWindowsGPUs:
     """Tests for _detect_windows_gpus().
@@ -1800,29 +1439,6 @@ class TestDetectWindowsGPUs:
         """No hwaccels available at all -> empty list."""
         gpus = _detect_windows_gpus()
         assert gpus == []
-
-    @patch(
-        "media_preview_generator.gpu.detect._get_ffmpeg_hwaccels",
-        return_value=["cuda", "d3d11va"],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._detect_nvidia_via_nvidia_smi",
-        return_value="NVIDIA",
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._test_hwaccel_functionality",
-        return_value=True,
-    )
-    @patch(
-        "media_preview_generator.gpu.detect.get_gpu_name",
-        return_value="NVIDIA GeForce RTX 5080",
-    )
-    def test_nvidia_cuda_skips_d3d11va(self, _mock_name, _mock_test, _mock_smi, _mock_hwaccels):
-        """When CUDA succeeds, D3D11VA is not added (early return)."""
-        gpus = _detect_windows_gpus()
-        types = [g[0] for g in gpus]
-        assert "WINDOWS_GPU" not in types
-        assert len(gpus) == 1
 
 
 class TestProbeVulkanDevice:
@@ -1939,7 +1555,6 @@ class TestProbeVulkanDevice:
         VK_DRIVER_FILES fallback (Strategy 2b) does NOT fire.
         """
         from media_preview_generator.gpu import (
-            _probe_vulkan_device,
             get_vulkan_env_overrides,
         )
 
@@ -1956,7 +1571,7 @@ class TestProbeVulkanDevice:
             ),
         ]
 
-        device = _probe_vulkan_device()
+        device = get_vulkan_device_info().device
         assert device == "NVIDIA TITAN RTX (discrete) (0x1e02)"
         # Two probes fired: Strategy 1 + Strategy 2. Strategy 2b and 3
         # did NOT fire because Strategy 2 succeeded.
@@ -1986,7 +1601,6 @@ class TestProbeVulkanDevice:
         fails, Strategy 2b (VK_DRIVER_FILES + EGL) succeeds → cached
         env override carries BOTH keys."""
         from media_preview_generator.gpu import (
-            _probe_vulkan_device,
             get_vulkan_env_overrides,
         )
 
@@ -2010,7 +1624,7 @@ class TestProbeVulkanDevice:
             ),
         ]
 
-        device = _probe_vulkan_device()
+        device = get_vulkan_device_info().device
         assert device == "NVIDIA GeForce RTX 4090 (discrete)"
         assert mock_run.call_count == 3
         strategy_2b_call = mock_run.call_args_list[2]
@@ -2052,7 +1666,6 @@ class TestProbeVulkanDevice:
         ``libEGL_nvidia.so.0`` ``library_path`` is sufficient.
         """
         from media_preview_generator.gpu import (
-            _probe_vulkan_device,
             get_vulkan_env_overrides,
         )
 
@@ -2081,7 +1694,7 @@ class TestProbeVulkanDevice:
             "media_preview_generator.utils.tempfile.gettempdir",
             return_value=str(tmp_path),
         ):
-            device = _probe_vulkan_device()
+            device = get_vulkan_device_info().device
 
         assert device == "Quadro P4000 (discrete) (0x1bb1)"
 
@@ -2132,7 +1745,7 @@ class TestProbeVulkanDevice:
         monkeypatch,
     ):
         """A node run read-only has no writable system temp: the vendor JSON goes to its NODE_TEMP_DIR instead."""
-        from media_preview_generator.gpu import _probe_vulkan_device, get_vulkan_env_overrides
+        from media_preview_generator.gpu import get_vulkan_env_overrides
 
         node_temp = tmp_path / "node-temp"
         node_temp.mkdir()
@@ -2151,7 +1764,7 @@ class TestProbeVulkanDevice:
         )
 
         with patch("tempfile.gettempdir", return_value=str(tmp_path / "no-such-system-temp")):
-            device = _probe_vulkan_device()
+            device = get_vulkan_device_info().device
 
         synth_path = node_temp / "plex_previews_nvidia_egl_vendor.json"
         assert device == "Quadro P4000 (discrete) (0x1bb1)"
@@ -2173,7 +1786,6 @@ class TestProbeVulkanDevice:
         ``libEGL_nvidia.so.0`` is absent — the synthesised file would
         point at a non-existent library.  Falls through to Strategy 2b.
         """
-        from media_preview_generator.gpu import _probe_vulkan_device
 
         mock_find_egl.return_value = None
         mock_find_icd.return_value = "/etc/vulkan/icd.d/nvidia_icd.json"
@@ -2197,7 +1809,7 @@ class TestProbeVulkanDevice:
             ),
         ]
 
-        device = _probe_vulkan_device()
+        device = get_vulkan_device_info().device
         assert device == "llvmpipe (software) (0x0)"
         # Strategy 2 skipped (no vendor JSON), Strategy 2c skipped (no
         # libEGL_nvidia target), Strategy 2b runs, Strategy 3 captures.
@@ -2218,7 +1830,6 @@ class TestProbeVulkanDevice:
         """Strategy 2c must not synthesise a file when the real GLVND
         vendor JSON is already on disk — Strategy 2 handles that case.
         """
-        from media_preview_generator.gpu import _probe_vulkan_device
 
         mock_find_egl.return_value = "/usr/share/glvnd/egl_vendor.d/10_nvidia.json"
         mock_find_icd.return_value = "/etc/vulkan/icd.d/nvidia_icd.json"
@@ -2235,7 +1846,7 @@ class TestProbeVulkanDevice:
             ),
         ]
 
-        device = _probe_vulkan_device()
+        device = get_vulkan_device_info().device
         assert device == "NVIDIA RTX A4000 (discrete)"
         # Strategy 1 + Strategy 2 (real vendor JSON succeeds) = 2 calls.
         # Strategy 2c is gated on ``nvidia_egl_vendor is None`` and
@@ -2260,7 +1871,6 @@ class TestProbeVulkanDevice:
         (Strategy 1 + Strategy 3).
         """
         from media_preview_generator.gpu import (
-            _probe_vulkan_device,
             get_vulkan_env_overrides,
         )
 
@@ -2284,7 +1894,7 @@ class TestProbeVulkanDevice:
             ),
         ]
 
-        device = _probe_vulkan_device()
+        device = get_vulkan_device_info().device
         assert device == "llvmpipe (software) (0x0)"
         assert mock_run.call_count == 2
         assert get_vulkan_env_overrides() == {}
@@ -2304,7 +1914,7 @@ class TestProbeVulkanDevice:
         """Issue #419: --gpus all without the NVIDIA runtime brings libGLX_nvidia (NVIDIA's Vulkan driver) but no
         nvidia_icd.json. Verified on a real container: the EGL vendor JSON alone (2c) still gets llvmpipe; the ICD
         JSON plus the EGL vendor JSON together get the GPU. The probe writes both and keeps them for FFmpeg."""
-        from media_preview_generator.gpu import _probe_vulkan_device, get_vulkan_env_overrides
+        from media_preview_generator.gpu import get_vulkan_env_overrides
 
         mock_find_icd.return_value = None
         mock_find_egl.return_value = None
@@ -2317,7 +1927,7 @@ class TestProbeVulkanDevice:
         ]
 
         with patch("media_preview_generator.utils.tempfile.gettempdir", return_value=str(tmp_path)):
-            device = _probe_vulkan_device()
+            device = get_vulkan_device_info().device
 
         assert device == "Quadro P5000 (discrete) (0x1bb0)"
         assert mock_run.call_count == 3
@@ -2346,7 +1956,7 @@ class TestProbeVulkanDevice:
     ):
         """A written ICD JSON that still gets software Vulkan isn't kept for FFmpeg, and the diagnostic capture runs
         with it so the bundle shows why NVIDIA's driver refused."""
-        from media_preview_generator.gpu import _probe_vulkan_device, get_vulkan_env_overrides
+        from media_preview_generator.gpu import get_vulkan_env_overrides
 
         mock_find_icd.return_value = None
         mock_find_egl.return_value = "/usr/share/glvnd/egl_vendor.d/10_nvidia.json"
@@ -2356,7 +1966,7 @@ class TestProbeVulkanDevice:
         mock_run.side_effect = [software, software, software, software]
 
         with patch("media_preview_generator.utils.tempfile.gettempdir", return_value=str(tmp_path)):
-            device = _probe_vulkan_device()
+            device = get_vulkan_device_info().device
 
         assert device == "llvmpipe (software) (0x0)"
         # Strategy 1, 2 (real vendor JSON), 2d, 3.
@@ -2523,7 +2133,6 @@ class TestProbeVulkanDevice:
         """Happy path: Strategy 1 returns a real hardware device → no
         retries, no diagnostic capture, no env override."""
         from media_preview_generator.gpu import (
-            _probe_vulkan_device,
             get_vulkan_debug_buffer,
             get_vulkan_env_overrides,
         )
@@ -2533,7 +2142,7 @@ class TestProbeVulkanDevice:
             stderr=self._stderr_with_device("NVIDIA GeForce RTX 4090 (discrete) (0x2684)"),
         )
 
-        device = _probe_vulkan_device()
+        device = get_vulkan_device_info().device
         assert device == "NVIDIA GeForce RTX 4090 (discrete) (0x2684)"
         assert mock_run.call_count == 1
         # File-discovery helpers must NOT be called on the happy path.
@@ -2560,7 +2169,6 @@ class TestProbeVulkanDevice:
         worker cycles).
         """
         from media_preview_generator.gpu import (
-            _probe_vulkan_device,
             get_vulkan_env_overrides,
         )
 
@@ -2584,7 +2192,7 @@ class TestProbeVulkanDevice:
             ),
         ]
 
-        device = _probe_vulkan_device()
+        device = get_vulkan_device_info().device
         assert device == "NVIDIA TITAN RTX (discrete) (0x1e02)"
         # Strategies 1, 2, and 2b all fired (3 probes).
         assert mock_run.call_count == 3
@@ -2608,7 +2216,6 @@ class TestProbeVulkanDevice:
         and short-circuits.  NVIDIA-specific retries must NOT fire — the
         user has no NVIDIA GPU to route to."""
         from media_preview_generator.gpu import (
-            _probe_vulkan_device,
             get_vulkan_env_overrides,
         )
 
@@ -2618,7 +2225,7 @@ class TestProbeVulkanDevice:
             stderr=self._stderr_with_device("Intel(R) Graphics (RPL-S) (integrated) (0xa780)"),
         )
 
-        device = _probe_vulkan_device()
+        device = get_vulkan_device_info().device
         assert device == "Intel(R) Graphics (RPL-S) (integrated) (0xa780)"
         assert mock_run.call_count == 1
         # The EGL helper should NOT be called — we short-circuit once we
@@ -2750,32 +2357,8 @@ class TestGetVulkanInfoAPI:
     # _diagnose_vulkan_environment() returns. Each test mocks the
     # diagnostic helper to target one sub-case deterministically.
 
-    @staticmethod
-    def _diag_fixture(
-        *,
-        has_graphics: bool = True,
-        icd_path: str | None = "/etc/vulkan/icd.d/nvidia_icd.json",
-        glvkspirv: bool = True,
-        libegl_nvidia: bool = True,
-        egl_vendor_json_path: str | None = None,
-        drm_loaded: bool = True,
-        driver_version: str | None = "580.0.0",
-    ) -> dict:
-        """Build a _diagnose_vulkan_environment() return-value fixture."""
-        return {
-            "nvidia_capabilities": "all" if has_graphics else "compute,video,utility",
-            "nvidia_capabilities_has_graphics": has_graphics,
-            "nvidia_icd_json_path": icd_path,
-            "libnvidia_glvkspirv_found": glvkspirv,
-            "libegl_nvidia_found": libegl_nvidia,
-            "nvidia_egl_vendor_json_path": egl_vendor_json_path,
-            "nvidia_drm_loaded": drm_loaded,
-            "nvidia_driver_version": driver_version,
-            "wsl2": False,
-        }
-
     @patch("media_preview_generator.web.routes.api_vulkan._diagnose_vulkan_environment")
-    @patch("media_preview_generator.gpu.vulkan_check.glob.glob")
+    @patch("media_preview_generator.web.routes.api_vulkan.glob.glob")
     @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
     def test_case_a1_missing_graphics_capability(self, mock_probe, mock_glob, mock_diag):
         """Case A1: NVIDIA-only + NVIDIA_DRIVER_CAPABILITIES missing 'graphics'
@@ -2785,7 +2368,7 @@ class TestGetVulkanInfoAPI:
 
         mock_probe.return_value = "llvmpipe (software)"
         mock_glob.return_value = []
-        mock_diag.return_value = self._diag_fixture(has_graphics=False)
+        mock_diag.return_value = nvidia_diagnosis(nvidia_capabilities_has_graphics=False)
         self._set_gpus(
             [
                 {
@@ -2803,12 +2386,12 @@ class TestGetVulkanInfoAPI:
         assert "NVIDIA_DRIVER_CAPABILITIES" in warning
         assert "NVIDIA_DRIVER_CAPABILITIES=all" in warning
         # Must NOT trigger the other sub-cases.
-        assert "VK_ERROR_INCOMPATIBLE_DRIVER" not in warning
+        assert "diagnostic bundle" not in warning
         assert "nvidia-container-toolkit#1559" not in warning
         assert "already forwarded" not in warning
 
     @patch("media_preview_generator.web.routes.api_vulkan._diagnose_vulkan_environment")
-    @patch("media_preview_generator.gpu.vulkan_check.glob.glob")
+    @patch("media_preview_generator.web.routes.api_vulkan.glob.glob")
     @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
     def test_case_a2_graphics_set_but_icd_json_missing(self, mock_probe, mock_glob, mock_diag):
         """Case A2: 'graphics' capability is set but the NVIDIA ICD JSON
@@ -2818,11 +2401,7 @@ class TestGetVulkanInfoAPI:
 
         mock_probe.return_value = "llvmpipe (software)"
         mock_glob.return_value = []
-        mock_diag.return_value = self._diag_fixture(
-            has_graphics=True,
-            icd_path=None,
-            driver_version="572.56",
-        )
+        mock_diag.return_value = nvidia_diagnosis(nvidia_icd_json_path=None, nvidia_driver_version="572.56")
         self._set_gpus(
             [
                 {
@@ -2841,7 +2420,7 @@ class TestGetVulkanInfoAPI:
         assert "572.56" in warning  # echoes the detected driver version back
 
     @patch("media_preview_generator.web.routes.api_vulkan._diagnose_vulkan_environment")
-    @patch("media_preview_generator.gpu.vulkan_check.glob.glob")
+    @patch("media_preview_generator.web.routes.api_vulkan.glob.glob")
     @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
     def test_case_a3_icd_present_but_libnvidia_glvkspirv_missing(self, mock_probe, mock_glob, mock_diag):
         """Case A3: ICD JSON is present but libnvidia-glvkspirv.so is not
@@ -2851,11 +2430,7 @@ class TestGetVulkanInfoAPI:
 
         mock_probe.return_value = "llvmpipe (software)"
         mock_glob.return_value = []
-        mock_diag.return_value = self._diag_fixture(
-            has_graphics=True,
-            icd_path="/etc/vulkan/icd.d/nvidia_icd.json",
-            glvkspirv=False,
-        )
+        mock_diag.return_value = nvidia_diagnosis(libnvidia_glvkspirv_found=False)
         self._set_gpus(
             [
                 {
@@ -2873,7 +2448,7 @@ class TestGetVulkanInfoAPI:
         assert "legacy" in warning  # points at mode = "legacy" workaround
 
     @patch("media_preview_generator.web.routes.api_vulkan._diagnose_vulkan_environment")
-    @patch("media_preview_generator.gpu.vulkan_check.glob.glob")
+    @patch("media_preview_generator.web.routes.api_vulkan.glob.glob")
     @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
     def test_case_a4_all_checks_pass_but_loader_still_rejected(self, mock_probe, mock_glob, mock_diag):
         """Case A4: all the usual NVIDIA container requirements are
@@ -2884,11 +2459,7 @@ class TestGetVulkanInfoAPI:
 
         mock_probe.return_value = "llvmpipe (software)"
         mock_glob.return_value = []
-        mock_diag.return_value = self._diag_fixture(
-            has_graphics=True,
-            icd_path="/etc/vulkan/icd.d/nvidia_icd.json",
-            glvkspirv=True,
-        )
+        mock_diag.return_value = nvidia_diagnosis()
         self._set_gpus(
             [
                 {
@@ -2905,7 +2476,7 @@ class TestGetVulkanInfoAPI:
         assert "/api/system/vulkan/debug" in warning
 
     @patch("media_preview_generator.web.routes.api_vulkan._diagnose_vulkan_environment")
-    @patch("media_preview_generator.gpu.vulkan_check.glob.glob")
+    @patch("media_preview_generator.web.routes.api_vulkan.glob.glob")
     @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
     def test_pure_nvidia_with_dri_mapped_still_dispatches_into_case_a(self, mock_probe, mock_glob, mock_diag):
         """Regression guard: pure-NVIDIA host with /dev/dri already
@@ -2918,7 +2489,7 @@ class TestGetVulkanInfoAPI:
 
         mock_probe.return_value = "llvmpipe (software)"
         mock_glob.return_value = ["/dev/dri/renderD128"]  # IS mapped
-        mock_diag.return_value = self._diag_fixture(has_graphics=False)
+        mock_diag.return_value = nvidia_diagnosis(nvidia_capabilities_has_graphics=False)
         self._set_gpus(
             [
                 {
@@ -2936,7 +2507,7 @@ class TestGetVulkanInfoAPI:
         assert "already forwarded" not in warning  # Case D text
         assert "vainfo" not in warning  # Case D text
 
-    @patch("media_preview_generator.gpu.vulkan_check.glob.glob")
+    @patch("media_preview_generator.web.routes.api_vulkan.glob.glob")
     @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
     def test_nvidia_plus_intel_no_dri_recommends_mount(self, mock_probe, mock_glob):
         """Case B: NVIDIA + Intel with no /dev/dri → names both GPUs,
@@ -2968,9 +2539,10 @@ class TestGetVulkanInfoAPI:
         assert "Docker Compose:" in warning
         assert "Your NVIDIA card keeps handling video decoding either way" in warning
         # Case B must not imply the NVIDIA-only workaround list.
-        assert "Pure NVIDIA hosts" not in warning
+        assert "NVIDIA_DRIVER_CAPABILITIES" not in warning
+        assert "already forwarded" not in warning
 
-    @patch("media_preview_generator.gpu.vulkan_check.glob.glob")
+    @patch("media_preview_generator.web.routes.api_vulkan.glob.glob")
     @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
     def test_intel_only_no_dri_recommends_mount(self, mock_probe, mock_glob):
         """Case C: Intel-only host with no /dev/dri → names the Intel
@@ -2995,9 +2567,9 @@ class TestGetVulkanInfoAPI:
         assert "Intel UHD Graphics 770" in warning
         assert "Docker Compose:" in warning
         assert "NVIDIA" not in warning
-        assert "VK_ERROR_INCOMPATIBLE_DRIVER" not in warning
+        assert "already forwarded" not in warning
 
-    @patch("media_preview_generator.gpu.vulkan_check.glob.glob")
+    @patch("media_preview_generator.web.routes.api_vulkan.glob.glob")
     @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
     def test_intel_with_dri_mapped_points_at_drivers_or_perms(self, mock_probe, mock_glob):
         """Case D: Intel host with /dev/dri already forwarded but
@@ -3026,7 +2598,7 @@ class TestGetVulkanInfoAPI:
         # Already mounted — must not re-recommend mounting.
         assert "Docker Compose:" not in warning
 
-    @patch("media_preview_generator.gpu.vulkan_check.glob.glob")
+    @patch("media_preview_generator.web.routes.api_vulkan.glob.glob")
     @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
     def test_no_gpu_detected_explains_missing_hardware(self, mock_probe, mock_glob):
         """Case E: Vulkan is llvmpipe and no GPU is detected at all →
@@ -3205,7 +2777,7 @@ class TestProbeVaapiDriver:
         yield
         _probe_vaapi_driver.cache_clear()
 
-    @patch("media_preview_generator.gpu.vulkan_probe.subprocess.run")
+    @patch("media_preview_generator.gpu.vaapi_probe.subprocess.run")
     def test_probe_returns_driver_version_on_success(self, mock_run):
         """Probe extracts the Driver version line from vainfo stdout."""
         mock_run.return_value = MagicMock(
@@ -3219,20 +2791,21 @@ class TestProbeVaapiDriver:
         )
         result = _probe_vaapi_driver("/dev/dri/renderD128")
         assert result == "Intel iHD driver for Intel(R) Gen Graphics - 25.3.4 ()"
+        assert mock_run.call_args.args[0] == ["vainfo", "--display", "drm", "--device", "/dev/dri/renderD128"]
 
-    @patch("media_preview_generator.gpu.vulkan_probe.subprocess.run")
+    @patch("media_preview_generator.gpu.vaapi_probe.subprocess.run")
     def test_probe_returns_none_when_vainfo_missing(self, mock_run):
         """FileNotFoundError from subprocess.run collapses to None."""
         mock_run.side_effect = FileNotFoundError("vainfo not installed")
         assert _probe_vaapi_driver("/dev/dri/renderD128") is None
 
-    @patch("media_preview_generator.gpu.vulkan_probe.subprocess.run")
+    @patch("media_preview_generator.gpu.vaapi_probe.subprocess.run")
     def test_probe_returns_none_on_timeout(self, mock_run):
         """TimeoutExpired from subprocess.run collapses to None."""
         mock_run.side_effect = subprocess.TimeoutExpired(cmd="vainfo", timeout=5)
         assert _probe_vaapi_driver("/dev/dri/renderD128") is None
 
-    @patch("media_preview_generator.gpu.vulkan_probe.subprocess.run")
+    @patch("media_preview_generator.gpu.vaapi_probe.subprocess.run")
     def test_probe_returns_none_when_driver_line_absent(self, mock_run):
         """stdout that lacks a Driver version: line yields None."""
         mock_run.return_value = MagicMock(
@@ -3241,7 +2814,7 @@ class TestProbeVaapiDriver:
         )
         assert _probe_vaapi_driver("/dev/dri/renderD128") is None
 
-    @patch("media_preview_generator.gpu.vulkan_probe.subprocess.run")
+    @patch("media_preview_generator.gpu.vaapi_probe.subprocess.run")
     def test_probe_returns_none_when_driver_line_is_empty(self, mock_run):
         """An empty Driver version: value yields None rather than ''."""
         mock_run.return_value = MagicMock(
@@ -3475,11 +3048,10 @@ class TestDetectLinuxGpusMultiNvidia:
 
         gpus = _detect_linux_gpus()
 
-        # Silent-skip on failure (matches legacy fallback-path behaviour):
-        # only the GPU that passed its CUDA test registers.
-        assert len(gpus) == 1
-        assert gpus[0][1] == "cuda:0"
-        assert gpus[0][2]["status"] == "ok"
+        assert [(vendor, device, info["status"]) for vendor, device, info in gpus] == [
+            ("NVIDIA", "cuda:0", "ok"),
+            ("NVIDIA", "cuda:1", "failed"),
+        ]
 
     @patch("media_preview_generator.gpu.detect._test_acceleration_method")
     @patch("media_preview_generator.gpu.detect._get_gpu_vendor_from_driver")
@@ -3560,27 +3132,6 @@ class TestDetectLinuxGpusMultiNvidia:
         assert len(nvidia) == 1
         assert nvidia[0][1] == "cuda:0"
 
-    @patch("media_preview_generator.gpu.detect._get_gpu_devices")
-    @patch("media_preview_generator.gpu.detect._test_hwaccel_functionality")
-    @patch("media_preview_generator.gpu.detect._enumerate_nvidia_gpus_via_smi")
-    @patch("media_preview_generator.gpu.detect._is_hwaccel_available")
-    @patch("media_preview_generator.gpu.detect._is_wsl2")
-    def test_single_nvidia_via_smi_regression(self, mock_wsl2, mock_avail, mock_enum, mock_hwtest, mock_devices):
-        """Single-GPU host still produces exactly one cuda:0 entry."""
-        from media_preview_generator.gpu import _detect_linux_gpus
-
-        mock_wsl2.return_value = False
-        mock_avail.side_effect = lambda h: h == "cuda"
-        mock_enum.return_value = [{"index": "0", "name": "RTX 3080", "uuid": "N"}]
-        mock_hwtest.return_value = True
-        mock_devices.return_value = []
-
-        gpus = _detect_linux_gpus()
-
-        ok = [g for g in gpus if g[2].get("status") == "ok"]
-        assert len(ok) == 1
-        assert ok[0][1] == "cuda:0"
-
 
 class TestHwaccelCudaDeviceIndex:
     """_test_hwaccel_functionality passes -hwaccel_device when a CUDA index is given."""
@@ -3597,16 +3148,6 @@ class TestHwaccelCudaDeviceIndex:
         assert called_cmd[called_cmd.index("-hwaccel") + 1] == "cuda"
         assert "-hwaccel_device" in called_cmd
         assert called_cmd[called_cmd.index("-hwaccel_device") + 1] == "1"
-
-    @patch("os.path.exists", return_value=True)
-    @patch("subprocess.run")
-    def test_cuda_no_index_omits_flag(self, mock_run, _mock_exists):
-        mock_run.return_value = MagicMock(returncode=0)
-
-        assert _test_hwaccel_functionality("cuda") is True
-
-        called_cmd = mock_run.call_args.args[0]
-        assert "-hwaccel_device" not in called_cmd
 
 
 class TestVulkanProbeConcurrentFirstCalls:
@@ -3635,24 +3176,3 @@ class TestVulkanProbeConcurrentFirstCalls:
 
         vulkan_probe._reset_vulkan_device_cache()
         assert len(runs) == 1
-
-
-class TestFormatGpuInfo:
-    @pytest.mark.parametrize(
-        ("args", "expected"),
-        [
-            (("NVIDIA", "0", "NVIDIA GeForce RTX 3080"), "NVIDIA GeForce RTX 3080 (CUDA)"),
-            (("NVIDIA", "cuda", "NVIDIA GeForce RTX 3080", "CUDA"), "NVIDIA GeForce RTX 3080 (CUDA)"),
-            (
-                ("AMD", "/dev/dri/renderD128", "AMD Radeon RX 6800 XT", "VAAPI"),
-                "AMD Radeon RX 6800 XT (VAAPI - /dev/dri/renderD128)",
-            ),
-            (
-                ("INTEL", "/dev/dri/renderD128", "Intel UHD Graphics 770", "VAAPI"),
-                "Intel UHD Graphics 770 (VAAPI - /dev/dri/renderD128)",
-            ),
-        ],
-        ids=["nvidia_without_acceleration_defaults_to_cuda", "nvidia_cuda", "amd_vaapi", "intel_vaapi"],
-    )
-    def test_format_gpu_info_names_the_acceleration_and_device(self, args, expected):
-        assert format_gpu_info(*args) == expected

@@ -6,7 +6,6 @@ import subprocess
 import threading
 
 import pytest
-from loguru import logger
 
 from media_preview_generator import upgrade
 from media_preview_generator.gpu import detect
@@ -22,14 +21,6 @@ UNFINISHED = (
     "The GPU check didn't finish: FFmpeg didn't answer within 30 seconds. This app tries again by itself and uses the "
     "CPU until then."
 )
-
-
-@pytest.fixture
-def log():
-    lines: list[tuple[str, str]] = []
-    sink = logger.add(lambda m: lines.append((m.record["level"].name, m.record["message"])), level="DEBUG")
-    yield lines
-    logger.remove(sink)
 
 
 class Detection:
@@ -103,14 +94,15 @@ def test_one_detection_asks_for_the_accelerators_once(monkeypatch):
 
 
 class TestTheAppsCache:
-    def test_no_answer_is_no_gpu_for_now_and_one_retry_thread(self, detection, log):
+    def test_no_answer_is_no_gpu_for_now_and_one_retry_thread(self, detection, loguru_caplog):
         detection.answers = [SILENT]
         assert _helpers._ensure_gpu_cache() == []
         assert _helpers._ensure_gpu_cache() == []
         assert _helpers.gpu_check_unfinished() == UNFINISHED
         assert _helpers.rescan_gpu_cache() == []
         assert (detection.calls, detection.retry_threads) == (2, 1)
-        assert [level for level, message in log if message == UNFINISHED] == ["WARNING", "DEBUG"]
+        levels = [r.levelname for r in loguru_caplog.records if r.getMessage() == UNFINISHED]
+        assert levels == ["WARNING", "DEBUG"]
 
     def test_retries_wait_longer_each_time_until_the_gpus_are_found(self, detection):
         detection.answers = [SILENT, SILENT, SILENT, SILENT, SILENT, FOUND]
@@ -225,7 +217,7 @@ class TestSettingsUpgrades:
         assert upgrade._NO_GROUP_FOR_GPU in settings.get("_pending_migration_notice")["notes"]
 
 
-def test_a_node_keeps_its_gpus_and_says_why_the_check_did_not_finish(tmp_path, log):
+def test_a_node_keeps_its_gpus_and_says_why_the_check_did_not_finish(tmp_path, loguru_caplog):
     answers = [SILENT, FOUND, SILENT, SILENT, FOUND]
 
     def detect_next():
@@ -244,4 +236,5 @@ def test_a_node_keeps_its_gpus_and_says_why_the_check_did_not_finish(tmp_path, l
         assert worker.gpu_error == "FFmpeg didn't answer within 30 seconds"
     worker.rescan(quiet=True)
     assert worker.gpu_error is None
-    assert [level for level, message in log if "keeps its last GPU list" in message] == ["WARNING", "WARNING", "DEBUG"]
+    levels = [r.levelname for r in loguru_caplog.records if "keeps its last GPU list" in r.getMessage()]
+    assert levels == ["WARNING", "WARNING", "DEBUG"]
