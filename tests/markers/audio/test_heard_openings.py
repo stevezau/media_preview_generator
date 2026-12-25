@@ -17,7 +17,7 @@ import pytest
 
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.audio import fingerprint, season
-from media_preview_generator.markers.audio.matcher import IntroSegment, pair_runs
+from media_preview_generator.markers.audio.matcher import IntroSegment, Run, pair_runs
 from media_preview_generator.markers.decide import (
     DECIDE_RULES,
     DECIDE_RULES_VERSION,
@@ -31,7 +31,14 @@ from media_preview_generator.markers.decide import (
     kept_before_rule_change,
 )
 from media_preview_generator.markers.importers import imported_detail
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
+from media_preview_generator.markers.models import (
+    STALE_SERVER_MARKERS_DETAIL,
+    Candidate,
+    FileIdentity,
+    Marker,
+    MarkerType,
+    Source,
+)
 from media_preview_generator.markers.probe import MediaProbe
 from media_preview_generator.markers.sources.chapters import CHAPTER_RULES_VERSION
 from media_preview_generator.markers.sources.online import LookupResult
@@ -54,6 +61,15 @@ from tests.markers.audio.season_helpers import (
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import _clients, _run, detector_answer
 from tests.markers.store_seeds import set_detector_run
+
+
+def _replaced(store, paths, points) -> None:
+    """Each file is another release now, with other sound, fingerprinted again."""
+    for path in paths:
+        with open(path, "ab") as f:
+            f.write(b"another release")
+    for path in paths:
+        _fingerprint(store, [path], points)
 
 
 class TestListedOpeningHeardInTheSeason:
@@ -218,6 +234,14 @@ class TestListedOpeningHeardInTheSeason:
             os.remove(path)
         assert _intro(store, paths[0], force=force) == ([(0, 18)] if known and not force else [])
 
+    def test_it_goes_once_the_others_are_there_and_no_longer_play_it(self, store, episodes):
+        paths = episodes(*SIX)
+        _fingerprint(store, paths, _points(_at_the_start(1, 2, 3)))
+        _answers(store, paths[0], introdb=(0, 18_000))
+        store.save_decisions(store.get_file(paths[0]).id, _decide(store, paths[0]), settings_fingerprint="f")
+        _replaced(store, paths[1:], _points(_at_the_start(1)))
+        assert _intro(store, paths[0]) == []
+
 
 class TestOpeningOthersPlayAfterAScene:
     """Season audio found the opening; nothing online lists it."""
@@ -324,6 +348,13 @@ class TestOpeningOthersPlayAfterAScene:
         for path in paths[1:]:
             os.remove(path)
         assert _intro(store, paths[0], force=force) == ([(0, 14)] if known and not force else [])
+
+    def test_it_goes_once_the_others_are_there_and_no_longer_play_it_later(self, store, episodes):
+        paths = episodes(*SIX)
+        self._season(store, paths, _at_the_start(1) | {2: (40.0, 0.0), 3: (75.0, 0.0)})
+        store.save_decisions(store.get_file(paths[0]).id, _decide(store, paths[0]), settings_fingerprint="f")
+        _replaced(store, paths[1:], _points(_at_the_start(*range(1, 7)), length_s=14.0))
+        assert _intro(store, paths[0]) == []
 
 
 LENGTH_S = 12.0
@@ -1021,6 +1052,12 @@ class TestListingsOffAllSeason:
         assert _intro(store, paths[0]) == [(93, 108)]
         assert _intro(store, paths[0], force=True) == self.NONE
 
+    def test_it_goes_once_the_others_are_listed_on_time(self, store, episodes):
+        paths = self._season(store, episodes, 10, 10, 10)
+        store.save_decisions(store.get_file(paths[0]).id, _decide(store, paths[0]), settings_fingerprint="f")
+        self._off_by(store, paths, 10, 0, 0)
+        assert _intro(store, paths[0]) == self.NONE
+
     @pytest.mark.parametrize(("heard_ms", "stays"), [(98_000, True), (98_001, False), (200_000, False)])
     def test_it_goes_once_season_audio_hears_something_else(self, store, episodes, heard_ms, stays):
         """A stretch of the listing's length elsewhere in the file isn't what the others told."""
@@ -1031,6 +1068,18 @@ class TestListingsOffAllSeason:
         _answers(store, paths[0], theintrodb=(83_000, 98_000), season_audio=(heard_ms, heard_ms + 15_000))
         moved = _decide(store, paths[0])[MarkerType.INTRO].reason.startswith(LISTING_MOVED_REASON)
         assert moved is stays
+
+
+@pytest.mark.parametrize(("stale", "theirs"), [(False, True), (True, False)], ids=["current", "of-an-earlier-file"])
+def test_a_servers_marker_for_an_earlier_file_doesnt_make_it_their_intro(store, episodes, stale, theirs):
+    paths = episodes(*SIX[:2])
+    _fingerprint(store, paths, _points(_at_the_start(1, 2)))
+    marker = Candidate(MarkerType.INTRO, 0, 18_000, Source.SERVER_MARKERS, stale=stale)
+    detail = STALE_SERVER_MARKERS_DETAIL if stale else ""
+    store.replace_evidence(store.get_file(paths[1]).id, Source.SERVER_MARKERS, [marker], detail=detail)
+    ctx = _context(store, paths[0], sources=("server_markers", "season_audio"))
+    other = store.get_file(paths[1])
+    assert season._is_their_intro(ctx, other, [Run(0.0, 18.0, 0.0, 18.0)]) is theirs
 
 
 def test_a_seasons_intros_are_read_with_whether_other_episodes_told_them(store, episodes):

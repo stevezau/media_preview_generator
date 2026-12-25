@@ -4468,6 +4468,7 @@ class TestSeasonOpenings:
             ("others-gone-skipdb-gave-the-end", True),
             ("introdb-disagrees", False),
             ("season-audio-finds-another-end", False),
+            ("others-there-and-corrected", False),
         ],
     )
     def test_an_opening_the_season_confirmed_stays_once_the_others_are_gone(self, store, media, later, stays):
@@ -4487,7 +4488,10 @@ class TestSeasonOpenings:
         store.save_decisions(rec.id, {T.INTRO: first}, settings_fingerprint="f")
 
         for path in others:
-            os.remove(path)
+            if later == "others-there-and-corrected":
+                store.replace_evidence(store.get_file(path).id, Source.INTRODB, [])
+            else:
+                os.remove(path)
         if later == "introdb-disagrees":
             store.replace_evidence(rec.id, Source.INTRODB, [Candidate(T.INTRO, 0, 10_500, Source.INTRODB)])
         found = 10_900 if later == "season-audio-finds-another-end" else 16_000

@@ -67,12 +67,13 @@ def _intro(
     return _again(store, paths[0])
 
 
-def _decide(store, path):
-    return pipeline._decide(season_context(store, path, SOURCES), store.get_file(path), frozenset({MarkerType.INTRO}))
+def _decide(store, path, **job):
+    ctx = season_context(store, path, SOURCES, **job)
+    return pipeline._decide(ctx, store.get_file(path), frozenset({MarkerType.INTRO}))
 
 
-def _again(store, path):
-    return [(m.start_ms / 1000, m.end_ms / 1000) for m in _decide(store, path)[MarkerType.INTRO].markers]
+def _again(store, path, **job):
+    return [(m.start_ms / 1000, m.end_ms / 1000) for m in _decide(store, path, **job)[MarkerType.INTRO].markers]
 
 
 FIVE = tuple(f"S01E{e:02d}" for e in range(1, 6))
@@ -146,6 +147,16 @@ def test_a_database_turned_off_copies_nothing(store, episodes):
 def test_an_episode_ffmpeg_cant_fingerprint_isnt_judged(store, episodes):
     paths = episodes(*FIVE)
     assert _intro(store, paths, _points(SCENE_FIRST), fail={paths[0]}) != []
+
+
+def test_a_forced_run_doesnt_keep_what_it_cant_hear_now(store, episodes):
+    paths = episodes(*FIVE)
+    assert _intro(store, paths, _points(SCENE_FIRST)) == []
+    rec = store.get_file(paths[0])
+    store.save_decisions(rec.id, _decide(store, paths[0]), settings_fingerprint="f")
+    for path in paths[2:]:
+        os.remove(path)
+    assert _again(store, paths[0], force=True) != []
 
 
 @pytest.mark.parametrize("known", [True, False], ids=["decided-before", "never-decided"])
