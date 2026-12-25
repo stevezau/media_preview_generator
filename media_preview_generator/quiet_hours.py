@@ -2,18 +2,10 @@
 
 from __future__ import annotations
 
+from .time_of_day import pad_hhmm
 from .worker_groups import group_weekly_mask
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-
-
-def _time(value: object) -> str | None:
-    try:
-        hour, minute = str(value).split(":")
-        h, m = int(hour), int(minute)
-        return f"{h:02d}:{m:02d}" if 0 <= h < 24 and 0 <= m < 60 else None
-    except (ValueError, TypeError):
-        return None
 
 
 def migrate_quiet_hours(raw: dict | None) -> dict:
@@ -31,7 +23,7 @@ def migrate_quiet_hours(raw: dict | None) -> dict:
     for window in source:
         if not isinstance(window, dict):
             continue
-        start, end = _time(window.get("start")), _time(window.get("end"))
+        start, end = pad_hhmm(window.get("start")), pad_hhmm(window.get("end"))
         if start is None or end is None or start == end:
             continue
         raw_days = window.get("days")

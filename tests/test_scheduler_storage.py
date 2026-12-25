@@ -434,12 +434,3 @@ class TestStopTimeWarnings:
             logger.remove(sink)
 
         assert len(warnings) == 1 and "job d5d8ef03 (TV)" in warnings[0]
-
-
-class TestStopTimeErrors:
-    @pytest.mark.parametrize(
-        ("field", "message"), [({}, "time must be HH:MM"), ({"field": "stop_time"}, "stop_time must be HH:MM")]
-    )
-    def test_names_the_field_only_when_told(self, field, message):
-        with pytest.raises(ValueError, match=f"^{message}, got 'late'$"):
-            sched_mod._parse_hhmm("late", **field)

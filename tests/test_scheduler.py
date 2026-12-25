@@ -467,22 +467,11 @@ class TestScheduleStopTime:
                 stop_time="25:99",
             )
 
-    def test_parse_hhmm_helper_edge_cases(self):
-        from media_preview_generator.web.scheduler import _parse_hhmm
+    @pytest.mark.parametrize(("saved", "parsed"), [("06:00", (6, 0)), ("6:00", (6, 0)), ("24:00", None), ("", None)])
+    def test_a_saved_stop_time_is_read_leniently(self, saved, parsed):
+        from media_preview_generator.web.scheduler import _saved_stop_hm
 
-        assert _parse_hhmm("") is None
-        assert _parse_hhmm(None) is None
-        assert _parse_hhmm("06:00") == (6, 0)
-        assert _parse_hhmm("23:59") == (23, 59)
-        assert _parse_hhmm("0:0") == (0, 0)
-        with pytest.raises(ValueError):
-            _parse_hhmm("24:00")
-        with pytest.raises(ValueError):
-            _parse_hhmm("12:60")
-        with pytest.raises(ValueError):
-            _parse_hhmm("abc")
-        with pytest.raises(ValueError):
-            _parse_hhmm("12")
+        assert _saved_stop_hm({"stop_time": saved}) == parsed
 
 
 class TestQuietHours:

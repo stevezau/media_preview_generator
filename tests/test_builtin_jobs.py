@@ -4,7 +4,6 @@ import pytest
 
 from media_preview_generator.web.builtin_jobs import (
     DEFAULT_BUILTIN_JOBS,
-    parse_time,
     read_builtin_jobs,
     validate_builtin_update,
 )
@@ -43,18 +42,6 @@ class TestReadBuiltinJobs:
         read_builtin_jobs(None)["library_health"]["time"] = "09:00"
 
         assert DEFAULT_BUILTIN_JOBS["library_health"]["time"] == "03:00"
-
-
-class TestParseTime:
-    def test_splits_hour_and_minute(self):
-        assert parse_time("02:15") == (2, 15)
-
-    @pytest.mark.parametrize(
-        "value", ["2:15", "24:00", "12:60", "12", "ab:cd", "", None, 215, "03:00\n", " 03:00", "0\u0663:00"]
-    )
-    def test_rejects_anything_but_zero_padded_hh_mm(self, value):
-        with pytest.raises(ValueError, match="HH:MM"):
-            parse_time(value)
 
 
 class TestValidateBuiltinUpdate:

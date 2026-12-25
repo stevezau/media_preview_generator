@@ -11,6 +11,7 @@ from werkzeug.exceptions import HTTPException
 from ...library_health.runner import CATCH_UP_MAX_FILES, get_runner
 from ...quiet_hours import DAYS
 from ...scan_filters import normalize_scan_filter_config
+from ...time_of_day import parse_hhmm
 from ..auth import api_token_required
 from ..builtin_jobs import (
     CHECK_SERVERS_ID,
@@ -20,7 +21,6 @@ from ..builtin_jobs import (
     validate_builtin_update,
 )
 from ..scheduler import (
-    _parse_hhmm,
     _resume_orphaned_check_servers_jobs,
     get_schedule_manager,
     is_now_in_any_quiet_window,
@@ -368,13 +368,13 @@ def _validate_window(raw: object, idx: int) -> dict:
     if not isinstance(raw, dict):
         raise ValueError(f"{label}: must be an object")
     times: dict[str, str] = {}
-    parsed: dict[str, tuple[int, int] | None] = {}
+    parsed: dict[str, tuple[int, int]] = {}
     for field in ("start", "end"):
         times[field] = str(raw.get(field) or "").strip()
         if not times[field]:
             raise ValueError(f"{label}: start and end are required")
         try:
-            parsed[field] = _parse_hhmm(times[field])
+            parsed[field] = parse_hhmm(times[field])
         except ValueError:
             raise ValueError(f"{label}: {field} must be a time from 00:00 to 23:59, got {times[field]!r}") from None
     # An empty window would be dropped on the next read, so it must not be accepted.
