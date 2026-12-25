@@ -1030,11 +1030,6 @@ async function _loadJobsPage(request) {
         if (wasFirstLoad && typeof _autoOpenModalFromUrl === 'function') {
             _autoOpenModalFromUrl();
         }
-
-        // Replay any progress events that arrived before the DOM was ready.
-        for (const jid of Object.keys(_pendingProgress)) {
-            updateJobProgress(jid, _pendingProgress[jid]);
-        }
     } catch (error) {
         if (sequence !== _jobsLoadSequence) return;
         console.error('Failed to load jobs:', error);
@@ -2629,23 +2624,14 @@ function changeJobPerPage(value) {
     loadJobs();
 }
 
-// Latest progress of a job that has no row yet, replayed once loadJobs() renders one.
-const _pendingProgress = {};
-
 function updateJobProgress(jobId, progress, publishers) {
     const job = jobs.find(item => String(item.id) === String(jobId));
-    if (!job) {
-        _pendingProgress[jobId] = progress;
-        return;
-    }
+    // A job that isn't listed gets its progress from /api/jobs when it is.
+    if (!job) return;
     job.progress = Object.assign({}, job.progress, progress || {});
     if (publishers !== undefined) job.publishers = publishers;
     const row = document.getElementById('job-row-' + jobId);
-    if (!row) {
-        _pendingProgress[jobId] = progress;
-        return;
-    }
-    delete _pendingProgress[jobId];
+    if (!row) return;
     // Countdown owners keep their own clock, rather than a progress event overwriting the wait label.
     const waiting = row.querySelector('[data-scheduled-at], [data-webhook-fire-at]');
     const pct = Number(job.progress.percent) || 0;
