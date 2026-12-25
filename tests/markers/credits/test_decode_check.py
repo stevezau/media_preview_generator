@@ -440,16 +440,3 @@ class TestReferenceClips:
         assert "COPY media_preview_generator/ ./media_preview_generator/" in final_stage
         ignored = [line.strip() for line in (ROOT / ".dockerignore").read_text().splitlines()]
         assert not any(line.endswith((".mkv", "reference_clips/", "reference_clips")) for line in ignored)
-
-
-def test_a_decode_error_shows_ffmpegs_error_not_its_stats_line():
-    stderr = [
-        "Error opening input files: Invalid data found when processing input",
-        "[out#0/rawvideo @ 0x1] video:0KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB "
-        "muxing overhead: unknown",
-        "Conversion failed!",
-    ]
-    assert (
-        frames._with_ffmpegs_error("ffmpeg exited 183", stderr)
-        == "ffmpeg exited 183: Error opening input files: Invalid data found when processing input"
-    )

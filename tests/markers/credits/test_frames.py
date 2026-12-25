@@ -888,8 +888,14 @@ class TestRunDecode:
                 "input\nConversion failed!\n",
                 "Decoding error: Invalid data found when processing input",
             ),
+            (
+                "Error opening input files: Invalid data found when processing input\n"
+                "[out#0/rawvideo @ 0x1] video:0KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB "
+                "muxing overhead: unknown\nConversion failed!\n",
+                "Error opening input files: Invalid data found when processing input",
+            ),
         ],
-        ids=["longer-than-300-characters", "no-line-starts-with-error"],
+        ids=["longer-than-300-characters", "no-line-starts-with-error", "stats-line-after-the-error"],
     )
     def test_a_cpu_failure_quotes_ffmpegs_whole_line(self, stderr, error):
         # Never cut mid-word: the error line ffmpeg ends on is quoted whole, however long, without its "[x @ 0x…]", and
