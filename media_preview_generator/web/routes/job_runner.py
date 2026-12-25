@@ -812,10 +812,10 @@ def _join_error_clauses(parts: list[str]) -> str:
 
 
 def _build_selected_gpus(settings, detected: list[dict] | None = None) -> list:
-    """Build the selected_gpus list from gpu_config and GPU cache.
+    """Build the selected_gpus list from the worker groups, gpu_config and the GPU cache.
 
-    Merges persisted gpu_config (enabled/workers/ffmpeg_threads per GPU)
-    with the live GPU detection cache.  Only enabled GPUs are returned.
+    The worker groups say which GPUs have workers and how many; gpu_config holds each GPU's tuning. Only detected,
+    working GPUs that an enabled group uses are returned.
     The ``ffmpeg_threads`` value from gpu_config is attached to each
     gpu_info dict so WorkerPool._create_worker can pick it up.
 
@@ -842,46 +842,20 @@ def _build_selected_gpus(settings, detected: list[dict] | None = None) -> list:
         entry["device"]: entry for entry in gpu_config if isinstance(entry, dict) and entry.get("device")
     }
 
+    from ...worker_groups import configured_group_totals, member_policies
+
+    # A node's GPU is not this app's hardware, even when its device string matches a local one.
+    policies = [p for p in member_policies(settings.worker_groups) if not p.get("node")]
+    grouped_devices = {p["device"] for p in policies if p["resource"] == "gpu" and p["enabled"]}
     selected = []
-    groups = settings.get("worker_groups")
-    if isinstance(groups, list):
-        from ...worker_groups import configured_group_totals, member_policies
-
-        # A node's GPU is not this app's hardware, even when its device string matches a local one.
-        policies = [p for p in member_policies(groups) if not p.get("node")]
-        grouped_devices = {p["device"] for p in policies if p["resource"] == "gpu" and p["enabled"]}
-        for g in cached_gpus:
-            device = g.get("device", "")
-            if device not in grouped_devices or g.get("status") == "failed":
-                continue
-            group_entry = config_by_device.get(device, {})
-            info = dict(g)
-            info["ffmpeg_threads"] = group_entry.get("ffmpeg_threads", 2)
-            info["workers"] = configured_group_totals([p for p in policies if p.get("device") == device])[0]
-            selected.append((g["type"], device, info))
-        return selected
     for g in cached_gpus:
-        if g.get("status") == "failed":
-            continue
         device = g.get("device", "")
-        entry = config_by_device.get(device)
-        if entry is not None:
-            if not entry.get("enabled", True):
-                continue
-            workers = entry.get("workers", 1)
-            if workers <= 0:
-                continue
-            info = dict(g)
-            info["ffmpeg_threads"] = entry.get("ffmpeg_threads", 2)
-            info["workers"] = workers
-            selected.append((g["type"], device, info))
-        else:
-            # GPU not in config yet (newly detected); include with defaults
-            info = dict(g)
-            info["ffmpeg_threads"] = 2
-            info["workers"] = 1
-            selected.append((g["type"], device, info))
-
+        if device not in grouped_devices or g.get("status") == "failed":
+            continue
+        info = dict(g)
+        info["ffmpeg_threads"] = config_by_device.get(device, {}).get("ffmpeg_threads", 2)
+        info["workers"] = configured_group_totals([p for p in policies if p.get("device") == device])[0]
+        selected.append((g["type"], device, info))
     return selected
 
 

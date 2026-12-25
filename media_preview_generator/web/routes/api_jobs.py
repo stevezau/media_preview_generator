@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any, cast
 from flask import Response, jsonify, request, session
 from loguru import logger
 
-from ...config import MAX_CPU_THREADS
 from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KINDS
 from ...results_versions.registry import redo_scope
 from ...scan_filters import FILTER_CONFIG_KEYS, normalize_scan_filter_config
@@ -1512,44 +1511,12 @@ def _clear_manual_pause() -> list[str]:
     return sm.processing_pause_reasons
 
 
-def _change_saved_cpu_worker_count(worker_pool, delta: int) -> tuple[dict, int, int] | tuple[None, int, int]:
-    """Add ``delta`` to the saved ``cpu_threads`` and resize the live pool to it, as a Settings save does.
-
-    Saving it means the next Settings save (which always sends ``cpu_threads``) keeps this change. The read, the
-    save and the resize all run under the settings lock, so two concurrent requests can't both start from the same
-    count, and the pool is resized in the same order the counts were saved.
-
-    Args:
-        worker_pool: The shared WorkerPool.
-        delta: Workers to add (positive) or remove (negative). The count doesn't go below 0, and a decrease
-            from a count saved above ``MAX_CPU_THREADS`` (before the cap existed) lands on the maximum at most.
-
-    Returns:
-        ``(summary, previous, target)``: the pool's reconcile summary (``added``, ``removed``, ``deferred``,
-        ``retiring``), the saved count before and the count now saved. ``summary`` is None, and nothing is saved,
-        when adding would take the count above ``MAX_CPU_THREADS``.
-    """
-    from ..settings_manager import get_settings_manager
-
-    with get_settings_manager().locked() as settings:
-        previous = settings.cpu_threads
-        target = max(0, previous + delta)
-        if delta < 0:
-            target = min(target, MAX_CPU_THREADS)
-        elif target > MAX_CPU_THREADS:
-            return None, previous, target
-        settings.cpu_threads = target
-        return worker_pool.reconcile_cpu_workers(target), previous, target
-
-
-def _scale_group_for_legacy_request(data: dict, worker_type: str, delta: int):
-    """Keep old scaling endpoints useful when their resource identifies one group member."""
+def _scale_group_member_for_request(data: dict, worker_type: str, delta: int):
+    """Scale the one worker group member the request names by its resource (and ids, when several match)."""
     from ..settings_manager import get_settings_manager
     from .api_worker_groups import ScaleRefused, live_member_rows, reconcile_group_settings, scale_saved_group
 
     settings = get_settings_manager()
-    if not isinstance(settings.get("worker_groups"), list):
-        return None
 
     def finishing(group_id: str, member_id: str) -> int:
         row = live_member_rows(_get_shared_worker_pool()).get((group_id, member_id))
@@ -1613,84 +1580,25 @@ def _scale_group_for_legacy_request(data: dict, worker_type: str, delta: int):
 @api.route("/workers/add", methods=["POST"])
 @api_token_required
 def add_workers_global():
-    """Add workers to the shared pool (not scoped to any job); a CPU change is saved as the CPU worker count."""
+    """Add workers to the worker group member with this resource (not scoped to any job)."""
     data = read_json_object(may_be_empty=True)
     parsed_type, parsed_count = _parse_worker_request(data)
     if parsed_type is None:
         body, status = parsed_count
         return jsonify(body), status
-    worker_type, count = parsed_type, parsed_count
-    grouped = _scale_group_for_legacy_request(data, worker_type, count)
-    if grouped is not None:
-        return grouped
-
-    worker_pool = _get_shared_worker_pool()
-    if worker_pool is None:
-        return jsonify({"error": "Worker pool is not available"}), 409
-
-    if worker_type == "CPU":
-        summary, previous, target = _change_saved_cpu_worker_count(worker_pool, count)
-        if summary is None:
-            return jsonify(
-                {
-                    "error": f"cpu_threads must be between 0 and {MAX_CPU_THREADS}; "
-                    f"adding {count} to {previous} would make {target}"
-                }
-            ), 400
-        added = count
-    else:
-        try:
-            added = worker_pool.add_workers(worker_type, count)
-        except ValueError as e:
-            return jsonify({"error": str(e)}), 400
-
-    return jsonify(
-        {
-            "success": True,
-            "worker_type": worker_type,
-            "requested": count,
-            "added": added,
-        }
-    )
+    return _scale_group_member_for_request(data, parsed_type, parsed_count)
 
 
 @api.route("/workers/remove", methods=["POST"])
 @api_token_required
 def remove_workers_global():
-    """Remove workers from the shared pool (not scoped to any job); a CPU change is saved as the CPU worker count."""
+    """Remove workers from the worker group member with this resource (not scoped to any job)."""
     data = read_json_object(may_be_empty=True)
     parsed_type, parsed_count = _parse_worker_request(data)
     if parsed_type is None:
         body, status = parsed_count
         return jsonify(body), status
-    worker_type, count = parsed_type, parsed_count
-    grouped = _scale_group_for_legacy_request(data, worker_type, -count)
-    if grouped is not None:
-        return grouped
-
-    worker_pool = _get_shared_worker_pool()
-    if worker_pool is None:
-        return jsonify({"error": "Worker pool is not available"}), 409
-
-    if worker_type == "CPU":
-        summary, previous, target = _change_saved_cpu_worker_count(worker_pool, -count)
-        result = {
-            "removed": summary["removed"],
-            "scheduled": summary["deferred"],
-            "unavailable": max(0, count - previous),
-        }
-    else:
-        result = worker_pool.remove_workers(worker_type, count)
-    return jsonify(
-        {
-            "success": True,
-            "worker_type": worker_type,
-            "requested": count,
-            "removed": result.get("removed", 0),
-            "scheduled_removal": result.get("scheduled", 0),
-            "unavailable": result.get("unavailable", 0),
-        }
-    )
+    return _scale_group_member_for_request(data, parsed_type, -parsed_count)
 
 
 def _get_shared_worker_pool():
@@ -1728,14 +1636,14 @@ def _require_running_job(job_id: str):
 @api.route("/jobs/<job_id>/workers/add", methods=["POST"])
 @api_token_required
 def add_job_workers(job_id):
-    """Alias of ``/workers/add`` for a running job; the shared pool is not scoped to the job."""
+    """Alias of ``/workers/add`` for a running job; workers are not scoped to the job."""
     return _require_running_job(job_id) or add_workers_global()
 
 
 @api.route("/jobs/<job_id>/workers/remove", methods=["POST"])
 @api_token_required
 def remove_job_workers(job_id):
-    """Alias of ``/workers/remove`` for a running job; the shared pool is not scoped to the job."""
+    """Alias of ``/workers/remove`` for a running job; workers are not scoped to the job."""
     return _require_running_job(job_id) or remove_workers_global()
 
 

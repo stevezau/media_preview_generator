@@ -585,25 +585,17 @@ class SettingsManager:
 
     @property
     def gpu_threads(self) -> int:
-        """Peak configured GPU slots, using legacy device counts before migration."""
-        if self.get("worker_groups") is not None:
-            from ..worker_groups import configured_group_totals
+        """Peak configured GPU slots, independent of which groups are open now."""
+        from ..worker_groups import configured_group_totals
 
-            return configured_group_totals(self.worker_groups)[0]
-        config = self.gpu_config
-        if not config:
-            return 0
-        return sum(entry.get("workers", 0) for entry in config if entry.get("enabled", True))
+        return configured_group_totals(self.worker_groups)[0]
 
     @property
     def cpu_threads(self) -> int:
         """Peak configured CPU slots, independent of which groups are open now."""
-        if self.get("worker_groups") is not None:
-            from ..worker_groups import configured_group_totals
+        from ..worker_groups import configured_group_totals
 
-            return configured_group_totals(self.worker_groups)[1]
-        val = self.get("cpu_threads")
-        return int(val) if val is not None else 1
+        return configured_group_totals(self.worker_groups)[1]
 
     @cpu_threads.setter
     def cpu_threads(self, value: int) -> None:
@@ -692,12 +684,6 @@ class SettingsManager:
     def processing_auto_paused(self) -> bool:
         """True while the pause is the one a settings save made because no workers were configured."""
         return bool(self.get(_AUTO_PAUSED_KEY, False))
-
-    def pause_for_no_workers(self) -> None:
-        """Retain legacy auto-pause only for callers without migrated group settings."""
-        if self.get("worker_groups") is not None:
-            return
-        self.apply_changes(updates={"processing_paused": True, _AUTO_PAUSED_KEY: True})
 
     @property
     def dismissed_notifications(self) -> list[str]:

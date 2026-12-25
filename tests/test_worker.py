@@ -1362,7 +1362,7 @@ class TestWorkerForwardsServerIdFilter:
 
 
 class TestBuildSelectedGpus:
-    """Test _build_selected_gpus() — merges gpu_config with detected GPU cache."""
+    """Test _build_selected_gpus() — the worker groups and gpu_config over the detected GPU cache."""
 
     @pytest.fixture(autouse=True)
     def _stub_gpu_cache(self, monkeypatch):
@@ -1380,8 +1380,11 @@ class TestBuildSelectedGpus:
         _helpers._gpu_cache["result"] = gpus
 
     def _make_settings(self, gpu_config):
+        from media_preview_generator.worker_groups import groups_from_legacy
+
         sm = MagicMock()
         sm.gpu_config = gpu_config
+        sm.worker_groups = groups_from_legacy({"gpu_config": gpu_config})
         return sm
 
     def test_enabled_gpu_returned_with_config_values(self):
@@ -1435,21 +1438,6 @@ class TestBuildSelectedGpus:
         devices = [r[1] for r in result]
         assert "cuda:0" in devices
         assert "cuda:1" not in devices
-
-    def test_undetected_gpu_gets_default_config(self):
-        """GPU in cache but not in gpu_config → defaults (workers=1, ffmpeg_threads=2)."""
-        from media_preview_generator.web.routes.job_runner import _build_selected_gpus
-
-        self._set_cache([{"type": "INTEL", "device": "qsv", "name": "Arc"}])
-        settings = self._make_settings([])
-
-        result = _build_selected_gpus(settings)
-
-        assert len(result) == 1
-        _, device, info = result[0]
-        assert device == "qsv"
-        assert info["workers"] == 1
-        assert info["ffmpeg_threads"] == 2
 
     def test_empty_cache_returns_empty_list(self):
         from media_preview_generator.web.routes.job_runner import _build_selected_gpus

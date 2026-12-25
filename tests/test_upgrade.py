@@ -3147,8 +3147,14 @@ class TestMigrateToV19:
     def test_a_pause_that_matches_its_flag_is_left_alone(self, settings_manager):
         from media_preview_generator.upgrade import _migrate_to_v19
 
-        settings_manager.apply_changes(updates={"cpu_threads": 0, "gpu_config": _GPU_NO_WORKERS})
-        settings_manager.pause_for_no_workers()
+        settings_manager.apply_changes(
+            updates={
+                "cpu_threads": 0,
+                "gpu_config": _GPU_NO_WORKERS,
+                "processing_paused": True,
+                "processing_auto_paused": True,
+            }
+        )
         before = settings_manager.get_all()
 
         assert _migrate_to_v19(settings_manager) == []

@@ -658,24 +658,6 @@ class TestCpuWorkerCountLimit:
         assert len(_cpu_workers(pool)) == 64
         assert _loader_thread_errors(app) == []
 
-    def test_workers_api_remove_from_above_the_maximum_lands_on_the_maximum(self, app):
-        # A count saved before the cap existed: a decrease goes straight to the maximum, as the stepper does.
-        # Exercise the supported pre-migration embedded path; saved groups are
-        # validated and cannot contain an 80-worker allocation.
-        with app.app_context():
-            get_settings_manager().update({"worker_groups": None, "cpu_threads": 80})
-        pool = WorkerPool(gpu_workers=0, cpu_workers=80, selected_gpus=[])
-        get_dispatcher(pool)
-
-        resp = _scale(app, "remove", "CPU", 1)
-
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert (data["removed"], data["scheduled_removal"], data["unavailable"]) == (16, 0, 0)
-        assert _saved_cpu_threads(app) == 64
-        assert len(_cpu_workers(pool)) == 64
-        assert _loader_thread_errors(app) == []
-
     def test_system_config_reports_the_maximum_for_the_dashboard_stepper(self, app):
         from media_preview_generator.config import MAX_CPU_THREADS
 
