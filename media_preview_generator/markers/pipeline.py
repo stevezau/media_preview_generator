@@ -3260,6 +3260,8 @@ class _ServerPublish:
     basis: tuple[str, int] | None
     own_previous: list[Marker] | None
     attempted_item: str
+    # The types locked for this send only ("use ours"); None when the send keeps their real lock state.
+    locked_types: frozenset[MarkerType] | None
 
     def __init__(
         self,
@@ -3404,7 +3406,7 @@ class _ServerPublish:
         self.own_previous = list(last.markers) if last is not None and moved else None
         # Until the write lands, the old item is where this file's markers are: a failed attempt keeps pointing there
         # so the next run offers them again.
-        self.attempted_item = last.item_id if last is not None and moved else item_id
+        self.attempted_item = (last.item_id if last is not None and moved else None) or item_id
 
     def _unchanged(self, item_version: int) -> bool:
         # Neither this file's decided set nor the item changed since this file last published there: another
@@ -3489,6 +3491,7 @@ class _ServerPublish:
         # Our records can't see the server: its own detection, or a rescan of the file, can drop or replace ours.
         # Whether a type is kept as the server's own (Keep Plex's) is the publisher's call, so any difference
         # goes through its write; so does a kept type once the server is set to restore ours.
+        reason: str
         if not item_row.markers and not item_row.kept_types:
             return self._up_to_date(item_row.kept_types)  # nothing of ours there to look for
         if item_row.markers and item_row.item_files is None and cfg.type is ServerType.PLEX:
@@ -3515,11 +3518,12 @@ class _ServerPublish:
             )
             if shown is Shown.OURS and not released:
                 return self._up_to_date(item_row.kept_types)
-            reason = {
+            reasons = {
                 Shown.OURS: "set to restore this app's markers",
                 Shown.VERSIONS_CHANGED: "the item's versions changed since last run",
                 Shown.GONE: "the server no longer has this item",
-            }.get(shown, f"markers {shown.value} since last run")
+            }
+            reason = reasons.get(shown, f"markers {shown.value} since last run")
         return reason
 
     def _send(self, item_row: ItemPublishStateRow | None) -> dict:
