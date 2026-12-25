@@ -72,6 +72,8 @@ AGENT_FIELD_MAX = 200
 # Seconds allowed for the TCP connect, and for the agent to answer after the deadline it was given has passed.
 CONNECT_TIMEOUT_S = 4.0
 ANSWER_GRACE_S = 3.0
+# A ping only asks the node who it is.
+PING_TIMEOUT_S = 5.0
 # The read timeout is the longest wait for the next byte, so an answer sent a byte at a time never ran out of it. Each
 # answer must arrive whole within the connect timeout and the time the request allows, counted from the request on.
 # Library Health's rows get this much more: the node reads them all after its wait for the database, then sends them.
@@ -1241,7 +1243,9 @@ class AgentClient:
             error = AgentUnreachableError if refusal.waits else NodeRefusedError
             raise error(refusal.message, state=refusal.state)
 
-    def require(self, capability: str, *, feature: str, needs: str, timeout: float = 5.0) -> None:
+    def require(
+        self, capability: str, *, feature: str, needs: str, verb: str = "needs", timeout: float = PING_TIMEOUT_S
+    ) -> None:
         """Make sure the helper advertises an optional capability before sending its requests.
 
         Every answer refreshes ``capabilities``, so this asks ``/v1/ping`` only when the last answer didn't list it.
@@ -1250,6 +1254,7 @@ class AgentClient:
             capability: The capability name, e.g. ``loudness_v1``.
             feature: What needs it, for the message ("loudness analysis").
             needs: The helper version that first shipped it, for the message.
+            verb: "need" for a plural ``feature``.
             timeout: Seconds allowed for the ping.
 
         Raises:
@@ -1262,7 +1267,35 @@ class AgentClient:
         if capability not in self.capabilities:
             raise AgentError(
                 f"The Plex database node {self.describe()} is version {self.version or 'unknown'}; {feature} "
-                f"needs version {needs} or newer. Update the node.",
+                f"{verb} version {needs} or newer. Update the node.",
+                state=Capability.PLUGIN_OUTDATED,
+            )
+
+    def require_for_plex(
+        self, pms_version: object, *, feature: str, verb: str = "needs", timeout: float = PING_TIMEOUT_S
+    ) -> None:
+        """Make sure the node is new enough for this Plex's version (``plex_db.node_needed_for_pms``).
+
+        Args:
+            pms_version: Plex's version as ``/identity`` reports it.
+            feature: What needs it, for the message ("loudness analysis").
+            verb: "need" for a plural ``feature``.
+            timeout: Seconds allowed for the ping that learns the node's version.
+
+        Raises:
+            AgentError: PLUGIN_OUTDATED when the node is too old for this Plex, or the ping's own refusal.
+        """
+        from .plex_db import node_needed_for_pms
+
+        release, node_version = node_needed_for_pms(pms_version)
+        if not node_version:
+            return
+        if not self.version:
+            self.ping(timeout=timeout)
+        if agent_older_than(self.version, node_version):
+            raise AgentError(
+                f"The Plex database node {self.describe()} is version {self.version or 'unknown'}; {feature} for "
+                f"Plex {release} {verb} version {node_version} or newer. Update the node.",
                 state=Capability.PLUGIN_OUTDATED,
             )
 
@@ -1637,7 +1670,7 @@ class RemotePlexDb(PlexDatabase):
             raise self._unreadable(ValueError("no exists flag"))
         return result["exists"]
 
-    def node_machine_identifier(self, *, timeout: float = 5.0) -> str:
+    def node_machine_identifier(self, *, timeout: float = PING_TIMEOUT_S) -> str:
         """The machine identifier of the Plex the node is beside, as it reads it now ("" when it can't say).
 
         Raises:
@@ -1722,19 +1755,8 @@ class RemotePlexDb(PlexDatabase):
         Raises:
             PublishError: The helper lacks the capability or is too old for this Plex, refused, or couldn't be used.
         """
-        from .plex_db import node_needed_for_pms
-
         self._client.require(capability, feature=feature, needs=needs)
-        release, node_version = node_needed_for_pms(body.get("pms_version"))
-        if node_version:
-            if not self._client.version:
-                self._client.ping(timeout=5)
-            if agent_older_than(self._client.version, node_version):
-                raise AgentError(
-                    f"The Plex database node {self._client.describe()} is version {self._client.version}; {feature} "
-                    f"for Plex {release} needs version {node_version} or newer. Update the node.",
-                    state=Capability.PLUGIN_OUTDATED,
-                )
+        self._client.require_for_plex(body.get("pms_version"), feature=feature)
         remaining = self._remaining(deadline)
         result = self._client.post(
             f"/v1/{route}/{operation}",
@@ -1819,6 +1841,25 @@ class RemotePlexDb(PlexDatabase):
         )
 
 
+def node_connection(settings: Any, live_node_id: Callable[[], str | None] | None) -> dict[str, Any]:
+    """What an ``AgentClient`` of a server's Plex database node takes besides its address and key.
+
+    Args:
+        settings: That server's ``ServerMarkersSettings``.
+        live_node_id: A job's: the node the saved server uses now (``node_refusal``).
+
+    Returns:
+        The keyword arguments ``name``, ``refusal``, ``node_uid``, ``wrong_node`` and ``address``.
+    """
+    return {
+        "name": getattr(settings, "agent_node_name", ""),
+        "refusal": lambda: node_refusal(settings, live_node_id),
+        "node_uid": lambda: saved_node_uid(settings),
+        "wrong_node": lambda: report_wrong_node(settings),
+        "address": lambda: saved_node_address(settings),
+    }
+
+
 def plex_database(
     settings: Any,
     *,
@@ -1849,11 +1890,7 @@ def plex_database(
         return RemotePlexDb(
             settings.agent_url,
             getattr(settings, "agent_token", ""),
-            name=getattr(settings, "agent_node_name", ""),
             session=session,
-            refusal=lambda: node_refusal(settings, live_node_id),
-            node_uid=lambda: saved_node_uid(settings),
-            wrong_node=lambda: report_wrong_node(settings),
-            address=lambda: saved_node_address(settings),
+            **node_connection(settings, live_node_id),
         )
     return LocalPlexDb(path_provider, label=label, mountinfo_path=mountinfo_path)
