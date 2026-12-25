@@ -1,0 +1,19 @@
+{# Processing mode and "Check files again", shared by Start new job (prefix 'job') and Process specific files (prefix
+   'manual'). The script of each dialog shows the one its job type takes. #}
+<div class="ov-fld" id="{{ prefix }}ProcessingModeGroup">
+    <div class="ov-lbl" id="{{ prefix }}ProcessingModeLabel">Processing mode
+        <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Missing only skips files that already have a preview. Regenerate all redoes every file." data-explain-title="Processing mode" data-explain-template="infoJobProcessingModeTpl" aria-label="Missing only skips files that already have a preview. Regenerate all redoes every file."><i class="bi bi-info-circle" aria-hidden="true"></i></button>
+    </div>
+    <div class="ov-seg" role="radiogroup" aria-labelledby="{{ prefix }}ProcessingModeLabel">
+        <span class="ov-seg-opt"><input type="radio" name="{{ prefix }}ProcessingMode" id="{{ prefix }}MissingOnly" value="missing" checked><label for="{{ prefix }}MissingOnly"><i class="bi bi-funnel" aria-hidden="true"></i>Missing only</label></span>
+        <span class="ov-seg-opt" data-warn><input type="radio" name="{{ prefix }}ProcessingMode" id="{{ prefix }}RegenerateAll" value="regenerate"><label for="{{ prefix }}RegenerateAll"><i class="bi bi-arrow-repeat" aria-hidden="true"></i>Regenerate all</label></span>
+    </div>
+    <div class="ov-hint" id="{{ prefix }}ProcessingModeHint">Skips files that already have a preview.</div>
+</div>
+<div class="ov-fld" id="{{ prefix }}MarkersForceGroup" hidden>
+    <label class="ov-switch" for="{{ prefix }}MarkersForce">
+        <input type="checkbox" id="{{ prefix }}MarkersForce"><span class="ov-track" aria-hidden="true"></span>Check files again
+        <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Detects the files again, including ones already checked." aria-label="Detects the files again, including ones already checked."><i class="bi bi-info-circle" aria-hidden="true"></i></button>
+    </label>
+    <div class="ov-hint">Off skips files already checked.</div>
+</div>

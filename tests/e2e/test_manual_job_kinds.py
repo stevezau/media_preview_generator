@@ -36,7 +36,7 @@ def test_manual_kind_posts_only_its_supported_fields(
         expect(page.locator("#manualPublishServerGroup")).to_be_hidden()
         page.locator("#manualSearchServer").select_option("plex-1")
     if kind == "previews":
-        page.locator("#manualForceRegenerate" if force else "#manualMissingOnly").check()
+        page.locator("#manualRegenerateAll" if force else "#manualMissingOnly").check()
         if force:
             expect(page.locator("#manualProcessingModeHint")).to_contain_text("Rebuilds every preview")
     elif kind == "intro_credits":
@@ -46,7 +46,7 @@ def test_manual_kind_posts_only_its_supported_fields(
         expect(page.locator("#manualProcessingModeGroup")).to_be_hidden()
         page.evaluate(
             "force => { document.getElementById('manualMarkersForce').checked = force; "
-            "document.getElementById('manualForceRegenerate').checked = force; }",
+            "document.getElementById('manualRegenerateAll').checked = force; }",
             force,
         )
     _paste_paths(page, " /data/Movies/A.mkv \n/data/TV/Series\n/data/Movies/A.mkv")
