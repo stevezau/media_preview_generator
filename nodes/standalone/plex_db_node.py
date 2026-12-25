@@ -220,7 +220,8 @@ def undo_loudness(args: argparse.Namespace) -> int:
 
 
 def keys(args: argparse.Namespace) -> int:
-    """``--store-key`` and ``--print-key``: what the macOS installer does with the key, without parsing JSON in shell.
+    """``--store-key`` and ``--print-key``: how the macOS and Windows installers handle the key, leaving node.json to
+    the node.
 
     Returns:
         0 when done, 1 when ``--store-key`` has no ``NODE_KEY`` to keep.

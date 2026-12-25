@@ -153,6 +153,21 @@ jobs:
           $ping = Invoke-RestMethod http://127.0.0.1:9495/v1/ping -Headers @{ Authorization = "Bearer $key" }
           if (-not $ping.ok) { throw "the installed node didn't answer /v1/ping" }
           "ok   the installed node answers /v1/ping"
+          # A key the node won't use is refused before anything changes.
+          $nodeJson = Join-Path $env:LOCALAPPDATA "MediaPreviewGenerator\node\node.json"
+          $before = Get-Content -Raw $nodeJson
+          $env:NODE_KEY = "short"
+          $refused = $false
+          try {
+            ./dist/PlexDbNode-windows/install.ps1 -Port 9495 -PlexConfigDir "$plex\"
+          } catch { $refused = $true }
+          $env:NODE_KEY = $key
+          $global:LASTEXITCODE = 0
+          if (-not $refused) { throw "install.ps1 took a 5 character NODE_KEY" }
+          if ((Get-Content -Raw $nodeJson) -cne $before) { throw "a refused NODE_KEY changed node.json" }
+          $ping = Invoke-RestMethod http://127.0.0.1:9495/v1/ping -Headers @{ Authorization = "Bearer $key" }
+          if (-not $ping.ok) { throw "a refused NODE_KEY stopped the running node" }
+          "ok   a short NODE_KEY is refused and the running node is left as it was"
           $info = Invoke-RestMethod http://127.0.0.1:9495/v1/info -Headers @{
             Authorization = "Bearer $key"; "X-MPG-Node-Protocol" = "1"
           }

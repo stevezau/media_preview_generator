@@ -10,8 +10,8 @@
     address and key to paste into the app (Settings -> Nodes -> Add node). Run it again to update the node: its key
     stays.
 
-    With NODE_KEY set in this session, the node uses that key, and the installer keeps it in the node's node.json: the
-    logon entry starts the node without this session's environment.
+    With NODE_KEY set in this session, the node uses that key and keeps it in its node.json: the logon entry starts the
+    node without this session's environment. A key the node can't use is refused before anything changes.
 
     Run it as the Windows user Plex runs as, not from an elevated prompt for another account. -AtStartup and
     -AddFirewallRule ask for elevation once between them.
@@ -176,26 +176,6 @@ $NodeArgs = @("--port", "$Port")
 if ($PlexConfigDir) { $NodeArgs += @("--plex-config-dir", $PlexConfigDir) }
 $Quoted = ($NodeArgs | ForEach-Object { ConvertTo-Argument $_ }) -join " "
 
-$identityFile = Join-Path $NodeDir "node.json"
-$key = $null
-if ($env:NODE_KEY -and $env:NODE_KEY.Trim()) {
-    # Neither the logon entry nor the task starts the node with this session's NODE_KEY: keep the key in node.json,
-    # which the node falls back to, before it starts, or it would expect a key nobody was shown.
-    $key = $env:NODE_KEY.Trim()
-    if (Test-Path $identityFile) {
-        $identity = Get-Content -Raw $identityFile | ConvertFrom-Json
-    } else {
-        New-Item -ItemType Directory -Force -Path $NodeDir | Out-Null
-        $identity = [pscustomobject]@{ id = [guid]::NewGuid().ToString("N") }
-    }
-    $identity | Add-Member -NotePropertyName key -NotePropertyValue $key -Force
-    # This script shows the key below, so the node has nothing left to announce at its next start.
-    $identity | Add-Member -NotePropertyName announced -NotePropertyValue $true -Force
-    # No byte order mark: Windows PowerShell's -Encoding UTF8 writes one, and the node reads plain UTF-8.
-    $noBom = New-Object System.Text.UTF8Encoding $false
-    [System.IO.File]::WriteAllText($identityFile, ($identity | ConvertTo-Json -Compress), $noBom)
-}
-
 # Never New-Item -Force on a key that exists: it deletes the key, and every other program's logon entry with it.
 if (-not (Test-Path $RunKey)) { New-Item -Path $RunKey | Out-Null }
 # Even with -AtStartup: if the administrator step doesn't run, the node still starts at logon.
@@ -274,9 +254,10 @@ if (-not $up) {
     throw "The node didn't answer on $healthUrl; see $(Join-Path $NodeDir 'logs\node.log').$why"
 }
 
-if (-not $key -and (Test-Path $identityFile)) {
-    $key = (Get-Content -Raw $identityFile | ConvertFrom-Json).key
-}
+$identityFile = Join-Path $NodeDir "node.json"
+# The debug build: the windowed one has no console to print to.
+$key = & (Join-Path $InstallDir "PlexDbNode-debug.exe") --config-dir $NodeDir --print-key
+if ($LASTEXITCODE) { throw "Couldn't read the node's key from $identityFile (see above)." }
 # Any program can answer /v1/health. Only this node takes this key and names the id in its node.json.
 $nodeId = (Get-Content -Raw $identityFile | ConvertFrom-Json).id
 $answered = $null
@@ -302,7 +283,7 @@ if ($BootTask) {
     "The Plex database node is running and starts at every logon of $env:USERNAME."
 }
 "  Address: http://${address}:$Port"
-if ($key) { "  Key:     $key" } else { "  Key:     see $(Join-Path $NodeDir 'node.json')" }
+"  Key:     $key"
 "Paste both into the app: Settings > Nodes > Add node."
 if ($failure) {
     Write-Warning "The administrator step didn't run: $failure"

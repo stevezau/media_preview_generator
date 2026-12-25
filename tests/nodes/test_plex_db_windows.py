@@ -434,9 +434,10 @@ class TestTheInstaller:
 
     SCRIPT = (REPO_ROOT / "nodes" / "windows" / "install.ps1").read_text()
 
-    def test_the_key_it_prints_is_kept_as_already_shown(self):
-        # Kept as not shown, the node announces it again at its next start.
-        assert "-NotePropertyName announced -NotePropertyValue $true" in self.SCRIPT
+    def test_the_node_writes_and_reads_its_key_not_the_script(self):
+        # Writing node.json itself, the script accepted keys every other install refuses.
+        assert "ConvertTo-Json" not in self.SCRIPT and "WriteAllText" not in self.SCRIPT
+        assert "--config-dir $NodeDir --print-key" in self.SCRIPT
 
     def test_it_never_recreates_the_run_key(self):
         # New-Item -Force on an existing registry key deletes it: every other program's logon entry with it.
@@ -446,10 +447,11 @@ class TestTheInstaller:
         # The unzipped download may be long gone when the node is removed.
         assert "Copy-Item -Force $Uninstaller $InstallDir" in self.SCRIPT
 
-    def test_the_key_is_kept_before_the_node_starts(self):
-        # Neither the logon entry nor the boot task passes this session's NODE_KEY: a node started before node.json
-        # holds it would expect a key nobody was shown.
-        kept = self.SCRIPT.index("WriteAllText($identityFile")
+    def test_the_key_is_kept_before_the_running_node_is_stopped(self):
+        # A refused key must change nothing. And neither the logon entry nor the boot task passes this session's
+        # NODE_KEY: a node started before node.json holds it would expect a key nobody was shown.
+        kept = self.SCRIPT.index("--config-dir $NodeDir --store-key")
+        assert kept < self.SCRIPT.index("Stop-Process -Force")
         assert kept < self.SCRIPT.index("Start-Process -FilePath $Exe")
         assert kept < self.SCRIPT.index("Start-ScheduledTask")
 
