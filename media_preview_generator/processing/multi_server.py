@@ -715,43 +715,20 @@ def _resolve_item_id_for(server: MediaServer, canonical_path: str, hint: str | N
 
 
 def _jellyfin_plugin_cached_installed(server: MediaServer) -> bool:
-    """Return True when the Media Preview Bridge plugin is installed on ``server``.
+    """Whether ``server`` is to be treated as having the Media Preview Bridge plugin.
 
-    Cached on the :class:`JellyfinServer` instance under
-    ``_media_preview_bridge_installed``. If the cache is cold (``None``),
-    probe once with the plugin's Ping endpoint — that's a ~200 ms HTTP
-    round-trip, orders of magnitude cheaper than the 30 s Pass-2
-    lookup we're deciding whether to skip. A job builds its own clients,
-    so its first file finds the cache cold; without this probe that file
-    would skip the lookup even when the plugin IS installed.
-
-    Probe failures (server unreachable, plugin not installed) populate
-    the cache with ``False`` so subsequent dispatches for the same
-    server instance short-circuit immediately.
+    True when it is installed, and when the server didn't say (no answer, or a 5xx while it starts): the file then
+    still needs registering, and the retry asks again. False only on a definite "not installed".
+    ``JellyfinServer.plugin_installed`` asks once and keeps a definite answer.
     """
-    cached = getattr(server, "_media_preview_bridge_installed", None)
-    if cached is not None:
-        return bool(cached)
-    # Cold cache — probe now. ``check_plugin_installed`` writes the
-    # result to the cache field as a side effect.
-    if hasattr(server, "check_plugin_installed"):
-        try:
-            probe = server.check_plugin_installed()
-            return bool(probe.get("installed"))
-        except Exception as exc:
-            logger.debug(
-                "Plugin probe failed for {!r} during dispatch: {}. Assuming no plugin for this dispatch.",
-                getattr(server, "name", "?"),
-                exc,
-            )
-    return False
+    return server.plugin_installed() is not False
 
 
 def _looks_up_item_id(server: MediaServer) -> bool:
     """Whether ``server`` is asked for an item id by path.
 
-    Plex and Emby publish without one. Jellyfin is asked only with the Media Preview Bridge plugin installed: without
-    it the lookup is slow and registers nothing.
+    Plex and Emby publish without one. Jellyfin is asked unless the Media Preview Bridge plugin is known to be missing:
+    without it the lookup is slow and registers nothing.
     """
     if server.type in (ServerType.PLEX, ServerType.EMBY):
         return False

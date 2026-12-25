@@ -679,10 +679,13 @@ class TestColdPluginCacheProbe:
 
         assert server._media_preview_bridge_installed is True
 
-    def test_cold_cache_probe_failure_returns_false(self, jellyfin_server_stub):
-        """A transport error must not fail the dispatch: it runs without Mode A."""
+    def test_cold_cache_probe_failure_still_counts_as_installed(self, jellyfin_server_stub):
+        """No answer must not fail the dispatch, nor call the file published: it is still looked up and, without an
+        id, waits to be registered."""
         with patch.object(JellyfinServer, "_request", side_effect=RuntimeError("boom")):
-            assert _jellyfin_plugin_cached_installed(jellyfin_server_stub) is False
+            assert _jellyfin_plugin_cached_installed(jellyfin_server_stub) is True
+
+        assert jellyfin_server_stub._media_preview_bridge_installed is None
 
     def test_cold_cache_plugin_ping_returns_404(self, jellyfin_server_stub):
         """A 404 means no plugin: that answer is kept, so later dispatches don't ask again."""
