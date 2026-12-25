@@ -2165,6 +2165,17 @@ class TestSettingsAPI:
         # unrelated reason (e.g. shape validation) would have passed.
         assert "Invalid log level" in resp.get_json()["error"]
 
+    def test_update_log_level_without_log_level_keeps_the_stored_level(self, client):
+        """A body under another key is refused; it must not be read as INFO and saved over the level."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        get_settings_manager().set("log_level", "ERROR")
+
+        resp = client.put("/api/settings/log-level", headers=_api_headers(), json={"level": "DEBUG"})
+
+        assert resp.status_code == 400
+        assert get_settings_manager().get("log_level") == "ERROR"
+
     def test_get_settings_returns_webhook_retry_defaults(self, client):
         """GET /api/settings returns default webhook_retry_count and webhook_retry_delay."""
         resp = client.get("/api/settings", headers=_api_headers())
