@@ -329,7 +329,7 @@ class TestChapters:
         assert d.status is DecisionStatus.NO_EVIDENCE
         assert the_marker(d) is None
         assert d.proposed == Marker(T.INTRO, 11_000, 37_000, ("chapters",))
-        assert d.reason == "chapters contradicted by agreeing sources: theintrodb, skipdb"
+        assert d.reason == "chapters contradicted by agreeing sources: TheIntroDB, SkipDB"
 
     def test_credit_text_agreeing_with_the_chapter_keeps_it_against_a_contradicting_cluster(self):
         # Credit text starts where the chapter does; TheIntroDB and SkipDB agree on credits 60 s later. The chapter
@@ -348,7 +348,7 @@ class TestChapters:
                 None,
             )
             assert d.reason == (
-                "chapters, credit text agrees; chapters contradicted by agreeing sources: theintrodb, skipdb"
+                "chapters, credit text agrees; chapters contradicted by agreeing sources: TheIntroDB, SkipDB"
             )
 
     def test_chapters_contradicted_by_a_cluster_that_includes_a_server_marker(self):
@@ -362,7 +362,7 @@ class TestChapters:
         assert d.status is DecisionStatus.NO_EVIDENCE
         assert the_marker(d) is None
         assert d.proposed == Marker(T.INTRO, 11_000, 37_000, ("chapters",))
-        assert d.reason == "chapters contradicted by agreeing sources: theintrodb, server_markers"
+        assert d.reason == "chapters contradicted by agreeing sources: TheIntroDB, a server's own marker"
 
     @pytest.mark.parametrize("mtype", [T.INTRO, T.RECAP])
     @pytest.mark.parametrize("reverse", [False, True])
@@ -404,7 +404,7 @@ class TestChapters:
         d = decide([*cands, credits(S.SERVER_MARKERS, 1_100_000, 1_150_000, "plex-1")], ctx(), {})[T.CREDITS]
         assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
         assert d.proposed == Marker(T.CREDITS, 1_200_000, DUR, ("chapters",))
-        assert d.reason == "chapters contradicted by agreeing sources: theintrodb, skipdb"
+        assert d.reason == "chapters contradicted by agreeing sources: TheIntroDB, SkipDB"
 
     def test_chapters_contradicted_by_an_agreeing_pair_behind_a_bridging_source(self):
         # TheIntroDB (10s after the chapter) agrees with both the chapter and the pair, so the three non-chapter
@@ -550,7 +550,7 @@ class TestAgreement:
         else:
             assert the_marker(d) is None
             assert d.proposed == Marker(T.INTRO, 127_000, 157_000, ("theintrodb",))
-            assert d.reason == "sources disagree: introdb/theintrodb, skipdb"
+            assert d.reason == "sources disagree: IntroDB/TheIntroDB, SkipDB"
 
     @pytest.mark.parametrize(
         ("start_b", "expected"), [(1_305_000, DecisionStatus.DECIDED), (1_305_001, DecisionStatus.NO_EVIDENCE)]
@@ -565,7 +565,7 @@ class TestAgreement:
         else:
             assert the_marker(d) is None
             assert d.proposed == Marker(T.CREDITS, 1_295_000, DUR, ("theintrodb",))
-            assert d.reason == "sources disagree: introdb/theintrodb, skipdb"
+            assert d.reason == "sources disagree: IntroDB/TheIntroDB, SkipDB"
 
     def test_checked_edge_comes_from_highest_precedence_confirming_source(self):
         cands = [intro(S.SKIPDB, 129_000, 157_800), intro(S.THEINTRODB, 127_894, 156_824)]
@@ -1028,13 +1028,12 @@ class TestSingleSource:
             (
                 [intro(S.SEASON_AUDIO_PREVIOUS, 127_000, 157_000)],
                 DecisionStatus.NO_EVIDENCE,
-                "only the previous season's audio found the intro; matching audio needs another source to agree",
+                "only last season's audio found the intro; matching audio needs another source to agree",
             ),
             (
                 [intro(S.SEASON_AUDIO, 127_000, 157_000), intro(S.SEASON_AUDIO_PREVIOUS, 126_500, 157_200)],
                 DecisionStatus.DECIDED,
-                'only season audio and the previous season\'s audio found the intro; at "high" a second source must '
-                "agree",
+                'only season audio and last season\'s audio found the intro; at "high" a second source must agree',
             ),
             # chapters are rule 3, the same at both levels
             ([intro(S.CHAPTERS, 127_000, 157_000)], DecisionStatus.DECIDED, None),
@@ -1118,7 +1117,7 @@ class TestMediumContradiction:
         assert (the_marker(d), d.proposed) == (Marker(T.CREDITS, 1_250_000, DUR, ("credits_text",)), None)
         crowd = other in (S.THEINTRODB, S.SERVER_MARKERS_IMPORTED)
         groups = sorted({"credits_text", "introdb/theintrodb" if crowd else other.value})
-        assert d.reason == f"single source (credits_text); sources disagree: {', '.join(groups)}"
+        assert d.reason == f"single source (credits_text); sources disagree: {', '.join(map(_ref_group_label, groups))}"
 
     @pytest.mark.parametrize("other", [S.THEINTRODB, S.SKIPDB, S.SERVER_MARKERS, S.SERVER_MARKERS_IMPORTED])
     def test_a_contradicting_source_stops_season_audio_at_medium(self, other):
@@ -1131,7 +1130,7 @@ class TestMediumContradiction:
         assert d.proposed == Marker(T.INTRO, first.start_ms, first.end_ms, (first.source.value,))
         crowd = other in (S.THEINTRODB, S.SERVER_MARKERS_IMPORTED)
         groups = sorted({"season_audio", "introdb/theintrodb" if crowd else other.value})
-        assert d.reason == f"sources disagree: {', '.join(groups)}"
+        assert d.reason == f"sources disagree: {', '.join(map(_ref_group_label, groups))}"
 
     @pytest.mark.parametrize("other", [S.THEINTRODB, S.SERVER_MARKERS])
     def test_a_contradicting_source_still_stops_a_source_that_doesnt_read_the_file_at_medium(self, other):
@@ -1141,7 +1140,7 @@ class TestMediumContradiction:
         first = min(cands, key=lambda c: ORDER.index(c.source.value))
         assert d.proposed == Marker(T.INTRO, first.start_ms, first.end_ms, (first.source.value,))
         groups = sorted({"skipdb", "introdb/theintrodb" if other is S.THEINTRODB else other.value})
-        assert d.reason == f"sources disagree: {', '.join(groups)}"
+        assert d.reason == f"sources disagree: {', '.join(map(_ref_group_label, groups))}"
 
     def test_agreeing_server_marker_decides_with_any_source(self):
         # Two groups agree, so this is rule 4 at both levels, not the single-source rule.
@@ -1772,7 +1771,7 @@ class TestOnlineLogoAtTheFileStart:
         else:
             assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
             assert d.proposed == Marker(T.INTRO, 263_036, 284_831, ("season_audio",))  # season audio ranks first
-            assert d.reason == "sources disagree: season_audio, skipdb"
+            assert d.reason == "sources disagree: season audio, SkipDB"
 
     def test_an_online_logo_alone_is_no_evidence_not_a_proposal(self):
         d = decide([intro(S.INTRODB, 0, 7_000)], ctx(publish_when="medium", duration=2_694_464), {})[T.INTRO]
@@ -1784,7 +1783,7 @@ class TestOnlineLogoAtTheFileStart:
         d = decide(cands, ctx(publish_when="medium", duration=2_694_464), {})[T.INTRO]
         assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
         assert d.proposed == Marker(T.INTRO, 0, 20_000, ("introdb",))
-        assert d.reason == "sources disagree: introdb/theintrodb, season_audio"
+        assert d.reason == "sources disagree: IntroDB/TheIntroDB, season audio"
 
     def test_a_marker_composed_from_a_kept_online_intro_is_not_judged_as_a_logo(self):
         # IntroDB's 20 s (kept), ranked first, gives the end; Plex's later start makes the marker 18.5 s long.
@@ -2296,7 +2295,7 @@ class TestAgreementSearch:
         assert d.status is DecisionStatus.NO_EVIDENCE
         assert the_marker(d) is None
         assert d.proposed == Marker(T.INTRO, 60_000, 100_000, ("chapters",))
-        assert d.reason == "chapters contradicted by agreeing sources: skipdb, server_markers"
+        assert d.reason == "chapters contradicted by agreeing sources: SkipDB, a server's own marker"
 
     def test_conflict_is_found_under_a_custom_source_order(self):
         # IntroDB and SkipDB agree on 10-40 s; TheIntroDB and a server's marker on 120-150 s. Nothing read the file, so
@@ -2347,7 +2346,7 @@ _REF_SOURCES = list(S)
 # they only move the checked edge of an already decided marker toward a shorter skip.
 _REF_SERVER = (S.SERVER_MARKERS, S.SERVER_MARKERS_IMPORTED)
 # Rule 6: at "Medium" these only agree -- they don't read this file (SkipDB's duration match proves the cut, not the
-# edges), or (the previous season's audio) are a hint. This season's audio decides
+# edges), or (last season's audio) are a hint. This season's audio decides
 # an intro alone.
 _REF_AGREEMENT_ONLY = (*_REF_SERVER, S.INTRODB, S.THEINTRODB, S.SKIPDB, S.SEASON_AUDIO_PREVIOUS)
 _REF_TEXT_WINS = "credit text and agreeing sources contradict the chapters"
@@ -2370,7 +2369,7 @@ _REF_LABEL = {
     S.INTRODB: "IntroDB",
     S.SKIPDB: "SkipDB",
     S.SEASON_AUDIO: "season audio",
-    S.SEASON_AUDIO_PREVIOUS: "the previous season's audio",
+    S.SEASON_AUDIO_PREVIOUS: "last season's audio",
     S.CREDITS_TEXT: "credit text",
     S.SERVER_MARKERS: "a server's own marker",
     S.SERVER_MARKERS_IMPORTED: "a server's imported marker",
@@ -2883,7 +2882,7 @@ def _ref_lone_source(mtype, sane, x):
             kinds <= {*_REF_AUDIO, *_REF_SERVER} and kinds & set(_REF_AUDIO) and kinds & set(_REF_SERVER)
         )
         if disagree:
-            reason = f"sources disagree: {', '.join(groups)}"
+            reason = f"sources disagree: {', '.join(map(_ref_group_label, groups))}"
             # Only credit text wins a disagreement: an intro's answers decide no more than the part they share.
             proposal = next((c for c in ranked if c.source in _REF_WINS_A_DISAGREEMENT), None)
         elif audio_with_server:
@@ -3023,7 +3022,7 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
                 if won is not None and len(won.decided_by) > 1 and shorter:
                     result, reason, overruled = won, f"{_REF_AUDIO_WINS}: " + ", ".join(won.decided_by), True
             if not overruled:
-                names = ", ".join(against[0][1].decided_by)
+                names = ", ".join(dict.fromkeys(_REF_LABEL[S(c)] for c in against[0][1].decided_by))
                 contradicted = "chapters contradicted by agreeing sources: " + names
                 # Credit text (season audio for an intro) agreeing with the chapter's checked edge keeps the
                 # chapter, credited.
@@ -3747,7 +3746,10 @@ class TestThePartBothHave:
 
     def test_a_servers_own_intro_elsewhere_blocks_the_part_season_audio_shares(self):
         d = self._decide(intro(S.SEASON_AUDIO, 0, 44_000), intro(S.SERVER_MARKERS, 1_000, 60_000, "plex"))
-        assert (d.status, d.reason) == (DecisionStatus.NO_EVIDENCE, "sources disagree: season_audio, server_markers")
+        assert (d.status, d.reason) == (
+            DecisionStatus.NO_EVIDENCE,
+            "sources disagree: season audio, a server's own marker",
+        )
 
     def test_a_servers_own_intro_blocks_the_part_two_other_sources_share(self):
         plex = intro(S.SERVER_MARKERS, 1_000, 60_000, "plex")
@@ -3980,7 +3982,7 @@ class TestSeasonAudioSources:
         d = decide(c, self._ctx("medium"), {})[MarkerType.INTRO]
         assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
         assert d.proposed == Marker(MarkerType.INTRO, 20_000, 60_000, ("introdb",))
-        assert d.reason == "sources disagree: introdb/theintrodb, season_audio"
+        assert d.reason == "sources disagree: IntroDB/TheIntroDB, season audio"
 
     def test_hint_confirmed_by_an_independent_source_decides(self):
         c = [
@@ -4823,7 +4825,7 @@ class TestOnlineTimesFromAnotherSpeed:
         d = decide(c, self._ctx(frame_rate), {})[MarkerType.INTRO]
         assert (d.status, d.reason) == (
             DecisionStatus.NO_EVIDENCE,
-            "sources disagree: introdb/theintrodb, season_audio",
+            "sources disagree: IntroDB/TheIntroDB, season audio",
         )
         assert (the_marker(d), d.proposed) == (
             None,
@@ -4836,7 +4838,7 @@ class TestOnlineTimesFromAnotherSpeed:
         d = decide(c, self._ctx(frame_rate), {})[MarkerType.INTRO]
         assert (d.status, d.reason) == (
             DecisionStatus.NO_EVIDENCE,
-            "sources disagree: introdb/theintrodb, season_audio",
+            "sources disagree: IntroDB/TheIntroDB, season audio",
         )
         assert (the_marker(d), d.proposed) == (
             None,
@@ -4878,7 +4880,7 @@ class TestOnlineTimesFromAnotherSpeed:
         d = decide(c, self._ctx(frame_rate), {})[MarkerType.INTRO]
         assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
         assert d.proposed == Marker(MarkerType.INTRO, 310_000, 338_000, ("chapters",))
-        assert d.reason == "chapters contradicted by agreeing sources: introdb, server_markers"
+        assert d.reason == "chapters contradicted by agreeing sources: IntroDB, a server's own marker"
 
     def test_a_lone_online_answer_still_needs_a_check_against_the_file(self):
         c = [Candidate(MarkerType.INTRO, 324_000, 354_000, S.INTRODB)]
@@ -4891,7 +4893,7 @@ class TestOnlineTimesFromAnotherSpeed:
         # Never scaled, SkipDB disagrees with season audio and shares only 14 s with it, under 20 s.
         c = [self._audio(310_000, 338_000), Candidate(MarkerType.INTRO, 324_000, 354_000, S.SKIPDB)]
         d = decide(c, self._ctx(25.0), {})[MarkerType.INTRO]
-        assert (d.status, d.reason) == (DecisionStatus.NO_EVIDENCE, "sources disagree: season_audio, skipdb")
+        assert (d.status, d.reason) == (DecisionStatus.NO_EVIDENCE, "sources disagree: season audio, SkipDB")
         assert (the_marker(d), d.proposed) == (
             None,
             Marker(MarkerType.INTRO, 324_000, 354_000, ("skipdb",)),
@@ -4915,7 +4917,7 @@ class TestOnlineTimesFromAnotherSpeed:
         else:
             # Not scaled, the copy disagrees and shares only 14 s, under 20 s.
             assert (d.status, the_marker(d), d.proposed) == (DecisionStatus.NO_EVIDENCE, None, own)
-            assert d.reason == "sources disagree: season_audio, skipdb"
+            assert d.reason == "sources disagree: season audio, SkipDB"
 
     def test_a_scaled_answer_agreeing_with_a_servers_own_marker_decides_like_a_raw_one_would(self):
         # The server's marker was made on this file (it sits at the file's times, not IntroDB's raw ones).
@@ -5172,7 +5174,7 @@ class TestALoneSkipDbAnswerNeverDecides:
         cands = [intro(S.SKIPDB, 214_500, 237_100), Candidate(T.INTRO, 217_834, 315_915, S.SEASON_AUDIO, 1.0, "1/1")]
         for order in (cands, cands[::-1]):
             d = decide(order, ctx("medium", duration=3_525_600, types=(T.INTRO,)), {})[T.INTRO]
-            assert (d.status, d.reason) == (DecisionStatus.NO_EVIDENCE, "sources disagree: season_audio, skipdb")
+            assert (d.status, d.reason) == (DecisionStatus.NO_EVIDENCE, "sources disagree: season audio, SkipDB")
             assert (the_marker(d), d.proposed) == (None, Marker(T.INTRO, 214_500, 237_100, ("skipdb",)))
 
     def test_skipdb_agreeing_with_season_audio_decides(self):
@@ -5341,7 +5343,7 @@ class TestSkipDbAgainstACreditsChapter:
         assert (d.status, the_marker(d), d.reason) == (
             DecisionStatus.NO_EVIDENCE,
             None,
-            "chapters contradicted by agreeing sources: skipdb, server_markers",
+            "chapters contradicted by agreeing sources: SkipDB, a server's own marker",
         )
         assert d.proposed == Marker(T.CREDITS, 1_620_243, 1_638_304, ("chapters",))
 
@@ -5375,7 +5377,7 @@ class TestAnotherReleasesIntroBesideSeasonAudio:
     card)."""
 
     WW_S03E03 = 3_573_574
-    DISAGREE = "sources disagree: introdb/theintrodb, season_audio"
+    DISAGREE = "sources disagree: IntroDB/TheIntroDB, season audio"
 
     @staticmethod
     def _audio(start, end, source=S.SEASON_AUDIO):
@@ -5792,7 +5794,7 @@ class TestSeasonAudioChecksAnIntroChapter:
                 assert d.status is DecisionStatus.DECIDED
                 assert d.markers == (Marker(T.INTRO, 151_000, 257_000, ("chapters", "season_audio")),)
                 assert d.reason == (
-                    "chapters, season audio agrees; chapters contradicted by agreeing sources: introdb, skipdb"
+                    "chapters, season audio agrees; chapters contradicted by agreeing sources: IntroDB, SkipDB"
                 )
             else:
                 # Season audio agrees with neither side: only the part all of them share.

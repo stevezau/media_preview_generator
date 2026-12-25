@@ -74,7 +74,16 @@ from ..decide import (
 from ..external_ids import FolderNames, ids_from_path, is_extra, same_show_names, season_folder_number
 from ..freeze import Freeze
 from ..missing import adopt_moved, library_folders
-from ..models import ONLINE_SOURCES, SERVER_SOURCES, Candidate, FileIdentity, Marker, MarkerType, Source
+from ..models import (
+    ONLINE_SOURCES,
+    SEASON_AUDIO_SOURCES,
+    SERVER_SOURCES,
+    Candidate,
+    FileIdentity,
+    Marker,
+    MarkerType,
+    Source,
+)
 from ..probe import MediaProbe, ProbeError, ProbeStalledError, probe_media
 from ..progress import StepProgress, WorkerProgress
 from ..season_cache import SeasonCache, SeasonResults
@@ -294,7 +303,7 @@ MIN_HEARD_PAST_OPENING = 3
 CARD_FADES_IN_S = 2.0
 CARD_FADES_OUT_S = 3.0
 # An intro only these decided rests on its sound alone.
-_HEARD_ONLY = frozenset(s.value for s in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS, *SERVER_SOURCES))
+_HEARD_ONLY = frozenset(s.value for s in SEASON_AUDIO_SOURCES | SERVER_SOURCES)
 # How much of an opening's sound another episode must share for it to be heard there, and in how many episodes it must be
 # missing to count as unheard (:func:`_opening_heard`). Of 147 short openings only the online databases gave,
 # 145 shared 5 s or more with another episode.
@@ -3853,7 +3862,7 @@ def _contradicted(ctx: PipelineContext, rec: FileRecord, heard: IntroSegment, fo
         if c.type is MarkerType.INTRO
         and not c.stale
         and c.source.value in enabled
-        and c.source not in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS)
+        and c.source not in SEASON_AUDIO_SOURCES
     )
     if agrees or not elsewhere:
         return None
@@ -4546,7 +4555,7 @@ def season_audio_spec(ffmpeg_path: str | None) -> LocalDetectorSpec | None:
         source=Source.SEASON_AUDIO,
         types=frozenset({MarkerType.INTRO}),
         detect=detect_season_audio,
-        stores=frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS}),
+        stores=SEASON_AUDIO_SOURCES,
         version=SEASON_AUDIO_ANSWER_VERSION,
         due=season_audio_due,
         needs_worker=season_audio_needs_worker,

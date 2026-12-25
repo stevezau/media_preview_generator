@@ -1454,7 +1454,7 @@ class TestWeeklyReleases:
         assert out.outcome_key == FileOutcome.NO_MARKERS.value  # a hint needs a second source even at Medium
         assert _intro_decision(store, s2e1) == (
             DecisionStatus.NO_EVIDENCE,
-            "only the previous season's audio found the intro; matching audio needs another source to agree",
+            "only last season's audio found the intro; matching audio needs another source to agree",
             None,
         )
         # This episode is the matcher's first file in every pair (the order few_siblings.py measured), and the previous

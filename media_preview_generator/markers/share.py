@@ -27,7 +27,18 @@ from .external_ids import (
     merge_ids,
     server_identity,
 )
-from .models import ONLINE_SOURCES, SERVER_SOURCES, Candidate, Marker, MarkerType, MediaIds, Source, utcnow
+from .models import (
+    ONLINE_SOURCES,
+    SEASON_AUDIO_SOURCES,
+    SERVER_SOURCES,
+    SOURCE_LABELS,
+    Candidate,
+    Marker,
+    MarkerType,
+    MediaIds,
+    Source,
+    utcnow,
+)
 from .settings import GlobalMarkersSettings
 from .sources.online import LookupResult, PacedFailure, http_session, is_budget_exhausted, paced_post_json
 from .sources.ratelimit import (
@@ -96,9 +107,7 @@ _TO_END_TYPES = frozenset({MarkerType.CREDITS, MarkerType.PREVIEW})
 _DURATION_RANGE_MS = (300_000, 21_600_000)
 # Answers that came from elsewhere (a crowd database or a server), and the ones that rest on this app's own reading.
 _BORROWED_SOURCES = ONLINE_SOURCES | SERVER_SOURCES
-_OWN_SOURCES = frozenset(
-    {Source.CHAPTERS, Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS, Source.CREDITS_TEXT, Source.USER}
-)
+_OWN_SOURCES = frozenset({Source.CHAPTERS, *SEASON_AUDIO_SOURCES, Source.CREDITS_TEXT, Source.USER})
 _COPY_SOURCES = ONLINE_SOURCES | {Source.SERVER_MARKERS_IMPORTED}
 _DETAIL_MAX = 120
 # Answers the job log shows as a warning.
@@ -195,7 +204,7 @@ def _source_name(marker: Marker) -> str:
         except ValueError:
             continue
         if source in _BORROWED_SOURCES:
-            return job_log.SOURCE_LABELS[source]
+            return SOURCE_LABELS[source]
     return "another source"
 
 
@@ -226,7 +235,7 @@ def verdict(
         return "from_source", _source_name(marker)
     copy_source = copied_from(marker, evidence, duration_ms)
     if copy_source is not None:
-        return "copied", job_log.SOURCE_LABELS[copy_source]
+        return "copied", SOURCE_LABELS[copy_source]
     if mode == "mine" and not marker.locked:
         return "mine_only", ""
     if not is_sure(marker, mode):

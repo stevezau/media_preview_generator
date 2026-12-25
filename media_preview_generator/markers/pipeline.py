@@ -103,7 +103,6 @@ from .external_ids import ServerIdentity, ids_from_path, is_extra, merge_ids, se
 from .job_log import (
     ALREADY_DECIDED,
     EPISODE_ONLY_SOURCES,
-    SOURCE_LABELS,
     TIME_RANGE_DASH,
     RunNotes,
     ServerResult,
@@ -128,6 +127,7 @@ from .job_log import (
     server_source_line,
     show_name,
     source_line,
+    source_names,
     titled,
     totals_line,
     version_tag,
@@ -140,7 +140,9 @@ from .locks import KeyedLocks as _KeyedLocks
 from .missing import adopt_moved, gone_now, mark_if_missing
 from .models import (
     ONLINE_SOURCES,
+    SEASON_AUDIO_SOURCES,
     SERVER_SOURCES,
+    SOURCE_LABELS,
     STALE_SERVER_MARKERS_DETAIL,
     Candidate,
     FileIdentity,
@@ -270,9 +272,7 @@ _STORED_LOOKUPS = ("ok", "no_data")
 _CHAPTERS_AND_SERVERS = frozenset({Source.CHAPTERS.value, *(s.value for s in SERVER_SOURCES)})
 # An intro season audio decided alone (with the previous season's hint, or beside agreeing server markers): an online
 # answer may still disagree and send it to review, so the sources keep being asked on their schedule.
-_SEASON_AUDIO_AND_SERVERS = frozenset(
-    {Source.SEASON_AUDIO.value, Source.SEASON_AUDIO_PREVIOUS.value, *(s.value for s in SERVER_SOURCES)}
-)
+_SEASON_AUDIO_AND_SERVERS = frozenset({s.value for s in SEASON_AUDIO_SOURCES | SERVER_SOURCES})
 # Plex and Emby can't tell our markers from their own, and Plex shows one marker set per item across its versions, so
 # their markers are never read back from an item we published to. Jellyfin's reader leaves ours out itself.
 _ITEM_WIDE_MARKERS = frozenset({ServerType.PLEX, ServerType.EMBY})
@@ -1367,7 +1367,7 @@ _RIDERS = {
     Source.SEASON_AUDIO.value: Source.SEASON_AUDIO_PREVIOUS.value,
 }
 # Sources whose answers only a local detector makes (the previous-season hint included).
-_LOCAL_DETECTOR_SOURCES = frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS, Source.CREDITS_TEXT})
+_LOCAL_DETECTOR_SOURCES = SEASON_AUDIO_SOURCES | {Source.CREDITS_TEXT}
 
 
 def _frame_rate(
@@ -1540,7 +1540,7 @@ def _unavailable_sources(ctx: PipelineContext) -> set[str]:
     registered = {source.value for spec in ctx.local_detectors for source in (spec.source, *spec.stored_sources)}
     unavailable = {source.value for source in _LOCAL_DETECTOR_SOURCES} - registered
     if ctx.chromaprint is ChromaprintState.UNKNOWN:
-        unavailable -= {Source.SEASON_AUDIO.value, Source.SEASON_AUDIO_PREVIOUS.value}
+        unavailable -= {s.value for s in SEASON_AUDIO_SOURCES}
     if ctx.credits_text is TextDetState.UNKNOWN:
         unavailable -= {Source.CREDITS_TEXT.value}
     return unavailable
@@ -1584,9 +1584,7 @@ def intro_settled(
 ) -> bool:
     """Whether the file gets an intro from the other sources' stored answers and what season audio found now, so nothing
     else has to look for one."""
-    evidence = [
-        c for c in ctx.store.get_evidence(rec.id) if c.source not in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS)
-    ]
+    evidence = [c for c in ctx.store.get_evidence(rec.id) if c.source not in SEASON_AUDIO_SOURCES]
     decided = _decide_by(ctx, rec, frozenset({MarkerType.INTRO}), [*evidence, *found], intro_chapter_limit)
     return decided[MarkerType.INTRO].status is DecisionStatus.DECIDED
 
@@ -1680,11 +1678,7 @@ def _decide_by_other_episodes(
     if not _answered_at_this_version(ctx, rec, Source.SEASON_AUDIO):
         return None
     enabled = _decision_order(ctx.settings)
-    others = [
-        c
-        for c in evidence
-        if c.source.value in enabled and c.source not in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS)
-    ]
+    others = [c for c in evidence if c.source.value in enabled and c.source not in SEASON_AUDIO_SOURCES]
     duration_ms = rec.duration_ms or 0
     heard = _heard_where_a_server_has_it((c for c in evidence if c.source.value in enabled), duration_ms)
     listed = {c.source for c in others if c.type is MarkerType.INTRO}
@@ -2186,7 +2180,7 @@ def _detector_pending(
     """
     wanted = spec.types & types
     if spec.reads_every_answer:
-        wanted = frozenset(t for t in wanted if not any(marker.locked for marker in decisions[t].markers))
+        wanted = frozenset(t for t in wanted if not decisions[t].is_locked)
     if not wanted:
         return False
     if refresh or _answer_from_another_version(ctx, rec, spec):
@@ -2218,11 +2212,7 @@ def _detector_pending(
 
 def _decided_by_chapters_alone(decision: TypeDecision) -> bool:
     """Decided by chapters (markers already on servers may have confirmed or shortened it), not locked."""
-    return (
-        bool(decision.markers)
-        and not any(marker.locked for marker in decision.markers)
-        and _rests_only_on(decision, _CHAPTERS_AND_SERVERS)
-    )
+    return bool(decision.markers) and not decision.is_locked and _rests_only_on(decision, _CHAPTERS_AND_SERVERS)
 
 
 def _decided_with_a_due_answer(
@@ -2256,7 +2246,7 @@ def _reads_every_answer(
     user's lock, and the detector didn't fail on the file as it is now."""
     return (
         spec.reads_every_answer
-        and any(not any(marker.locked for marker in decisions[t].markers) for t in spec.types & types)
+        and any(not decisions[t].is_locked for t in spec.types & types)
         and not spec.has_failed(rec, ctx)
     )
 
@@ -2272,7 +2262,7 @@ def _only_checks(
         decisions[t].status is DecisionStatus.DECIDED
         and not _decided_by_chapters_alone(decisions[t])
         and not _rests_on_detector(spec, decisions, frozenset({t}))
-        and not any(marker.locked for marker in decisions[t].markers)
+        and not decisions[t].is_locked
         for t in wanted
     )
 
@@ -3790,11 +3780,12 @@ def _summary(
     parts = []
     for mtype in MarkerType:
         d = decisions[mtype]
-        if mtype not in types and not any(m.locked for m in d.markers):
+        if mtype not in types and not d.is_locked:
             continue
         if d.status is DecisionStatus.DECIDED and d.markers:
             spans = ", ".join(
-                f"{clock(m.start_ms)}{TIME_RANGE_DASH}{clock(m.end_ms)} ({', '.join(m.decided_by)})" for m in d.markers
+                f"{clock(m.start_ms)}{TIME_RANGE_DASH}{clock(m.end_ms)} ({', '.join(source_names(m.decided_by))})"
+                for m in d.markers
             )
             parts.append(f"{mtype.value} {spans}")
         elif d.status is DecisionStatus.DISABLED:

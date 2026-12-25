@@ -180,7 +180,7 @@ class TestWithSkipDb:
                 ("skipdb", "credits_text"),
             )
         else:
-            assert d.reason == "single source (credits_text); sources disagree: credits_text, skipdb"
+            assert d.reason == "single source (credits_text); sources disagree: credit text, SkipDB"
             assert d.markers == (Marker(T.CREDITS, 5_700_000, MOVIE_MS, ("credits_text",)),)
 
     @pytest.mark.parametrize(
@@ -192,7 +192,7 @@ class TestWithSkipDb:
         d = credits([text(5_700_000), skipdb(5_730_000)], level="high", order=order)[T.CREDITS]
         assert (d.status, d.reason, the_marker(d)) == (
             DecisionStatus.NO_EVIDENCE,
-            "sources disagree: credits_text, skipdb",
+            "sources disagree: credit text, SkipDB",
             None,
         )
         # The Inspector's proposal is the best-ranked source's answer in the user's order.
@@ -204,7 +204,7 @@ class TestWithSkipDb:
         d = credits([text(5_700_000), skipdb(5_730_000)], level="medium", order=order)[T.CREDITS]
         assert (d.status, d.reason, d.proposed) == (
             DecisionStatus.DECIDED,
-            "single source (credits_text); sources disagree: credits_text, skipdb",
+            "single source (credits_text); sources disagree: credit text, SkipDB",
             None,
         )
         assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
@@ -269,7 +269,7 @@ class TestWithIntroDb:
         d = credits([text(5_700_000), answer], level="medium")[T.CREDITS]
         assert (d.status, d.reason, d.proposed) == (
             DecisionStatus.DECIDED,
-            "single source (credits_text); sources disagree: credits_text, introdb/theintrodb",
+            "single source (credits_text); sources disagree: credit text, IntroDB/TheIntroDB",
             None,
         )
         assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
@@ -284,7 +284,7 @@ class TestWithIntroDb:
         d = credits([text(5_700_000), answer], level="high")[T.CREDITS]
         assert (d.status, d.reason, the_marker(d)) == (
             DecisionStatus.NO_EVIDENCE,
-            "sources disagree: credits_text, introdb/theintrodb",
+            "sources disagree: credit text, IntroDB/TheIntroDB",
             None,
         )
         assert (d.proposed.start_ms, d.proposed.end_ms, d.proposed.decided_by) == (5_730_000, MOVIE_MS, (online.value,))
@@ -324,7 +324,10 @@ class TestWithServerMarkers:
 
     def test_a_server_marker_25_s_later_contradicts_it_at_high(self):
         d = credits([text(5_700_000), plex(5_725_000)], level="high")[T.CREDITS]
-        assert (d.status, d.reason) == (DecisionStatus.NO_EVIDENCE, "sources disagree: credits_text, server_markers")
+        assert (d.status, d.reason) == (
+            DecisionStatus.NO_EVIDENCE,
+            "sources disagree: credit text, a server's own marker",
+        )
         assert the_marker(d) is None
         assert (d.proposed.start_ms, d.proposed.end_ms, d.proposed.decided_by) == (
             5_700_000,
@@ -337,7 +340,7 @@ class TestWithServerMarkers:
         d = credits([text(5_700_000), plex(5_725_000)], level="medium")[T.CREDITS]
         assert (d.status, d.reason, d.proposed) == (
             DecisionStatus.DECIDED,
-            "single source (credits_text); sources disagree: credits_text, server_markers" + SHORTENED,
+            "single source (credits_text); sources disagree: credit text, a server's own marker" + SHORTENED,
             None,
         )
         assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
@@ -375,7 +378,7 @@ class TestWithServerMarkers:
         d = credits([text(5_700_000), skipdb(5_730_000), imported(5_731_000, "skipdb")], level="high")[T.CREDITS]
         assert (d.status, d.reason, the_marker(d)) == (
             DecisionStatus.NO_EVIDENCE,
-            "sources disagree: credits_text, skipdb",
+            "sources disagree: credit text, SkipDB",
             None,
         )
         assert (d.proposed.start_ms, d.proposed.end_ms, d.proposed.decided_by) == (5_730_000, MOVIE_MS, ("skipdb",))
@@ -384,7 +387,7 @@ class TestWithServerMarkers:
         d = credits([text(5_700_000), skipdb(5_730_000), imported(5_731_000, "skipdb")], level="medium")[T.CREDITS]
         assert (d.status, d.reason, d.proposed) == (
             DecisionStatus.DECIDED,
-            "single source (credits_text); sources disagree: credits_text, skipdb",
+            "single source (credits_text); sources disagree: credit text, SkipDB",
             None,
         )
         assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (

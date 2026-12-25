@@ -58,43 +58,21 @@ from .decide import (
     took_start_from_text,
 )
 from .external_ids import ids_from_path, show_folder
-from .models import SERVER_SOURCES, STALE_SERVER_MARKERS_DETAIL, Marker, MarkerType, Source
+from .models import (
+    SEASON_AUDIO_SOURCES,
+    SERVER_SOURCES,
+    SOURCE_LABELS,
+    STALE_SERVER_MARKERS_DETAIL,
+    Marker,
+    MarkerType,
+    Source,
+)
 from .outcomes import NOT_IN_LIBRARY, PLEX_PASS_UNKNOWN, FileOutcome, ServerStatus, is_kept_own
 from .sources.online import is_budget_exhausted
 from .store import EvidenceRow
 
-# The names the job summary's "Decided by" counts use (web/static/js/app.js MARKER_SOURCE_NAMES), and how a decision
-# names its sources.
-SOURCE_LABELS: dict[Source, str] = {
-    Source.CHAPTERS: "chapters",
-    Source.THEINTRODB: "TheIntroDB",
-    Source.INTRODB: "IntroDB",
-    Source.SKIPDB: "SkipDB",
-    Source.SEASON_AUDIO: "season audio",
-    Source.SEASON_AUDIO_PREVIOUS: "last season's audio",
-    Source.CREDITS_TEXT: "credit text",
-    Source.SERVER_MARKERS: "server markers",
-    Source.SERVER_MARKERS_IMPORTED: "server markers",
-    Source.USER: "your edits",
-}
-# How a source's own line names it, mid-sentence after "Checking " (a proper noun keeps its own capitals).
-_CHECKING_LABEL: dict[Source, str] = {
-    Source.CHAPTERS: "chapters",
-    Source.THEINTRODB: "TheIntroDB",
-    Source.INTRODB: "IntroDB",
-    Source.SKIPDB: "SkipDB",
-    Source.SEASON_AUDIO: "season audio",
-    Source.SEASON_AUDIO_PREVIOUS: "last season's audio",
-    Source.CREDITS_TEXT: "credit text",
-}
-# The two local detectors that read the file itself for long enough to get their own "Reading … on the GPU/CPU…"
-# start line and a separate result line, rather than one "Checking …" line.
-_READING_LABEL: dict[Source, str] = {
-    Source.CREDITS_TEXT: "credit text",
-    Source.SEASON_AUDIO: "season audio",
-}
 # Sources that describe TV episodes only: a film's block leaves them out (its first line says films get credits only).
-EPISODE_ONLY_SOURCES = frozenset({Source.INTRODB, Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS})
+EPISODE_ONLY_SOURCES = SEASON_AUDIO_SOURCES | {Source.INTRODB}
 # Sources that read the file itself ("not read") rather than being asked ("not asked"), and the types each can answer.
 _READS_FILE: dict[Source, frozenset[MarkerType]] = {
     Source.SEASON_AUDIO: frozenset({MarkerType.INTRO}),
@@ -519,7 +497,8 @@ def done_line(seconds: float | None, *, failed: bool = False, nothing_sent: bool
     return text
 
 
-def _names(sources: Iterable[str], chapter: str = "") -> list[str]:
+def source_names(sources: Iterable[str], chapter: str = "") -> list[str]:
+    """What a decision's sources are called (``Marker.decided_by``), each once; ``chapter`` names the one that decided."""
     names = []
     for source in sources:
         if source == CARRIED_OVER:
@@ -583,7 +562,7 @@ def type_phrase(decision: TypeDecision, chapters: Mapping[MarkerType, Mapping[in
         marker = decision.markers[0]
         decided_by = tuple(dict.fromkeys(source for m in decision.markers for source in m.decided_by))
         chapter = _chapter_of(names_by_type, decision.type, marker.start_ms)
-        names = _names(decided_by, chapter)
+        names = source_names(decided_by, chapter)
         span = f"{mtype} {_spans(decision.markers)}"
         # The chapter a rule moved or overruled no longer starts where the marker does: named when it is the only one.
         overruled = _chapter_of(names_by_type, decision.type, None)
@@ -627,7 +606,7 @@ def _shown(decisions: Mapping[MarkerType, TypeDecision], types: Collection[Marke
     return [
         decisions[mtype]
         for mtype in MarkerType
-        if mtype in decisions and (mtype in types or any(marker.locked for marker in decisions[mtype].markers))
+        if mtype in decisions and (mtype in types or decisions[mtype].is_locked)
     ]
 
 
@@ -834,7 +813,7 @@ def _row_phrase(row: EvidenceRow, chapters: Mapping[MarkerType, Mapping[int, str
         where = where if row.end_ms is None else f"at {where}"
         return (f'"{row.label}" chapter {where}' if row.label else f"{row_type.value} chapter {where}"), ""
     phrase = _typed_span(row_type, start_ms, row.end_ms)
-    if row.source in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS):
+    if row.source in SEASON_AUDIO_SOURCES:
         return phrase, _season_detail(row.source, row.label)
     if row.source is Source.CREDITS_TEXT:
         return phrase, _chapter_check(row.label, start_ms, chapters)
@@ -948,7 +927,7 @@ def source_line(source: Source, view: _SourceView) -> str:
         E.g. ``Checking chapters… "Credits" chapter at 2:00:11–2:03:39``, ``Checking SkipDB… no entry (asked now)`` or
         ``Checking credit text… not read (a chapter named Credits is used as-is)``.
     """
-    label = _CHECKING_LABEL[source]
+    label = SOURCE_LABELS[source]
     notes = view.notes
     if source in view.skipped:
         return f"Checking {label}… skipped ({_skip_reason(label, view.skipped[source])})"
@@ -979,9 +958,9 @@ def reading_line(source: Source, *, on_gpu: bool, device: str = "", node: str = 
         node, ``Reading credit text on lab-gpu/GPU0…`` (the prefix that node's own lines carry).
     """
     if node:
-        return f"Reading {_READING_LABEL[source]} on {node}…"
+        return f"Reading {SOURCE_LABELS[source]} on {node}…"
     where = f"GPU ({device})" if on_gpu and device else ("GPU" if on_gpu else "CPU")
-    return f"Reading {_READING_LABEL[source]} on the {where}…"
+    return f"Reading {SOURCE_LABELS[source]} on the {where}…"
 
 
 def published_first_line() -> str:

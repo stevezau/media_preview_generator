@@ -17,13 +17,19 @@ from typing import Any
 import requests
 from loguru import logger
 
-from ..models import Candidate, MarkerType, MediaIds, Source
+from ..models import (
+    SOURCE_LABELS,
+    Candidate,
+    MarkerType,
+    MediaIds,
+    Source,
+)
 from .online import LookupResult, confidence_value, http_session, ms_value, paced_get_json, result_from
 from .ratelimit import SourceLimiter, get_limiter
 
 API_ROOT = "https://api.theintrodb.org/v4"
 BASE_URL = f"{API_ROOT}/media"
-_LABEL = "TheIntroDB"
+_LABEL = SOURCE_LABELS[Source.THEINTRODB]
 # Bump when parsing changes what a stored answer would hold, so files are asked again.
 PARSER_VERSION = 2
 _SEGMENT_KEYS = (

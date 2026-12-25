@@ -25,7 +25,12 @@ from .audio.season import season_group, season_size, season_videos
 from .decide import CHAPTER_OVER_STORY_DETAIL, EOF_CLAMP_MS, DecisionStatus, shortened_by
 from .external_ids import ids_from_path, season_label
 from .job_log import show_name
-from .models import SERVER_SOURCES, Marker, MarkerType, Source
+from .models import (
+    SEASON_AUDIO_SOURCES,
+    SERVER_SOURCES,
+    Marker,
+    MarkerType,
+)
 from .outcomes import is_kept_own, kept_note, kept_own_reason, lock_overrides_note, with_kept_note, with_sentence
 from .ownership import allowed_matches, owning_servers
 from .publishers.base import Capability, versions_agree
@@ -1204,7 +1209,6 @@ def _sharing(store: MarkerStore, rec: FileRecord, markers: dict[MarkerType, tupl
 
 
 _SEASON_TYPES = (MarkerType.INTRO, MarkerType.CREDITS)
-_SEASON_AUDIO_SOURCES = frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS})
 _DOT_STATES = {"written": "ok", "waiting": "waiting", "failed": "failed", "skipped": "skipped"}
 
 
@@ -1222,7 +1226,7 @@ def _chips(rows: list[Any]) -> list[dict]:
     chips: dict[str, str] = {}
     for row in rows:
         if row.type in _SEASON_TYPES and row.source not in SERVER_SOURCES and not row.found_nothing:
-            chips.setdefault(row.source.value, row.label if row.source in _SEASON_AUDIO_SOURCES else "")
+            chips.setdefault(row.source.value, row.label if row.source in SEASON_AUDIO_SOURCES else "")
     return [{"source": source, "label": label} for source, label in chips.items()]
 
 

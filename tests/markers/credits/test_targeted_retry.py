@@ -499,7 +499,7 @@ def test_the_roll_reads_after_an_answers_end_only_when_asked(after_end: bool, re
     ("frame_rate", "reason"),
     [
         (25.0, "sources agree: credits_text, introdb; start from credit text"),
-        (29.97, "single source (credits_text); sources disagree: credits_text, introdb/theintrodb"),
+        (29.97, "single source (credits_text); sources disagree: credit text, IntroDB/TheIntroDB"),
     ],
 )
 def test_a_roll_found_at_the_start_on_the_files_clock_agrees_with_the_online_answer(frame_rate, reason) -> None:

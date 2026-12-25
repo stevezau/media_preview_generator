@@ -26,6 +26,7 @@ from media_preview_generator.markers.decide import (
     SEASON_CONFIRMED_REASON,
     DecisionStatus,
     FittedCandidates,
+    TypeDecision,
 )
 from media_preview_generator.markers.job_log import RunNotes
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, MediaIds, Source
@@ -1116,7 +1117,7 @@ class TestEvidenceAndDecisions:
         assert _rows(out)["plex-1"]["message"] == "No markers found"
         assert out.message == (
             "intro: none (only IntroDB has the intro; an online answer needs a check against the file); "
-            "credits: none (sources disagree: introdb/theintrodb, skipdb)"
+            "credits: none (sources disagree: IntroDB/TheIntroDB, SkipDB)"
         )
         decisions = store.get_decisions(store.get_file(media).id)
         assert decisions[T.INTRO].status is decisions[T.CREDITS].status is DecisionStatus.NO_EVIDENCE
@@ -1174,7 +1175,7 @@ class TestEvidenceAndDecisions:
         else:
             assert (decision.status, decision.reason) == (
                 DecisionStatus.NO_EVIDENCE,
-                "sources disagree: introdb/theintrodb, season_audio",
+                "sources disagree: IntroDB/TheIntroDB, season audio",
             )
             assert T.INTRO not in store.get_markers(store.get_file(media).id)
 
@@ -1270,7 +1271,7 @@ class TestEvidenceAndDecisions:
             decision = store.get_decisions(store.get_file(media).id)[T.INTRO]
             assert (decision.status, decision.reason) == (
                 DecisionStatus.NO_EVIDENCE,
-                "chapters contradicted by agreeing sources: introdb, skipdb",
+                "chapters contradicted by agreeing sources: IntroDB, SkipDB",
             )
             assert (decision.proposed_start_ms, decision.proposed_end_ms) == (0, 95_000)
             assert out.outcome_key == FileOutcome.NO_MARKERS.value
@@ -1359,7 +1360,7 @@ class TestEvidenceAndDecisions:
         assert all(c.calls == [] for c in clients.values())
         assert store.get_decisions(rec.id)[T.INTRO].status is DecisionStatus.DECIDED
         assert plex.write.call_args.args[1] == [locked]
-        assert out.message == "intro 0:05–0:30 (user)"
+        assert out.message == "intro 0:05–0:30 (your edits)"
 
     def test_locked_marker_beats_chapters_and_survives_a_file_change(self, store, media):
         reg = _registry(media, ServerType.PLEX)
@@ -4829,7 +4830,7 @@ class TestDecideRulesVersion:
         decision = store.get_decisions(rec.id)[T.INTRO]
         assert (decision.status, decision.reason) == (
             DecisionStatus.NO_EVIDENCE,
-            "sources disagree: introdb/theintrodb, skipdb",
+            "sources disagree: IntroDB/TheIntroDB, SkipDB",
         )
         assert store.get_markers(rec.id) == {}
         assert plex.write.call_args.args == ("item-plex-1", [])  # the SkipDB intro comes off
@@ -6140,6 +6141,20 @@ W, U, S, A, F, N = (
 )
 def test_file_outcome_precedence(statuses, expected):
     assert file_outcome({s.value for s in statuses}) is expected
+
+
+def test_the_file_result_names_its_sources_as_the_job_log_does():
+    decided = TypeDecision(
+        MarkerType.CREDITS,
+        DecisionStatus.DECIDED,
+        (Marker(MarkerType.CREDITS, 1_250_000, 1_300_000, ("credits_text", "server_markers")),),
+        None,
+        "sources agree",
+    )
+    off = TypeDecision(MarkerType.INTRO, DecisionStatus.DISABLED, (), None, "off")
+    decisions = {mtype: off for mtype in MarkerType} | {MarkerType.CREDITS: decided}
+    text = pipeline._summary(decisions, frozenset({MarkerType.CREDITS}))
+    assert text.endswith("(credit text, server markers)")
 
 
 def test_outcome_keys_are_every_file_outcome_in_order():

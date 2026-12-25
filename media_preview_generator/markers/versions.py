@@ -20,7 +20,12 @@ from loguru import logger
 
 from .audio.season import SEASON_AUDIO_ANSWER_VERSION
 from .credits.detector import _WINDOW_VERSION_STEP, CREDITS_TEXT_VERSION
-from .models import SERVER_SOURCES, MarkerType, Source
+from .models import (
+    SEASON_AUDIO_SOURCES,
+    SERVER_SOURCES,
+    MarkerType,
+    Source,
+)
 from .ownership import paths_with_markers
 from .pipeline import PARSER_VERSIONS
 from .settings import GlobalMarkersSettings
@@ -80,7 +85,7 @@ def answer_versions() -> tuple[AnswerVersion, ...]:
         ),
         AnswerVersion(
             "season_audio",
-            frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS}),
+            SEASON_AUDIO_SOURCES,
             frozenset({MarkerType.INTRO}),
             SEASON_AUDIO_ANSWER_VERSION,
             asked=lambda settings: settings.matches_season_audio,
