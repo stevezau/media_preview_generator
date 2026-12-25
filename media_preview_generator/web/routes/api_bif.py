@@ -11,6 +11,7 @@ from flask import Response, jsonify, request
 from loguru import logger
 
 from ...config import resolve_frame_interval
+from ...output.plex_bundle import PlexBundleAdapter
 from ...servers import ServerConfig, ServerRegistry, ServerType
 from ..auth import api_token_required
 from . import api
@@ -104,20 +105,6 @@ def _validate_bif_path(user_path: str) -> str | None:
     return path
 
 
-def _bif_path_for_hash(bundle_hash: str, plex_config_folder: str) -> str:
-    """Build the expected BIF file path from a Plex bundle hash."""
-    bundle_file = f"{bundle_hash[0]}/{bundle_hash[1:]}.bundle"
-    return os.path.join(
-        plex_config_folder,
-        "Media",
-        "localhost",
-        bundle_file,
-        "Contents",
-        "Indexes",
-        "index-sd.bif",
-    )
-
-
 def _parse_season_episode(query: str) -> tuple[str, int | None, int | None]:
     """Extract show name, season, and optional episode from a query.
 
@@ -197,7 +184,7 @@ def _resolve_bif_for_item(
             bundle_hash = media_part.attrib.get("hash", "")
             if not bundle_hash or len(bundle_hash) < 2:
                 continue
-            bif_path = _bif_path_for_hash(bundle_hash, plex_config)
+            bif_path = str(PlexBundleAdapter.bundle_bif_path(plex_config, bundle_hash))
             try:
                 bif_exists = os.path.isfile(bif_path)
             except OSError:
@@ -271,7 +258,7 @@ def _resolve_bif_for_item_all_parts(
             if not bundle_hash or len(bundle_hash) < 2:
                 continue
             part_file = media_part.attrib.get("file", "")
-            bif_path = _bif_path_for_hash(bundle_hash, plex_config)
+            bif_path = str(PlexBundleAdapter.bundle_bif_path(plex_config, bundle_hash))
             try:
                 bif_exists = os.path.isfile(bif_path)
             except OSError:
