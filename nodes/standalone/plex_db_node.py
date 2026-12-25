@@ -28,9 +28,6 @@ from loguru import logger
 DEFAULT_HOST = "0.0.0.0"  # nosec B104
 # nodes.protocol.DEFAULT_PORT, written out: the package is imported only after logging is set up.
 DEFAULT_PORT = 9494
-# The node's own default (nodes.server.wsgi.DEFAULT_THREADS): an app's workers send a few dozen requests at once, and
-# with fewer threads they wait in a queue rather than for Plex's database.
-THREADS = 16
 # A line bound with this extra goes to the console only (the node's one-time key notice). The same name as
 # nodes.server.nodelog.SECRET_EXTRA, written out: the package is imported only after logging is set up.
 CONSOLE_ONLY = "node_secret"
@@ -288,11 +285,13 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         from media_preview_generator.nodes.server.app import create_node_app
-        from media_preview_generator.nodes.server.wsgi import _host_port, create_node_server
+        from media_preview_generator.nodes.server.wsgi import DEFAULT_THREADS, _host_port, create_node_server
 
         app = create_node_app(config_dir=args.config_dir, roles=[ROLE_PLEX_DB])
-        server = create_node_server(app, host=args.host, port=args.port, threads=THREADS, ident="mpg-plex-db-node")
-        logger.info("Listening on http://{} ({} threads)", _host_port(args.host, args.port), THREADS)
+        server = create_node_server(
+            app, host=args.host, port=args.port, threads=DEFAULT_THREADS, ident="mpg-plex-db-node"
+        )
+        logger.info("Listening on http://{} ({} threads)", _host_port(args.host, args.port), DEFAULT_THREADS)
         server.run()
     except OSError as exc:
         # Most often a second copy (the logon entry or launchd agent, and a manual start): the port is already taken.

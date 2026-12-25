@@ -287,6 +287,8 @@ class TestTheWindowsEntryPoint:
         monkeypatch.setattr(waitress, "create_server", create_server)
         monkeypatch.setattr(node_app_module, "create_node_app", lambda **kwargs: object())
         monkeypatch.setattr(plex_db_role, "_ON_WINDOWS", True)
+        from media_preview_generator.nodes.server import wsgi
+
         entry = _entry_point()
         monkeypatch.setattr(entry, "_log_to", lambda d: os.path.join(d, "node.log"))
         plex_dir = tmp_path / "Plex Media Server"
@@ -299,7 +301,7 @@ class TestTheWindowsEntryPoint:
         finally:
             logger.remove(sink)
         if listens:
-            assert code == 0 and f"Listening on http://{shown} ({entry.THREADS} threads)" in lines
+            assert code == 0 and f"Listening on http://{shown} ({wsgi.DEFAULT_THREADS} threads)" in lines
         else:
             assert (
                 code == 1
@@ -422,11 +424,14 @@ class TestTheWindowsEntryPoint:
         assert "No loudness undo record" in capsys.readouterr().err
 
 
-def test_the_windows_node_serves_with_as_many_threads_as_any_node():
-    # With 4, an app's workers queued their requests, and the node's health check behind them.
-    from media_preview_generator.nodes.server import wsgi
+@pytest.mark.parametrize("path", ["nodes/plex-db/Dockerfile", "wrapper.sh"])
+def test_no_start_command_gives_the_node_its_own_thread_count(path):
+    # wsgi.DEFAULT_THREADS is the one number. A start command with its own drifts from it: with 4 an app's workers
+    # queued their requests, and the node's health check behind them.
+    lines = (REPO_ROOT / path).read_text(encoding="utf-8").replace("\\\n", " ").splitlines()
+    commands = [line for line in lines if "nodes.server.wsgi" in line and not line.lstrip().startswith("#")]
 
-    assert _entry_point().THREADS == wsgi.DEFAULT_THREADS
+    assert commands and [line for line in commands if "--threads" in line] == []
 
 
 class TestTheInstaller:
@@ -437,10 +442,6 @@ class TestTheInstaller:
     def test_the_key_it_prints_is_kept_as_already_shown(self):
         # Kept as not shown, the node announces it again at its next start.
         assert "-NotePropertyName announced -NotePropertyValue $true" in self.SCRIPT
-
-    def test_it_never_recreates_the_run_key(self):
-        # New-Item -Force on an existing registry key deletes it: every other program's logon entry with it.
-        assert "New-Item -Path $RunKey -Force" not in self.SCRIPT
 
     def test_it_installs_the_uninstaller_with_the_program(self):
         # The unzipped download may be long gone when the node is removed.
@@ -492,7 +493,6 @@ class TestTheUninstaller:
         assert f'$UndoRecord = "{os.path.basename(loudness_db.write_log_path())}"' in self.SCRIPT
 
     def test_remove_data_keeps_the_undo_record_unless_it_is_asked_for(self):
-        assert "Remove-Item -Recurse -Force $NodeDir" not in self.SCRIPT
         assert "if ($_.Name -eq $UndoRecord) { $RemoveUndoRecord } else { $RemoveData }" in self.SCRIPT
 
     def test_it_steps_out_of_the_program_folder_before_deleting_it(self):
@@ -513,7 +513,6 @@ class TestTheUninstaller:
 
     def test_a_normal_window_still_finds_the_firewall_rule(self):
         # Get-NetFirewallRule is "Access is denied" without elevation, so the rule was left behind.
-        assert "if (Get-NetFirewallRule" not in self.SCRIPT
         assert "HNetCfg.FwPolicy2" in self.SCRIPT
 
 

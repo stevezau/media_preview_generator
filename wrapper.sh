@@ -27,7 +27,7 @@ run_as_user() {
 mode="${MODE:-}"
 if [[ "${mode,,}" =~ ^[[:space:]]*node[[:space:]]*$ ]]; then
     echo "Starting node..."  # its own log names the port (it may come from FILE__NODE_PORT)
-    run_as_user python3 -m media_preview_generator.nodes.server.wsgi --threads 16
+    run_as_user python3 -m media_preview_generator.nodes.server.wsgi
 fi
 
 # Start gunicorn web server

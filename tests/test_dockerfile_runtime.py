@@ -119,7 +119,7 @@ def _wrapper_starts(tmp_path: Path, mode: str) -> str:
         check=True,
     )
     started = done.stdout.strip().splitlines()[-1]
-    if started.startswith("python3 -m media_preview_generator.nodes.server.wsgi "):
+    if started.startswith("python3 -m media_preview_generator.nodes.server.wsgi"):
         return "node"
     assert started.startswith("gunicorn "), done.stdout
     return "app"
