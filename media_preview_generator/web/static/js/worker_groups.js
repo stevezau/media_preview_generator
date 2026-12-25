@@ -960,7 +960,7 @@
         const selected = deviceKeyOf(member);
         const sections = pickerChoices(member);
         const optionMarkup = option => `<option value="${escapeHtml(option.value)}" ${option.value === selected ? 'selected' : ''} ${used.has(option.value) ? 'disabled' : ''}>${escapeHtml(option.label)}${used.has(option.value) ? ' (already in this group)' : ''}</option>`;
-        // Without nodes the picker stays the flat list it always was.
+        // Without nodes the picker is one flat list.
         if (sections.length === 1) return sections[0].options.map(optionMarkup).join('');
         return sections.map(section => `<optgroup label="${escapeHtml(section.label)}">${section.options.map(optionMarkup).join('')}</optgroup>`).join('');
     }
