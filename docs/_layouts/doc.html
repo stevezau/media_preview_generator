@@ -14,7 +14,7 @@ layout works whether or not pretty permalinks are on.
 {%- endfor -%}
 
 {%- comment -%}
-Guides has child pages, so a page can sit at either level. Work out whether this is
+A section can have child pages, so a page can sit at either level. Work out whether this is
 one of them, and which parent it belongs to, so prev/next walks the section rather
 than skipping over it.
 {%- endcomment -%}
@@ -84,8 +84,8 @@ nothing: no trail beats a trail with a blank name in it.
           <a href="{{ item.url | relative_url }}"
              {% if page.url == item.url or page.url == slashed %}aria-current="page"{% endif %}>{{ item.title }}</a>
           {%- comment -%}
-          Children are only expanded while you are inside that section. Showing all eight guide
-          pages from every page in the site would bury the six top-level entries.
+          Children are only expanded while you are inside that section. Showing every section's
+          child pages everywhere would bury the top-level entries.
           {%- endcomment -%}
           {%- assign open = false -%}
           {%- if page.url contains item.url -%}{%- assign open = true -%}{%- endif -%}
@@ -135,7 +135,7 @@ nothing: no trail beats a trail with a blank name in it.
     </a>
 
     {%- if child_idx >= 0 -%}
-      {%- comment -%} A guide sub-page: walk its siblings, then out to the next section. {%- endcomment -%}
+      {%- comment -%} A child page: walk its siblings, then out to the next section. {%- endcomment -%}
       {%- assign parent = nav[parent_idx] -%}
       {%- assign kids = parent.children -%}
       {%- assign p = child_idx | minus: 1 -%}

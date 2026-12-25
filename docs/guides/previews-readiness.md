@@ -12,15 +12,15 @@ Setup Health checks the settings that decide whether your previews show up in Pl
 Checks are grouped by what needs attention:
 
 1. **Must fix:** a critical check is failing.
-2. **Recommended:** the server works, but a setting could be better. **Apply recommended** changes it. A row the app can't change shows a chip such as **Change in Plex UI**, and its text says what to change and where.
+2. **Recommended:** the server works, but a setting could be better. **Apply recommended** changes it, and some rows name the button after what it does, such as **Turn on**. A row the app can't change shows a chip such as **Change in Plex**, **Fix in this app** or **Fix on the node**, and its text says what to change and where.
 3. **All good:** checks that pass.
 
-**Fix must-fix items** and **Fix all** apply several fixes at once, after showing you what will change. A passing row has no fix button. If you want the opposite value, it shows an outline **Enable (override)** or **Disable (override)** button instead. A recommended row also has **Dismiss**, which moves it to **All good** until you click **Undismiss**. Each row has an ⓘ tooltip and a link to its section on this page.
+**Fix must-fix items** and **Fix all** apply several fixes at once, after showing you what will change. A passing row has no fix button. If you want the opposite value, it shows an outline **Enable (override)** or **Disable (override)** button instead. A recommended row also has **Dismiss**, which moves it to **All good** until you click **Undismiss**. Each row has an ⓘ that explains it. Click **Check again** after you change something yourself.
 
 A server with **Intro & Credits** switched on also gets an [Intro & Credits section](#intro-credits). A Plex server with **Generate chapter thumbnails** switched on gets a [Chapter thumbnails section](#chapter-thumbnails). A Plex server with this app's loudness analysis switched on gets a [Plex loudness section](#plex-loudness). A Plex server with this app's voice activity switched on gets a [Plex voice activity section](#plex-voice-activity).
 
 > [!WARNING]
-> Turning off Jellyfin's trickplay image extraction makes Jellyfin delete every tile this app has written, on its next library refresh. The app asks you to type `disable trickplay` before it does this. See [Trickplay image extraction](#enable-trickplay).
+> Turning off Jellyfin's **Enable trickplay image extraction** makes Jellyfin delete every preview this app has written, on its next library refresh. The app asks you to type `disable trickplay` before it does this. See [Trickplay enabled in Jellyfin](#enable-trickplay).
 
 ---
 
@@ -28,22 +28,22 @@ A server with **Intro & Credits** switched on also gets an [Intro & Credits sect
 
 Checks that the URL and credentials reach the server. Every other check depends on this one. A red row usually means the URL is wrong, the credential has expired, or the container can't reach the server.
 
-To fix it, correct the URL or credential on the **Connection** tab of **Edit**, then click the refresh icon next to the badge.
+To fix it, correct the URL or credential on the **Connection** tab of **Edit**, then click **Check again**.
 
 ---
 
 ## Server version  <a id="version"></a>
 
-Jellyfin must be 10.10 or newer. Older versions don't read the tiles this app writes, so upgrade Jellyfin. Plex and Emby have no minimum for previews. Plex chapter thumbnails have their own version check and support Plex **1.43.4 or newer**.
+Jellyfin must be 10.10 or newer. Older versions don't read the previews this app writes, so upgrade Jellyfin. Plex and Emby have no minimum for previews. Plex chapter thumbnails have their own version check and support Plex **1.43.4 or newer**.
 
 ---
 
 ## Chapter thumbnails  <a id="chapter-thumbnails"></a>
 *Plex only. Shown when Generate chapter thumbnails is on.*
 
-**Registration** checks that this app can update the image references on Plex's existing chapters. It needs a supported Plex version, a database this app can open safely, and a connection that matches your Plex server. A local database works directly. When Plex is on another machine, pick a [Plex database node](../remote-nodes.md) beside it. A database on a network share is not enough. If the check fails, the row gives the reason. When a different database choice can fix it, the row also shows **Choose the Plex database**, which opens the **Plex database** selector under **Edit → Connection**. You can pick a node there while Intro & Credits is off.
+**Chapter thumbnails can be registered** (or **cannot be registered**) checks that this app can update the image references on Plex's existing chapters. It needs a supported Plex version, a database this app can open safely, and a connection that matches your Plex server. A local database works directly. When Plex is on another machine, pick a [Plex database node](../remote-nodes.md) beside it. A database on a network share is not enough. If the check fails, the row gives the reason. When a different database choice can fix it, the row also shows **Choose the Plex database**, which opens the **Plex database** selector under **Edit → Connection**. You can pick a node there while Intro & Credits is off.
 
-**Plex's own generation** reads Plex's server-wide **Generate chapter thumbnails** setting. Set it to **Never** in **Plex Settings → Library** so Plex doesn't make its own and this app supplies the images. It affects all Plex libraries, and the app never changes it for you. The two **As a scheduled task** options let Plex regenerate and replace the images.
+**Plex also generates chapter thumbnails** (or **Plex's own chapter generation is off**) reads Plex's server-wide **Generate chapter thumbnails** setting. Set it to **Never** in **Plex Settings → Library** so Plex doesn't make its own and this app supplies the images. It affects all Plex libraries, and the app never changes it for you. The two **As a scheduled task** options let Plex regenerate and replace the images. If the app can't read the setting, the row reads **Couldn't check Plex's chapter setting**.
 
 **Never** stops Plex's automatic chapter generation but not its ordinary file checks, which can still rewrite chapter image references. A later Previews job fixes those references without decoding the images again. Plex's image cache is not cleared, so clients can keep showing older images after regeneration. See [Plex chapter thumbnails](../guides.md#plex-chapter-thumbnails).
 
@@ -54,11 +54,9 @@ Turning this app's chapter option off removes these checks and keeps the images 
 ## Plex loudness  <a id="plex-loudness"></a>
 *Plex only. Shown when this app's loudness analysis is on.*
 
-**Writer readiness** checks that this app can store loudness measurements in Plex's database. Choose the movie and TV libraries to analyse in the server's loudness settings.
+**Loudness measurements can be stored** (or **cannot be stored**) checks that this app can write measurements into Plex's database. Choose the movie and TV libraries to analyse in the server's loudness settings.
 
-**Plex's own analysis** is recommended to be **Never** for **Analyze audio tracks for loudness**. While it's on, Plex analyses the same videos on the Plex machine's CPU. Keep it on and dismiss the recommendation if you need it for music, for libraries this app doesn't analyse, or for excluded files.
-
-**Set to Never** is available when the writer is ready and video libraries are selected. It stops Plex's own loudness analysis in every library, including music. Existing measurements stay. It is left out of **Fix all**. See [Plex loudness analysis](../plex-loudness-normalization.md).
+**Plex also analyzes loudness** (or **Plex's own loudness analysis is off**, or **…is off in this app's libraries**) checks whether Plex repeats this app's work. The fix is **Turn off in this app's libraries** when Plex has other libraries, and **Set to Never** otherwise. [Plex loudness analysis](../plex-loudness-normalization.md#checking-the-results) explains both and when they are offered.
 
 ---
 
@@ -71,7 +69,7 @@ Five checks:
 - **Libraries are chosen** needs at least one movie or TV library switched on in the **Voice** column of the server's **Libraries** tab.
 - **CPU workers are available** needs a CPU worker group that allows **Plex voice activity**, with hours outside the **Pause schedule**. **Configure CPU workers** opens **Settings → Workers**.
 - **The voice activity model is in place** checks the speech model that comes with the Docker image.
-- **Plex also makes voice activity data** turns green when Plex's own voice activity detection is off, or off in each library this app uses. See [Plex's own voice activity detection](../plex-subtitle-auto-sync.md#plexs-own-voice-activity-detection).
+- **Plex also makes voice activity data** changes to **Plex's own voice activity detection is off** (or **…off in this app's libraries**) once it is. See [Plex's own voice activity detection](../plex-subtitle-auto-sync.md#plexs-own-voice-activity-detection).
 
 See [Plex voice activity](../plex-subtitle-auto-sync.md).
 
@@ -80,9 +78,9 @@ See [Plex voice activity](../plex-subtitle-auto-sync.md).
 ## Media Preview Bridge plugin  <a id="plugin"></a>
 *Jellyfin only.*
 
-Checks that the Media Preview Bridge plugin is installed and answering. With the plugin, new previews appear in Jellyfin at once. Without it, they appear after the next library scan or Jellyfin's daily 3 AM task.
+The row shows when something needs the plugin: a library with scan-time extraction off, [off-media mode](#jellyfin-config-folder), or Intro & Credits. It reads **Plugin required: not installed** until you install it. With Intro & Credits on, an installed plugin reads **Instant activation**. With the plugin, new previews appear in Jellyfin at once. Without it, they appear after the next library scan or Jellyfin's daily 3 AM task.
 
-**Apply recommended** adds the plugin repository to Jellyfin, installs the plugin and restarts Jellyfin. It takes about 30 seconds, and the card updates when the plugin is ready. **Disable (override)** asks for confirmation, removes the plugin and restarts Jellyfin. Tiles already written stay on disk, and Jellyfin finds them again on its next library scan.
+**Apply recommended** adds the plugin repository to Jellyfin, installs the plugin and restarts Jellyfin. It takes about 30 seconds. **Disable (override)** asks for confirmation, removes the plugin and restarts Jellyfin. Previews already written stay on disk, and Jellyfin finds them again on its next library scan.
 
 ---
 
@@ -90,122 +88,126 @@ Checks that the Media Preview Bridge plugin is installed and answering. With the
 
 Settings that control preview generation and scanning. For Jellyfin and Emby they are per library. For Plex they are server-wide.
 
-### Trickplay image extraction  <a id="enable-trickplay"></a>
-*Jellyfin only.*
+### Trickplay enabled in Jellyfin  <a id="enable-trickplay"></a>
+*Jellyfin only, one row per library.*
 
-This is Jellyfin's main trickplay switch for a library. It must be **on**. Turned off, Jellyfin deletes the `.trickplay/` folders this app wrote, on its next library refresh. To turn it off anyway, type `disable trickplay` in the confirmation. Don't click through it: you would have to run the previews again to get the tiles back.
-
----
-
-### Save trickplay images to media folders  <a id="save-trickplay-with-media"></a>
-*Jellyfin only.*
-
-Jellyfin must look for trickplay where this app writes it. The recommended value depends on the server's **Store trickplay off the media drive** setting:
-
-- Off (the default): turn this **on**. Jellyfin reads `<media>.trickplay/` next to each video.
-- On: turn this **off**. Jellyfin reads its own data folder, where the app writes.
-
-If they don't match, the tiles stay on disk but Jellyfin can't see them until the setting matches. Turning it off asks you to confirm.
+This is Jellyfin's **Enable trickplay image extraction** setting on a library. It must be **on**. Turned off, Jellyfin deletes the `.trickplay/` folders this app wrote, on its next library refresh. To turn it off anyway, type `disable trickplay` in the confirmation. Don't click through it: you would have to make the previews again to get them back.
 
 ---
 
-### Store trickplay off the media drive  <a id="jellyfin-config-folder"></a>
+### Look for trickplay next to the media file  <a id="save-trickplay-with-media"></a>
+*Jellyfin only, one row per library.*
+
+This is Jellyfin's **Save trickplay images next to media** setting. Jellyfin must look for trickplay where this app writes it, so the row and its value depend on the server's **Store trickplay off the media drive** setting:
+
+- Off (the default): the row reads **Look for trickplay next to the media file**. Turn the setting **on**. Jellyfin reads `<media>.trickplay/` next to each video.
+- On: the row reads **Store trickplay in Jellyfin's data folder (off the media drive)**. Turn the setting **off**. Jellyfin reads its own data folder, where the app writes.
+
+If they don't match, the previews stay on disk but Jellyfin can't see them until the setting matches. Turning it off asks you to confirm.
+
+---
+
+### Config folder mounted read-write and valid  <a id="jellyfin-config-folder"></a>
 *Jellyfin only. Shown when the server's **Store trickplay off the media drive** is on.*
 
 The app writes trickplay into Jellyfin's data folder (`<config>/data/trickplay/<first two characters of the item id>/<item id>/<width> - 10x10/`) instead of next to each video, the way Plex keeps its previews. This keeps the media drive clean and works with media mounted read-only.
 
 It needs all of these:
 
-1. The **Media Preview Bridge plugin** installed in Jellyfin. It is the only thing that registers these tiles with the right thumbnail count, so the plugin check becomes required.
+1. The **Media Preview Bridge plugin** installed in Jellyfin. It is the only thing that registers these previews with the right thumbnail count, so the plugin check becomes required.
 2. Jellyfin's config folder mounted read-write in this container, with the **Jellyfin config folder** field of the server pointing at it. Add a mount such as `-v /path/to/jellyfin/config:/jellyfin-config` (not `:ro`), and enter `/jellyfin-config` in the field.
-3. **Save trickplay images to media folders** turned **off** for the libraries. Setup Health recommends this once off-media mode is on.
+3. **Save trickplay images next to media** turned **off** for the libraries. Setup Health recommends this once off-media mode is on.
 
 The check reports **writable** (good), **missing** (the path isn't mounted in this container), **read-only** (mounted `:ro`, or the wrong PUID or PGID) or **unset** (no folder entered). It only checks permissions and doesn't write a test file.
 
 ---
 
-### Extract trickplay images during library scan  <a id="scan-extraction"></a>
-*Jellyfin and Emby.*
+### Jellyfin scan-time extraction, Skip Emby's own trickplay generation  <a id="scan-extraction"></a>
+*Jellyfin and Emby, one row per library.*
 
-This is the server's own scan-time preview generation. The right value depends on the server:
+This is the server's own preview generation during a library scan. Jellyfin calls the setting **Extract trickplay images during the library scan**. The right value depends on the server:
 
 - **Jellyfin with the plugin:** turn it **off**. The plugin registers previews itself, so scanning again wastes CPU.
-- **Jellyfin without the plugin:** keep it **on**. It is how Jellyfin finds this app's tiles on its next scan. With it off and no plugin, new previews wait for Jellyfin's daily 3 AM task.
+- **Jellyfin without the plugin:** keep it **on**. It is how Jellyfin finds this app's previews on its next scan. With it off and no plugin, new previews wait for Jellyfin's daily 3 AM task.
 - **Emby:** turn it **off**. Emby would repeat this app's work.
 
 Turning it off without the plugin on Jellyfin asks you to confirm.
 
 ---
 
-### Extract chapter images during library scan  <a id="chapter-extraction"></a>
-*Emby only.*
+### Skip Emby's chapter-image extraction  <a id="chapter-extraction"></a>
+*Emby only, one row per library.*
 
 Emby's own chapter image extraction wastes CPU when this app makes the previews. Turn it off. It doesn't affect anything this app publishes.
 
 ---
 
-### Real-time monitor  <a id="realtime-monitor"></a>
-*Emby and Jellyfin.*
+### Auto-detect new files (real-time monitoring)  <a id="realtime-monitor"></a>
+*Emby and Jellyfin, one row per library.*
 
 This is the server's file watcher that notices new files without a manual scan. With it off, new Sonarr or Radarr imports are noticed only on the next manual scan or webhook, so files show as "not in library yet" for longer. Turn it on.
 
 ---
 
-### FSEvent library updates  <a id="fsevent-updates"></a>
+### Scan my library automatically  <a id="fsevent-updates"></a>
 *Plex only. Server-wide.*
 
-This is Plex's filesystem event setting under **Plex Settings → Library**, which lets Plex react to file changes. With it off, Plex finds new files only through this app's scan requests (at most one per folder per minute) and Plex's periodic scan. A common reason Plex doesn't pick up a file is here. Turn it on.
+This Plex setting under **Plex Settings → Library** lets Plex react to file changes. With it off, Plex finds new files only through this app's scan requests (at most one per folder per minute) and Plex's periodic scan. A common reason Plex doesn't pick up a file is here. Turn it on.
 
 ---
 
-### FSEvent partial scan  <a id="fsevent-partial"></a>
+### Run a partial scan when changes are detected  <a id="fsevent-partial"></a>
 *Plex only. Server-wide.*
 
 With this on, Plex re-scans only the folder that changed. With it off, one added file can start a full library scan that takes minutes. Turn it on.
 
 ---
 
-### Scheduled library updates  <a id="scheduled-scan"></a>
+### Scan my library periodically (safety net)  <a id="scheduled-scan"></a>
 *Plex only. Server-wide.*
 
 Plex's periodic scan is the fallback when the real-time watcher misses a change, for example on network mounts or after a container restart. The default interval of 12 hours is fine. Turn it on.
 
 ---
 
-## Scheduled trickplay task  <a id="scheduled-trickplay"></a>
-*Jellyfin and Emby.*
+### New previews only show in Plex after its maintenance window  <a id="maintenance-window"></a>
+*Plex only. Server-wide.*
 
-Both servers have a daily **Generate Trickplay Images** task (3 AM by default) that finds tiles on disk and registers them.
-
-- **Emby:** keep it enabled. It is the only way Emby finds the tiles this app writes. With no triggers, trickplay never appears in the player. **Apply recommended** restores the default daily trigger.
-- **Jellyfin with the plugin:** the task only repeats the plugin's work, so disabling it is recommended. You can still run it by hand in Jellyfin's **Dashboard → Scheduled Tasks**.
-- **Jellyfin without the plugin:** keep it enabled. It is how Jellyfin finds the tiles.
+Shown when Plex jobs set to a scheduled task make this app hold new previews until Plex's maintenance window. **Run them when media is added** (or **Apply these Plex settings**) changes those Plex settings after you confirm, and **Dismiss** keeps them as they are. See [the notice in the guides](../guides.md#library-health).
 
 ---
 
-## Server trickplay options  <a id="trickplay-options"></a>
+## Jellyfin's or Emby's daily 'Generate Trickplay Images' task  <a id="scheduled-trickplay"></a>
+*Jellyfin and Emby.*
+
+Both servers have a daily **Generate Trickplay Images** task (3 AM by default) that finds previews on disk and registers them.
+
+- **Emby:** keep it enabled. It is the only way Emby finds the BIF files this app writes. With no triggers, previews never appear in the player. **Apply recommended** restores the default daily trigger.
+- **Jellyfin with the plugin:** the task only repeats the plugin's work, so disabling it is recommended. You can still run it by hand in Jellyfin's **Dashboard → Scheduled Tasks**.
+- **Jellyfin without the plugin:** keep it enabled. It is how Jellyfin finds the previews.
+
+---
+
+## Tile settings match this app  <a id="trickplay-options"></a>
 *Jellyfin only.*
 
 Jellyfin's server-wide trickplay options (tile width, tile height, interval and resolution widths) must match the values this app writes. If they differ, previews appear to load but render wrongly. **Apply recommended** changes them to match. It sets only tile width, tile height and interval, and adds this app's width at the front of Jellyfin's list of resolution widths if it is missing. Other options are left as they are. It is safe to click again.
 
 ---
 
-## Vendor-side preview generation  <a id="vendor-extraction"></a>
+## Plex's own previews  <a id="vendor-extraction"></a>
+*Plex only, one row per library, named **library: Plex's own previews**.*
 
-Checks whether the server is also generating its own previews on top of this app's. That wastes CPU. The setting that matters per server:
+Checks whether Plex also makes its own previews, which wastes CPU and can overwrite this app's. **Apply recommended** turns it off for that library. A library with a custom agent shows **Change in Plex**: in Plex, open the library's **Edit → Advanced** and untick **Generate video preview thumbnails**.
 
-- **Plex:** **Generate video preview thumbnails**. Set it to **Never**.
-- **Emby:** extraction of trickplay and chapter images during library scans, on each library.
-- **Jellyfin:** extraction during library scans, which follows the same plugin rule as [Extract trickplay images during library scan](#scan-extraction). Trickplay image extraction itself stays on.
-
-The row shows the current state, for example "stopped on 3/5 libraries", and has fix buttons. With the Jellyfin plugin missing, the row recommends leaving extraction running and offers only **Enable**.
+For Emby and Jellyfin, the [scan-time extraction rows](#scan-extraction) cover this.
 
 ---
 
 ## Plex config folder  <a id="plex-config-folder"></a>
 *Plex only.*
 
-Checks that the Plex config folder you entered exists in this container and is writable. The app only checks permissions and doesn't write a test file.
+**Plex config folder is writable** checks that the Plex config folder you entered exists in this container and is writable. The app only checks permissions and doesn't write a test file.
 
 Previews are saved under `Media/localhost/<hash>/` in this folder. A `:ro` mount, a wrong path, or a PUID or PGID mismatch stops every Plex preview from being saved, without an error. To fix it, correct the mount or the path on the server's **Edit** dialog and recheck.
 
@@ -213,7 +215,7 @@ Previews are saved under `Media/localhost/<hash>/` in this folder. A `:ro` mount
 
 ## Path mappings  <a id="path-mappings"></a>
 
-Checks that every mapped folder exists in this container. If one is missing, the mapping does nothing, scan requests go out with the wrong paths and previews fail without an error. Fix it under **Servers → Edit → Path mappings**.
+The row counts your mappings (**2 path mappings configured**, say) and checks that every mapped folder exists in this container. If one is missing, the mapping does nothing, scan requests go out with the wrong paths and previews fail without an error. Fix it under **Servers → Edit → Path mappings**.
 
 ---
 
@@ -247,9 +249,9 @@ Two more states need nothing from you. **Plex's own detection is off** or **…d
 
 ## Troubleshooting
 
-- **The card says "ready (next scan)" and you want "ready (instant)":** install the Media Preview Bridge plugin (Jellyfin only).
-- **The card changes state after a fix:** Jellyfin is restarting, which takes up to about 30 seconds. The card keeps checking until the server settles.
-- **An "action needed" badge stays after you fixed a setting:** click the refresh icon next to the badge. The result is kept while the dialog is open.
+- **The status reads Ready (next scan) and you want Ready (instant):** install the Media Preview Bridge plugin (Jellyfin only).
+- **The status changes after a fix:** Jellyfin is restarting, which takes up to about 30 seconds. Setup Health keeps checking until the server settles.
+- **A Must fix or Recommended item stays after you fixed a setting:** click **Check again**.
 - **A row has no Enable or Disable button:** the app can't change that setting (the row says where to change it), or the value already is the one a button would set. No button is greyed out. A button appears only when it would change something.
 
 ## Related

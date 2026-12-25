@@ -34,7 +34,7 @@ Not with Plex itself. This app does it with FFmpeg on an NVIDIA, Intel or AMD GP
 
 ### How do I make Jellyfin trickplay generation faster?
 
-Start with Jellyfin's own settings: hardware decoding, key-frame-only extraction and more FFmpeg threads. If it still falls behind, this app can make the tiles on a GPU, including one in another machine. [More: Faster Jellyfin trickplay](jellyfin-trickplay-gpu.md)
+Start with Jellyfin's own settings: hardware decoding, key-frame-only extraction and more FFmpeg threads. If it still falls behind, this app can make the previews on a GPU, including one in another machine. [More: Faster Jellyfin trickplay](jellyfin-trickplay-gpu.md)
 
 ### Does Emby's thumbnail extraction use the GPU?
 
@@ -62,7 +62,7 @@ Turn off each server's own preview generation. In Plex, set **Generate video pre
 
 ### Does it run on Windows or Unraid?<a id="does-this-work-on-windows"></a>
 
-Yes, in Docker. There is an Unraid Community Applications template. On Windows (Docker Desktop with WSL2) only NVIDIA GPUs are used. Intel and AMD GPUs there, and everything on macOS, run on the CPU. A Plex installed on Windows or on a Mac with Apple silicon needs a [Plex database node](remote-nodes.md) beside it for Intro & Credits. See [Windows](getting-started.md#windows) and [Unraid](getting-started.md#unraid).
+Yes, in Docker. There is an Unraid Community Applications template. On Windows (Docker Desktop with WSL2) only NVIDIA GPUs are used. Intel and AMD GPUs there run on the CPU, and so does Docker on macOS. A [worker node](remote-nodes.md) installed natively on a Mac with Apple silicon uses its GPU. A Plex installed on Windows or on a Mac with Apple silicon needs a [Plex database node](remote-nodes.md) beside it for Intro & Credits. See [Windows](getting-started.md#windows) and [Unraid](getting-started.md#unraid).
 
 ### Can it make Plex's Auto-Sync Subtitles work on every file?<a id="does-it-find-voice-activity"></a>
 
@@ -70,7 +70,7 @@ Yes, for Plex, if you turn on voice activity. Auto-Sync Subtitles is a Plex Pass
 
 ### Does it make chapter thumbnails too?<a id="does-this-generate-chapter-thumbnails"></a>
 
-Yes, optionally, for Plex Media Server **1.43.4 or newer**. It is off by default and uses the CPU, not the GPU. It needs one media version and one part per item. See [Plex chapter thumbnails](guides.md#plex-chapter-thumbnails).
+Yes, optionally, for Plex Media Server **1.43.4 or newer**. It is off by default and uses the CPU, not the GPU. A version split into several files is skipped. See [Plex chapter thumbnails](guides.md#plex-chapter-thumbnails).
 
 ### Do I need a GPU to use Media Preview Generator?<a id="can-i-use-this-without-a-gpu"></a>
 
@@ -102,7 +102,7 @@ Yes, on Plex, Emby and Jellyfin, once you turn it on for each server. What each 
 
 - **Plex**: Plex Pass on the server, and for viewers (or their Plex Home). The app runs on the same machine as Plex, or a Plex database node runs there for it.
 - **Jellyfin** 10.11 or 12.0: the Media Preview Bridge plugin.
-- **Emby** 4.9 or 4.10: the Media Preview Bridge for Emby plugin. Skip Intro also needs Emby Premiere. Skip Credits doesn't.
+- **Emby** 4.9, 4.10 or 4.11: the Media Preview Bridge for Emby plugin. Skip Intro also needs Emby Premiere. Skip Credits doesn't.
 
 [More: Skip Intro and Skip Credits](skip-intro-credits.md)
 

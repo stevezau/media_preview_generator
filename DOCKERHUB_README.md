@@ -71,32 +71,33 @@ The app finds intros and end credits and sends the markers to each server. Plex 
 for Skip Intro, and Jellyfin and Emby need this app's plugin. It is off until you turn it on. See
 [what each server needs](https://mediapreviewgenerator.dev/skip-intro-credits/).
 
-### Plex chapter thumbnails and loudness
+### Plex chapter thumbnails, loudness and voice activity
 
 Chapter thumbnails fill Plex's chapter menu. Loudness analysis measures each file's audio so Plex can even out volume.
-Both need Plex 1.43.4 or newer and are off until you turn them on. See
-[chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails) and [loudness](https://mediapreviewgenerator.dev/plex-loudness-normalization/).
+Voice activity lets Plex Pass sync subtitles to the audio. Chapter thumbnails and loudness need Plex 1.43.4 or newer. All
+three are off until you turn them on. See [chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails),
+[loudness](https://mediapreviewgenerator.dev/plex-loudness-normalization/) and [voice activity](https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/).
 
 ### Shows what's missing and why
 
 Setup Health checks each server's settings and offers fixes. Library Health counts the files in each library that still
-need previews, markers, chapter thumbnails or loudness. The Inspector shows one file on every server.
+need previews, markers, chapter thumbnails, loudness or voice activity. The Inspector shows one file on every server.
 
 ### Runs when and where you choose
 
 Worker groups set which GPUs and CPUs do which jobs, and at what hours. The Pause schedule stops all work in set windows. A GPU
-in another machine can join as a [worker node](https://mediapreviewgenerator.dev/remote-nodes/), and a Plex database node serves a Plex on another
-machine or on Windows.
+in another machine can join as a [worker node](https://mediapreviewgenerator.dev/remote-nodes/), installed natively on a Mac with Apple silicon.
+A Plex database node serves a Plex on another machine, on Windows or on macOS.
 
 Everything else is in the [guides](https://mediapreviewgenerator.dev/guides/).
 
 ## Where it fits
 
-Plex Skip Intro and Skip Credits markers, [chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails) and [loudness](https://mediapreviewgenerator.dev/plex-loudness-normalization/) write Plex's database, so they need this app on the Plex machine or a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside it.
+Plex Skip Intro and Skip Credits markers, [chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails), [loudness](https://mediapreviewgenerator.dev/plex-loudness-normalization/) and [voice activity](https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/) write Plex's database, so they need this app on the Plex machine or a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside it.
 
 This app sits next to Sonarr, Radarr and Tdarr and takes over the server's own preview job. Once it runs, the server's own
 generation is the same work done twice. The [Setup Health](https://mediapreviewgenerator.dev/guides/previews-readiness/) tab says which setting to
-turn off on each server and which to leave on. Switching Jellyfin's trickplay off deletes the tiles this app wrote.
+turn off on each server and which to leave on. Switching Jellyfin's trickplay off deletes the previews this app wrote.
 
 If your server's own generator keeps up, you don't need this. See [how it compares](https://mediapreviewgenerator.dev/comparison/).
 
@@ -147,7 +148,7 @@ The docs are also a website: **[mediapreviewgenerator.dev](https://mediapreviewg
 | --- | --- |
 | [Getting started](https://mediapreviewgenerator.dev/getting-started/) | Docker, GPUs, mounts, Unraid, networking |
 | [Guides](https://mediapreviewgenerator.dev/guides/) | The web UI, webhooks, schedules, troubleshooting |
-| [Remote nodes](https://mediapreviewgenerator.dev/remote-nodes/) | Another machine's GPU, and Plex on another machine or Windows |
+| [Nodes](https://mediapreviewgenerator.dev/remote-nodes/) | Another machine's GPU, and Plex on another machine or Windows |
 | [Multi-server](https://mediapreviewgenerator.dev/multi-server/) | Plex, Emby and Jellyfin from one instance |
 | [Reference](https://mediapreviewgenerator.dev/reference/) | Every setting, environment variable and API endpoint |
 | [FAQ](https://mediapreviewgenerator.dev/faq/) | Windows, GPUs, RAM, skipped files |

@@ -1,7 +1,7 @@
 ---
 title: Use another machine's GPU for Plex, Emby and Jellyfin previews
 heading: Use another machine's GPU, or reach Plex on another machine
-description: Lend the app another machine's GPU with a worker node, or run a Plex database node beside Plex on Linux, Windows or macOS for markers and loudness.
+description: Lend the app another machine's GPU with a worker node, or run a Plex database node beside Plex for markers, loudness and voice activity.
 ---
 
 A **node** is another machine that runs part of the app's work. The app keeps the queue, the schedules, your server tokens and
@@ -80,6 +80,6 @@ Then add it under **Settings → Nodes**, and pick it in **Servers → your Plex
 
 ## More detail
 
-The [Remote nodes guide](guides.md#remote-nodes) covers every node state, updating and removing nodes, one node with
+The [nodes guide](guides.md#remote-nodes) covers every node state, updating and removing nodes, one node with
 both roles, and running a node behind a reverse proxy. Environment variables are in the
 [reference](reference.md#nodes).

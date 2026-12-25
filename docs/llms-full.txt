@@ -18,27 +18,27 @@ Every docs page in one fetch: https://mediapreviewgenerator.dev/llms-full.txt
 - **Emby community BIF tools** ("MediaInfo for Emby", "Bif Generator"): Emby-only add-ons.
 - **Small BIF command-line tools** (`entrez/bifgen`, `amankumarsingh77/bif-generator`, scripts around Roku's `biftool`): one video to one BIF file, no GPU path, no media-server integration.
 
-**What sets it apart: each new file is decoded once, on the GPU if there is one, and every server that holds it gets its own native output in the place it reads from (a Plex BIF in the Plex config folder, an Emby BIF next to the video, Jellyfin trickplay tiles).** The comparison page says when the built-ins are the better choice: https://mediapreviewgenerator.dev/comparison/
+**What sets it apart: each new file is decoded once, on the GPU if there is one, and every server that holds it gets its own native output in the place it reads from (a Plex BIF in the Plex config folder, an Emby BIF next to the video, Jellyfin trickplay images).** The comparison page says when the built-ins are the better choice: https://mediapreviewgenerator.dev/comparison/
 
-Status: maintained, released as Docker images (linux/amd64, linux/arm64); releases at https://github.com/stevezau/media_preview_generator/releases. Optional Plex chapter thumbnails and Plex loudness analysis use CPU and currently support Plex 1.43.4 or newer. The app does not transcode for playback.
+Status: maintained, released as Docker images (linux/amd64, linux/arm64); releases at https://github.com/stevezau/media_preview_generator/releases. Optional Plex chapter thumbnails, loudness analysis and voice activity (for Plex Pass's Auto-Sync Subtitles) run on the CPU; the first two need Plex 1.43.4 or newer. The app does not transcode for playback.
 
 ## How it works
 
 1. **Trigger.** Sonarr, Radarr, Plex (needs Plex Pass), Emby (needs Emby Premiere), Jellyfin or any JSON `{"path": ...}` can post to one webhook URL that detects the sender; Sportarr, Tdarr and FileFlows have their own URLs. Also: Recently Added polling, cron or interval schedules, or a manual pick.
 2. **Resolve.** Each path is mapped to what the container sees, then every configured server whose enabled libraries hold the file is found.
 3. **Extract.** One FFmpeg run per file on a GPU worker: hardware decode, key-frame-only decoding when the file allows it, GPU scaling, HDR-to-SDR tone mapping. If the GPU can't decode the file, your other GPUs try it, then the CPU.
-4. **Publish.** Plex: `index-sd.bif` in the Plex config folder. Emby: `<video>-<width>-<interval>.bif` next to the video. Jellyfin 10.10+: trickplay tiles next to the video, or in Jellyfin's config folder with the companion plugin. Each server is then asked to pick them up.
+4. **Publish.** Plex: `index-sd.bif` in the Plex config folder. Emby: `<video>-<width>-<interval>.bif` next to the video. Jellyfin 10.10+: trickplay images next to the video, or in Jellyfin's config folder with the companion plugin. Each server is then asked to pick them up.
 5. **Retry and skip.** A server that hasn't indexed a new file yet is retried after 1, 2, 5, 15 and 60 minutes by default. A small companion file records each source's size and date, so later triggers skip current previews and redo replaced files.
 
 ## Key facts
 
 - Runs as a Docker image, including an Unraid Community Applications template. Web UI plus a token-authenticated REST API; no CLI.
 - Needs network access to each server's API, and write access where previews go: the Plex config folder for Plex; the media folder for Emby and Jellyfin's default layout. Jellyfin must be 10.10 or newer.
-- GPUs: NVIDIA (CUDA), Intel and AMD (VAAPI) on Linux; only NVIDIA on Windows (WSL2); none on macOS. Without a GPU it runs on CPU workers.
-- HDR10, HLG and HDR10+ are tone-mapped; Dolby Vision Profiles 7 and 8 use their HDR10 layer; Dolby Vision Profile 5 needs a hardware Vulkan driver in the container.
+- GPUs: NVIDIA (CUDA), Intel and AMD (VAAPI) on Linux; only NVIDIA on Windows (WSL2); none in Docker on macOS, where a natively installed worker node uses an Apple silicon GPU. Without a GPU it runs on CPU workers.
+- HDR10, HLG and HDR10+ are tone-mapped; Dolby Vision Profiles 7 and 8 use their HDR10 layer; Dolby Vision Profile 5 needs an NVIDIA GPU or a GPU with a hardware Vulkan driver in the container.
 - Frame interval 1-60 s (default 10; Plex's own default is 2); thumbnail quality 1-10 (default 4; lower = sharper).
-- Intro & Credits: finds intros and end credits and writes Skip Intro / Skip Credits markers to Plex (needs Plex Pass on the server and for viewers; the app runs on the Plex machine or uses a Plex database node), Jellyfin 10.11/12.0 and Emby 4.9/4.10 (via the app's plugins; Skip Intro on Emby needs Premiere). Off until turned on per server.
-- Worker nodes: another machine can lend its GPU or CPU as a worker node (same image, `MODE=node`); it needs read access to the media, and the app keeps the queue and every write. A Plex database node beside Plex, in Docker or natively on Windows, handles markers, chapter thumbnails, loudness and Library Health counts; network-mounted Plex databases are unsupported.
+- Intro & Credits: finds intros and end credits and writes Skip Intro / Skip Credits markers to Plex (needs Plex Pass on the server and for viewers; the app runs on the Plex machine or uses a Plex database node), Jellyfin 10.11/12.0 and Emby 4.9/4.10/4.11 (via the app's plugins; Skip Intro on Emby needs Premiere). Off until turned on per server.
+- Worker nodes: another machine can lend its GPU or CPU as a worker node (same image with `MODE=node`, or installed natively on a Mac with Apple silicon); it needs read access to the media, and the app keeps the queue and every write. A Plex database node beside Plex, in Docker or natively on Windows or macOS, handles markers, chapter thumbnails, loudness, voice activity and Library Health counts; network-mounted Plex databases are unsupported.
 
 # Full documentation
 
@@ -80,7 +80,7 @@ Plex makes them inside the server, on the CPU, one frame every 2 seconds by defa
 Not with Plex itself: Plex documents no GPU option for this job. Media Preview Generator runs it with FFmpeg on an NVIDIA, Intel or AMD GPU and writes the result where Plex expects it, in Plex's config folder, which it needs read-write. [More](https://mediapreviewgenerator.dev/plex-preview-thumbnails-gpu/)
 
 **How do I make Jellyfin trickplay generation faster?**
-Start with Jellyfin's own settings: hardware decoding, key-frame-only extraction, and more FFmpeg threads than the default of 1. If it still falls behind, this app can make the trickplay tiles on a GPU, on another machine if you like, and tell Jellyfin about them. [More](https://mediapreviewgenerator.dev/jellyfin-trickplay-gpu/)
+Start with Jellyfin's own settings: hardware decoding, key-frame-only extraction, and more FFmpeg threads than the default of 1. If it still falls behind, this app can make the trickplay images on a GPU, on another machine if you like, and tell Jellyfin about them. [More](https://mediapreviewgenerator.dev/jellyfin-trickplay-gpu/)
 
 **Does Emby's thumbnail extraction use the GPU?**
 No. Emby's built-in BIF extraction has no GPU option. This app makes Emby BIF files on a GPU and saves them next to each video, where Emby looks for them, so the media folder must be writable. [More](https://mediapreviewgenerator.dev/emby-bif-thumbnails-gpu/)
@@ -95,7 +95,7 @@ The frames were grabbed without tone mapping, so HDR colours land in an ordinary
 No. Without one it runs on CPU workers; set how many in Settings → Workers. Remove the GPU devices from your worker groups, or turn off the groups that use them. With a GPU, decoding moves off the CPU. A file one GPU can't decode goes to your other GPUs first, then the CPU.
 
 **Does it run on Windows or Unraid?**
-Yes, in Docker. There is an Unraid Community Applications template. On Windows (Docker Desktop with WSL2) only NVIDIA GPUs are used; Intel and AMD GPUs there, and everything on macOS, run on the CPU. A Plex installed on Windows or on a Mac with Apple silicon needs a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside it for Intro & Credits. [More](https://mediapreviewgenerator.dev/getting-started/#windows)
+Yes, in Docker. There is an Unraid Community Applications template. On Windows (Docker Desktop with WSL2) only NVIDIA GPUs are used. Intel and AMD GPUs there run on the CPU, and so does Docker on macOS. A [worker node](https://mediapreviewgenerator.dev/remote-nodes/) installed natively on a Mac with Apple silicon uses its GPU. A Plex installed on Windows or on a Mac with Apple silicon needs a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside it for Intro & Credits. [More](https://mediapreviewgenerator.dev/getting-started/#windows)
 
 ---
 
@@ -190,10 +190,10 @@ Which servers need the media mounted `:rw`:
 
 - **Plex:** no. Previews go into `/plex`.
 - **Emby:** yes. The preview file is written next to each video (for example `<video>-320-10.bif`).
-- **Jellyfin, default layout:** yes. Tiles are written next to each video (`<video>.trickplay/`).
-- **Jellyfin, off-media mode:** no. Tiles go into Jellyfin's config folder instead, which needs the Media Preview Bridge plugin and Jellyfin's config folder mounted read-write here. See [off-media mode](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder).
+- **Jellyfin, default layout:** yes. Previews are written next to each video (`<video>.trickplay/`).
+- **Jellyfin, off-media mode:** no. Previews go into Jellyfin's config folder instead, which needs the Media Preview Bridge plugin and Jellyfin's config folder mounted read-write here. See [off-media mode](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder).
 
-With a `:ro` media mount, Emby and default-layout Jellyfin can't save anything. Each file fails for that server with "Could not write preview file: … Read-only file system" in the job's per-server result and in the logs. These files are not retried, so fix the mount and run the job again with **Regenerate all**. Other servers that have the same file are not affected. No setup check warns about this in advance. A Jellyfin-only or Emby-only setup doesn't need `/plex`.
+With a `:ro` media mount, Emby and default-layout Jellyfin can't save anything. Each file fails for that server with "Could not write preview file: … Read-only file system" in the job's per-server result and in the logs. These files are not retried, so fix the mount and run the job again with **Missing only**. Other servers that have the same file are not affected. No setup check warns about this in advance. A Jellyfin-only or Emby-only setup doesn't need `/plex`.
 
 ---
 
@@ -251,13 +251,13 @@ Add more servers at any time with **Servers → Add server**. To go through the 
 
 ## Recommended media-server settings
 
-Each server reads previews in its own format: Plex a BIF bundle in its config folder, Emby a BIF file next to the video, and Jellyfin trickplay tiles. The app writes the right one for each.
+Each server reads previews in its own format: Plex a BIF bundle in its config folder, Emby a BIF file next to the video, and Jellyfin trickplay images. The app writes the right one for each.
 
 Turn off each server's own preview generation, so it doesn't repeat the work on its CPU:
 
 - **Plex:** **Settings → Library → Generate video preview thumbnails → Never**.
 - **Emby:** turn off its scan-time thumbnail extraction and chapter-image extraction on each library. The **Setup Health** tab recommends this and turns them off when you click **Disable**. The app never changes them on its own.
-- **Jellyfin:** keep **Trickplay image extraction** on for each library. Jellyfin reads this app's tiles only when it is on. For **Extract trickplay images during library scan**, turn it off if the Media Preview Bridge plugin is installed. Without the plugin, keep it on. Otherwise new previews wait for Jellyfin's daily trickplay task (3 AM by default).
+- **Jellyfin:** keep **Enable trickplay image extraction** on for each library. Jellyfin reads this app's previews only when it is on. For **Extract trickplay images during the library scan**, turn it off if the Media Preview Bridge plugin is installed. Without the plugin, keep it on. Otherwise new previews wait for Jellyfin's daily trickplay task (3 AM by default).
 
 The **Setup Health** tab (**Servers → Edit**) checks all of these and can change them for you. See [Setup Health](https://mediapreviewgenerator.dev/guides/previews-readiness/).
 
@@ -301,7 +301,7 @@ To use a GPU in another machine, add it as a [worker node](https://mediapreviewg
 | **Intel** | Linux | VAAPI/QuickSync | Device passthrough |
 | **NVIDIA** | Windows | CUDA/NVENC | Docker Desktop (WSL2 backend) and `--gpus all` |
 | **AMD/Intel** | Windows | None | CPU only |
-| **Apple Silicon / Intel** | macOS | None | CPU only |
+| **Apple Silicon / Intel** | macOS | None in Docker | CPU only. A Mac with Apple silicon can use its GPU as a native [worker node](https://mediapreviewgenerator.dev/remote-nodes/) |
 
 ### Intel iGPU (QuickSync)
 
@@ -347,7 +347,7 @@ Add these to the Step 1 command:
   -e NVIDIA_DRIVER_CAPABILITIES=all \
 ```
 
-Use `all` for `NVIDIA_DRIVER_CAPABILITIES`. It gives the container NVIDIA's Vulkan driver, which Dolby Vision Profile 5 falls back on. See [HDR and Dolby Vision](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/#nvidia-and-dolby-vision-profile-5).
+Use `all` for `NVIDIA_DRIVER_CAPABILITIES`. NVIDIA's default leaves out video decoding, and the Vulkan driver that Dolby Vision Profile 5 falls back on. See [HDR and Dolby Vision](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/#nvidia-and-dolby-vision-profile-5).
 
 Use `--gpus all` or the NVIDIA runtime (`runtime: nvidia` in Compose). Passing `/dev/nvidia*` as devices gives the container the GPU but not the driver, so the GPU isn't detected and the log warns that the NVIDIA driver isn't in the container.
 
@@ -359,6 +359,9 @@ In Docker Compose:
 services:
   media-preview-generator:
     image: stevezzau/media_preview_generator:latest
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=all
     deploy:
       resources:
         reservations:
@@ -390,19 +393,19 @@ Then use the Step 1 command with `--gpus all`, as in [NVIDIA GPU](https://mediap
 
 **AMD and Intel** GPUs are not used under Docker on Windows, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run a [worker node](https://mediapreviewgenerator.dev/remote-nodes/) on a Linux machine with the GPU.
 
-**Plex installed on Windows (not in Docker):** previews work as they are. For Intro & Credits, chapter thumbnails, loudness and the full Library Health counts, which read Plex's database that Docker Desktop can't open safely from a Windows folder, run a [Plex database node for Windows](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) beside Plex and add it as `http://host.docker.internal:9494`. See [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/#set-up-a-plex-database-node).
+**Plex installed on Windows (not in Docker):** previews work as they are. For Intro & Credits, chapter thumbnails, loudness, voice activity and the full Library Health counts, which read Plex's database that Docker Desktop can't open safely from a Windows folder, run a [Plex database node for Windows](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) beside Plex and add it as `http://host.docker.internal:9494`. See [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/#set-up-a-plex-database-node).
 
 ### macOS
 
-Docker Desktop on macOS can't use the GPU, on Apple Silicon or Intel, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run the container on a Linux host to use a GPU. Apple Silicon Macs run the native ARM64 image, which is faster than an emulated x86 image.
+Docker Desktop on macOS can't use the GPU, on Apple Silicon or Intel, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run the container on a Linux host to use a GPU. To use the GPU of a Mac with Apple silicon, install a [worker node](https://mediapreviewgenerator.dev/remote-nodes/) on it natively. Apple Silicon Macs run the native ARM64 image, which is faster than an emulated x86 image.
 
-**Plex installed on the Mac (not in Docker):** previews work as they are. For Intro & Credits, chapter thumbnails, loudness and the full Library Health counts, which read Plex's database that Docker Desktop can't open safely from a Mac folder, run a [Plex database node for macOS](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md) beside Plex and add it as `http://host.docker.internal:9494`. It needs a Mac with Apple silicon. See [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/#set-up-a-plex-database-node).
+**Plex installed on the Mac (not in Docker):** previews work as they are. For Intro & Credits, chapter thumbnails, loudness, voice activity and the full Library Health counts, which read Plex's database that Docker Desktop can't open safely from a Mac folder, run a [Plex database node for macOS](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md) beside Plex and add it as `http://host.docker.internal:9494`. It needs a Mac with Apple silicon. See [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/#set-up-a-plex-database-node).
 
 ### Worker configuration
 
 A **worker** is one slot that processes one file at a time. More workers process more files at once and load the CPU or GPU more.
 
-Set up workers in **worker groups** under **Settings → Workers**. Each group has a name, when it is available (always, or on a weekly schedule) and its devices. Each device is the CPU or a GPU, with a worker count from 1 to 64 and the job types it runs (previews, Intro & Credits, and loudness on the CPU only). For CPU-only, use CPU devices only.
+Set up workers in **worker groups** under **Settings → Workers**. Each group has a name, when it is available (always, or on a weekly schedule) and its devices. Each device is the CPU or a GPU, with a worker count from 1 to 64 and the job types it runs (previews and Intro & Credits, and on the CPU also loudness and voice activity). For CPU-only, use CPU devices only.
 
 **Settings → Processing options → GPU device tuning** sets **FFmpeg threads per worker** for each GPU: how many CPU threads each GPU worker may use. The default is 2, and 0 means no cap.
 
@@ -496,7 +499,7 @@ Where is the media server?
 
 This applies to Plex (port 32400), Emby (port 8096) and Jellyfin (port 8096). With several servers, make sure the container can reach each one. The Servers page shows a red status dot on any server card the app can't reach.
 
-If Plex runs on another machine and you want Intro & Credits, chapter thumbnails or loudness, run a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside it.
+If Plex runs on another machine and you want Intro & Credits, chapter thumbnails, loudness or voice activity, run a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside it.
 
 ---
 
@@ -518,7 +521,7 @@ docker rm media-preview-generator
 # Re-run your docker run command
 ```
 
-`/config/settings.json` is kept, so server connections, worker groups and schedules come back when you re-run the container.
+The `/config` folder is kept, so server connections, worker groups and schedules come back when you re-run the container.
 
 ### Image tags
 
@@ -577,7 +580,7 @@ If none of these apply, keep the built-in.
 | **When it runs** | Per file on a webhook (Sonarr, Radarr, Plex, Emby, Jellyfin, Tdarr, custom). Also Recently Added polling, cron/interval schedules, or manual. | During scheduled maintenance, and optionally when media is added [P2][p2] | A scheduled task, and optionally during library scans [J1][j1] [J2][j2] | A scheduled task and library scans [E2][e2] |
 | **Servers covered** | Plex, Emby and Jellyfin, any mix and number. One decode per file. | Plex | Jellyfin | Emby |
 | **HDR / Dolby Vision** | Tone-maps HDR10, HLG, HDR10+. Dolby Vision Profiles 7 and 8 use the HDR10 layer. Dolby Vision Profile 5 needs an NVIDIA GPU or a GPU with a hardware Vulkan driver. | Plex staff: not tone-mapped on all systems. Users report washed-out HDR and green Dolby Vision. [P3][p3] | Tone-mapped only if transcoding tone mapping is on. [J3][j3] Green Dolby Vision is still user-reported in 2026. [J4][j4] | Tone mapping is done in Emby's core (user reports). [E3][e3] |
-| **Output location** | Each server's own location: Plex config folder; Emby BIF next to the video; Jellyfin tiles next to the video, or in Jellyfin's data folder with the plugin | BIF files in the Plex config folder [P4][p4] [P2][p2] | Jellyfin's data folder, or next to the video when "save with media" is on [J1][j1] | Next to the video or in Emby's metadata folder [E4][e4] |
+| **Output location** | Each server's own location: Plex config folder; Emby BIF next to the video; Jellyfin trickplay next to the video, or in Jellyfin's data folder with the plugin | BIF files in the Plex config folder [P4][p4] [P2][p2] | Jellyfin's data folder, or next to the video when "save with media" is on [J1][j1] | Next to the video or in Emby's metadata folder [E4][e4] |
 | **Skip Intro / Skip Credits** | Plex, Emby and Jellyfin, detected once per file. Plex needs Plex Pass on the server and for viewers. Emby and Jellyfin need this app's plugin. Emby Skip Intro needs Premiere. [Requirements](https://mediapreviewgenerator.dev/skip-intro-credits/) | TV intros, and credits on episodes and movies. Needs Plex Pass for the server's admin and for each viewer (or their Plex Home). [P7][p7] [P8][p8] | No detection of its own. Jellyfin 10.10 and later store skip segments that a plugin makes, and its web player offers to skip them. Jellyfin's own plugin makes them from chapter names. [J6][j6] | Detects TV intros, one season at a time. Skip Intro is an Emby Premiere feature. [E7][e7] [E5][e5] |
 | **Setup** | Docker container, GPU passthrough, mounts, path mappings if paths differ, server sign-in | One setting | Per-library setting plus trickplay options | Per-library setting |
 | **Price** | Free, MIT licence | Free. No Plex Pass needed. [P5][p5] | Free, open source | Free. No Emby Premiere needed. [E5][e5] |
@@ -671,7 +674,7 @@ This app's own behaviour is documented in [Getting started](https://mediapreview
 # Plex, Jellyfin and Emby preview thumbnail how-to guides
 Source: https://mediapreviewgenerator.dev/how-to/
 
-Guides for Plex, Jellyfin and Emby previews, Sonarr and Radarr, HDR, Skip Intro and Skip Credits, Plex loudness and worker nodes.
+Guides for Plex, Jellyfin and Emby previews, Sonarr and Radarr, HDR, Skip Intro and Skip Credits, Plex loudness, voice activity and worker nodes.
 
 - [Plex previews are slow: speed them up, or use a GPU](https://mediapreviewgenerator.dev/plex-preview-thumbnails-gpu/)
 - [Faster Jellyfin trickplay generation](https://mediapreviewgenerator.dev/jellyfin-trickplay-gpu/)
@@ -680,6 +683,7 @@ Guides for Plex, Jellyfin and Emby previews, Sonarr and Radarr, HDR, Skip Intro 
 - [HDR and Dolby Vision preview thumbnails](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)
 - [Skip Intro and Skip Credits for Plex, Emby and Jellyfin](https://mediapreviewgenerator.dev/skip-intro-credits/)
 - [Plex loudness analysis on your own workers](https://mediapreviewgenerator.dev/plex-loudness-normalization/)
+- [Plex subtitle auto-sync with voice activity](https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/)
 - [Use another machine's GPU, or reach Plex on another machine](https://mediapreviewgenerator.dev/remote-nodes/)
 
 ---
@@ -747,7 +751,7 @@ Before a full library, use **Process a file or folder** on the Dashboard to proc
 ### Limits
 
 - It runs only in Docker and is used through its web UI. There is no command line ([Getting started](https://mediapreviewgenerator.dev/getting-started/#prerequisites)).
-- File and folder jobs and path-based webhooks can make previews before Plex scans a file, including while Plex is offline. Plex has to scan the file before it can serve the preview, so new files are retried ([generation without waiting for Plex](https://mediapreviewgenerator.dev/multi-server/#plex-generation-without-waiting-for-plex), [retry queue](https://mediapreviewgenerator.dev/multi-server/#slow-backoff-retry-queue)).
+- File and folder jobs and path-based webhooks can make previews before Plex scans a file, including while Plex is offline. Plex shows the preview once it has scanned the file ([generation without waiting for Plex](https://mediapreviewgenerator.dev/multi-server/#plex-generation-without-waiting-for-plex)).
 - GPU acceleration applies to previews. Optional [chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails) use the CPU, are off by default and support Plex 1.43.4 or newer.
 
 ---
@@ -757,7 +761,7 @@ Source: https://mediapreviewgenerator.dev/jellyfin-trickplay-gpu/
 
 Speed up Jellyfin trickplay with its own settings first (threads, key frames, hardware decode, tone mapping), then offload it to a GPU container.
 
-If a backlog is still too slow after tuning Jellyfin, or you also run Plex or Emby, Media Preview Generator can write Jellyfin's native trickplay tiles from a GPU in its own Docker container. That needs Jellyfin 10.10 or newer. The tiles go next to each video, or into Jellyfin's config folder if you want the media kept read-only.
+If a backlog is still too slow after tuning Jellyfin, or you also run Plex or Emby, Media Preview Generator can write Jellyfin's native trickplay images from a GPU in its own Docker container. That needs Jellyfin 10.10 or newer. The images go next to each video, or into Jellyfin's config folder if you want the media kept read-only.
 
 ![Jellyfin's web player mid-scrub, showing a preview thumbnail this app made](https://mediapreviewgenerator.dev/images/player-jellyfin.webp)
 
@@ -798,13 +802,13 @@ Movie (2010).trickplay/
         1.jpg
 ```
 
-Jellyfin adopts these tiles as its own and doesn't run FFmpeg on them again. With **Store trickplay off the media drive** on (**Servers → Edit** for the server), the same tiles go to `<Jellyfin config>/data/trickplay/<first two characters of the item id>/<item id>/320 - 10x10/` in Jellyfin's config folder instead. Details are in [Output formats per server](https://mediapreviewgenerator.dev/multi-server/#per-vendor-output-formats).
+Jellyfin adopts these files as its own and doesn't run FFmpeg on them again. With **Store trickplay off the media drive** on (**Servers → Edit** for the server), the same files go to `<Jellyfin config>/data/trickplay/<first two characters of the item id>/<item id>/320 - 10x10/` in Jellyfin's config folder instead. Details are in [Output formats per server](https://mediapreviewgenerator.dev/multi-server/#per-vendor-output-formats).
 
 What that needs:
 
 - Jellyfin 10.10 or newer ([why](https://mediapreviewgenerator.dev/guides/previews-readiness/#version)). Skip Intro and Skip Credits need 10.11 or 12.0 ([requirements](https://mediapreviewgenerator.dev/skip-intro-credits/)).
-- The media folder mounted read-write in the container for the default layout, because the tiles are written beside the video. Match `PUID` and `PGID` to the media's owner. Off-media mode needs the Jellyfin config folder mounted read-write instead.
-- In each library, **Enable trickplay image extraction** and **Save trickplay with media** on, and scan-time extraction set as described below.
+- The media folder mounted read-write in the container for the default layout, because the previews are written beside the video. Match `PUID` and `PGID` to the media's owner. Off-media mode needs the Jellyfin config folder mounted read-write instead.
+- In each library, **Enable trickplay image extraction** and **Save trickplay images next to media** on, and scan-time extraction set as described below.
 - Tile geometry that matches Jellyfin's server trickplay options. **Apply recommended** on the Jellyfin server sets it ([details](https://mediapreviewgenerator.dev/guides/previews-readiness/#trickplay-options)).
 
 > [!WARNING]
@@ -814,14 +818,14 @@ The **Setup Health** tab (**Servers → Edit** for the Jellyfin server) checks a
 
 ## When you need the Media Preview Bridge plugin
 
-The plugin tells Jellyfin about tiles that something else wrote ([plugin README](https://github.com/stevezau/media_preview_generator/blob/main/jellyfin-plugin/README.md)).
+The plugin tells Jellyfin about trickplay that something else wrote ([plugin README](https://github.com/stevezau/media_preview_generator/blob/dev/jellyfin-plugin/README.md)).
 
-Tiles next to the media (the default): the plugin is optional.
+Previews next to the media (the default): the plugin is optional.
 
-- With the plugin, new trickplay appears as soon as the tiles are written. Turn scan-time extraction off.
-- Without it, keep **Extract trickplay images during library scan** on. Jellyfin then picks the tiles up on its next library scan, or at the latest with its daily trickplay task (3 AM by default).
+- With the plugin, new trickplay appears as soon as it is written. Turn scan-time extraction off.
+- Without it, keep **Extract trickplay images during the library scan** on. Jellyfin then picks the previews up on its next library scan, or at the latest with its daily trickplay task (3 AM by default).
 
-Tiles off the media drive: the plugin is required. The app then writes into Jellyfin's config folder instead of next to the video. It needs the **Jellyfin config folder** set to where that folder is mounted read-write in this container, and **Save trickplay with media** off in Jellyfin. The media itself can stay read-only. See [off-media mode](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder).
+Previews off the media drive: the plugin is required. The app then writes into Jellyfin's config folder instead of next to the video. It needs the **Jellyfin config folder** set to where that folder is mounted read-write in this container, and **Save trickplay images next to media** off in Jellyfin. The media itself can stay read-only. See [off-media mode](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder).
 
 Install it from the server's **Setup Health** tab. Or add this repository in Jellyfin → **Dashboard → Plugins → Repositories**, then install **Media Preview Bridge**:
 
@@ -833,7 +837,7 @@ https://mediapreviewgenerator.dev/jellyfin-plugin/manifest.json
 
 After [installing the container](https://mediapreviewgenerator.dev/getting-started/), open **Servers → Edit → Setup Health** for Jellyfin and fix the checks for the output mode you chose. Then use **Process a file or folder** on the Dashboard to process one movie or episode, and check Jellyfin's result in **Job details**. **Open logs and files** shows the per-file reason if it is waiting or failed. Finally, scrub the video in Jellyfin's player.
 
-If the tiles exist but the player doesn't show them, check the plugin, library scan timing and tile geometry before regenerating the library. For remote processing, follow the [shared-media and output-mount checklist](https://mediapreviewgenerator.dev/multi-server/#offload-preview-generation-to-another-machine).
+If the previews exist but the player doesn't show them, check the plugin, library scan timing and tile geometry before regenerating the library. For remote processing, follow the [shared-media and output-mount checklist](https://mediapreviewgenerator.dev/multi-server/#offload-preview-generation-to-another-machine).
 
 ## Triggering from Jellyfin
 
@@ -862,7 +866,7 @@ Run Media Preview Generator in Docker with your GPU passed through. It decodes e
 ## Setup
 
 1. Run the container with your GPU passed through ([Getting started](https://mediapreviewgenerator.dev/getting-started/#gpu-acceleration)). Then add a GPU worker group in **Settings → Workers**. To use a GPU in another machine, add it as a [worker node](https://mediapreviewgenerator.dev/remote-nodes/).
-2. Mount the media folder read-write. The BIF is written beside each video, so a `:ro` mount makes every write fail with "permission denied". Set `PUID` and `PGID` to a user that can write there. Emby doesn't need the `/plex` mount.
+2. Mount the media folder read-write. The BIF is written beside each video, so a `:ro` mount makes every write fail with "Read-only file system". Set `PUID` and `PGID` to a user that can write there, or writes fail with "permission denied". Emby doesn't need the `/plex` mount.
 3. Add the Emby server in the setup wizard or under **Servers**, with the server URL plus a username and password, or an API key.
 4. Add path mappings if Emby and the container see the media at different paths ([Path mappings](https://mediapreviewgenerator.dev/reference/#path-mappings)).
 5. Open the server's **Setup Health** tab. It recommends turning off Emby's own scan-time thumbnail extraction and chapter-image extraction, so Emby doesn't repeat the work, and turning on real-time monitoring, so new files are noticed quickly. Each is one click ([details](https://mediapreviewgenerator.dev/guides/previews-readiness/#vendor-extraction)).
@@ -939,17 +943,17 @@ The app reads the path from `movieFile.path` (Radarr) or `episodeFile.path` (Son
 - Grouping: on the Radarr, Sonarr and Sportarr URLs, files are grouped per source. A group runs once the delay (default 60 seconds) passes with no new files from that source, and each new file restarts the wait. A group also runs 10 minutes after its first file, or after the longest delay in it if that is longer, so a long import doesn't wait forever. A season pack becomes one job. The Delay before processing setting takes 10 to 300 seconds in the web UI, and a `delay` value from 1 to 3600 in the webhook URL overrides it ([Batching and the delay](https://mediapreviewgenerator.dev/guides/#batching-and-the-delay)).
 - Finding the servers: Each path is mapped to the container's view, and every configured server whose enabled libraries contain the file gets it. A path outside every enabled library is skipped, not retried.
 - Publishing: FFmpeg runs once per file, and each server that owns the file gets its own format ([Output formats for each server type](https://mediapreviewgenerator.dev/multi-server/#per-vendor-output-formats)).
-- Priority: New imports run at **High** priority by default (**Settings → Processing → Job execution → Incoming job priority**). They overtake a running full-library job file by file, without cancelling it ([details](https://mediapreviewgenerator.dev/guides/#letting-new-imports-jump-the-queue)).
+- Priority: New imports run at **High** priority by default (**Settings → Processing options → Job execution → Incoming job priority**). They overtake a running full-library job file by file, without cancelling it ([details](https://mediapreviewgenerator.dev/guides/#letting-new-imports-jump-the-queue)).
 
 ## Retries for files the server hasn't indexed yet
 
-Sonarr and Radarr often call the webhook before your media server has scanned the new file. Plex in particular can't take a preview until its scan creates the item.
+Sonarr and Radarr often call the webhook before your media server has scanned the new file. Plex and Emby previews are written from the file, and the server shows them once it has scanned it.
 
-A file that isn't in a server's library yet is retried automatically, as follow-up jobs covering only the files still waiting ([retry queue](https://mediapreviewgenerator.dev/multi-server/#slow-backoff-retry-queue)). Files with a current preview are skipped ([skipping work that's already done](https://mediapreviewgenerator.dev/multi-server/#smart-dedup-skipping-work-thats-already-done)).
+A job waits when the file isn't on disk yet, or when a server has to list the file first (Plex chapter thumbnails, Jellyfin trickplay saved in Jellyfin's config folder). It is retried automatically, as follow-up jobs covering only the files still waiting ([retry queue](https://mediapreviewgenerator.dev/multi-server/#slow-backoff-retry-queue)). Files with a current preview are skipped ([skipping work that's already done](https://mediapreviewgenerator.dev/multi-server/#smart-dedup-skipping-work-thats-already-done)).
 
 To shorten the wait, make sure the server notices new files quickly:
 
-- Plex: turn on the FSEvent library-update settings.
+- Plex: turn on **Scan my library automatically** and **Run a partial scan when changes are detected**.
 - Emby and Jellyfin: turn on real-time monitoring.
 
 [Setup Health](https://mediapreviewgenerator.dev/guides/previews-readiness/) checks these.
@@ -1123,18 +1127,20 @@ Plex and Emby can have markers of their own. With **Use this app's markers**, th
 
 ## How it detects intros and credits
 
-Detection looks in four places:
+Detection looks in:
 
 - **Chapters** already in the file.
 - **Online skip databases.**
 - **The theme song** a season's episodes share (TV only).
 - **The credit roll itself**, read from the text on screen near the end of the file.
+- **Markers already on your servers**, as a second opinion. They never decide on their own.
 
 When the sources can't settle an intro or credits, it writes nothing. You can still add or adjust one in the Inspector.
 
 ## When it runs
 
-- When Sonarr or Radarr imports a file, the app makes the previews first, then detects the intro and credits.
+- When Sonarr or Radarr imports a file, the app creates a separate job for each feature that is on, such as previews and
+  Intro & Credits. They run as workers become free.
 - Start an Intro & Credits job for the libraries you choose, or put one on a schedule.
 - It runs on any [worker group](https://mediapreviewgenerator.dev/guides/#worker-groups-and-availability) that allows Intro & Credits, in the same job queue and with the same priorities as previews.
 - Each server has its own **Send intro & credits markers to this server** switch ([turning it on](https://mediapreviewgenerator.dev/guides/#turning-it-on)), and an **Intro & Credits** column on its Libraries tab.
@@ -1162,8 +1168,8 @@ Plex's **Normalize Loudness** needs each audio track analysed first. Plex does t
 
 ## Turning it on
 
-1. Run this app on the same machine as Plex with the Plex config folder mounted locally, or run a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) (version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6 and later) beside a Plex on another machine. Plex must be running and must be version 1.43.4 or newer. A network-mounted database is refused.
-2. Under **Servers → Edit → Processing → Loudness**, switch on **Analyse loudness for this server**. It is off by default for each Plex server.
+1. Run this app on the same machine as Plex with the Plex config folder mounted locally, or run a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) (version 1.2.2 or newer) beside a Plex on another machine. Plex must be running and must be version 1.43.4 or newer. A network-mounted database is refused.
+2. Under **Servers → Edit → Processing → Loudness**, switch on **Analyze loudness for this server**. It is off by default for each Plex server.
 3. On the **Libraries** tab, choose movie and TV libraries in the **Loudness** column. Both start on. Music and other non-video libraries can't be selected.
 4. In **Settings → Workers**, enable a group with a CPU device that allows **Plex loudness**, with hours outside the **Pause schedule**. One worker runs one audio analysis at a time. GPU-only setups need CPU capacity added.
 
@@ -1301,7 +1307,7 @@ This app uses the first audio track in the language of the Plex owner account's 
 # Use another machine's GPU for Plex, Emby and Jellyfin previews
 Source: https://mediapreviewgenerator.dev/remote-nodes/
 
-Lend the app another machine's GPU with a worker node, or run a Plex database node beside Plex on Linux, Windows or macOS for markers and loudness.
+Lend the app another machine's GPU with a worker node, or run a Plex database node beside Plex for markers, loudness and voice activity.
 
 A **node** is another machine that runs part of the app's work. The app keeps the queue, the schedules, your server tokens and
 every write to your servers. A node runs the heavy step it is handed and sends the result back.
@@ -1379,7 +1385,7 @@ Then add it under **Settings → Nodes**, and pick it in **Servers → your Plex
 
 ## More detail
 
-The [Remote nodes guide](https://mediapreviewgenerator.dev/guides/#remote-nodes) covers every node state, updating and removing nodes, one node with
+The [nodes guide](https://mediapreviewgenerator.dev/guides/#remote-nodes) covers every node state, updating and removing nodes, one node with
 both roles, and running a node behind a reverse proxy. Environment variables are in the
 [reference](https://mediapreviewgenerator.dev/reference/#nodes).
 
@@ -1399,7 +1405,7 @@ Install and first-time setup are in [Getting started](https://mediapreviewgenera
 
 - [Web interface](https://mediapreviewgenerator.dev/guides/#web-interface)
 - [Setup Health checks](https://mediapreviewgenerator.dev/guides/previews-readiness/)
-- [Remote nodes](https://mediapreviewgenerator.dev/guides/#remote-nodes)
+- [Nodes](https://mediapreviewgenerator.dev/guides/#remote-nodes)
 - [Webhook integration](https://mediapreviewgenerator.dev/guides/#webhook-integration)
 - [Auto-trigger from Plex (no Sonarr/Radarr)](https://mediapreviewgenerator.dev/guides/#auto-trigger-from-plex-no-sonarrradarr)
 - [Intro & Credits](https://mediapreviewgenerator.dev/guides/#intro--credits)
@@ -1415,13 +1421,13 @@ Install and first-time setup are in [Getting started](https://mediapreviewgenera
 
 ### Setup wizard
 
-The first time you open the web interface, the setup wizard has five steps: **Choose your media server**, **Connect your
-server**, **Where are your files?**, **Processing options** and **Set your access token**. [Getting started](https://mediapreviewgenerator.dev/getting-started/)
-walks through them. Add more servers later from the **Servers** page.
+The first time you open the web interface, the setup wizard connects a server and sets your access token.
+[Getting started](https://mediapreviewgenerator.dev/getting-started/#step-3-complete-the-setup-wizard) explains each step. Add more servers later from
+the **Servers** page.
 
-To test a path mapping, open **Where are your files?**, paste a **File path on the server or webhook** under **Check a
-real file** and choose **Check file**. It applies the mappings in the form and shows the container path and whether it
-is a readable file, missing, a folder or unreadable. Check file starts no job and doesn't say which library owns the
+To test a path mapping, open the **Paths** step, paste a **File path on the server or webhook** under **Check a real
+file** and choose **Check file**. It applies the mappings in the form and shows the container path and whether it is a
+readable file, missing, a folder or unreadable. Check file starts no job and doesn't say which library owns the
 file. Use **Setup Health** and a one-file job to verify the whole output path.
 
 Reopening an unfinished setup resumes at the saved step and server. Saved path choices return. Unsaved field edits do not.
@@ -1443,8 +1449,8 @@ menu to list what's inside.
 
 - The **System** card shows each media server with its connection state, one line per worker group with its worker count,
   and the app version. With no server set up, a card links to the **Servers** page.
-- **Quick actions** has **Start new job**, **Process a file or folder**, **Run next schedule now**, and links to the
-  Inspector, Webhook activity and Logs.
+- **Quick actions** has **Start new job**, **Process a file or folder**, a button named after your next schedule that runs
+  it at once (**Run Nightly previews now**, say), and links to the Inspector, Webhook activity and Logs.
 - **Job statistics** shows Pending, Running, Completed, Failed, Cancelled and Total tiles, an outcome bar and the next
   schedule.
 - The **Workers** panel has one card per worker group, with a row and **−** / **+** stepper for each device (including
@@ -1504,9 +1510,9 @@ default is **High**, so a freshly imported episode is processed within one file 
 Set it to **Normal** for strict first-come, first-served order.
 
 Manual and scheduled full scans keep the priority you gave them. A new **Previews** job starts at **Normal**.
-**Intro & Credits** and **Plex loudness** jobs start at **Low**. A schedule follows the incoming setting while its **Job
-priority** is **Default (from Settings)**, the value new schedules start on. Pick High, Normal or Low to pin that schedule
-instead.
+**Intro & Credits**, **Plex loudness** and **Plex voice activity** jobs start at **Low**. A schedule follows the incoming
+setting while its **Job priority** is **Default (from Settings)**, the value new schedules start on. Pick High, Normal or
+Low to pin that schedule instead.
 
 ### Process a file or folder
 
@@ -1524,8 +1530,8 @@ Each pick becomes a removable chip. The start button processes the chips and any
 - Previews: **Publish to** limits both search and publishing. Regeneration applies to previews.
 - Intro & Credits: **Search on** limits search results only. Processing uses the enabled servers that own the file. It can
   re-check completed work.
-- Plex loudness: **Search on** limits search results only. It needs a Plex server and a CPU worker group, and has no
-  force-regeneration option.
+- Plex loudness and Plex voice activity: **Search on** limits search results only. Both need a Plex server and a CPU worker
+  group, and have no force-regeneration option.
 
 ### The jobs list
 
@@ -1539,14 +1545,14 @@ Row buttons:
 - **View logs** opens the job's details.
 - **Pause** / **Resume** holds or continues the job.
 - **Retry now** skips a retry wait (see [Retries and attempts](https://mediapreviewgenerator.dev/guides/#retries-and-attempts)).
-- **Fire now** skips a webhook batch's wait.
+- **Start now** skips a webhook batch's wait.
 - **Cancel** stops the job.
 - Finished jobs offer **View logs**, **Re-run** and **Delete**.
 
 To act on many jobs, tick their checkboxes (or the header checkbox for every selectable job shown). The toolbar then shows
 **Cancel (n)** for the ticked waiting and running jobs and **Delete finished (n)** for the ticked completed, failed and
-cancelled jobs. A job waiting to retry is cancelled with its retries. Intro & Credits and loudness jobs started from the
-same request are indented beneath their originating job when both are on the current page.
+cancelled jobs. A job waiting to retry is cancelled with its retries. Intro & Credits, loudness and voice activity jobs
+started from the same request are indented beneath their originating job when both are on the current page.
 
 **View logs** opens **Job details** with **Logs** and **Files** tabs. **Results by server** groups outcomes by server, with
 file issues, detection sources and CPU fallback information when available. **Current activity** shows the current item
@@ -1560,22 +1566,22 @@ search and pagination). A requested path may not be processed yet. An expanded r
 |---|---|
 | **Pause** in the **Workers** header | Stops all processing. No new jobs start (manual, scheduled or webhook), and files already running stop where they are and carry on when you resume. It survives restarts. |
 | **Resume** in the **Workers** header | Clears your manual pause. A [pause schedule](https://mediapreviewgenerator.dev/guides/#pause-schedule) window can still hold processing until it ends. |
-| **Pause** / **Resume** on a job row | Pauses that job only, whether it is Previews, Intro & Credits or loudness. Its running files finish and no new ones start. A schedule's stop time or **Pause** in the Workers header still stops running files where they are. |
+| **Pause** / **Resume** on a job row | Pauses that job only, whatever its type. Its running files finish and no new ones start. A schedule's stop time or **Pause** in the Workers header still stops running files where they are. |
 
 Holds you set by hand and holds a schedule sets are independent. Resuming by hand can't clear a schedule stop, and a
 schedule start can't clear a manual pause. **Resume** in the Workers header does not resume a job you paused on its own.
 
 ### Schedules
 
-The Dashboard shows the next scheduled job in **Job statistics**, and **Run next schedule now** in **Quick actions**. Manage
-schedules on the **Automation** page, under **Schedules**. **Add schedule** asks for:
+The Dashboard shows the next scheduled job in **Job statistics**, and **Quick actions** can run it now. Manage schedules on
+the **Automation** page, under **Schedules**. **Add schedule** asks for:
 
 - **Job type**: any of **Previews**, **Intro & Credits**, **Plex loudness** and **Plex voice activity**, as in **Start new job**. Each tick creates
   its own job.
 - **Libraries**: all, or specific ones.
 - **Files**: **Whole library**, or **Recently added** (see [Auto-trigger from Plex](https://mediapreviewgenerator.dev/guides/#auto-trigger-from-plex-no-sonarrradarr)).
   Recently added makes previews only if Previews is ticked, then adds the other ticked job types for the files it finds.
-- **Schedule type**: **Specific time**, **Interval** or **Cron expression**.
+- **When**: **Specific time**, **Interval** or **Cron expression**.
 - **Stop time** (optional): pauses the schedule's running jobs at that time of day.
 - **Job priority**, and for a whole library **Processing order** (Previews, loudness and voice activity) and the same media filters as
   **Start new job**.
@@ -1603,8 +1609,8 @@ the visible records, and only those already loaded. The live status shows whethe
 the view follows them.
 
 Open **Tools → Webhook activity** to see recent incoming deliveries. Filter by **Title or file**, **Source**, **Outcome** or
-**Server**. The list is recent history in memory, not an archive. **Reset filters** restores the full list, and
-**Refresh** fetches the current history. An empty list can mean the filters hid every delivery, or that the history failed to
+**Server**. The list keeps the 100 most recent deliveries, also after a restart. **Reset filters** restores the full list,
+and **Refresh** fetches the current history. An empty list can mean the filters hid every delivery, or that the history failed to
 load. Neither proves no webhook was sent.
 
 ### Settings
@@ -1630,8 +1636,9 @@ hardware. A group has:
 
 - A **Name**.
 - **Devices**: each the CPU or one detected GPU, once per group. Devices are listed under **This app** first,
-  then under the name of each [node](https://mediapreviewgenerator.dev/guides/#remote-nodes). Each device has its own **Workers** count (1 to 64) and **Jobs
-  allowed**: **Video previews**, **Intro & Credits**, **Plex loudness**. A worker handles one file at a time.
+  then under the name of each [node](https://mediapreviewgenerator.dev/guides/#remote-nodes). Each device has its own **Workers** count (1 to 64) and the **Jobs** it
+  may run: **Previews**, **Intro & Credits**, **Plex loudness** and **Plex voice activity**. A worker handles one file at a
+  time.
 - **Availability**: **Always available**, or **Weekly hours** with one or more time windows. It applies to every device
   in the group.
 
@@ -1642,10 +1649,10 @@ graph, one lane per device. **Apply group changes** saves all edits at once and 
 Settings session changed the groups first, applying shows a conflict instead of overwriting. Discard and reload before
 editing again.
 
-A CPU device can run **Video previews**, **Intro & Credits**, **Plex loudness** and **Plex voice activity**. GPU devices can
-run previews and Intro & Credits. Loudness and voice activity need CPU workers, so a GPU-only installation does video but
-those wait until you add a CPU device. Chapter thumbnails stay part of Previews. A GPU video job can still use CPU stages or CPU fallback. Set FFmpeg
-threads per GPU worker under **Processing options → GPU device tuning**.
+A CPU device can run every job type. A GPU device can run previews and Intro & Credits. Loudness and voice activity need CPU
+workers, so with only GPU devices they wait until you add a CPU device. Chapter thumbnails stay part of Previews. A GPU
+video job can still use CPU stages or CPU fallback. Set FFmpeg threads per GPU worker under **Processing options → GPU
+device tuning**.
 
 For example, an **Off-hours** group open daily 01:00 to 07:00 can hold 3 NVIDIA workers for previews and Intro & Credits
 plus 10 CPU workers for loudness only. Outside those hours the group is idle. To keep loudness to one analysis at a time,
@@ -1656,11 +1663,12 @@ saves at once. A decrease retires workers after their current files finish. An i
 about to retire. The stepper never goes below 1. To use zero workers, remove the device in Settings or disable the group
 (a disabled group shows **Enable** and keeps its counts).
 
-A group's card shows its state: **Available**, **Workers busy**, **Outside hours**, **Finishing current files** or
-**Globally paused**. No open workers means the job waits for capacity. Current files can still finish. Counts from
-different open groups add, including groups that use the same device. Overlapping windows within one group don't
-multiply its workers. The weekly peak is capped at 64 CPU and 64 GPU workers per machine (this app, and each node on its
-own). The editor shows the current and peak totals.
+A group's card says why it takes no new files: **Outside hours** (with its next opening), **Finishing current files**,
+**Hardware unavailable**, **Node unavailable** or **Disabled**. While everything is paused, a line above the groups says
+**Processing paused** and what paused it. No open workers means the job waits for capacity. Current files can still
+finish. Counts from different open groups add, including groups that use the same device. Overlapping windows within one
+group don't multiply its workers. The weekly peak is capped at 64 CPU and 64 GPU workers per machine (this app, and each
+node on its own). The editor shows the current and peak totals.
 
 Three controls decide when work runs:
 
@@ -1690,9 +1698,9 @@ hours, or the only GPU worker is on a node that can't see the file. If a GPU can
 
 While files wait, the job card says so, for example `2 files waiting for a GPU (Dolby Vision Profile 5) · 120/340
 completed`. The job log names each file when it starts waiting, and says when a CPU worker took one instead. Changes
-apply to preview jobs started afterwards. Intro & Credits and loudness jobs don't use routing rules.
+apply to preview jobs started afterwards. Other job types don't use routing rules.
 
-### Pause schedule {#pause-schedule}
+### Pause schedule
 
 **Settings → Pause schedule** pauses all processing, including files already running, during weekly windows. Turn on
 **Enable pause schedule**, then **Add window**. Each window has **Start days** (every day, weekdays, weekends or chosen days),
@@ -1763,7 +1771,7 @@ used. The frame must fall within 5 seconds of the chapter start. A stall follows
 isn't retried. A partial chapter set is never registered with Plex, and the app never overwrites references another
 publisher changed. **Ready** also needs Plex's API to show the expected image references.
 
-The Jobs page reports how many past jobs ended with chapter issues. **Review chapter warnings** opens those saved results.
+The Dashboard reports how many past jobs ended with chapter issues. **Review chapter warnings** opens those saved results.
 The count is of past jobs. A completed job with warnings can have working previews and incomplete chapters. Its details
 offer **Re-run job**, which starts a new job with the original full selection and settings and keeps the old result.
 **Retry now** applies only while a retry is pending.
@@ -1776,7 +1784,7 @@ marker types are kept. Turning the toggle off keeps
 the images already written. For connection and native-generation problems, see the
 [chapter Setup Health checks](https://mediapreviewgenerator.dev/guides/previews-readiness/#chapter-thumbnails).
 
-### Automatic GPU to CPU fallback {#automatic-gpu--cpu-fallback}
+### Automatic GPU to CPU fallback
 
 When FFmpeg fails on a GPU, the file tries your other GPUs first, then the CPU. That happens for:
 
@@ -1823,7 +1831,7 @@ The Plex webhook and the Recently added scan are set up under **Servers → Edit
 ### Inspector
 
 **Tools → Inspector** shows one film or episode on one page: its preview frames, where its intro and credits are on each
-server, and the loudness measurements Plex reports for its audio tracks.
+server, the loudness measurements Plex reports for its audio tracks, and whether Plex has its voice activity.
 
 - **Search.** Results appear as you type, from every server (or the one picked in the dropdown). A film several servers have
   is one row. Each row says whether the preview is ready (and how many frames it has) and what Intro & Credits has for it:
@@ -1848,10 +1856,10 @@ server, and the loudness measurements Plex reports for its audio tracks.
   loudness** for that.
 - **Voice activity** shows, per Plex server and file, whether Plex has voice activity for it. It reads and never
   starts a job. Use **Start new job → Plex voice activity** for that. See [Plex voice activity](https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/).
-- A file not checked yet has the same page. The rows show what each server has today, and **Check intro & credits now**
+- A file not checked yet has the same page. The rows show what each server has today, and **Check Intro & Credits now**
   checks it.
 - **Regenerate preview** rebuilds the preview for every server that has the file (a job on the Dashboard).
-  **Re-detect intro & credits** asks every source again. While a job works on the file, a bar shows its progress, and the
+  **Re-detect Intro & Credits** asks every source again. While a job works on the file, a bar shows its progress, and the
   page reads the file again when the job ends.
 - A path in no server's library says **Not in any library**. A file that has gone says **Gone from disk**. A server that
   can't be reached marks only its own row. An item with several files shows a switch between them.
@@ -1888,9 +1896,10 @@ thumbnails, loudness, voice activity or Intro & Credits. There is one card per s
   or a video no preview job could decode).
 - A file a job found broken (a protected or unknown video codec, no frames, damaged audio, no readable length) counts as
   **can't be read** until the file changes. Loudness doesn't count files with no audio.
-- **Off for this library** means the feature is turned off in Servers. **Not used for films** is Intro on a movie
-  library. **Plex only** is Loudness or Voice on Emby or Jellyfin. **Movies and TV only** is Chapters, Intro,
-  Credits, Loudness or Voice on a Plex Photo library.
+- A column that isn't counted says why. A feature turned off in Servers says so (**Loudness is off for this library**, for
+  example) with a **Change in Servers** link. **Films don't get intro markers** is Intro on a movie library. **Plex only**
+  is Loudness or Voice on Emby or Jellyfin. **Movies and TV only** is Chapters, Intro, Credits, Loudness or Voice on a
+  Plex Photo library.
 - Click a number to list those files. From the list you can open a file in the Inspector, or start the matching job
   (previews, loudness, voice activity or Intro & Credits) for exactly those files. Past 1,000 files, the job covers the whole library.
   Chapters starts preview jobs for exactly those files, and existing previews are skipped.
@@ -1925,8 +1934,8 @@ Two notices can appear here and in the bell at the top of every page:
 To expose the web UI outside your local network, for example with HTTPS or a custom domain, put it behind a reverse proxy
 such as Nginx, Apache or Traefik. The app listens on port `8080` (HTTP) and the proxy forwards requests to it. The web UI
 uses WebSocket (Socket.IO) for live updates, so the proxy must forward WebSocket upgrade requests. The events are in
-[WebSocket events](https://mediapreviewgenerator.dev/reference/#websocket-events). To let a proxy that has
-its own sign-in log users in, see [Reverse proxy sign-in](https://mediapreviewgenerator.dev/reference/#reverse-proxy-sign-in-auth_methodproxy).
+[WebSocket events](https://mediapreviewgenerator.dev/reference/#websocket-events). A proxy that has its own sign-in can sign users in here too. See
+[Reverse proxy sign-in](https://mediapreviewgenerator.dev/reference/#reverse-proxy-sign-in-auth_methodproxy).
 
 #### Nginx
 
@@ -1988,7 +1997,7 @@ Traefik v2 and later forwards WebSocket upgrade headers automatically. A standar
 The web interface signs in with an access token. It comes from one of three places:
 
 1. Generated: created on first run and saved to `/config/auth.json`.
-2. Custom: set your own in the setup wizard (**Set your access token**).
+2. Custom: set your own in the setup wizard (the **Security** step).
 3. Fixed: set the `WEB_AUTH_TOKEN` environment variable. It overrides the wizard setting.
 
 A media server token, API key or password inside an error shows as `****` in the app log (tracebacks included), in a job's
@@ -2010,12 +2019,12 @@ curl -H "X-Auth-Token: YOUR_TOKEN" http://localhost:8080/api/jobs
 ```
 
 With a proxy that has its own sign-in, set `AUTH_METHOD=proxy` so people who come through the proxy skip the token page. See
-[Reverse proxy sign-in](https://mediapreviewgenerator.dev/reference/#reverse-proxy-sign-in-auth_methodproxy). Login attempts and API calls are rate limited.
+[Reverse proxy sign-in](https://mediapreviewgenerator.dev/reference/#reverse-proxy-sign-in-auth_methodproxy). Sign-in attempts and API calls are rate limited.
 [Authentication](https://mediapreviewgenerator.dev/reference/#authentication) and [Rate limiting](https://mediapreviewgenerator.dev/reference/#rate-limiting) in the reference have the
 details.
 
 ---
-## Remote nodes
+## Nodes
 
 [Use another machine's GPU](https://mediapreviewgenerator.dev/remote-nodes/) explains what nodes are for and has a quick setup. This section has the
 details.
@@ -2023,14 +2032,15 @@ details.
 A **node** is another machine that helps this app. The app keeps the queue, the schedules, your server tokens and every
 write to your servers. A node runs the heavy step it is handed and sends the result back. A node has one or both roles:
 
-- A **worker node** lends its GPU or CPU for video previews, Intro & Credits detection and loudness. It must be able to
-  read your media. It never gets a server token and writes nothing outside its own temp folder.
-- A **Plex database node** runs where Plex runs (Linux, Windows or macOS) and opens Plex's database for Intro & Credits, chapter
-  thumbnails, loudness and Library Health counts.
+- A **worker node** lends its GPU or CPU for every job type. It must be able to read your media. It never gets a server
+  token and writes nothing outside its own temp folder.
+- A **Plex database node** runs where Plex runs (Linux, Windows or macOS) and opens Plex's database for Intro & Credits,
+  chapter thumbnails, loudness, voice activity and Library Health counts.
 
 ### Running a worker node
 
-Use the app's own image, the same tag as the app, started with `MODE=node`:
+On a Mac with Apple silicon, install the [macOS worker node](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README-worker.md)
+natively to use its GPU. On other machines, use the app's own image, the same tag as the app, started with `MODE=node`:
 
 ```bash
 docker run -d --name media-preview-node -p 9494:9494 \
@@ -2118,7 +2128,7 @@ Plex on Windows with this app in Docker Desktop on the same PC needs the Windows
 with `-AtStartup` so it starts at boot too. Plex's Windows user must be an administrator.
 
 Plex on a Mac with this app in Docker Desktop on the same Mac needs the macOS node too, at the same address. It starts
-when Plex's user logs in, as Plex for macOS does.
+when Plex's user signs in, as Plex for macOS does.
 
 ### One node with both roles
 
@@ -2315,17 +2325,17 @@ library that isn't selected, it is skipped.
 
 ### Batching and the delay
 
-Your media server needs time to add a new file to its library. Process too soon and the file may not be indexed yet, so the
-job can fail or skip it. Files not yet indexed are retried with a backoff (see [Retries and
-attempts](https://mediapreviewgenerator.dev/guides/#retries-and-attempts)). Once the retries run out, the job says the file wasn't indexed after that many retries,
-and the next scheduled scan picks it up.
+The delay gives your media server time to add a new file to its library. Plex and Emby previews are written from the
+file itself. Work that needs the server to list the file first is retried with a backoff (see [Retries and
+attempts](https://mediapreviewgenerator.dev/guides/#retries-and-attempts)). Once the retries run out, the job says how many files still need attention, and the next
+scheduled scan picks them up.
 
-On the Radarr, Sonarr, Sportarr and custom URLs, files imported in quick succession (a season pack, say) are batched per
-source and server selection. Each accepted new file resets the timer to that request's delay. A batch is ready when the
+On the Radarr, Sonarr, Sportarr, custom and `/api/webhooks/plex` URLs, files imported in quick succession (a season pack,
+say) are batched per source and server selection. Each accepted new file resets the timer to that request's delay. A batch is ready when the
 timer expires or it reaches its maximum age: 10 minutes, or the longest delay accepted into the batch if that is longer,
 measured from its first file. Files arriving after that start the next batch. Radarr and Sonarr have separate batches, so a
 new episode doesn't extend a movie's wait. The `/incoming` and `/server/<server_id>` URLs keep a separate job for each file
-version, each with its own deadline.
+version, each with its own deadline. [Register with Plex](https://mediapreviewgenerator.dev/guides/#plex-webhook) uses the `/server/<server_id>` URL.
 
 For example, Sonarr imports 10 episodes over 30 seconds with a 60 s delay. The timer resets as each episode arrives. One job
 runs 60 seconds after the last episode and processes all 10 files.
@@ -2353,8 +2363,8 @@ Webhook & Scanner** and feed the same job pipeline as the other webhooks.
 
 ### Plex webhook
 
-The app registers its own `/api/webhooks/plex` endpoint through Plex's account API, so you don't have to paste anything into
-Plex Web → Settings → Webhooks (you can if you prefer).
+The app registers its own `/api/webhooks/server/<server_id>` address through Plex's account API, so you don't have to paste
+anything into Plex Web → Settings → Webhooks (you can if you prefer).
 
 It needs:
 
@@ -2370,11 +2380,13 @@ To set it up:
 3. Click **Register with Plex**. If your account has no Plex Pass, the page says so.
 4. To confirm, check Plex Web → Settings → Webhooks for your URL. **Remove from Plex** unregisters it.
 
-Plex sends an event whenever a new item is added, and the app creates a job like it does for a Radarr or Sonarr import.
-**Register with Plex** adds your webhook secret (or access token) to the stored URL as `?token=…`. If you rotate the webhook
-secret, click **Re-register with Plex** so Plex picks up the new value. Saving a new secret re-registers it automatically.
+Plex sends an event whenever a new item is added, and the app creates a job for that Plex server only. For your other
+servers, use their own webhooks or the `/api/webhooks/incoming` URL.
+**Register with Plex** adds your webhook secret, or your access token when no secret is set, to the stored URL as `?token=…`.
+Saving a new webhook secret updates the registered URL by itself. Click **Re-register with Plex** if the log says that
+failed, or after you change the access token while no webhook secret is set.
 
-### Recently added scan {#option-b--recently-added-scanner-universal}
+### Recently added scan
 
 A scheduled check for items Plex added within a look-back window. It needs no Plex Pass and no push notifications, but new
 items wait up to one polling interval.
@@ -2385,12 +2397,13 @@ several scanners with different libraries, intervals or look-back windows. For e
 
 1. Open **Automation → Schedules** and click **Add schedule** (or **Edit** on an existing scanner). The **Recently added scan**
    card under **Servers → Edit → Webhook & Scanner** has **Edit schedules** and **Scan all now**.
-2. Under **Files**, choose **Recently added**. Pick your **Schedule type** (an interval suits a scanner) and frequency.
+2. Under **Files**, choose **Recently added**. Under **When**, pick how often it runs (an interval suits a scanner).
 3. Choose a **Look back** window: 15 minutes, 30 minutes, 1 hour (default), 2 hours, 6 hours, 24 hours, 3 days or 7 days.
 4. Pick a server and libraries (or leave all) and save.
 
 Items that already have previews are skipped, so a larger window is cheap. Pick a window a few times your scan interval so a
-short outage doesn't cause missed items. The default 1 hour is 4 times a 15-minute interval. The Files column of the Schedules table shows a scanner as **Recently added** with its look-back window.
+short outage doesn't cause missed items. The default 1 hour is 4 times a 15-minute interval. The Library column of the
+Schedules table shows a scanner as **Recently added** with its look-back window.
 
 ### Which option to pick
 
@@ -2439,7 +2452,7 @@ source's ⓘ says what it is and when it's used.
 | IntroDB.app | No key needed. TV only. |
 | SkipDB | Free. Counts only an answer matched to your file's own length, and only once another source agrees with it. |
 | Matching audio across a season | TV intros. Finds the theme tune a season's episodes share and publishes an intro by itself when nothing else answers, so a show no online database has still gets intros. Needs an ffmpeg with chromaprint, which the amd64 Docker image has. Elsewhere Settings shows **Not available** and why. It uses the CPU on the worker that runs the file. |
-| On-screen credit text | Finds where the credit roll starts from text on screen in the last 15 minutes of a movie (7.5 minutes of an episode, or the window you set under Advanced). It publishes credits on its own, and stops the skip at the last credit when a scene follows the roll. When an episode shows names while its last scene is still playing, the skip starts after that scene ([details](https://mediapreviewgenerator.dev/guides/#credits-over-an-episodes-last-scene)). A GPU worker uses its GPU when a quick self-test shows it finds the same text as the CPU. A CPU worker uses the CPU. On TV recordings with a channel logo or other on-screen graphics it is about as accurate as Plex's own credits detection. It can miss credits that start more than about 1½ minutes before the search window, and it gives no answer for a file with text on screen through most of its ending (a burnt-in timecode). On TV recordings with channel graphics it can skip into the story, and it can put credits on sports broadcasts, which have none. A file that stops before the length it says it has (a download cut short) has no ending to read: the job log says so, and the file isn't read again until it changes. A file that times out is left alone for a day unless it changes or you **Re-detect** it. |
+| On-screen credit text | Finds where the credit roll starts from text on screen near the end of the file ([where it looks](https://mediapreviewgenerator.dev/guides/#where-to-look-for-credits)). It publishes credits on its own, and stops the skip at the last credit when a scene follows the roll. When an episode shows names while its last scene is still playing, the skip starts after that scene ([details](https://mediapreviewgenerator.dev/guides/#credits-over-an-episodes-last-scene)). A GPU worker uses its GPU when a quick self-test shows it finds the same text as the CPU. A CPU worker uses the CPU. On TV recordings with a channel logo or other on-screen graphics it is about as accurate as Plex's own credits detection. It can miss credits that start more than about 1½ minutes before the search window, and it gives no answer for a file with text on screen through most of its ending (a burnt-in timecode). On TV recordings with channel graphics it can skip into the story, and it can put credits on sports broadcasts, which have none. A file that stops before the length it says it has (a download cut short) has no ending to read: the job log says so, and the file isn't read again until it changes. A file that times out is left alone for a day unless it changes or you **Re-detect** it. |
 | Markers already on your servers | A second opinion only. See below. |
 
 How a file is decided:
@@ -2501,12 +2514,13 @@ Plex before that read back as Plex's own for those files. They can shorten a mar
 one, or keep one from being written. When you remove another plugin's markers from Jellyfin, use **Re-detect** on the file
 so they stop counting.
 
-A marker you lock is never replaced by detection. To let detection decide a type again, use **Unlock**. See
+A marker you lock is never replaced by detection. To let detection decide again, use **Back to automatic**. See
 [Adjusting, adding and locking markers](https://mediapreviewgenerator.dev/guides/#adjusting-adding-and-locking-markers).
 
 **Advanced → Where to look for credits** (collapsed by default) sets how far from the end of a file the on-screen credit
-text is searched for, separately for **TV episodes** and **Movies**. Each is **Automatic** (the last 7½ minutes of an
-episode, the last 15 minutes of a movie or of a file that isn't recognised as an episode) or 5, 10, 15, 20 or 30 minutes.
+text is searched for, separately for **TV episodes** and **Movies**. Each is **Automatic** (at least the last 7½
+minutes of an episode and 15 minutes of a movie or of a file that isn't recognised as an episode, or the last tenth of a
+longer file) or 5, 10, 15, 20 or 30 minutes.
 Automatic fits nearly every library. When credits are already rolling at the start of the window, the search reads back 2
 minutes at a time, only as far as a start could still be used: the last quarter of the file, and for a movie 15 minutes
 from the end (or your movie window, if that is longer). When an episode's search finds no credit text but the online
@@ -2542,8 +2556,9 @@ the file. For regular re-checks, create a schedule with **Intro & Credits** tick
 `0 3 * * sun` for Sundays at 03:00 in the schedule's timezone). Each job reuses saved answers that are still current and asks
 online sources again when their answers are due.
 
-After an update that improves detection, run an Intro & Credits job (or create a schedule) for the libraries you want to
-revisit. Locked markers stay unchanged. A marker already on your servers that the new rules alone would leave out stays until a new
+After an update that improves detection, choose **Redo them** on the card in the bell, or **Redo** under **Settings →
+Intro & Credits** ([After an upgrade, will files be redone?](https://mediapreviewgenerator.dev/faq/#after-an-upgrade-will-files-be-redone)). Locked
+markers stay unchanged. A marker already on your servers that the new rules alone would leave out stays until a new
 or changed answer disagrees with it. The log says "kept: published before a rule change". When a file is replaced by one of
 the same length (within a second) and no source finds anything for a marker type in it, the marker you had keeps its place,
 and the job log says "carried over from the file it replaced (same length)". A marker that only season audio or credit text
@@ -2750,8 +2765,8 @@ read its length.
   fails can't lose your edit. When a server's row comes back waiting or failed, the save creates a High-priority Intro &
   Credits job for the file that sends your markers (it doesn't detect again). A save waits at most 8 seconds on each server
   and doesn't start a server it hasn't reached within 25 seconds. That row says "Couldn't publish to this server in time;
-  the next Intro & Credits run publishes it". If a job is already running on the file, the row says "Intro & Credits is
-  running for this file; the next run publishes your marker". Saving again before that job starts reuses it.
+  the next Intro & Credits job publishes it". If a job is already running on the file, the row says "Intro & Credits is
+  running for this file; the next job publishes your marker". Saving again before that job starts reuses it.
 - **Lock** (beside Adjust) locks the times the app already decided, unchanged, and publishes them. It lists the times and
   where they go first (**Lock and send to …** / **Leave them as they are**). A type no server with Intro & Credits on can show is left out.
 - **Back to automatic** replaces Lock once anything on the file is locked. It asks first, then drops the lock. Your times
@@ -2821,8 +2836,8 @@ an earlier file". When Plex's database can't tell (busy, or an older Plex databa
 before and the next job asks again.
 
 A marker you adjust or lock in the Inspector is the exception. It is written over Plex's own markers of that type even on a
-server set to **Keep Plex's**. Emby works the same way with **Keep Emby's**. Unlock the marker and that type goes back to the
-setting.
+server set to **Keep Plex's**. Emby works the same way with **Keep Emby's**. **Back to automatic** drops the lock, and that
+type goes back to the setting.
 
 Don't turn off a library's own **Intro markers** or **Credits markers** setting (Edit library → Advanced). While it is off,
 Plex hides every skip marker of that type in the library, this app's included. **Servers → Edit → Setup Health** shows such a
@@ -2834,14 +2849,16 @@ server-wide to Never** for that, except with **Keep Plex's**. See [Setup Health]
 
 If this app and Plex run on different machines, run a **Plex database node** next to Plex, with Plex's config folder mounted.
 Use the Linux image in [`nodes/plex-db/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md)
-(`ghcr.io/stevezau/plex-marker-agent`) or the Windows build in
-[`nodes/windows/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md). The app asks the node
+(`ghcr.io/stevezau/plex-marker-agent`), the Windows build in
+[`nodes/windows/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) or the macOS build in
+[`nodes/macos/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md). The app asks the node
 to do the database write on Plex's machine. It is the only supported way to write markers to a Plex on another machine.
-Without it that Plex stays read-only for markers. If the app and Plex share a machine, don't run one.
+Without it that Plex stays read-only for markers. On one machine you need a node only when Plex is installed on Windows or
+macOS and the app runs in Docker Desktop (see [Plex on another machine](https://mediapreviewgenerator.dev/guides/#plex-on-another-machine)).
 
 1. Run the node as its README says: the compose file, the settings (`NODE_KEY`, `PLEX_CONFIG`, `PUID`/`PGID`) and the key.
 2. In the app, open **Settings → Nodes → Add node** and enter its address (for example `http://plex-host.lan:9494`) and key.
-   See [Remote nodes](https://mediapreviewgenerator.dev/guides/#remote-nodes).
+   See [Adding a node](https://mediapreviewgenerator.dev/guides/#adding-a-node).
 3. Open **Servers → your Plex → Edit → Connection → Plex database** and pick the node. The one-time database-write
    confirmation applies when you turn on Intro & Credits. Chapter thumbnails have their own opt-in under Processing and can
    use this node while Intro & Credits is off.
@@ -2852,14 +2869,15 @@ Without it that Plex stays read-only for markers. If the app and Plex share a ma
 
 For Intro & Credits, the node writes one item's marker rows into Plex's library database. A compatible node also supports
 [chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails), updating only existing chapter image references. A Plex database node on
-1.2.0 or newer (1.2.1 or newer for Plex 1.43.6 and later) also writes [loudness](https://mediapreviewgenerator.dev/plex-loudness-normalization/) and runs Library Health's database counts. It refuses a
-database that isn't on a local disk of its own machine, a database schema it doesn't know, and a Plex with no marker list
-yet, with the same messages a same-machine setup gives. While the node isn't answering, markers wait in this app and the next
-Intro & Credits job sends them. Setup Health shows a row for it (see [Setup Health](https://mediapreviewgenerator.dev/guides/previews-readiness/#intro-credits)).
+1.2.2 or newer also writes [loudness](https://mediapreviewgenerator.dev/plex-loudness-normalization/) and runs Library Health's database counts, and one on
+1.3.0 or newer also writes [voice activity](https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/). It refuses a database that isn't on a local disk of
+its own machine, a database schema it doesn't know, and a Plex with no marker list yet, with the same messages a
+same-machine setup gives. While the node isn't answering, markers wait in this app and the next Intro & Credits job sends
+them. Setup Health shows a row for it (see [Setup Health](https://mediapreviewgenerator.dev/guides/previews-readiness/#intro-credits)).
 
 ### Jellyfin: the Media Preview Bridge plugin
 
-Jellyfin has no core API for markers. The **Media Preview Bridge** plugin, the same one used for trickplay tiles, also handles
+Jellyfin has no core API for markers. The **Media Preview Bridge** plugin, the same one used for trickplay, also handles
 markers. The Processing tab's status block shows whether it's installed, its version, and an **Install** / **Update** button
 that works like the trickplay install. Markers show as Skip Intro, Skip Credits, Skip Recap or Skip Preview, depending on what
 was decided.
@@ -2876,7 +2894,7 @@ The Processing tab shows whether the plugin is installed and its version. When E
 version (`MediaPreviewBridge.Emby-4.11.dll` for Emby 4.11, `MediaPreviewBridge.Emby-4.10.dll` for Emby 4.10,
 `MediaPreviewBridge.Emby-4.9.dll` for Emby 4.9) from the plugin's
 GitHub release (tags `emby-plugin-v…`), rename it to `MediaPreviewBridge.Emby.dll`, copy it into Emby's `plugins` folder
-(`/config/plugins` in the official Emby container) and restart Emby. The tab shows the plugin's version with a ✓ once Emby is
+(`/config/plugins` in the official Emby container) and restart Emby. The tab shows the plugin's version once Emby is
 back. The API key or user this app uses for Emby needs administrator rights.
 
 - On Emby 4.11.0.14 or newer with the newest plugin, the tab's **Can show** reads **Intro · credits**: the app sends the
@@ -2889,7 +2907,7 @@ back. The API key or user this app uses for Emby needs administrator rights.
 - **When Emby has its own markers** works like Plex's setting. Emby can have intro and credits markers of its own, from its
   intro detection (an Emby Premiere feature) or another plugin. **Use this app's markers** (the default) replaces them. **Keep Emby's**
   leaves a type Emby already has and sends this app's only for the other types. The row says so, for example **1 marker(s);
-  keeping Emby's intro**, and the Inspector shows **Keeps Emby's**.
+  keeping Emby's intro**, and the Inspector shows **Intro & Credits: keeps Emby's own**.
 - Emby keeps each version of a video (a movie in two cuts, an episode with two releases) as its own item with its own
   chapters, so each version gets the markers decided for its own file. A file that Emby lists under another version's item
   isn't written: **This file is Emby item 55, another version of item 53; markers not written**.
@@ -2923,11 +2941,12 @@ one. Manual, Inspector and library jobs don't. A Verify job holds at most 500 fi
 Jellyfin and Emby, a replaced file is always sent again when the plugin still holds the old file's size, even if the markers
 are unchanged.
 
-In the Inspector, a server whose markers differ shows **Will replace** or **Will add**, or **Keeps Plex's** / **Keeps Emby's**
-when the server's own markers replaced this app's and that server is set to keep them. Every server card also says what that
-server shows viewers right now, for example **Shows now: intro 0:41 to 1:12 · credits 41:48 to end**. A file no job has looked at yet
-says **Not checked by Intro & Credits yet** and lists what each server already has. **Re-detect** checks the file. The note
-**All versions of this item share one set of markers** appears only on a Plex item with more than one version.
+In the Inspector, **On your servers** says what each server shows viewers right now, for example **This app · intro
+0:41-1:12 and credits 41:48 → end**. A server whose markers differ also shows **Intro & Credits: the next job replaces what
+it shows** or **Intro & Credits: the next job adds them**, or **Intro & Credits: keeps Plex's own** (or Emby's) when the
+server's own markers replaced this app's and that server is set to keep them. A file no job has looked at yet says **Not
+checked yet** and lists what each server already has. **Check Intro & Credits now** checks it. The note **All versions of
+this item share one set of markers** appears only on a Plex item with more than one version.
 
 ### Check servers
 
@@ -2964,10 +2983,11 @@ finished. Old Check servers schedules are deleted at startup, with a warning in 
 
 ### Webhook follow-ups
 
-A webhook creates each job its file needs when it arrives: previews, Intro & Credits and Plex loudness, each only where that
-feature is on for the file's library, and none waits for another. A file no library holds (often a missing path mapping) gets
-no job. The webhook history shows it as ignored, and the log says why, with the path mapping it likely needs. Each **Recently
-added** scan also creates an Intro & Credits job for the files it finds.
+A webhook creates each job its file needs when it arrives: previews, Intro & Credits, Plex loudness and Plex voice activity,
+each only where that feature is on for the file's library, and none waits for another. A file no library holds (often a
+missing path mapping) gets no job. The webhook history shows it as ignored, and the log says why, with the path mapping it
+likely needs. Each **Recently added** scan also creates a job of every other type ticked on its schedule, for the files it
+finds.
 
 The Intro & Credits job starts after the webhook delay, so the server can add the file first. A webhook pinned to one server
 (`/api/webhooks/server/<id>`, or `?server_id=`), an Emby or Jellyfin webhook, a file a Recently added scan found on Emby or
@@ -3004,7 +3024,7 @@ is a film whose credit text a GPU worker read:
 [2026-10-02 13:49:21] INFO - Example Movie (2026) · Credit text: credits start at 1:33:27 (5.6 s)
 [2026-10-02 13:49:21] INFO - Example Movie (2026) · Decided: credits 1:33:27 to 1:37:25 (credit text)
 [2026-10-02 13:49:21] INFO - Example Movie (2026) · [Plex] Added credits 1:33:27 to 1:37:25
-[2026-10-02 13:49:21] INFO - Done: 1 file · 1 sent to Plex · 0 need review · 0 nothing found
+[2026-10-02 13:49:21] INFO - Done: 1 file · 1 sent to Plex · 0 nothing found
 ```
 
 - Each source you turned on gets one "Checking …" line with its answer, or why it wasn't asked. **(asked now)** means this job
@@ -3023,8 +3043,8 @@ is a film whose credit text a GPU worker read:
 - A file that failed has its lines as warnings, with the reason.
 - A read that fails on a worker's GPU logs a warning with FFmpeg's last lines, then the worker reads the file again on the
   CPU.
-- A file checked again with nothing changed logs every line with "(saved \<date\>)", needs no worker, and ends "(nothing new
-  to send)".
+- A file checked again with nothing to read and nothing new to send writes no lines. With the log level at **DEBUG** it
+  writes one "done … (nothing new to send)" line.
 - Files waiting for a retry get one line, for example "2 file(s) not in a server's library yet; retry 1 of 5 in 60s".
 - A file that a newer one replaced gets "Skipped: replaced by a newer file".
 - Every job ends with a totals line. It can end "· TheIntroDB skipped for 3 files".
@@ -3036,11 +3056,11 @@ The first table covers what that check and Settings can report. The second cover
 
 | What you see | What it means and what to do |
 |---|---|
-| Green "Installed ✓", no warning banner | Everything needed to write markers checks out. Turn the server switch on if you haven't. |
+| Green badges and no warning banner | Everything needed to write markers checks out. Turn the server switch on if you haven't. |
 | No status block, only the off switch ("Intro & Credits is off for this server") | Turn on "Send intro & credits markers to this server". |
 | Plex: "Confirm the Plex database write to turn this on" | Writing needs a one-time confirmation per Plex server. Read the dialog and click "Enable for Plex". |
 | Plex: amber banner "Can't reach Plex to confirm Plex Pass, so markers wait until Plex answers" | Plex is probably restarting or updating. Affected files show **Waiting** and are retried. |
-| Plex: red "✕ Not active" next to Plex Pass | Plex hides all markers without Plex Pass, even ones already in its database. Add Plex Pass to this Plex server. |
+| Plex: red **Not active** next to **Plex Pass** | Plex hides all markers without Plex Pass, even ones already in its database. Add Plex Pass to this Plex server. |
 | Plex: "Plex's database is on a network share (…)" | SQLite's write mode doesn't work over NFS, SMB or CIFS. Run this app on the same machine as Plex, or run a [Plex database node](https://mediapreviewgenerator.dev/guides/#plex-on-another-machine-the-plex-database-node) next to Plex. When the message says "where the Plex database node runs", the node's mount is the network share. |
 | Plex: "…a filesystem this app doesn't recognise as a local disk (…); Plex stays read-only" | The app couldn't prove the folder is a real local disk. Check the mount, and open an issue if it is local. |
 | Plex: "Plex is running, but not with the database file this app sees at …" | This Plex has a different copy open. Map Plex's config folder into both containers from the identical host path (on unRAID, the same `/mnt/cache` or `/mnt/user` path Plex uses). |
@@ -3076,15 +3096,15 @@ A file's row for one server (the job's Files panel, the Inspector) can also say:
 | **Waiting**: "Emby doesn't show which of this item's versions is this file yet…" | Wait while Emby scans. Otherwise fix the server's path mappings. |
 | **Waiting**: "Another Intro & Credits job is running this file; this job tries again in a few minutes" | Two jobs have the same file. The retry runs it, and the log says "N file(s) not released by another job yet; retry 1 of 5 in 60s". If no retry is left, the worker waits up to 15 minutes for the other job, or not at all while that job is paused. |
 | **Up to date**: "Keeping Plex's intro" (or credits), "Keeping Emby's intro" | The server is set to **Keep Plex's** or **Keep Emby's** and shows its own markers of that type. Switch it to **Use this app's markers** if you want this app's. The next job that checks the file writes them. |
-| **Written**: "Replaced Plex's own marker. This server is set to keep Plex's, but a marker you adjust always wins." | You adjusted or locked that marker in the Inspector. Unlock it to get the server's own back. |
+| **Written**: "Replaced Plex's own marker. This server is set to keep Plex's, but a marker you adjust always wins." | You adjusted or locked that marker in the Inspector. Click **Back to automatic** there to get the server's own back. |
 | Any row ending "…; Emby skips to the end of the file" | The credits end before the file does, and Emby before 4.11.0.14 has no credits end, so its Skip Credits skips to the end. Nothing to fix. |
 | **Skipped**: "This server was removed", "This server is turned off on the Servers page", "Intro & Credits is off for this server", "This library isn't selected for Intro & Credits on this server" | A setting changed while the job ran. Turn it back on, then run the library or Re-detect the file. For a library, use the **Edit → Libraries → Intro & Credits** column. |
 | **Skipped**: "This file is excluded on this server" | The file matches one of that server's exclude paths. Remove the exclusion if it's wrong. |
 | **Failed**: "This file is Emby item 55, another version of item 53; markers not written" | The job found another version's item for this file. Check how Emby grouped this item's versions. |
 | **Failed**: "Couldn't read this server's saved settings (…)" | Check the config volume and the log. The next job tries again. |
 | **Failed**: "Plex's database was busy (held by another program) for N s; this job tries again in a few minutes" | The job's retry writes it. The log says "N file(s) not written to Plex's busy database yet; retry 1 of 5 in 60s". A file still refused after the last retry stays **Failed**, and Check servers tries it again the next day. |
-| Job **Failed**: "All N file(s) weren't found on disk" | None of the job's files is on disk where the app looks. | Open the Files panel for each file's reason. If the files should exist, check the disk is mounted and the server's path mappings. |
-| **Not Found**: "File not found on disk" | The file is gone from its library (a series removed by Sonarr, or an upgrade that renamed the file). Its markers, including ones you locked or edited, are kept. A file is not marked missing while its library's folder is missing, empty or not answering (an unmounted or stalled disk), or while a symlink is still at the path. If it comes back, the next job that sees it takes the mark off. A file moved to another folder (same size and modified time) keeps everything at its new path. |
+| Job **Failed**: "All N file(s) weren't found on disk" | None of the job's files is on disk where the app looks. Open the Files panel for each file's reason. If the files should exist, check the disk is mounted and the server's path mappings. |
+| **Not found**: "File not found on disk" | The file is gone from its library (a series removed by Sonarr, or an upgrade that renamed the file). Its markers, including ones you locked or edited, are kept. A file is not marked missing while its library's folder is missing, empty or not answering (an unmounted or stalled disk), or while a symlink is still at the path. If it comes back, the next job that sees it takes the mark off. A file moved to another folder (same size and modified time) keeps everything at its new path. |
 | Job warning: "Couldn't share with TheIntroDB: it refused your key." | TheIntroDB turned down the key. Check the key under **Settings → Intro & Credits**, then run an Intro & Credits job. Times waiting to be sent stay queued. |
 | Job warning: "Couldn't share with TheIntroDB: your TheIntroDB account is locked." | TheIntroDB locked the account the key belongs to. A new key won't help; contact TheIntroDB. Times waiting to be sent stay queued. |
 | Job warning: "TheIntroDB's daily lookup limit was reached: N files were checked without it…", or a file reason ending "…; TheIntroDB not checked (daily limit reached)" | The daily limit ran out partway through the job. The warning says when the limit resets. After that, run an Intro & Credits job or create a schedule. Add your own TheIntroDB API key for a higher limit. |
@@ -3161,18 +3181,18 @@ to four Vulkan setups to force NVIDIA. Log lines about DRI symlinks or Vulkan pr
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
 | Job **Failed** (red): "N of M item(s) weren't found on disk. See each file's reason in the Files panel." | No file of the job got a preview and some weren't on disk where the app looks: files deleted or renamed since the server scanned, a path mapping mismatch between a media server and this container, or a disk that isn't mounted. | Open the Files panel for each file's reason. If the files should exist, check the disk is mounted and the server's [Path mappings](https://mediapreviewgenerator.dev/reference/#path-mappings). Each Plex, Emby and Jellyfin entry has its own list. |
-| Job **Completed with warnings** (amber): "N file(s) weren't found on disk" | Some files weren't on disk and the rest were fine, so the path mappings work. Usually files were deleted or renamed since the server last scanned. | The Files panel lists them as **Not Found**. If the files should exist, check the disk is mounted. |
+| Job **Completed with warnings** (amber): "N file(s) weren't found on disk" | Some files weren't on disk and the rest were fine, so the path mappings work. Usually files were deleted or renamed since the server last scanned. | The Files panel lists them as **Not found**. If the files should exist, check the disk is mounted. |
 | `GPU permission denied` | The container user can't access the GPU device files. | Set `PUID` and `PGID` to a user with GPU access. On Unraid use `PUID=99` and `PGID=100`. |
 | `Plex config folder does not exist` or unwritable | The mount is wrong, or the Plex config folder path on the **Servers** page doesn't match it. | Confirm the mounted `/plex` path contains `Cache`, `Media` and `Metadata` (`ls -la "/path/to/Library/Application Support/Plex Media Server"`). Setup Health shows this per Plex server. |
 | `Connection failed` on a server card | Wrong URL, unreachable host, or wrong token. | Use the server's IP address (not `localhost` in Docker), check the server is running, and test the URL and token with curl. The job log reports a Plex outage once, then stays quiet until it logs "Plex is reachable again". |
-| Job waits for workers | No compatible enabled group, outside group hours, unavailable GPU, or compatible workers busy. | Read the waiting reason. In **Settings → Workers**, check job permissions, hours and hardware. Loudness needs a CPU device. Busy workers finish their current files, and outside-hours jobs start at the next opening. |
+| Job waits for workers | No compatible enabled group, outside group hours, unavailable GPU, or compatible workers busy. | Read the waiting reason. In **Settings → Workers**, check job permissions, hours and hardware. Loudness and voice activity need a CPU device. Busy workers finish their current files, and outside-hours jobs start at the next opening. |
 | Job shows **Waiting to start** | Three other jobs are loading and listing their files. | It starts as soon as one of them has listed its files. A High-priority job goes first. Also check whether Pause or a job pause is holding it. |
 | Job shows **Waiting for a free worker** | Every worker that handles this job type is busy, or the job is paused. | It starts when one frees up. Add workers or turn on a worker group for this job type under **Settings → Workers**, or **Resume** the job. |
 | Webhook returns `401` | The token is wrong or missing. | In Sonarr or Radarr webhook settings, leave **Username** empty and put your access token or webhook secret in **Password**. |
-| Webhook test passes but imports don't create jobs | The wrong events are on, or webhook processing is off. | Turn on **On Import** in Radarr or Sonarr, and check **Enable webhook processing** is on (**Automation → Triggers**). |
+| Webhook test passes but imports don't create jobs | The wrong events are on, or webhook processing is off. | Turn on **On Import** (Radarr) or **On File Import** (Sonarr), and check **Enable webhook processing** is on (**Automation → Triggers**). |
 | Log warns `Webhook from sonarr: ignored '…': the payload didn't carry a file path` | The sender's payload has no file path: no `episodeFile`, no `episodeFiles[]`, no `filePath`. | Check the sender posts Sonarr's standard webhook body. A custom template or a proxy that rewrites the body must keep `episodeFile.path` (or `series.path` plus `episodeFile.relativePath`). |
 | New files are imported but previews aren't generated | The media server hasn't indexed the file, or the library path mapping is wrong. | Raise **Delay before processing**, and check the file's library is selected on the server (**Servers → Edit → Libraries**) and its path mapping. |
-| Job warning: "N file(s) still weren't indexed by the media server after N retries, so no more retries are queued. The next scheduled scan will pick them up." | The media server hadn't added the file to its library by the last retry. | If you have a scheduled scan, it picks the file up once the server has it. Otherwise raise **Retry count** or **Initial retry delay** (**Settings → Processing options → Retry policy**), or check the file is under a library folder the server scans. |
+| Job warning: "N file(s) still need attention after N retries, so no more retries are queued. The next scheduled scan will pick them up." | The media server hadn't added the file to its library by the last retry. | If you have a scheduled scan, it picks the file up once the server has it. Otherwise raise **Retry count** or **Initial retry delay** (**Settings → Processing options → Retry policy**), or check the file is under a library folder the server scans. |
 | Radarr or Sonarr can't reach the webhook URL | Network routing or hostname issue. | Use the host IP or a reachable Docker hostname (not `localhost`), then check the firewall and port `8080`. |
 | New jobs start after I paused | **Pause** wasn't used, or the page hasn't refreshed. | Use **Pause** in the **Workers** header. It is saved and stops files in progress. Reducing a worker group or closing worker hours instead lets current files finish. |
 | Dolby Vision Profile 5 previews have a green and purple tint, and the log warns that no working Vulkan device was found | The container can't reach a hardware Vulkan device, so the app skips Profile 5 tone mapping and extracts plain frames. | Pass an iGPU to the container with `--device /dev/dri:/dev/dri` (Intel or AMD). For NVIDIA set `NVIDIA_DRIVER_CAPABILITIES=all`, and if the previews are still tinted, also start the container with `--runtime=nvidia`. |
@@ -3270,15 +3290,15 @@ Setup Health checks the settings that decide whether your previews show up in Pl
 Checks are grouped by what needs attention:
 
 1. **Must fix:** a critical check is failing.
-2. **Recommended:** the server works, but a setting could be better. **Apply recommended** changes it. A row the app can't change shows a chip such as **Change in Plex UI**, and its text says what to change and where.
+2. **Recommended:** the server works, but a setting could be better. **Apply recommended** changes it, and some rows name the button after what it does, such as **Turn on**. A row the app can't change shows a chip such as **Change in Plex**, **Fix in this app** or **Fix on the node**, and its text says what to change and where.
 3. **All good:** checks that pass.
 
-**Fix must-fix items** and **Fix all** apply several fixes at once, after showing you what will change. A passing row has no fix button. If you want the opposite value, it shows an outline **Enable (override)** or **Disable (override)** button instead. A recommended row also has **Dismiss**, which moves it to **All good** until you click **Undismiss**. Each row has an ⓘ tooltip and a link to its section on this page.
+**Fix must-fix items** and **Fix all** apply several fixes at once, after showing you what will change. A passing row has no fix button. If you want the opposite value, it shows an outline **Enable (override)** or **Disable (override)** button instead. A recommended row also has **Dismiss**, which moves it to **All good** until you click **Undismiss**. Each row has an ⓘ that explains it. Click **Check again** after you change something yourself.
 
 A server with **Intro & Credits** switched on also gets an [Intro & Credits section](https://mediapreviewgenerator.dev/guides/previews-readiness/#intro-credits). A Plex server with **Generate chapter thumbnails** switched on gets a [Chapter thumbnails section](https://mediapreviewgenerator.dev/guides/previews-readiness/#chapter-thumbnails). A Plex server with this app's loudness analysis switched on gets a [Plex loudness section](https://mediapreviewgenerator.dev/guides/previews-readiness/#plex-loudness). A Plex server with this app's voice activity switched on gets a [Plex voice activity section](https://mediapreviewgenerator.dev/guides/previews-readiness/#plex-voice-activity).
 
 > [!WARNING]
-> Turning off Jellyfin's trickplay image extraction makes Jellyfin delete every tile this app has written, on its next library refresh. The app asks you to type `disable trickplay` before it does this. See [Trickplay image extraction](https://mediapreviewgenerator.dev/guides/previews-readiness/#enable-trickplay).
+> Turning off Jellyfin's **Enable trickplay image extraction** makes Jellyfin delete every preview this app has written, on its next library refresh. The app asks you to type `disable trickplay` before it does this. See [Trickplay enabled in Jellyfin](https://mediapreviewgenerator.dev/guides/previews-readiness/#enable-trickplay).
 
 ---
 
@@ -3286,22 +3306,22 @@ A server with **Intro & Credits** switched on also gets an [Intro & Credits sect
 
 Checks that the URL and credentials reach the server. Every other check depends on this one. A red row usually means the URL is wrong, the credential has expired, or the container can't reach the server.
 
-To fix it, correct the URL or credential on the **Connection** tab of **Edit**, then click the refresh icon next to the badge.
+To fix it, correct the URL or credential on the **Connection** tab of **Edit**, then click **Check again**.
 
 ---
 
 ## Server version
 
-Jellyfin must be 10.10 or newer. Older versions don't read the tiles this app writes, so upgrade Jellyfin. Plex and Emby have no minimum for previews. Plex chapter thumbnails have their own version check and support Plex **1.43.4 or newer**.
+Jellyfin must be 10.10 or newer. Older versions don't read the previews this app writes, so upgrade Jellyfin. Plex and Emby have no minimum for previews. Plex chapter thumbnails have their own version check and support Plex **1.43.4 or newer**.
 
 ---
 
 ## Chapter thumbnails
 *Plex only. Shown when Generate chapter thumbnails is on.*
 
-**Registration** checks that this app can update the image references on Plex's existing chapters. It needs a supported Plex version, a database this app can open safely, and a connection that matches your Plex server. A local database works directly. When Plex is on another machine, pick a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside it. A database on a network share is not enough. If the check fails, the row gives the reason. When a different database choice can fix it, the row also shows **Choose the Plex database**, which opens the **Plex database** selector under **Edit → Connection**. You can pick a node there while Intro & Credits is off.
+**Chapter thumbnails can be registered** (or **cannot be registered**) checks that this app can update the image references on Plex's existing chapters. It needs a supported Plex version, a database this app can open safely, and a connection that matches your Plex server. A local database works directly. When Plex is on another machine, pick a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside it. A database on a network share is not enough. If the check fails, the row gives the reason. When a different database choice can fix it, the row also shows **Choose the Plex database**, which opens the **Plex database** selector under **Edit → Connection**. You can pick a node there while Intro & Credits is off.
 
-**Plex's own generation** reads Plex's server-wide **Generate chapter thumbnails** setting. Set it to **Never** in **Plex Settings → Library** so Plex doesn't make its own and this app supplies the images. It affects all Plex libraries, and the app never changes it for you. The two **As a scheduled task** options let Plex regenerate and replace the images.
+**Plex also generates chapter thumbnails** (or **Plex's own chapter generation is off**) reads Plex's server-wide **Generate chapter thumbnails** setting. Set it to **Never** in **Plex Settings → Library** so Plex doesn't make its own and this app supplies the images. It affects all Plex libraries, and the app never changes it for you. The two **As a scheduled task** options let Plex regenerate and replace the images. If the app can't read the setting, the row reads **Couldn't check Plex's chapter setting**.
 
 **Never** stops Plex's automatic chapter generation but not its ordinary file checks, which can still rewrite chapter image references. A later Previews job fixes those references without decoding the images again. Plex's image cache is not cleared, so clients can keep showing older images after regeneration. See [Plex chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails).
 
@@ -3312,11 +3332,9 @@ Turning this app's chapter option off removes these checks and keeps the images 
 ## Plex loudness
 *Plex only. Shown when this app's loudness analysis is on.*
 
-**Writer readiness** checks that this app can store loudness measurements in Plex's database. Choose the movie and TV libraries to analyse in the server's loudness settings.
+**Loudness measurements can be stored** (or **cannot be stored**) checks that this app can write measurements into Plex's database. Choose the movie and TV libraries to analyse in the server's loudness settings.
 
-**Plex's own analysis** is recommended to be **Never** for **Analyze audio tracks for loudness**. While it's on, Plex analyses the same videos on the Plex machine's CPU. Keep it on and dismiss the recommendation if you need it for music, for libraries this app doesn't analyse, or for excluded files.
-
-**Set to Never** is available when the writer is ready and video libraries are selected. It stops Plex's own loudness analysis in every library, including music. Existing measurements stay. It is left out of **Fix all**. See [Plex loudness analysis](https://mediapreviewgenerator.dev/plex-loudness-normalization/).
+**Plex also analyzes loudness** (or **Plex's own loudness analysis is off**, or **…is off in this app's libraries**) checks whether Plex repeats this app's work. The fix is **Turn off in this app's libraries** when Plex has other libraries, and **Set to Never** otherwise. [Plex loudness analysis](https://mediapreviewgenerator.dev/plex-loudness-normalization/#checking-the-results) explains both and when they are offered.
 
 ---
 
@@ -3329,7 +3347,7 @@ Five checks:
 - **Libraries are chosen** needs at least one movie or TV library switched on in the **Voice** column of the server's **Libraries** tab.
 - **CPU workers are available** needs a CPU worker group that allows **Plex voice activity**, with hours outside the **Pause schedule**. **Configure CPU workers** opens **Settings → Workers**.
 - **The voice activity model is in place** checks the speech model that comes with the Docker image.
-- **Plex also makes voice activity data** turns green when Plex's own voice activity detection is off, or off in each library this app uses. See [Plex's own voice activity detection](https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/#plexs-own-voice-activity-detection).
+- **Plex also makes voice activity data** changes to **Plex's own voice activity detection is off** (or **…off in this app's libraries**) once it is. See [Plex's own voice activity detection](https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/#plexs-own-voice-activity-detection).
 
 See [Plex voice activity](https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/).
 
@@ -3338,9 +3356,9 @@ See [Plex voice activity](https://mediapreviewgenerator.dev/plex-subtitle-auto-s
 ## Media Preview Bridge plugin
 *Jellyfin only.*
 
-Checks that the Media Preview Bridge plugin is installed and answering. With the plugin, new previews appear in Jellyfin at once. Without it, they appear after the next library scan or Jellyfin's daily 3 AM task.
+The row shows when something needs the plugin: a library with scan-time extraction off, [off-media mode](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder), or Intro & Credits. It reads **Plugin required: not installed** until you install it. With Intro & Credits on, an installed plugin reads **Instant activation**. With the plugin, new previews appear in Jellyfin at once. Without it, they appear after the next library scan or Jellyfin's daily 3 AM task.
 
-**Apply recommended** adds the plugin repository to Jellyfin, installs the plugin and restarts Jellyfin. It takes about 30 seconds, and the card updates when the plugin is ready. **Disable (override)** asks for confirmation, removes the plugin and restarts Jellyfin. Tiles already written stay on disk, and Jellyfin finds them again on its next library scan.
+**Apply recommended** adds the plugin repository to Jellyfin, installs the plugin and restarts Jellyfin. It takes about 30 seconds. **Disable (override)** asks for confirmation, removes the plugin and restarts Jellyfin. Previews already written stay on disk, and Jellyfin finds them again on its next library scan.
 
 ---
 
@@ -3348,122 +3366,126 @@ Checks that the Media Preview Bridge plugin is installed and answering. With the
 
 Settings that control preview generation and scanning. For Jellyfin and Emby they are per library. For Plex they are server-wide.
 
-### Trickplay image extraction
-*Jellyfin only.*
+### Trickplay enabled in Jellyfin
+*Jellyfin only, one row per library.*
 
-This is Jellyfin's main trickplay switch for a library. It must be **on**. Turned off, Jellyfin deletes the `.trickplay/` folders this app wrote, on its next library refresh. To turn it off anyway, type `disable trickplay` in the confirmation. Don't click through it: you would have to run the previews again to get the tiles back.
-
----
-
-### Save trickplay images to media folders
-*Jellyfin only.*
-
-Jellyfin must look for trickplay where this app writes it. The recommended value depends on the server's **Store trickplay off the media drive** setting:
-
-- Off (the default): turn this **on**. Jellyfin reads `<media>.trickplay/` next to each video.
-- On: turn this **off**. Jellyfin reads its own data folder, where the app writes.
-
-If they don't match, the tiles stay on disk but Jellyfin can't see them until the setting matches. Turning it off asks you to confirm.
+This is Jellyfin's **Enable trickplay image extraction** setting on a library. It must be **on**. Turned off, Jellyfin deletes the `.trickplay/` folders this app wrote, on its next library refresh. To turn it off anyway, type `disable trickplay` in the confirmation. Don't click through it: you would have to make the previews again to get them back.
 
 ---
 
-### Store trickplay off the media drive
+### Look for trickplay next to the media file
+*Jellyfin only, one row per library.*
+
+This is Jellyfin's **Save trickplay images next to media** setting. Jellyfin must look for trickplay where this app writes it, so the row and its value depend on the server's **Store trickplay off the media drive** setting:
+
+- Off (the default): the row reads **Look for trickplay next to the media file**. Turn the setting **on**. Jellyfin reads `<media>.trickplay/` next to each video.
+- On: the row reads **Store trickplay in Jellyfin's data folder (off the media drive)**. Turn the setting **off**. Jellyfin reads its own data folder, where the app writes.
+
+If they don't match, the previews stay on disk but Jellyfin can't see them until the setting matches. Turning it off asks you to confirm.
+
+---
+
+### Config folder mounted read-write and valid
 *Jellyfin only. Shown when the server's **Store trickplay off the media drive** is on.*
 
 The app writes trickplay into Jellyfin's data folder (`<config>/data/trickplay/<first two characters of the item id>/<item id>/<width> - 10x10/`) instead of next to each video, the way Plex keeps its previews. This keeps the media drive clean and works with media mounted read-only.
 
 It needs all of these:
 
-1. The **Media Preview Bridge plugin** installed in Jellyfin. It is the only thing that registers these tiles with the right thumbnail count, so the plugin check becomes required.
+1. The **Media Preview Bridge plugin** installed in Jellyfin. It is the only thing that registers these previews with the right thumbnail count, so the plugin check becomes required.
 2. Jellyfin's config folder mounted read-write in this container, with the **Jellyfin config folder** field of the server pointing at it. Add a mount such as `-v /path/to/jellyfin/config:/jellyfin-config` (not `:ro`), and enter `/jellyfin-config` in the field.
-3. **Save trickplay images to media folders** turned **off** for the libraries. Setup Health recommends this once off-media mode is on.
+3. **Save trickplay images next to media** turned **off** for the libraries. Setup Health recommends this once off-media mode is on.
 
 The check reports **writable** (good), **missing** (the path isn't mounted in this container), **read-only** (mounted `:ro`, or the wrong PUID or PGID) or **unset** (no folder entered). It only checks permissions and doesn't write a test file.
 
 ---
 
-### Extract trickplay images during library scan
-*Jellyfin and Emby.*
+### Jellyfin scan-time extraction, Skip Emby's own trickplay generation
+*Jellyfin and Emby, one row per library.*
 
-This is the server's own scan-time preview generation. The right value depends on the server:
+This is the server's own preview generation during a library scan. Jellyfin calls the setting **Extract trickplay images during the library scan**. The right value depends on the server:
 
 - **Jellyfin with the plugin:** turn it **off**. The plugin registers previews itself, so scanning again wastes CPU.
-- **Jellyfin without the plugin:** keep it **on**. It is how Jellyfin finds this app's tiles on its next scan. With it off and no plugin, new previews wait for Jellyfin's daily 3 AM task.
+- **Jellyfin without the plugin:** keep it **on**. It is how Jellyfin finds this app's previews on its next scan. With it off and no plugin, new previews wait for Jellyfin's daily 3 AM task.
 - **Emby:** turn it **off**. Emby would repeat this app's work.
 
 Turning it off without the plugin on Jellyfin asks you to confirm.
 
 ---
 
-### Extract chapter images during library scan
-*Emby only.*
+### Skip Emby's chapter-image extraction
+*Emby only, one row per library.*
 
 Emby's own chapter image extraction wastes CPU when this app makes the previews. Turn it off. It doesn't affect anything this app publishes.
 
 ---
 
-### Real-time monitor
-*Emby and Jellyfin.*
+### Auto-detect new files (real-time monitoring)
+*Emby and Jellyfin, one row per library.*
 
 This is the server's file watcher that notices new files without a manual scan. With it off, new Sonarr or Radarr imports are noticed only on the next manual scan or webhook, so files show as "not in library yet" for longer. Turn it on.
 
 ---
 
-### FSEvent library updates
+### Scan my library automatically
 *Plex only. Server-wide.*
 
-This is Plex's filesystem event setting under **Plex Settings → Library**, which lets Plex react to file changes. With it off, Plex finds new files only through this app's scan requests (at most one per folder per minute) and Plex's periodic scan. A common reason Plex doesn't pick up a file is here. Turn it on.
+This Plex setting under **Plex Settings → Library** lets Plex react to file changes. With it off, Plex finds new files only through this app's scan requests (at most one per folder per minute) and Plex's periodic scan. A common reason Plex doesn't pick up a file is here. Turn it on.
 
 ---
 
-### FSEvent partial scan
+### Run a partial scan when changes are detected
 *Plex only. Server-wide.*
 
 With this on, Plex re-scans only the folder that changed. With it off, one added file can start a full library scan that takes minutes. Turn it on.
 
 ---
 
-### Scheduled library updates
+### Scan my library periodically (safety net)
 *Plex only. Server-wide.*
 
 Plex's periodic scan is the fallback when the real-time watcher misses a change, for example on network mounts or after a container restart. The default interval of 12 hours is fine. Turn it on.
 
 ---
 
-## Scheduled trickplay task
-*Jellyfin and Emby.*
+### New previews only show in Plex after its maintenance window
+*Plex only. Server-wide.*
 
-Both servers have a daily **Generate Trickplay Images** task (3 AM by default) that finds tiles on disk and registers them.
-
-- **Emby:** keep it enabled. It is the only way Emby finds the tiles this app writes. With no triggers, trickplay never appears in the player. **Apply recommended** restores the default daily trigger.
-- **Jellyfin with the plugin:** the task only repeats the plugin's work, so disabling it is recommended. You can still run it by hand in Jellyfin's **Dashboard → Scheduled Tasks**.
-- **Jellyfin without the plugin:** keep it enabled. It is how Jellyfin finds the tiles.
+Shown when Plex jobs set to a scheduled task make this app hold new previews until Plex's maintenance window. **Run them when media is added** (or **Apply these Plex settings**) changes those Plex settings after you confirm, and **Dismiss** keeps them as they are. See [the notice in the guides](https://mediapreviewgenerator.dev/guides/#library-health).
 
 ---
 
-## Server trickplay options
+## Jellyfin's or Emby's daily 'Generate Trickplay Images' task
+*Jellyfin and Emby.*
+
+Both servers have a daily **Generate Trickplay Images** task (3 AM by default) that finds previews on disk and registers them.
+
+- **Emby:** keep it enabled. It is the only way Emby finds the BIF files this app writes. With no triggers, previews never appear in the player. **Apply recommended** restores the default daily trigger.
+- **Jellyfin with the plugin:** the task only repeats the plugin's work, so disabling it is recommended. You can still run it by hand in Jellyfin's **Dashboard → Scheduled Tasks**.
+- **Jellyfin without the plugin:** keep it enabled. It is how Jellyfin finds the previews.
+
+---
+
+## Tile settings match this app
 *Jellyfin only.*
 
 Jellyfin's server-wide trickplay options (tile width, tile height, interval and resolution widths) must match the values this app writes. If they differ, previews appear to load but render wrongly. **Apply recommended** changes them to match. It sets only tile width, tile height and interval, and adds this app's width at the front of Jellyfin's list of resolution widths if it is missing. Other options are left as they are. It is safe to click again.
 
 ---
 
-## Vendor-side preview generation
+## Plex's own previews
+*Plex only, one row per library, named **library: Plex's own previews**.*
 
-Checks whether the server is also generating its own previews on top of this app's. That wastes CPU. The setting that matters per server:
+Checks whether Plex also makes its own previews, which wastes CPU and can overwrite this app's. **Apply recommended** turns it off for that library. A library with a custom agent shows **Change in Plex**: in Plex, open the library's **Edit → Advanced** and untick **Generate video preview thumbnails**.
 
-- **Plex:** **Generate video preview thumbnails**. Set it to **Never**.
-- **Emby:** extraction of trickplay and chapter images during library scans, on each library.
-- **Jellyfin:** extraction during library scans, which follows the same plugin rule as [Extract trickplay images during library scan](https://mediapreviewgenerator.dev/guides/previews-readiness/#scan-extraction). Trickplay image extraction itself stays on.
-
-The row shows the current state, for example "stopped on 3/5 libraries", and has fix buttons. With the Jellyfin plugin missing, the row recommends leaving extraction running and offers only **Enable**.
+For Emby and Jellyfin, the [scan-time extraction rows](https://mediapreviewgenerator.dev/guides/previews-readiness/#scan-extraction) cover this.
 
 ---
 
 ## Plex config folder
 *Plex only.*
 
-Checks that the Plex config folder you entered exists in this container and is writable. The app only checks permissions and doesn't write a test file.
+**Plex config folder is writable** checks that the Plex config folder you entered exists in this container and is writable. The app only checks permissions and doesn't write a test file.
 
 Previews are saved under `Media/localhost/<hash>/` in this folder. A `:ro` mount, a wrong path, or a PUID or PGID mismatch stops every Plex preview from being saved, without an error. To fix it, correct the mount or the path on the server's **Edit** dialog and recheck.
 
@@ -3471,7 +3493,7 @@ Previews are saved under `Media/localhost/<hash>/` in this folder. A `:ro` mount
 
 ## Path mappings
 
-Checks that every mapped folder exists in this container. If one is missing, the mapping does nothing, scan requests go out with the wrong paths and previews fail without an error. Fix it under **Servers → Edit → Path mappings**.
+The row counts your mappings (**2 path mappings configured**, say) and checks that every mapped folder exists in this container. If one is missing, the mapping does nothing, scan requests go out with the wrong paths and previews fail without an error. Fix it under **Servers → Edit → Path mappings**.
 
 ---
 
@@ -3505,9 +3527,9 @@ Two more states need nothing from you. **Plex's own detection is off** or **…d
 
 ## Troubleshooting
 
-- **The card says "ready (next scan)" and you want "ready (instant)":** install the Media Preview Bridge plugin (Jellyfin only).
-- **The card changes state after a fix:** Jellyfin is restarting, which takes up to about 30 seconds. The card keeps checking until the server settles.
-- **An "action needed" badge stays after you fixed a setting:** click the refresh icon next to the badge. The result is kept while the dialog is open.
+- **The status reads Ready (next scan) and you want Ready (instant):** install the Media Preview Bridge plugin (Jellyfin only).
+- **The status changes after a fix:** Jellyfin is restarting, which takes up to about 30 seconds. Setup Health keeps checking until the server settles.
+- **A Must fix or Recommended item stays after you fixed a setting:** click **Check again**.
 - **A row has no Enable or Disable button:** the app can't change that setting (the row says where to change it), or the value already is the one a button would set. No button is greyed out. A button appears only when it would change something.
 
 ## Related
@@ -3529,9 +3551,9 @@ You can add any number of Plex, Emby and Jellyfin servers to one instance of the
 
 1. [Install the container](https://mediapreviewgenerator.dev/getting-started/) where you want the processing to run. Its media paths and output mounts must reach the same files your servers use.
 2. Open **Servers → Add server**, choose Plex, Emby or Jellyfin, and complete the connection flow. Click **Test connection**, then **Save server**. Repeat for each server. The **Connection** tab of **Edit** holds authentication and the Plex database choice.
-3. Click **Edit** on a server card, then open **Libraries** to choose which libraries get previews. Use the **Processing** tab for that server's chapter thumbnails, Intro & Credits and, on a supported Plex server, loudness.
+3. Click **Edit** on a server card, then open **Libraries** to choose which libraries get previews. Use the **Processing** tab for that server's Intro & Credits and, on a Plex server, chapter thumbnails, loudness and voice activity.
 4. Check the **Path mappings** tab when the server and container use different paths. Open **Setup Health** for each server and resolve the output and library checks (see the [Setup Health guide](https://mediapreviewgenerator.dev/guides/previews-readiness/)).
-5. Process one movie or episode that is on several servers with **Process a file or folder** on the Dashboard. Expand **All jobs → Job details** to see the result for each server, then check the preview in each server's player. **Open logs and files** shows the result for each file when one server is waiting or failed.
+5. Process one movie or episode that is on several servers with **Process a file or folder** on the Dashboard. Choose **All** in the Jobs list and open the job's details to see the result for each server, then check the preview in each server's player. **Open logs and files** shows the result for each file when one server is waiting or failed.
 
 ### Adding a server
 
@@ -3553,14 +3575,14 @@ Or install the app on the GPU machine and leave Plex, Emby or Jellyfin on the me
 - Emby previews: the container needs write access to the media, because the preview file is saved next to each video.
 - Jellyfin previews: the default is next to each video as well. [Off-media mode](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder) needs a writable Jellyfin config mount and the Media Preview Bridge plugin, and then the media may stay read-only.
 - Plex Intro & Credits and chapter thumbnails: run a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside Plex.
-- Plex loudness: needs Plex 1.43.4 or newer and database access, either local or through a Plex database node (version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6 and later). A database on a network share is not supported. See [Plex loudness requirements](https://mediapreviewgenerator.dev/plex-loudness-normalization/).
+- Plex loudness: needs Plex 1.43.4 or newer and database access, either local or through a Plex database node (version 1.2.2 or newer). A database on a network share is not supported. See [Plex loudness requirements](https://mediapreviewgenerator.dev/plex-loudness-normalization/).
 - Plex voice activity: Plex only. Emby and Jellyfin have no voice activity or subtitle auto-sync, so this app does nothing for them. It needs database access, local or through a Plex database node (version 1.3.0 or newer). See [Plex voice activity](https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/).
 
 Start with one file and compare the worker's activity with each server's result. A network share or a slow disk can limit speed even when the GPU is idle.
 
 ![Servers page with one card each for Plex, Jellyfin and Emby. Each card shows a status dot, an on/off switch, the server URL, how many libraries are enabled, and Edit, Refresh libraries and Delete buttons. An Add server tile sits below.](https://mediapreviewgenerator.dev/images/tour-resolve.webp)
 
-The webhook URL for Sonarr, Radarr and the media servers is on the **Automation** page, under **Webhooks**. A Plex server's own webhook is under **Servers → Edit → Webhook & Scanner**.
+The webhook URL for Sonarr, Radarr and the media servers is in **Automation → Triggers**. A Plex server's own webhook is under **Servers → Edit → Webhook & Scanner**.
 
 ## Output formats per server
 
@@ -3568,21 +3590,21 @@ The webhook URL for Sonarr, Radarr and the media servers is on the **Automation*
 |---|---|---|
 | Plex | BIF bundle | In the Plex config folder: `Media/localhost/{hash}/.../index-sd.bif` |
 | Emby | BIF file | Next to the video: `{basename}-{width}-{interval}.bif` |
-| Jellyfin | Trickplay tiles (10×10 JPG sheets) | Next to the video: `{basename}.trickplay/{width} - 10x10/{0,1,…}.jpg`, or, in off-media mode, in Jellyfin's data folder at `<config>/data/trickplay/<first two characters of the item id>/<item id>/<width> - 10x10/` |
+| Jellyfin | Trickplay images (JPG sheets of 10×10 thumbnails) | Next to the video: `{basename}.trickplay/{width} - 10x10/{0,1,…}.jpg`, or, in off-media mode, in Jellyfin's data folder at `<config>/data/trickplay/<first two characters of the item id>/<item id>/<width> - 10x10/` |
 
 Emby and default-layout Jellyfin write next to the video, so this container needs the media mounted `:rw` for them. A `:ro` mount makes each write fail with "Read-only file system". Plex writes only into its config folder. See [Volume mounts](https://mediapreviewgenerator.dev/getting-started/#volume-mounts).
 
 ### Jellyfin off-media mode
 
-Turn on **Store trickplay off the media drive** on the Jellyfin server card to keep tiles off the media drive. Tiles already written next to the media stay where they are until you delete them. The mode needs the Media Preview Bridge plugin, Jellyfin's config folder mounted read-write in this container, and Jellyfin's **Save trickplay images to media folders** turned off. [Setup Health](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder) checks each of these.
+Turn on **Store trickplay off the media drive** (**Servers → Edit → Connection** for your Jellyfin server) to keep previews off the media drive. Previews already written next to the media stay where they are until you delete them. The mode needs the Media Preview Bridge plugin, Jellyfin's config folder mounted read-write in this container, and Jellyfin's **Save trickplay images next to media** turned off. [Setup Health](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder) checks each of these.
 
 ### Jellyfin library settings
 
-Jellyfin reads this app's tiles only when each library has trickplay image extraction on, and its **Save trickplay images to media folders** matches the layout the app writes. Setup Health shows the value each setting should have and can change it. See [Library settings](https://mediapreviewgenerator.dev/guides/previews-readiness/#library-settings).
+Jellyfin reads this app's previews only when each library has **Enable trickplay image extraction** on, and its **Save trickplay images next to media** matches the layout the app writes. Setup Health shows the value each setting should have and can change it. See [Library settings](https://mediapreviewgenerator.dev/guides/previews-readiness/#library-settings).
 
 ### Media Preview Bridge plugin
 
-The **Media Preview Bridge** plugin makes new Jellyfin previews appear at once. Install it with one click from the **Setup Health** tab. Without it, previews appear after Jellyfin's next library scan, so keep Jellyfin's scan-time extraction on (see [Scan-time extraction](https://mediapreviewgenerator.dev/guides/previews-readiness/#scan-extraction)). More in the [plugin README](https://github.com/stevezau/media_preview_generator/blob/dev/jellyfin-plugin/README.md).
+The **Media Preview Bridge** plugin makes new Jellyfin previews appear at once. Install it with one click from the **Setup Health** tab. Without it, previews appear after Jellyfin's next library scan, so keep Jellyfin's scan-time extraction on (see [Jellyfin scan-time extraction](https://mediapreviewgenerator.dev/guides/previews-readiness/#scan-extraction)). More in the [plugin README](https://github.com/stevezau/media_preview_generator/blob/dev/jellyfin-plugin/README.md).
 
 To install the plugin by hand, add this URL in Jellyfin under **Dashboard → Plugins → Repositories**, install **Media Preview Bridge** from the Catalogue and restart Jellyfin. Updates then arrive through Jellyfin's normal plugin updates.
 
@@ -3637,7 +3659,7 @@ What happens when a webhook arrives for a file:
 
 | Situation | Result |
 |---|---|
-| The path is in no enabled library of this server | The server is skipped for that file. Turn a library off on the server card and its files are skipped the same way. |
+| The path is in no enabled library of this server | The server is skipped for that file. Untick **Previews** for a library in **Servers → Edit → Libraries** and its files are skipped the same way. |
 | The path is in an enabled library, but the server hasn't scanned the file yet | Plex and Emby previews are written from the local file. Output that needs the server's item ID waits for the retry queue below. |
 | The server is unreachable | Plex and Emby previews can still be written. Anything that needs the server fails or waits for a later scan. |
 
@@ -3676,9 +3698,9 @@ Each retry is its own "Retry" job that covers only the files still pending. On t
 
 ## Setup Health
 
-Setup Health checks each server's settings and fixes the ones that stop previews showing up. Open **Servers**, and click the red **must fix** or amber **recommended** pill next to a server's name. The server's **Edit** dialog opens on the **Setup Health** tab. Every check is listed there with an ⓘ explanation, a link to the [Setup Health guide](https://mediapreviewgenerator.dev/guides/previews-readiness/), and a button to fix it where the app can.
+Setup Health checks each server's settings and fixes the ones that stop previews showing up. Open **Servers**, and click the red **must fix** or amber **recommended** pill next to a server's name. The server's **Edit** dialog opens on the **Setup Health** tab. Each check there has an ⓘ explanation, and a button to fix it where the app can. The [Setup Health guide](https://mediapreviewgenerator.dev/guides/previews-readiness/) describes the checks.
 
-Turning off Jellyfin's trickplay extraction deletes every tile this app has written, so the app asks you to type `disable trickplay` first. See [Trickplay extraction](https://mediapreviewgenerator.dev/guides/previews-readiness/#enable-trickplay).
+Turning off Jellyfin's trickplay extraction deletes every preview this app has written, so the app asks you to type `disable trickplay` first. See [Trickplay enabled in Jellyfin](https://mediapreviewgenerator.dev/guides/previews-readiness/#enable-trickplay).
 
 ## Inspector (multi-server)
 
@@ -3854,7 +3876,7 @@ Limits:
 ## Nodes
 
 Nodes are other machines that run work for this app. Add them on the **Nodes** page. Setup is in
-[Remote nodes](https://mediapreviewgenerator.dev/remote-nodes/) and the [remote nodes guide](https://mediapreviewgenerator.dev/guides/#remote-nodes). A worker node runs the files sent
+[Use another machine's GPU](https://mediapreviewgenerator.dev/remote-nodes/) and the [nodes guide](https://mediapreviewgenerator.dev/guides/#remote-nodes). A worker node runs the files sent
 to it. A Plex database node opens Plex's database for a Plex on another machine, on Windows or on macOS. Nodes are stored in
 `settings.json["nodes"]`:
 
@@ -3875,7 +3897,7 @@ to it. A Plex database node opens Plex's database for a Plex on another machine,
 ### A node's own settings
 
 Environment variables of the node's container: this app's image started with `MODE=node`, or the
-[Plex database node](https://mediapreviewgenerator.dev/reference/#plex-marker-agent) image. See the [remote nodes guide](https://mediapreviewgenerator.dev/guides/#remote-nodes).
+[Plex database node](https://mediapreviewgenerator.dev/reference/#plex-marker-agent) image. See the [nodes guide](https://mediapreviewgenerator.dev/guides/#remote-nodes).
 
 | Variable | Default | What it does |
 |---|---|---|
@@ -3894,7 +3916,7 @@ Environment variables of the node's container: this app's image started with `MO
 
 ### Per-GPU tuning (gpu_config)
 
-**Settings → Processing → GPU device tuning** sets **FFmpeg threads per worker** for each detected GPU. Worker counts
+**Settings → Processing options → GPU device tuning** sets **FFmpeg threads per worker** for each detected GPU. Worker counts
 belong to worker groups. Each `gpu_config` entry has:
 
 | Field | Type | Description |
@@ -3908,32 +3930,33 @@ belong to worker groups. Each `gpu_config` entry has:
 ### Other processing settings
 
 These are the top-level keys `POST /api/settings` accepts, besides `frame_reuse`, `markers` and the webhook keys
-(see [Webhook settings](https://mediapreviewgenerator.dev/reference/#webhook-settings)). Other keys are ignored. The Plex connection keys (`plex_url`, `plex_token`,
-`plex_name`, `plex_verify_ssl`, `plex_config_folder`, `media_path`, `plex_videos_path_mapping`,
-`plex_local_videos_path_mapping`, `path_mappings`) are written to the first Plex server.
+(see [Webhook settings](https://mediapreviewgenerator.dev/reference/#webhook-settings)). Other keys are ignored. `plex_url`, `plex_token`, `plex_verify_ssl`,
+`plex_config_folder`, `selected_libraries`, `path_mappings` and `exclude_paths` are written to the first Plex server.
+`plex_name`, `media_path`, `plex_videos_path_mapping` and `plex_local_videos_path_mapping` are saved as top-level
+settings.
 
 | Setting | Settings page | Default | Description |
 |---------|---------------|---------|-------------|
 | `cpu_threads` | none | `1` | Total CPU workers, 0-64. With worker groups, a post changes the one CPU member; `400` when several groups use CPU workers or the member shares a group. |
 | `gpu_threads` | none | `1` | Total GPU workers. Integer. Same rules as `cpu_threads`. |
 | `ffmpeg_threads` | none | `2` | CPU threads for each GPU worker's FFmpeg. 0-32, `0` = no cap. The Settings page sets this per GPU in `gpu_config`. |
-| `incoming_job_priority` | Processing → Job execution → Incoming job priority | `high` | Priority of jobs this app creates from webhooks and Recently added scans. `high`, `normal`, `low` (or `1`, `2`, `3`). |
-| `loudness_nice_level` | Processing → Job execution → Loudness analysis nice level | `10` | How far loudness analysis FFmpeg yields the CPU to previews and Intro & Credits detection. 0-19. `0` runs at the same priority. Applies to the next file analysed, on worker nodes too. |
-| `webhook_retry_count` | Processing → Retry policy → Retry count | `5` | Attempts for files a server hasn't indexed yet. 0-10. `0` turns retries off. |
-| `webhook_retry_delay` | Processing → Retry policy → Initial retry delay | `30` | Base delay in seconds. 10-300. At 30, retries wait 1 min, 2 min, 5 min, 15 min, then 1 h. |
-| `auto_requeue_on_restart` | Processing → Restart recovery | `true` | Restart jobs a restart interrupted. Jobs waiting for worker capacity come back after a restart whatever this is set to. It only controls jobs that were running. |
-| `requeue_max_age_minutes` | Processing → Restart recovery → Max requeue age | `720` | Jobs last active more than this many minutes before the app stopped aren't restarted and are marked failed. Time the app was stopped doesn't count. 5-1440. |
-| `scan_workers` | Processing → Library scanning → Files checked at once | `0` (Auto) | Full library jobs: how many files are checked in parallel for an existing preview. This is light disk reading and adds no FFmpeg or GPU load. `0` = Auto (`max(32, workers)`). Otherwise 1-256. Lower it on a single spinning disk. |
-| `thumbnail_interval` | Processing → Thumbnails | `10` | Seconds between preview images. 1-60. |
-| `thumbnail_quality` | Processing → Thumbnails | `4` | Preview quality 1-10, passed to FFmpeg as `-q:v`: lower = better quality and larger files. FFmpeg's JPEG encoder treats 1 as 2, so 2 is the best. |
-| `tonemap_algorithm` | Processing → Thumbnails → HDR tone mapping | `hable` | `hable`, `reinhard`, `mobius`, `clip`, `gamma` or `linear`. |
+| `incoming_job_priority` | Processing options → Job execution → Incoming job priority | `high` | Priority of jobs this app creates from webhooks and Recently added scans. `high`, `normal`, `low` (or `1`, `2`, `3`). |
+| `loudness_nice_level` | Processing options → Job execution → Loudness analysis priority | `10` | How far loudness analysis FFmpeg yields the CPU to previews and Intro & Credits detection. 0-19. `0` runs at the same priority. Applies to the next file analysed, on worker nodes too. |
+| `webhook_retry_count` | Processing options → Retry policy → Retry count | `5` | Attempts for files a server hasn't indexed yet. 0-10. `0` turns retries off. |
+| `webhook_retry_delay` | Processing options → Retry policy → Initial retry delay | `30` | Base delay in seconds. 10-300. At 30, retries wait 1 min, 2 min, 5 min, 15 min, then 1 h. |
+| `auto_requeue_on_restart` | Processing options → Restart recovery | `true` | Resume jobs that were running or Pending when the app stopped. When `false` they're marked failed, webhook jobs still in their delay included. Jobs waiting for worker capacity come back either way. |
+| `requeue_max_age_minutes` | Processing options → Restart recovery → Max requeue age | `720` | Jobs last active more than this many minutes before the app stopped aren't restarted and are marked failed. Time the app was stopped doesn't count. 5-1440. |
+| `scan_workers` | Processing options → Library scanning → Files checked at once | `0` (Auto) | Full library jobs: how many files are checked in parallel for an existing preview. This is light disk reading and adds no FFmpeg or GPU load. `0` = Auto (`max(32, workers)`). Otherwise 1-256. Lower it on a single spinning disk. |
+| `thumbnail_interval` | Processing options → Thumbnails | `10` | Seconds between preview images. 1-60. |
+| `thumbnail_quality` | Processing options → Thumbnails | `4` | Preview quality 1-10, passed to FFmpeg as `-q:v`: lower = better quality and larger files. FFmpeg's JPEG encoder treats 1 as 2, so 2 is the best. |
+| `tonemap_algorithm` | Processing options → Thumbnails → HDR tone mapping | `hable` | `hable`, `reinhard`, `mobius`, `clip`, `gamma` or `linear`. |
 | `routing_rules` | Processing options → Routing rules | `{"dolby_vision": true, "hdr": false}` | Which [routing rules](https://mediapreviewgenerator.dev/guides/#routing-rules) are on, by rule id. GET lists every rule. A POST can name some rules and the others keep their state. An unknown rule id, or a value that isn't `true` or `false`, returns `400`. |
 | `selected_libraries` | Servers → Edit → Libraries | all | Plex library ids. The per-server `libraries[].enabled` switches take precedence. |
 | `log_level` | Logging | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. |
 | `log_rotation_size` | Logging → Rotation size | `10 MB` | Size at which the log file rotates. |
 | `log_retention_count` | Logging → Retention | `5` | Rotated log files kept. |
 | `job_history_days` | Logging → Job history → Keep history for | `30` | Days finished jobs are kept. |
-| `config_backup_keep` | Backups → Keep last N backups per file | `10` | Snapshots kept per config file. 1-100. |
+| `config_backup_keep` | Backups → Backups to keep per file | `10` | Snapshots kept per config file. 1-100. |
 | `config_backup_max_age_days` | Backups → Drop backups older than | `0` | Drop snapshots older than this many days. `0` turns age pruning off. 0-365. |
 | `exclude_paths` | Servers → Edit → Exclude paths | none | See [Exclude paths](https://mediapreviewgenerator.dev/reference/#exclude-paths). |
 
@@ -3952,8 +3975,8 @@ Parallel checks and workers can start or finish files out of order.
 ### Per-job media filters
 
 **Start new job → Filter media** and scheduled **Whole library** jobs can limit the media selected. The filters work for
-Previews, Intro & Credits and Plex loudness. They are optional, default to unrestricted and are stored in the job's or
-schedule's `config`, not in global settings.
+every job type. They are optional, default to unrestricted and are stored in the job's or schedule's `config`, not in
+global settings.
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -3985,7 +4008,7 @@ Rules:
 ### Frame reuse (`frame_reuse`)
 
 Keeps extracted frames so a second server or webhook for the same file doesn't run FFmpeg again. Set under **Settings →
-Processing → Smart caching across servers**.
+Processing options → Frame cache across servers**.
 
 | Field | Default | Description |
 |-------|---------|-------------|
@@ -4109,7 +4132,7 @@ On the first start these variables are copied into settings.json. After that, se
   `ffmpeg_threads` and the library selection. They log a warning at startup.
 
 `REGENERATE_THUMBNAILS`, `SORT_BY`, `NICE_LEVEL` and `FALLBACK_CPU_THREADS` have no effect. Choose **Regenerate** and
-**Processing order** when you start a job, and set the loudness nice level under **Settings → Processing**.
+**Processing order** when you start a job, and set **Loudness analysis priority** under **Settings → Processing options**.
 
 ---
 
@@ -4123,10 +4146,11 @@ The setup steps are in [Webhook Integration](https://mediapreviewgenerator.dev/g
 | `webhook_enabled` | `true` | Yes | Turns webhook processing on or off. |
 | `webhook_delay` | `60` | Yes | Default wait before a webhook job starts, in seconds. The slider allows 10-300, the API 1-3600. A `delay` URL parameter overrides it. See [Webhook delay parameter](https://mediapreviewgenerator.dev/reference/#webhook-delay-parameter). |
 | `webhook_secret` | empty | Yes | Secret for webhook authentication. Falls back to the access token. |
-| `webhook_retry_count` | `5` | Processing → Retry policy | See [Other processing settings](https://mediapreviewgenerator.dev/reference/#other-processing-settings). |
-| `webhook_retry_delay` | `30` | Processing → Retry policy | See [Other processing settings](https://mediapreviewgenerator.dev/reference/#other-processing-settings). |
+| `webhook_retry_count` | `5` | Processing options → Retry policy | See [Other processing settings](https://mediapreviewgenerator.dev/reference/#other-processing-settings). |
+| `webhook_retry_delay` | `30` | Processing options → Retry policy | See [Other processing settings](https://mediapreviewgenerator.dev/reference/#other-processing-settings). |
 
-The direct Plex webhook (`/api/webhooks/plex`) needs Plex Pass on the server-owner account and is set up per Plex server.
+The direct Plex webhook (`/api/webhooks/server/{server_id}`) needs Plex Pass on the server-owner account and is set up per
+Plex server.
 Its public URL is stored in that server's `output.webhook_public_url` and set by
 `POST /api/settings/plex_webhook/register`.
 
@@ -4174,7 +4198,7 @@ Shared detection settings. Set them in **Settings → Intro & Credits**.
 | `detect.intro` | bool | `true` | TV episodes only. |
 | `detect.credits` | bool | `true` | TV episodes and movies. |
 | `detect.recap` | bool | `false` | Only Jellyfin's player has a Skip Recap button. |
-| `credits_window` | object | `{"tv_s": null, "movie_s": null}` | **Settings → Intro & Credits → Advanced → Where to look for credits.** How far from the end of a file on-screen credit text is searched for. `tv_s` applies to TV episodes, `movie_s` to movies and files of unknown kind. Each is `null` (Automatic: the last 450 s of an episode, 900 s of a movie) or one of `300`, `600`, `900`, `1200`, `1800` seconds. Anything else is refused with a `400` naming the key. |
+| `credits_window` | object | `{"tv_s": null, "movie_s": null}` | **Settings → Intro & Credits → Advanced → Where to look for credits.** How far from the end of a file on-screen credit text is searched for. `tv_s` applies to TV episodes, `movie_s` to movies and files of unknown kind. Each is `null` (Automatic: at least the last 450 s of an episode and 900 s of a movie, or the last tenth of a longer file) or one of `300`, `600`, `900`, `1200`, `1800` seconds. Anything else is refused with a `400` naming the key. |
 | `sources` | array | see above | Evidence sources in checking and precedence order. Reordering in the UI reorders this array. |
 | `sources[].id` | string | | `chapters`, `theintrodb`, `introdb`, `skipdb`, `season_audio`, `credits_text` or `server_markers`. `credits_text` runs where text detection is available and decides credits alone. `season_audio` runs where ffmpeg has chromaprint and decides an intro alone when nothing else answers. The show's name on screen, IntroDB, TheIntroDB or the show's other episodes have to confirm an opening of 10 to 20 seconds at the very start of the file first. `GET /api/markers/sources/local` reports both. |
 | `sources[].enabled` | bool | `true` | `theintrodb` is `false` by default. |
@@ -4193,8 +4217,9 @@ Shared detection settings. Set them in **Settings → Intro & Credits**.
 
 A `publish_when` key in a saved or posted `markers` block is ignored.
 
-How the sources are weighed against each other is in the [Intro & Credits guide](https://mediapreviewgenerator.dev/guides/#intro--credits). To refresh
-answers after an update, run **Find markers** again.
+How the sources are weighed against each other is in the [Intro & Credits guide](https://mediapreviewgenerator.dev/guides/#intro--credits). To redo
+older results after an update, choose **Redo them** on the card in the bell, or **Redo** under **Settings → Intro &
+Credits** ([After an upgrade, will files be redone?](https://mediapreviewgenerator.dev/faq/#after-an-upgrade-will-files-be-redone)).
 
 ### Per-server settings (`media_servers[].markers`)
 
@@ -4226,7 +4251,7 @@ An Emby server's block has `"emby": {"on_emby_redetect": "restore"}` in place of
 | `plex.db_write_confirmed_at` | ISO-8601 timestamp or `null` | `null` | Set when you accept the one-time "Send intro & credits markers to Plex?" confirmation. Clearing it while `enabled` stays `true` is refused (`400`). Send `enabled: false` in the same `PUT` to revoke. |
 | `plex.on_plex_redetect` | `"restore"` or `"keep_plex"` | `"restore"` | **When Plex has its own markers.** `restore` ("Use this app's markers") writes this app's markers over Plex's. `keep_plex` ("Keep Plex's") keeps Plex's markers of a type until you switch back to `restore` or Plex has none of that type. |
 | `plex.agent` | object | `{"enabled": false, "node_id": null}` | **Edit → Connection → Plex database.** The [Plex database node](https://mediapreviewgenerator.dev/reference/#plex-marker-agent) that opens this Plex's database, for a Plex on another machine, on Windows or on macOS. Address and key are on the node's record in [`nodes`](https://mediapreviewgenerator.dev/reference/#nodes). |
-| `plex.agent.enabled` | bool | `false` | `false`: this app opens Plex's database. `true`: the node named by `node_id` does, for Intro & Credits, chapter thumbnails, loudness and Library Health counts. Needs `node_id` (`400`: "Choose the node that opens this Plex server's database before turning it on"). The database write confirmation still applies. |
+| `plex.agent.enabled` | bool | `false` | `false`: this app opens Plex's database. `true`: the node named by `node_id` does, for Intro & Credits, chapter thumbnails, loudness, voice activity and Library Health counts. Needs `node_id` (`400`: "Choose the node that opens this Plex server's database before turning it on"). The database write confirmation still applies. |
 | `plex.agent.node_id` | string or `null` | `null` | The `id` of a node in `nodes`. A newly chosen node must be on the Nodes page and, once it has answered, have its Plex database role on (`400` otherwise). Kept while `enabled` is `false`. |
 
 Notes on the two re-detect settings:
@@ -4349,6 +4374,9 @@ All need the access token or a signed-in session. From a browser, `POST` and `DE
 | GET | `/api/markers/sources/usage` | Today's online lookup usage per source. |
 | GET | `/api/markers/item` | Inspector data for one file (see also [Inspector endpoints](https://mediapreviewgenerator.dev/reference/#inspector-endpoints)). |
 | POST | `/api/markers/item/redetect` | Re-run Intro & Credits for one file, asking every source again. |
+| POST | `/api/markers/item/use-ours` | Send this app's markers for one file to every server, or go back to each server's own setting. |
+| POST | `/api/markers/item/forget` | Clear everything found for one file, locked markers included, and read it again. |
+| POST | `/api/markers/item/remove-server-markers` | Delete the markers a Plex server shows of its own for one file, then read it again. |
 | POST | `/api/markers/item/markers` | Save your own markers for one file, lock them and publish to every owning server. |
 | DELETE | `/api/markers/item/markers` | Unlock one or more marker types of one file. |
 | GET | `/api/markers/season` | Inspector Season view data for one episode's season. |
@@ -4363,7 +4391,8 @@ The Edit tab's Install and Update buttons for Jellyfin and Emby call `POST /api/
 
 **Request:** `{"libraries": [{"server_id", "library_id"}]}` or `{"file_paths": [...]}`. Send neither for every library
 Intro & Credits goes to. Optional: `priority` (`1`-`3` or `high`/`normal`/`low`, default `low`), `force`, `library_name`
-(job title), `scan_filters` (the [media filters](https://mediapreviewgenerator.dev/reference/#per-job-media-filters), libraries only).
+(job title), `scan_filters` (the [media filters](https://mediapreviewgenerator.dev/reference/#per-job-media-filters), libraries only), `redo_older` (`true` redoes
+only what an earlier version of this app made).
 
 **Response:** `201` with the created job. `400` for an invalid body (both `libraries` and `file_paths`, a bad `priority`,
 invalid `scan_filters`). `503` when the config directory isn't writable.
@@ -4413,6 +4442,7 @@ item with several versions, asked for without `version_file`, opens the first ve
 | Field | Meaning |
 |---|---|
 | `known`, `canonical_path`, `duration_ms`, `is_movie` | The file. |
+| `use_ours` | `true` when this app's markers are sent to every server for this file. |
 | `decisions` | By marker type. |
 | `evidence` | Rows, each with a `label`: a chapter's title, season audio's `"10/10"`, or `""`. |
 | `servers` | One row per owning server (below). |
@@ -4443,6 +4473,32 @@ isn't on this disk, `404` carries `{"error": "This version's file isn't on this 
 **Response:** `202` with `{"job_id"}`: a HIGH-priority, forced, single-file job. When the file already has a re-detect
 pending or running, that job's id is returned instead. `400` when the path isn't a file inside a server library. `503` when
 the config directory isn't writable.
+
+#### POST /api/markers/item/use-ours
+
+**Request:** `{"path", "on"}`, `on` being `true` or `false`.
+
+**Response:** turning it on answers `202` with `{"use_ours": true, "job_id"}`. Turning it off answers `200` with
+`{"use_ours": false}`, and markers already sent stay until the next job. `400` for a bad body or a path that isn't a file
+inside a server library. `409` when the file was never checked, or a job is working on it while turning it on. `503` when
+the config directory isn't writable.
+
+#### POST /api/markers/item/forget
+
+**Request:** `{"path"}`.
+
+**Response:** `202` with `{"job_id"}`. The file's **use this app's markers** choice is kept. Servers keep showing what
+they show until the job finishes. `400`, `409` and `503` as for `use-ours`.
+
+#### POST /api/markers/item/remove-server-markers
+
+**Request:** `{"path", "server_id"}`. Leave `server_id` out to ask every Plex server that has the file. Markers this app
+sent stay.
+
+**Response:** `202` with `{"job_id", "results": [{"server_id", "server_name", "removed", "message"}]}`. `job_id` is `null`
+when nothing was removed. `400` for a bad body or a path that isn't a file inside a server library. `409` when the file
+was never checked, a job is working on it, or every server asked failed (with `results`). `503` when the config directory
+isn't writable.
 
 #### POST /api/markers/item/markers
 
@@ -4504,9 +4560,9 @@ cap and the position windows that catch a wrong source don't apply.
 | `queued_job_id` | The follow-up job's id, or `null` when every server took the save. |
 
 Each call to a server waits at most 8 s. A server the publish hasn't started on 25 s after it began isn't contacted: its
-row is `failed` with "Couldn't publish to this server in time; the next Intro & Credits run publishes it". A job already
-running on the file gives a `waiting` row: "Intro & Credits is running for this file; the next run publishes your marker".
-When any row is `waiting` or `failed`, the save queues that next run: one HIGH-priority, not forced, single-file job
+row is `failed` with "Couldn't publish to this server in time; the next Intro & Credits job publishes it". A job already
+running on the file gives a `waiting` row: "Intro & Credits is running for this file; the next job publishes your marker".
+When any row is `waiting` or `failed`, the save queues that next job: one HIGH-priority, not forced, single-file job
 (`source: "inspector"`) that publishes the saved markers and retries a server that hasn't indexed the file yet. A job for
 the file that hasn't started yet is reused.
 
@@ -4529,7 +4585,7 @@ decides those types again.
 
 **Response:** `200` with `canonical_path`, `unlocked` (the requested types that were locked), `markers` (the file's
 remaining stored markers) and `decisions` for the requested types that have one, for example
-`{"intro": {"status": "no_evidence", "reason": "unlocked; the next run decides this type again"}}`. `400`, `404` and `503`
+`{"intro": {"status": "no_evidence", "reason": "unlocked; the next job decides this type again"}}`. `400`, `404` and `503`
 as above. `409` when the server is off or the file was never analysed.
 
 #### GET /api/markers/season
@@ -4553,7 +4609,7 @@ audio has a `label`, for example `"10/10"`; markers already on servers are left 
 (`{server_id: {state, message}}`). `state` is `ok` (last publish wrote this app's markers), `none`, `waiting`, `failed`, `skipped`
 or `off` (Intro & Credits is off there, or this episode's library isn't selected or is excluded).
 
-`400` `{"error": "Path is not a file inside any server library"}` (also for a missing `path`) or
+`400` `{"error": "That path isn't a file in any server library."}` (also for a missing `path`) or
 `{"error": "Not a TV episode"}` (no `SxxEyy` in the name). `500` `{"error": "Couldn't build the Season view for this file"}`.
 
 #### POST /api/markers/season/publish
@@ -4566,8 +4622,8 @@ server that doesn't show them yet. Undecided ones are checked again. While a Pub
 running, its id is returned instead. For example `{"path": "/tv/Show/S01E02.mkv"}` in a flat `Show` folder that also holds
 `S02E01.mkv` queues "Intro & Credits: Show · Season 1" for `S01E01.mkv` and `S01E02.mkv` only.
 
-`400` `{"error": "The request body must be a JSON object with a path"}`, `{"error": "Path is not a file inside any server
-library"}` or `{"error": "Not a TV episode"}`. `503` when the config directory isn't writable.
+`400` `{"error": "The request body must be a JSON object with a path"}`, `{"error": "That path isn't a file in any server
+library."}` or `{"error": "Not a TV episode"}`. `503` when the config directory isn't writable.
 
 #### GET /api/markers/sources/local
 
@@ -4607,7 +4663,7 @@ Plex servers only. Set it up in **Servers → Edit → Processing → Loudness**
 
 | Key | Type | Notes |
 |---|---|---|
-| `enabled` | bool | Default `false`. Independent of Intro & Credits and its write confirmation. Needs a [supported Plex](https://mediapreviewgenerator.dev/reference/#media-servers) with its database on this machine, or a Plex database node (`markers.plex.agent`, version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6 and later) beside a Plex on another machine. Setup Health checks readiness. |
+| `enabled` | bool | Default `false`. Independent of Intro & Credits and its write confirmation. Needs a [supported Plex](https://mediapreviewgenerator.dev/reference/#media-servers) with its database on this machine, or a Plex database node (`markers.plex.agent`, version 1.2.2 or newer) beside a Plex on another machine. Setup Health checks readiness. |
 | `library_ids` | array of strings or `null` | Libraries it goes to. `null` = every movie and TV library. An explicit list selects movie and TV libraries only. Photo, Music and other types are refused. |
 
 ### Jobs
@@ -4636,7 +4692,7 @@ File outcomes:
 
 | Method | Path | Notes |
 |---|---|---|
-| `POST` | `/api/loudness/jobs` | Start a job. Body: `libraries` or `file_paths` (inside `MEDIA_ROOT`), `priority` (1-3 or high/normal/low, default low), `library_name`, `scan_filters` (the [media filters](https://mediapreviewgenerator.dev/reference/#per-job-media-filters)), `sort_by` (`default`, `newest`, `oldest` or `random`). `201` with the job. |
+| `POST` | `/api/loudness/jobs` | Start a job. Body: `libraries` or `file_paths` (inside `MEDIA_ROOT`), `priority` (1-3 or high/normal/low, default low), `library_name`, `scan_filters` (the [media filters](https://mediapreviewgenerator.dev/reference/#per-job-media-filters)), `sort_by` (`default`, `newest`, `oldest` or `random`), `redo_older` (redo only files an earlier version of this app wrote). `201` with the job. |
 
 ---
 
@@ -4769,7 +4825,7 @@ it as the `X-CSRFToken` header, and the sign-in form sends it as a hidden `csrf_
 a stale one, is refused with `400`:
 
 ```json
-{"error": "This page's security token is missing or out of date. Reload the page and try again. Scripts: send the API token in an Authorization: Bearer or X-Auth-Token header instead."}
+{"error": "This page's security token is missing or out of date. Reload the page and try again. Scripts: send the access token in an Authorization: Bearer or X-Auth-Token header instead."}
 ```
 
 - `GET` requests never need the CSRF token.
@@ -4841,26 +4897,29 @@ Information about the current access token (setup wizard step 5).
 ```json
 {
   "env_controlled": false,
-  "token": "abc123xyz...",
+  "token": "****Wx9z",
   "token_length": 43,
-  "source": "config"
+  "source": "config",
+  "auth_method": "internal"
 }
 ```
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `env_controlled` | boolean | `true` when `WEB_AUTH_TOKEN` sets the token. |
-| `token` | string | The current token. |
+| `token` | string | `****` and the last four characters of the token. `****` alone for a token of four characters or fewer. |
 | `token_length` | number | Length of the token. |
 | `source` | string | `"environment"` or `"config"`. |
+| `auth_method` | string | `"internal"`, `"proxy"` or `"external"` (`AUTH_METHOD`). |
 
 #### POST /api/setup/set-token
 
 Set a custom access token during setup. Body `{"token": "my-custom-password", "confirm_token": "my-custom-password"}`.
 Returns `{"success": true}`, or `{"success": false, "error": "..."}` with one of:
 
-- `"Tokens do not match."`
+- `"Access tokens do not match."`
 - `"Token must be at least 8 characters long."`
+- `"New token must be different from the current one."`
 - `"Token is controlled by WEB_AUTH_TOKEN environment variable and cannot be changed."`
 
 #### GET /api/settings
@@ -4911,8 +4970,9 @@ Current settings. Secrets are masked as `"****"`.
 }
 ```
 
-The Plex fields, `path_mappings` and `exclude_paths` come from the first Plex server. The response also includes
-`plex_videos_path_mapping`, `plex_local_videos_path_mapping`, `gpu_threads` and `ffmpeg_threads`. `incoming_job_priority`
+`plex_url`, `plex_token`, `plex_verify_ssl`, `plex_config_folder`, `selected_libraries`, `path_mappings` and
+`exclude_paths` come from the first Plex server. The response also includes `plex_videos_path_mapping`,
+`plex_local_videos_path_mapping`, `gpu_threads` and `ffmpeg_threads`. `incoming_job_priority`
 is `1` (high), `2` (normal) or `3` (low). `path_mappings[].remote_prefix` is the key for Plex, Emby and Jellyfin.
 
 On a worker group with exactly one member, `worker_groups` also shows that member's `resource`, `device`, `count` and
@@ -4949,7 +5009,7 @@ configured). A bad value returns `400` with `error` and saves nothing. The accep
 | POST | `/api/plex/auth/pin` | Create a Plex sign-in PIN. Returns `{"id": 12345, "code": "ABCD1234", "auth_url": "https://app.plex.tv/auth#?clientID=...&code=ABCD1234"}`. |
 | GET | `/api/plex/auth/pin/{id}` | Whether the PIN was approved: `{"authenticated": true, "auth_token": "..."}` or `{"authenticated": false, "auth_token": null}`. |
 | GET | `/api/plex/servers` | The user's Plex servers (below). |
-| GET | `/api/plex/libraries` | Libraries from a Plex server (below). |
+| GET, POST | `/api/plex/libraries` | Libraries from a Plex server (below). |
 | POST | `/api/plex/test` | Test a Plex connection. Body `{"url": "...", "token": "..."}`. Returns `{"success": true, "server_name": "...", "error": null}` or `{"success": false, "error": "..."}`. |
 
 `GET /api/plex/servers`:
@@ -4972,8 +5032,9 @@ configured). A bad value returns `400` with `error` and saves nothing. The accep
 }
 ```
 
-`GET /api/plex/libraries` takes optional query parameters `url`, `token` and `verify_ssl`, which default to the saved Plex
-values. `400` when no URL or token is available.
+`/api/plex/libraries` takes optional `url`, `token` and `verify_ssl`, which default to the saved Plex values. Send a
+token with `POST`, in a JSON body, so it stays out of URLs and access logs. `GET` takes the same three as query
+parameters. `400` when no URL or token is available.
 
 ```json
 {
@@ -5082,7 +5143,7 @@ Worker availability never clears these holds.
 | POST | `/api/jobs` | Create a library job. |
 | GET | `/api/jobs/{id}` | Job details. `404` for an unknown id. |
 | GET | `/api/jobs/{id}/attempts` | Attempts of a retrying job. |
-| GET | `/api/jobs/{id}/file-list` | The job's first files, for its row on the Jobs page (`?limit=`, default 10, max 50): `{"files": [{"title", "name", "path"}], "total": N}`. The files it was given come first, then the files it has run. `404` for an unknown id. |
+| GET | `/api/jobs/{id}/file-list` | The job's first files, for its row on the Dashboard (`?limit=`, default 10, max 50): `{"files": [{"title", "name", "path"}], "total": N}`. The files it was given come first, then the files it has run. `404` for an unknown id. |
 | POST | `/api/jobs/{id}/cancel` | Cancel the job. |
 | POST | `/api/jobs/{id}/pause` | Pause this pending or running job, for all job kinds. Returns the job. `409` for a finished job, `404` for an unknown id. Doesn't change Pause all. |
 | POST | `/api/jobs/{id}/resume` | Remove this job's own pause. Returns the job plus `processing_paused`. A pause schedule can keep `paused` true. `409` for a finished job, `404` for an unknown id. |
@@ -5174,7 +5235,8 @@ Other accepted fields:
 - `server_id`. Without it, the app infers the server when every chosen library belongs to one server, and the job
   publishes only there.
 - `priority`: `high`, `normal`, `low` or `1`-`3`. Default normal.
-- `config`: may set `force_generate`, `regenerate_thumbnails`, `sort_by`, `selected_libraries`, `selected_library_ids` and
+- `config`: may set `force_generate`, `regenerate_thumbnails`, `sort_by`, `selected_libraries`, `selected_library_ids`,
+  `redo_older` (a list of `previews` and `chapter_thumbnails`: redo only what an earlier version of this app made) and
   the [media filters](https://mediapreviewgenerator.dev/reference/#per-job-media-filters). Other keys are dropped with a warning and aren't saved with the job.
 
 **Response:** `201` with the created job object (the shape of `GET /api/jobs/{id}`). `400` for an invalid filter, before a
@@ -5213,11 +5275,11 @@ retries.
 | POST | `/api/schedules` | Create a schedule (`201`). |
 | PUT | `/api/schedules/{id}` | Update a schedule. |
 | DELETE | `/api/schedules/{id}` | Delete a schedule. |
-| POST | `/api/schedules/{id}/run` | Run now. Returns `{"success": true}`. |
+| POST | `/api/schedules/{id}/run` | Run now. Returns `{"success": true, "paused": false}`. `paused` is `true` when processing is paused and the job waits for it to resume. |
 | POST | `/api/schedules/{id}/enable` and `/api/schedules/{id}/disable` | Turn a schedule on or off without deleting it. Returns the schedule. |
 | GET | `/api/schedules/builtin` | The built-in daily jobs: `{"jobs": [...]}` with `library_health` (`enabled`, `time`, `catch_up`, `catch_up_max_files` (500), `next_run`) and `check_servers` (`enabled`, `time`, `intro_credits_on`, `next_run`). |
 | PUT | `/api/schedules/builtin/{id}` | Change a built-in job. Send only the fields to change: `time` (`HH:MM`) and `enabled`, and for `library_health` also `catch_up`. Returns the job. `400` for a bad value or a field the job doesn't have, `404` for an unknown id. |
-| POST | `/api/schedules/builtin/{id}/run` | Run a built-in job now. Returns `{"ok": true}`. `409` when a Library Health check is already running. |
+| POST | `/api/schedules/builtin/{id}/run` | Run a built-in job now. Returns `{"ok": true}`. For `check_servers` it also returns `job_id` and `reused` (`true` when a job was already there). `409` when a Library Health check is already running, or when Intro & Credits is off on every server. |
 | POST | `/api/schedules/recover_from_backup` | Restore `schedules.json` from its newest backup after it failed to load. `200` with `{"status": "ok"}`, otherwise `409` with a `status` such as `no_backup`. |
 
 #### POST /api/schedules
@@ -5362,7 +5424,7 @@ Per-server details are in [Multi-server](https://mediapreviewgenerator.dev/multi
 | POST | `/api/servers/{id}/plex-loudness-library-analysis` | Plex only. Setup Health's **Turn off in this app's libraries** fix, offered when Plex has libraries this app doesn't measure. Body `{library_ids: [...]}`, each one of this app's selected loudness libraries. Same requirements and status codes as the row above, plus `400` when `library_ids` is empty or names a library outside the selection. Music and other libraries keep Plex's own analysis. |
 | POST | `/api/servers/{id}/previews-readiness/dismiss` and `/undismiss` | Hide or show again one recommended Setup Health check. Body `{"check_id": "..."}`. Stored in the server's `health_dismissals`. |
 | GET | `/api/bif/servers/{id}/search?q=<query>` | One server's preview search. Returns up to 15 results, each `{title, type, year, media_file, preview_path, preview_kind, preview_exists}`. `preview_kind` is `bif` (Plex, Emby) or `trickplay` (Jellyfin). Limited to 10 per minute. The Inspector searches every server through `GET /api/media/search`. |
-| GET | `/api/bif/trickplay/info?server_id=...&path=...` | Parse a Jellyfin trickplay manifest and report sheet metadata. |
+| GET | `/api/bif/trickplay/info?server_id=...&path=...` | Sheet metadata for a Jellyfin trickplay folder. `path` is the folder of sheets, the `preview_path` a server search returns: `<video name>.trickplay/<width> - <columns>x<rows>` next to the video, or the item's folder in Jellyfin's config folder. |
 | GET | `/api/bif/trickplay/frame?server_id=...&sheets_dir=...&index=N&tile_width=10&tile_height=10` | One thumbnail JPEG sliced from a trickplay tile sheet. |
 
 Sign-in flows for scripts. Emby: `POST /api/servers/auth/emby/password` with `{"url","username","password"}` returns `{"access_token","user_id","server_id"}`. Put those into the `auth` block of `POST /api/servers` with `method` `password`, or skip the call and use `{"method": "api_key", "api_key": "..."}`. Jellyfin password works the same way at `/api/servers/auth/jellyfin/password`. Jellyfin Quick Connect (an admin must turn it on): `initiate` with `{"url"}` returns `{"code","secret"}`. Show the code to the user. `poll` with `{"url","secret"}` returns `{"authenticated": false}` until approved, then `true`. `exchange` with `{"url","secret"}` returns `{"access_token","user_id",...}`. Save with `auth.method` `quick_connect`.
@@ -5384,8 +5446,9 @@ routes also the CSRF token from a browser).
 |--------|----------|-------------|
 | POST | `/api/inspector/status` | Preview and Intro & Credits state for search rows. |
 | POST | `/api/inspector/show` | A show's seasons and episodes, each with its Intro & Credits state. |
-| GET | `/api/inspector/file?path=...` | Where each server keeps one file's preview, its Plex loudness measurements, a job working on the file, other versions. |
+| GET | `/api/inspector/file?path=...` | Where each server keeps one file's preview, its Plex loudness measurements and voice activity, a job working on the file, other versions. |
 | GET | `/api/inspector/frames?path=...&start_ms=...&count=...&width=...` | Exact frames one second apart, read from the video. |
+| POST | `/api/inspector/delete-preview` | Delete the previews this app made for one file, on every server that has it. Body `{"path"}`. Returns `{"results": [{server_id, server_name, server_type, status, message}]}`, `status` being `deleted`, `none`, `left` (not provably this app's) or `failed`. `400` for a path that isn't a file inside a server library, `409` while a job has the file. |
 
 #### POST /api/inspector/status
 
@@ -5445,6 +5508,7 @@ the marker store), `in_library`, `known` (the marker store has it), `title` (fro
 | `versions` | `[{path, label, current}]` when the server keeps several versions of the item on this disk. |
 | `job` | The pending or running job for this file (`id`, `kind`, `status`, `name`, `percent`), or `null`. |
 | `loudness` | Per-server Plex audio measurements, read without starting analysis or changing metadata. See below. |
+| `voice` | One row per Plex server that has the file: whether Plex has voice activity for it. See below. |
 
 Each `previews` row has `server_id`, `server_name`, `server_type`, `kind` (`bif` or `trickplay`), `path` (Plex's bundle BIF,
 Emby's BIF next to the video, Jellyfin's sheet folder), `exists`, `note` (why there is no path, for example "Plex hasn't
@@ -5460,6 +5524,14 @@ readiness), `source`, `source_note`, `state`, `note` and `streams`. `state` is `
 Measurements are finite JSON numbers or `null`. Silence and very short tracks use the strings `"-inf"` and `"inf"`.
 
 `available` means Plex reports measurements. It doesn't prove Plex measured a replacement file of the same size at the same path. Plex's own values show even when loudness is off in this app.
+
+Each `voice` row has `server_id`, `server_name`, `server_type`, `enabled` (this file's library switch), `state` (`ok` or
+`unavailable`), `note` (why it is unavailable), `database_note` (why Plex's database couldn't be read) and `parts`. Each part
+has `item_id`, `part_id`, `part_file` (basename), `has_voice_activity`, `subtitles`
+(`[{stream_id, language, can_auto_sync}]`, external ones only) and `database`, or `null` when it couldn't be read. `database`
+holds `mark` and `mark_done` (Plex's record that detection ran), `blob_present` (the data is there), `track`
+(`{index, language, why}`, the audio track a job would read) and `written_by_app` (`{version}` when this app wrote the data,
+else `null`).
 
 `400` when `path` isn't an absolute path inside the media folder.
 
@@ -5500,7 +5572,7 @@ Examples: `/api/webhooks/radarr?delay=30`, `/api/webhooks/incoming?token=YOUR_TO
 | `/radarr`, `/sonarr`, `/sportarr`, `/custom`, `/plex` | Each new file resets the batch's deadline, using that request's delay. The latest request sets the timer. A batch can wait at most the greater of 600 seconds and the longest delay accepted into it, counted from its first file. Late arrivals can get less than the full delay. Arrivals after the limit open a new batch. Ignored duplicates don't reset the deadline. |
 | `/incoming`, `/server/{server_id}` | Each resolved file version keeps its own job and deadline. The wait starts when the job is created, after any server lookup needed to resolve the payload. Later arrivals don't reset other jobs' deadlines. Duplicate suppression still applies. |
 
-Pending webhook deadlines survive a restart. Processing still honors Pause all and worker availability. **Fire now** skips
+Pending webhook deadlines survive a restart while **Restart recovery** is on. Processing still honors Pause all and worker availability. **Start now** skips
 the remaining wait. Automatic retries use their own retry backoff, and **Reprocess** starts without the batching delay.
 The initial media server scan request on source-specific import routes is immediate. The delay controls job processing.
 
@@ -5535,7 +5607,7 @@ Receive a Radarr webhook.
 }
 ```
 
-**Response (202):** `{"success": true, "message": "Processing queued for 'Inception'"}`
+**Response (202):** `{"success": true, "message": "Job created for 'Inception'"}`
 
 **Test event:** `{"eventType": "Test"}` returns `200` `{"success": true, "message": "Radarr webhook configured successfully"}`.
 
@@ -5582,7 +5654,7 @@ Multiple files:
 | `title` | string | No | Display label for history and jobs. |
 | `eventType` | string | No | `"Test"` verifies connectivity. |
 
-**Response (202):** `{"success": true, "message": "Processing queued for 1 file"}`
+**Response (202):** `{"success": true, "message": "Job created for 1 file"}`
 
 **Test event:** `{"eventType": "Test"}` returns `200` `{"success": true, "message": "Custom webhook configured successfully"}`.
 
@@ -5610,6 +5682,9 @@ return `200` and are ignored. A synthetic `test.ping` event is recorded in the h
 ```
 
 When `Media[].Part[].file` is missing, the app fetches the item by `ratingKey` from Plex to get the file paths.
+
+When the app can tell which of your Plex servers sent the event, the job covers that server only. To cover every server
+that has the file, use [`/api/webhooks/incoming`](https://mediapreviewgenerator.dev/reference/#post-apiwebhooksincoming).
 
 Authentication is the same as the other webhook endpoints. Plex can only send a `?token=` query parameter, so the
 registered URL carries the webhook secret (or the access token when no secret is set).
@@ -5678,8 +5753,8 @@ To run a Recently added scan now, call `POST /api/schedules/{id}/run` on the sca
 
 Recent webhook events, newest first, at most 100. For an event with `status: "triggered"` (a batch that was processed), the
 response can include `job_id`, `path_count` and `files_preview` (up to 20 file names), so the UI can show which files were
-in the batch. The same lists are on the Dashboard job queue (expand a row such as "Sonarr: N files") and in the Activity
-Log on the Automation page (Triggers tab).
+in the batch. The same lists are on the Dashboard job queue (expand a row such as "Sonarr: N files") and on
+**Tools → Webhook activity**.
 
 ```json
 {
@@ -5743,8 +5818,7 @@ Events on `/jobs` (the payload is the object itself):
 | `job_deleted` | `{job_id}` |
 | `jobs_cleared` | `{count}` |
 | `worker_update` | `{workers: [...]}`, the worker status rows. |
-
-Send `subscribe` or `unsubscribe` with `{"job_id": "..."}` to join or leave a job's room.
+| `processing_paused_changed` | `{paused}`: Pause all or the pause schedule started or ended. |
 
 Example `job_progress` payload:
 
@@ -5784,7 +5858,7 @@ marked "No token needed".
 | Method | Endpoint | Description |
 |---|---|---|
 | GET | `/api/auth/status` | Session state and sign-in method, used by the UI on page load. No token needed. |
-| POST | `/api/auth/login` | Sign in with `{"token": "..."}` (cookie session, for browsers; needs the page's CSRF token). Returns `{"success": true}`, or `401` `{"success": false, "error": "Invalid token"}`. No token needed. |
+| POST | `/api/auth/login` | Sign in with `{"token": "..."}` (cookie session, for browsers; needs the page's CSRF token). Returns `{"success": true}`, or `401` `{"success": false, "error": "Invalid access token"}`. No token needed. |
 | POST | `/api/auth/logout` | End this browser's session. No token needed. |
 | POST | `/logout` | Sign this browser out (the nav's **Sign out**, with the page's CSRF token). `GET /logout` only shows a "Sign out?" page. |
 | POST | `/api/token/regenerate` | Replace the stored access token. Disabled when `WEB_AUTH_TOKEN` is set. |
@@ -5794,7 +5868,7 @@ marked "No token needed".
 
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/api/jobs/manual` | **Process a file or folder.** `{"file_paths": ["/a.mkv", "/tv/Show"], "force_regenerate": false, "priority": 2, "server_id": "..."}`. Folders are expanded to the video files inside. Bypasses library scanning. Paths must be inside `MEDIA_ROOT`. `201` with the job. |
+| POST | `/api/jobs/manual` | **Process a file or folder.** `{"file_paths": ["/a.mkv", "/tv/Show"], "force_regenerate": false, "priority": 2, "server_id": "..."}`. Optional `redo_older`: a list of `previews` and `chapter_thumbnails`, to redo only what an earlier version of this app made. Folders are expanded to the video files inside. Bypasses library scanning. Paths must be inside `MEDIA_ROOT`. `201` with the job. |
 | GET | `/api/media/search` | Backs the Process a file or folder search. `?q=` (at least 2 characters), optional `?server_id=` to scope to one server. Searches every enabled server and returns `{results: [{kind: "show"\|"movie"\|"episode", title, year, paths: [local container paths], child_count, servers: [{id, name, type}]}]}`. Shows resolve to their folders. The same item from several servers is merged into one row (union of paths and servers). |
 | POST | `/api/jobs/{id}/reprocess` | Run a finished job again with the same config: `201` with the new job (an Intro & Credits job keeps its schedule). `409` while it is pending or running. A Check servers job is queued like `POST /api/markers/reconcile` and answers the same way (`202` `{"job_id", "already_queued"}`). **Re-run job** turns Pause all off. The pause schedule still applies. |
 | POST | `/api/jobs/{id}/fire-webhook-now` | Skip the initial wait on a pending webhook job (source-specific batches and `/incoming` and `/server/{server_id}` jobs). `202` when dispatched, `404` when no pending webhook timer exists for the job. |
@@ -5817,9 +5891,20 @@ The Library Health page (`/library-health`) uses these routes.
 | GET | `/api/library-health` | Cached check results for every server, plus the running check, `last_error`, `next_nightly_at`, `nightly_enabled`, `servers_configured` and `path_job_limit`. |
 | POST | `/api/library-health/check` | Start a check of every server. `202` with `{"started", "progress"}`. `started` is `false` when a check is already running. |
 | POST | `/api/library-health/cancel` | Ask the running check to stop. Returns `{"cancelled": bool}`. |
-| GET | `/api/library-health/files` | One page of a library's to-do files for a feature. Query: `server_id` and `library_id` (required), `feature` (`previews`, `chapters`, `loudness`, `intro` or `credits`), `q` (up to 200 characters), `offset` (0 or more), `limit` (default 100, 1-500), `not_showing` (`1` or `0`). Returns `{"total", "files": [{"path", "title"}]}`. `400` for an invalid parameter. |
+| GET | `/api/library-health/files` | One page of a library's to-do files for a feature. Query: `server_id` and `library_id` (required), `feature` (`previews`, `chapters`, `loudness`, `voice`, `intro` or `credits`), `q` (up to 200 characters), `offset` (0 or more), `limit` (default 100, 1-500), `not_showing` (`1` or `0`). Returns `{"total", "files": [{"path", "title"}]}`. `400` for an invalid parameter. |
 | POST | `/api/library-health/plex-reread` | Ask Plex to re-read the items whose previews exist but aren't showing. Body `{"server_id": "..."}`. `202` with `{"started": true, "progress"}`. `400` without `server_id`. |
 | POST | `/api/library-health/chapters-job` | Start preview jobs for the chapter thumbnails a library still needs. Body `{"server_id", "library_id"}`. Existing previews are skipped. `202` with `{"started": true, "files": n}`. `400` when nothing is left to do or chapter thumbnails are off for the server. `404` for an unknown server. |
+
+### Older results
+
+What an upgrade can redo ([After an upgrade, will files be redone?](https://mediapreviewgenerator.dev/faq/#after-an-upgrade-will-files-be-redone)).
+`{feature}` is `previews`, `chapter_thumbnails`, `intro_credits`, `loudness` or `voice`.
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/results-versions` | `{"features": [{key, label, count, since, line, offer, show, enabled}]}`. |
+| POST | `/api/results-versions/{feature}/redo` | Redo only the older results, or return the job already doing it. `202` with `{"job_ids"}`. `400` when the feature is off on every server, `404` for an unknown feature. |
+| POST | `/api/results-versions/{feature}/keep` | Keep the older results. `{"ok": true}`. `404` for an unknown feature. |
 
 ### Pause schedule
 
@@ -5831,9 +5916,9 @@ The Library Health page (`/library-health`) uses these routes.
 
 | Method | Endpoint | Description |
 |---|---|---|
-| PUT | `/api/settings/log-level` | Change the log level while running: `{"level": "DEBUG"\|"INFO"\|...}`. |
+| PUT | `/api/settings/log-level` | Change the log level while running: `{"log_level": "DEBUG"\|"INFO"\|...}`. |
 | POST | `/api/settings/validate-local-path` | Check a mount or volume path before saving (exists and readable). |
-| POST | `/api/settings/validate-plex-config-folder` | Check a Plex config folder (looks for `Cache/Media/Metadata`). Body `{"path": "..."}`. |
+| POST | `/api/settings/validate-plex-config-folder` | Check a Plex config folder (looks for `Media/localhost`). Body `{"path": "..."}`. |
 | POST | `/api/settings/validate-jellyfin-config-folder` | Check a Jellyfin config folder. Body `{"path": "..."}`. |
 | GET | `/api/settings/backups` | List the backups of each config file (`settings.json`, `schedules.json`, `webhook_history.json`, `setup_state.json`), and whether a restored Intro & Credits database waits for a restart (`markers_restore_pending`). |
 | POST | `/api/settings/backups/restore` | Restore a backup of one config file. Body `{"file": "settings.json", "backup": "<filename from the list>"}`. Without `backup` the newest is restored. The current file is backed up first. A backup that can't be read, or one a newer version saved, is refused with `409` and nothing changes. |
@@ -5874,19 +5959,19 @@ The Library Health page (`/library-health`) uses these routes.
 | Method | Endpoint | Description |
 |---|---|---|
 | GET | `/api/system/timezone` | Container timezone and its source (the `TZ` variable or `/etc/localtime`). |
-| GET | `/api/system/media-servers` | Health of every server: connection and library counts. |
-| GET | `/api/system/vulkan` | Vulkan probe result: device, driver version, ICD files loaded. |
+| GET | `/api/system/media-servers` | Connection state of every server: `{servers, cached, ttl}`. Each server has `id`, `name`, `type`, `enabled`, `url`, `status` and, when known, `error` or `server_id`. |
+| GET | `/api/system/vulkan` | Vulkan check: `device`, plus `warning` (HTML) when Dolby Vision Profile 5 previews will come out with wrong colors. |
 | GET | `/api/system/vulkan/debug` | Plain-text diagnostic bundle to attach to GitHub issues (Dolby Vision Profile 5 troubleshooting). |
 | GET | `/api/system/config-health` | Whether the config folder is writable, plus advisories and unhealthy media mounts (used by the Dashboard banner). |
 | POST | `/api/system/config-health/dismiss` | Dismiss one non-fatal config-health advisory for good. |
 | POST | `/api/system/rescan-gpus` | Probe all GPUs again (refreshes the `gpu_config` candidate list). Returns `gpus` and `gpu_check_unfinished`. |
-| GET | `/api/system/version` | App version, commit SHA and build date. |
+| GET | `/api/system/version` | `current_version`, `latest_version` (`null` when GitHub can't be reached), `update_available` and `install_type`. |
 | GET | `/api/system/browse` | Folder picker: lists sub-folders of `?path=` (default `/`). `?include_files=1` also returns video files (each entry has `is_dir`). `?show_hidden=1` includes dot entries. System folders (`/proc`, `/sys`, and so on) are denied. |
 | GET | `/api/system/notifications` | The notification list (health checks, deprecations, warnings). |
 | POST | `/api/system/notifications/{id}/dismiss` | Dismiss until the next restart. `400` for an id the app doesn't show. |
 | POST | `/api/system/notifications/{id}/dismiss-permanent` | Dismiss for good (stored in settings). `400` for an unknown id, and for `media_mount_unhealthy` (a media folder that looks empty or unmounted) and `gpu_keeps_failing_<device>` (a GPU whose last 5 files ran on the CPU), which can only be dismissed until the next restart. A dismissed **Settings migrated** notice comes back after the next upgrade that changes the settings format. |
 | POST | `/api/system/notifications/reset-dismissed` | Clear all permanent dismissals. |
-| GET | `/api/system/whats-new` | Release notes viewer payload: the version and the changes since the last one you saw. |
+| GET | `/api/system/whats-new` | Release notes since the version you last saw: `{has_new, entries}`. |
 | POST | `/api/system/whats-new/dismiss` | Mark the current version's notes as seen. |
 | GET | `/api/logs/history` | Saved log history: `?limit=` (default 500, max 2000), `?level=` (minimum level) and `?before=` (an ISO-8601 timestamp, to page back). |
 
@@ -5902,6 +5987,7 @@ Only these endpoints are limited, per client address:
 | `POST /api/auth/login` | 10 per minute |
 | `POST /api/inspector/status`, `GET /api/inspector/frames` | 120 per minute |
 | `POST /api/inspector/show` | 60 per minute |
+| `POST /api/inspector/delete-preview` | 30 per minute |
 | `GET /api/media/search` | 20 per minute |
 | `GET /api/bif/search`, `GET /api/bif/servers/{id}/search` | 10 per minute |
 
@@ -5944,7 +6030,7 @@ Not with Plex itself. This app does it with FFmpeg on an NVIDIA, Intel or AMD GP
 
 ### How do I make Jellyfin trickplay generation faster?
 
-Start with Jellyfin's own settings: hardware decoding, key-frame-only extraction and more FFmpeg threads. If it still falls behind, this app can make the tiles on a GPU, including one in another machine. [More: Faster Jellyfin trickplay](https://mediapreviewgenerator.dev/jellyfin-trickplay-gpu/)
+Start with Jellyfin's own settings: hardware decoding, key-frame-only extraction and more FFmpeg threads. If it still falls behind, this app can make the previews on a GPU, including one in another machine. [More: Faster Jellyfin trickplay](https://mediapreviewgenerator.dev/jellyfin-trickplay-gpu/)
 
 ### Does Emby's thumbnail extraction use the GPU?
 
@@ -5972,7 +6058,7 @@ Turn off each server's own preview generation. In Plex, set **Generate video pre
 
 ### Does it run on Windows or Unraid?
 
-Yes, in Docker. There is an Unraid Community Applications template. On Windows (Docker Desktop with WSL2) only NVIDIA GPUs are used. Intel and AMD GPUs there, and everything on macOS, run on the CPU. A Plex installed on Windows or on a Mac with Apple silicon needs a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside it for Intro & Credits. See [Windows](https://mediapreviewgenerator.dev/getting-started/#windows) and [Unraid](https://mediapreviewgenerator.dev/getting-started/#unraid).
+Yes, in Docker. There is an Unraid Community Applications template. On Windows (Docker Desktop with WSL2) only NVIDIA GPUs are used. Intel and AMD GPUs there run on the CPU, and so does Docker on macOS. A [worker node](https://mediapreviewgenerator.dev/remote-nodes/) installed natively on a Mac with Apple silicon uses its GPU. A Plex installed on Windows or on a Mac with Apple silicon needs a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside it for Intro & Credits. See [Windows](https://mediapreviewgenerator.dev/getting-started/#windows) and [Unraid](https://mediapreviewgenerator.dev/getting-started/#unraid).
 
 ### Can it make Plex's Auto-Sync Subtitles work on every file?
 
@@ -5980,7 +6066,7 @@ Yes, for Plex, if you turn on voice activity. Auto-Sync Subtitles is a Plex Pass
 
 ### Does it make chapter thumbnails too?
 
-Yes, optionally, for Plex Media Server **1.43.4 or newer**. It is off by default and uses the CPU, not the GPU. It needs one media version and one part per item. See [Plex chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails).
+Yes, optionally, for Plex Media Server **1.43.4 or newer**. It is off by default and uses the CPU, not the GPU. A version split into several files is skipped. See [Plex chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails).
 
 ### Do I need a GPU to use Media Preview Generator?
 
@@ -6012,7 +6098,7 @@ Yes, on Plex, Emby and Jellyfin, once you turn it on for each server. What each 
 
 - **Plex**: Plex Pass on the server, and for viewers (or their Plex Home). The app runs on the same machine as Plex, or a Plex database node runs there for it.
 - **Jellyfin** 10.11 or 12.0: the Media Preview Bridge plugin.
-- **Emby** 4.9 or 4.10: the Media Preview Bridge for Emby plugin. Skip Intro also needs Emby Premiere. Skip Credits doesn't.
+- **Emby** 4.9, 4.10 or 4.11: the Media Preview Bridge for Emby plugin. Skip Intro also needs Emby Premiere. Skip Credits doesn't.
 
 [More: Skip Intro and Skip Credits](https://mediapreviewgenerator.dev/skip-intro-credits/)
 

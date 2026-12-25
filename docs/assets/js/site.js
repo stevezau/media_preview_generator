@@ -163,46 +163,20 @@
     }
   }
 
-  /* -------------------------------------------------------------- reveal */
-
-  /* Progressive enhancement, same rule as everything else in this file: .reveal
-     sections are visible by default in CSS. This block is the only thing that
-     can hide one, and it only hides after proving it can also un-hide — so a
-     thrown error, a blocked script or a browser with no IntersectionObserver
-     leaves every section at its visible default rather than stuck invisible. */
-  var reduceMotion =
-    window.matchMedia &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  var reveals = document.querySelectorAll(".reveal");
-  if (reveals.length && !reduceMotion && "IntersectionObserver" in window) {
-    root.classList.add("js-reveal-ready");
-    var revealObserver = new IntersectionObserver(
-      function (entries, obs) {
-        entries.forEach(function (entry) {
-          if (entry.isIntersecting) {
-            entry.target.classList.add("is-visible");
-            obs.unobserve(entry.target); /* one-shot: not on every re-entry */
-          }
-        });
-      },
-      { threshold: 0.15, rootMargin: "0px 0px -10% 0px" },
-    );
-    reveals.forEach(function (el) {
-      revealObserver.observe(el);
-    });
-  }
-
   /* ---------------------------------------------------------------- tour */
 
   /* The landing page's guided tour. CSS already lays the steps and pictures out
      two readable ways on its own; this block adds the third, where the pictures
      collapse into one pinned frame that changes as you scroll.
 
-     Same contract as .reveal above: .js-tour-ready is the ONLY thing that lets
-     CSS hide a panel, and it is added after the observer exists and the first
-     panel is already marked active. A thrown error, a blocked script or an old
+     .js-tour-ready is the ONLY thing that lets CSS hide a panel, and it is
+     added after the observer exists and the first panel is already marked
+     active. A thrown error, a blocked script or an old
      browser therefore leaves every step and every picture on the page rather
-     than stranding six of them at nothing-opacity. */
+     than hiding all but one. */
+  var reduceMotion =
+    window.matchMedia &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   var tour = document.querySelector(".tour");
   var tourSteps = tour ? tour.querySelectorAll(".tour-step") : [];
   var tourPanels = tour ? tour.querySelectorAll(".tour-panel") : [];
@@ -237,8 +211,8 @@
       tourObserver.observe(step);
     });
 
-    /* Last, not first: this is the line that lets CSS hide four of the five
-       pictures, so nothing above it may be able to throw after it has run. */
+    /* Last, not first: this is the line that lets CSS hide every picture
+       but the active one, so nothing above it may be able to throw after it has run. */
     root.classList.add("js-tour-ready");
 
     /* The rail fills to wherever the middle of the viewport has reached in the
@@ -344,6 +318,7 @@
   var results = document.getElementById("search-results");
   var status = document.getElementById("search-status");
   var index = null;
+  var indexRequest = null;
   var activeIdx = -1;
   var searchOpener = null;
 
@@ -354,20 +329,25 @@
     results &&
     typeof dialog.showModal === "function"
   ) {
+    /* Resolves to whether the index is loaded. A failed download isn't kept, so the next
+       search tries again; calls made while one is running share it. */
     var loadIndex = function () {
-      if (index !== null) return Promise.resolve(index);
-      return fetch(document.body.dataset.searchIndex || "search.json")
-        .then(function (r) {
-          return r.json();
-        })
-        .then(function (data) {
-          index = data;
-          return index;
-        })
-        .catch(function () {
-          index = [];
-          return index;
-        });
+      if (index !== null) return Promise.resolve(true);
+      if (indexRequest === null)
+        indexRequest = fetch(document.body.dataset.searchIndex || "search.json")
+          .then(function (r) {
+            if (!r.ok) throw new Error("HTTP " + r.status);
+            return r.json();
+          })
+          .then(function (data) {
+            index = data;
+            return true;
+          })
+          .catch(function () {
+            indexRequest = null;
+            return false;
+          });
+      return indexRequest;
     };
 
     var openSearch = function () {
@@ -415,24 +395,29 @@
       });
     };
 
-    var render = function (matches, query) {
+    var clearResults = function () {
       results.innerHTML = "";
       activeIdx = -1;
       input.removeAttribute("aria-activedescendant");
+    };
+
+    /* One sentence in place of results, for the eye and for a screen reader. */
+    var showMessage = function (text) {
+      clearResults();
+      results.innerHTML = '<li class="search-empty">' + escapeHtml(text) + "</li>";
+      if (status) status.textContent = text;
+    };
+
+    var render = function (matches, query) {
       if (!query) {
-        results.innerHTML =
-          '<li class="search-empty">Type to search the documentation.</li>';
-        if (status) status.textContent = "Type to search the documentation.";
+        showMessage("Type to search the documentation.");
         return;
       }
       if (!matches.length) {
-        results.innerHTML =
-          '<li class="search-empty">No matches for “' +
-          escapeHtml(query) +
-          "”.</li>";
-        if (status) status.textContent = "No results for " + query + ".";
+        showMessage("No matches for “" + query + "”.");
         return;
       }
+      clearResults();
       if (status) status.textContent = matches.length + (matches.length === 1 ? " result" : " results");
       matches.forEach(function (m, i) {
         var li = document.createElement("li");
@@ -453,8 +438,9 @@
       });
     };
 
-    /* Deliberately simple: every term must appear somewhere in the page. With
-       six pages, ranking cleverness buys nothing a substring match doesn't. */
+    /* Deliberately simple: every term must appear somewhere in the page or section.
+       The index is small enough that ranking cleverness buys nothing a substring
+       match doesn't. */
     var search = function (query) {
       var terms = query.toLowerCase().split(/\s+/).filter(Boolean);
       if (!terms.length || !index) return [];
@@ -514,8 +500,9 @@
 
     var run = function () {
       var query = input.value.trim();
-      loadIndex().then(function () {
-        render(search(query), query);
+      loadIndex().then(function (loaded) {
+        if (query && !loaded) showMessage("Couldn't load search. Check your connection and try again.");
+        else render(search(query), query);
       });
     };
 

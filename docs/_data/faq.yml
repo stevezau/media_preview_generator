@@ -15,7 +15,7 @@
 - q: How do I make Jellyfin trickplay generation faster?
   a: >-
     Start with Jellyfin's own settings: hardware decoding, key-frame-only extraction, and more FFmpeg
-    threads than the default of 1. If it still falls behind, this app can make the trickplay tiles on
+    threads than the default of 1. If it still falls behind, this app can make the trickplay images on
     a GPU, on another machine if you like, and tell Jellyfin about them. [More](/jellyfin-trickplay-gpu/)
 - q: Does Emby's thumbnail extraction use the GPU?
   a: >-
@@ -40,7 +40,8 @@
 - q: Does it run on Windows or Unraid?
   a: >-
     Yes, in Docker. There is an Unraid Community Applications template. On Windows (Docker Desktop with
-    WSL2) only NVIDIA GPUs are used; Intel and AMD GPUs there, and everything on macOS, run on the CPU.
+    WSL2) only NVIDIA GPUs are used. Intel and AMD GPUs there run on the CPU, and so does Docker on macOS.
+    A [worker node](/remote-nodes/) installed natively on a Mac with Apple silicon uses its GPU.
     A Plex installed on Windows or on a Mac with Apple silicon needs a [Plex database node](/remote-nodes/)
     beside it for Intro & Credits.
     [More](/getting-started/#windows)

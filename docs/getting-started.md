@@ -90,10 +90,10 @@ Which servers need the media mounted `:rw`:
 
 - **Plex:** no. Previews go into `/plex`.
 - **Emby:** yes. The preview file is written next to each video (for example `<video>-320-10.bif`).
-- **Jellyfin, default layout:** yes. Tiles are written next to each video (`<video>.trickplay/`).
-- **Jellyfin, off-media mode:** no. Tiles go into Jellyfin's config folder instead, which needs the Media Preview Bridge plugin and Jellyfin's config folder mounted read-write here. See [off-media mode](guides/previews-readiness.md#jellyfin-config-folder).
+- **Jellyfin, default layout:** yes. Previews are written next to each video (`<video>.trickplay/`).
+- **Jellyfin, off-media mode:** no. Previews go into Jellyfin's config folder instead, which needs the Media Preview Bridge plugin and Jellyfin's config folder mounted read-write here. See [off-media mode](guides/previews-readiness.md#jellyfin-config-folder).
 
-With a `:ro` media mount, Emby and default-layout Jellyfin can't save anything. Each file fails for that server with "Could not write preview file: … Read-only file system" in the job's per-server result and in the logs. These files are not retried, so fix the mount and run the job again with **Regenerate all**. Other servers that have the same file are not affected. No setup check warns about this in advance. A Jellyfin-only or Emby-only setup doesn't need `/plex`.
+With a `:ro` media mount, Emby and default-layout Jellyfin can't save anything. Each file fails for that server with "Could not write preview file: … Read-only file system" in the job's per-server result and in the logs. These files are not retried, so fix the mount and run the job again with **Missing only**. Other servers that have the same file are not affected. No setup check warns about this in advance. A Jellyfin-only or Emby-only setup doesn't need `/plex`.
 
 ---
 
@@ -151,13 +151,13 @@ Add more servers at any time with **Servers → Add server**. To go through the 
 
 ## Recommended media-server settings
 
-Each server reads previews in its own format: Plex a BIF bundle in its config folder, Emby a BIF file next to the video, and Jellyfin trickplay tiles. The app writes the right one for each.
+Each server reads previews in its own format: Plex a BIF bundle in its config folder, Emby a BIF file next to the video, and Jellyfin trickplay images. The app writes the right one for each.
 
 Turn off each server's own preview generation, so it doesn't repeat the work on its CPU:
 
 - **Plex:** **Settings → Library → Generate video preview thumbnails → Never**.
 - **Emby:** turn off its scan-time thumbnail extraction and chapter-image extraction on each library. The **Setup Health** tab recommends this and turns them off when you click **Disable**. The app never changes them on its own.
-- **Jellyfin:** keep **Trickplay image extraction** on for each library. Jellyfin reads this app's tiles only when it is on. For **Extract trickplay images during library scan**, turn it off if the Media Preview Bridge plugin is installed. Without the plugin, keep it on. Otherwise new previews wait for Jellyfin's daily trickplay task (3 AM by default).
+- **Jellyfin:** keep **Enable trickplay image extraction** on for each library. Jellyfin reads this app's previews only when it is on. For **Extract trickplay images during the library scan**, turn it off if the Media Preview Bridge plugin is installed. Without the plugin, keep it on. Otherwise new previews wait for Jellyfin's daily trickplay task (3 AM by default).
 
 The **Setup Health** tab (**Servers → Edit**) checks all of these and can change them for you. See [Setup Health](guides/previews-readiness.md).
 
@@ -201,7 +201,7 @@ To use a GPU in another machine, add it as a [worker node](remote-nodes.md). To 
 | **Intel** | Linux | VAAPI/QuickSync | Device passthrough |
 | **NVIDIA** | Windows | CUDA/NVENC | Docker Desktop (WSL2 backend) and `--gpus all` |
 | **AMD/Intel** | Windows | None | CPU only |
-| **Apple Silicon / Intel** | macOS | None | CPU only |
+| **Apple Silicon / Intel** | macOS | None in Docker | CPU only. A Mac with Apple silicon can use its GPU as a native [worker node](remote-nodes.md) |
 
 ### Intel iGPU (QuickSync)
 
@@ -247,7 +247,7 @@ Add these to the Step 1 command:
   -e NVIDIA_DRIVER_CAPABILITIES=all \
 ```
 
-Use `all` for `NVIDIA_DRIVER_CAPABILITIES`. It gives the container NVIDIA's Vulkan driver, which Dolby Vision Profile 5 falls back on. See [HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md#nvidia-and-dolby-vision-profile-5).
+Use `all` for `NVIDIA_DRIVER_CAPABILITIES`. NVIDIA's default leaves out video decoding, and the Vulkan driver that Dolby Vision Profile 5 falls back on. See [HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md#nvidia-and-dolby-vision-profile-5).
 
 Use `--gpus all` or the NVIDIA runtime (`runtime: nvidia` in Compose). Passing `/dev/nvidia*` as devices gives the container the GPU but not the driver, so the GPU isn't detected and the log warns that the NVIDIA driver isn't in the container.
 
@@ -259,6 +259,9 @@ In Docker Compose:
 services:
   media-preview-generator:
     image: stevezzau/media_preview_generator:latest
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=all
     deploy:
       resources:
         reservations:
@@ -290,19 +293,19 @@ Then use the Step 1 command with `--gpus all`, as in [NVIDIA GPU](#nvidia-gpu). 
 
 **AMD and Intel** GPUs are not used under Docker on Windows, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run a [worker node](remote-nodes.md) on a Linux machine with the GPU.
 
-**Plex installed on Windows (not in Docker):** previews work as they are. For Intro & Credits, chapter thumbnails, loudness and the full Library Health counts, which read Plex's database that Docker Desktop can't open safely from a Windows folder, run a [Plex database node for Windows](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) beside Plex and add it as `http://host.docker.internal:9494`. See [Plex database node](remote-nodes.md#set-up-a-plex-database-node).
+**Plex installed on Windows (not in Docker):** previews work as they are. For Intro & Credits, chapter thumbnails, loudness, voice activity and the full Library Health counts, which read Plex's database that Docker Desktop can't open safely from a Windows folder, run a [Plex database node for Windows](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) beside Plex and add it as `http://host.docker.internal:9494`. See [Plex database node](remote-nodes.md#set-up-a-plex-database-node).
 
 ### macOS
 
-Docker Desktop on macOS can't use the GPU, on Apple Silicon or Intel, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run the container on a Linux host to use a GPU. Apple Silicon Macs run the native ARM64 image, which is faster than an emulated x86 image.
+Docker Desktop on macOS can't use the GPU, on Apple Silicon or Intel, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run the container on a Linux host to use a GPU. To use the GPU of a Mac with Apple silicon, install a [worker node](remote-nodes.md) on it natively. Apple Silicon Macs run the native ARM64 image, which is faster than an emulated x86 image.
 
-**Plex installed on the Mac (not in Docker):** previews work as they are. For Intro & Credits, chapter thumbnails, loudness and the full Library Health counts, which read Plex's database that Docker Desktop can't open safely from a Mac folder, run a [Plex database node for macOS](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md) beside Plex and add it as `http://host.docker.internal:9494`. It needs a Mac with Apple silicon. See [Plex database node](remote-nodes.md#set-up-a-plex-database-node).
+**Plex installed on the Mac (not in Docker):** previews work as they are. For Intro & Credits, chapter thumbnails, loudness, voice activity and the full Library Health counts, which read Plex's database that Docker Desktop can't open safely from a Mac folder, run a [Plex database node for macOS](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md) beside Plex and add it as `http://host.docker.internal:9494`. It needs a Mac with Apple silicon. See [Plex database node](remote-nodes.md#set-up-a-plex-database-node).
 
 ### Worker configuration
 
 A **worker** is one slot that processes one file at a time. More workers process more files at once and load the CPU or GPU more.
 
-Set up workers in **worker groups** under **Settings → Workers**. Each group has a name, when it is available (always, or on a weekly schedule) and its devices. Each device is the CPU or a GPU, with a worker count from 1 to 64 and the job types it runs (previews, Intro & Credits, and loudness on the CPU only). For CPU-only, use CPU devices only.
+Set up workers in **worker groups** under **Settings → Workers**. Each group has a name, when it is available (always, or on a weekly schedule) and its devices. Each device is the CPU or a GPU, with a worker count from 1 to 64 and the job types it runs (previews and Intro & Credits, and on the CPU also loudness and voice activity). For CPU-only, use CPU devices only.
 
 **Settings → Processing options → GPU device tuning** sets **FFmpeg threads per worker** for each GPU: how many CPU threads each GPU worker may use. The default is 2, and 0 means no cap.
 
@@ -396,7 +399,7 @@ Where is the media server?
 
 This applies to Plex (port 32400), Emby (port 8096) and Jellyfin (port 8096). With several servers, make sure the container can reach each one. The Servers page shows a red status dot on any server card the app can't reach.
 
-If Plex runs on another machine and you want Intro & Credits, chapter thumbnails or loudness, run a [Plex database node](remote-nodes.md) beside it.
+If Plex runs on another machine and you want Intro & Credits, chapter thumbnails, loudness or voice activity, run a [Plex database node](remote-nodes.md) beside it.
 
 ---
 
@@ -418,7 +421,7 @@ docker rm media-preview-generator
 # Re-run your docker run command
 ```
 
-`/config/settings.json` is kept, so server connections, worker groups and schedules come back when you re-run the container.
+The `/config` folder is kept, so server connections, worker groups and schedules come back when you re-run the container.
 
 ### Image tags
 

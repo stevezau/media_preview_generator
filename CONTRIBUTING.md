@@ -103,7 +103,6 @@ test: Add tests for SettingsManager
 pytest                                          # Unit tests (skips gpu, e2e, integration and tooling)
 pytest --cov=media_preview_generator             # With coverage
 pytest tests/test_config.py -v                  # Specific file
-pytest -m "not gpu"                             # Skip GPU tests
 pytest -m tooling --no-cov                      # Repo tooling and docs tests (skipped by default)
 pytest tests/ --ignore=tests/e2e -x             # Quick tests only
 ```
@@ -194,7 +193,7 @@ The GitHub Actions workflows live in `.github/workflows/`:
 | `ci.yml` | Lint (ruff, actionlint), unit and e2e tests, integration tests, Docker image build/push for `dev` and tags | Change `DOCKER_IMAGE` (top of the file) to your Docker Hub namespace |
 | `docker-pr.yml` | Builds per-PR Docker previews on GHCR (needs the `build-docker` label) | Nothing to change |
 | `docker-pr-cleanup.yml` | Removes PR-preview images when PRs close | Nothing to change |
-| `docs.yml`, `docs-check.yml` | Build and publish the Jekyll docs site; check docs-only PRs | Nothing to change |
+| `docs.yml`, `docs-check.yml` | Build and publish the Jekyll docs site; run the docs tests on docs-only pushes to `dev` | Nothing to change |
 | `emby-plugin.yml`, `jellyfin-plugin.yml`, `plugins-ci.yml` | Build and release the Emby and Jellyfin plugins | Nothing to change |
 | `marker-agent.yml` | Builds and publishes the Plex database node image to GHCR, and attaches the Windows and macOS node downloads to the release, on `marker-agent-v*` tags | Nothing to change |
 | `windows-node.yml`, `macos-node.yml`, `macos-worker-node.yml` | Test the Windows and macOS nodes on pull requests that touch them | Nothing to change |
@@ -208,7 +207,7 @@ Repository secrets (**Settings → Secrets and variables → Actions**):
 | `DOCKER_USERNAME` / `DOCKER_PASSWORD` | `ci.yml` | Push the app image to Docker Hub |
 | `DOCKERHUB_TOKEN` | `ci.yml` (tag pushes) | Sync `DOCKERHUB_README.md` to the Docker Hub description |
 | `CODECOV_TOKEN` | `ci.yml` | Upload test coverage to Codecov (drives the README coverage badge) |
-| `PLEX_CLAIM_TOKEN` | `ci.yml` | Optional: claims the Plex container used by the real-vendor tests (those tests skip without it) |
+| `PLEX_CLAIM_TOKEN` | `ci.yml` | Optional: claims the Plex container used by the real-server tests, for Plex Pass features. The tests run without it |
 | `CLAUDE_CODE_OAUTH_TOKEN` | `ai-review.yml`, `claude.yml`, `triage.yml` | Run the AI reviews and the issue bot |
 | `TRIAGE_APP_PRIVATE_KEY` | `triage.yml`, `stale.yml` | The GitHub App that labels and closes issues |
 
@@ -248,7 +247,7 @@ Using an AI tool? Read [AI_POLICY.md](AI_POLICY.md) first.
 
 ## Releases
 
-The maintainer cuts releases from `dev`: `main` is fast-forwarded to `dev`, then a GitHub release is published. Its tag is the bare version (`5.2.3`, no `v`), and `setuptools-scm` reads the package version from it. GitHub Actions builds and pushes the Docker image from the tag. The release notes follow the "Release notes" rules in `.claude/rules/writing.md` and appear in the app's "What's new" popup.
+The maintainer merges a release pull request from `dev` into `main`, then publishes a GitHub release (steps: [.agents/skills/release/SKILL.md](.agents/skills/release/SKILL.md)). Its tag is the bare version (`5.2.3`, no `v`), and `setuptools-scm` reads the package version from it. GitHub Actions builds and pushes the Docker image from the tag. The release notes follow the "Release notes" rules in `.claude/rules/writing.md` and appear in the app's "What's new" popup.
 
 The plugins and the Plex database node have their own tags, so an app release never includes them:
 
