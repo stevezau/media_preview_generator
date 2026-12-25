@@ -94,6 +94,7 @@ from .decide import (
     file_clock_may_matter,
     fit_to_readable_end,
     heard_after_a_scene,
+    is_online,
     is_short_opening,
     keep_published,
     kept_before_rule_change,
@@ -1676,7 +1677,7 @@ def _decide_over_other_listings(
     order = _decision_order(ctx.settings)
     enabled = [c for c in evidence if c.source.value in order]
     duration_ms = rec.duration_ms or 0
-    online = [c for c in enabled if c.type is MarkerType.INTRO and c.source in ONLINE_SOURCES]
+    online = [c for c in enabled if c.type is MarkerType.INTRO and is_online(c)]
     if not online:
         return None  # nothing to leave out: the answers here already left the intro undecided
     on_a_server = _heard_where_a_server_has_it(enabled, duration_ms)
@@ -1687,7 +1688,7 @@ def _decide_over_other_listings(
         for c in enabled
     ):
         return None
-    heard = [c for c in enabled if c.type is not MarkerType.INTRO or c.source not in ONLINE_SOURCES]
+    heard = [c for c in enabled if c.type is not MarkerType.INTRO or not is_online(c)]
     decisions = _decide_by(ctx, rec, types, heard, intro_chapter_limit)
     intro = decisions[MarkerType.INTRO]
     if intro.status is not DecisionStatus.DECIDED:
@@ -1732,9 +1733,11 @@ def _decide_by_other_episodes(
     others = [c for c in evidence if c.source.value in enabled and c.source not in SEASON_AUDIO_SOURCES]
     duration_ms = rec.duration_ms or 0
     heard = _heard_where_a_server_has_it((c for c in evidence if c.source.value in enabled), duration_ms)
-    listed = {c.source for c in others if c.type is MarkerType.INTRO}
+    listings = [c for c in others if c.type is MarkerType.INTRO]
     without_listing = [c for c in others if c.type is not MarkerType.INTRO]
-    alone = len(listed) == 1 and listed <= ONLINE_SOURCES
+    # An importer plugin's copy is one answer with the database it imports.
+    answering = {c.copied_from if c.source is Source.SERVER_MARKERS_IMPORTED else c.source.value for c in listings}
+    alone = len(answering) == 1 and all(is_online(c) for c in listings)
     over_a_listing = (others, without_listing) if alone else (others,)
     for told_by, tell, against, from_their_intros in (
         (LISTED_TITLES_REASON, lambda: listed_titles(ctx, rec, others), (others,), False),

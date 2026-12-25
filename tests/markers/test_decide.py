@@ -1912,6 +1912,11 @@ class TestShortOpeningAtTheFileStart:
         assert d.markers == (Marker(T.INTRO, 0, 16_500, ("season_audio",)),)
         assert d.reason.startswith(SEASON_CONFIRMED_REASON)
 
+    def test_an_importers_copy_of_a_listing_that_runs_on_doesnt_outweigh_the_season(self):
+        copy = replace(intro(S.SERVER_MARKERS_IMPORTED, 0, 30_200, "jf-1"), copied_from="introdb")
+        d = self._decide(intro(S.SEASON_AUDIO, 0, 16_500), copy, season_ends=((17_200,),) * 2)
+        assert d.markers == (Marker(T.INTRO, 0, 16_500, ("season_audio",)),)
+
     @pytest.mark.parametrize(
         ("cands", "season_ends"),
         [
@@ -2812,7 +2817,7 @@ def _ref_short_opening(cands, x):
         counting = [
             c
             for c in counting
-            if c.source not in (S.INTRODB, S.THEINTRODB)
+            if not _ref_timed_on_any_release(c)
             or (_ref_end(c, x.duration_ms) <= last + 5_000 if c.start_ms < 2_000 else not from_inside(c))
         ]
     d = _ref_decide_sane(T.INTRO, of_type, counting, x)

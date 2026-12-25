@@ -714,7 +714,7 @@ def _decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Typ
     pool = _without_another_releases_intro([*sane, *(c for c in found if all(c is not s for s in sane))], ctx)
     if why and all(is_short_opening(c, ctx.duration_ms) for c in confirmed):
         ends_ms = max(resolve_end_ms(c, ctx.duration_ms) for c in confirmed)
-        listed = [c for c in openings(pool, ctx.duration_ms) if c.source in _TIMED_ON_ANY_RELEASE]
+        listed = [c for c in openings(pool, ctx.duration_ms) if timed_on_any_release(c)]
         longer = [c for c in listed if resolve_end_ms(c, ctx.duration_ms) > ends_ms + INTRO_END_TOLERANCE_MS]
         from_inside = [
             c
@@ -1669,10 +1669,10 @@ def _audio_should_check_chapter(chapter: Marker, others: list[Candidate], ctx: D
     ends = [(c, resolve_end_ms(c, ctx.duration_ms)) for c in others]
     if any(abs(end - chapter.end_ms) <= tol for _c, end in ends):
         return False
-    return any(_is_online(c) and chapter.start_ms < end < chapter.end_ms - tol for c, end in ends)
+    return any(is_online(c) and chapter.start_ms < end < chapter.end_ms - tol for c, end in ends)
 
 
-def _is_online(candidate: Candidate) -> bool:
+def is_online(candidate: Candidate) -> bool:
     """An answer of IntroDB, TheIntroDB or SkipDB, or an importer plugin's copy of one."""
     return candidate.source in ONLINE_SOURCES or candidate.source is Source.SERVER_MARKERS_IMPORTED
 
