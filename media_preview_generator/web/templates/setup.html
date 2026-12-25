@@ -687,7 +687,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 });
             }
         } else if (step === 4) {
-            loadGpuInfo();
+            loadOptions();
         } else if (step === 5) {
             loadTokenInfo();
         }
@@ -1436,18 +1436,24 @@ document.addEventListener('DOMContentLoaded', function() {
     // Step 4 reuses the same per-GPU panel as /settings (one card per detected
     // GPU with enable toggle / Workers / FFmpeg Threads). renderGpuConfigPanel +
     // collectGpuConfig come from static/js/gpu_config_panel.js.
-    async function loadGpuInfo() {
-        // Pre-populate cpu_threads + saved gpu_config from settings so the
-        // wizard reflects whatever the user (or env-seeding) already set.
+    async function loadOptions() {
+        // Next saves every control here, so it stays off until the saved values are on screen.
+        const next = document.getElementById('step4Next');
+        next.disabled = true;
         try {
             const settings = await settingsManager.get();
             window._gpuConfig = settings.gpu_config || [];
-        } catch (_e) {
+            for (const [id, value] of [['thumbnailInterval', settings.thumbnail_interval], ['thumbnailQuality', settings.thumbnail_quality]]) {
+                if (value !== undefined && value !== null) document.getElementById(id).value = value;
+            }
+            document.getElementById('qualityValue').textContent = document.getElementById('thumbnailQuality').value;
+            next.disabled = false;
+        } catch (error) {
+            showSetupResumeMessage(`Couldn't load the saved options: ${error.message} Go back and try again.`, true);
             window._gpuConfig = [];
         }
         try {
-            const response = await fetch('/api/system/status');
-            const data = await response.json();
+            const data = await apiGet('/api/system/status');
             document.getElementById('gpuDetecting').classList.add('d-none');
             if (data.gpus && data.gpus.length > 0) {
                 renderGpuConfigPanel(data.gpus, window._gpuConfig);
@@ -1462,7 +1468,7 @@ document.addEventListener('DOMContentLoaded', function() {
             document.getElementById('gpuDetecting').classList.add('d-none');
             document.getElementById('gpuConfigList').innerHTML =
                 '<div class="alert alert-danger mb-0">' +
-                '<i class="bi bi-x-circle me-2"></i>Couldn\'t detect GPUs. Try Rescan GPUs.</div>';
+                `<i class="bi bi-x-circle me-2"></i>Couldn't detect GPUs: ${escapeHtml(error.message)} Use Rescan GPUs.</div>`;
         }
     }
 
