@@ -127,9 +127,7 @@ class TestAuthenticateEmbyWithPassword:
                 password="wrong",
             )
 
-        # Production format: "Emby rejected the username/password (401)".
-        # Anchor on word-boundary so a regression returning "4015" or
-        # "HTTP 4010" (status drift) still trips this assertion.
+        # A standalone token, so "4015" or "4010" doesn't pass for 401.
         assert result.ok is False
         assert post.call_count == 1, "401 path must have made the HTTP call (not short-circuited)"
         assert re.search(r"\b401\b", result.message), f"expected '401' as a standalone token in {result.message!r}"

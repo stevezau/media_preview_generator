@@ -1,16 +1,6 @@
 """Tests for SearchQuery parser + rank scoring.
 
-Pre-fix the Preview Inspector handed each vendor the raw query string
-and let it figure out what to do. Three concrete failure modes:
-
-* Plex's ``library.search(title="the.boys.s01e01.1080p.web.h264-rarbg")``
-  scored zero hits — no Plex item has that literal title.
-* Emby's ``searchTerm`` substring-matched ANY token, returning Wonder
-  Boys / Nickel Boys / Jersey Boys when the user typed "the boys".
-* Jellyfin returned nothing because ``searchTerm`` permission/scope
-  issues weren't surfaced.
-
-The new parser + rank helper sits between the user input and the
+The parser and rank helper sits between the user input and the
 vendor-specific search call so every vendor sees a normalised
 ``(title, season, episode, tokens)`` block AND benefits from the same
 relevance ranking pass.
@@ -194,12 +184,7 @@ class TestRankScore:
 
 class TestFilterAndRank:
     def test_filter_floor_drops_noise(self):
-        """Live regression: 'the boys' against [The Boys, Wonder Boys,
-        Nickel Boys, Jersey Boys, Bad Boys, Boys State, Good Boys].
-        Pre-fix all 7 came back unranked — the user got 6 wrong hits
-        before the right one. With the 0.3 floor, only The Boys
-        survives (1.0 score); the rest fall below the threshold.
-        """
+        """Titles sharing only one word with the query score under the 0.3 floor and are dropped."""
         q = SearchQuery.parse("the boys")
         candidates = [
             ("The Boys", "series", "carrier-the-boys"),
