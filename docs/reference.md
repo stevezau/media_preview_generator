@@ -341,7 +341,7 @@ These are not copied to settings.json and stay in effect:
 | `FLASK_SECRET_KEY` | Auto-generated | The session signing key. Saved to `/config/flask_secret.key` when not set. Set it only to keep a fixed key across rebuilds. |
 | `LOG_FORMAT` | `pretty` | Log output format. `json` writes one JSON object per line, for log shippers such as Loki or Datadog. |
 | `PLEX_DATA_ROOT` | `/` | Limits where Plex config folders can be validated. Set it to, for example, `/plex` to refuse anything outside that folder. |
-| `MEDIA_ROOT` | `/` | Same as `PLEX_DATA_ROOT`, for media paths (manual jobs, the Inspector, media folder checks). The folder picker still lists other folders. |
+| `MEDIA_ROOT` | `/` | Same as `PLEX_DATA_ROOT`, for media paths (manual jobs, the Inspector, media folder checks, webhook files). A webhook path outside it is not processed. The folder picker still lists other folders. |
 | `RATELIMIT_STORAGE_URL` | `memory://` | Backend for rate-limit counters. The in-memory default suits a single container. |
 | `REQUESTS_CA_BUNDLE` | Built-in list | A certificate file the app trusts for https instead of its built-in list, for example a [node behind https](guides.md#a-node-behind-a-reverse-proxy) or a Plex, Emby or Jellyfin server with your own certificate. The server's address must be a name or IP the certificate covers. Keep the public authorities in it: it applies to every https connection. |
 | `CONFIG_BACKUP_KEEP` | `10` | Snapshots kept per config file, until you set it in **Settings → Backups**. 1-100. |
@@ -2038,6 +2038,8 @@ is saved on the server entry.
 #### POST /api/settings/plex_webhook/unregister
 
 Removes the direct Plex webhook, and the server's legacy entries on the same host, from the server's plex.tv account.
+An every-server `/api/webhooks/incoming` entry at another address than this server's was added by hand: it stays,
+and gets the webhook secret if it lacks it.
 Optional `server_id` as above. Returns
 `{"success": true, "server_id": "...", "registered_in_plex": false}`.
 
@@ -2289,7 +2291,7 @@ What an upgrade can redo ([After an upgrade, will files be redone?](faq.md#after
 | GET | `/api/system/browse` | Folder picker: lists sub-folders of `?path=` (default `/`). `?include_files=1` also returns video files (each entry has `is_dir`). `?show_hidden=1` includes dot entries. System folders (`/proc`, `/sys`, and so on) are denied. |
 | GET | `/api/system/notifications` | The notification list (health checks, deprecations, warnings). |
 | POST | `/api/system/notifications/{id}/dismiss` | Dismiss until the next restart. `400` for an id the app doesn't show. |
-| POST | `/api/system/notifications/{id}/dismiss-permanent` | Dismiss for good (stored in settings). `400` for an unknown id, and for `media_mount_unhealthy` (a media folder that looks empty or unmounted) and `gpu_keeps_failing_<device>` (a GPU whose last 5 files ran on the CPU), which can only be dismissed until the next restart. A dismissed **Settings migrated** notice comes back after the next upgrade that changes the settings format. |
+| POST | `/api/system/notifications/{id}/dismiss-permanent` | Dismiss for good (stored in settings). `400` for an unknown id, and for the cards that can only be dismissed until the next restart: `media_mount_unhealthy` (a media folder that looks empty or unmounted), `library_health_check_failed`, `results_versions`, `gpu_keeps_failing_<device>` (a GPU whose last 5 files ran on the CPU), `credits_on_cpu_<device>` and the node cards (`node:<id>:<kind>`). A dismissed **Settings migrated** notice comes back after the next upgrade that changes the settings format. |
 | POST | `/api/system/notifications/reset-dismissed` | Clear all permanent dismissals. |
 | GET | `/api/system/whats-new` | Release notes since the version you last saw: `{has_new, entries}`. |
 | POST | `/api/system/whats-new/dismiss` | Mark the current version's notes as seen. |
