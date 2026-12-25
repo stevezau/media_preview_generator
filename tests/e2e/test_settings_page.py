@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._helpers import DESKTOP, open_settings
+from ._helpers import DESKTOP, open_settings, wait_until
 from ._mocks import (
     NEW_ACCESS_TOKEN,
     SETTINGS_DEFAULTS,
@@ -191,6 +193,53 @@ class TestSettingsAutosave:
 
         assert [body["thumbnail_interval"] for body in saved] == [7]
         expect(backup).to_have_value(oldest)
+
+
+@pytest.mark.e2e
+class TestAutosaveRetry:
+    @staticmethod
+    def _saves(page: Page) -> list[Route]:
+        """Hold every settings save, so the test decides which one fails."""
+        held: list[Route] = []
+
+        def settings(route: Route) -> None:
+            if route.request.method == "POST":
+                held.append(route)
+            else:
+                route.fallback()
+
+        page.route("**/api/settings", settings)
+        return held
+
+    def test_retry_clears_the_mark_on_the_field_that_failed(self, settings_page: Page) -> None:
+        held = self._saves(settings_page)
+        field = settings_page.locator("#thumbnailInterval")
+        field.fill("7")
+        field.blur()
+        wait_until(settings_page, lambda: len(held) == 1)
+        held[0].fulfill(status=500, json={"error": "read-only"})
+        expect(field).to_have_class(re.compile(r"\bis-save-error\b"))
+
+        settings_page.get_by_text("Not saved. Retry").click()
+        wait_until(settings_page, lambda: len(held) == 2)
+        held[1].fulfill(json={"success": True})
+
+        expect(settings_page.locator("#saveStatusIndicator")).to_contain_text("Saved")
+        expect(field).not_to_have_class(re.compile(r"\bis-save-error\b"))
+
+    def test_a_save_queued_behind_a_failed_one_clears_its_mark_too(self, settings_page: Page) -> None:
+        held = self._saves(settings_page)
+        interval = settings_page.locator("#thumbnailInterval")
+        interval.fill("7")
+        interval.blur()
+        wait_until(settings_page, lambda: len(held) == 1)
+        settings_page.locator("#thumbnailQuality").fill("6")
+        held[0].fulfill(status=500, json={"error": "read-only"})
+        wait_until(settings_page, lambda: len(held) == 2)
+        held[1].fulfill(json={"success": True})
+
+        expect(settings_page.locator("#saveStatusIndicator")).to_contain_text("Saved")
+        expect(interval).not_to_have_class(re.compile(r"\bis-save-error\b"))
 
 
 @pytest.mark.e2e
