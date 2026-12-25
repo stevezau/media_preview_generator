@@ -17,10 +17,11 @@ from datetime import UTC, datetime
 
 from loguru import logger
 
+from ..results_versions import store
 from .undecodable import db_path
 
-_TIMEOUT_S = 30
 _lock = threading.Lock()
+_TABLE = "silent_streams"
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS silent_streams (
     part_hash TEXT NOT NULL,
@@ -47,10 +48,9 @@ def record(part_hash: str | None, stream_index: int, codec: str, path: str | Non
     if not part_hash:
         return False
     try:
-        with _lock, closing(sqlite3.connect(path or db_path(), timeout=_TIMEOUT_S)) as conn:
-            conn.execute(_SCHEMA)
+        with _lock, closing(store.connect(path or db_path(), _TABLE, _SCHEMA)) as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO silent_streams VALUES (?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO silent_streams (part_hash, stream_index, codec, recorded_at) VALUES (?, ?, ?, ?)",
                 (part_hash, stream_index, codec, datetime.now(UTC).isoformat()),
             )
             conn.commit()
@@ -63,8 +63,7 @@ def record(part_hash: str | None, stream_index: int, codec: str, path: str | Non
 def read_keys(path: str | None = None) -> frozenset[tuple[str, int, str]] | None:
     """Every ``(part_hash, stream_index, codec)`` measured silent, or None when the store can't be read."""
     try:
-        with _lock, closing(sqlite3.connect(path or db_path(), timeout=_TIMEOUT_S)) as conn:
-            conn.execute(_SCHEMA)
+        with _lock, closing(store.connect(path or db_path(), _TABLE, _SCHEMA)) as conn:
             rows = conn.execute("SELECT part_hash, stream_index, codec FROM silent_streams").fetchall()
     except (sqlite3.Error, OSError) as exc:
         logger.debug("Loudness silent-stream store unreadable, treating it as empty: {}", exc)

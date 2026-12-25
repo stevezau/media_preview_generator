@@ -27,13 +27,12 @@ from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from tests.loudness.test_plex_db import BEFORE, FIELDS, FILE, FIX, PLEX_ANALYSED, PLEX_ITEM_TRIGGERS
 from tests.markers.test_plex_db_publisher import _mountinfo, linux_mount_table
-from tests.nodes.plex_db_harness import NODE_URL, TOKEN, FlaskSession, node_app
+from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app
 
 MACHINE = "plex-a"
 VERSION = "1.43.4.12345-abc123"
 # Taken before the autouse fixture below stands in for it.
 _REAL_LOCK_PROBE = plex_db.shm_lock_held_elsewhere
-AUTH = {"Authorization": f"Bearer {TOKEN}", plex_remote.PROTOCOL_HEADER: str(plex_remote.AGENT_PROTOCOL)}
 
 
 def _deadline() -> float:
@@ -395,24 +394,23 @@ class TestAnOlderHelper:
         assert _extra(folder, "media_streams", 11) == BEFORE
 
     @pytest.mark.parametrize(
-        ("node_version", "plex_version", "refused"),
+        ("node_version", "plex_version", "needed"),
         [
-            ("1.2.0", "1.43.6.11212-fa660d0cd", True),
-            ("1.2.1", "1.43.6.11212-fa660d0cd", False),
-            ("1.2.0", "1.44.0.1-new", True),
-            ("1.2.1", "1.44.0.1-new", True),
-            ("1.2.2", "1.44.0.1-new", False),
+            ("1.2.0", "1.43.6.11212-fa660d0cd", "1.2.1"),
+            ("1.2.1", "1.43.6.11212-fa660d0cd", None),
+            ("1.2.0", "1.44.0.1-new", "1.2.2"),
+            ("1.2.1", "1.44.0.1-new", "1.2.2"),
+            ("1.2.2", "1.44.0.1-new", None),
         ],
     )
     def test_plex_1_43_6_and_later_names_the_node_update_it_needs(
-        self, node, folder, monkeypatch, node_version, plex_version, refused
+        self, node, folder, monkeypatch, node_version, plex_version, needed
     ):
         monkeypatch.setattr(plex_db_role, "AGENT_VERSION", node_version)
         db, session = _remote(node, _plex(version=plex_version))
-        if refused:
+        if needed:
             with pytest.raises(PublishError) as ei:
                 loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline())
-            needed = "1.2.1" if plex_version.startswith("1.43.6") else "1.2.2"
             assert ei.value.state is Capability.PLUGIN_OUTDATED
             assert str(ei.value).endswith(
                 f"is version {node_version}; loudness analysis for Plex {plex_version[:6]} needs version {needed} or newer. "
@@ -491,6 +489,13 @@ class TestTheCodec:
         assert type(error) is loudness_db.SourceChangedError and str(error) == "changed"
 
 
+_UNDO_RECORD_PLACES = pytest.mark.parametrize(
+    ("root_fs", "config_mounted", "ready"),
+    [("overlay", False, False), ("overlay", True, True), ("ext4", False, True)],
+    ids=["container-layer", "container-volume", "host-disk"],
+)
+
+
 class TestTheUndoRecordSurvivesAnUpdate:
     """The node keeps the undo record in ``CONFIG_DIR``; inside a container that folder has to be a mount of its own."""
 
@@ -523,26 +528,12 @@ class TestTheUndoRecordSurvivesAnUpdate:
         if refused:
             assert "Mount a volume at" in problem
 
-    @staticmethod
-    def _check(folder: Path, tmp_path: Path, *, root_fs: str, config_mounted: bool) -> object:
-        config_dir = Path(loudness_db.write_log_path()).parent
-        extra = f"40 22 0:50 / {config_dir} rw - ext4 /dev/sdb1 rw\n" if config_mounted else ""
-        node = node_app(str(folder), mountinfo_path=_mountinfo(tmp_path, fs=root_fs, extra_lines=extra)).test_client()
-        db, _ = _remote(node)
-        return db.capability(deadline=_deadline())
-
-    @pytest.mark.parametrize(
-        ("root_fs", "config_mounted", "ready"),
-        [
-            ("overlay", False, False),
-            ("overlay", True, True),
-            ("ext4", False, True),
-        ],
-        ids=["container-layer", "container-volume", "host-disk"],
-    )
+    @_UNDO_RECORD_PLACES
     @linux_mount_table
     def test_the_readiness_check(self, folder, tmp_path, root_fs, config_mounted, ready):
-        report = self._check(folder, tmp_path, root_fs=root_fs, config_mounted=config_mounted)
+        report = self._db(folder, tmp_path, root_fs=root_fs, config_mounted=config_mounted).capability(
+            deadline=_deadline()
+        )
         if ready:
             assert report.state is Capability.READY
         else:
@@ -558,11 +549,7 @@ class TestTheUndoRecordSurvivesAnUpdate:
         node = node_app(str(folder), mountinfo_path=_mountinfo(tmp_path, fs=root_fs, extra_lines=extra)).test_client()
         return _remote(node)[0]
 
-    @pytest.mark.parametrize(
-        ("root_fs", "config_mounted", "ready"),
-        [("overlay", False, False), ("overlay", True, True), ("ext4", False, True)],
-        ids=["container-layer", "container-volume", "host-disk"],
-    )
+    @_UNDO_RECORD_PLACES
     @linux_mount_table
     def test_the_file_checks_the_job_writes_by(self, folder, tmp_path, root_fs, config_mounted, ready):
         report = self._db(folder, tmp_path, root_fs=root_fs, config_mounted=config_mounted).file_checks(
@@ -574,11 +561,7 @@ class TestTheUndoRecordSurvivesAnUpdate:
             assert report.state is Capability.MISCONFIGURED
             assert "undo record survives updates" in report.message
 
-    @pytest.mark.parametrize(
-        ("root_fs", "config_mounted", "ready"),
-        [("overlay", False, False), ("overlay", True, True), ("ext4", False, True)],
-        ids=["container-layer", "container-volume", "host-disk"],
-    )
+    @_UNDO_RECORD_PLACES
     @linux_mount_table
     def test_a_write_and_a_mark(self, folder, tmp_path, root_fs, config_mounted, ready):
         db = self._db(folder, tmp_path, root_fs=root_fs, config_mounted=config_mounted)
@@ -653,7 +636,8 @@ class TestTheUndoRecordSurvivesAnUpdate:
 
     def test_windows_keeps_it_under_localappdata_and_is_never_asked_for_a_volume(self, folder, tmp_path, monkeypatch):
         monkeypatch.setattr(plex_db_role, "_ON_WINDOWS", True)
-        assert self._check(folder, tmp_path, root_fs="overlay", config_mounted=False).state is Capability.READY
+        db = self._db(folder, tmp_path, root_fs="overlay", config_mounted=False)
+        assert db.capability(deadline=_deadline()).state is Capability.READY
 
     def test_an_unreadable_mountinfo_is_not_a_refusal(self, tmp_path):
         assert plex_db_role.undo_record_problem(mountinfo_path=str(tmp_path / "missing")) == ""
@@ -692,7 +676,7 @@ class TestTheUndoRecordSurvivesAnUpdate:
         monkeypatch.setattr("builtins.open", no_append)
         monkeypatch.setattr(plex_db_role.tempfile, "NamedTemporaryFile", no_new_file)
 
-        report = self._check(folder, tmp_path, root_fs="overlay", config_mounted=True)
+        report = self._db(folder, tmp_path, root_fs="overlay", config_mounted=True).capability(deadline=_deadline())
 
         assert report.state is Capability.MISCONFIGURED
         assert report.message.startswith(

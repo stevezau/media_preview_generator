@@ -1,5 +1,5 @@
-"""Audio streams the ffmpeg in use has no decoder for (AV3A "Audio Vivid" is the example), remembered so loudness
-stops retrying them.
+"""Audio streams the ffmpeg in use can't measure, remembered so loudness stops retrying them: it has no decoder for
+them (AV3A "Audio Vivid" is the example), or their audio format changes for too much of the track.
 
 The key is Plex's part hash (content-based, so a replaced file gets a new hash), the stream index, the codec and the
 ffmpeg that failed, so an upgraded or different ffmpeg tries the stream again. Reading never fails a job or a Library
@@ -18,10 +18,11 @@ from datetime import UTC, datetime
 
 from loguru import logger
 
+from ..results_versions import store
 from .plex_db import AudioStream
 
-_TIMEOUT_S = 30
 _lock = threading.Lock()
+_TABLE = "undecodable_streams"
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS undecodable_streams (
     part_hash TEXT NOT NULL,
@@ -56,7 +57,7 @@ def ffmpeg_identity(binary: str) -> str:
 def record(
     part_hash: str | None, stream_index: int, codec: str, reason: str, ffmpeg: str, path: str | None = None
 ) -> bool:
-    """Remember that an ffmpeg can't decode a stream.
+    """Remember that an ffmpeg can't measure a stream.
 
     Args:
         part_hash: Plex's hash of the part.
@@ -72,15 +73,15 @@ def record(
     if not part_hash:
         return False
     try:
-        with _lock, closing(sqlite3.connect(path or db_path(), timeout=_TIMEOUT_S)) as conn:
-            conn.execute(_SCHEMA)
+        with _lock, closing(store.connect(path or db_path(), _TABLE, _SCHEMA)) as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO undecodable_streams VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO undecodable_streams "
+                "(part_hash, stream_index, codec, ffmpeg, reason, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
                 (part_hash, stream_index, codec, ffmpeg, reason, datetime.now(UTC).isoformat()),
             )
             conn.commit()
     except (sqlite3.Error, OSError) as exc:
-        logger.warning("Couldn't remember that {} can't decode stream {} ({}): {}", ffmpeg, stream_index, codec, exc)
+        logger.warning("Couldn't remember that {} can't measure stream {} ({}): {}", ffmpeg, stream_index, codec, exc)
         return False
     return True
 
@@ -88,8 +89,7 @@ def record(
 def _read(query: str, ffmpeg: str, path: str | None) -> list[tuple] | None:
     """The query's rows, or None when the store can't be read."""
     try:
-        with _lock, closing(sqlite3.connect(path or db_path(), timeout=_TIMEOUT_S)) as conn:
-            conn.execute(_SCHEMA)
+        with _lock, closing(store.connect(path or db_path(), _TABLE, _SCHEMA)) as conn:
             return conn.execute(query, (ffmpeg,)).fetchall()
     except (sqlite3.Error, OSError) as exc:
         logger.debug("Loudness undecodable-stream store unreadable, treating it as empty: {}", exc)
@@ -114,5 +114,5 @@ def skipped_count_by_part_hash(ffmpeg: str, path: str | None = None) -> dict[str
 
 
 def is_skipped(stream: AudioStream, keys: frozenset[tuple[str, int, str]]) -> bool:
-    """Whether a Plex audio stream is recorded as undecodable."""
+    """Whether a Plex audio stream is recorded as one that can't be measured."""
     return stream.part_hash is not None and (stream.part_hash, stream.index, stream.codec) in keys

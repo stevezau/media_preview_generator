@@ -7,6 +7,10 @@ from datetime import UTC, datetime
 
 from ..servers.ownership import webhook_path_candidates
 
+# The senders whose webhook lists the files an import replaced (``deletedFiles``), as a preview job's ``source``. Any
+# other job's deletion list is no evidence.
+DELETION_SENDERS = frozenset({"sonarr", "radarr", "sportarr"})
+
 
 def _event_time(value: object) -> datetime | None:
     """Read an original webhook timestamp; unknown ordering cannot prove deletion."""
@@ -22,8 +26,8 @@ def _event_time(value: object) -> datetime | None:
 def confirmed_deleted_paths(jobs, registry, server_id: str | None, *, event_times: dict[str, str]) -> frozenset[str]:
     """Retire only deletions strictly newer than every expected import of a path.
 
-    Original preview webhooks carry the evidence, never loudness retry creation
-    times. A batch may receive imports until its fire time, so imports use that
+    Original preview webhooks carry the evidence, never an audio retry's creation
+    time. A batch may receive imports until its fire time, so imports use that
     conservative upper bound and deletions use the batch's creation lower bound.
     Once a batch fires, its start time bounds imports instead. The durable
     creation-time map is required: retry heads mutate the displayed timestamp.
@@ -54,7 +58,7 @@ def confirmed_deleted_paths(jobs, registry, server_id: str | None, *, event_time
             max(created, upper) if created is not None and upper is not None else datetime.max.replace(tzinfo=UTC)
         )
         notices = [(cfg.get("webhook_paths"), imported, import_time)]
-        if created is not None and str(cfg.get("source") or "").lower() in {"sonarr", "radarr"}:
+        if created is not None and str(cfg.get("source") or "").lower() in DELETION_SENDERS:
             notices.append((cfg.get("webhook_deleted_paths"), deleted, created))
         for paths, latest, timestamp in notices:
             if not isinstance(paths, list):

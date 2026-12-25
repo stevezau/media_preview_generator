@@ -1,16 +1,18 @@
-"""Streams FFmpeg can't decode: the durable store, the item mark, the job's handling and the real ffmpeg failure."""
+"""Streams FFmpeg can't measure: the durable store, the item mark, the job's handling and the real ffmpeg failure."""
 
 from __future__ import annotations
 
 import shutil
 import sqlite3
 import subprocess
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from media_preview_generator.loudness import analyze, job, plex_db, undecodable
 
+from .fake_ffmpeg import fake_ffmpeg
 from .test_job import _add_audio_stream, _item, _streams, ctx, media  # noqa: F401 - fixtures
 from .test_plex_db import FIELDS, FILE, db  # noqa: F401 - the fixture
 
@@ -69,10 +71,8 @@ def test_the_default_store_is_in_the_config_dir(tmp_path, monkeypatch):
 
 
 def test_ffmpeg_identity_is_the_path_and_version_line_or_just_the_path(tmp_path):
-    script = tmp_path / "ffmpeg"
-    script.write_text("#!/bin/sh\necho 'ffmpeg version 9.9 Copyright'\necho second\n")
-    script.chmod(0o755)
-    assert _REAL_IDENTITY(str(script)) == f"{script.resolve()} ffmpeg version 9.9 Copyright"
+    ffmpeg = fake_ffmpeg(tmp_path, "echo 'ffmpeg version 9.9 Copyright'\necho second")
+    assert _REAL_IDENTITY(ffmpeg) == f"{Path(ffmpeg).resolve()} ffmpeg version 9.9 Copyright"
     assert _REAL_IDENTITY(str(tmp_path / "nope")) == str(tmp_path / "nope")
 
 

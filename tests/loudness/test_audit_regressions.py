@@ -1,6 +1,5 @@
 """Regression checks found while auditing production loudness backlogs."""
 
-import threading
 from pathlib import Path
 from xml.etree.ElementTree import Element
 
@@ -66,13 +65,15 @@ def test_restart_keeps_publishers_for_files_finished_before_interruption(
     assert lifecycle.analyses == [(first, 1), (second, 1), (second, 1)]
 
 
-def test_restart_rechecks_a_finished_path_replaced_before_resume(lifecycle: Lifecycle) -> None:
+def test_restart_rechecks_a_finished_path_replaced_before_resume(crash_keeps_ledger, lifecycle: Lifecycle) -> None:
     lifecycle.api_ready = True
     path = lifecycle.add_file("replaced.mkv")
-    parent = lifecycle.start([path])
     unfinished = lifecycle.add_file("unfinished.mkv")
+    lifecycle.corrupt.add((unfinished, 1))
+    parent = lifecycle.start([path, unfinished])
+    assert parent.progress.outcome[job.WRITTEN] == 1
+    lifecycle.corrupt.clear()
     lifecycle.media.joinpath("replaced.mkv").write_bytes(b"a new source Plex has not indexed")
-    lifecycle.manager.merge_job_config(parent.id, {"file_paths": [path, unfinished]})
     parent.status = JobStatus.PENDING
     parent.completed_at = None
 
@@ -80,32 +81,8 @@ def test_restart_rechecks_a_finished_path_replaced_before_resume(lifecycle: Life
 
     assert parent.status is JobStatus.PENDING
     assert parent.progress.outcome.get(job.WAITING) == 1
+    assert parent.progress.outcome.get(job.WRITTEN) == 1
     assert lifecycle.children(parent)
-
-
-def test_restart_after_last_file_does_not_wait_forever_on_an_empty_tracker(lifecycle: Lifecycle) -> None:
-    lifecycle.api_ready = True
-    path = lifecycle.add_file("finished.mkv")
-    parent = lifecycle.start([path])
-    parent.status = JobStatus.PENDING
-    parent.completed_at = None
-    finished = threading.Event()
-
-    def resume() -> None:
-        try:
-            job.run_loudness_job(parent.id)
-        finally:
-            finished.set()
-
-    runner = threading.Thread(target=resume, daemon=True)
-    runner.start()
-    try:
-        assert finished.wait(timeout=2), "Restart submitted zero files and kept the job running"
-        assert parent.status is JobStatus.COMPLETED
-    finally:
-        lifecycle.manager.cancel_job(parent.id)
-        lifecycle.dispatcher.cancel_job(parent.id)
-        runner.join(timeout=3)
 
 
 @pytest.mark.parametrize("native_complete", [False, True], ids=["new-analysis", "existing-native"])

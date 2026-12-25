@@ -36,7 +36,7 @@ from media_preview_generator.nodes.server import plex_db as plex_db_role
 from media_preview_generator.nodes.server import winplatform
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from tests.markers.test_plex_db_publisher import _make_db, _mountinfo, linux_mount_table, windows_only
-from tests.nodes.plex_db_harness import NODE_URL, TOKEN, FlaskSession, node_app
+from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AGENT_DIR = REPO_ROOT / "nodes" / "plex-db"
@@ -46,7 +46,6 @@ DUR = 1_320_000
 INTRO = Marker(T.INTRO, 11_000, 37_000, ("chapters",))
 LOCKED_INTRO = Marker(T.INTRO, 20_000, 44_000, ("user",), locked=True)
 CREDITS = Marker(T.CREDITS, 1_299_000, DUR, ("chapters",))
-AUTH = {"Authorization": f"Bearer {TOKEN}", plex_remote.PROTOCOL_HEADER: str(plex_remote.AGENT_PROTOCOL)}
 
 
 def _requirement_lines(filename: str) -> list[str]:

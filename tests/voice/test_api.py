@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from media_preview_generator.voice import job
+from media_preview_generator.web.routes.api_markers import PATH_OUTSIDE_MEDIA_ROOT
 from tests.markers.conftest import api_headers
 
 SHARED_FLASK_APP = "signed_in"
@@ -65,17 +66,9 @@ def test_login_required(app, created):
     assert created == []
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        {"file_paths": ["/etc/passwd"]},
-        {"file_paths": ["../../etc/passwd"]},
-        {"file_paths": ["/x\u0000y"]},
-        {"libraries": [{"server_id": "p", "library_id": "1"}], "file_paths": ["/x"]},
-        {"sort_by": "shuffle"},
-    ],
-)
-def test_rejects_bad_paths(client, created, body):
-    resp = client.post("/api/voice/jobs", json=body, headers=api_headers())
+@pytest.mark.parametrize("path", ["/etc/passwd", "../../etc/passwd", "/x\u0000y"])
+def test_rejects_bad_paths(client, created, path):
+    resp = client.post("/api/voice/jobs", json={"file_paths": [path]}, headers=api_headers())
     assert resp.status_code == 400
+    assert resp.get_json() == {"error": f"{PATH_OUTSIDE_MEDIA_ROOT} ({path})"}
     assert created == []

@@ -21,7 +21,7 @@ import pytest
 
 from media_preview_generator.loudness import plex_db as loudness_db
 from media_preview_generator.loudness.guard import LoudnessPlexDb
-from media_preview_generator.markers.publishers import plex_db, plex_remote
+from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import Capability
 from media_preview_generator.markers.publishers.plex_chapters import ChapterError, LocalChapters
 from media_preview_generator.nodes.server import plex_db as plex_db_role
@@ -29,7 +29,7 @@ from media_preview_generator.nodes.server import winplatform
 from media_preview_generator.servers.ownership import apply_inverse_path_mappings
 from tests.loudness.test_plex_db import BEFORE, FIELDS, FIX, PLEX_ANALYSED, PLEX_ITEM_TRIGGERS
 from tests.markers.test_plex_db_publisher import _mountinfo
-from tests.nodes.plex_db_harness import TOKEN, FlaskSession, node_app
+from tests.nodes.plex_db_harness import AUTH, FlaskSession, node_app
 from tests.nodes.test_plex_db_loudness import _extra, _remote
 from tests.nodes.test_plex_db_role import _publisher_through
 
@@ -37,7 +37,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 MACHINE = "plex-a"
 VERSION = "1.43.4.12345-abc123"
 WINDOWS_FILE = r"D:\Media\TV\Show\S01E01.mkv"
-AUTH = {"Authorization": f"Bearer {TOKEN}", plex_remote.PROTOCOL_HEADER: str(plex_remote.AGENT_PROTOCOL)}
 
 
 class _Key:

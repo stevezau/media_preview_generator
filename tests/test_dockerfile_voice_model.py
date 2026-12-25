@@ -61,12 +61,10 @@ def test_print_env_names_the_variable_the_detector_reads_and_downloads_nothing(t
 
 
 def test_mismatch_fails_and_writes_nothing(tmp_path, monkeypatch):
-    import pytest
-
     monkeypatch.setattr(fetch, "_download", lambda url: b"not the model")
     with pytest.raises(SystemExit, match="sha256"):
         fetch.main(["--out", str(tmp_path)])
-    assert not (tmp_path / fetch.MODEL_FILE).exists()
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_verified_model_is_written(tmp_path, monkeypatch):
@@ -125,21 +123,3 @@ def test_model_is_written_through_a_temp_file(tmp_path, monkeypatch):
     assert fetch.main(["--out", str(tmp_path)]) == 0
     assert replaced == [(str(tmp_path / "silero_vad_v4.onnx.tmp"), str(tmp_path / "silero_vad_v4.onnx"))]
     assert list(tmp_path.glob("*.tmp")) == []
-
-
-def test_a_failed_write_leaves_no_tmp_file(tmp_path, monkeypatch):
-    def fail(*_args, **_kwargs):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(fetch.os, "replace", fail)
-    target = tmp_path / "model.onnx"
-    with pytest.raises(OSError, match="disk full"):
-        fetch._write_atomic(target, b"data")
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_a_good_write_replaces_the_file_and_leaves_no_tmp_file(tmp_path):
-    target = tmp_path / "model.onnx"
-    fetch._write_atomic(target, b"data")
-    assert [p.name for p in tmp_path.iterdir()] == ["model.onnx"]
-    assert target.read_bytes() == b"data"

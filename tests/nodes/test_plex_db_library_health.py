@@ -45,9 +45,7 @@ from tests.library_health.test_plex import (
     _with_chapters,
 )
 from tests.markers.test_plex_db_publisher import _mountinfo, linux_mount_table
-from tests.nodes.plex_db_harness import NODE_URL, TOKEN, FlaskSession, node_app
-
-AUTH = {"Authorization": f"Bearer {TOKEN}", plex_remote.PROTOCOL_HEADER: str(plex_remote.AGENT_PROTOCOL)}
+from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app
 
 ITEMS = [
     _movie("A", "/m/a.mkv", "aa11", SD_FLAG, [_FULL_LOUDNESS], ["credits"]),

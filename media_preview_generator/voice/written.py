@@ -78,7 +78,8 @@ def record(server_id: str, part_hash: str | None, blob_sha256: str, path: str | 
     try:
         with _lock, closing(_connect(path)) as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO written_by_server VALUES (?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO written_by_server "
+                "(server_id, part_hash, results_version, blob_sha256, recorded_at) VALUES (?, ?, ?, ?, ?)",
                 (server_id, part_hash, registry.VOICE_VERSION, blob_sha256, datetime.now(UTC).isoformat()),
             )
             conn.commit()

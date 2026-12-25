@@ -10,11 +10,9 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
-from media_preview_generator.markers.publishers import plex_remote
 from tests.markers.test_plex_db_publisher import _mountinfo
-from tests.nodes.plex_db_harness import TOKEN, node_app
+from tests.nodes.plex_db_harness import AUTH, node_app
 
-AUTH = {"Authorization": f"Bearer {TOKEN}", plex_remote.PROTOCOL_HEADER: str(plex_remote.AGENT_PROTOCOL)}
 SCRIPT = Path(__file__).parents[2] / "scripts/plex_db_node_fixture.py"
 
 

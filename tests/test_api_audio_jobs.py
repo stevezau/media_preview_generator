@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 
+from media_preview_generator.web.routes import api_markers
 from tests.markers.conftest import api_headers, app, client  # noqa: F401 - fixtures
 
 KINDS = [
@@ -64,3 +65,16 @@ def test_redo_older_is_passed_only_when_asked(client, route, sent, forwarded):
     assert ("redo_older" in route.calls[0]) is forwarded
     if forwarded:
         assert route.calls[0]["redo_older"] is True
+
+
+def test_libraries_and_files_together_are_refused(client, route, monkeypatch, tmp_path):
+    # A file the route would accept on its own, so only the "not both" rule can refuse the request.
+    monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(tmp_path))
+    movie = tmp_path / "a.mkv"
+    movie.write_bytes(b"x")
+
+    resp = client.post(route.url, json={"libraries": [LIBRARY], "file_paths": [str(movie)]}, headers=api_headers())
+
+    assert resp.status_code == 400
+    assert resp.get_json() == {"error": "Choose libraries or file_paths, not both"}
+    assert route.calls == []

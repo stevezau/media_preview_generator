@@ -7,7 +7,7 @@ from media_preview_generator.web.jobs import JobStatus, get_job_manager
 from media_preview_generator.web.settings_manager import get_settings_manager
 
 SINCE = "2026-12-07T10:00:00+00:00"
-FEATURE_KEYS = ("previews", "chapter_thumbnails", "intro_credits", "loudness")
+FEATURE_KEYS = tuple(registry.FEATURES)
 
 
 SHARED_FLASK_APP = True
@@ -40,14 +40,16 @@ def _server(server_type="plex", enabled=True, chapters=False):
 
 @pytest.fixture
 def world(client, monkeypatch):
-    """Every feature on, 3 older Intro & Credits files, 2,000 older loudness tracks, job starts stubbed."""
+    """Every feature on, older Intro & Credits files, loudness tracks and voice files, job starts stubbed."""
     get_settings_manager().set("_pending_migration_notice", None)
     from media_preview_generator.loudness import measured
     from media_preview_generator.markers import versions
+    from media_preview_generator.voice import written
 
     monkeypatch.setattr(report, "_is_enabled", lambda key: True)
     monkeypatch.setattr(versions, "count_files_with_older_answers", lambda path: 4812)
     monkeypatch.setattr(measured, "count_older", lambda version, path=None: 2000)
+    monkeypatch.setattr(written, "count_older", lambda version, path=None: 1500)
     monkeypatch.setattr("media_preview_generator.web.routes.api_jobs._start_job_async", lambda *a, **k: None)
     monkeypatch.setattr("media_preview_generator.markers.triggers.start_intro_credits_job_async", lambda *a: None)
     monkeypatch.setattr("media_preview_generator.loudness.job.start_loudness_job_async", lambda *a: None)
@@ -60,7 +62,9 @@ LINES = {
     "chapter_thumbnails": "Chapter thumbnails made before 7 Dec 2026 use an earlier version.",
     "intro_credits": "4,812 files were read by an earlier version of Intro & Credits.",
     "loudness": "2,000 audio tracks were analysed by an earlier version of loudness analysis.",
+    "voice": "1,500 files were analysed by an earlier version of voice activity.",
 }
+COUNTS = {"intro_credits": 4812, "loudness": 2000, "voice": 1500}
 
 
 @pytest.mark.parametrize("key", FEATURE_KEYS)
@@ -70,24 +74,37 @@ def test_report_texts_and_show_rules(world, key):
     assert row.line == LINES[key]
     assert row.show is True
     assert row.offer == "pending"
-    assert row.count == {"intro_credits": 4812, "loudness": 2000}.get(key)
+    assert row.count == COUNTS.get(key)
 
 
-def test_report_singular_lines(world, monkeypatch):
-    from media_preview_generator.markers import versions
-
-    monkeypatch.setattr(versions, "count_files_with_older_answers", lambda path: 1)
-
-    assert report.build_report("intro_credits").line == "1 file was read by an earlier version of Intro & Credits."
-
-
-@pytest.mark.parametrize("key", ("intro_credits", "loudness"))
-def test_counted_feature_with_nothing_older_is_hidden(world, monkeypatch, key):
+def _count_older_is(monkeypatch, count):
+    """Every counted feature's store answers ``count``."""
     from media_preview_generator.loudness import measured
     from media_preview_generator.markers import versions
+    from media_preview_generator.voice import written
 
-    monkeypatch.setattr(versions, "count_files_with_older_answers", lambda path: 0)
-    monkeypatch.setattr(measured, "count_older", lambda version, path=None: 0)
+    monkeypatch.setattr(versions, "count_files_with_older_answers", lambda path: count)
+    monkeypatch.setattr(measured, "count_older", lambda version, path=None: count)
+    monkeypatch.setattr(written, "count_older", lambda version, path=None: count)
+
+
+@pytest.mark.parametrize(
+    ("key", "line"),
+    [
+        ("intro_credits", "1 file was read by an earlier version of Intro & Credits."),
+        ("loudness", "1 audio track was analysed by an earlier version of loudness analysis."),
+        ("voice", "1 file was analysed by an earlier version of voice activity."),
+    ],
+)
+def test_report_singular_lines(world, monkeypatch, key, line):
+    _count_older_is(monkeypatch, 1)
+
+    assert report.build_report(key).line == line
+
+
+@pytest.mark.parametrize("key", COUNTS)
+def test_counted_feature_with_nothing_older_is_hidden(world, monkeypatch, key):
+    _count_older_is(monkeypatch, 0)
 
     assert report.build_report(key).show is False
 
@@ -124,14 +141,12 @@ def test_report_hidden_when_feature_off_or_no_chapter_thumbnails_server(client, 
     assert report.build_report("chapter_thumbnails").show is False
 
 
-def test_report_survives_unreadable_markers_db_and_loudness_db(world, monkeypatch):
-    from media_preview_generator.loudness import measured
+def test_report_survives_unreadable_stores(world, monkeypatch):
     from media_preview_generator.markers import versions
 
-    monkeypatch.setattr(versions, "count_files_with_older_answers", lambda path: None)
-    monkeypatch.setattr(measured, "count_older", lambda version, path=None: None)
+    _count_older_is(monkeypatch, None)
 
-    for key in ("intro_credits", "loudness"):
+    for key in COUNTS:
         row = report.build_report(key)
         assert row.count is None
         assert row.show is False
@@ -231,7 +246,7 @@ def test_get_lists_every_feature(world, auth_headers):
     response = world.get("/api/results-versions", headers=auth_headers)
 
     rows = {row["key"]: row for row in response.get_json()["features"]}
-    assert set(rows) == {*FEATURE_KEYS, "voice"}
+    assert set(rows) == set(FEATURE_KEYS)
     assert rows["loudness"]["line"] == LINES["loudness"]
     assert rows["loudness"]["count"] == 2000
     assert rows["previews"]["show"] is True
@@ -281,12 +296,18 @@ def test_endpoints_require_token(world, method, path):
 def test_results_versions_is_not_writable_through_save_settings(world, auth_headers):
     before = get_settings_manager().get("results_versions")
 
-    world.post(
+    response = world.post(
         "/api/settings",
         headers=auth_headers,
-        json={"results_versions": {"previews": {"seen": [9], "since": SINCE, "offer": "keep", "redone": None}}},
+        json={
+            "thumbnail_interval": 7,
+            "results_versions": {"previews": {"seen": [9], "since": SINCE, "offer": "keep", "redone": None}},
+        },
     )
 
+    # The save itself went through, so the unchanged value below is the allow-list's doing.
+    assert response.status_code == 200, response.get_data(as_text=True)
+    assert get_settings_manager().get("thumbnail_interval") == 7
     assert get_settings_manager().get("results_versions") == before
 
 
