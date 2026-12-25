@@ -7,14 +7,12 @@ webhooks. Without the post-save re-register hook,
 fires and Plex keeps POSTing with the OLD token — the app silently
 rejects every event afterwards.
 
-Production wiring at ``api_settings.py:549-550``:
-
-    if "webhook_secret" in updates:
-        _reregister_plex_webhooks_after_secret_rotation(settings)
+``api_settings._apply_post_save_hooks`` calls it when a save changes ``webhook_secret``.
 
 This file pins:
   1. The hook fires when ``webhook_secret`` is in the update dict
-  2. Re-registration is attempted for EVERY enabled Plex server
+  2. Re-registration is attempted for every Plex server whose webhook is still on plex.tv,
+     disabled ones included (their old token would be rejected once they are turned back on)
   3. Non-Plex servers are skipped (Emby/Jellyfin webhooks don't carry
      the ``?token=`` query)
   4. Per-server failures are isolated — one Plex registration failure
@@ -27,7 +25,7 @@ This file pins:
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import pytest
 
@@ -113,15 +111,16 @@ def _plex_entry(
     }
 
 
-def _emby_entry(server_id: str) -> dict:
+def _non_plex_entry(vendor: str) -> dict:
+    """An Emby or Jellyfin server with a token and a URL plex.tv lists: only its type keeps it from being registered."""
     return {
-        "id": server_id,
-        "type": "emby",
-        "name": f"Emby {server_id}",
+        "id": f"{vendor}-1",
+        "type": vendor,
+        "name": vendor,
         "enabled": True,
-        "url": "http://emby:8096",
-        "auth": {"api_key": "emby-key"},
-        "output": {"webhook_public_url": "http://app:8080/api/webhooks/emby"},
+        "url": f"http://{vendor}:8096",
+        "auth": {"token": "plex-tok"},
+        "output": {"webhook_public_url": "http://app:8080/api/webhooks/plex-b"},
     }
 
 
@@ -140,26 +139,42 @@ class TestReregisterAfterSecretRotation:
                 ]
             )
 
-            with (
-                patch("media_preview_generator.web.plex_webhook_registration.register") as mock_register,
-                patch(
-                    "media_preview_generator.web.routes.api_plex_webhook._plex_webhook_auth_token",
-                    return_value="rotated-token",
-                ),
-            ):
+            with patch("media_preview_generator.web.plex_webhook_registration.register") as mock_register:
                 _reregister_plex_webhooks_after_secret_rotation(get_settings_manager())
 
-        # Both Plex servers must have been re-registered with the NEW token.
-        assert mock_register.call_count == 2, (
-            f"Both configured Plex servers must be re-registered after secret rotation; "
-            f"got {mock_register.call_count} call(s). The unregistered server will keep "
-            f"posting with the old token and silently get 401-rejected."
+        assert mock_register.call_args_list == [
+            call("plex-tok", "http://app:8080/api/webhooks/plex", auth_token="rotated-token"),
+            call("other-tok", "http://app:8080/api/webhooks/plex-b", auth_token="rotated-token"),
+        ]
+
+    def test_re_registers_a_disabled_plex_server(self, app):
+        with app.app_context():
+            _seed_servers([{**_plex_entry("plex-off"), "enabled": False}])
+
+            with patch("media_preview_generator.web.plex_webhook_registration.register") as mock_register:
+                _reregister_plex_webhooks_after_secret_rotation(get_settings_manager())
+
+        mock_register.assert_called_once_with(
+            "plex-tok", "http://app:8080/api/webhooks/plex", auth_token="rotated-token"
         )
-        # Per-call verify: the ROTATED token reaches the registration call.
-        for call in mock_register.call_args_list:
-            assert call.kwargs.get("auth_token") == "rotated-token", (
-                f"Re-registration must pass the ROTATED token; got {call.kwargs.get('auth_token')!r}"
+
+    def test_skips_plex_server_without_a_token(self, app, plex_tv_webhooks):
+        # plex.tv would list the URL for the empty token, so only the token check keeps it out.
+        plex_tv_webhooks[""] = ["http://app:8080/api/webhooks/plex-b?token=old"]
+        with app.app_context():
+            _seed_servers(
+                [
+                    _plex_entry("plex-no-token", token="", public_url="http://app:8080/api/webhooks/plex-b"),
+                    _plex_entry("plex-1"),
+                ]
             )
+
+            with patch("media_preview_generator.web.plex_webhook_registration.register") as mock_register:
+                _reregister_plex_webhooks_after_secret_rotation(get_settings_manager())
+
+        mock_register.assert_called_once_with(
+            "plex-tok", "http://app:8080/api/webhooks/plex", auth_token="rotated-token"
+        )
 
     def test_skips_non_plex_servers(self, app):
         """Emby/Jellyfin webhooks don't carry ``?token=`` — they auth via
@@ -167,19 +182,13 @@ class TestReregisterAfterSecretRotation:
         is Plex-specific.
         """
         with app.app_context():
-            _seed_servers([_emby_entry("emby-1"), _plex_entry("plex-1")])
+            _seed_servers([_non_plex_entry("emby"), _non_plex_entry("jellyfin"), _plex_entry("plex-1")])
 
-            with (
-                patch("media_preview_generator.web.plex_webhook_registration.register") as mock_register,
-                patch(
-                    "media_preview_generator.web.routes.api_plex_webhook._plex_webhook_auth_token",
-                    return_value="rotated-token",
-                ),
-            ):
+            with patch("media_preview_generator.web.plex_webhook_registration.register") as mock_register:
                 _reregister_plex_webhooks_after_secret_rotation(get_settings_manager())
 
-        assert mock_register.call_count == 1, (
-            f"Only Plex servers should be re-registered; Emby/Jellyfin skipped. Got {mock_register.call_count} calls."
+        mock_register.assert_called_once_with(
+            "plex-tok", "http://app:8080/api/webhooks/plex", auth_token="rotated-token"
         )
 
     def test_skips_plex_server_without_webhook_public_url(self, app):
@@ -192,17 +201,11 @@ class TestReregisterAfterSecretRotation:
             no_url["output"] = {}  # no webhook_public_url
             _seed_servers([no_url, _plex_entry("plex-with-url")])
 
-            with (
-                patch("media_preview_generator.web.plex_webhook_registration.register") as mock_register,
-                patch(
-                    "media_preview_generator.web.routes.api_plex_webhook._plex_webhook_auth_token",
-                    return_value="rotated-token",
-                ),
-            ):
+            with patch("media_preview_generator.web.plex_webhook_registration.register") as mock_register:
                 _reregister_plex_webhooks_after_secret_rotation(get_settings_manager())
 
-        assert mock_register.call_count == 1, (
-            f"Plex server without webhook_public_url must be skipped; got {mock_register.call_count}"
+        mock_register.assert_called_once_with(
+            "plex-tok", "http://app:8080/api/webhooks/plex", auth_token="rotated-token"
         )
 
     def test_per_server_failure_does_not_block_other_servers(self, app):
@@ -223,10 +226,6 @@ class TestReregisterAfterSecretRotation:
                 patch(
                     "media_preview_generator.web.plex_webhook_registration.register",
                     side_effect=maybe_fail,
-                ),
-                patch(
-                    "media_preview_generator.web.routes.api_plex_webhook._plex_webhook_auth_token",
-                    return_value="rotated-token",
                 ),
             ):
                 # Must NOT raise — best-effort per server.
@@ -249,13 +248,7 @@ class TestReregisterAfterSecretRotation:
                 ]
             )
 
-            with (
-                patch("media_preview_generator.web.plex_webhook_registration.register") as mock_register,
-                patch(
-                    "media_preview_generator.web.routes.api_plex_webhook._plex_webhook_auth_token",
-                    return_value="rotated-token",
-                ),
-            ):
+            with patch("media_preview_generator.web.plex_webhook_registration.register") as mock_register:
                 reregistered = _reregister_plex_webhooks_after_secret_rotation(get_settings_manager())
 
         mock_register.assert_called_once_with(
@@ -274,10 +267,6 @@ class TestReregisterAfterSecretRotation:
             with (
                 patch("media_preview_generator.web.plex_webhook_registration.register") as mock_register,
                 patch(
-                    "media_preview_generator.web.routes.api_plex_webhook._plex_webhook_auth_token",
-                    return_value="rotated-token",
-                ),
-                patch(
                     "media_preview_generator.web.routes.api_settings.logger.warning",
                     side_effect=lambda msg, *a, **kw: warnings.append(msg),
                 ),
@@ -291,12 +280,12 @@ class TestReregisterAfterSecretRotation:
     def test_no_register_calls_when_no_plex_servers_configured(self, app):
         """Pure Emby/Jellyfin install — rotation is a no-op for the Plex side."""
         with app.app_context():
-            _seed_servers([_emby_entry("emby-1")])
+            _seed_servers([_non_plex_entry("emby"), _non_plex_entry("jellyfin")])
 
             with patch("media_preview_generator.web.plex_webhook_registration.register") as mock_register:
                 _reregister_plex_webhooks_after_secret_rotation(get_settings_manager())
 
-        assert mock_register.call_count == 0
+        mock_register.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
