@@ -549,9 +549,8 @@ class TestPhoneMenu:
         "name,text,anchor",
         [
             ("settings", "Authentication", "section-auth"),
-            ("settings", "Pause schedule", "section-worker-quiet-hours"),
+            ("automation", "Schedules", "section-schedules-list"),
         ],
-        ids=["settings", "automation"],
     )
     def test_a_section_closes_the_menu_and_lands_on_it(
         self, nav_page: Page, app_url: str, name: str, text: str, anchor: str

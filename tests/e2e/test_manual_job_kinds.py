@@ -56,13 +56,11 @@ def test_manual_kind_posts_only_its_supported_fields(
     assert writes == [{"path": endpoint, "body": expected}]
 
 
-@pytest.mark.parametrize(("kind", "radio", "endpoint", "priority"), _KINDS)
+# One job kind is enough: the path check doesn't look at which kind is chosen.
 @pytest.mark.parametrize("paths", ["", "relative/file.mkv", "/data/../private/file.mkv", "Z:\\Movies\\file.mkv"])
-def test_manual_cannot_submit_empty_or_non_container_paths(
-    creation_page: tuple[Page, list[dict]], kind: str, radio: str, endpoint: str, priority: str, paths: str
-) -> None:
+def test_manual_cannot_submit_empty_or_non_container_paths(creation_page: tuple[Page, list[dict]], paths: str) -> None:
     page, writes = creation_page
-    _open_manual(page, radio)
+    _open_manual(page)
     _paste_paths(page, paths)
     expect(page.locator("#manualStartButton")).to_be_disabled()
     page.evaluate("() => startManualJob()")
@@ -70,9 +68,9 @@ def test_manual_cannot_submit_empty_or_non_container_paths(
     assert writes == []
 
 
-@pytest.mark.parametrize(("kind", "radio", "endpoint", "priority"), _KINDS)
+@pytest.mark.parametrize(("kind", "radio"), [(kind, radio) for kind, radio, *_ in _KINDS])
 def test_search_scope_is_applied_without_changing_selection_or_submitting(
-    creation_page: tuple[Page, list[dict]], kind: str, radio: str, endpoint: str, priority: str
+    creation_page: tuple[Page, list[dict]], kind: str, radio: str
 ) -> None:
     page, writes = creation_page
     queries: list[dict] = []
