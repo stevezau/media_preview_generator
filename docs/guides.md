@@ -1232,6 +1232,8 @@ These rules cover what the table and the list above leave open.
   Korean stay as they are there.
 - When people talk through the scene and less than 3 seconds of credits or logos follow it, those names get no skip, and
   a credits chapter on that scene isn't used.
+- Names on a plain panel beside the picture, or on a plain border around it, are credits even when people talk or sing
+  in the picture. The skip starts where the panel appears.
 - Names in Japanese, Chinese or Korean often run over an ending song, so their skip moves past a scene only when at least
   as much is left after it as the scene took.
 - When more than 30 seconds of the episode follow it, a sign or caption in everyday English isn't taken for credits. If
@@ -1264,8 +1266,8 @@ Season audio compares an episode with the other episodes of its season.
     on screen, or has it listed by IntroDB or TheIntroDB.
   - Season audio finds it, and IntroDB or TheIntroDB lists an opening for this episode that ends up to 10 seconds later.
     The intro ends where season audio's does, or with a title card that follows it in that time and shows the show's or
-    the episode's name. A listing that starts partway through a confirmed opening, at the title card after a channel's
-    logo, doesn't count against it.
+    the episode's name. The episode's name is the words after its season and episode number in the file's name. A listing
+    that starts partway through a confirmed opening, at the title card after a channel's logo, doesn't count against it.
   - Season audio finds it, and two other episodes of the show play the same sound after an opening scene, at least 20
     seconds later than this episode does.
   - Season audio finds no intro, IntroDB or TheIntroDB lists an opening of 10 to 25 seconds for this episode, and two
@@ -1310,6 +1312,8 @@ Season audio compares an episode with the other episodes of its season.
 - When nothing else gives an episode an intro, the show's other episodes can. It gets one if two of them already have an
   intro whose sound this episode plays in its first 10 minutes: at least half of it, and 6 seconds or more. A file that
   starts partway through the titles needs less: 6 seconds or more of their end, and a quarter of what it plays until then.
+  So does a file that plays the titles straight through where those episodes have clips in the middle: 6 seconds or more
+  of one part of the titles, and within 2 seconds of it 3 seconds or more up to their end.
   - An opening of under 20 seconds at the very start of the file doesn't count when it is only the first part of the
     intro in more of those episodes. It is usually a channel's promo.
   - The intros that count are those set by hand, from a chapter, from an online listing another source agrees with, of
