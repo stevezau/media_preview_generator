@@ -1729,6 +1729,7 @@ Sign-in flows for scripts. Emby: `POST /api/servers/auth/emby/password` with `{"
 A check can be marked `informational: true`. It stays visible when its severity is `info` without becoming a
 recommendation or making its section unhealthy. A check can carry an `optional_action` (the name of an entry in `actions`)
 and an `optional_label` for its button.
+A check that fails to run answers `502`.
 
 ### Inspector endpoints
 
