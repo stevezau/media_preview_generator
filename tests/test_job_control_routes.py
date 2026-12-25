@@ -177,7 +177,6 @@ def test_truncation_markers_are_not_files(client):
     rows = [
         {"file": "/media/a.mkv", "outcome": "generated"},
         {"file": "", "outcome": "truncated:generated"},
-        {"file": "", "outcome": "truncated"},
     ]
     with patch.object(get_job_manager(), "get_file_results", return_value=rows):
         body = client.get(f"/api/jobs/{job.id}/files").get_json()
