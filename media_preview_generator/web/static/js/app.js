@@ -1852,19 +1852,27 @@ function _renderJobFileIssues(outcome) {
 // Intro & Credits "Decided by" counts (progress.marker_sources, markers/source_counts.py): one line per marker type,
 // its source groups biggest first. A group names up to two sources ("TheIntroDB + IntroDB + 1 more"); past five
 // groups the rest add up under "other", listed in its tooltip.
-const MARKER_SOURCE_NAMES = {
-    chapters: 'chapters',
-    theintrodb: 'TheIntroDB',
-    introdb: 'IntroDB',
-    skipdb: 'SkipDB',
-    season_audio: 'season audio',
-    season_audio_previous: 'last season\'s audio',
-    credits_text: 'credit text',
-    server_markers: 'server markers',
-    server_markers_imported: 'server markers',
-    user: 'your edits',
-    // A marker kept from the file this one replaced (markers/carry_over.py; job_log.CARRIED_OVER_LABEL).
-    carried_over: 'the file it replaced',
+// Every marker source (markers.models.Source, and carry_over.CARRIED_OVER), for the job results and the Inspector:
+// its card name, its name inside a sentence (``article``: a sentence puts "the" before that) and what it is.
+const MARKER_SOURCE_INFO = {
+    season_audio: { name: 'Season audio', inline: 'season audio', article: true,
+        about: 'The theme music heard across the season' },
+    season_audio_previous: { name: 'Previous season audio', inline: 'last season\'s audio',
+        about: 'The theme music of the season before' },
+    chapters: { name: 'Chapters', inline: 'chapters', article: true, about: 'Chapter names inside the file' },
+    credits_text: { name: 'Credit text', inline: 'credit text', article: true,
+        about: 'On-screen credits read from the video' },
+    theintrodb: { name: 'TheIntroDB', inline: 'TheIntroDB', about: 'Online database of intros and credits' },
+    introdb: { name: 'IntroDB', inline: 'IntroDB', about: 'Online database of intros' },
+    skipdb: { name: 'SkipDB', inline: 'SkipDB', about: 'Online database of intros and credits' },
+    server_markers: { name: 'Server markers', inline: 'server markers', article: true,
+        about: 'Markers a server made itself' },
+    server_markers_imported: { name: 'Imported markers', inline: 'server markers', article: true,
+        about: 'Markers a server plugin copied from an online database' },
+    user: { name: 'Your times', inline: 'your times', about: 'Times you set by hand' },
+    // Not a source that answers: a marker kept from the file this one replaced.
+    carried_over: { name: 'Replaced file', inline: 'the file it replaced',
+        about: 'Markers kept from the file this one replaced' },
 };
 const MARKER_SOURCE_TYPE_LABELS = { intro: 'Intro', credits: 'Credits', recap: 'Recap', preview: 'Preview' };
 const MARKER_SOURCE_GROUPS_SHOWN = 5;
@@ -1874,7 +1882,7 @@ const MARKER_SOURCES_DETAIL = '<p>A file counts once per marker type, under the 
     + 'them as a second opinion.</p><p>Files that failed or weren\'t checked aren\'t counted.</p>';
 
 function _markerSourceGroupLabel(group) {
-    const names = String(group).split('+').map(function (id) { return MARKER_SOURCE_NAMES[id] || id; });
+    const names = String(group).split('+').map(function (id) { return MARKER_SOURCE_INFO[id]?.inline || id; });
     return names.length > 2 ? `${names[0]} + ${names[1]} + ${names.length - 2} more` : names.join(' + ');
 }
 

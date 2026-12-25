@@ -1259,6 +1259,20 @@ class TestEvidenceNotes:
             expect(row.locator(":scope > div").nth(2).locator(".insp-small")).to_have_text(note)
             expect(row.locator(".insp-ev-icon i")).to_have_class(f"bi {icon}")
 
+    def test_a_marker_kept_from_a_replaced_file_shows_no_stored_key(self, authed_page: Page, app_url: str) -> None:
+        file, item = fx.checked_episode()
+        for decision in item["decisions"].values():
+            for found in decision.get("markers") or []:
+                found["decided_by"] = ["carried_over"]
+        item["evidence"] = [fx.evidence_row("chapters", "intro", 165_000, 179_000)]
+        fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
+
+        note = authed_page.locator("#inspEvidence .insp-ev[data-source='chapters'] .insp-ev-note")
+        expect(note).to_have_text("Agrees with the file it replaced, so that answer is kept")
+        expect(authed_page.get_by_text("From Replaced file").first).to_be_visible()
+        expect(authed_page.locator("body")).not_to_contain_text("carried_over")
+
     def test_an_answer_for_a_type_nothing_was_found_for_says_not_used(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
         fx.open_file(authed_page, app_url, fx.UNDECIDED)

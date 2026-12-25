@@ -33,22 +33,6 @@
     const TYPE_NOUNS = { intro: 'an intro', credits: 'credits', recap: 'a recap', preview: 'a preview' };
     const VENDOR_TILES = { plex: 'P', jellyfin: 'J', emby: 'E' };
     const VENDOR_NAMES = { plex: 'Plex', jellyfin: 'Jellyfin', emby: 'Emby' };
-    // Each source's name and what it is, in the words of the "How it was decided" card. The third entry is how a
-    // sentence names it, where lower-casing the name after "the" wouldn't read.
-    const SOURCES = {
-        season_audio: ['Season audio', 'The theme music heard across the season'],
-        season_audio_previous: ['Previous season audio', 'The theme music of the season before'],
-        chapters: ['Chapters', 'Chapter names inside the file'],
-        credits_text: ['Credit text', 'On-screen credits read from the video'],
-        theintrodb: ['TheIntroDB', 'Online database of intros and credits'],
-        introdb: ['IntroDB', 'Online database of intros'],
-        skipdb: ['SkipDB', 'Online database of intros and credits'],
-        server_markers: ['Server markers', 'Markers a server made itself'],
-        server_markers_imported: ['Imported markers', 'Markers a server plugin copied from an online database'],
-        user: ['Your times', 'Times you set by hand', 'your times'],
-        // Not a source that answers: a marker kept from the file this one replaced (markers.carry_over).
-        carried_over: ['Replaced file', 'Markers kept from the file this one replaced', 'the file it replaced'],
-    };
     const SOURCE_ORDER = ['season_audio', 'season_audio_previous', 'chapters', 'credits_text', 'theintrodb', 'introdb',
         'skipdb', 'server_markers', 'server_markers_imported', 'user'];
     const SEARCH_DEBOUNCE_MS = 300;
@@ -1549,7 +1533,7 @@
             types.filter(function (t) { return locked.indexOf(t) === -1; }).forEach(function (t) {
                 spans(t).forEach(function (m) {
                     (m.decided_by || []).forEach(function (s) {
-                        const name = (SOURCES[s] || [s])[0];
+                        const name = sourceInfo(s).name;
                         if (names.indexOf(name) === -1) names.push(name);
                     });
                 });
@@ -1608,7 +1592,7 @@
         const asked = SOURCE_ORDER.filter(function (s) {
             return s !== 'user' && evidence.some(function (e) { return e.source === s; });
         });
-        const names = function (list) { return joinWith(list.map(function (s) { return SOURCES[s][0]; }), 'and'); };
+        const names = function (list) { return joinWith(list.map(function (s) { return sourceInfo(s).name; }), 'and'); };
         const read = asked.filter(function (s) { return VIDEO_SOURCES.indexOf(s) !== -1; });
         if (read.length) return `Video read: ${names(read)}`;
         return asked.length ? `Video not read · used ${names(asked)}` : 'Video not read';
@@ -3299,10 +3283,15 @@
 
     const SUGGEST_TYPES = ['intro', 'credits'];
 
+    // MARKER_SOURCE_INFO's entry (app.js); a source it doesn't know is shown as stored.
+    function sourceInfo(id) {
+        return MARKER_SOURCE_INFO[id] || { name: id, inline: id, about: '' };
+    }
+
     function sourceName(row) {
         if (row.source === 'server_markers') return `${originName(row)}'s own`;
         if (row.source === 'server_markers_imported') return `${originName(row)}'s imported`;
-        return (SOURCES[row.source] || [row.source])[0];
+        return sourceInfo(row.source).name;
     }
 
     // Whether a source's answer agrees with a decided span, judged on the edge the decision judges it on: the end of
@@ -3448,9 +3437,8 @@
             const agrees = match.agrees;
             // "the season audio", "the chapters", but "SkipDB" for a database and "your times" for the user's own.
             const who = (m.decided_by || []).map(function (s) {
-                const info = SOURCES[s] || [s];
-                if (info[2]) return info[2];
-                return /DB$/.test(info[0]) ? info[0] : `the ${info[0].toLowerCase()}`;
+                const info = sourceInfo(s);
+                return info.article ? `the ${info.inline}` : info.inline;
             });
             return {
                 icon: agrees ? 'used' : 'warn',
@@ -3573,10 +3561,10 @@
             return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || (a.start_ms || 0) - (b.start_ms || 0);
         });
         sorted.forEach(function (row) {
-            const info = SOURCES[row.source] || [row.source, ''];
+            const info = sourceInfo(row.source);
             const note = evidenceNote(row, dur);
-            let name = info[0];
-            let explains = info[1];
+            let name = info.name;
+            let explains = info.about;
             const own = row.source === 'server_markers' || row.source === 'server_markers_imported';
             if (row.source === 'server_markers') {
                 name = `${originName(row)}'s own`;

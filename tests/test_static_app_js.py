@@ -101,3 +101,15 @@ const showToast = (title, text, type) => console.log(JSON.stringify([text, type]
 reprocessJob('old');
 """
     assert _run(snippet) == [message, tone]
+
+
+def test_every_marker_source_has_a_card_name_a_sentence_name_and_an_explanation() -> None:
+    from media_preview_generator.markers.carry_over import CARRIED_OVER
+    from media_preview_generator.markers.models import Source
+
+    table = re.search(r"^const MARKER_SOURCE_INFO = \{.*?^\};$", APP_JS.read_text(), re.DOTALL | re.MULTILINE)
+    assert table
+    info = _run(f"{table.group(0)}\nconsole.log(JSON.stringify(MARKER_SOURCE_INFO));")
+
+    assert set(info) == {source.value for source in Source} | {CARRIED_OVER}
+    assert all(entry["name"] and entry["inline"] and entry["about"] for entry in info.values())

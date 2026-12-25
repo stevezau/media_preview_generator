@@ -875,7 +875,7 @@ class TestDecidedByCounts:
             "IntroDB + server markers 2 · other 2"
         )
         other = line.locator("span[title]").last
-        assert other.get_attribute("title") == "TheIntroDB + server markers 1 · your edits 1"
+        assert other.get_attribute("title") == "TheIntroDB + server markers 1 · your times 1"
 
     @pytest.mark.parametrize("sources", [None, {}, {"intro": {}}], ids=["none", "empty", "type-without-counts"])
     def test_nothing_decided_shows_no_decided_by_block(self, dashboard, sources) -> None:
