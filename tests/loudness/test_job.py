@@ -19,6 +19,7 @@ from media_preview_generator.loudness import job
 from media_preview_generator.markers.publishers.base import CapabilityReport
 from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.processing.types import ProcessableItem
+from media_preview_generator.results_versions import registry
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
 from .test_plex_db import FIELDS, db  # noqa: F401 - the fixture
@@ -866,6 +867,23 @@ def test_worker_does_not_retry_cancelled_or_timed_out_batches(ctx, db, media, er
     run.assert_not_called()
     assert outcome.outcome_key == job.FAILED
     assert not any(json.loads(value or "{}").get("ln:loudness") for value in _streams(db).values())
+
+
+def test_a_committed_write_that_cant_be_confirmed_is_still_recorded(ctx, db, media):  # noqa: F811
+    real_write = job.write_stream
+
+    def write_then_fail_to_confirm(*args, **kwargs):
+        real_write(*args, **kwargs)
+        raise job.WrittenUnconfirmed("Loudness was saved, but reading it back to confirm failed: disk I/O error")
+
+    with _batch_gives(), patch.object(job, "write_stream", side_effect=write_then_fail_to_confirm):
+        outcome = job.process_item(_item(media), ctx=ctx)
+
+    assert outcome.outcome_key == job.FAILED
+    assert "reading it back to confirm failed" in outcome.message
+    recorded = {(server, index): version for (server, _hash, index, _codec), (version, _) in
+                job.measured.read_records().items()}  # fmt: skip
+    assert recorded == {("plex1", 1): registry.LOUDNESS_VERSION, ("plex1", 2): registry.LOUDNESS_VERSION}
 
 
 @pytest.mark.parametrize("stalled_at", ["batch", "single track"])

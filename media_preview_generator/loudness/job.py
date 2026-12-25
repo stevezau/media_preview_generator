@@ -60,6 +60,7 @@ from .plex_db import (
     NotAnalysedError,
     SourceChangedError,
     SourceFingerprint,
+    WrittenUnconfirmed,
     decode_extra_data,
     has_silent_loudness,
     mark_item,
@@ -678,19 +679,25 @@ class _ServerRun:
         try:
             with cancellable_waits(self.cancel_check):
                 for stream in same:
-                    if write_stream(
-                        self.db,
-                        stream.id,
-                        fields,
-                        deadline=time.monotonic() + BUSY_TIMEOUT_S,
-                        expected=stream,
-                        source=source,
-                        cancel_check=self.cancel_check,
-                        replace_silent=has_silent_loudness(stream.extra_data),
-                        replace_stored=stream.id in self.redo,
-                    ):
-                        self.written += 1
+                    try:
+                        if write_stream(
+                            self.db,
+                            stream.id,
+                            fields,
+                            deadline=time.monotonic() + BUSY_TIMEOUT_S,
+                            expected=stream,
+                            source=source,
+                            cancel_check=self.cancel_check,
+                            replace_silent=has_silent_loudness(stream.extra_data),
+                            replace_stored=stream.id in self.redo,
+                        ):
+                            self.written += 1
+                            written.append(stream)
+                    except WrittenUnconfirmed:
+                        # Committed in Plex, so it is the app's to record; the caller reports the problem.
                         written.append(stream)
+                        unredone.discard(stream.id)
+                        raise
                     unredone.discard(stream.id)
         finally:
             # The copies share a record. While one still holds the old values, the record has to keep naming them, or
