@@ -26,7 +26,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from ..config.paths import path_after_prefix, windows_native_path
+from ..config.paths import swap_prefix, windows_native_path
 from .base import PHOTO_LIBRARY_KIND, Library, ServerConfig
 
 
@@ -76,18 +76,6 @@ def _normalize(path: str) -> str:
     return normalize_path(path) + "/"
 
 
-def _swap_prefix(path_fwd: str, from_prefix: str, to_prefix: str) -> str | None:
-    """Replace ``from_prefix`` with ``to_prefix`` at the start of a forward-slashed ``path_fwd``.
-
-    Returns:
-        The translated path, or None when ``path_fwd`` isn't under ``from_prefix``.
-    """
-    from_fwd = from_prefix.replace("\\", "/")
-    if not _normalize(path_fwd).startswith(_normalize(from_fwd)):
-        return None
-    return to_prefix.rstrip("/") + path_after_prefix(path_fwd, from_fwd)
-
-
 def apply_webhook_prefixes(webhook_path: str, mappings: list[dict[str, Any]]) -> list[str]:
     """Translate a webhook-source path (Sonarr/Radarr view) to candidate local paths.
 
@@ -106,19 +94,13 @@ def apply_webhook_prefixes(webhook_path: str, mappings: list[dict[str, Any]]) ->
     if not mappings:
         return [webhook_path]
 
-    # Convert backslashes up-front on both sides so the tail-splice below
-    # operates on forward-slashed strings. Just fixing _normalize() would
-    # make startswith() succeed but still produce broken paths like
-    # ``/media/FMusikvideos\\B\\…`` (no separator, raw backslashes
-    # surviving into os.path.isfile). See GitHub #236.
-    webhook_path_fwd = (webhook_path or "").replace("\\", "/")
     candidates: list[str] = []
     for entry in mappings:
         local = entry.get("local_prefix") or ""
         if not local:
             continue
         for wp in entry.get("webhook_prefixes") or []:
-            swapped = _swap_prefix(webhook_path_fwd, wp, local) if wp else None
+            swapped = swap_prefix(webhook_path or "", wp, local) if wp else None
             if swapped is not None:
                 candidates.append(swapped)
     if not candidates:
@@ -167,7 +149,7 @@ def path_mapping_candidates(remote_path: str, mappings: list[dict[str, Any]]) ->
         remote, local = _server_and_local_prefix(entry)
         if not remote or not local:
             continue
-        swapped = _swap_prefix(remote_path_fwd, remote, local)
+        swapped = swap_prefix(remote_path_fwd, remote, local)
         if swapped is not None:
             candidates.append((swapped, local.rstrip("/") or "/"))
     if not candidates:
@@ -216,7 +198,7 @@ def apply_inverse_path_mappings(local_path: str, mappings: list[dict[str, Any]])
         remote, local = _server_and_local_prefix(entry)
         if not remote or not local:
             continue
-        swapped = _swap_prefix(local_fwd, local, remote)
+        swapped = swap_prefix(local_fwd, local, remote)
         if swapped is not None:
             # A server on Windows stores ``D:\Media\TV\x.mkv``, never the mixed ``D:\Media/TV/x.mkv`` built here.
             for form in (windows_native_path(remote, swapped), swapped):

@@ -65,10 +65,10 @@ class TestApplyInversePathMappings:
         ids=["backslashes", "typed-with-slashes", "drive-root", "unc-share"],
     )
     def test_a_server_on_windows_gets_its_own_backslashed_path_first(self, prefix, native):
-        # Plex on Windows stores D:\Media\TV\..., and loudness looks it up exactly; the old form stays second.
+        # Plex on Windows stores D:\Media\TV\..., and loudness looks it up exactly; the slashed form stays second.
         mappings = [{"plex_prefix": prefix, "local_prefix": "/data"}]
         candidates = apply_inverse_path_mappings("/data/TV/Show/S01E01.mkv", mappings)
-        assert candidates == [native, prefix.rstrip("/") + "/TV/Show/S01E01.mkv"]
+        assert candidates == [native, prefix.replace("\\", "/").rstrip("/") + "/TV/Show/S01E01.mkv"]
 
     def test_a_linux_server_path_never_gets_backslashes(self):
         mappings = [{"remote_prefix": "/media", "local_prefix": "/data"}]
