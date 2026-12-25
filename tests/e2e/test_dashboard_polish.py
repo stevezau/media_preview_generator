@@ -9,16 +9,8 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from . import test_intro_credits_jobs_ui as jobs_ui
+from ._helpers import _files_response, _job, _preview_job
 from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_worker_groups
-from .test_intro_credits_jobs_ui import _job
-
-dashboard = jobs_ui.dashboard
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup: None) -> None:
-    return complete_setup
 
 
 @pytest.mark.e2e
@@ -190,17 +182,20 @@ def test_hidden_occupied_group_remains_discoverable_and_keeps_paused_state(authe
         {
             "id": f"group-{index}",
             "name": "Archive work" if index == 7 else f"Idle group {index}",
-            "resource": "cpu",
-            "device": None,
-            "count": 1,
             "enabled": True,
-            "job_types": ["previews"],
+            "members": [{"id": "m1", "resource": "cpu", "device": None, "count": 1, "job_types": ["previews"]}],
             "availability": {"mode": "always", "windows": []},
         }
         for index in range(1, 8)
     ]
     state["capacity"]["groups"] = [
-        {"id": f"group-{index}", "available": 0 if index == 7 else 1, "busy": int(index == 7), "finishing": 0}
+        {
+            "id": f"group-{index}",
+            "available": int(index != 7),
+            "busy": int(index == 7),
+            "finishing": 0,
+            "members": [{"id": "m1", "resource": "cpu", "device": None, "state": "active", "busy": int(index == 7)}],
+        }
         for index in range(1, 8)
     ]
     worker = {
@@ -209,6 +204,7 @@ def test_hidden_occupied_group_remains_discoverable_and_keeps_paused_state(authe
         "worker_type": "CPU",
         "worker_name": "CPU Worker 1",
         "group_id": "group-7",
+        "member_id": "m1",
         "group_name": "Archive work",
         "status": "processing",
         "paused": True,
@@ -243,7 +239,7 @@ def test_hidden_occupied_group_remains_discoverable_and_keeps_paused_state(authe
 
 @pytest.mark.e2e
 def test_phone_files_and_server_results_remain_keyboard_accessible(dashboard: Callable[..., Page]) -> None:
-    job = jobs_ui._preview_job()
+    job = _preview_job()
     job["library_name"] = "Archive sample"
     job["publishers"].append(
         {"server_id": "jf-1", "server_name": "Home Jellyfin", "server_type": "jellyfin", "counts": {"published": 2}}
@@ -255,7 +251,7 @@ def test_phone_files_and_server_results_remain_keyboard_accessible(dashboard: Ca
         "**/api/jobs/*/files**",
         lambda route: _fulfill_json(
             route,
-            jobs_ui._files_response([{"file": "/media/Movies/film.mkv", "outcome": "generated", "worker": "GPU 1"}]),
+            _files_response([{"file": "/media/Movies/film.mkv", "outcome": "generated", "worker": "GPU 1"}]),
         ),
     )
     page.locator(f'#job-row-{job["id"]} button[aria-label="View logs"]').click()

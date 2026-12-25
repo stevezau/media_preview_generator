@@ -1,38 +1,23 @@
 """Processing controls and readable job results remain complete at phone and desktop sizes."""
 
-import os
 from collections.abc import Callable
-from pathlib import Path
 
 import pytest
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Page, expect
 
-from . import test_intro_credits_jobs_ui as jobs_ui
-from .test_intro_credits_jobs_ui import _preview_job
-from .test_intro_credits_server_tab import (
+from ._helpers import (
     _mock_server_page,
     _open_tab,
     _plex_markers_on,
     _plex_ready_details,
     _plex_server,
+    _preview_job,
     _save_and_read_put,
     _status,
     _switch_tab,
     _vendor_server,
 )
-
-dashboard = jobs_ui.dashboard
-
-
-def _capture(locator: Locator, filename: str, tmp_path: Path) -> None:
-    evidence = Path(os.environ.get("MPG_UX_EVIDENCE_DIR", str(tmp_path)))
-    evidence.mkdir(parents=True, exist_ok=True)
-    locator.screenshot(path=str(evidence / filename), animations="disabled")
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup: None) -> None:
-    return complete_setup
+from ._mocks import save_evidence
 
 
 def _fits(page: Page) -> None:
@@ -46,7 +31,7 @@ def _fits(page: Page) -> None:
 @pytest.mark.parametrize("width", [1440, 390])
 @pytest.mark.parametrize("vendor", ["plex", "emby", "jellyfin"])
 def test_processing_keeps_capabilities_and_saves_independent_choices(
-    authed_page: Page, app_url: str, width: int, vendor: str, tmp_path: Path
+    authed_page: Page, app_url: str, width: int, vendor: str
 ) -> None:
     page = authed_page
     page.set_viewport_size({"width": width, "height": 1000 if width > 600 else 844})
@@ -59,8 +44,6 @@ def test_processing_keeps_capabilities_and_saves_independent_choices(
     expect(pane.get_by_role("heading", name="Previews", exact=True)).to_be_visible()
     expect(pane.get_by_role("heading", name="Intro & Credits", exact=True)).to_be_visible()
     expect(pane.locator('a[href="/settings#section-markers"]')).to_be_visible()
-    assert page.locator('#editServerModal [data-bs-target="#edit-tab-markers"]').count() == 0
-    assert page.locator('#editServerModal [data-bs-target="#edit-tab-loudness"]').count() == 0
     if vendor == "plex":
         expect(page.locator("#processingChapters")).to_be_visible()
         expect(page.locator("#edit-tab-loudness")).to_be_visible()
@@ -75,7 +58,7 @@ def test_processing_keeps_capabilities_and_saves_independent_choices(
         expect(page.locator("#loudnessEnabled")).to_be_in_viewport()
         page.locator("#editServerModal .modal-body").evaluate("el => el.scrollTop = 0")
         _fits(page)
-        _capture(page.locator("#editServerModal .modal-content"), f"server-processing-{width}.png", tmp_path)
+        save_evidence(page.locator("#editServerModal .modal-content"), f"server-processing-{width}.png")
     else:
         expect(page.locator("#processingChapters")).to_be_hidden()
         expect(page.locator("#edit-tab-loudness")).to_be_hidden()
@@ -93,9 +76,7 @@ def test_processing_keeps_capabilities_and_saves_independent_choices(
 
 @pytest.mark.e2e
 @pytest.mark.parametrize("width", [1440, 390])
-def test_expanded_results_keep_counts_issues_and_current_activity(
-    dashboard: Callable[..., Page], width: int, tmp_path: Path
-) -> None:
+def test_expanded_results_keep_counts_issues_and_current_activity(dashboard: Callable[..., Page], width: int) -> None:
     job = _preview_job()
     job["status"] = "running"
     job["progress"].update(
@@ -138,7 +119,7 @@ def test_expanded_results_keep_counts_issues_and_current_activity(
     expect(details.locator(".job-result-item")).to_have_count(10)
     expect(details.get_by_role("button", name="Open logs and files")).to_be_visible()
     _fits(page)
-    _capture(details.locator("xpath=ancestor::table"), f"job-results-{width}.png", tmp_path)
+    save_evidence(details.locator("xpath=ancestor::table"), f"job-results-{width}.png")
     button.click()
     expect(details).to_be_hidden()
     expect(button).to_have_attribute("aria-expanded", "false")

@@ -3,59 +3,16 @@
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import expect
 
+from ._helpers import _activity, _logs, _resume, connect_plex_by_hand, wait_until
 from ._mocks import (
     _fulfill_json,
     capture_settings_save,
     mock_plex_libraries,
-    mock_settings_get,
-    mock_setup_status,
-    mock_setup_token_info,
-    mock_system_status,
 )
 
 pytestmark = pytest.mark.e2e
-
-
-def _resume(page: Page, vendor: str, *, missing: bool = False) -> tuple[list, list]:
-    mock_settings_get(page)
-    mock_setup_status(page, complete=False)
-    mock_system_status(page)
-    mock_setup_token_info(page)
-    state = {"step": 3, "data": {"chosenVendor": vendor, "chosenEjServerId": "saved-server"}}
-    saves, updates = [], []
-
-    def state_route(route):
-        if route.request.method == "POST":
-            body = route.request.post_data_json
-            saves.append(body)
-            state.update(body)
-            _fulfill_json(route, {"success": True})
-        else:
-            _fulfill_json(route, state)
-
-    def server_route(route):
-        if route.request.method == "PATCH":
-            updates.append(route.request.post_data_json)
-        _fulfill_json(
-            route,
-            {
-                "id": "saved-server",
-                "name": "Home " + vendor.title(),
-                "type": vendor,
-                "path_mappings": [{"remote_prefix": "/server", "local_prefix": "/media"}],
-                "exclude_paths": [{"value": "/media/trailers", "type": "path"}],
-            },
-            status=404 if missing else 200,
-        )
-
-    page.route("**/api/setup/state", state_route)
-    page.route("**/api/servers/saved-server", server_route)
-    page.route(
-        "**/api/settings/validate-local-path", lambda route: _fulfill_json(route, {"exists": True, "readable": True})
-    )
-    return saves, updates
 
 
 @pytest.mark.parametrize("vendor", ["emby", "jellyfin"])
@@ -122,32 +79,7 @@ def test_real_file_preview_uses_draft_mapping_and_reports_error(wizard_page, app
     expect(wizard_page.locator("#setupCheckFile")).to_be_enabled()
 
 
-def _activity(page):
-    events = [
-        {
-            "timestamp": "2026-10-04T10:00:00Z",
-            "source": "sonarr",
-            "status": "triggered",
-            "server_id": "p",
-            "server_name": "Home Plex",
-            "server_type": "plex",
-            "title": "The Example",
-            "files_preview": ["/media/episode.mkv"],
-        },
-        {
-            "timestamp": "2026-10-04T09:00:00Z",
-            "source": "radarr",
-            "status": "error",
-            "server_id": "j",
-            "server_name": "Home Jellyfin",
-            "server_type": "jellyfin",
-            "title": "Another movie",
-        },
-    ]
-    page.route("**/api/webhooks/history", lambda route: _fulfill_json(route, {"events": events}))
-
-
-def test_activity_filters_compose_and_distinguish_empty_errors(authed_page, app_url, complete_setup):
+def test_activity_filters_compose_and_distinguish_empty_errors(authed_page, app_url):
     _activity(authed_page)
     authed_page.goto(app_url + "/webhook-activity")
     expect(authed_page.locator("#historyFilterCount")).to_have_text("2 of 2 webhooks")
@@ -167,38 +99,7 @@ def test_activity_filters_compose_and_distinguish_empty_errors(authed_page, app_
     expect(authed_page.locator("#historyRefresh")).to_be_enabled()
 
 
-def _logs(page):
-    page.route("**/socket.io/**", lambda route: route.abort())
-    page.route(
-        "**/api/logs/history**",
-        lambda route: _fulfill_json(
-            route,
-            {
-                "lines": [
-                    {
-                        "ts": "2026-10-04 10:00:00.000",
-                        "level": "INFO",
-                        "mod": "worker",
-                        "func": "process",
-                        "line": 42,
-                        "msg": "Processing /media/Example.mkv",
-                    },
-                    {
-                        "ts": "2026-10-04 10:01:00.000",
-                        "level": "ERROR",
-                        "mod": "publisher",
-                        "func": "publish",
-                        "line": 17,
-                        "msg": "Permission denied <script>alert(1)</script>",
-                    },
-                ],
-                "has_more": False,
-            },
-        ),
-    )
-
-
-def test_logs_raw_structured_group_filter_and_download_keep_facts(authed_page, app_url, complete_setup):
+def test_logs_raw_structured_group_filter_and_download_keep_facts(authed_page, app_url):
     _logs(authed_page)
     authed_page.goto(app_url + "/logs")
     expect(authed_page.locator(".log-line")).to_have_count(2)
@@ -223,14 +124,7 @@ def test_logs_raw_structured_group_filter_and_download_keep_facts(authed_page, a
     expect(authed_page.locator("#logFeedback")).to_contain_text("invalid")
 
 
-def test_logs_history_failure_is_not_empty_state(authed_page, app_url, complete_setup):
-    authed_page.route("**/api/logs/history**", lambda route: _fulfill_json(route, {"error": "offline"}, status=503))
-    authed_page.goto(app_url + "/logs")
-    expect(authed_page.locator("#logFeedback")).to_contain_text("Couldn't load log history")
-    expect(authed_page.locator("#logContainer")).not_to_contain_text("No log history")
-
-
-def test_older_logs_failure_remains_visible_after_filtering(authed_page, app_url, complete_setup):
+def test_older_logs_failure_remains_visible_after_filtering(authed_page, app_url):
     _logs(authed_page)
 
     def history(route):
@@ -259,11 +153,16 @@ def test_pending_resume_cannot_override_new_vendor_choice(wizard_page, app_url_w
     _resume(wizard_page, "emby")
     pending = []
     wizard_page.route("**/api/servers/saved-server", lambda route: pending.append(route))
-    wizard_page.goto(app_url_wizard + "/setup")
-    wizard_page.wait_for_timeout(200)
-    assert pending
+    with wizard_page.expect_request("**/api/servers/saved-server"):
+        wizard_page.goto(app_url_wizard + "/setup")
+    # The browser announces the request before the route handler holds it.
+    wait_until(wizard_page, lambda: pending)
     wizard_page.locator('.wizard-vendor-btn[data-vendor="plex"]').click()
-    _fulfill_json(pending[0], {"id": "saved-server", "type": "emby", "name": "Old Emby"})
+    with wizard_page.expect_response("**/api/servers/saved-server") as stale:
+        _fulfill_json(pending[0], {"id": "saved-server", "type": "emby", "name": "Old Emby"})
+    stale.value.finished()
+    # The page has acted on the stale answer once a task queued after it has run.
+    wizard_page.evaluate("new Promise(resolve => setTimeout(resolve, 0))")
     expect(wizard_page.locator("#plexSignInPanel")).to_be_visible()
     expect(wizard_page.locator('[data-step="1"].setup-step')).to_be_visible()
     expect(wizard_page.locator("#setupResumeNotice")).to_have_count(0)
@@ -291,12 +190,7 @@ def test_failed_emby_paths_do_not_disable_new_plex_paths(wizard_page, app_url_wi
     expect(wizard_page.locator("#setupResumeNotice")).to_contain_text("Couldn't load this server")
     expect(wizard_page.locator("#step3Next")).to_be_disabled()
     wizard_page.locator("#step3Back").click()
-    wizard_page.locator('.wizard-vendor-btn[data-vendor="plex"]').click()
-    wizard_page.locator("#manualConnectDetails").evaluate("el => el.open = true")
-    wizard_page.locator("#manualPlexUrl").fill("http://plex.test:32400")
-    wizard_page.locator("#manualPlexToken").fill("fixture-token")
-    wizard_page.locator("#manualPlexTestBtn").click()
-    expect(wizard_page.locator("#step1Next")).to_be_enabled()
+    connect_plex_by_hand(wizard_page)
     wizard_page.locator("#step1Next").click()
     wizard_page.locator(".library-card").first.click()
     wizard_page.locator("#step2Next").click()

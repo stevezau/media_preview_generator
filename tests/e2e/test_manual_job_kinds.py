@@ -7,81 +7,38 @@ from urllib.parse import parse_qs, quote, urlparse
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_media_servers_status, pick_job_kind
+from ._helpers import _job, _open_manual, _paste_paths, _serve_jobs, open_job_from_row, show_queue
+from ._mocks import _fulfill_json, pick_job_kind
 
 pytestmark = pytest.mark.e2e
 
-_SERVERS = [
-    {"id": "plex-1", "name": "Home Plex", "type": "plex", "enabled": True},
-    {"id": "jf-1", "name": "Home Jellyfin", "type": "jellyfin", "enabled": True},
-]
 _KINDS = [
-    ("previews", "manualKindPreviews", "/api/jobs/manual", "2"),
-    ("intro_credits", "manualKindMarkers", "/api/markers/jobs", "3"),
-    ("loudness", "manualKindLoudness", "/api/loudness/jobs", "3"),
+    ("previews", "manualKindPreviews", "Start previews job", "/api/jobs/manual", "2"),
+    ("intro_credits", "manualKindMarkers", "Start Intro & Credits job", "/api/markers/jobs", "3"),
+    ("loudness", "manualKindLoudness", "Start loudness job", "/api/loudness/jobs", "3"),
 ]
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
-@pytest.fixture
-def creation_page(authed_page: Page, app_url: str) -> tuple[Page, list[dict]]:
-    page = authed_page
-    mock_dashboard_defaults(page)
-    mock_media_servers_status(page, servers=_SERVERS)
-    page.route("**/api/servers", lambda route: _fulfill_json(route, {"servers": _SERVERS}))
-    page.route(
-        "**/api/libraries**",
-        lambda route: _fulfill_json(
-            route,
-            {"libraries": [{"id": "1", "name": "Movies", "type": "movie", "server_id": "plex-1"}]},
-        ),
-    )
-    writes: list[dict] = []
-
-    def capture_write(route: Route) -> None:
-        if route.request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-            writes.append({"path": urlparse(route.request.url).path, "body": route.request.post_data_json})
-            _fulfill_json(route, {"id": "sample-created-job", "status": "pending"})
-        else:
-            route.fallback()
-
-    page.route("**/api/**", capture_write)
-    page.goto(f"{app_url}/")
-    expect(page.get_by_role("button", name="Process a file or folder", exact=True)).to_be_visible()
-    return page, writes
-
-
-def _open_manual(page: Page, radio: str = "manualKindPreviews") -> None:
-    page.get_by_role("button", name="Process a file or folder", exact=True).click()
-    expect(page.locator("#manualTriggerModal")).to_be_visible()
-    expect(page.locator("#manualServerScope option")).to_have_count(3)
-    page.locator("#" + radio).check()
-
-
-def _paste_paths(page: Page, paths: str) -> None:
-    page.locator("#manualAdvanced summary").click()
-    page.locator("#manualFilePaths").fill(paths)
-
-
-@pytest.mark.parametrize(("kind", "radio", "endpoint", "priority"), _KINDS)
+@pytest.mark.parametrize(("kind", "radio", "label", "endpoint", "priority"), _KINDS)
 @pytest.mark.parametrize("force", [False, True])
 def test_manual_kind_posts_only_its_supported_fields(
-    creation_page: tuple[Page, list[dict]], kind: str, radio: str, endpoint: str, priority: str, force: bool
+    creation_page: tuple[Page, list[dict]], kind: str, radio: str, label: str, endpoint: str, priority: str, force: bool
 ) -> None:
     page, writes = creation_page
     _open_manual(page)
     page.locator("#manualServerScope").select_option("jf-1")
     page.locator("#" + radio).check()
     expect(page.locator("#manualPriority")).to_have_value(priority)
+    expect(page.locator("#manualStartLabel")).to_have_text(label)
+    expect(page.locator("#manualKindHelp")).not_to_be_empty()
+    assert len(page.locator("#manualKindHelp").inner_text()) <= 90
     if kind != "previews":
         expect(page.locator("#manualPublishServerGroup")).to_be_hidden()
         page.locator("#manualSearchServer").select_option("plex-1")
     if kind == "previews":
         page.locator("#manualForceRegenerate" if force else "#manualMissingOnly").check()
+        if force:
+            expect(page.locator("#manualProcessingModeHint")).to_contain_text("Rebuilds every preview")
     elif kind == "intro_credits":
         page.locator("#manualMarkersForce").set_checked(force)
     else:
@@ -104,23 +61,25 @@ def test_manual_kind_posts_only_its_supported_fields(
     assert writes == [{"path": endpoint, "body": expected}]
 
 
-@pytest.mark.parametrize(("kind", "radio", "endpoint", "priority"), _KINDS)
+# One job kind is enough: the path check doesn't look at which kind is chosen.
 @pytest.mark.parametrize("paths", ["", "relative/file.mkv", "/data/../private/file.mkv", "Z:\\Movies\\file.mkv"])
-def test_manual_cannot_submit_empty_or_non_container_paths(
-    creation_page: tuple[Page, list[dict]], kind: str, radio: str, endpoint: str, priority: str, paths: str
-) -> None:
+def test_manual_cannot_submit_empty_or_non_container_paths(creation_page: tuple[Page, list[dict]], paths: str) -> None:
     page, writes = creation_page
-    _open_manual(page, radio)
+    _open_manual(page)
     _paste_paths(page, paths)
     expect(page.locator("#manualStartButton")).to_be_disabled()
+    # Beside the field; an empty field has nothing to correct.
+    expect(page.locator("#manualPathValidation")).to_have_text(
+        "Paths must start with / and can't contain .." if paths else ""
+    )
     page.evaluate("() => startManualJob()")
     expect(page.locator("#manualSubmissionError")).not_to_be_empty()
     assert writes == []
 
 
-@pytest.mark.parametrize(("kind", "radio", "endpoint", "priority"), _KINDS)
+@pytest.mark.parametrize(("kind", "radio"), [(kind, radio) for kind, radio, *_ in _KINDS])
 def test_search_scope_is_applied_without_changing_selection_or_submitting(
-    creation_page: tuple[Page, list[dict]], kind: str, radio: str, endpoint: str, priority: str
+    creation_page: tuple[Page, list[dict]], kind: str, radio: str
 ) -> None:
     page, writes = creation_page
     queries: list[dict] = []
@@ -211,12 +170,9 @@ def test_files_use_native_inspector_links_and_keyboard_path_disclosure(
             {"files": files, "page": 1, "total_pages": 1, "filtered_count": 3, "total": 3},
         ),
     )
-    page.evaluate(
-        """() => {
-            jobs = [{id:'inspector-links',library_name:'Files',status:'completed',config:{},publishers:[],progress:{}}];
-            openJobDetails('inspector-links', 'files');
-        }"""
-    )
+    show_queue(page, [_job("inspector-links", library_name="Files")])
+    open_job_from_row(page, "inspector-links")
+    page.locator("#filesTab").click()
     rows = page.locator("#fileResultsBody tr")
     expect(rows).to_have_count(3)
     for index, expected in (
@@ -248,15 +204,12 @@ def test_requested_paths_are_searchable_and_paged_without_invented_outcomes(
         _fulfill_json(route, {"files": [], "page": 1, "total_pages": 1, "filtered_count": 0, "total": 0})
 
     page.route("**/api/jobs/*/files?**", outcomes)
-    page.evaluate(
-        """() => {
-            const paths = Array.from({length:10000}, (_,i) => '/data/item-' + String(i).padStart(5,'0'));
-            paths[1] = paths[0];
-            jobs = [{id:'requested-paths',library_name:'Requested paths',status:'pending',
-                     config:{webhook_paths:paths},publishers:[],progress:{}}];
-            openJobDetails('requested-paths', 'files', 'requested');
-        }"""
-    )
+    paths = [f"/data/item-{index:05}" for index in range(10000)]
+    paths[1] = paths[0]
+    job = _job("requested-paths", library_name="Requested paths", status="pending", config={"webhook_paths": paths})
+    show_queue(page, [job])
+    page.locator("#job-files-toggle-requested-paths").click()
+    page.locator("#job-detail-requested-paths").get_by_role("button", name="View all requested paths").click()
     rows = page.locator("#fileResultsBody tr")
     expect(rows).to_have_count(100)
     expect(page.locator("#fileResultsCount")).to_contain_text("10,000 requested paths")
@@ -265,7 +218,9 @@ def test_requested_paths_are_searchable_and_paged_without_invented_outcomes(
     assert rows.nth(0).locator("code").text_content() == rows.nth(1).locator("code").text_content()
     assert requests == []
     # A queue filter or background page refresh can remove this job from the visible rows.
-    page.evaluate("jobs = []")
+    _serve_jobs(page, {"jobs": []})
+    page.evaluate("loadJobs({ force: true })")
+    expect(page.locator("#job-row-requested-paths")).to_have_count(0)
     page.locator("#filePerPageSelect").select_option("500")
     expect(rows).to_have_count(500)
     page.locator("#filePerPageSelect").select_option("50")
@@ -305,7 +260,6 @@ def test_worker_link_opens_job_outside_filtered_queue(creation_page: tuple[Page,
     page.route("**/api/jobs/off-page-audio/logs**", lambda route: _fulfill_json(route, {"logs": [], "total_lines": 0}))
     page.route("**/api/jobs/off-page-audio/files?**", lambda route: _fulfill_json(route, {"files": [], "total": 0}))
     page.evaluate("""() => {
-        jobs = [];
         updateWorkerStatuses([{worker_id: 12, slot_number: 1, worker_type: 'CPU', worker_name: 'CPU Worker 1',
             status: 'processing', job_id: 'off-page-audio', job_kind: 'loudness',
             current_title: 'Audio movie', current_file: '/data/audio/movie.mkv'}]);
@@ -319,7 +273,7 @@ def test_worker_link_opens_job_outside_filtered_queue(creation_page: tuple[Page,
     expect(page.locator("#fileResultsBody code")).to_have_text("/data/audio/movie.mkv")
     assert reads and set(reads) == {"/api/jobs/off-page-audio"}
     assert page.evaluate("logsRefreshInterval !== null")
-    assert page.evaluate("jobs.length") == 0
+    expect(page.locator("#job-row-off-page-audio")).to_have_count(0)
     assert writes == []
 
 
@@ -336,11 +290,9 @@ def test_files_footer_refreshes_files_and_logs_actions_return_on_logs(
         _fulfill_json(route, {"files": [], "total": 0, "filtered_count": 0, "total_pages": 1})
 
     page.route("**/api/jobs/footer-job/files?**", files)
-    page.evaluate("""() => {
-        jobs = [{id:'footer-job',library_name:'Movies',kind:'previews',status:'completed',
-                 config:{},publishers:[],progress:{}}];
-        openJobDetails('footer-job','files');
-    }""")
+    show_queue(page, [_job("footer-job", library_name="Movies")])
+    open_job_from_row(page, "footer-job")
+    page.locator("#filesTab").click()
     modal = page.locator("#logsModal")
     footer = modal.locator(".modal-footer")
     expect(footer).to_have_attribute("data-tab", "files")
@@ -402,11 +354,13 @@ def test_manifest_requested_paths_page_search_error_and_stale_response(creation_
         )
 
     page.route("**/api/jobs/*/files?**", files)
-    page.evaluate("""() => {
-        jobs = [{id:'manifest-paths',library_name:'Loudness library',kind:'loudness',status:'pending',
-            config:{file_paths:[],file_paths_ref:'input.json',file_paths_count:1001},publishers:[],progress:{}}];
-        openJobDetails('manifest-paths', 'files', 'requested');
-    }""")
+    config = {"file_paths": [], "file_paths_ref": "input.json", "file_paths_count": 1001}
+    job = _job("manifest-paths", library_name="Loudness library", kind="loudness", status="pending", config=config)
+    first_files = {"files": [{"path": path} for path in paths[:5]], "total": 1001}
+    page.route("**/api/jobs/manifest-paths/file-list*", lambda route: _fulfill_json(route, first_files))
+    show_queue(page, [job])
+    page.locator("#job-files-toggle-manifest-paths").click()
+    page.locator("#job-detail-manifest-paths").get_by_role("button", name="View all requested paths").click()
     rows = page.locator("#fileResultsBody tr")
     expect(rows).to_have_count(100)
     expect(page.locator("#fileResultsCount")).to_contain_text("1,001 requested paths")

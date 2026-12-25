@@ -12,22 +12,6 @@ from playwright.sync_api import Page, expect
 from . import _inspector_fixtures as fx
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
-def _api_with(file: dict, item: object) -> fx.InspectorApi:
-    api = fx.InspectorApi()
-    api.add(file, item, fx.default_kinds(file["canonical_path"]))
-    return api
-
-
-def _open(page: Page, app_url: str, path: str) -> None:
-    page.goto(f"{app_url}/inspector?path={quote(path)}")
-    expect(page.locator("#inspLoading")).to_have_count(0, timeout=10_000)
-
-
 @pytest.mark.e2e
 class TestStates:
     def test_loading_shows_until_the_file_answers(self, authed_page: Page, app_url: str) -> None:
@@ -48,8 +32,8 @@ class TestStates:
         file["preview"] = None
         for row in file["previews"]:
             row.update(exists=False, frame_count=None)
-        api = fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.EPISODE)
+        api = fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
 
         expect(authed_page.locator("#inspTiles [data-tile='preview'] .insp-stat-title")).to_have_text("No preview yet")
         expect(authed_page.locator("#inspStrip .insp-tl-none").first).to_have_text("No preview")
@@ -64,7 +48,7 @@ class TestStates:
 
     def test_a_path_in_no_library(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
-        _open(authed_page, app_url, "/elsewhere/Home Video.mkv")
+        fx.open_file(authed_page, app_url, "/elsewhere/Home Video.mkv")
         card = authed_page.locator("[data-state='Not in any library']")
         expect(card).to_contain_text("No server has a library for this path")
         expect(authed_page.locator("#inspRegenerate")).to_have_count(0)
@@ -75,9 +59,9 @@ class TestStates:
         file, _item = fx.checked_episode()
         file.update(exists=False, previews=[], preview=None)
         api = fx.install(
-            authed_page, _api_with(file, (400, {"error": "That path isn't a file in any server library."}))
+            authed_page, fx.api_with((file, (400, {"error": "That path isn't a file in any server library."})))
         )
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         gone = authed_page.locator("#inspGone")
         expect(gone).to_contain_text("Gone from disk")
         expect(gone).to_contain_text("Intro & Credits still has what it found at this path.")
@@ -95,8 +79,8 @@ class TestStates:
             capability_state="unknown",
             error="Couldn't read this server's Intro & Credits state (ConnectionError)",
         )
-        fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
 
         expect(authed_page.locator("#inspTiles [data-tile='servers'] .insp-stat-sub")).to_have_text(
             "Plex has both. Jellyfin couldn't be read just now."
@@ -118,8 +102,8 @@ class TestStates:
             "name": "Intro & Credits: 1 file",
             "percent": 42.0,
         }
-        fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         banner = authed_page.locator("#inspJobBanner")
         expect(banner.locator(".insp-banner-text")).to_have_text(
             "Working on this file: Intro & Credits job “Intro & Credits: 1 file” · 42%"
@@ -139,10 +123,10 @@ class TestStates:
         ]
         other = {**file, "canonical_path": fx.FILM_1080, "quality": "1080p"}
         other["versions"] = [{**v, "current": not v["current"]} for v in file["versions"]]
-        api = _api_with(file, item)
+        api = fx.api_with((file, item))
         api.add(other, {**item, "canonical_path": fx.FILM_1080})
         fx.install(authed_page, api)
-        _open(authed_page, app_url, fx.FILM)
+        fx.open_file(authed_page, app_url, fx.FILM)
 
         bar = authed_page.locator("#inspVersions")
         expect(bar.locator(".insp-versions-text")).to_have_text("This film has 2 files")
@@ -159,7 +143,7 @@ class TestStates:
 class TestActions:
     def test_regenerate_queues_a_forced_preview_job_for_this_file(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         with authed_page.expect_response(lambda r: r.url.endswith("/api/jobs/manual")):
             authed_page.locator("#inspRegenerate").click()
         assert api.manual_jobs == [{"file_paths": [fx.EPISODE], "force_regenerate": True, "priority": 1}]
@@ -167,7 +151,7 @@ class TestActions:
 
     def test_redetect_queues_this_file_and_shows_it(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
-        _open(authed_page, app_url, fx.FILM)
+        fx.open_file(authed_page, app_url, fx.FILM)
         with authed_page.expect_response(lambda r: r.url.endswith("/api/markers/item/redetect")):
             authed_page.locator("#inspRedetect").click()
         assert api.redetects == [{"path": fx.FILM}]

@@ -11,48 +11,15 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
-from ._mocks import (
-    mock_settings_backups,
-    mock_settings_get,
-    mock_setup_status,
-    mock_system_status,
-)
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
+from ._helpers import open_settings
+from ._mocks import SETTINGS_DEFAULTS
 
 
 def _settings_page(authed_page: Page, app_url: str, *, interval: int) -> Page:
-    """Open /settings with a mocked thumbnail_interval value."""
-    mock_settings_get(authed_page, settings=_settings_payload(interval))
-    mock_setup_status(authed_page, complete=True, plex_authenticated=True)
-    mock_system_status(authed_page)
-    mock_settings_backups(authed_page)
-    authed_page.goto(f"{app_url}/settings")
-    authed_page.wait_for_load_state("domcontentloaded")
-    # Settings load is async (loadSettings()); wait for it to populate.
-    expect(authed_page.locator("#thumbnailInterval")).to_have_value(str(interval))
-    return authed_page
-
-
-def _settings_payload(interval: int) -> dict:
-    return {
-        "cpu_threads": 1,
-        "thumbnail_interval": interval,
-        "thumbnail_quality": 4,
-        "tonemap_algorithm": "hable",
-        "log_level": "INFO",
-        "log_rotation_size": "10 MB",
-        "log_retention_count": 5,
-        "job_history_days": 30,
-        "gpu_config": [],
-        "path_mappings": [],
-        "exclude_paths": [],
-        "media_servers": [],
-        "plex_verify_ssl": True,
-    }
+    """Open /settings with a saved thumbnail interval."""
+    page = open_settings(authed_page, app_url, settings={**SETTINGS_DEFAULTS, "thumbnail_interval": interval})
+    expect(page.locator("#thumbnailInterval")).to_have_value(str(interval))
+    return page
 
 
 @pytest.mark.e2e

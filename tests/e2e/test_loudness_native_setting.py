@@ -4,30 +4,27 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
-from pathlib import Path
-from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import Mock
 from xml.etree.ElementTree import Element
 
 import pytest
 from playwright.sync_api import Page, expect
-from werkzeug.serving import make_server
 
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.loudness.test_guard import guarded  # noqa: F401
 from tests.markers.test_plex_detection_route import _plex
-from tests.test_api_inspector import _reset_singletons, app, authed_client, client  # noqa: F401
+
+from ._helpers import serve_flask, sign_in
 
 pytestmark = pytest.mark.e2e
 
 
 @pytest.fixture
-def native_server(app, authed_client, guarded, monkeypatch):
+def native_server(served_app, signed_in_client, guarded, monkeypatch):
     """Real local WAL schema/identity gates and HTTP routes, with remote prefs kept in memory."""
     db, guarded_cfg, remote = guarded
     state = SimpleNamespace(mode="scheduled", puts=[], prefs={}, cfg=_plex(enabled=False), db=db)
@@ -79,23 +76,17 @@ def native_server(app, authed_client, guarded, monkeypatch):
 
     monkeypatch.setattr("media_preview_generator.servers.plex.requests.get", get)
     get_settings_manager().set("media_servers", [state.cfg])
-    server = make_server("127.0.0.1", 0, app, threaded=True)
-    thread = Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    state.url = f"http://127.0.0.1:{server.server_port}"
-    cookie = authed_client.get_cookie(app.config["SESSION_COOKIE_NAME"])
-    state.cookie = {"name": cookie.key, "value": cookie.value, "url": state.url}
     try:
-        yield state
+        with serve_flask(served_app) as url:
+            state.url = url
+            state.sign_in = lambda page: sign_in(page, served_app, signed_in_client, url)
+            yield state
     finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
         holder.communicate(timeout=5)
 
 
 def _open(page: Page, native_server):
-    page.context.add_cookies([native_server.cookie])
+    native_server.sign_in(page)
     page.goto(f"{native_server.url}/servers")
     page.locator(".edit-server-btn[data-id='plex-1']").click()
     expect(page.locator("#editServerModal")).to_be_visible()
@@ -192,17 +183,11 @@ def test_native_setting_and_warning_fit_desktop_and_mobile(page: Page, native_se
     action.scroll_into_view_if_needed()
     expect(action).to_be_in_viewport()
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-    screenshot_dir = os.environ.get("PR362_SCREENSHOTS")
-    if screenshot_dir:
-        Path(screenshot_dir).mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=str(Path(screenshot_dir) / f"health-{width}-{theme}.png"))
     action.click()
     modal = page.locator("#readinessConfirmModal")
     expect(modal.get_by_role("button", name="Confirm", exact=True)).to_be_in_viewport()
     expect(modal).to_contain_text("unselected movie and TV libraries")
     assert modal.locator(".modal-body").evaluate("el => el.scrollWidth <= el.clientWidth")
-    if screenshot_dir:
-        page.screenshot(path=str(Path(screenshot_dir) / f"confirm-{width}-{theme}.png"))
     modal.get_by_role("button", name="Cancel", exact=True).click()
     assert native_server.puts == []
 

@@ -3,21 +3,17 @@
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Page, Route, expect
 
+from ._helpers import _logs
 from ._mocks import (
+    _fulfill_json,
     mock_server_connection_probe,
     mock_server_previews_readiness,
     mock_servers_list,
 )
-from .test_operational_followup import _fulfill_json, _logs
 
 pytestmark = pytest.mark.e2e
-
-
-@pytest.fixture(autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
 
 
 def _server(server_id: str, name: str, *, enabled: bool = True, libraries: int = 3, enabled_libraries: int = 3) -> dict:
@@ -74,17 +70,22 @@ class TestServersCards:
 
     def test_disabled_card_dims_and_toggle_restores_it(self, authed_page: Page, app_url: str) -> None:
         mock_servers_list(authed_page, servers=[_server("a", "Alpha", enabled=False)])
-        authed_page.route(
-            "**/api/servers/a/enabled",
-            lambda route: _fulfill_json(route, {"id": "a", "enabled": True}),
-        )
+        sent: list[dict] = []
+
+        def enable(route: Route) -> None:
+            sent.append(route.request.post_data_json)
+            _fulfill_json(route, {"id": "a", "enabled": True})
+
+        authed_page.route("**/api/servers/a/enabled", enable)
         mock_server_connection_probe(authed_page, ok=True)
         authed_page.goto(f"{app_url}/servers")
 
         card = authed_page.locator(".srv-card")
         expect(card).to_have_class("card srv-card off")
-        authed_page.locator("#server-enabled-a").check()
+        with authed_page.expect_response("**/api/servers/a/enabled"):
+            authed_page.locator("#server-enabled-a").check()
         expect(card).to_have_class("card srv-card")
+        assert sent == [{"enabled": True}]
 
     def test_empty_state_offers_add_server_when_no_servers(self, authed_page: Page, app_url: str) -> None:
         mock_servers_list(authed_page, servers=[])
@@ -104,6 +105,7 @@ STATUS_PILLS = {
     "ignored_no_paths": ("bad", "exclamation-triangle-fill"),
     "error": ("bad", "exclamation-triangle-fill"),
     "test": ("run", "beaker"),
+    "deduped": ("", "copy"),
 }
 
 
@@ -136,6 +138,8 @@ class TestWebhookActivity:
         assert "pill" in classes
         assert (tone in classes) if tone else not ({"ok", "bad", "warn", "run"} & set(classes))
         expect(pill.locator(f"i.bi-{icon}")).to_have_count(1)
+        if status == "deduped":
+            expect(pill).to_have_text("Duplicate")
 
     def test_outcome_tab_filters_and_syncs_hidden_select_when_clicked(self, authed_page: Page, app_url: str) -> None:
         _history(authed_page, ["triggered", "triggered", "queued", "error"])
@@ -210,13 +214,25 @@ class TestLogsPage:
         expect(authed_page.locator("#logNoMatch")).to_be_hidden()
         expect(authed_page.locator("#logSearch")).to_have_value("")
 
-    def test_history_failure_offers_retry_when_history_request_fails(self, authed_page: Page, app_url: str) -> None:
-        authed_page.route("**/socket.io/**", lambda route: route.abort())
-        authed_page.route("**/api/logs/history**", lambda route: _fulfill_json(route, {"error": "x"}, status=503))
-        authed_page.goto(f"{app_url}/logs")
+    def test_retry_loads_the_history_after_a_failed_request(self, authed_page: Page, app_url: str) -> None:
+        _logs(authed_page)
+        failures = [503]
 
-        expect(authed_page.locator("#logFeedback")).to_contain_text("Couldn't load log history")
-        expect(authed_page.locator("#logFeedbackRetry")).to_be_visible()
+        def fail_once(route: Route) -> None:
+            if failures:
+                _fulfill_json(route, {"error": "x"}, status=failures.pop())
+            else:
+                route.fallback()
+
+        authed_page.route("**/api/logs/history**", fail_once)
+        authed_page.goto(f"{app_url}/logs")
+        retry = authed_page.locator("#logFeedbackRetry")
+        expect(retry).to_be_visible()
+
+        retry.click()
+
+        expect(authed_page.locator(".log-line")).to_have_count(2)
+        expect(authed_page.locator("#logFeedback")).to_be_hidden()
 
     def test_view_menu_holds_view_source_wrap_and_group_controls(self, authed_page: Page, app_url: str) -> None:
         _logs(authed_page)

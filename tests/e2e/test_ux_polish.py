@@ -9,38 +9,20 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from . import _inspector_fixtures as fx
-from ._mocks import (
-    capture_settings_save,
-    mock_plex_libraries,
-    mock_settings_backups,
-    mock_settings_get,
-    mock_setup_status,
-    mock_system_status,
+from ._helpers import (
+    DESKTOP,
+    PHONE,
+    _expect_landed,
+    _mock_server_page,
+    _plex_server,
+    _status,
+    drive_wizard_to,
+    expect_modal_shown,
+    watch_modal_shown,
 )
-from .conftest import expect_modal_shown, watch_modal_shown
-from .test_intro_credits_server_tab import _mock_server_page, _plex_server, _status
-from .test_navbar_menus import _expect_landed
-from .test_wizard_step3_paths import _drive_to_step3
+from ._mocks import mock_wizard
 
 pytestmark = pytest.mark.e2e
-PHONE = {"width": 390, "height": 844}
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
-@pytest.fixture
-def settings_page(authed_page: Page, app_url: str) -> Page:
-    mock_settings_get(authed_page)
-    mock_settings_backups(authed_page)
-    mock_setup_status(authed_page, complete=True, plex_authenticated=True)
-    mock_system_status(authed_page)
-    capture_settings_save(authed_page)
-    authed_page.goto(f"{app_url}/settings")
-    expect(authed_page.locator("#gpuConfigList .gpu-tuning-threads")).to_have_count(2)
-    return authed_page
 
 
 def test_first_tab_skips_navigation_and_moves_focus_to_main(settings_page: Page) -> None:
@@ -90,16 +72,10 @@ def test_settings_extra_guidance_can_be_opened_and_closed_with_keyboard(settings
     settings_page.keyboard.press("Enter")
     expect_modal_shown(settings_page, "globalInfoModal")
     expect(settings_page.locator("#globalInfoBody")).to_contain_text("Use Re-run job to run a failed job again")
+    expect(settings_page.locator("#globalInfoBody")).to_contain_text("Max requeue age")
+    expect(settings_page.locator("#globalInfoBody")).to_contain_text("Paused jobs are exempt")
     settings_page.keyboard.press("Escape")
     expect(modal).to_be_hidden()
-
-
-def test_compact_settings_help_keeps_full_guidance_in_its_dialog(settings_page: Page) -> None:
-    page = settings_page
-    page.get_by_role("button", name="Explain auto-requeue interrupted jobs").click()
-    expect(page.locator("#globalInfoModal")).to_be_visible()
-    expect(page.locator("#globalInfoBody")).to_contain_text("Max requeue age")
-    expect(page.locator("#globalInfoBody")).to_contain_text("Paused jobs are exempt")
 
 
 def test_mobile_automation_jumps_switch_panes_and_follow_hash(authed_page: Page, app_url: str) -> None:
@@ -130,7 +106,7 @@ def test_server_section_selector_tracks_tabs_when_viewport_changes(authed_page: 
     selector.select_option(label="Processing")
     expect(page.locator("#edit-tab-loudness")).to_be_visible()
 
-    page.set_viewport_size({"width": 1440, "height": 900})
+    page.set_viewport_size(DESKTOP)
     page.locator('#editServerModal [data-bs-target="#edit-tab-libraries"]').click()
     page.set_viewport_size(PHONE)
     expect(selector.locator("option:checked")).to_have_text("Libraries")
@@ -139,10 +115,8 @@ def test_server_section_selector_tracks_tabs_when_viewport_changes(authed_page: 
 
 def test_setup_progress_name_updates_after_forward_and_back(wizard_page: Page, app_url_wizard: str) -> None:
     page = wizard_page
-    mock_plex_libraries(page)
-    capture_settings_save(page)
-    mock_setup_status(page, complete=False)
-    _drive_to_step3(page, app_url_wizard)
+    mock_wizard(page)
+    drive_wizard_to(page, app_url_wizard, 3)
     progress = page.get_by_role("progressbar")
     expect(progress).to_have_accessible_name("Setup progress: step 3 of 5, Paths")
     expect(progress).to_have_attribute("aria-valuenow", "3")

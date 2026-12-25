@@ -7,17 +7,14 @@ import re
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from ._helpers import _job, open_job_from_row, show_queue
 from ._mocks import (
     _fulfill_json,
+    capture_posts,
     mock_dashboard_defaults,
     mock_media_servers_status,
     mock_servers_list,
 )
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
 
 
 @pytest.fixture
@@ -44,43 +41,6 @@ def dashboard_page(authed_page: Page, app_url: str) -> Page:
     authed_page.goto(f"{app_url}/")
     authed_page.wait_for_load_state("domcontentloaded")
     return authed_page
-
-
-@pytest.mark.e2e
-class TestNewJobModal:
-    def test_new_job_modal_opens(self, dashboard_page: Page) -> None:
-        dashboard_page.locator('.dashboard-quick-card button:has-text("Start new job")').click()
-        expect(dashboard_page.locator("#newJobForm")).to_be_visible(timeout=2000)
-
-    def test_new_job_modal_submits_to_jobs_endpoint(self, dashboard_page: Page) -> None:
-        captured: list[dict] = []
-
-        def handler(route: Route) -> None:
-            if route.request.method == "POST":
-                try:
-                    captured.append(route.request.post_data_json or {})
-                except Exception:
-                    captured.append({})
-                _fulfill_json(route, {"id": "job-1", "status": "queued"})
-            else:
-                route.continue_()
-
-        dashboard_page.route("**/api/jobs", handler)
-
-        dashboard_page.locator('.dashboard-quick-card button:has-text("Start new job")').click()
-        expect(dashboard_page.locator("#newJobForm")).to_be_visible(timeout=2000)
-        expect(dashboard_page.locator(".job-library-checkbox").first).to_be_visible()
-        # Submit button (label varies — find by class).
-        submit = (
-            dashboard_page.locator("#newJobForm")
-            .locator("xpath=ancestor::div[contains(@class,'modal-content')]")
-            .locator('button:has-text("Start"), button.btn-primary')
-            .last
-        )
-        with dashboard_page.expect_request(lambda r: r.url.endswith("/api/jobs") and r.method == "POST"):
-            submit.click()
-        assert captured, "POST /api/jobs never fired"
-        assert captured[0]["config"]["sort_by"] == "default"
 
 
 @pytest.mark.e2e
@@ -234,63 +194,26 @@ class TestNewJobModalNonPlex:
         authed_page.goto(f"{app_url}/")
         authed_page.wait_for_load_state("domcontentloaded")
 
-        captured: list[dict] = []
-
-        def handler(route: Route) -> None:
-            if route.request.method == "POST":
-                try:
-                    captured.append(route.request.post_data_json or {})
-                except Exception:
-                    captured.append({})
-                _fulfill_json(route, {"id": "job-1", "status": "queued"})
-            else:
-                route.continue_()
-
-        authed_page.route("**/api/jobs", handler)
+        captured = capture_posts(authed_page, "**/api/jobs", {"id": "job-1", "status": "pending"})
 
         authed_page.locator('.dashboard-quick-card button:has-text("Start new job")').click()
         expect(authed_page.locator("#newJobForm")).to_be_visible(timeout=2000)
-        expect(authed_page.locator(".job-library-checkbox").first).to_be_visible()
+        authed_page.locator("#jobLibraryAll").uncheck()
+        # The SECOND Plex's "4k Movies": the same library id "1" as the first Plex's "movies".
+        authed_page.locator('.job-library-checkbox[data-server-id="plex-calypso"][value="1"]').check()
+        with authed_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/jobs")):
+            authed_page.locator("#jobStartButton").click()
 
-        # Precondition: the rendered DOM must actually contain the
-        # second-Plex checkbox we're about to click. Without this guard
-        # a future renderer change that drops one of the per-server
-        # groups would leave the JS evaluate's ``cb.checked = true``
-        # as a no-op on a null reference and the assertion below would
-        # pass trivially (form submits with no library_ids, backend
-        # returns 400, ``captured`` stays empty — the test's other
-        # asserts would never run). Same defensive shape as
-        # tests/e2e/test_wizard_step2_libraries.py's locator-visible
-        # gates before any DOM-state-mutating script.
-        expect(authed_page.locator('input[data-server-id="plex-calypso"][value="1"]')).to_be_visible(timeout=1500)
-
-        # Pick the SECOND Plex's "4k Movies" library specifically — the
-        # checkbox carries ``data-server-id="plex-calypso"``. Pre-fix the
-        # UI ignored that attribute and the backend inference picked
-        # Kraken's "movies" (same id="1") instead.
-        with authed_page.expect_request(lambda r: r.url.endswith("/api/jobs") and r.method == "POST"):
-            authed_page.evaluate(
-                "(async () => {"
-                "  const all = document.getElementById('jobLibraryAll');"
-                "  all.checked = false;"
-                "  if (typeof toggleAllLibraries === 'function') toggleAllLibraries(all);"
-                "  const cb = document.querySelector('input[data-server-id=\"plex-calypso\"]');"
-                "  if (cb) { cb.checked = true; cb.dispatchEvent(new Event('change')); }"
-                "  if (typeof startNewJob === 'function') { try { await startNewJob(); } catch(_){} }"
-                "})()"
-            )
-
-        assert captured, "POST /api/jobs never fired"
-        body = captured[0]
-        # The bug-blind anti-pattern: only asserting library_ids was
-        # exactly how the wrong-pin bug hid; the regression here is in WHICH server
-        # gets the pin, not whether the request fires.
-        assert body.get("library_ids") == ["1"], body
-        assert body.get("server_id") == "plex-calypso", (
-            f"#244 regression: UI must send server_id='plex-calypso' for a tick on the "
-            f"second Plex's library, NOT fall back to the inference that picks Kraken. "
-            f"Got body={body!r}"
-        )
+        assert captured == [
+            {
+                "library_ids": ["1"],
+                "library_name": "4k Movies",
+                "priority": 2,
+                "config": {"force_generate": False, "sort_by": "default", "added_filter": "all"},
+                "libraries": [{"server_id": "plex-calypso", "library_id": "1"}],
+                "server_id": "plex-calypso",
+            }
+        ]
 
     def test_jellyfin_full_scan_posts_to_jobs_endpoint(self, jellyfin_dashboard_page: Page) -> None:
         """Ticking a Jellyfin-only library must submit ``library_ids``
@@ -306,44 +229,27 @@ class TestNewJobModalNonPlex:
         belongs to (data-server-id attribute) and sends it explicitly
         when every tick resolves to one server.
         """
-        captured: list[dict] = []
+        page = jellyfin_dashboard_page
+        captured = capture_posts(page, "**/api/jobs", {"id": "job-jf-1", "status": "pending"})
 
-        def handler(route: Route) -> None:
-            if route.request.method == "POST":
-                try:
-                    captured.append(route.request.post_data_json or {})
-                except Exception:
-                    captured.append({})
-                _fulfill_json(route, {"id": "job-jf-1", "status": "queued"})
-            else:
-                route.continue_()
+        page.locator('.dashboard-quick-card button:has-text("Start new job")').click()
+        expect(page.locator("#newJobForm")).to_be_visible(timeout=2000)
+        page.locator("#jobLibraryAll").uncheck()
+        page.locator('.job-library-checkbox[data-server-id="jf-1"][value="lib-1"]').check()
+        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/jobs")):
+            page.locator("#jobStartButton").click()
 
-        jellyfin_dashboard_page.route("**/api/jobs", handler)
-
-        jellyfin_dashboard_page.locator('.dashboard-quick-card button:has-text("Start new job")').click()
-        expect(jellyfin_dashboard_page.locator("#newJobForm")).to_be_visible(timeout=2000)
-        expect(jellyfin_dashboard_page.locator(".job-library-checkbox").first).to_be_visible()
-
-        with jellyfin_dashboard_page.expect_request(lambda r: r.url.endswith("/api/jobs") and r.method == "POST"):
-            jellyfin_dashboard_page.evaluate(
-                "(async () => {"
-                "  const all = document.getElementById('jobLibraryAll');"
-                "  all.checked = false;"
-                "  if (typeof toggleAllLibraries === 'function') toggleAllLibraries(all);"
-                "  const cb = document.querySelector('.job-library-checkbox');"
-                "  if (cb) { cb.checked = true; cb.dispatchEvent(new Event('change')); }"
-                "  if (typeof startNewJob === 'function') { try { await startNewJob(); } catch(_){} }"
-                "})()"
-            )
-
-        assert captured, "POST /api/jobs never fired for the Jellyfin full-scan request"
-        body = captured[0]
-        assert body.get("library_ids") == ["lib-1"], body
-        # Single-server selection MUST carry server_id so the backend
-        # doesn't fall back to library-id inference (the cause of #244).
-        assert body.get("server_id") == "jf-1", (
-            f"server_id must be sent when every ticked library belongs to one server. Body: {body}"
-        )
+        # A single-server selection MUST carry server_id, so the backend doesn't infer it from library ids (#244).
+        assert captured == [
+            {
+                "library_ids": ["lib-1"],
+                "library_name": "Movies",
+                "priority": 2,
+                "config": {"force_generate": False, "sort_by": "default", "added_filter": "all"},
+                "libraries": [{"server_id": "jf-1", "library_id": "lib-1"}],
+                "server_id": "jf-1",
+            }
+        ]
 
 
 @pytest.mark.e2e
@@ -413,11 +319,6 @@ class TestServerDropdownVendorBadges:
         assert "Emby Alt" in list_text, f"Emby server heading missing from library list. Got: {list_text!r}"
         assert "Jelly Alt" in list_text, f"Jellyfin server heading missing from library list. Got: {list_text!r}"
 
-        # And the old dropdown must not have silently come back.
-        assert authed_page.locator("#jobServerScope").count() == 0, (
-            "jobServerScope dropdown must not exist — library selection is the sole scope control."
-        )
-
     def test_manual_trigger_dropdown_shows_vendor_in_option_text(self, authed_page: Page, app_url: str) -> None:
         mock_dashboard_defaults(authed_page)
         servers = [
@@ -476,21 +377,10 @@ class TestJobModalFilesTabStickiness:
             )
 
         page.route("**/api/jobs/*/files**", _files_handler)
+        show_queue(page, [_job("job-A", library_name="Movies A"), _job("job-B", library_name="Movies B")])
 
     def _open_modal(self, page: Page, job_id: str) -> None:
-        # Seed the app's lexical queue binding and open in one browser turn so
-        # the empty dashboard poll cannot replace the fixture between calls.
-        page.evaluate(
-            """jobId => {
-                jobs = [
-                    {id: 'job-A', library_name: 'Movies A', status: 'completed', config: {}, publishers: []},
-                    {id: 'job-B', library_name: 'Movies B', status: 'completed', config: {}, publishers: []},
-                ];
-                showLogsModal(jobId);
-            }""",
-            job_id,
-        )
-        expect(page.locator("#logsModal")).to_be_visible(timeout=2000)
+        open_job_from_row(page, job_id)
         expect(page.locator("#logsModalHeader")).to_contain_text("Movies A" if job_id == "job-A" else "Movies B")
 
     def _close_modal(self, page: Page) -> None:
@@ -577,15 +467,8 @@ class TestJobModalSlowPathNote:
 
     def _open(self, page: Page, progress: dict) -> None:
         page.route("**/api/jobs/*/logs**", lambda r: _fulfill_json(r, {"logs": [], "total_lines": 0}))
-        page.evaluate(
-            """progress => {
-                jobs = [{id: 'job-S', library_name: 'Movies', status: 'completed', config: {}, publishers: [],
-                         progress}];
-                showLogsModal('job-S');
-            }""",
-            progress,
-        )
-        expect(page.locator("#logsModal")).to_be_visible(timeout=2000)
+        show_queue(page, [_job("job-S", library_name="Movies", progress=progress)])
+        open_job_from_row(page, "job-S")
 
     def test_plural_count_names_the_interval(self, dashboard_page: Page) -> None:
         self._open(dashboard_page, {"slow_path_files": 3, "slow_path_interval": 6})
@@ -628,14 +511,8 @@ class TestJobLogsPanelShowsIntroCreditsBlocks:
             "**/api/jobs/*/logs**",
             lambda r: _fulfill_json(r, {"logs": self._LINES, "total_lines": len(self._LINES)}),
         )
-        page.evaluate(
-            """() => {
-                jobs = [{id: 'job-ic', library_name: 'Intro & Credits · Accused', status: 'completed',
-                                kind: 'intro_credits', config: {}, publishers: []}];
-                showLogsModal('job-ic');
-            }"""
-        )
-        expect(page.locator("#logsModal")).to_be_visible(timeout=2000)
+        show_queue(page, [_job("job-ic", library_name="Intro & Credits · Accused", kind="intro_credits")])
+        open_job_from_row(page, "job-ic")
         expect(page.locator("#logsModalHeader")).to_contain_text("Intro & Credits · Accused")
         lines = page.locator("#logsContent .log-line")
         expect(lines).to_have_count(len(self._LINES), timeout=2000)

@@ -21,11 +21,9 @@ from __future__ import annotations
 import json
 
 import pytest
-import requests
 from playwright.sync_api import expect
 
-_AUTH_HEADERS = {"X-Auth-Token": "e2e-test-token"}
-_API_TIMEOUT = 60
+from ._backend import api
 
 
 def _jellyfin_server(*, off_media: bool) -> dict:
@@ -99,7 +97,7 @@ class TestJellyfinOffMediaToggleSaves:
             raise AssertionError(f"Save modal did not close. Error element says: {err_text!r}.") from None
 
         # API round-trip.
-        resp = requests.get(f"{app_url}/api/servers/jelly-edit-test", headers=_AUTH_HEADERS, timeout=_API_TIMEOUT)
+        resp = api("GET", app_url, "/api/servers/jelly-edit-test")
         assert resp.ok, f"GET failed: {resp.status_code}"
         out = resp.json().get("output") or {}
         assert out.get("save_with_media") is False, f"save_with_media did not persist via API: output={out!r}"

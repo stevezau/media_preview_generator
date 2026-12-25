@@ -95,7 +95,7 @@ FAKE_SERVERS: list[dict[str, Any]] = [
 # output is often a long raw string (e.g. "Intel Corporation Raptor Lake-S GT1
 # [UHD Graphics 770] (rev 04)") that a narrow sidebar column truncates with an
 # ellipsis — not something we want in a marketing screenshot. ``device``
-# matches the ``device`` key on the corresponding ``gpu_config`` entry above
+# matches the ``device`` key on the corresponding ``gpu_config`` entry below
 # so saved per-GPU worker/thread counts bind to the right card instead of
 # falling back to defaults.
 FAKE_GPUS: list[dict[str, Any]] = [
@@ -280,7 +280,7 @@ def seed_jobs(config_dir: str | Path) -> dict[str, Any]:
 
         # Three more completed jobs to bring the list to 9. All seeded
         # rows MUST be COMPLETED — ``JobManager._load_from_disk`` flips
-        # any RUNNING row to FAILED on startup (JobManager._load_from_disk) and
+        # any RUNNING row to FAILED on startup and
         # PENDING rows sit in the "interrupted jobs" list. Both outcomes
         # muddy the marketing shot; COMPLETED is the only status that
         # survives the boot flip cleanly.
@@ -355,6 +355,7 @@ __all__ = [
     "FAKE_GPUS",
     "FAKE_GPU_WORKERS",
     "FAKE_CPU_THREADS",
+    "FAKE_WORKER_GROUPS",
     "write_settings",
     "seed_jobs",
 ]

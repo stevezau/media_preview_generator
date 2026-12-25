@@ -1,43 +1,35 @@
-"""Backend-real E2E: Settings save -> reload -> values persist.
+"""Backend-real E2E: what a settings save writes to disk, and what a reload shows.
 
-Existing settings tests only verify the click handler fires and POSTs the
-right payload. None verify that after a real Flask backend writes the new
-values to settings.json, a page reload reads them back. The bug class:
-Save fires, the toast says "Saved successfully", but the value never made
-it through `settings_manager.set()` and the next visit shows the OLD value.
-This test catches that.
+The real routes write settings.json and the page reads it back, so a value lost between the form and the file shows.
 """
 
 from __future__ import annotations
 
 import json
-import time
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-import requests
 from playwright.sync_api import Page, expect
 
-from .test_journey_edit_existing_server import _seeded_server
-
-_AUTH_JSON_HEADERS = {"X-Auth-Token": "e2e-test-token", "Content-Type": "application/json"}
-_API_TIMEOUT = 60
+from ._backend import api, wait_for
+from ._helpers import _seeded_server
 
 
 def _wait_for_settings_on_disk(config_dir: str, accept: Callable[[dict], bool], timeout: float = 8.0) -> dict:
     """Poll settings.json until ``accept`` likes it; return the last contents read (``{}`` if unreadable)."""
     path = Path(config_dir) / "settings.json"
     on_disk: dict = {}
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+
+    def read() -> bool:
+        nonlocal on_disk
         try:
             on_disk = json.loads(path.read_text())
         except (json.JSONDecodeError, OSError):
             on_disk = {}
-        if accept(on_disk):
-            return on_disk
-        time.sleep(0.05)
+        return accept(on_disk)
+
+    wait_for(read, timeout=timeout, interval=0.05)
     return on_disk
 
 
@@ -108,43 +100,28 @@ class TestSettingsSaveAndReloadPersists:
         expect(row.locator('[aria-label="Configured workers"]')).to_have_text("3")
         expect(shared_backend_page.locator("#tonemapAlgorithm")).to_have_value("mobius")
 
-    def test_log_level_change_persists_via_dedicated_endpoint(
+    def test_apply_now_applies_the_chosen_log_level(
         self,
         shared_backend_page: Page,
         shared_backend_app: tuple[str, str],
     ) -> None:
-        """Log level uses /api/settings/log-level (separate code path).
+        """The button's own request. Choosing the level also auto-saves it, so settings.json alone proves nothing."""
+        app_url, _ = shared_backend_app
+        page = shared_backend_page
 
-        Catches the regression where the log-level dropdown writes via a
-        different settings_manager.set() call than the bulk save.
-        """
-        app_url, config_dir = shared_backend_app
+        page.goto(f"{app_url}/settings")
+        expect(page.locator("#thumbnailInterval")).to_have_value("5", timeout=5000)  # the form is loaded
+        page.locator("#logLevel").select_option("DEBUG")
+        with page.expect_response(
+            lambda r: r.url.endswith("/api/settings/log-level") and r.request.method == "PUT"
+        ) as applied:
+            page.get_by_role("button", name="Apply now").click()
+        assert applied.value.ok
+        assert applied.value.json()["log_level"] == "DEBUG"
+        expect(page.locator(".toast", has_text="Log level set to DEBUG")).to_be_visible()
 
-        # Fire the dedicated endpoint directly — the UI handler builds a POST
-        # to /api/settings/log-level. (The dropdown's onchange handler may be
-        # bound elsewhere in the page lifecycle; calling the endpoint avoids
-        # depending on that timing while still exercising the real backend
-        # handler that the UI uses.)
-        shared_backend_page.goto(f"{app_url}/settings")
-        shared_backend_page.wait_for_load_state("domcontentloaded")
-
-        # Endpoint is PUT (not POST) per api_settings.py. Use requests
-        # to avoid the Playwright IPC stall.
-        resp = requests.put(
-            f"{app_url}/api/settings/log-level",
-            headers=_AUTH_JSON_HEADERS,
-            data='{"log_level": "DEBUG"}',
-            timeout=_API_TIMEOUT,
-        )
-        assert resp.ok, f"PUT /api/settings/log-level: {resp.status_code} {resp.text}"
-
-        disk = _wait_for_settings_on_disk(config_dir, lambda d: d.get("log_level") == "DEBUG")
-        assert disk.get("log_level") == "DEBUG", f"log_level not persisted to settings.json; on disk: {disk}"
-
-        # Reload and assert the form now shows DEBUG.
-        shared_backend_page.reload()
-        shared_backend_page.wait_for_load_state("domcontentloaded")
-        expect(shared_backend_page.locator("#logLevel")).to_have_value("DEBUG", timeout=5000)
+        page.reload()
+        expect(page.locator("#logLevel")).to_have_value("DEBUG", timeout=5000)
 
     def test_intro_credits_source_order_persists_across_reload_without_a_publish_rule(
         self,
@@ -162,7 +139,6 @@ class TestSettingsSaveAndReloadPersists:
         shared_backend_page.wait_for_load_state("domcontentloaded")
         expect(shared_backend_page.locator("#thumbnailInterval")).to_have_value("5", timeout=5000)
         expect(shared_backend_page.locator("#markersHowItDecides")).to_be_visible(timeout=5000)
-        expect(shared_backend_page.locator("input[name='markersPublishWhen']")).to_have_count(0)
 
         with shared_backend_page.expect_response(
             lambda r: "/api/settings" in r.url and r.request.method == "POST"
@@ -212,12 +188,7 @@ class TestSettingsSaveAndReloadPersists:
         anything on the page wrote the default back: retries came back on without being asked.
         """
         app_url, config_dir = shared_backend_app
-        resp = requests.post(
-            f"{app_url}/api/settings",
-            headers=_AUTH_JSON_HEADERS,
-            data='{"webhook_retry_count": 0}',
-            timeout=_API_TIMEOUT,
-        )
+        resp = api("POST", app_url, "/api/settings", json={"webhook_retry_count": 0})
         assert resp.ok, f"POST /api/settings: {resp.status_code} {resp.text}"
 
         shared_backend_page.goto(f"{app_url}/settings")

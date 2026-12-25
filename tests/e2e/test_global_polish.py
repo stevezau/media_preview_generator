@@ -7,21 +7,15 @@ from collections.abc import Callable
 import pytest
 from playwright.sync_api import Page, expect
 
-from . import test_intro_credits_jobs_ui as jobs_ui
+from ._helpers import _job
 from ._mocks import mock_dashboard_defaults
 
-dashboard = jobs_ui.dashboard
 LONG_TITLE = "The Extremely Long Library Name For Television Shows (Remastered) S01E01-E24 Collection"
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup: None) -> None:
-    return complete_setup
 
 
 def _jobs() -> list[dict]:
     return [
-        jobs_ui._job(
+        _job(
             f"{index:08x}-0000-4000-8000-000000000001",
             status=status,
             library_name=LONG_TITLE,
@@ -76,7 +70,7 @@ class TestQueueLayout:
                     assert not (overlap_x > 1 and overlap_y > 1), f"{first} overlaps {second} in row {index}"
 
     def test_row_shows_at_most_two_quiet_tags_when_it_has_one_server(self, dashboard: Callable[..., Page]) -> None:
-        job = jobs_ui._job(
+        job = _job(
             "aaaaaaaa-0000-4000-8000-000000000009",
             status="running",
             library_names=["TV Shows"],

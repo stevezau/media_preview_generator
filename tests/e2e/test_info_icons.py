@@ -9,27 +9,8 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from ._helpers import _AUDIT_JS, MORE
 from ._mocks import mock_settings_backups, mock_settings_get, mock_setup_status, mock_system_status
-
-MORE = "Click for more."
-
-# What a rendered ⓘ says about itself: whether a detail is attached (the three ways app.js's click handler finds
-# one), its hover text, whether it has the pointer class, and the cursor it actually shows.
-_AUDIT_JS = """() => Array.from(document.querySelectorAll('.info-icon')).map((el) => {
-    const tpl = el.dataset.explainTemplate ? document.getElementById(el.dataset.explainTemplate) : null;
-    return {
-        where: el.id || el.getAttribute('data-explain-title') || el.closest('label, h6, th, div')?.textContent.trim().slice(0, 60) || '',
-        hasDetail: !!(el._explanationHtml || (tpl && tpl.innerHTML.trim()) || el.dataset.explainHtml),
-        hint: el.getAttribute('data-bs-original-title') ?? el.getAttribute('title') ?? '',
-        pointerClass: el.classList.contains('info-icon-more'),
-        cursor: getComputedStyle(el).cursor,
-    };
-})"""
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
 
 
 def _open(page: Page, app_url: str, path: str) -> list[dict]:

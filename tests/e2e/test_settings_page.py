@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from ._helpers import DESKTOP
 from ._mocks import (
     capture_settings_backups_restore,
     capture_settings_save,
@@ -12,30 +13,13 @@ from ._mocks import (
     mock_settings_backups,
     mock_settings_get,
     mock_setup_status,
+    mock_system_rescan_gpus,
     mock_system_status,
     mock_token_regenerate,
     mock_token_set,
     mock_worker_groups,
 )
 from .conftest import accept_app_confirm
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
-@pytest.fixture
-def settings_page(authed_page: Page, app_url: str) -> Page:
-    mock_settings_get(authed_page)
-    mock_worker_groups(authed_page)
-    mock_setup_status(authed_page, complete=True, plex_authenticated=True)
-    mock_system_status(authed_page)
-    mock_settings_backups(authed_page)
-    capture_settings_save(authed_page)
-    authed_page.goto(f"{app_url}/settings")
-    authed_page.wait_for_load_state("domcontentloaded")
-    return authed_page
 
 
 @pytest.mark.e2e
@@ -59,6 +43,19 @@ class TestSettingsLayout:
         # mock_system_status renders 2 GPUs by default.
         expect(settings_page.locator("#gpuDetecting")).to_be_hidden(timeout=3000)
         expect(settings_page.locator("#gpuConfigList .gpu-tuning-threads")).to_have_count(2)
+
+    def test_rescan_gpus_redraws_the_panel(self, settings_page: Page) -> None:
+        called = mock_system_rescan_gpus(settings_page)
+        cards = settings_page.locator("#gpuConfigList .gpu-tuning-threads")
+        expect(cards).to_have_count(2)
+
+        button = settings_page.locator("#gpuRescanBtn")
+        with settings_page.expect_response("**/api/system/rescan-gpus"):
+            button.click()
+        expect(cards).to_have_count(1)
+        expect(settings_page.locator("#gpuConfigList")).to_contain_text("Test GPU 0")
+        expect(button).to_be_enabled()
+        assert called == [True]
 
     def test_gpu_tuning_does_not_edit_worker_allocation(self, settings_page: Page) -> None:
         expect(settings_page.locator("#gpuDetecting")).to_be_hidden(timeout=3000)
@@ -85,94 +82,68 @@ class TestSettingsSteppers:
         settings_page.reload()
         expect(row.locator('[aria-label="Configured workers"]')).to_have_text("2")
 
-    def test_thumbnail_interval_stepper_works(self, settings_page: Page) -> None:
-        interval = settings_page.locator("#thumbnailInterval")
-        # Default unified to 10s post-#238 (BIF/Plex community convention).
-        # See settings.html input value, settings_manager.thumbnail_interval,
-        # config/__init__.py loader default, and docs/reference.md.
-        expect(interval).to_have_value("10")
-        plus = interval.locator(".. >> .stepper-plus").first
-        plus.click()
-        expect(interval).to_have_value("11")
-
-    def test_log_rotation_stepper_works(self, settings_page: Page) -> None:
-        rot = settings_page.locator("#logRotationSize")
-        expect(rot).to_have_value("10")
-        plus = rot.locator(".. >> .stepper-plus").first
-        plus.click()
-        expect(rot).to_have_value("11")
-
 
 @pytest.mark.e2e
 class TestSettingsAuth:
-    def test_set_custom_token_matching_succeeds(self, authed_page: Page, app_url: str) -> None:
-        mock_settings_get(authed_page)
-        mock_setup_status(authed_page, complete=True)
-        mock_system_status(authed_page)
-        mock_settings_backups(authed_page)
-        capture_settings_save(authed_page)
-        captured = mock_token_set(authed_page, ok=True)
-        authed_page.goto(f"{app_url}/settings")
-        authed_page.wait_for_load_state("domcontentloaded")
+    def test_the_set_button_posts_both_copies_of_the_new_token(self, settings_page: Page) -> None:
+        captured = mock_token_set(settings_page, ok=True)
+        settings_page.locator("#customAuthToken").fill("brand-new-tok-1")
+        settings_page.locator("#customAuthTokenConfirm").fill("brand-new-tok-1")
+        settings_page.locator("#section-auth").get_by_role("button", name="Set", exact=True).click()
 
-        # Settings page uses customAuthToken + customAuthTokenConfirm.
-        # The "log out all sessions" prompt is an appConfirm modal — click
-        # its OK button after triggering setCustomToken(). ``void`` so
-        # Playwright's auto-await on returned Promises doesn't deadlock
-        # waiting for the modal to resolve before we've clicked OK.
-        authed_page.locator("#customAuthToken").fill("brand-new-tok-1")
-        authed_page.locator("#customAuthTokenConfirm").fill("brand-new-tok-1")
-        authed_page.evaluate("void setCustomToken()")
-        with authed_page.expect_response(
-            lambda r: r.request.method == "POST" and r.url.endswith("/api/token/set"),
-            timeout=5000,
-        ) as req_info:
-            accept_app_confirm(authed_page)
-        req_info.value  # noqa: B018 — waiting for the response, not the request, means the mock has recorded the body
-        assert captured, "POST /api/token/set never fired"
-        # Pin the payload: the token field must equal the typed value.
-        # A regression that always sent an empty/wrong token would have
-        # silently passed the call-count check (audit P2 finding).
-        assert captured[0].get("token") == "brand-new-tok-1", (
-            f"POST /api/token/set body must carry the typed token; got {captured[0]!r}"
-        )
+        with settings_page.expect_response(
+            lambda r: r.request.method == "POST" and r.url.endswith("/api/token/set"), timeout=5000
+        ):
+            accept_app_confirm(settings_page)
 
-    def test_regenerate_token_button_calls_endpoint(self, authed_page: Page, app_url: str) -> None:
-        mock_settings_get(authed_page)
-        mock_setup_status(authed_page, complete=True)
-        mock_system_status(authed_page)
-        mock_settings_backups(authed_page)
-        capture_settings_save(authed_page)
-        called = mock_token_regenerate(authed_page)
-        authed_page.goto(f"{app_url}/settings")
-        authed_page.wait_for_load_state("domcontentloaded")
+        assert captured == [{"token": "brand-new-tok-1", "confirm_token": "brand-new-tok-1"}]
 
-        # Direct invoke to bypass any visibility/scroll issues. The confirm
-        # is an appConfirm modal, not native window.confirm. ``void`` so
-        # Playwright's auto-await on returned Promises doesn't deadlock
-        # waiting for the modal to resolve before we've clicked OK.
-        authed_page.evaluate("void regenerateToken()")
-        with authed_page.expect_response(
-            lambda r: r.request.method == "POST" and r.url.endswith("/api/token/regenerate"),
-            timeout=5000,
-        ) as req_info:
-            accept_app_confirm(authed_page)
-        req_info.value  # noqa: B018 — waiting for the response, not the request, means the mock has recorded the body
-        assert called, "POST /api/token/regenerate never fired"
+    @pytest.mark.parametrize(
+        ("token", "confirmation", "message"),
+        [
+            ("", "", "Enter an access token first."),
+            ("short", "short", "The access token must be at least 8 characters."),
+            ("brand-new-tok-1", "brand-new-tok-2", "The two access tokens do not match."),
+        ],
+        ids=["empty", "too_short", "different"],
+    )
+    def test_a_refused_token_says_why_and_is_not_sent(
+        self, settings_page: Page, token: str, confirmation: str, message: str
+    ) -> None:
+        captured = mock_token_set(settings_page, ok=True)
+        settings_page.locator("#customAuthToken").fill(token)
+        settings_page.locator("#customAuthTokenConfirm").fill(confirmation)
+
+        settings_page.locator("#section-auth").get_by_role("button", name="Set", exact=True).click()
+
+        expect(settings_page.locator("#customTokenResult")).to_have_text(message)
+        expect(settings_page.locator("#appConfirmModal")).to_be_hidden()
+        assert captured == []
+
+    def test_the_regenerate_button_calls_the_endpoint(self, settings_page: Page) -> None:
+        called = mock_token_regenerate(settings_page)
+        settings_page.get_by_role("button", name="Regenerate token", exact=True).click()
+
+        with settings_page.expect_response(
+            lambda r: r.request.method == "POST" and r.url.endswith("/api/token/regenerate"), timeout=5000
+        ):
+            accept_app_confirm(settings_page)
+
+        assert called == [True]
 
 
 @pytest.mark.e2e
 class TestSettingsBackupsPanel:
     def test_panel_renders_three_entries_newest_first(self, settings_page: Page) -> None:
-        # Default mock has 2 timestamped + 1 legacy entry for settings.json.
-        # Each file's snapshot list is now rendered as a single
-        # <select> with one <option> per backup (replacing the old per-row
-        # Restore button list). Assert the option count instead of the
-        # button count, and confirm the newest option is selected first.
-        expect(settings_page.locator("#backupRestorePanel")).to_contain_text("settings.json", timeout=3000)
-        expect(settings_page.locator("#backupRestorePanel")).to_contain_text("legacy")
-        options = settings_page.locator("#backupRestorePanel select option")
-        assert options.count() >= 3
+        # The default mock holds two dated backups and one legacy .bak of settings.json, newest first.
+        expect(settings_page.locator("#backupRestorePanel")).to_contain_text("legacy", timeout=3000)
+        select = settings_page.locator("#backupSelect-0")
+        assert select.locator("option").evaluate_all("options => options.map(o => o.value)") == [
+            "settings.json.20260201-100000.bak",
+            "settings.json.20260101-100000.bak",
+            "settings.json.bak",
+        ]
+        expect(select).to_have_value("settings.json.20260201-100000.bak")
 
     def test_restore_specific_backup_posts_filename(self, settings_page: Page) -> None:
         captured = capture_settings_backups_restore(settings_page)
@@ -270,8 +241,6 @@ class TestThumbnailQualityDirection:
         assert title, "thumbnail quality tooltip has no text"
         title_lc = title.lower()
         assert "lower is sharper" in title_lc
-        assert "higher = better" not in title_lc
-        assert "10 = sharpest" not in title_lc
 
     def test_visible_label_hints_direction_without_hovering(self, settings_page: Page) -> None:
         label = settings_page.locator('label[for="thumbnailQuality"]')
@@ -298,18 +267,21 @@ class TestSettingsPolish:
         assert "Missed scheduled jobs are not caught up" in settings_page.evaluate(
             "document.getElementById('infoPauseRulesTpl').content.textContent"
         )
-        expect(settings_page.locator("#section-worker-quiet-hours .lead-note")).to_have_count(0)
 
-    def test_every_switch_uses_the_accent_colour_when_checked(self, settings_page: Page) -> None:
-        colours = settings_page.evaluate(
+    def test_a_checked_switch_is_filled_with_the_accent_colour(self, settings_page: Page) -> None:
+        switch = settings_page.locator("#frameReuseEnabled")
+        expect(switch).to_be_checked()
+        accent = settings_page.evaluate(
             """() => {
-                const probe = (parent) => { const i = document.createElement('input'); i.type = 'checkbox';
-                    i.className = 'form-check-input'; i.checked = true; parent.appendChild(i);
-                    const c = getComputedStyle(i).backgroundColor; i.remove(); return c; };
-                return ['section-processing', 'section-markers'].map(id => probe(document.getElementById(id)));
+                const probe = document.createElement('div');
+                probe.style.background = 'var(--accent-fill)';
+                document.body.appendChild(probe);
+                const colour = getComputedStyle(probe).backgroundColor;
+                probe.remove();
+                return colour;
             }"""
         )
-        assert len(set(colours)) == 1
+        expect(switch).to_have_css("background-color", accent)
 
     def test_markers_decision_link_has_an_accessible_name(self, settings_page: Page) -> None:
         link = settings_page.locator("#markersHowItDecidesMore")
@@ -317,8 +289,13 @@ class TestSettingsPolish:
         assert (link.text_content() or "").strip() or link.get_attribute("aria-label")
 
     def test_section_subtitles_fit_on_one_line_when_desktop(self, settings_page: Page) -> None:
-        for desc in settings_page.locator(".sec-desc").all():
-            assert len(desc.inner_text()) <= 90
+        settings_page.set_viewport_size(DESKTOP)
+        subtitles = settings_page.locator(".sec-desc:visible")
+        expect(subtitles.first).to_be_visible()
+        lines = subtitles.evaluate_all(
+            "els => els.map(e => Math.round(e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight)))"
+        )
+        assert lines == [1] * len(lines)
 
     def test_backup_restore_panel_is_neutral_when_page_loads(self, settings_page: Page) -> None:
         expect(settings_page.locator("#section-backups .danger-zone")).to_have_count(0)

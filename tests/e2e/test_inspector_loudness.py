@@ -2,21 +2,12 @@
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-from urllib.parse import quote
-
 import pytest
 from playwright.sync_api import Page, expect
 
 from . import _inspector_fixtures as fx
-from ._mocks import _fulfill_json
-from .test_inspector_behaviours import _SOCKET_STUB, _emit
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
+from ._helpers import _SOCKET_STUB, _emit
+from ._mocks import _fulfill_json, save_evidence
 
 
 def _stream(**overrides: object) -> dict:
@@ -64,8 +55,7 @@ def _open(page: Page, app_url: str, loudness: list[dict], job: dict | None = Non
     api = fx.InspectorApi()
     api.add(file, item)
     fx.install(page, api)
-    page.goto(f"{app_url}/inspector?path={quote(fx.EPISODE)}")
-    expect(page.locator("#inspLoading")).to_have_count(0)
+    fx.open_file(page, app_url, fx.EPISODE)
     return api
 
 
@@ -254,6 +244,4 @@ class TestLoudness:
         assert card.evaluate("el => el.scrollWidth <= el.clientWidth")
         for metric in card.locator("dd").all():
             assert metric.evaluate("el => el.scrollWidth <= el.clientWidth")
-        if folder := os.environ.get("INSPECTOR_SCREENSHOT_DIR"):
-            Path(folder).mkdir(parents=True, exist_ok=True)
-            card.screenshot(path=str(Path(folder) / f"loudness-{theme}-{width}.png"))
+        save_evidence(card, f"loudness-{theme}-{width}.png")
