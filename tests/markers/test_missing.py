@@ -19,7 +19,7 @@ from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.pipeline import PipelineContext, check_item
 from media_preview_generator.markers.probe import ProbeError
 from media_preview_generator.markers.settings import load_global, validate_global
-from media_preview_generator.markers.store import LEGACY_NEEDS_REVIEW, MarkerStore
+from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from tests.markers.fakes import FakeRegistry
@@ -54,10 +54,8 @@ def _episode(folder, name: str) -> str:
     return str(path)
 
 
-def _known(store: MarkerStore, path: str, status: DecisionStatus | str = DecisionStatus.NO_EVIDENCE):
-    """A file markers.db knows, with its identity as it is on disk and an intro in ``status``; with
-    ``LEGACY_NEEDS_REVIEW`` the decisions row is written as the rules before 2026-10-02 wrote it (raw SQL: nothing
-    writes that status now), which is what lists the file for the decide-again job."""
+def _known(store: MarkerStore, path: str, status: DecisionStatus = DecisionStatus.NO_EVIDENCE):
+    """A file markers.db knows, with its identity as it is on disk and an intro in ``status``."""
     st = os.stat(path)
     rec = store.upsert_file(
         FileIdentity(path, st.st_size, st.st_mtime_ns),
@@ -65,15 +63,6 @@ def _known(store: MarkerStore, path: str, status: DecisionStatus | str = Decisio
         season_key=os.path.dirname(path),
         is_movie=False,
     )
-    if status == LEGACY_NEEDS_REVIEW:
-        store._conn.execute(
-            "INSERT OR REPLACE INTO decisions (file_id, type, status, reason, proposed_start_ms, proposed_end_ms, "
-            "settings_fingerprint, decided_at, decided_by) VALUES (?, 'intro', ?, 'x', ?, ?, 's', "
-            "'2026-09-01T00:00:00+00:00', '[\"chapters\"]')",
-            (rec.id, LEGACY_NEEDS_REVIEW, INTRO.start_ms, INTRO.end_ms),
-        )
-        store._conn.commit()
-        return store.get_file(path)
     shown = (
         {"markers": (INTRO,), "proposed": None}
         if status is DecisionStatus.DECIDED
@@ -86,8 +75,7 @@ def _known(store: MarkerStore, path: str, status: DecisionStatus | str = Decisio
 
 @pytest.fixture
 def library(tmp_path, store):
-    """A TV library mapped from Plex's /data/tv to <tmp>/mnt/tv: one show kept, one Sonarr deleted whole; every
-    file still stored under the old Needs review status, as an install from before 2026-10-02 is."""
+    """A TV library mapped from Plex's /data/tv to <tmp>/mnt/tv: one show kept, one Sonarr deleted whole."""
     mount = tmp_path / "mnt"
     tv = mount / "tv"
     kept = _episode(tv / "Kept Show" / "Season 01", "Kept Show - S01E01.mkv")
@@ -95,7 +83,7 @@ def library(tmp_path, store):
         _episode(tv / "Deleted Show" / f"Season 0{s}", f"Deleted Show - S0{s}E0{e}.mkv") for s in (1, 2) for e in (1, 2)
     ]
     for path in [kept, *deleted]:
-        _known(store, path, LEGACY_NEEDS_REVIEW)
+        _known(store, path)
     store.lock_marker(store.get_file(deleted[0]).id, (LOCK,))
     configs = [_config("/data/tv", mapping=("/data", str(mount)))]
     return SimpleNamespace(mount=mount, tv=tv, kept=kept, deleted=deleted, configs=configs)
@@ -143,9 +131,7 @@ class TestDiskRoots:
 
 
 class TestSweep:
-    def test_a_series_deleted_whole_is_marked_and_left_out_of_the_decide_again_job_with_nothing_deleted(
-        self, store, library, loguru_caplog
-    ):
+    def test_a_series_deleted_whole_is_marked_with_nothing_deleted(self, store, library, loguru_caplog):
         _delete_series(library)
         before = {path: store.get_file(path) for path in library.deleted}
 
@@ -249,7 +235,7 @@ class TestSweep:
             assert missing.sweep_missing_files(store, library.configs) == 3
         assert _marked(store, library.deleted) == [False, True, True, True]
 
-    def test_a_file_that_is_back_is_cleared_and_listed_again(self, store, library):
+    def test_a_file_that_is_back_has_its_mark_cleared(self, store, library):
         _delete_series(library)
         missing.sweep_missing_files(store, library.configs)
         _episode(library.tv / "Deleted Show" / "Season 01", os.path.basename(library.deleted[0]))  # restored
@@ -288,13 +274,6 @@ class TestSweep:
             missing.sweep_missing_files(store, library.configs, limit=2)
         assert _marked(store, library.deleted) == [True, True, True, False]
 
-    def test_a_file_a_season_step_probes_on_disk_is_cleared(self, store, library):
-        rec = store.get_file(library.kept)
-        store.mark_missing(rec)
-        store.record_member(FileIdentity(rec.canonical_path, rec.size, rec.mtime_ns), duration_ms=1_500_000,
-                            season_key=rec.season_key, chapters=[], chapter_version=1, frame_rate=None)  # fmt: skip
-        assert store.get_file(library.kept).missing_since is None
-
     def test_a_sweep_out_of_time_checks_no_further_file(self, store, library, monkeypatch):
         _delete_series(library)
         clock = iter([0.0, 0.0, 30.0, 61.0])
@@ -314,6 +293,20 @@ class TestAJobFindsTheFileMissing:
         assert out.outcome_key == FileOutcome.FILE_NOT_FOUND.value
         assert _marked(store, library.deleted) == [True, False, False, False]
         assert (ctx.take_missing(), ctx.take_missing()) == (1, 0)
+
+    def test_a_markers_db_that_cant_be_written_still_says_the_file_wasnt_found(
+        self, store, library, monkeypatch, loguru_caplog
+    ):
+        _delete_series(library)
+        monkeypatch.setattr(
+            store, "mark_missing", MagicMock(side_effect=sqlite3.OperationalError("database is locked"))
+        )
+
+        ctx, out = self._run(store, library.configs, library.deleted[0])
+
+        assert out.outcome_key == FileOutcome.FILE_NOT_FOUND.value
+        assert ctx.take_missing() == 0
+        assert "Couldn't mark a file missing from disk in markers.db: database is locked" in loguru_caplog.text
 
     def test_a_dangling_symlink_is_not_found_but_not_marked(self, store, library, tmp_path):
         target = _episode(tmp_path / "rclone", "file.mkv")
@@ -361,44 +354,38 @@ class TestAJobFindsTheFileMissing:
         assert _marked(store, [path]) == [False]
         assert store.get_locked(rec.id) == {MarkerType.CREDITS: (LOCK,)}
 
-    def test_the_same_identity_stored_again_clears_the_mark(self, store, library):
-        rec = store.get_file(library.kept)
-        assert store.mark_missing(rec)
-        again = store.upsert_file(FileIdentity(rec.canonical_path, rec.size, rec.mtime_ns), duration_ms=None,
-                                  season_key=rec.season_key, is_movie=False)  # fmt: skip
-        assert again.missing_since is None and store.get_decisions(rec.id)
-
-    def test_a_new_identity_stored_for_the_path_clears_the_mark(self, store, library):
-        path = library.deleted[0]
-        rec = store.get_file(path)
-        assert store.mark_missing(rec)
-        with open(path, "wb") as fh:
-            fh.write(b"y" * 20)
-        st = os.stat(path)
-        new = store.upsert_file(FileIdentity(path, st.st_size, st.st_mtime_ns), duration_ms=1, season_key=None,
-                                is_movie=False)  # fmt: skip
-        assert new.id == rec.id and new.missing_since is None
-        assert store.get_locked(new.id) == {MarkerType.CREDITS: (LOCK,)}
-
 
 class TestAFileStoredAgainWhileChecked:
-    def test_a_file_stored_again_while_it_was_checked_is_not_marked(self, store, library, monkeypatch):
-        # The row is read before the (up to 60 s) check; an upgrade landing meanwhile wins.
-        path = library.deleted[0]
-        os.remove(path)
+    """The row is read before the disk is checked; an upgrade landing meanwhile wins."""
+
+    def _lands_during_its_check(self, store, monkeypatch, path):
         real = missing._missing
 
         def checked_then_file_lands(p, configs, folders):
             gone = real(p, configs, folders)
-            with open(path, "wb") as fh:
-                fh.write(b"y" * 20)
-            st = os.stat(path)
-            store.upsert_file(FileIdentity(path, st.st_size, st.st_mtime_ns), duration_ms=1, season_key=None,
-                              is_movie=False)  # fmt: skip
+            if p == path:  # a sweep checks other files first, before this one's row is read
+                with open(path, "wb") as fh:
+                    fh.write(b"y" * 20)
+                st = os.stat(path)
+                store.upsert_file(FileIdentity(path, st.st_size, st.st_mtime_ns), duration_ms=1, season_key=None,
+                                  is_movie=False)  # fmt: skip
             return gone
 
         monkeypatch.setattr(missing, "_missing", checked_then_file_lands)
-        assert missing.mark_missing_files(store, [path], library.configs) == 0
+
+    def test_the_sweep_does_not_mark_it(self, store, library, monkeypatch):
+        path = library.deleted[0]
+        os.remove(path)
+        self._lands_during_its_check(store, monkeypatch, path)
+        assert missing.sweep_missing_files(store, library.configs) == 0
+        assert _marked(store, [path]) == [False]
+
+    def test_a_job_that_found_it_missing_does_not_mark_it(self, store, library, monkeypatch):
+        path = library.deleted[0]
+        os.remove(path)
+        rec = store.get_file(path)
+        self._lands_during_its_check(store, monkeypatch, path)
+        assert missing.mark_if_missing(store, rec, library.configs) is False
         assert _marked(store, [path]) == [False]
 
 
@@ -440,6 +427,32 @@ class TestStore:
         assert store.mark_missing(rec) is False
         assert store.get_file(library.kept).missing_since is None
 
+    def test_a_member_recorded_again_clears_the_mark(self, store, library):
+        rec = store.get_file(library.kept)
+        store.mark_missing(rec)
+        store.record_member(FileIdentity(rec.canonical_path, rec.size, rec.mtime_ns), duration_ms=1_500_000,
+                            season_key=rec.season_key, chapters=[], chapter_version=1, frame_rate=None)  # fmt: skip
+        assert store.get_file(library.kept).missing_since is None
+
+    def test_the_same_identity_stored_again_clears_the_mark(self, store, library):
+        rec = store.get_file(library.kept)
+        assert store.mark_missing(rec)
+        again = store.upsert_file(FileIdentity(rec.canonical_path, rec.size, rec.mtime_ns), duration_ms=None,
+                                  season_key=rec.season_key, is_movie=False)  # fmt: skip
+        assert again.missing_since is None and store.get_decisions(rec.id)
+
+    def test_a_new_identity_stored_for_the_path_clears_the_mark(self, store, library):
+        path = library.deleted[0]
+        rec = store.get_file(path)
+        assert store.mark_missing(rec)
+        with open(path, "wb") as fh:
+            fh.write(b"y" * 20)
+        st = os.stat(path)
+        new = store.upsert_file(FileIdentity(path, st.st_size, st.st_mtime_ns), duration_ms=1, season_key=None,
+                                is_movie=False)  # fmt: skip
+        assert new.id == rec.id and new.missing_since is None
+        assert store.get_locked(new.id) == {MarkerType.CREDITS: (LOCK,)}
+
     def test_clear_missing_says_whether_a_mark_was_cleared(self, store, library):
         rec = store.get_file(library.kept)
         assert store.clear_missing(rec.id) is False
@@ -448,25 +461,12 @@ class TestStore:
 
     def test_what_lists_files_to_work_on_skips_marked_files(self, store, library):
         rec = store.get_file(library.deleted[0])
-        store.set_publish_state(
-            rec.id,
-            "plex-1",
-            item_id="7",
-            markers=None,
-            status="waiting",
-            message="Waiting for this item's other versions to agree on: intro",
-        )
         store.set_publish_state(rec.id, "plex-2", item_id="8", markers=None, status="failed", message="x")
-        season = os.path.dirname(library.deleted[0])
-        assert store.files_waiting_for_other_versions() == [library.deleted[0]]
         assert store.files_with_undelivered_locks(["plex-2"]) == [(library.deleted[0], "plex-2")]
-        assert [r.canonical_path for r in store.files_in_season(season)] == library.deleted[:2]
 
         store.mark_missing(rec)
 
-        assert store.files_waiting_for_other_versions() == []
         assert store.files_with_undelivered_locks(["plex-2"]) == []
-        assert [r.canonical_path for r in store.files_in_season(season)] == library.deleted[1:2]
 
 
 class TestBackgroundSweep:

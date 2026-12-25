@@ -13,7 +13,6 @@ import json
 import os
 import sqlite3
 import threading
-import time
 from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, create_autospec, patch
 
@@ -30,10 +29,10 @@ from media_preview_generator.markers.publishers.factory import publisher_for
 from media_preview_generator.markers.publishers.jellyfin import TICKS_PER_MS
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.processing.types import ProcessableItem
-from media_preview_generator.servers.base import Library, ServerConfig, ServerType
+from media_preview_generator.servers.base import ServerType
 from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.plex import PlexServer
-from tests.markers.fakes import FakeRegistry
+from tests.markers.fakes import FakeRegistry, server_config
 from tests.markers.pipeline_helpers import CHAPTERS_BOTH, DUR, _ctx
 from tests.markers.test_plex_db_publisher import PLEX_VERSION, _make_db, _rows, _writes
 from tests.markers.test_plex_db_publisher import _served as _plex_served
@@ -41,23 +40,6 @@ from tests.markers.test_plex_db_publisher import _served as _plex_served
 T = MarkerType
 INTRO = Marker(T.INTRO, 126_771, 157_068, ("chapters",))
 CREDITS = Marker(T.CREDITS, 1_295_324, DUR, ("chapters",))
-
-
-def _config(sid: str, stype: ServerType, root: str, **kwargs) -> ServerConfig:
-    markers = {"enabled": True, "library_ids": None}
-    if stype is ServerType.PLEX:
-        markers["plex"] = {"db_write_confirmed_at": "2026-09-13T00:00:00+00:00", "on_plex_redetect": "restore"}
-    return ServerConfig(
-        id=sid,
-        type=stype,
-        name=sid.upper(),
-        enabled=True,
-        url=f"http://{sid}",
-        auth={},
-        libraries=[Library("1", "TV Shows", (root,))],
-        markers=markers,
-        **kwargs,
-    )
 
 
 def _media(tmp_path) -> str:
@@ -80,7 +62,8 @@ def plex(tmp_path, monkeypatch):
     path = _media(tmp_path)
     folder = tmp_path / "Plex Media Server"
     db = _make_db(folder, parts=((path, None),))
-    cfg = _config("plex-1", ServerType.PLEX, str(tmp_path / "media"), output={"plex_config_folder": str(folder)})
+    cfg = server_config("plex-1", ServerType.PLEX, root=str(tmp_path / "media"))
+    cfg.output = {"plex_config_folder": str(folder)}
     server = create_autospec(PlexServer, instance=True)
 
     def shown():
@@ -111,7 +94,7 @@ def plex(tmp_path, monkeypatch):
 @pytest.fixture
 def jellyfin(tmp_path):
     path = _media(tmp_path)
-    cfg = _config("jellyfin-1", ServerType.JELLYFIN, str(tmp_path / "media"))
+    cfg = server_config("jellyfin-1", ServerType.JELLYFIN, root=str(tmp_path / "media"))
     server = create_autospec(JellyfinServer, instance=True)
     stored: list[dict] = []
     stored_size: list[int | None] = [None]
@@ -165,7 +148,7 @@ def emby(tmp_path):
 
     path = _media(tmp_path)
     fake = FakeEmby(path, item_id="4242")
-    cfg = _config("emby-1", ServerType.EMBY, str(tmp_path / "media"))
+    cfg = server_config("emby-1", ServerType.EMBY, root=str(tmp_path / "media"))
 
     def shown():
         return fake.markers_shown()
@@ -346,9 +329,8 @@ class PlexItem:
         plex_folder = tmp_path / "Plex Media Server"
         in_item = versions if in_item is None else in_item
         self.db = _make_db(plex_folder, parts=tuple((self.paths[v], None) for v in in_item))
-        self.cfg = _config(
-            "plex-1", ServerType.PLEX, str(tmp_path / "media"), output={"plex_config_folder": str(plex_folder)}
-        )
+        self.cfg = server_config("plex-1", ServerType.PLEX, root=str(tmp_path / "media"))
+        self.cfg.output = {"plex_config_folder": str(plex_folder)}
         server = create_autospec(PlexServer, instance=True)
         self.item_ids = dict.fromkeys(self.paths.values(), "7")
         server.resolve_remote_path_to_item_id.side_effect = lambda path, *, library_ids: self.item_ids.get(path)
@@ -642,6 +624,17 @@ def test_a_move_whose_write_fails_takes_the_old_copy_off_on_the_retry(plex_item)
     item.chapters[path] = chapters()
     item.durations[path] = NEW_CUT
     item.touch("1080p", 4)
+    with _plex_db_busy_for_writes():
+        assert _outcomes(item.run("1080p")) == ["failed"]
+    # The part still carries what was published on item 7, so the retry takes it off.
+    assert item.part_types() == {os.path.basename(path): ["pv:credits", "pv:intros"]}
+    assert _outcomes(item.run("1080p")) == ["published"]
+    assert item.part_types() == {os.path.basename(path): []}
+
+
+@contextlib.contextmanager
+def _plex_db_busy_for_writes():
+    """Every write to Plex's database fails as busy; reads still work."""
     real_database = plex_db.LocalPlexDb._database
 
     def busy(publisher, *, read_only, deadline):
@@ -650,11 +643,7 @@ def test_a_move_whose_write_fails_takes_the_old_copy_off_on_the_retry(plex_item)
         return real_database(publisher, read_only=read_only, deadline=deadline)
 
     with patch.object(plex_db.LocalPlexDb, "_database", busy):
-        assert _outcomes(item.run("1080p")) == ["failed"]
-    # The part still carries what was published on item 7, so the retry takes it off.
-    assert item.part_types() == {os.path.basename(path): ["pv:credits", "pv:intros"]}
-    assert _outcomes(item.run("1080p")) == ["published"]
-    assert item.part_types() == {os.path.basename(path): []}
+        yield
 
 
 def _spy(monkeypatch, name: str) -> list[dict]:
@@ -778,46 +767,6 @@ def test_a_deleted_first_version_hands_its_types_to_the_next(plex_item):
     assert item.served() == item.recorded() == [SHOWN_INTRO, SHOWN_CREDITS]
 
 
-def test_a_version_plex_still_lists_but_that_is_gone_from_disk_doesnt_hold_the_item_back(plex_item):
-    # Sonarr deleted the Bluray copy at 17:25, and Plex still listed it when the WEBDL copy
-    # was decided at 18:01; the item waited for the deleted copy forever.
-    item = plex_item()
-    item.chapters[item.paths["1080p"]] = chapters(intro=INTRO_X, credits=CREDITS_AT)
-    os.remove(item.paths["2160p"])  # Plex hasn't scanned since: its part is still live
-    out = item.run("1080p")
-    assert _outcomes(out) == ["published"] and "reason_code" not in out.publisher_rows[0]
-    assert item.served() == item.recorded() == [SHOWN_INTRO, SHOWN_CREDITS] and item.commits == 1
-    assert _outcomes(item.run("1080p")) == ["up_to_date"] and item.commits == 1
-
-
-def test_a_version_behind_a_dangling_symlink_doesnt_hold_the_item_back(plex_item, tmp_path):
-    # The version check counts a dangling link as gone (a symlinked 2160p whose remote mount
-    # dropped can't be decided), unlike marking a file missing, which keeps the file.
-    item = plex_item()
-    item.chapters[item.paths["1080p"]] = chapters(intro=INTRO_X, credits=CREDITS_AT)
-    os.remove(item.paths["2160p"])
-    os.symlink(tmp_path / "rclone" / "gone.mkv", item.paths["2160p"])
-    out = item.run("1080p")
-    assert _outcomes(out) == ["published"] and "reason_code" not in out.publisher_rows[0]
-    assert item.served() == item.recorded() == [SHOWN_INTRO, SHOWN_CREDITS]
-
-
-def test_a_replaced_version_whose_season_folder_went_with_it_doesnt_hold_the_item_back(plex_item, tmp_path):
-    # Production (Plex items 695225, 694136, 694966): the replaced file was the only one in its season folder on that
-    # disk, so the folder went with it; Plex still listed it, and the item waited for it with no markers.
-    item = plex_item(in_item=("1080p",))
-    item.chapters[item.paths["1080p"]] = chapters(credits=CREDITS_AT)
-    replaced = str(tmp_path / "media" / "Show (2020) {tvdb-1}" / "Season 05" / "Show (2020) - S01E01 - HULU.mkv")
-    item._sql(
-        ("INSERT INTO media_items (id, metadata_item_id) VALUES (2, 7)",),
-        ("INSERT INTO media_parts (id, media_item_id, file) VALUES (2, 2, ?)", (replaced,)),
-    )
-    out = item.run("1080p")
-    assert _outcomes(out) == ["published"] and "reason_code" not in out.publisher_rows[0]
-    assert item.served() == item.recorded() == [SHOWN_CREDITS]
-    assert _outcomes(item.run("1080p")) == ["up_to_date"] and item.commits == 1
-
-
 def test_a_version_on_disk_but_never_checked_is_not_waited_for(plex_item):
     # Production (Hawaii Five-0 S07E05): the h265 version was in no job, so the h264 one waited through every retry.
     # Nothing waits now: the decided version is written, and nothing is queued for the other.
@@ -826,9 +775,10 @@ def test_a_version_on_disk_but_never_checked_is_not_waited_for(plex_item):
     out = item.run("1080p")
     row = out.publisher_rows[0]
     assert _outcomes(out) == ["published"] and row["status"] == "markers_written"
-    assert "reason_code" not in row and "unchecked_files" not in row
+    assert "reason_code" not in row
     assert job_runner.retry_reason(row) is None
-    assert item.served() == item.recorded() == [SHOWN_INTRO, SHOWN_CREDITS]
+    assert item.served() == item.recorded() == [SHOWN_INTRO, SHOWN_CREDITS] and item.commits == 1
+    assert _outcomes(item.run("1080p")) == ["up_to_date"] and item.commits == 1
 
 
 @pytest.mark.parametrize("agree", [True, False], ids=["same-cut", "another-cut"])
@@ -840,24 +790,11 @@ def test_a_sibling_decided_later_settles_on_the_first_versions_times_without_fla
 
     later = item.run("2160p").publisher_rows[0]
 
-    assert "unchecked_files" not in later and "reason_code" not in later
+    assert "reason_code" not in later
     assert item.served() == [SHOWN_INTRO, SHOWN_CREDITS]  # the 1080p version is first in Plex's order
     commits = item.commits
     assert _outcomes(item.run("1080p"), item.run("2160p"), item.run("1080p")) == ["up_to_date"] * 3
     assert item.served() == item.recorded() == [SHOWN_INTRO, SHOWN_CREDITS] and item.commits == commits
-
-
-def test_a_version_on_a_disk_that_isnt_mounted_is_not_waited_for(plex_item, tmp_path):
-    item = plex_item(in_item=("1080p",))
-    item.chapters[item.paths["1080p"]] = chapters(intro=INTRO_X, credits=CREDITS_AT)
-    unmounted = str(tmp_path / "unmounted" / "Show (2020) {tvdb-1}" / "Season 01" / "Show (2020) - S01E01 - 2160p.mkv")
-    item._sql(
-        ("INSERT INTO media_items (id, metadata_item_id) VALUES (2, 7)",),
-        ("INSERT INTO media_parts (id, media_item_id, file) VALUES (2, 2, ?)", (unmounted,)),
-    )
-    row = item.run("1080p").publisher_rows[0]
-    assert row["status"] == "markers_written" and "reason_code" not in row
-    assert item.served() == [SHOWN_INTRO, SHOWN_CREDITS]
 
 
 @contextlib.contextmanager
@@ -873,16 +810,29 @@ def _another_program_writing(db: str):
         locker.close()
 
 
+def _on_each_busy_slice(monkeypatch, then) -> None:
+    """Call ``then(slices_so_far)`` each time a wait for Plex's database finds it still held, before it asks whether
+    the job was cancelled; the slices are short so no test sits through real ones."""
+    monkeypatch.setattr(plex_db, "WAIT_SLICE_S", 0.01)
+    real_wait_cancelled, slices = plex_db.wait_cancelled, []
+
+    def asked():
+        slices.append(None)
+        then(len(slices))
+        return real_wait_cancelled()
+
+    monkeypatch.setattr(plex_db, "wait_cancelled", asked)
+
+
 def test_a_publish_waits_out_another_program_holding_plex_s_database_past_the_old_wait(plex_item, monkeypatch):
-    # Scaled 1:60: the job's wait (120 s -> 2 s) outlasts a hold twice production's 30.8 s, which beat the old 30 s.
-    monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", plex_db.BUSY_TIMEOUT_S / 60)
+    # Production saw a 30.8 s hold, which beat the old 30 s wait.
+    assert plex_db.BUSY_TIMEOUT_S >= 2 * 30.8
     item = plex_item(versions=("1080p",))
     item.chapters[item.paths["1080p"]] = chapters(intro=INTRO_X, credits=CREDITS_AT)
     with _another_program_writing(item.db) as locker:
-        let_go = threading.Timer(2 * 30.8 / 60, lambda: locker.execute("ROLLBACK"))
-        let_go.start()
+        _on_each_busy_slice(monkeypatch, lambda n: locker.execute("ROLLBACK") if n == 3 else None)
         out = item.run("1080p")
-        let_go.join(5)
+        assert not locker.in_transaction  # the publish did wait, and the program let go during it
     assert _outcomes(out) == ["published"] and "reason_code" not in out.publisher_rows[0]
     assert item.served() == item.recorded() == [SHOWN_INTRO, SHOWN_CREDITS] and item.commits == 1
 
@@ -953,20 +903,19 @@ def test_no_more_files_are_promised_a_busy_retry_than_one_retry_job_takes(plex_i
 
 def test_a_cancelled_job_stops_waiting_for_plex_s_busy_database_within_a_slice(plex_item, monkeypatch):
     # A job's wait is 120 s; its threads must not sit it out once the user cancels the job.
-    monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", 30.0)
+    monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", 5.0)  # ends the test if the cancel is never asked about
     item = plex_item(versions=("1080p",))
     item.chapters[item.paths["1080p"]] = chapters(intro=INTRO_X, credits=CREDITS_AT)
-    cancelled = threading.Event()
-    threading.Timer(0.3, cancelled.set).start()
+    cancelled, asked = threading.Event(), []
+    _on_each_busy_slice(monkeypatch, lambda n: (asked.append(n), cancelled.set()))
     ctx = _ctx(item.store, item.registry, settings_raw=NO_ONLINE)
-    start = time.monotonic()
     with _another_program_writing(item.db):
         out = pipeline.check_item(
             ProcessableItem(canonical_path=item.paths["1080p"], server_id="plex-1"),
             ctx=ctx,
             cancel_check=cancelled.is_set,
         )
-    assert time.monotonic() - start < 0.3 + plex_db.WAIT_SLICE_S + 1.0
+    assert asked == [1]  # the first slice after the cancel is the last
     assert _outcomes(out) == ["failed"] and item.served() == [] and item.commits == 0
 
 
@@ -978,14 +927,7 @@ def test_a_transient_failure_keeps_the_item_row_so_the_next_run_removes_the_cred
     item.chapters[path] = chapters(intro=INTRO_X)
     item.durations[path] = NEW_CUT  # a new cut without credits: nothing carries over
     item.touch("1080p", 3)
-    real_database = plex_db.LocalPlexDb._database
-
-    def busy(publisher, *, read_only, deadline):
-        if not read_only:
-            raise PublishError("Plex is busy", state=Capability.UNREACHABLE)
-        return real_database(publisher, read_only=read_only, deadline=deadline)
-
-    with patch.object(plex_db.LocalPlexDb, "_database", busy):
+    with _plex_db_busy_for_writes():
         out = item.run("1080p")
     assert _outcomes(out) == ["failed"]
     # Only a wait for the database that ran out is retried by the job; any other failure waits for the next run.
@@ -1037,7 +979,11 @@ def test_a_split_takes_the_credits_that_went_to_review_off_the_moved_part(plex_i
     a, b = item.paths["1080p"], item.paths["2160p"]
     item.chapters[a] = chapters(intro=INTRO_X, credits=CREDITS_AT)
     item.chapters[b] = chapters(intro=INTRO_X, credits=CREDITS_AT)
-    assert _outcomes(item.run("1080p"), item.run("2160p"), item.run("1080p"))[-1] in ("published", "up_to_date")
+    assert _outcomes(item.run("1080p"), item.run("2160p"), item.run("1080p")) == [
+        "published",
+        "up_to_date",
+        "up_to_date",
+    ]
     assert item.served() == [SHOWN_INTRO, SHOWN_CREDITS]
 
     item.move_part("2160p", 8)  # the user splits B off into its own item
@@ -1538,14 +1484,7 @@ class TestKeepPlexsPerType:
         item.chapters[item.paths["1080p"]] = chapters(intro=INTRO_X, credits=CREDITS_AT)
         item.run("1080p")
         item._sql(("DELETE FROM taggings WHERE metadata_item_id=7",))
-        real_database = plex_db.LocalPlexDb._database
-
-        def busy(publisher, *, read_only, deadline):
-            if not read_only:
-                raise PublishError("Plex is busy", state=Capability.UNREACHABLE)
-            return real_database(publisher, read_only=read_only, deadline=deadline)
-
-        with patch.object(plex_db.LocalPlexDb, "_database", busy):
+        with _plex_db_busy_for_writes():
             assert _outcomes(item.run("1080p")) == ["failed"]
         _native_intro(item)
         out = item.run("1080p")
@@ -2055,7 +1994,12 @@ class TestEmbyThroughThePipeline:
         emby.fake.rows += [*EMBY_OWN_INTRO, ("CreditsStart", 11_000_000_000, "Credits")]
         assert _row_of(emby_run()) == ("markers_up_to_date", "Keeping Emby's intro and credits")
         assert emby_run.kept() == {"intro", "credits"}
+        own = [("IntroStart", 60_000), ("IntroEnd", 90_000), ("CreditsStart", 1_100_000)]
+        assert emby.shown() == own and emby.fake.stored is not None  # the plugin still holds ours, out of sight
+        emby.server.delete_emby_markers.assert_not_called()
         assert _row_of(emby_run()) == ("markers_up_to_date", "Keeping Emby's intro and credits")
+        assert emby.shown() == own
+        emby.server.delete_emby_markers.assert_not_called()
 
     def test_ours_written_back_for_a_kept_intro_stop_being_reported_as_embys(self, emby, emby_run, tmp_path):
         emby.cfg.markers["emby"] = {"on_emby_redetect": "keep_emby"}
@@ -2120,7 +2064,7 @@ class EmbyVersions:
         server.resolve_remote_path_to_item_id.side_effect = lambda path, *, library_ids: by_path.get(path)
         server.get_external_ids.return_value = None
         server.get_plugin_names.return_value = []
-        self.cfg = _config("emby-1", ServerType.EMBY, str(tmp_path / "media"))
+        self.cfg = server_config("emby-1", ServerType.EMBY, root=str(tmp_path / "media"))
         self.registry = FakeRegistry({"emby-1": self.cfg}, servers_by_id={"emby-1": server})
         self.store = MarkerStore(str(tmp_path / "markers.db"))
         self.chapters: dict[str, tuple[Chapter, ...]] = {}
@@ -2180,7 +2124,7 @@ class TestEmbyVersions:
         assert [post[0] for post in item.posts()] == ["a", "b", "b"]
 
 
-# --- Settings v17: season audio's guards change its answers; the decide-again job takes a lost intro off Plex ---
+# --- Settings v17: season audio's guards change its answers; the next run takes a lost intro off Plex ---
 
 LOGO_INTRO = Candidate(T.INTRO, 2_500, 11_900, Source.SEASON_AUDIO, confidence=1.0, origin="4/4")  # the A&E ident
 TITLE_HINT = Candidate(T.INTRO, 70_000, 82_000, Source.SEASON_AUDIO_PREVIOUS, confidence=1.0, origin="4/4")
@@ -2223,7 +2167,7 @@ class TestSeasonAudioAnswerLost:
         assert _outcomes(item.run("1080p", detectors=(_season_audio(4, LOGO_INTRO),))) == ["published"]
         assert item.served() == [("intro", 2_500, 11_900), PLEX_OWN_CREDITS]
         assert item.part_types() == {name: ["pv:intros"]} and item.recorded() == [("intro", 2_500, 11_900)]
-        assert item.store.files_with_season_audio_intro() == [path]
+        assert item.store.get_markers(item.store.get_file(path).id)[T.INTRO][0].decided_by == ("season_audio",)
 
         out = item.run("1080p", detectors=(_season_audio(5, *now),), redo_older=True)
 
@@ -2238,8 +2182,7 @@ class TestSeasonAudioAnswerLost:
         assert out.publisher_rows[0]["status"] == "markers_written"  # the removal is a write
         assert item.served() == [PLEX_OWN_CREDITS]
         assert item.part_types() == {name: []} and item.recorded() == []
-        assert item.store.files_with_season_audio_intro() == []
-        assert _outcomes(item.run("1080p", detectors=(_season_audio(5, *now),), redo_older=True))[0] != "published"
+        assert _outcomes(item.run("1080p", detectors=(_season_audio(5, *now),), redo_older=True)) == ["up_to_date"]
         assert item.served() == [PLEX_OWN_CREDITS] and item.commits == 2
 
     def test_a_locked_intro_stays_on_plex_whatever_season_audio_answers_now(self, plex_item):
@@ -2248,7 +2191,6 @@ class TestSeasonAudioAnswerLost:
         item.run("1080p", detectors=(_season_audio(4, LOGO_INTRO),))
         rec = item.store.get_file(path)
         item.store.lock_marker(rec.id, (Marker(T.INTRO, 2_500, 11_900, (Source.USER.value,), locked=True),))
-        assert item.store.files_with_season_audio_intro() == []  # the decide-again job doesn't list it
 
         item.run("1080p", detectors=(_season_audio(5),))
 

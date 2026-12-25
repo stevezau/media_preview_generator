@@ -8,8 +8,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from media_preview_generator.markers.audio import fingerprint
-from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
+from media_preview_generator.markers.models import Candidate, FileIdentity, MarkerType, Source
 from media_preview_generator.markers.sources.server_markers import imported_detail
 from media_preview_generator.markers.store import (
     SEASON_PAIR_WINDOW,
@@ -293,104 +292,6 @@ class TestEndPictureFailures:
         (check,) = store.fingerprint_checks(10)
         store.finish_fingerprint_checks(check.file_id, [check])
         assert store.end_picture_failed_at(identity) is None
-
-
-class TestFilesDecidedByOnlineAndServerMarkers:
-    """The files the decide-again job lists: an unlocked intro or credits decided by an IntroDB or
-    TheIntroDB answer with a server's own marker and no source that reads the file (such a pair can be a marker made
-    for an earlier file and online times from a release at the other speed)."""
-
-    @pytest.mark.parametrize(
-        ("decided_by", "mtype", "locked", "listed"),
-        [
-            (("introdb", "server_markers"), MarkerType.INTRO, False, True),
-            (("theintrodb", "server_markers"), MarkerType.CREDITS, False, True),
-            (("introdb", "theintrodb", "server_markers"), MarkerType.INTRO, False, True),
-            (("introdb", "server_markers"), MarkerType.RECAP, False, False),
-            (("introdb", "server_markers"), MarkerType.INTRO, True, False),
-            (("introdb",), MarkerType.INTRO, False, False),
-            (("skipdb", "server_markers"), MarkerType.INTRO, False, False),
-            (("introdb", "server_markers_imported"), MarkerType.INTRO, False, False),
-            (("chapters", "introdb", "server_markers"), MarkerType.INTRO, False, False),
-            (("introdb", "season_audio", "server_markers"), MarkerType.INTRO, False, False),
-            (("introdb", "credits_text", "server_markers"), MarkerType.CREDITS, False, False),
-        ],
-        ids=[
-            "introdb-intro",
-            "theintrodb-credits",
-            "both-databases",
-            "recap",
-            "locked",
-            "no-server-marker",
-            "skipdb",
-            "importer-copy",
-            "with-chapters",
-            "with-season-audio",
-            "with-credit-text",
-        ],
-    )
-    def test_listed_only_for_an_unlocked_intro_or_credits_resting_on_online_and_server_markers(
-        self, store, decided_by, mtype, locked, listed
-    ):
-        rec = _file(store, "/m/S01E01.mkv")
-        marker = Marker(mtype, 10_000, 40_000, decided_by)
-        if locked:
-            store.lock_marker(rec.id, (marker,))
-        else:
-            decision = TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, "x")
-            store.save_decisions(rec.id, {mtype: decision}, settings_fingerprint="f")
-        assert store.files_decided_by_online_and_server_markers() == (["/m/S01E01.mkv"] if listed else [])
-
-    def test_a_file_missing_from_disk_is_not_listed_and_each_file_is_listed_once(self, store):
-        both, gone = _file(store, "/m/S01E01.mkv"), _file(store, "/m/S01E02.mkv")
-        for rec in (both, gone):
-            decisions = {
-                mtype: TypeDecision(
-                    mtype,
-                    DecisionStatus.DECIDED,
-                    (Marker(mtype, s, s + 30_000, ("introdb", "server_markers")),),
-                    None,
-                    "x",
-                )
-                for mtype, s in ((MarkerType.INTRO, 10_000), (MarkerType.CREDITS, 1_200_000))
-            }
-            store.save_decisions(rec.id, decisions, settings_fingerprint="f")
-        store.mark_missing(gone)
-        assert store.files_decided_by_online_and_server_markers() == ["/m/S01E01.mkv"]
-
-
-class TestFilesWithSeasonAudioIntro:
-    """The files the decide-again job lists: an unlocked intro decided with season audio."""
-
-    @pytest.mark.parametrize(
-        ("decided_by", "locked", "listed"),
-        [
-            (("season_audio",), False, True),
-            (("introdb", "season_audio"), False, True),
-            (("season_audio_previous", "theintrodb"), False, True),
-            (("chapters",), False, False),
-            (("season_audio",), True, False),
-        ],
-        ids=["alone", "with-an-online-source", "previous-season-hint", "other-sources", "locked"],
-    )
-    def test_listed_only_for_an_unlocked_intro_resting_on_season_audio(self, store, decided_by, locked, listed):
-        rec = _file(store, "/m/S01E01.mkv")
-        marker = Marker(MarkerType.INTRO, 10_000, 40_000, decided_by)
-        if locked:
-            store.lock_marker(rec.id, (marker,))
-        else:
-            decision = TypeDecision(MarkerType.INTRO, DecisionStatus.DECIDED, (marker,), None, "x")
-            store.save_decisions(rec.id, {MarkerType.INTRO: decision}, settings_fingerprint="f")
-        assert store.files_with_season_audio_intro() == (["/m/S01E01.mkv"] if listed else [])
-
-    def test_credits_decided_with_it_and_files_missing_from_disk_are_not_listed(self, store):
-        credits_rec, gone = _file(store, "/m/S01E01.mkv"), _file(store, "/m/S01E02.mkv")
-        for rec, mtype in ((credits_rec, MarkerType.CREDITS), (gone, MarkerType.INTRO)):
-            marker = Marker(mtype, 10_000, 40_000, ("season_audio",))
-            decision = TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, "x")
-            store.save_decisions(rec.id, {mtype: decision}, settings_fingerprint="f")
-        store.mark_missing(gone)
-        assert store.files_with_season_audio_intro() == []
 
 
 class TestRecordMember:

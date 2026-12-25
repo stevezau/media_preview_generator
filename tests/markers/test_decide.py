@@ -6,12 +6,11 @@ import itertools
 import math
 import random
 from dataclasses import replace
-from unittest.mock import patch
 
 import pytest
 
 from media_preview_generator.markers import decide as decide_module
-from media_preview_generator.markers.audio import season
+from media_preview_generator.markers.audio import fingerprint, season
 from media_preview_generator.markers.decide import (
     AUDIO_OVER_CHAPTER_REASON,
     COPIED_OPENING_REASON,
@@ -19,7 +18,6 @@ from media_preview_generator.markers.decide import (
     LATEST_START_REASON,
     LISTED_PAST_REASON,
     LISTING_MOVED_REASON,
-    MIN_SEGMENT_MS,
     NAME_SHOWN_REASON,
     PLAYS_LATER_REASON,
     SEASON_CONFIRMED_REASON,
@@ -40,15 +38,18 @@ from media_preview_generator.markers.decide import (
     file_clock_may_matter,
     fit_markers_to_end,
     fit_to_readable_end,
+    heard_after_a_scene,
     intro_chapter_length_ms,
     intro_chapter_limit_ms,
     listing_shift_ms,
     rests_on_a_disagreement,
     sanity_problem,
     shortened_by,
+    support_of,
     unusable_server_marker,
 )
 from media_preview_generator.markers.models import SERVER_SOURCES, Candidate, Marker, MarkerType, Source, spans_problem
+from tests.markers.decision_helpers import the_marker
 from tests.markers.pipeline_helpers import SOURCE_ORDER
 
 T = MarkerType
@@ -61,7 +62,7 @@ MOVIE_DUR = 6_000_000  # 100:00 movie
 ORDER = tuple(o for o in SOURCE_ORDER if o != "season_audio_previous")
 
 
-def ctx(publish_when="high", is_movie=False, duration=DUR, types=(T.INTRO, T.CREDITS), order=ORDER):
+def ctx(publish_when="medium", is_movie=False, duration=DUR, types=(T.INTRO, T.CREDITS), order=ORDER):
     return DecisionContext(duration, is_movie, publish_when, frozenset(types), order)
 
 
@@ -99,7 +100,7 @@ class TestLockAndDisabled:
 
     def test_disabled_type_is_disabled_even_with_chapters(self):
         d = decide([intro(S.CHAPTERS, 0, 30000)], ctx(types=(T.CREDITS,)), {})[T.INTRO]
-        assert d.status is DecisionStatus.DISABLED and next(iter(d.markers), None) is None
+        assert d.status is DecisionStatus.DISABLED and the_marker(d) is None
 
     def test_locked_value_of_wrong_type_is_ignored_not_treated_as_a_lock(self):
         # A corrupt/legacy value under the key must not crash or silently "decide" with garbage --
@@ -107,8 +108,8 @@ class TestLockAndDisabled:
         locked = {T.INTRO: "not-a-marker"}
         d = decide([intro(S.CHAPTERS, 11000, 37000)], ctx(), locked)[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert d.markers[0].decided_by == ("chapters",)
-        assert d.markers[0].start_ms == 11000
+        assert the_marker(d).decided_by == ("chapters",)
+        assert the_marker(d).start_ms == 11000
 
     def test_locked_value_with_mismatched_type_for_its_key_is_ignored(self):
         # The value under T.INTRO is itself a real Marker, just the wrong type -- must not be
@@ -116,17 +117,17 @@ class TestLockAndDisabled:
         locked = {T.INTRO: (Marker(T.CREDITS, 1000, 30000, ("user",), locked=True),)}
         d = decide([intro(S.CHAPTERS, 11_000, 37_000)], ctx(), locked)[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert d.markers[0].decided_by == ("chapters",)
+        assert the_marker(d).decided_by == ("chapters",)
 
     def test_all_four_types_always_present_in_result(self):
         assert set(decide([], ctx(), {})) == set(T)
 
 
 class TestChapters:
-    def test_chapter_alone_decides_at_high(self):
+    def test_a_chapter_alone_decides(self):
         d = decide([intro(S.CHAPTERS, 11000, 37000, "Title Sequence")], ctx(), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (11000, 37000, ("chapters",))
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (11000, 37000, ("chapters",))
 
     def test_first_intro_chapter_and_last_credits_chapter(self):
         cands = [
@@ -136,8 +137,8 @@ class TestChapters:
             credits(S.CHAPTERS, 1_290_000, None),
         ]
         out = decide(cands, ctx(), {})
-        assert out[T.INTRO].markers[0].start_ms == 5000
-        assert (out[T.CREDITS].markers[0].start_ms, out[T.CREDITS].markers[0].end_ms) == (1_290_000, DUR)
+        assert the_marker(out[T.INTRO]).start_ms == 5000
+        assert (the_marker(out[T.CREDITS]).start_ms, the_marker(out[T.CREDITS]).end_ms) == (1_290_000, DUR)
 
     def test_chapter_failing_sanity_is_not_used(self):
         # "Opening" scene chapter of 8 minutes is not an intro
@@ -149,7 +150,7 @@ class TestChapters:
         # An "Intro" chapter from 0 with no end is a mis-detected scene, not a real intro -- must
         # fail sanity, not decide 0-to-end-of-file.
         d = decide([intro(S.CHAPTERS, 0, None)], ctx(duration=SHORT_DUR), {})[T.INTRO]
-        assert d.status is DecisionStatus.NO_EVIDENCE and next(iter(d.markers), None) is None
+        assert d.status is DecisionStatus.NO_EVIDENCE and the_marker(d) is None
 
     def test_a_later_chapter_a_second_source_agrees_with_is_used_over_the_first(self):
         # A release labels a logo before the titles "Intro" too (Domina S02E04).
@@ -161,7 +162,7 @@ class TestChapters:
     def test_a_second_chapter_alone_does_not_contradict_the_first(self):
         cands = [intro(S.CHAPTERS, 0, 30_000), intro(S.CHAPTERS, 60_000, 100_000)]
         d = decide(cands, ctx(), {})[T.INTRO]
-        assert (d.status, next(iter(d.markers), None)) == (
+        assert (d.status, the_marker(d)) == (
             DecisionStatus.DECIDED,
             Marker(T.INTRO, 0, 30_000, ("chapters",)),
         )
@@ -172,11 +173,14 @@ class TestChapters:
             intro(S.CHAPTERS, 70_000, 100_000),
             intro(S.SKIPDB, 70_000, 95_000),
             intro(S.SEASON_AUDIO, 70_000, 95_000),
-            intro(S.CREDITS_TEXT, 70_000, 105_000),
+            intro(S.SERVER_MARKERS, 70_000, 105_000, "plex-1"),
             intro(S.THEINTRODB, 70_000, 105_000),
         ]
         d = decide(cands, ctx(), {})[T.INTRO]
-        assert d.status is DecisionStatus.DECIDED and (d.markers[0].start_ms, d.markers[0].end_ms) == (70_000, 100_000)
+        assert d.status is DecisionStatus.DECIDED and (the_marker(d).start_ms, the_marker(d).end_ms) == (
+            70_000,
+            100_000,
+        )
 
     @pytest.mark.parametrize(
         ("chapter_start", "others", "marker"),
@@ -257,19 +261,17 @@ class TestChapters:
         for order in (cands, cands[::-1]):
             d = decide(order, ctx(), {})[T.INTRO]
             assert d.status is DecisionStatus.DECIDED
-            assert (next(iter(d.markers), None), d.proposed, d.reason) == (marker, None, "chapters")
+            assert (the_marker(d), d.proposed, d.reason) == (marker, None, "chapters")
 
     def test_agreeing_sources_give_a_chapter_an_earlier_credits_end(self):
         cands = [
             credits(S.CHAPTERS, 1_200_000),
             credits(S.SKIPDB, 1_205_000, 1_290_000),
-            credits(S.SEASON_AUDIO, 1_195_000, 1_300_000),
+            credits(S.THEINTRODB, 1_195_000, 1_300_000),
         ]
         d = decide(cands, ctx(), {})[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert next(iter(d.markers), None) == Marker(
-            T.CREDITS, 1_200_000, 1_290_000, ("chapters", "skipdb", "season_audio")
-        )
+        assert the_marker(d) == Marker(T.CREDITS, 1_200_000, 1_290_000, ("chapters", "theintrodb", "skipdb"))
         assert (d.proposed, d.reason) == (None, "chapters")
 
     @pytest.mark.parametrize(
@@ -290,9 +292,7 @@ class TestChapters:
         for order in (cands, cands[::-1]):
             d = decide(order, ctx(), {})[T.CREDITS]
             assert d.status is DecisionStatus.DECIDED
-            assert next(iter(d.markers), None) == Marker(
-                T.CREDITS, 1_200_000, end, ("chapters", "skipdb", "server_markers")
-            )
+            assert the_marker(d) == Marker(T.CREDITS, 1_200_000, end, ("chapters", "skipdb", "server_markers"))
             assert (d.proposed, d.reason) == (None, "chapters")
 
     def test_chapter_with_a_safer_edge_failing_sanity_keeps_its_own_edges(self):
@@ -305,7 +305,7 @@ class TestChapters:
         ]
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert (next(iter(d.markers), None), d.proposed) == (Marker(T.INTRO, 10_000, 100_000, ("chapters",)), None)
+        assert (the_marker(d), d.proposed) == (Marker(T.INTRO, 10_000, 100_000, ("chapters",)), None)
         assert d.reason == "chapters"
 
     def test_chapters_survive_a_single_contradicting_source(self):
@@ -313,7 +313,11 @@ class TestChapters:
         cands = [intro(S.CHAPTERS, 11_000, 37_000), intro(S.THEINTRODB, 127_000, 157_000)]
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (11_000, 37_000, ("chapters",))
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
+            11_000,
+            37_000,
+            ("chapters",),
+        )
 
     def test_chapters_contradicted_by_an_agreeing_cluster_are_left_undecided(self):
         cands = [
@@ -323,7 +327,7 @@ class TestChapters:
         ]
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.status is DecisionStatus.NO_EVIDENCE
-        assert next(iter(d.markers), None) is None
+        assert the_marker(d) is None
         assert d.proposed == Marker(T.INTRO, 11_000, 37_000, ("chapters",))
         assert d.reason == "chapters contradicted by agreeing sources: theintrodb, skipdb"
 
@@ -339,12 +343,12 @@ class TestChapters:
         for order in (cands, cands[::-1]):
             d = decide(order, ctx(), {})[T.CREDITS]
             assert d.status is DecisionStatus.DECIDED
-            assert (next(iter(d.markers), None), d.proposed) == (
+            assert (the_marker(d), d.proposed) == (
                 Marker(T.CREDITS, 1_200_000, DUR, ("chapters", "credits_text")),
                 None,
             )
             assert d.reason == (
-                "chapters, on-screen text agrees; chapters contradicted by agreeing sources: theintrodb, skipdb"
+                "chapters, credit text agrees; chapters contradicted by agreeing sources: theintrodb, skipdb"
             )
 
     def test_chapters_contradicted_by_a_cluster_that_includes_a_server_marker(self):
@@ -356,7 +360,7 @@ class TestChapters:
         ]
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.status is DecisionStatus.NO_EVIDENCE
-        assert next(iter(d.markers), None) is None
+        assert the_marker(d) is None
         assert d.proposed == Marker(T.INTRO, 11_000, 37_000, ("chapters",))
         assert d.reason == "chapters contradicted by agreeing sources: theintrodb, server_markers"
 
@@ -368,7 +372,7 @@ class TestChapters:
             cands.reverse()
         d = decide(cands, ctx(types=(mtype,)), {})[mtype]
         assert d.status is DecisionStatus.DECIDED
-        assert next(iter(d.markers), None) == Marker(mtype, 0, 30_000, ("chapters",))
+        assert the_marker(d) == Marker(mtype, 0, 30_000, ("chapters",))
         assert d.proposed is None
         assert d.reason == "chapters"
 
@@ -380,7 +384,7 @@ class TestChapters:
             cands.reverse()
         d = decide(cands, ctx(types=(mtype,)), {})[mtype]
         assert d.status is DecisionStatus.DECIDED
-        assert next(iter(d.markers), None) == Marker(mtype, 1_300_000, 1_310_000, ("chapters",))
+        assert the_marker(d) == Marker(mtype, 1_300_000, 1_310_000, ("chapters",))
         assert d.proposed is None
         assert d.reason == "chapters"
 
@@ -388,67 +392,72 @@ class TestChapters:
         cands = [
             credits(S.CHAPTERS, 1_200_000),
             credits(S.SKIPDB, 1_220_000),
-            credits(S.SEASON_AUDIO, 1_220_000),
+            credits(S.THEINTRODB, 1_220_000),
         ]
         d = decide(cands, ctx(), {})[T.CREDITS]
-        assert d.status is DecisionStatus.NO_EVIDENCE
-        assert next(iter(d.markers), None) is None
+        assert (d.status, d.markers) == (
+            DecisionStatus.DECIDED,
+            (Marker(T.CREDITS, 1_220_000, DUR, ("chapters", "theintrodb", "skipdb")),),
+        )
+        assert d.reason == f"{LATEST_START_REASON}: chapters and TheIntroDB and SkipDB"
+        # A server's own marker elsewhere stays as it is, so nothing is written and the reason says who disagrees.
+        d = decide([*cands, credits(S.SERVER_MARKERS, 1_100_000, 1_150_000, "plex-1")], ctx(), {})[T.CREDITS]
+        assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
         assert d.proposed == Marker(T.CREDITS, 1_200_000, DUR, ("chapters",))
-        assert d.reason == "chapters contradicted by agreeing sources: skipdb, season_audio"
+        assert d.reason == "chapters contradicted by agreeing sources: theintrodb, skipdb"
 
     def test_chapters_contradicted_by_an_agreeing_pair_behind_a_bridging_source(self):
-        # TheIntroDB (10s after the chapter) agrees with both the chapter and the pair, so the
-        # three non-chapter sources form one cluster whose winner, TheIntroDB, doesn't contradict
-        # the chapter. SkipDB and season_audio still agree with each other 20s after it.
+        # TheIntroDB (10s after the chapter) agrees with both the chapter and the pair, so the three non-chapter
+        # sources form one cluster whose winner, TheIntroDB, doesn't contradict the chapter. SkipDB and the server's
+        # marker still agree with each other 20s after it, so the chapter doesn't decide, and the server's own marker
+        # stays as it is.
         cands = [
             credits(S.CHAPTERS, 1_200_000),
             credits(S.THEINTRODB, 1_210_000),
             credits(S.SKIPDB, 1_220_000),
-            credits(S.SEASON_AUDIO, 1_220_000),
+            credits(S.SERVER_MARKERS, 1_220_000, origin="plex-1"),
         ]
         d = decide(cands, ctx(), {})[T.CREDITS]
-        assert d.status is DecisionStatus.NO_EVIDENCE
-        assert next(iter(d.markers), None) is None
+        assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
         assert d.proposed == Marker(T.CREDITS, 1_200_000, DUR, ("chapters",))
-        assert d.reason == "agreeing sources contradict the result: season_audio, skipdb"
+        assert d.reason == "agreeing sources contradict the result: a server's own marker, SkipDB"
 
     @pytest.mark.parametrize(
-        ("pair_start", "expected"), [(1_210_000, DecisionStatus.DECIDED), (1_210_001, DecisionStatus.NO_EVIDENCE)]
+        ("pair_start", "decided_by", "reason"),
+        [
+            (1_210_000, ("chapters",), "chapters"),
+            (
+                1_210_001,
+                ("chapters", "theintrodb", "skipdb"),
+                f"{LATEST_START_REASON}: chapters and TheIntroDB and SkipDB",
+            ),
+        ],
     )
-    def test_contradicting_pair_must_be_beyond_the_tolerance_of_the_chapter(self, pair_start, expected):
+    def test_contradicting_pair_must_be_beyond_the_tolerance_of_the_chapter(self, pair_start, decided_by, reason):
         cands = [
             credits(S.CHAPTERS, 1_200_000),
-            credits(S.THEINTRODB, 1_205_000),
+            credits(S.THEINTRODB, pair_start),
             credits(S.SKIPDB, pair_start),
-            credits(S.SEASON_AUDIO, pair_start),
         ]
         d = decide(cands, ctx(), {})[T.CREDITS]
-        chapter_marker = Marker(T.CREDITS, 1_200_000, DUR, ("chapters",))
-        assert d.status is expected
-        if expected is DecisionStatus.DECIDED:
-            assert (next(iter(d.markers), None), d.proposed, d.reason) == (chapter_marker, None, "chapters")
-        else:
-            assert (next(iter(d.markers), None), d.proposed) == (None, chapter_marker)
-            assert d.reason == "agreeing sources contradict the result: season_audio, skipdb"
+        start = 1_200_000 if decided_by == ("chapters",) else pair_start
+        assert (d.markers, d.reason) == ((Marker(T.CREDITS, start, DUR, decided_by),), reason)
 
     @pytest.mark.parametrize(
-        ("partner", "expected", "reason"),
+        ("partner", "decided", "reason"),
         [
-            (S.INTRODB, DecisionStatus.DECIDED, "chapters"),  # TheIntroDB + IntroDB are one source
-            (
-                S.SEASON_AUDIO,
-                DecisionStatus.NO_EVIDENCE,
-                "agreeing sources contradict the result: introdb/theintrodb, season_audio",
-            ),
+            # TheIntroDB + IntroDB are one source
+            (S.INTRODB, Marker(T.CREDITS, 1_200_000, DUR, ("chapters",)), "chapters"),
+            # nothing is settled where a server has its own marker
             (
                 S.SERVER_MARKERS,
-                DecisionStatus.NO_EVIDENCE,
-                "agreeing sources contradict the result: introdb/theintrodb, server_markers",
+                None,
+                "agreeing sources contradict the result: IntroDB/TheIntroDB, a server's own marker",
             ),
         ],
     )
     def test_pair_contradicting_the_chapter_behind_a_bridge_needs_two_independent_groups(
-        self, partner, expected, reason
+        self, partner, decided, reason
     ):
         # SkipDB ranks first, so it wins the non-chapter cluster and sits 10s from the chapter; the
         # far pair is TheIntroDB plus a partner 20s after the chapter.
@@ -460,13 +469,8 @@ class TestChapters:
             credits(partner, 1_220_000, origin="plex-1"),
         ]
         d = decide(cands, ctx(order=order), {})[T.CREDITS]
-        chapter_marker = Marker(T.CREDITS, 1_200_000, DUR, ("chapters",))
-        assert d.status is expected
-        assert d.reason == reason
-        if expected is DecisionStatus.DECIDED:
-            assert (next(iter(d.markers), None), d.proposed) == (chapter_marker, None)
-        else:
-            assert (next(iter(d.markers), None), d.proposed) == (None, chapter_marker)
+        assert (the_marker(d), d.reason) == (decided, reason)
+        assert d.proposed == (None if decided else Marker(T.CREDITS, 1_200_000, DUR, ("chapters",)))
 
 
 class TestAgreement:
@@ -503,11 +507,11 @@ class TestAgreement:
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.status is expected
         if expected is DecisionStatus.DECIDED:
-            assert (d.markers[0].start_ms, d.markers[0].end_ms) == detail
-            assert set(d.markers[0].decided_by) == {a.value, b.value}
+            assert (the_marker(d).start_ms, the_marker(d).end_ms) == detail
+            assert set(the_marker(d).decided_by) == {a.value, b.value}
             assert d.proposed is None
         else:
-            assert next(iter(d.markers), None) is None
+            assert the_marker(d) is None
             assert d.proposed is not None
             assert d.proposed.start_ms == 127_000  # "a" outranks "b"
             assert d.reason == f"{detail}; an online answer needs a check against the file"
@@ -520,7 +524,7 @@ class TestAgreement:
         ]
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert d.markers[0].decided_by == ("theintrodb", "introdb", "season_audio")
+        assert the_marker(d).decided_by == ("theintrodb", "introdb", "season_audio")
 
     def test_two_server_markers_from_different_servers_are_one_source(self):
         cands = [
@@ -529,7 +533,7 @@ class TestAgreement:
         ]
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.status is DecisionStatus.NO_EVIDENCE
-        assert next(iter(d.markers), None) is None
+        assert the_marker(d) is None
         assert d.proposed == Marker(T.INTRO, 127_000, 157_000, ("server_markers",))
         assert d.reason == "only a server's own marker has the intro; a server's marker needs another source to agree"
 
@@ -541,10 +545,10 @@ class TestAgreement:
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.status is expected
         if expected is DecisionStatus.DECIDED:
-            assert (d.markers[0].start_ms, d.markers[0].end_ms) == (127_000, 157_000)
-            assert d.markers[0].decided_by == ("theintrodb", "skipdb")
+            assert (the_marker(d).start_ms, the_marker(d).end_ms) == (127_000, 157_000)
+            assert the_marker(d).decided_by == ("theintrodb", "skipdb")
         else:
-            assert next(iter(d.markers), None) is None
+            assert the_marker(d) is None
             assert d.proposed == Marker(T.INTRO, 127_000, 157_000, ("theintrodb",))
             assert d.reason == "sources disagree: introdb/theintrodb, skipdb"
 
@@ -556,10 +560,10 @@ class TestAgreement:
         d = decide(cands, ctx(), {})[T.CREDITS]
         assert d.status is expected
         if expected is DecisionStatus.DECIDED:
-            assert (d.markers[0].start_ms, d.markers[0].end_ms) == (1_295_000, DUR)
-            assert d.markers[0].decided_by == ("theintrodb", "skipdb")
+            assert (the_marker(d).start_ms, the_marker(d).end_ms) == (1_295_000, DUR)
+            assert the_marker(d).decided_by == ("theintrodb", "skipdb")
         else:
-            assert next(iter(d.markers), None) is None
+            assert the_marker(d) is None
             assert d.proposed == Marker(T.CREDITS, 1_295_000, DUR, ("theintrodb",))
             assert d.reason == "sources disagree: introdb/theintrodb, skipdb"
 
@@ -568,14 +572,14 @@ class TestAgreement:
         d = decide(cands, ctx(), {})[T.INTRO]
         # end (checked) is TheIntroDB's own -- it wins on precedence; start (unchecked) is the
         # later/safer of the two starts, which happens to be SkipDB's.
-        assert (d.markers[0].start_ms, d.markers[0].end_ms) == (129_000, 156_824)
-        assert d.markers[0].decided_by == ("theintrodb", "skipdb")
+        assert (the_marker(d).start_ms, the_marker(d).end_ms) == (129_000, 156_824)
+        assert the_marker(d).decided_by == ("theintrodb", "skipdb")
 
     def test_user_source_order_changes_precedence(self):
         order = ("skipdb", "theintrodb", "introdb", "chapters", "season_audio", "credits_text", "server_markers")
         cands = [intro(S.SKIPDB, 129_000, 157_800), intro(S.THEINTRODB, 127_894, 156_824)]
         d = decide(cands, ctx(order=order), {})[T.INTRO]
-        assert d.markers[0].end_ms == 157_800  # skipdb now outranks theintrodb, so its own end wins
+        assert the_marker(d).end_ms == 157_800  # skipdb now outranks theintrodb, so its own end wins
 
     def test_source_missing_from_user_order_falls_back_to_lowest_precedence(self):
         # season_audio is intentionally left out of the order below; it must still be usable,
@@ -584,7 +588,7 @@ class TestAgreement:
         cands = [intro(S.THEINTRODB, 127_000, 157_000), intro(S.SEASON_AUDIO, 126_000, 158_000)]
         d = decide(cands, ctx(order=order), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert d.markers[0].decided_by == ("theintrodb", "season_audio")
+        assert the_marker(d).decided_by == ("theintrodb", "season_audio")
 
     def test_agreeing_clusters_compose_checked_and_safer_edges(self):
         # start (unchecked) comes from SkipDB, the later of the two starts; end (checked)
@@ -592,8 +596,8 @@ class TestAgreement:
         cands = [intro(S.THEINTRODB, 0, 157_000), intro(S.SKIPDB, 120_000, 158_000)]
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms) == (120_000, 157_000)
-        assert d.markers[0].decided_by == ("theintrodb", "skipdb")
+        assert (the_marker(d).start_ms, the_marker(d).end_ms) == (120_000, 157_000)
+        assert the_marker(d).decided_by == ("theintrodb", "skipdb")
         assert d.proposed is None
         assert "sources agree" in d.reason
 
@@ -603,8 +607,8 @@ class TestAgreement:
         cands = [credits(S.THEINTRODB, 1_295_000), credits(S.SKIPDB, 1_296_000, 1_310_000)]
         d = decide(cands, ctx(), {})[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms) == (1_295_000, 1_310_000)
-        assert d.markers[0].decided_by == ("theintrodb", "skipdb")
+        assert (the_marker(d).start_ms, the_marker(d).end_ms) == (1_295_000, 1_310_000)
+        assert the_marker(d).decided_by == ("theintrodb", "skipdb")
         assert d.proposed is None
         assert "sources agree" in d.reason
 
@@ -621,8 +625,8 @@ class TestAgreement:
         ]
         d = decide(cands, ctx(), {})[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms) == (1_257_000, 1_269_000)
-        assert d.markers[0].decided_by == ("introdb", "server_markers")
+        assert (the_marker(d).start_ms, the_marker(d).end_ms) == (1_257_000, 1_269_000)
+        assert the_marker(d).decided_by == ("introdb", "server_markers")
 
     def test_intro_time_must_come_from_a_confirmed_candidate(self):
         # TheIntroDB's own end (152s) is 6s from the nearest independent source (158s) -- outside
@@ -635,8 +639,8 @@ class TestAgreement:
         ]
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms) == (120_000, 153_000)
-        assert d.markers[0].decided_by == ("introdb", "server_markers")
+        assert (the_marker(d).start_ms, the_marker(d).end_ms) == (120_000, 153_000)
+        assert the_marker(d).decided_by == ("introdb", "server_markers")
 
     def test_unchecked_edge_supplier_is_credited_in_decided_by(self):
         # A server's marker supplies neither the checked edge (TheIntroDB wins on precedence, and a server marker
@@ -650,54 +654,50 @@ class TestAgreement:
         ]
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms) == (30_000, 40_000)
-        assert d.markers[0].decided_by == ("theintrodb", "skipdb", "server_markers")
+        assert (the_marker(d).start_ms, the_marker(d).end_ms) == (30_000, 40_000)
+        assert the_marker(d).decided_by == ("theintrodb", "skipdb", "server_markers")
 
     def test_unchecked_credits_end_comes_from_every_confirming_candidate_and_credits_its_supplier(self):
-        # TheIntroDB wins the start; season_audio (16s later, so not agreeing with TheIntroDB
+        # TheIntroDB wins the start; the importer plugin's copy (16s later, so not agreeing with TheIntroDB
         # directly) is confirmed through SkipDB and supplies the earliest end.
         cands = [
             credits(S.THEINTRODB, 1_000_000),
             credits(S.SKIPDB, 1_008_000, 1_300_000),
-            credits(S.SEASON_AUDIO, 1_016_000, 1_280_000),
+            credits(S.SERVER_MARKERS_IMPORTED, 1_016_000, 1_280_000, "jellyfin-1"),
         ]
         d = decide(cands, ctx(), {})[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert next(iter(d.markers), None) == Marker(
-            T.CREDITS, 1_000_000, 1_280_000, ("theintrodb", "skipdb", "season_audio")
+        assert the_marker(d) == Marker(
+            T.CREDITS, 1_000_000, 1_280_000, ("theintrodb", "skipdb", "server_markers_imported")
         )
         assert d.proposed is None
-        assert d.reason == "sources agree: theintrodb, skipdb, season_audio"
+        assert d.reason == "sources agree: theintrodb, skipdb, server_markers_imported"
 
     # Season audio with a server's own markers alone doesn't decide : TestSeasonAudioSources.
-    @pytest.mark.parametrize(("first", "partner"), [(S.SEASON_AUDIO, S.CREDITS_TEXT), (S.SKIPDB, S.SERVER_MARKERS)])
+    @pytest.mark.parametrize(("first", "partner"), [(S.THEINTRODB, S.SEASON_AUDIO), (S.SKIPDB, S.SERVER_MARKERS)])
     def test_agreeing_pair_without_a_bridge_decides(self, first, partner):
         cands = [intro(first, 60_000, 100_000), intro(partner, 60_000, 100_000, "plex-1")]
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert next(iter(d.markers), None) == Marker(T.INTRO, 60_000, 100_000, (first.value, partner.value))
+        assert the_marker(d) == Marker(T.INTRO, 60_000, 100_000, (first.value, partner.value))
         assert d.proposed is None
         assert d.reason == f"sources agree: {first.value}, {partner.value}"
 
-    @pytest.mark.parametrize(
-        ("partner", "groups"),
-        [(S.CREDITS_TEXT, "credits_text, season_audio"), (S.SERVER_MARKERS, "season_audio, server_markers")],
-    )
-    def test_season_audio_ends_an_intro_whose_result_it_only_gave_the_start_of(self, partner, groups):
+    def test_season_audio_ends_an_intro_whose_result_it_only_gave_the_start_of(self):
         # TheIntroDB (104s) agrees with both SkipDB (108s) and the pair (100s), so SkipDB wins the merged cluster.
         # Season audio is credited there for the start alone; its own end is 8 s from the result's. The pair undoes that
         # result, and the answers season audio agrees with decide.
         cands = [
             intro(S.SEASON_AUDIO, 60_000, 100_000),
-            intro(partner, 60_000, 100_000, "plex-1"),
+            intro(S.SERVER_MARKERS, 60_000, 100_000, "plex-1"),
             intro(S.THEINTRODB, 60_000, 104_000),
             intro(S.SKIPDB, 60_000, 108_000),
         ]
         d = decide(cands, ctx(), {})[T.INTRO]
-        assert d.markers == (Marker(T.INTRO, 60_000, 100_000, ("theintrodb", "season_audio", partner.value)),)
+        assert d.markers == (Marker(T.INTRO, 60_000, 100_000, ("theintrodb", "season_audio", "server_markers")),)
         assert d.reason == (
-            f"sources agree: theintrodb, season_audio, {partner.value}; agreeing sources contradict the result: "
-            f"{groups}, the side season audio agrees with is used"
+            "sources agree: theintrodb, season_audio, server_markers; agreeing sources contradict the result: "
+            "season audio, a server's own marker, the side season audio agrees with is used"
         )
 
     @pytest.mark.parametrize(
@@ -717,13 +717,13 @@ class TestAgreement:
         marker = Marker(T.INTRO, 60_000, 108_000, ("skipdb", "theintrodb", "introdb", "server_markers"))
         assert d.status is expected
         if expected is DecisionStatus.DECIDED:
-            assert (next(iter(d.markers), None), d.proposed) == (marker, None)
+            assert (the_marker(d), d.proposed) == (marker, None)
             assert d.reason == "sources agree: skipdb, theintrodb, introdb, server_markers"
         else:
-            assert (next(iter(d.markers), None), d.proposed) == (None, marker)
-            assert d.reason == "agreeing sources contradict the result: introdb/theintrodb, server_markers"
+            assert (the_marker(d), d.proposed) == (None, marker)
+            assert d.reason == "agreeing sources contradict the result: IntroDB/TheIntroDB, a server's own marker"
 
-    @pytest.mark.parametrize("partner", [S.INTRODB, S.CREDITS_TEXT])
+    @pytest.mark.parametrize("partner", [S.INTRODB, S.SERVER_MARKERS])
     def test_a_pair_behind_a_bridge_does_not_undo_an_intro_season_audio_agrees_with(self, partner):
         # SkipDB ranks first and wins at 108s; season_audio (104s) bridges it to TheIntroDB and a partner at 100s.
         # Season audio read this file and agrees with the result, so the pair at 100s doesn't undo it.
@@ -749,7 +749,7 @@ class TestAgreement:
         assert d.status is DecisionStatus.DECIDED
         assert d.markers == (Marker(T.INTRO, 120_000, 150_000, ("skipdb", "season_audio")),)
         assert d.reason == (
-            "sources agree: skipdb, season_audio; agreeing sources conflict: introdb/theintrodb vs skipdb, "
+            "sources agree: skipdb, season_audio; agreeing sources conflict: IntroDB/TheIntroDB vs SkipDB, "
             "the side season audio agrees with is used"
         )
 
@@ -759,7 +759,7 @@ class TestAgreement:
         cands = [intro(S.THEINTRODB, 10_000, 50_000), intro(S.SKIPDB, 49_000, 52_000)]
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.status is DecisionStatus.NO_EVIDENCE
-        assert next(iter(d.markers), None) is None
+        assert the_marker(d) is None
         assert d.proposed == Marker(T.INTRO, 10_000, 50_000, ("theintrodb",))  # the winner's own edges
         assert d.reason == "agreeing sources disagree on the other edge"
 
@@ -770,14 +770,14 @@ class TestAgreement:
     )
     def test_composed_intro_marker_failing_sanity_decides_nothing_whatever_audio_read_the_file(self, source, level):
         # The audio source ranks first and wins the end (50 s); with SkipDB's later start (49 s) the composed marker
-        # is 1 s long. Season audio's own 10-50 s is sane, but an intro disagreement writes nothing: the winner's own
+        # is 1 s long. Season audio's own 10-50 s is sane, but the two share only that 1 s: the winner's own
         # marker is proposed.
         order = (source.value, *(o for o in ORDER if o != source.value))
         own = Marker(T.INTRO, 10_000, 50_000, (source.value,))
         cands = [intro(source, 10_000, 50_000), intro(S.SKIPDB, 49_000, 52_000)]
         for given in (cands, cands[::-1]):
             d = decide(given, ctx(level, order=order), {})[T.INTRO]
-            assert (d.status, next(iter(d.markers), None), d.proposed) == (DecisionStatus.NO_EVIDENCE, None, own)
+            assert (d.status, the_marker(d), d.proposed) == (DecisionStatus.NO_EVIDENCE, None, own)
             assert d.reason == "agreeing sources disagree on the other edge"
 
     @pytest.mark.parametrize(("level", "decides"), [("medium", True), ("high", False)])
@@ -790,10 +790,10 @@ class TestAgreement:
         for given in (cands, cands[::-1]):
             d = decide(given, ctx(level), {})[T.CREDITS]
             if decides:
-                assert (d.status, next(iter(d.markers), None), d.proposed) == (DecisionStatus.DECIDED, own, None)
+                assert (d.status, the_marker(d), d.proposed) == (DecisionStatus.DECIDED, own, None)
                 assert d.reason == "single source (credits_text); agreeing sources disagree on the other edge"
             else:
-                assert (d.status, next(iter(d.markers), None), d.proposed) == (DecisionStatus.NO_EVIDENCE, None, own)
+                assert (d.status, the_marker(d), d.proposed) == (DecisionStatus.NO_EVIDENCE, None, own)
                 assert d.reason == "agreeing sources disagree on the other edge"
 
     @pytest.mark.parametrize("with_audio", [True, False])
@@ -813,7 +813,7 @@ class TestAgreement:
             assert d.markers == (Marker(T.INTRO, 82_000, 110_000, ("introdb", "season_audio", "server_markers")),)
         else:
             assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
-            assert d.reason == "agreeing sources conflict: introdb/theintrodb"
+            assert d.reason == "agreeing sources conflict: IntroDB/TheIntroDB"
 
     def test_two_conflicting_clusters_decide_with_the_one_that_holds_credit_text(self):
         # Credit text read this file's frames: its cluster decides, composed as it would be alone (the server's later
@@ -826,13 +826,13 @@ class TestAgreement:
         ]
         d = decide(cands, ctx(), {})[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert (next(iter(d.markers), None), d.proposed) == (
+        assert (the_marker(d), d.proposed) == (
             Marker(T.CREDITS, 1_290_000, DUR, ("credits_text", "server_markers")),
             None,
         )
         assert d.reason == (
-            "sources agree: credits_text, server_markers; agreeing sources conflict (introdb/theintrodb vs "
-            "credits_text), the side credit text agrees with is used"
+            "sources agree: credits_text, server_markers; agreeing sources conflict (IntroDB/TheIntroDB vs "
+            "credit text), the side credit text agrees with is used"
         )
 
     def test_conflicting_clusters_that_all_hold_credit_text_start_at_its_start(self):
@@ -851,7 +851,7 @@ class TestAgreement:
     def test_duplicate_candidates_from_one_source_alone_do_not_fake_independence(self):
         cands = [intro(S.THEINTRODB, 127_000, 157_000), intro(S.THEINTRODB, 127_500, 157_500)]
         d = decide(cands, ctx(), {})[T.INTRO]
-        assert d.status is DecisionStatus.NO_EVIDENCE and next(iter(d.markers), None) is None
+        assert d.status is DecisionStatus.NO_EVIDENCE and the_marker(d) is None
 
     def test_duplicate_candidates_from_one_source_count_as_one_vote(self):
         cands = [
@@ -861,7 +861,7 @@ class TestAgreement:
         ]
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert d.markers[0].decided_by == ("theintrodb", "skipdb")  # the duplicate is counted once
+        assert the_marker(d).decided_by == ("theintrodb", "skipdb")  # the duplicate is counted once
 
     def test_confidence_breaks_tie_among_same_precedence_candidates(self):
         # Two candidates from the same source (tied precedence and tied Source-enum order) but
@@ -872,7 +872,7 @@ class TestAgreement:
         corroborating = intro(S.SKIPDB, 127_800, 157_800)
         d = decide([low_confidence, high_confidence, corroborating], ctx(), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert d.markers[0].end_ms == 157_500  # the higher-confidence candidate wins the tie
+        assert the_marker(d).end_ms == 157_500  # the higher-confidence candidate wins the tie
 
     @pytest.mark.parametrize(
         ("odd_confidence", "odd_end", "zero_end"),
@@ -892,25 +892,18 @@ class TestAgreement:
         for cands in ([odd, zero, corroborating], [corroborating, zero, odd]):
             d = decide(cands, ctx(), {})[T.INTRO]
             assert d.status is DecisionStatus.DECIDED
-            assert next(iter(d.markers), None) == Marker(T.INTRO, 60_000, 100_000, ("skipdb", "season_audio"))
+            assert the_marker(d) == Marker(T.INTRO, 60_000, 100_000, ("skipdb", "season_audio"))
 
     def test_source_precedence_tie_breaks_by_enum_order_before_confidence(self):
-        # season_audio and credits_text are both absent from this order -> tied fallback
-        # precedence. season_audio comes first in the Source enum, so it must win the tie even
-        # though it has far lower confidence.
+        # introdb and skipdb are both absent from this order -> tied fallback precedence. introdb comes first in the
+        # Source enum, so it must win the tie even though it has far lower confidence.
         order = ("theintrodb",)
-        season_audio = Candidate(T.INTRO, 10_000, 40_000, S.SEASON_AUDIO, confidence=0.1)
-        credits_text = Candidate(T.INTRO, 10_500, 40_500, S.CREDITS_TEXT, confidence=0.99)
-        d = decide([season_audio, credits_text], ctx(order=order), {})[T.INTRO]
+        introdb = Candidate(T.INTRO, 10_000, 40_000, S.INTRODB, confidence=0.1)
+        skipdb = Candidate(T.INTRO, 10_500, 40_500, S.SKIPDB, confidence=0.99)
+        d = decide([skipdb, introdb], ctx(order=order), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert d.markers[0].end_ms == 40_000  # season_audio's own end, not credits_text's
-        assert d.markers[0].decided_by == ("season_audio", "credits_text")
-
-    def test_season_audio_and_credits_text_are_independent_of_each_other(self):
-        cands = [intro(S.SEASON_AUDIO, 10_000, 40_000), intro(S.CREDITS_TEXT, 10_500, 40_500)]
-        d = decide(cands, ctx(), {})[T.INTRO]
-        assert d.status is DecisionStatus.DECIDED
-        assert d.markers[0].decided_by == ("season_audio", "credits_text")
+        assert the_marker(d).end_ms == 40_000  # introdb's own end, not skipdb's
+        assert the_marker(d).decided_by == ("introdb", "skipdb")
 
     def test_transitive_agreement_does_not_credit_a_member_that_supplies_no_edge_and_never_agrees_with_the_winner(self):
         # A agrees with B, B agrees with C, but A does not agree with C. C must not be credited
@@ -920,11 +913,11 @@ class TestAgreement:
         # does not supply the earliest-end edge either.
         a = Candidate(T.CREDITS, 1_000_000, 1_310_000, S.THEINTRODB)
         b = Candidate(T.CREDITS, 1_008_000, 1_312_000, S.SKIPDB)
-        c = Candidate(T.CREDITS, 1_016_000, 1_320_000, S.SEASON_AUDIO)
+        c = Candidate(T.CREDITS, 1_016_000, 1_320_000, S.SERVER_MARKERS_IMPORTED)
         d = decide([a, b, c], ctx(), {})[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms) == (1_000_000, 1_310_000)
-        assert d.markers[0].decided_by == ("theintrodb", "skipdb")  # season_audio excluded
+        assert (the_marker(d).start_ms, the_marker(d).end_ms) == (1_000_000, 1_310_000)
+        assert the_marker(d).decided_by == ("theintrodb", "skipdb")  # the server's copy excluded
 
     def test_server_marker_ranked_first_never_supplies_the_time(self):
         # Even when the user's own order ranks server markers first, they still can't supply a
@@ -933,8 +926,8 @@ class TestAgreement:
         cands = [intro(S.SERVER_MARKERS, 127_000, 157_000, "plex-1"), intro(S.THEINTRODB, 127_500, 157_500)]
         d = decide(cands, ctx(order=order), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms) == (127_500, 157_500)  # theintrodb's own edges
-        assert d.markers[0].decided_by == ("server_markers", "theintrodb")  # decided_by still follows the order
+        assert (the_marker(d).start_ms, the_marker(d).end_ms) == (127_500, 157_500)  # theintrodb's own edges
+        assert the_marker(d).decided_by == ("server_markers", "theintrodb")  # decided_by still follows the order
 
     @pytest.mark.parametrize("reverse", [False, True])
     @pytest.mark.parametrize(
@@ -956,13 +949,13 @@ class TestAgreement:
         cands = [credits(S.THEINTRODB, 1_239_000, crowd_end), credits(S.SERVER_MARKERS, 1_239_413, server_end, "p")]
         d = decide(cands[:: -1 if reverse else 1], ctx(), {})[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert (next(iter(d.markers), None), d.proposed) == (marker, None)
+        assert (the_marker(d), d.proposed) == (marker, None)
 
     @pytest.mark.parametrize("reverse", [False, True])
     def test_an_agreeing_server_marker_gives_a_crowd_intro_over_a_cold_open_a_later_start(self, reverse):
         cands = [intro(S.INTRODB, 0, 95_000), intro(S.SERVER_MARKERS, 62_000, 94_500, "plex-1")]
         d = decide(cands[:: -1 if reverse else 1], ctx(), {})[T.INTRO]
-        assert next(iter(d.markers), None) == Marker(T.INTRO, 62_000, 95_000, ("introdb", "server_markers"))
+        assert the_marker(d) == Marker(T.INTRO, 62_000, 95_000, ("introdb", "server_markers"))
 
     def test_server_markers_alone_never_supply_both_edges(self):
         # Plex and an imported copy agree, but neither is a source that may publish: nothing is decided, with no crash
@@ -974,7 +967,7 @@ class TestAgreement:
         for publish_when in ("high", "medium"):
             d = decide(cands, ctx(publish_when), {})[T.INTRO]
             assert d.status is DecisionStatus.NO_EVIDENCE
-            assert next(iter(d.markers), None) is None
+            assert the_marker(d) is None
             assert d.proposed == Marker(T.INTRO, 62_000, 95_000, ("server_markers",))
             assert d.reason == (
                 "only a server's own marker and a server's imported marker have the intro; a server's marker needs "
@@ -989,7 +982,7 @@ class TestAgreement:
         ]
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert next(iter(d.markers), None) == Marker(
+        assert the_marker(d) == Marker(
             T.INTRO, 30_000, 114_105, ("introdb", "server_markers", "server_markers_imported")
         )
 
@@ -997,7 +990,7 @@ class TestAgreement:
         ("order", "reason"),
         [
             (tuple(s for s in ORDER if s != "season_audio"), "agreeing sources contradict the result: "
-             "introdb/theintrodb, server_markers"),
+             "IntroDB/TheIntroDB, a server's own marker"),
             # The imported copy ends inside the chapter: season audio, among the sources, checks it first (rule 3).
             (ORDER, "chapters contradicted by an online answer; waiting for season audio to check them"),
         ],
@@ -1010,7 +1003,7 @@ class TestAgreement:
             intro(S.SERVER_MARKERS_IMPORTED, 24_046, 114_105, "jellyfin-1"),
         ]
         d = decide(cands, ctx(order=order), {})[T.INTRO]
-        assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
+        assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
         assert d.proposed == Marker(T.INTRO, 105_272, 194_986, ("chapters",))
         assert d.reason == reason
 
@@ -1025,13 +1018,8 @@ class TestSingleSource:
                 DecisionStatus.NO_EVIDENCE,
                 "only SkipDB has the intro; an online answer needs a check against the file",
             ),
-            # credit text reads the file. Only "high" (never set by the app, which decides at "medium") holds it back.
-            (
-                [intro(S.CREDITS_TEXT, 127_000, 157_000)],
-                DecisionStatus.DECIDED,
-                'only on-screen text found the intro; at "high" a second source must agree',
-            ),
-            # season audio decides an intro alone; the previous season's is a hint
+            # season audio reads the file and decides an intro alone, except at "high" (never set by the app, which
+            # decides at "medium"); the previous season's is a hint
             (
                 [intro(S.SEASON_AUDIO, 127_000, 157_000)],
                 DecisionStatus.DECIDED,
@@ -1086,47 +1074,59 @@ class TestSingleSource:
         ],
     )
     def test_single_source_matrix(self, cands, medium, reason):
-        high = DecisionStatus.DECIDED if cands[0].source is S.CHAPTERS else DecisionStatus.NO_EVIDENCE
+        chapter = cands[0].source is S.CHAPTERS
+        high = DecisionStatus.DECIDED if chapter else DecisionStatus.NO_EVIDENCE
         for publish_when, expected in (("high", high), ("medium", medium)):
             for order in (cands, cands[::-1]):
                 d = decide(order, ctx(publish_when), {})[T.INTRO]
                 assert d.status is expected, publish_when
-                shown = next(iter(d.markers), None) if expected is DecisionStatus.DECIDED else d.proposed
+                shown = the_marker(d) if expected is DecisionStatus.DECIDED else d.proposed
                 assert (shown.start_ms, shown.end_ms, shown.decided_by) == (127_000, 157_000, (cands[0].source.value,))
                 if expected is DecisionStatus.NO_EVIDENCE:
-                    assert (next(iter(d.markers), None), d.reason) == (None, reason)
+                    assert (the_marker(d), d.reason) == (None, reason)
+                elif chapter:
+                    assert d.reason == "chapters"
+                else:
+                    assert d.reason.startswith(f"single source ({cands[0].source.value})"), d.reason
 
     def test_no_candidates(self):
         d = decide([], ctx(), {})[T.CREDITS]
-        assert d.status is DecisionStatus.NO_EVIDENCE and next(iter(d.markers), None) is None and d.proposed is None
+        assert d.status is DecisionStatus.NO_EVIDENCE and the_marker(d) is None and d.proposed is None
 
     def test_medium_single_candidate_failing_sanity_has_no_marker(self):
-        d = decide([intro(S.SKIPDB, 10_000, 12_000)], ctx("medium"), {})[T.INTRO]  # 2s, too short
-        assert d.status is DecisionStatus.NO_EVIDENCE and next(iter(d.markers), None) is None
+        # Season audio decides alone, so only the sanity check keeps its 2 s answer out.
+        d = decide([intro(S.SEASON_AUDIO, 10_000, 12_000)], ctx("medium"), {})[T.INTRO]
+        assert (d.status, d.markers, d.proposed, d.reason) == (
+            DecisionStatus.NO_EVIDENCE,
+            (),
+            None,
+            "1 answer failed the sanity checks: its times can't be right for this file",
+        )
 
 
 class TestMediumContradiction:
-    """At medium a source that read this file decides alone even where another source contradicts it; sources that don't read the file still decide nothing on their own."""
+    """At medium only credit text wins a disagreement with another source; season audio and the sources that don't read
+    the file decide nothing against a contradiction."""
 
-    @pytest.mark.parametrize("other", [S.THEINTRODB, S.SEASON_AUDIO, S.SERVER_MARKERS, S.SERVER_MARKERS_IMPORTED])
+    @pytest.mark.parametrize("other", [S.THEINTRODB, S.SKIPDB, S.SERVER_MARKERS, S.SERVER_MARKERS_IMPORTED])
     def test_a_contradicting_source_doesnt_stop_credit_text_at_medium(self, other):
         # Credit text wins a credits disagreement and decides with its own edges; the other
         # answer starts before it, so rule 7 has no later server start to shorten the skip to.
         cands = [credits(S.CREDITS_TEXT, 1_250_000), credits(other, 1_200_000, origin="plex-1")]
         d = decide(cands, ctx("medium"), {})[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert (next(iter(d.markers), None), d.proposed) == (Marker(T.CREDITS, 1_250_000, DUR, ("credits_text",)), None)
+        assert (the_marker(d), d.proposed) == (Marker(T.CREDITS, 1_250_000, DUR, ("credits_text",)), None)
         crowd = other in (S.THEINTRODB, S.SERVER_MARKERS_IMPORTED)
         groups = sorted({"credits_text", "introdb/theintrodb" if crowd else other.value})
         assert d.reason == f"single source (credits_text); sources disagree: {', '.join(groups)}"
 
     @pytest.mark.parametrize("other", [S.THEINTRODB, S.SKIPDB, S.SERVER_MARKERS, S.SERVER_MARKERS_IMPORTED])
     def test_a_contradicting_source_stops_season_audio_at_medium(self, other):
-        # An intro disagreement writes nothing (both sides were wrong 6/10); the best-ranked
+        # The two intros share nothing (where both sides disagree they were wrong 6/10); the best-ranked
         # answer is proposed. The other intro is 10 s longer, so it isn't read as another release's (rule 14).
         cands = [intro(S.SEASON_AUDIO, 10_000, 40_000), intro(other, 100_000, 140_000, "plex-1")]
         d = decide(cands, ctx("medium"), {})[T.INTRO]
-        assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
+        assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
         first = min(cands, key=lambda c: ORDER.index(c.source.value))
         assert d.proposed == Marker(T.INTRO, first.start_ms, first.end_ms, (first.source.value,))
         crowd = other in (S.THEINTRODB, S.SERVER_MARKERS_IMPORTED)
@@ -1137,7 +1137,7 @@ class TestMediumContradiction:
     def test_a_contradicting_source_still_stops_a_source_that_doesnt_read_the_file_at_medium(self, other):
         cands = [intro(S.SKIPDB, 10_000, 40_000), intro(other, 100_000, 130_000, "plex-1")]
         d = decide(cands, ctx("medium"), {})[T.INTRO]
-        assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
+        assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
         first = min(cands, key=lambda c: ORDER.index(c.source.value))
         assert d.proposed == Marker(T.INTRO, first.start_ms, first.end_ms, (first.source.value,))
         groups = sorted({"skipdb", "introdb/theintrodb" if other is S.THEINTRODB else other.value})
@@ -1149,7 +1149,7 @@ class TestMediumContradiction:
         for publish_when in ("high", "medium"):
             d = decide(cands, ctx(publish_when), {})[T.INTRO]
             assert d.status is DecisionStatus.DECIDED
-            assert next(iter(d.markers), None) == Marker(T.INTRO, 127_500, 157_000, ("theintrodb", "server_markers"))
+            assert the_marker(d) == Marker(T.INTRO, 127_500, 157_000, ("theintrodb", "server_markers"))
 
     @pytest.mark.parametrize(
         ("low_end", "high_end", "expected", "reason"),
@@ -1170,9 +1170,9 @@ class TestMediumContradiction:
         assert d.status is expected
         assert d.reason == reason
         if expected is DecisionStatus.DECIDED:
-            assert (next(iter(d.markers), None), d.proposed) == (own, None)
+            assert (the_marker(d), d.proposed) == (own, None)
         else:
-            assert (next(iter(d.markers), None), d.proposed) == (None, own)
+            assert (the_marker(d), d.proposed) == (None, own)
 
     @pytest.mark.parametrize("reverse", [False, True])
     @pytest.mark.parametrize(
@@ -1188,7 +1188,7 @@ class TestMediumContradiction:
         d = decide(cands, ctx("medium", types=(longer.type,)), {})[longer.type]
         name = longer.source.value
         assert d.status is DecisionStatus.DECIDED
-        assert next(iter(d.markers), None) == Marker(shorter.type, shorter.start_ms, shorter.end_ms, (name,))
+        assert the_marker(d) == Marker(shorter.type, shorter.start_ms, shorter.end_ms, (name,))
         assert d.proposed is None
         assert d.reason == f"single source ({name})"
 
@@ -1201,12 +1201,12 @@ class TestMediumContradiction:
         ],
     )
     def test_same_source_tie_on_the_checked_edge_proposes_the_shorter_skip(self, longer, shorter, reverse):
-        # At "high" nothing publishes, so the proposal is one candidate's own marker: the tie-break
-        # after confidence prefers the shorter skip.
+        # Nothing is decided, so the proposal is one candidate's own marker: the tie-break after confidence prefers the
+        # shorter skip.
         cands = [shorter, longer] if reverse else [longer, shorter]
-        d = decide(cands, ctx("high", types=(longer.type,)), {})[longer.type]
+        d = decide(cands, ctx(types=(longer.type,)), {})[longer.type]
         assert d.status is DecisionStatus.NO_EVIDENCE
-        assert next(iter(d.markers), None) is None
+        assert the_marker(d) is None
         assert d.proposed == Marker(shorter.type, shorter.start_ms, shorter.end_ms, ("skipdb",))
         # SkipDB never decides alone (rule 6), whatever the type
         why = f"only SkipDB has the {longer.type.value}; an online answer needs a check against the file"
@@ -1236,7 +1236,7 @@ class TestMediumContradiction:
         for order in (cands, cands[::-1]):
             d = decide(order, ctx("medium", types=(marker.type,)), {})[marker.type]
             assert d.status is DecisionStatus.DECIDED
-            assert (next(iter(d.markers), None), d.proposed) == (marker, None)
+            assert (the_marker(d), d.proposed) == (marker, None)
             assert d.reason == f"single source ({marker.decided_by[0]})"
 
     def test_medium_composed_intro_marker_failing_sanity_decides_nothing(self):
@@ -1247,7 +1247,7 @@ class TestMediumContradiction:
             Candidate(T.INTRO, 98_000, 101_000, S.SEASON_AUDIO, 0.5),
         ]
         d = decide(cands, ctx("medium"), {})[T.INTRO]
-        assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
+        assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
         assert d.proposed == Marker(T.INTRO, 60_000, 100_000, ("season_audio",))
         assert d.reason == "sources disagree on the other edge"
 
@@ -1260,22 +1260,15 @@ class TestMediumContradiction:
         ]
         d = decide(cands, ctx("medium"), {})[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert (next(iter(d.markers), None), d.proposed) == (Marker(T.CREDITS, 1_290_000, DUR, ("credits_text",)), None)
+        assert (the_marker(d), d.proposed) == (Marker(T.CREDITS, 1_290_000, DUR, ("credits_text",)), None)
         assert d.reason == "single source (credits_text); sources disagree on the other edge"
 
     def test_single_source_disagreeing_with_its_own_duplicate_does_not_decide_at_medium(self):
         cands = [intro(S.SEASON_AUDIO, 10_000, 40_000), intro(S.SEASON_AUDIO, 100_000, 130_000)]
         d = decide(cands, ctx("medium"), {})[T.INTRO]
-        assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
+        assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
         assert d.proposed == Marker(T.INTRO, 10_000, 40_000, ("season_audio",))  # the shorter skip ranks first
         assert d.reason == "source disagrees with itself"
-
-    def test_high_is_unaffected_by_the_contradiction_rule(self):
-        cands = [intro(S.THEINTRODB, 10_000, 40_000), intro(S.SKIPDB, 100_000, 130_000)]
-        d = decide(cands, ctx("high"), {})[T.INTRO]
-        assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
-        assert d.proposed == Marker(T.INTRO, 10_000, 40_000, ("theintrodb",))
-        assert d.reason == "sources disagree: introdb/theintrodb, skipdb"
 
 
 class TestMediumSkipDbWithAnotherSource:
@@ -1288,7 +1281,7 @@ class TestMediumSkipDbWithAnotherSource:
         for order in (cands, cands[::-1]):
             d = decide(order, ctx("medium"), {})[T.CREDITS]
             assert d.status is DecisionStatus.DECIDED
-            assert next(iter(d.markers), None) == Marker(T.CREDITS, 1_243_000, 1_300_000, ("skipdb", "credits_text"))
+            assert the_marker(d) == Marker(T.CREDITS, 1_243_000, 1_300_000, ("skipdb", "credits_text"))
 
 
 def _permutations(cands):
@@ -1340,13 +1333,13 @@ class TestServerMarkersShortenTheDecidedEdge:
         for order in _permutations([*decided, server]):
             d = decide(order, x, {})[marker.type]
             assert d.status is DecisionStatus.DECIDED
-            assert (next(iter(d.markers), None), d.proposed, d.reason) == (marker, None, reason)
+            assert (the_marker(d), d.proposed, d.reason) == (marker, None, reason)
         assert shortened_by(d.reason) == (server.origin,)
         # Without the server's marker the same sources decide the longer skip.
         d = decide(decided, x, {})[marker.type]
         assert d.status is DecisionStatus.DECIDED
-        assert d.markers[0].start_ms < marker.start_ms
-        assert "server_markers" not in d.markers[0].decided_by
+        assert the_marker(d).start_ms < marker.start_ms
+        assert "server_markers" not in the_marker(d).decided_by
 
     @pytest.mark.parametrize(
         ("decided", "servers", "marker", "reason"),
@@ -1381,7 +1374,7 @@ class TestServerMarkersShortenTheDecidedEdge:
         for order in _permutations([*decided, *servers]):
             d = decide(order, x, {})[marker.type]
             assert d.status is DecisionStatus.DECIDED
-            assert (next(iter(d.markers), None), d.proposed, d.reason) == (marker, None, reason)
+            assert (the_marker(d), d.proposed, d.reason) == (marker, None, reason)
 
     @pytest.mark.parametrize(
         ("server_start", "end", "shortened"),
@@ -1403,7 +1396,7 @@ class TestServerMarkersShortenTheDecidedEdge:
         cands = [credits(online, 1_239_000, end), credits(S.SERVER_MARKERS, server_start, None, "plex-1")]
         d = decide(cands, ctx(), {})[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert d.markers[0].start_ms == (server_start if shortened else 1_239_000)
+        assert the_marker(d).start_ms == (server_start if shortened else 1_239_000)
         assert ("shortened" in d.reason) is shortened
 
     @pytest.mark.parametrize(
@@ -1436,7 +1429,7 @@ class TestServerMarkersShortenTheDecidedEdge:
             credits(S.SERVER_MARKERS, 1_248_000, None, "plex-1"),
         ]
         d = decide(cands, ctx(), {})[T.CREDITS]
-        assert d.markers[0].start_ms == 1_239_000
+        assert the_marker(d).start_ms == 1_239_000
 
     @pytest.mark.parametrize(
         ("server_start", "shortened"),
@@ -1456,12 +1449,10 @@ class TestServerMarkersShortenTheDecidedEdge:
         d = decide([chapter, server], ctx(), {})[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
         if shortened:
-            assert next(iter(d.markers), None) == Marker(
-                T.CREDITS, server_start, 1_300_000, ("chapters", "server_markers")
-            )
+            assert the_marker(d) == Marker(T.CREDITS, server_start, 1_300_000, ("chapters", "server_markers"))
             assert d.reason == "chapters; start shortened to the server's own marker (plex-1)"
         else:
-            assert (next(iter(d.markers), None), d.reason) == (
+            assert (the_marker(d), d.reason) == (
                 Marker(T.CREDITS, 1_239_000, 1_300_000, ("chapters",)),
                 "chapters",
             )
@@ -1546,7 +1537,7 @@ class TestServerMarkersShortenTheDecidedEdge:
         for order in _permutations([credits(S.CHAPTERS, 1_239_000), *servers]):
             d = decide(order, ctx(), {})[marker.type]
             assert d.status is DecisionStatus.DECIDED
-            assert (next(iter(d.markers), None), d.proposed, d.reason) == (marker, None, reason)
+            assert (the_marker(d), d.proposed, d.reason) == (marker, None, reason)
 
     # Avengers Infinity War's shape in a 100-minute movie: Plex splits its credits around a gap (a non-final piece,
     # then the final 12 s), and the chapter's credits run to the end of the file.
@@ -1585,42 +1576,7 @@ class TestServerMarkersShortenTheDecidedEdge:
             d = decide(order, x, {})[T.CREDITS]
             assert d.status is DecisionStatus.DECIDED
             by = ("chapters",) if start == chapter_start else ("chapters", "server_markers")
-            assert (next(iter(d.markers), None), d.reason) == (Marker(T.CREDITS, start, MOVIE_DUR, by), reason)
-
-    # Review repro: a "Preview" chapter overlapping decided credits by more than 10 s is held back by rule 10.
-    PREVIEW_CHAPTER = Candidate(T.PREVIEW, 7_111_998, 7_500_000, S.CHAPTERS)
-    CREDITS_CHAPTER = credits(S.CHAPTERS, 7_177_449, 7_238_398)
-
-    @pytest.mark.parametrize(
-        ("preview", "server", "credits_marker"),
-        [
-            # the Jellyfin preview segment would pull the preview start past the credits end
-            (
-                PREVIEW_CHAPTER,
-                Candidate(T.PREVIEW, 7_387_142, None, S.SERVER_MARKERS, origin="jf-1"),
-                Marker(T.CREDITS, 7_177_449, 7_238_398, ("chapters",)),
-            ),
-            # Plex's own credits would pull the credits start to 5 s before a shorter preview ends
-            (
-                Candidate(T.PREVIEW, 7_111_998, 7_200_000, S.CHAPTERS),
-                credits(S.SERVER_MARKERS, 7_195_000, None, "plex-1"),
-                Marker(T.CREDITS, 7_195_000, 7_238_398, ("chapters", "server_markers")),
-            ),
-        ],
-        ids=["preview-clamp", "credits-clamp"],
-    )
-    def test_shortening_never_publishes_a_preview_the_overlap_check_held_back(self, preview, server, credits_marker):
-        x = ctx(is_movie=True, duration=7_500_000, types=(T.CREDITS, T.PREVIEW))
-        for order in _permutations([preview, self.CREDITS_CHAPTER, server]):
-            got = decide(order, x, {})
-            assert got[T.PREVIEW].status is DecisionStatus.NO_EVIDENCE
-            assert next(iter(got[T.PREVIEW].markers), None) is None
-            assert got[T.PREVIEW].proposed == Marker(T.PREVIEW, preview.start_ms, preview.end_ms, ("chapters",))
-            assert got[T.PREVIEW].reason == "preview overlaps credits"
-            assert (got[T.CREDITS].status, next(iter(got[T.CREDITS].markers), None)) == (
-                DecisionStatus.DECIDED,
-                credits_marker,
-            )
+            assert (the_marker(d), d.reason) == (Marker(T.CREDITS, start, MOVIE_DUR, by), reason)
 
     def test_contradiction_guard_judges_the_edge_the_sources_decided(self):
         # TheIntroDB and SkipDB agree on 1239 s; Plex's 1257 s shortens it. Judged after shortening, the two
@@ -1633,9 +1589,7 @@ class TestServerMarkersShortenTheDecidedEdge:
         for order in _permutations(cands):
             d = decide(order, ctx(), {})[T.CREDITS]
             assert d.status is DecisionStatus.DECIDED
-            assert next(iter(d.markers), None) == Marker(
-                T.CREDITS, 1_257_000, DUR, ("theintrodb", "skipdb", "server_markers")
-            )
+            assert the_marker(d) == Marker(T.CREDITS, 1_257_000, DUR, ("theintrodb", "skipdb", "server_markers"))
 
     def test_a_shortened_marker_failing_sanity_keeps_the_unshortened_one(self, monkeypatch):
         # A defensive branch: with the real minimum a shortened credits marker always passes sanity (it keeps > 10 s,
@@ -1645,7 +1599,7 @@ class TestServerMarkersShortenTheDecidedEdge:
         server = credits(S.SERVER_MARKERS, 1_289_000, None, "plex-1")  # 31 s to the end of the file: sane itself
         d = decide([chapter, server], ctx(), {})[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert (next(iter(d.markers), None), d.proposed) == (
+        assert (the_marker(d), d.proposed) == (
             Marker(T.CREDITS, 1_250_000, 1_300_000, ("chapters",)),
             None,
         )
@@ -1659,7 +1613,7 @@ class TestServerMarkersShortenTheDecidedEdge:
     def test_a_server_marker_of_another_type_changes_nothing(self):
         cands = [credits(S.CHAPTERS, 1_239_000), Candidate(T.PREVIEW, 1_255_500, 1_300_000, S.SERVER_MARKERS)]
         d = decide(cands, ctx(types=(T.CREDITS, T.PREVIEW)), {})[T.CREDITS]
-        assert (next(iter(d.markers), None), d.reason) == (Marker(T.CREDITS, 1_239_000, DUR, ("chapters",)), "chapters")
+        assert (the_marker(d), d.reason) == (Marker(T.CREDITS, 1_239_000, DUR, ("chapters",)), "chapters")
 
 
 @pytest.mark.parametrize(
@@ -1677,6 +1631,20 @@ def test_shortened_by_reads_back_the_reason_decide_writes(reason, expected):
 
 
 class TestSanity:
+    def test_season_audio_listens_up_to_where_an_intro_may_start(self):
+        assert fingerprint.WINDOW_FRACTION * 100 == decide_module.LATEST_INTRO_START_PERCENT
+
+    def test_the_stored_reasons_built_from_the_limits_keep_their_wording(self):
+        assert decide_module.LATE_NEEDS_PROOF_REASON == "an intro after 35% of the file needs a second proof"
+        assert UNCONFIRMED_OPENING_REASON == (
+            "only season audio found an intro, 10 to 20 s at the very start of the file, which can be a logo; the show's"
+            " name on screen, IntroDB, TheIntroDB or the show's other episodes need to confirm it"
+        )
+        logo = sanity_problem(
+            intro(S.INTRODB, 0, 7_000), DecisionContext(DUR, False, "medium", frozenset({T.INTRO}), ())
+        )
+        assert logo == "online intro shorter than 20 s from the file's first 2 s: a logo at the start of the file"
+
     @pytest.mark.parametrize(
         ("cand", "is_movie", "duration", "problem"),
         [
@@ -1727,6 +1695,9 @@ class TestSanity:
             (Candidate(T.INTRO, 0, 7_000, S.SERVER_MARKERS_IMPORTED, copied_from="introdb"), False, DUR, "logo"),
             (Candidate(T.INTRO, 0, 7_000, S.SERVER_MARKERS_IMPORTED, copied_from="skipdb"), False, DUR, None),
             (Candidate(T.RECAP, 0, 7_000, S.THEINTRODB), False, DUR, None),  # a short "previously on" is a recap
+            # -- a preview starts in the last 25 % --
+            (Candidate(T.PREVIEW, 990_000, None, S.SKIPDB), False, DUR, None),
+            (Candidate(T.PREVIEW, 989_999, None, S.SKIPDB), False, DUR, "before the last 25%"),
         ],
     )
     def test_matrix(self, cand, is_movie, duration, problem):
@@ -1754,22 +1725,16 @@ class TestSanity:
         d = decide(cands, ctx(types=(T.PREVIEW,)), {})[T.PREVIEW]
         assert d.status is expected
         if expected is DecisionStatus.DECIDED:
-            assert (d.markers[0].start_ms, d.markers[0].end_ms) == (1_295_000, 1_310_000)
-            assert d.markers[0].decided_by == ("theintrodb", "skipdb")
+            assert (the_marker(d).start_ms, the_marker(d).end_ms) == (1_295_000, 1_310_000)
+            assert the_marker(d).decided_by == ("theintrodb", "skipdb")
         else:
-            assert next(iter(d.markers), None) is None
+            assert the_marker(d) is None
             assert d.proposed is not None
             assert (d.proposed.start_ms, d.proposed.end_ms) == (1_295_000, 1_310_000)
 
-    def test_plex_south_park_late_intro_confirms_nothing(self):
-        # Prod example: Plex intro 76.5-112.7 s vs chapters 11-37 s. Chapter decides; Plex disagrees.
-        cands = [intro(S.CHAPTERS, 11_000, 37_000), intro(S.SERVER_MARKERS, 76_508, 112_748, "plex-1")]
-        d = decide(cands, ctx(), {})[T.INTRO]
-        assert (d.markers[0].start_ms, d.markers[0].end_ms) == (11_000, 37_000)
-
     def test_clamped_end_is_used_in_marker(self):
         d = decide([credits(S.CHAPTERS, 1_300_000, 1_321_500)], ctx(), {})[T.CREDITS]
-        assert d.markers[0].end_ms == DUR
+        assert the_marker(d).end_ms == DUR
 
 
 class TestOnlineLogoAtTheFileStart:
@@ -1788,36 +1753,36 @@ class TestOnlineLogoAtTheFileStart:
         cands = [intro(online, 0, 7_000), Candidate(T.INTRO, *audio, S.SEASON_AUDIO, 1.0, "9/9")]
         d = decide(cands, ctx(publish_when="medium", duration=duration), {})[T.INTRO]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "single source (season_audio)")
-        assert next(iter(d.markers), None) == Marker(T.INTRO, *audio, ("season_audio",))
+        assert the_marker(d) == Marker(T.INTRO, *audio, ("season_audio",))
 
     @pytest.mark.parametrize("copied_from", ["introdb", "skipdb"])
     def test_an_importer_plugins_copy_of_the_logo_doesnt_hold_season_audio_back(self, copied_from):
         # A Jellyfin or Emby server whose importer plugin copied IntroDB's 0-7 s: without the rule the copy, a server's
-        # marker, is a logo too. A SkipDB copy at 0-7 s is timed on this file: it still disagrees, and an intro
-        # disagreement writes nothing.
+        # marker, is a logo too. A SkipDB copy at 0-7 s is timed on this file: it still disagrees, and it
+        # shares nothing with season audio's intro.
         copy = Candidate(T.INTRO, 0, 7_000, S.SERVER_MARKERS_IMPORTED, origin="jf-1", copied_from=copied_from)
         cands = [intro(S.INTRODB, 0, 7_000), copy, Candidate(T.INTRO, 263_036, 284_831, S.SEASON_AUDIO, 1.0, "9/9")]
         d = decide(cands, ctx(publish_when="medium", duration=2_694_464), {})[T.INTRO]
         if copied_from == "introdb":
             assert (d.status, d.reason) == (DecisionStatus.DECIDED, "single source (season_audio)")
-            assert (next(iter(d.markers), None), d.proposed) == (
+            assert (the_marker(d), d.proposed) == (
                 Marker(T.INTRO, 263_036, 284_831, ("season_audio",)),
                 None,
             )
         else:
-            assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
+            assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
             assert d.proposed == Marker(T.INTRO, 263_036, 284_831, ("season_audio",))  # season audio ranks first
             assert d.reason == "sources disagree: season_audio, skipdb"
 
     def test_an_online_logo_alone_is_no_evidence_not_a_proposal(self):
         d = decide([intro(S.INTRODB, 0, 7_000)], ctx(publish_when="medium", duration=2_694_464), {})[T.INTRO]
-        assert (d.status, next(iter(d.markers), None), d.proposed) == (DecisionStatus.NO_EVIDENCE, None, None)
+        assert (d.status, the_marker(d), d.proposed) == (DecisionStatus.NO_EVIDENCE, None, None)
 
     def test_a_20_s_online_intro_at_the_start_still_counts(self):
-        # Kept, it disagrees with season audio, which the reason says; an intro disagreement writes nothing.
+        # Kept, it disagrees with season audio, which the reason says; the two share nothing.
         cands = [intro(S.INTRODB, 0, 20_000), Candidate(T.INTRO, 263_036, 284_831, S.SEASON_AUDIO, 1.0, "9/9")]
         d = decide(cands, ctx(publish_when="medium", duration=2_694_464), {})[T.INTRO]
-        assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
+        assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
         assert d.proposed == Marker(T.INTRO, 0, 20_000, ("introdb",))
         assert d.reason == "sources disagree: introdb/theintrodb, season_audio"
 
@@ -1827,7 +1792,7 @@ class TestOnlineLogoAtTheFileStart:
         cands = [intro(S.INTRODB, 0, 20_000), intro(S.SERVER_MARKERS, 1_500, 20_000, "plex")]
         d = decide(cands, ctx(publish_when="medium", order=order), {})[T.INTRO]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "sources agree: introdb, server_markers")
-        assert next(iter(d.markers), None) == Marker(T.INTRO, 1_500, 20_000, ("introdb", "server_markers"))
+        assert the_marker(d) == Marker(T.INTRO, 1_500, 20_000, ("introdb", "server_markers"))
 
     def test_the_limits_are_season_audios_own(self):
         assert decide_module.MIN_SHORT_OPENING_MS == round(season.MIN_SHORT_OPENING_S * 1000)
@@ -1849,23 +1814,30 @@ class TestShortOpeningAtTheFileStart:
     @pytest.mark.parametrize("starts", [(0, 0), (0, 1_900)])
     def test_an_online_answer_and_another_source_decide_it(self, online, second, starts):
         d = self._decide(intro(online, starts[0], 16_000), intro(second, starts[1], 17_000))
-        assert d.status is DecisionStatus.DECIDED
-        assert set(d.markers[0].decided_by) >= {online.value} and d.markers[0].end_ms in (16_000, 17_000)
+        # Season audio reads this file, so its end is the one published; between two online answers, the source order's.
+        end = 17_000 if second is S.SEASON_AUDIO else 16_000
+        assert (d.status, d.markers) == (
+            DecisionStatus.DECIDED,
+            (Marker(T.INTRO, starts[1], end, (online.value, second.value)),),
+        )
         assert d.reason.startswith("sources agree: ")
 
     @pytest.mark.parametrize(
-        ("online_end", "second", "second_end"),
+        ("online_end", "second", "second_end", "end"),
         [
-            (20_000, S.SEASON_AUDIO, 18_900),  # Bob's Burgers: people time it at 20 s, the sound ends a second sooner
-            (23_900, S.SEASON_AUDIO, 19_000),
-            (20_000, S.SKIPDB, 18_900),
-            (19_000, S.SKIPDB, 21_000),
+            # Bob's Burgers: people time it at 20 s, the sound ends a second sooner
+            (20_000, S.SEASON_AUDIO, 18_900, 18_900),
+            (23_900, S.SEASON_AUDIO, 19_000, 19_000),
+            (20_000, S.SKIPDB, 18_900, 20_000),
+            (19_000, S.SKIPDB, 21_000, 19_000),
         ],
     )
-    def test_the_two_may_lie_on_either_side_of_20s(self, online_end, second, second_end):
+    def test_the_two_may_lie_on_either_side_of_20s(self, online_end, second, second_end, end):
         d = self._decide(intro(S.INTRODB, 0, online_end), intro(second, 0, second_end))
-        assert d.status is DecisionStatus.DECIDED
-        assert d.markers[0].start_ms == 0 and d.markers[0].end_ms in (online_end, second_end)
+        assert (d.status, d.markers) == (
+            DecisionStatus.DECIDED,
+            (Marker(T.INTRO, 0, end, ("introdb", second.value)),),
+        )
 
     @pytest.mark.parametrize(
         "cands",
@@ -2097,7 +2069,7 @@ class TestShortOpeningAtTheFileStart:
     def test_a_logo_under_10s_never_sets_the_end_of_a_confirmed_opening(self, audio):
         d = self._decide(intro(S.INTRODB, 0, 14_900), intro(S.SKIPDB, 0, 11_000), intro(audio, 0, 9_000))
         assert d.status is DecisionStatus.DECIDED
-        assert d.markers[0].decided_by == ("introdb", "skipdb")
+        assert the_marker(d).decided_by == ("introdb", "skipdb")
 
     def test_an_online_time_from_a_release_at_the_other_speed_agrees_with_the_opening(self):
         """Peep Show: a 25 fps file whose online time, 22.25 s, was taken on a film-rate release (21.3 s here)."""
@@ -2126,7 +2098,7 @@ class TestShortOpeningAtTheFileStart:
     )
     @pytest.mark.parametrize("season_ends", [(), ((16_000,),) * 2], ids=["unconfirmed", "season-confirms"])
     def test_a_short_opening_never_changes_what_the_other_answers_decide(self, audio, others, season_ends):
-        """It counts as season audio having found nothing: the pipeline then leaves the source out of the order."""
+        """It counts as season audio having found nothing."""
         types = (T.INTRO, T.RECAP)
         x = replace(ctx(publish_when="medium", types=types), season_opening_ends_ms=season_ends)
         found_nothing = replace(x, source_order=tuple(s for s in x.source_order if s != "season_audio"))
@@ -2138,6 +2110,16 @@ class TestShortOpeningAtTheFileStart:
         assert {t: (d.status, d.markers) for t, d in got.items()} == {
             t: (d.status, d.markers) for t, d in without.items()
         }
+
+    def test_an_opening_left_unconfirmed_leaves_season_audio_its_place_in_the_order(self):
+        # Season audio has read the file, so no rule waits for it, but its other answer still ranks where the user put it.
+        order = ("season_audio", *(s for s in ORDER if s != "season_audio"))
+        x = ctx(publish_when="medium", order=order)
+        cands = [intro(S.SEASON_AUDIO, 300_000, 340_000), intro(S.SKIPDB, 296_000, 336_000)]
+        alone = decide(cands, x, {})[T.INTRO]
+        assert the_marker(alone).end_ms == 340_000
+        with_opening = decide([*cands, intro(S.SEASON_AUDIO, 0, 15_000)], x, {})[T.INTRO]
+        assert (with_opening.status, with_opening.markers) == (alone.status, alone.markers)
 
     def test_a_recap_over_a_confirmed_opening_stays(self):
         x = ctx(publish_when="medium", types=(T.INTRO, T.RECAP))
@@ -2159,7 +2141,11 @@ class TestRecapAndPreview:
         cands = [Candidate(T.RECAP, 5_000, 30_000, S.CHAPTERS), Candidate(T.RECAP, 60_000, 90_000, S.CHAPTERS)]
         d = decide(cands, ctx(types=(T.RECAP,)), {})[T.RECAP]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (5_000, 30_000, ("chapters",))
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
+            5_000,
+            30_000,
+            ("chapters",),
+        )
 
     def test_preview_chapters_pick_last(self):
         cands = [
@@ -2168,7 +2154,11 @@ class TestRecapAndPreview:
         ]
         d = decide(cands, ctx(types=(T.PREVIEW,)), {})[T.PREVIEW]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (1_290_000, DUR, ("chapters",))
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
+            1_290_000,
+            DUR,
+            ("chapters",),
+        )
 
     @pytest.mark.parametrize(
         ("end_b", "expected"), [(45_000, DecisionStatus.DECIDED), (45_001, DecisionStatus.NO_EVIDENCE)]
@@ -2178,9 +2168,9 @@ class TestRecapAndPreview:
         d = decide(cands, ctx(types=(T.RECAP,)), {})[T.RECAP]
         assert d.status is expected
         if expected is DecisionStatus.DECIDED:
-            assert (d.markers[0].start_ms, d.markers[0].end_ms) == (11_000, 40_000)
+            assert (the_marker(d).start_ms, the_marker(d).end_ms) == (11_000, 40_000)
         else:
-            assert next(iter(d.markers), None) is None
+            assert the_marker(d) is None
             assert d.proposed is not None
             assert (d.proposed.start_ms, d.proposed.end_ms) == (10_000, 40_000)
 
@@ -2207,7 +2197,7 @@ class TestCrossTypeOverlap:
         assert out[T.INTRO].status is expected
         assert out[T.RECAP].status is expected
         if expected is DecisionStatus.DECIDED:
-            assert (next(iter(out[T.INTRO].markers), None), next(iter(out[T.RECAP].markers), None)) == (
+            assert (the_marker(out[T.INTRO]), the_marker(out[T.RECAP])) == (
                 intro_marker,
                 recap_marker,
             )
@@ -2242,19 +2232,11 @@ class TestCrossTypeOverlap:
             assert out[T.INTRO].markers == (Marker(T.INTRO, 10_526, 89_165, ("introdb", "season_audio")),)
             assert out[T.RECAP].reason == "intro and recap overlap"
 
-    def test_preview_overlapping_credits_demotes_preview_only(self):
-        cands = [credits(S.CHAPTERS, 1_200_000, None), Candidate(T.PREVIEW, 1_190_000, 1_215_000, S.CHAPTERS)]
-        out = decide(cands, ctx(types=(T.PREVIEW, T.CREDITS)), {})
-        assert out[T.CREDITS].status is DecisionStatus.DECIDED
-        assert out[T.PREVIEW].status is DecisionStatus.NO_EVIDENCE
-        assert "preview overlaps credits" in out[T.PREVIEW].reason
-        assert out[T.PREVIEW].proposed == Marker(T.PREVIEW, 1_190_000, 1_215_000, ("chapters",))
-
     def test_locked_marker_is_never_demoted_by_overlap(self):
         locked = {T.INTRO: (Marker(T.INTRO, 0, 40_000, ("user",), locked=True),)}
         cands = [Candidate(T.RECAP, 30_000, 70_000, S.CHAPTERS)]
         out = decide(cands, ctx(types=(T.INTRO, T.RECAP)), locked)
-        assert out[T.INTRO].status is DecisionStatus.DECIDED and out[T.INTRO].markers[0].locked is True
+        assert out[T.INTRO].status is DecisionStatus.DECIDED and the_marker(out[T.INTRO]).locked is True
         assert out[T.RECAP].status is DecisionStatus.NO_EVIDENCE  # the unlocked side is still demoted
         assert out[T.RECAP].proposed == Marker(T.RECAP, 30_000, 70_000, ("chapters",))
 
@@ -2264,34 +2246,16 @@ class TestCrossTypeOverlap:
         locked = {T.INTRO: (Marker(T.INTRO, 0, 40_000, ("user",)),)}  # locked=False, the dataclass default
         cands = [Candidate(T.RECAP, 30_000, 70_000, S.CHAPTERS)]
         out = decide(cands, ctx(types=(T.INTRO, T.RECAP)), locked)
-        assert out[T.INTRO].status is DecisionStatus.DECIDED and out[T.INTRO].markers[0].locked is True
+        assert out[T.INTRO].status is DecisionStatus.DECIDED and the_marker(out[T.INTRO]).locked is True
         assert out[T.RECAP].status is DecisionStatus.NO_EVIDENCE  # the unlocked side is still demoted
 
     def test_locked_recap_overlapping_a_decided_intro_is_never_demoted(self):
         locked = {T.RECAP: (Marker(T.RECAP, 30_000, 70_000, ("user",), locked=True),)}
         cands = [intro(S.CHAPTERS, 0, 40_000)]
         out = decide(cands, ctx(types=(T.INTRO, T.RECAP)), locked)
-        assert out[T.RECAP].status is DecisionStatus.DECIDED and out[T.RECAP].markers[0].locked is True
+        assert out[T.RECAP].status is DecisionStatus.DECIDED and the_marker(out[T.RECAP]).locked is True
         assert out[T.INTRO].status is DecisionStatus.NO_EVIDENCE
         assert out[T.INTRO].proposed == Marker(T.INTRO, 0, 40_000, ("chapters",))
-
-    def test_locked_preview_overlapping_credits_is_never_demoted(self):
-        locked = {T.PREVIEW: (Marker(T.PREVIEW, 1_190_000, 1_215_000, ("user",), locked=True),)}
-        cands = [credits(S.CHAPTERS, 1_200_000, None)]
-        out = decide(cands, ctx(types=(T.PREVIEW, T.CREDITS)), locked)
-        assert out[T.PREVIEW].status is DecisionStatus.DECIDED and out[T.PREVIEW].markers[0].locked is True
-        assert out[T.CREDITS].status is DecisionStatus.DECIDED  # credits always keep anyway
-
-    @pytest.mark.parametrize(
-        ("preview_end", "expected"), [(1_210_000, DecisionStatus.DECIDED), (1_210_001, DecisionStatus.NO_EVIDENCE)]
-    )
-    def test_preview_credits_overlap_boundary_is_10s(self, preview_end, expected):
-        cands = [credits(S.CHAPTERS, 1_200_000, None), Candidate(T.PREVIEW, 1_190_000, preview_end, S.CHAPTERS)]
-        out = decide(cands, ctx(types=(T.PREVIEW, T.CREDITS)), {})
-        assert out[T.PREVIEW].status is expected
-        assert out[T.CREDITS].status is DecisionStatus.DECIDED
-        if expected is DecisionStatus.NO_EVIDENCE:
-            assert out[T.PREVIEW].proposed == Marker(T.PREVIEW, 1_190_000, preview_end, ("chapters",))
 
 
 class TestAgreementSearch:
@@ -2308,11 +2272,15 @@ class TestAgreementSearch:
             intro(S.SKIPDB, 60_000, 117_000),
             intro(S.THEINTRODB, 60_000, 119_000),
         ]
+        # The conflict is settled by what the agreeing answers have in common (IntroDB's 111 agrees with no other source).
         d = decide(cands, ctx(), {})[T.INTRO]
-        assert d.status is DecisionStatus.NO_EVIDENCE
-        assert next(iter(d.markers), None) is None
+        assert d.markers == (Marker(T.INTRO, 60_000, 113_000, ("theintrodb", "introdb", "skipdb")),)
+        assert d.reason == f"{SHARED_PART_REASON}: TheIntroDB and IntroDB and SkipDB"
+        # With a server's own marker elsewhere nothing is written, and the reason names the conflict.
+        d = decide([*cands, intro(S.SERVER_MARKERS, 200_000, 230_000, "plex-1")], ctx(), {})[T.INTRO]
+        assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
         assert d.proposed == Marker(T.INTRO, 60_000, 119_000, ("theintrodb", "skipdb"))
-        assert d.reason == "agreeing sources conflict: introdb/theintrodb"
+        assert d.reason == "agreeing sources conflict: IntroDB/TheIntroDB"
 
     def test_chapter_contradiction_behind_a_neighbour_is_found(self):
         # server (106) + SkipDB (110) agree and their cluster's winner, SkipDB, is 10s from the
@@ -2326,7 +2294,7 @@ class TestAgreementSearch:
         ]
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.status is DecisionStatus.NO_EVIDENCE
-        assert next(iter(d.markers), None) is None
+        assert the_marker(d) is None
         assert d.proposed == Marker(T.INTRO, 60_000, 100_000, ("chapters",))
         assert d.reason == "chapters contradicted by agreeing sources: skipdb, server_markers"
 
@@ -2341,35 +2309,38 @@ class TestAgreementSearch:
             intro(S.SERVER_MARKERS, 121_000, 151_000, "plex-1"),
         ]
         d = decide(cands, ctx(order=order), {})[T.INTRO]
-        assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
+        assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
         assert d.proposed == Marker(T.INTRO, 121_000, 150_000, ("theintrodb", "server_markers"))
-        assert d.reason == "agreeing sources conflict: introdb/theintrodb vs skipdb"
+        assert d.reason == "agreeing sources conflict: IntroDB/TheIntroDB vs SkipDB"
 
     def test_permutation_invariance_of_overlapping_windows(self):
-        # Two overlapping windows (sharing the server marker and one credits_text candidate) that
+        # Two overlapping windows (sharing the server marker and one SkipDB candidate) that
         # agree with each other -- must merge into the same single decision regardless of the
         # order the 4 candidates are given in (24 = 4! permutations).
         base = [
-            intro(S.CREDITS_TEXT, 60_000, 105_000),
-            intro(S.CREDITS_TEXT, 60_000, 109_000),
+            intro(S.SKIPDB, 60_000, 105_000),
+            intro(S.SKIPDB, 60_000, 109_000),
             intro(S.SERVER_MARKERS, 60_000, 107_000, "plex-1"),
-            intro(S.CREDITS_TEXT, 60_000, 111_000),
+            intro(S.SKIPDB, 60_000, 111_000),
         ]
         results = set()
         for perm in itertools.permutations(base):
             d = decide(list(perm), ctx(), {})[T.INTRO]
-            results.add((d.status, next(iter(d.markers), None), d.proposed, d.reason))
+            results.add((d.status, the_marker(d), d.proposed, d.reason))
         assert len(results) == 1
         ((status, marker, proposed, _reason),) = results
         assert status is DecisionStatus.DECIDED
         assert proposed is None
         assert (marker.start_ms, marker.end_ms) == (60_000, 105_000)
-        assert marker.decided_by == ("credits_text", "server_markers")
+        assert marker.decided_by == ("skipdb", "server_markers")
 
 
 # Independent reference for TestMatchesReference, written from the decision rules rather than from
 # decide.py: its own sanity bounds, brute-force (every subset) search for maximal agreeing sets,
-# and no decide.py helpers.
+# and no decide.py functions. It does take decide.py's result types and reason texts, so a wrong
+# reason constant is wrong on both sides. The files it is compared on (``_random_file``) never have a
+# frame rate, a chosen or scanned credits window, listing shifts, more than one episode part, credit
+# text with words or a marked credit roll, or a late-intro allowance; tests of their own cover those.
 _REF_START_TYPES = (T.INTRO, T.RECAP)
 _REF_SOURCES = list(S)
 # Rule 7: markers already on servers (an importer plugin's copy included) confirm and may shorten, never decide alone;
@@ -2379,7 +2350,6 @@ _REF_SERVER = (S.SERVER_MARKERS, S.SERVER_MARKERS_IMPORTED)
 # edges), or (the previous season's audio) are a hint. This season's audio decides
 # an intro alone.
 _REF_AGREEMENT_ONLY = (*_REF_SERVER, S.INTRODB, S.THEINTRODB, S.SKIPDB, S.SEASON_AUDIO_PREVIOUS)
-_REF_TEXT_WAITS = "chapters contradicted by skipdb; waiting for credit text to check them"
 _REF_TEXT_WINS = "credit text and agreeing sources contradict the chapters"
 _REF_AUDIO_WINS = "season audio and agreeing sources contradict the chapters"
 _REF_AUDIO_WAITS = "chapters contradicted by an online answer; waiting for season audio to check them"
@@ -2401,7 +2371,7 @@ _REF_LABEL = {
     S.SKIPDB: "SkipDB",
     S.SEASON_AUDIO: "season audio",
     S.SEASON_AUDIO_PREVIOUS: "the previous season's audio",
-    S.CREDITS_TEXT: "on-screen text",
+    S.CREDITS_TEXT: "credit text",
     S.SERVER_MARKERS: "a server's own marker",
     S.SERVER_MARKERS_IMPORTED: "a server's imported marker",
 }
@@ -2409,6 +2379,10 @@ _REF_ONLINE_WHY = "; an online answer needs a check against the file"
 _REF_AUDIO_WHY = "; matching audio needs another source to agree"
 _REF_SERVER_WHY = "; a server's marker needs another source to agree"
 _REF_HIGH_WHY = '; at "high" a second source must agree'
+
+
+def _ref_group_label(group):
+    return "IntroDB/TheIntroDB" if group == "introdb/theintrodb" else _REF_LABEL[S(group)]
 
 
 def _ref_lone_reason(mtype, sources, best, *, high_held_it):
@@ -2477,7 +2451,8 @@ def _ref_is_sane(c, x):
     return _ref_times_sane(c, x)
 
 
-def _ref_times_sane(c, x):
+def _ref_times_sane(c, x, *, anywhere=False):
+    """``anywhere`` leaves out the latest start of an intro or recap (rule 2)."""
     d, start = x.duration_ms, c.start_ms
     if d <= 0 or start < 0 or start >= d:
         return False
@@ -2489,7 +2464,7 @@ def _ref_times_sane(c, x):
     if end - start < 3_000:
         return False
     if c.type in _REF_START_TYPES:
-        return end < d - 2_000 and start * 100 <= 35 * d and end - start <= 300_000
+        return end < d - 2_000 and (anywhere or start * 100 <= 35 * d) and end - start <= 300_000
     if start * 100 < 75 * d:
         return False
     return not (c.type is T.CREDITS and x.is_movie and d - start > 900_000)
@@ -2685,7 +2660,7 @@ def _ref_decide_type(mtype, cands, x):
     """A type by the usual rules, season audio's own short opening counting as season audio having found nothing."""
     of_type = [c for c in cands if c.type is mtype and not _ref_audio_opening(c, x)]
     if any(_ref_audio_opening(c, x) for c in cands):
-        x = replace(x, source_order=tuple(s for s in x.source_order if s != "season_audio"))
+        x = replace(x, answered_sources=frozenset({S.SEASON_AUDIO}))
     return _ref_decide_sane(mtype, of_type, [c for c in of_type if _ref_is_sane(c, x)], x)
 
 
@@ -2909,7 +2884,7 @@ def _ref_lone_source(mtype, sane, x):
         )
         if disagree:
             reason = f"sources disagree: {', '.join(groups)}"
-            # Only credit text wins a disagreement: an intro disagreement writes nothing.
+            # Only credit text wins a disagreement: an intro's answers decide no more than the part they share.
             proposal = next((c for c in ranked if c.source in _REF_WINS_A_DISAGREEMENT), None)
         elif audio_with_server:
             reason = _REF_AUDIO_WITH_SERVER
@@ -2970,15 +2945,17 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
         return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason)
 
     if not sane:
-        reason = f"{len(of_type)} candidate(s) failed sanity checks" if of_type else "no evidence"
+        failed = {
+            0: "no evidence",
+            1: "1 answer failed the sanity checks: its times can't be right for this file",
+        }
+        many = f"{len(of_type)} answers failed the sanity checks: their times can't be right for this file"
+        reason = failed.get(len(of_type), many)
         # An intro whose answers are all refused for starting after 35% of the file alone needs a second proof.
         if (
             mtype is T.INTRO
             and of_type
-            and all(
-                c.start_ms * 100 > 35 * d and sanity_problem(c, replace(x, intro_anywhere=True)) is None
-                for c in of_type
-            )
+            and all(c.start_ms * 100 > 35 * d and _ref_times_sane(c, x, anywhere=True) for c in of_type)
         ):
             reason = "an intro after 35% of the file needs a second proof"
         return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, reason)
@@ -3063,17 +3040,19 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
         text_can_check = (
             credits_chapter
             and "credits_text" in x.source_order
+            and S.CREDITS_TEXT not in x.answered_sources
             and not any(c.source is S.CREDITS_TEXT for c in others)
             and not any(abs(c.start_ms - result.start_ms) <= tol for c in others)
         )
         if not overruled and text_can_check and any(_ref_group(c) == "skipdb" for c in others):
-            return no_evidence(result, _REF_TEXT_WAITS)
+            return no_evidence(result, TEXT_CHECKS_CHAPTER_REASON)
         # An online intro ending inside the chapter has season audio read the file first.
         online = (S.INTRODB, S.THEINTRODB, S.SKIPDB, S.SERVER_MARKERS_IMPORTED)
         audio_can_check = (
             mtype is T.INTRO
             and not overruled
             and "season_audio" in x.source_order
+            and S.SEASON_AUDIO not in x.answered_sources
             and not any(c.source in _REF_AUDIO for c in others)
             and not any(abs(_ref_end(c, d) - result.end_ms) <= tol for c in others)
             and any(c.source in online and result.start_ms < _ref_end(c, d) < result.end_ms - tol for c in others)
@@ -3126,7 +3105,7 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
             ranked = [
                 composed[i] for i in sorted(range(len(composed)), key=lambda i: (_ref_rank(composed[i][1], x), i))
             ]
-            names = " vs ".join(dict.fromkeys(_ref_group(winner) for _, winner in ranked))
+            names = " vs ".join(dict.fromkeys(_ref_group_label(_ref_group(winner)) for _, winner in ranked))
             # Exactly one of the conflicting sets holds credit text: that set decides.
             read = [members for members in agreeing_sets if any(c.source in _REF_WINS_A_DISAGREEMENT for c in members)]
             if len(read) != 1:
@@ -3164,7 +3143,9 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
         for c in (a, b)
     }
     if contradicting and not _ref_rests_on_a_file_read(result, sane, x):
-        return no_evidence(result, "agreeing sources contradict the result: " + ", ".join(sorted(contradicting)))
+        return no_evidence(
+            result, "agreeing sources contradict the result: " + ", ".join(map(_ref_group_label, sorted(contradicting)))
+        )
 
     return decided(result, reason)
 
@@ -3275,9 +3256,6 @@ def _ref_demoted(decisions):
         for t in (T.RECAP,) if recap_goes_alone else (T.INTRO, T.RECAP):
             if not decided[t].locked:
                 out[t] = demote(out[t], "intro and recap overlap")
-    if T.PREVIEW in decided and T.CREDITS in decided and _ref_overlap(decided[T.PREVIEW], decided[T.CREDITS]) > 10_000:
-        if not decided[T.PREVIEW].locked:
-            out[T.PREVIEW] = demote(out[T.PREVIEW], "preview overlaps credits")
     return out
 
 
@@ -3310,7 +3288,7 @@ _EVERY_REASON = (
     "locked by user",
     "detection off",
     "no evidence",
-    "failed sanity checks",
+    "failed the sanity checks",
     "an intro after 35% of the file needs a second proof",
     "chapters",
     "chapters contradicted by agreeing sources",
@@ -3331,16 +3309,16 @@ _EVERY_REASON = (
     _REF_HIGH_WHY,
     "shortened to the server's own marker",
     "intro and recap overlap",
-    "preview overlaps credits",
     _REF_LONG_INTRO_CHAPTER,
     _REF_AUDIO_WITH_SERVER,
-    _REF_TEXT_WAITS,
+    TEXT_CHECKS_CHAPTER_REASON,
     _REF_TEXT_WINS,
     _REF_AUDIO_WINS,
     _REF_AUDIO_WAITS,
     _REF_TEXT_MOVES,
     SHARED_PART_REASON,
     LATEST_START_REASON,
+    UNCONFIRMED_OPENING_REASON,
 )
 
 
@@ -3404,7 +3382,185 @@ def _random_candidates(rng, mtype, duration, anchor):
     return out
 
 
-def _random_file(rng):
+# Each shape a rule needs that the base draws rarely or never make: a function from the file so far to the file with the
+# shape, or None where the file has nothing to give it to. ``_random_file`` draws them in this order.
+def _shape_intro_chapter_limit(rng, cands, x, locked):
+    """The season's intro-chapter limit, inside the 2-60 s spread of generated intro lengths."""
+    return cands, replace(x, intro_chapter_limit_ms=rng.choice((20_000, 35_000, 50_000))), locked
+
+
+def _shape_importer_database(rng, cands, x, locked):
+    """The database an importer plugin's copy names (rule 8). A copy that appears twice gets one name."""
+    named = {}
+    for c in cands:
+        if c.source is S.SERVER_MARKERS_IMPORTED and id(c) not in named:
+            named[id(c)] = replace(c, copied_from=rng.choice(("", "introdb", "skipdb", "aniskip")))
+    return ([named.get(id(c), c) for c in cands], x, locked) if named else None
+
+
+def _shape_intros_at_the_start(rng, cands, x, locked):
+    """Intros in the first seconds of the file, where an online one shorter than 20 s is a logo and is left out."""
+    moved = {}
+    for c in cands:
+        if c.type is T.INTRO and id(c) not in moved:
+            start = rng.choice((0, 1_999, 2_000))
+            end = start + rng.choice((7_000, 15_000, 19_999, 20_000, 22_000))
+            moved[id(c)] = replace(c, start_ms=start, end_ms=end)
+    return ([moved.get(id(c), c) for c in cands], x, locked) if moved else None
+
+
+def _shape_credit_text_hint(rng, cands, x, locked):
+    """Credit text read with the credits chapter as its hint, on both sides of the 10 s agreement tolerance, sometimes
+    read with another chapter's start, sometimes beside another source agreeing with the chapter (rule 3's move)."""
+    chapters = [c for c in cands if c.type is T.CREDITS and c.source is S.CHAPTERS]
+    if not chapters:
+        return None
+    chosen = max(chapters, key=lambda c: c.start_ms)
+    hint_ms = chosen.start_ms if rng.random() < 0.8 else chosen.start_ms + 5_000
+    offset = rng.choice((-60_000, -10_001, -10_000, 10_000, 10_001, 30_000))
+    cands = [c for c in cands if c.source is not S.CREDITS_TEXT or c.type is not T.CREDITS]
+    verdict = rng.choice(("move", "move", "keep"))
+    words = f"the frames {verdict} the credits chapter at {hint_ms} ms"
+    cands.append(Candidate(T.CREDITS, chosen.start_ms + offset, None, S.CREDITS_TEXT, 1.0, words))
+    if rng.random() < 0.3:
+        other = rng.choice((S.SKIPDB, S.SERVER_MARKERS))
+        cands.append(Candidate(T.CREDITS, chosen.start_ms + 2_000, None, other, origin="server-1"))
+    return cands, x, locked
+
+
+def _shape_online_intro_inside_the_chapter(rng, cands, x, locked):
+    """An online intro ending inside the intro chapter, 5-5.001 s or more before its end, often with season audio
+    agreeing with that answer or with the chapter (rule 3's season audio check)."""
+    chapters = [c for c in cands if c.type is T.INTRO and c.source is S.CHAPTERS and c.end_ms is not None]
+    if not chapters:
+        return None
+    chosen = min(chapters, key=lambda c: c.start_ms)
+    end = chosen.end_ms - rng.choice((5_000, 5_001, max(5_001, (chosen.end_ms - chosen.start_ms) // 2)))
+    crowd = rng.choice((S.INTRODB, S.SKIPDB, S.SERVER_MARKERS_IMPORTED))
+    cands = [*cands, Candidate(T.INTRO, chosen.start_ms, end, crowd, 1.0, "jellyfin-1")]
+    if rng.random() < 0.6:
+        cands = [c for c in cands if c.source not in _REF_AUDIO]
+        audio_end = rng.choice((end + 2_000, end - 1_000, chosen.end_ms - 1_000))
+        cands.append(Candidate(T.INTRO, chosen.start_ms + 1_000, audio_end, S.SEASON_AUDIO, 1.0, "4/5"))
+    return cands, x, locked
+
+
+def _shape_partial_season_match(rng, cands, x, locked):
+    """Season audio one other episode supports, starting 15-15.001 s or more after an online intro that agrees on the
+    end (rule 4: a partial match doesn't set the start)."""
+    online = [c for c in cands if c.type is T.INTRO and c.source in (S.INTRODB, S.SKIPDB) and c.end_ms is not None]
+    if not online:
+        return None
+    o = rng.choice(online)
+    shift = rng.choice((15_000, 15_001, 40_000))
+    cands = [c for c in cands if not (c.type is T.INTRO and c.source in _REF_AUDIO)]
+    end = o.end_ms + rng.choice((-1_000, 2_000))
+    support = rng.choice(("1/1", "1/2", "2/2"))
+    cands.append(Candidate(T.INTRO, o.start_ms + shift, end, S.SEASON_AUDIO, 1.0, support))
+    return cands, x, locked
+
+
+def _shape_ends_past_the_file(rng, cands, x, locked):
+    """Credits and previews ending just past the file, on both sides of the 5 s an online answer may overshoot by
+    (rule 2)."""
+    ended = {}
+    for c in cands:
+        if c.type in (T.CREDITS, T.PREVIEW) and id(c) not in ended and rng.random() < 0.5:
+            ended[id(c)] = replace(c, end_ms=x.duration_ms + rng.choice((2_001, 4_999, 5_000, 5_001)))
+    return ([ended.get(id(c), c) for c in cands], x, locked) if ended else None
+
+
+def _shape_another_releases_intro(rng, cands, x, locked):
+    """An IntroDB or TheIntroDB intro of a season audio answer's length (or 5-5.001 s off it) shifted 10-80 s
+    (rule 14)."""
+    audio = [c for c in cands if c.type is T.INTRO and c.source is S.SEASON_AUDIO and c.end_ms is not None]
+    if not audio:
+        return None
+    a = rng.choice(audio)
+    shift = rng.choice((-80_000, -40_000, -15_001, -15_000, -10_000, 15_001, 40_000))
+    length = a.end_ms - a.start_ms + rng.choice((-5_001, -5_000, 0, 3_000, 5_000, 5_001))
+    start = max(0, a.start_ms + shift)
+    crowd = rng.choice((S.INTRODB, S.THEINTRODB))
+    return [*cands, Candidate(T.INTRO, start, start + length, crowd, rng.choice((0.9, 1.0)))], x, locked
+
+
+def _shape_contradicted_credits_chapter(rng, cands, x, locked):
+    """Credits replaced by a chapter SkipDB contradicts (Somebody Somewhere S03), with credit text agreeing with
+    SkipDB, with the chapter, or not yet answered, and sometimes a server's marker (rule 3)."""
+    end_anchor = x.duration_ms * rng.choice((80, 86, 93)) // 100 // 5_000 * 5_000
+    early = end_anchor - rng.choice((15_000, 60_000))
+    scene = [
+        Candidate(T.CREDITS, end_anchor, None, S.CHAPTERS),
+        Candidate(T.CREDITS, early, x.duration_ms, S.SKIPDB),
+    ]
+    text_at = rng.choice((None, early + 2_000, end_anchor + 1_000))
+    if text_at is not None:
+        scene.append(Candidate(T.CREDITS, text_at, None, S.CREDITS_TEXT))
+    if rng.random() < 0.3:
+        at = rng.choice((early + 3_000, end_anchor))
+        scene.append(Candidate(T.CREDITS, at, None, S.SERVER_MARKERS, origin="server-1"))
+    return [c for c in cands if c.type is not T.CREDITS] + scene, x, locked
+
+
+def _shape_two_audio_intros(rng, cands, x, locked):
+    """Two season audio intros agreeing on the end, one starting 2 s before it, so one source's own answers leave too
+    short a skip once composed (rule 6)."""
+    start = rng.randrange(50_000, min(150_000, x.duration_ms // 2), 5_000)
+    end = start + 30_000
+    pair = [
+        Candidate(T.INTRO, start, end, S.SEASON_AUDIO, 1.0, "3/5"),
+        Candidate(T.INTRO, end - 2_000, end + 1_000, S.SEASON_AUDIO, 1.0, "2/5"),
+    ]
+    return [c for c in cands if c.type is not T.INTRO] + pair, x, locked
+
+
+def _shape_conflicting_credit_clusters(rng, cands, x, locked):
+    """Credits replaced by two agreeing clusters that conflict, credit text in one of them (in both, a fifth of the
+    time): only credit text wins such a conflict."""
+    near = x.duration_ms * rng.choice((80, 86, 93)) // 100 // 5_000 * 5_000
+    far = near + rng.choice((-30_000, 30_000))
+    scene = [
+        Candidate(T.CREDITS, near, None, S.CREDITS_TEXT),
+        Candidate(T.CREDITS, near + 1_000, None, S.SKIPDB),
+        Candidate(T.CREDITS, far, None, S.THEINTRODB),
+        Candidate(T.CREDITS, far + 2_000, None, S.SERVER_MARKERS, origin="server-1"),
+    ]
+    if rng.random() < 0.2:
+        scene.append(Candidate(T.CREDITS, far + 1_000, None, S.CREDITS_TEXT))
+    return [c for c in cands if c.type is not T.CREDITS] + scene, x, locked
+
+
+def _shape_shared_part(rng, cands, x, locked):
+    """Season audio and one online intro whose edges lie too far apart to agree, with 20 s or more in common (rules 5
+    and 13): only the part they share counts."""
+    start = rng.randrange(20_000, min(60_000, x.duration_ms // 5), 1_000)
+    online = rng.choice((S.INTRODB, S.THEINTRODB, S.SKIPDB))
+    pair = [
+        Candidate(T.INTRO, start, start + 40_000, S.SEASON_AUDIO, 1.0, "4/5"),
+        Candidate(T.INTRO, start + 8_000, start + 50_000, online),
+    ]
+    return [c for c in cands if c.type is not T.INTRO] + pair, x, locked
+
+
+# (shape, the share of files it is drawn for).
+_SHAPES = (
+    (_shape_intro_chapter_limit, 0.5),
+    (_shape_importer_database, 1.0),
+    (_shape_intros_at_the_start, 0.1),
+    (_shape_credit_text_hint, 0.2),
+    (_shape_online_intro_inside_the_chapter, 0.3),
+    (_shape_partial_season_match, 0.1),
+    (_shape_ends_past_the_file, 0.2),
+    (_shape_another_releases_intro, 0.2),
+    (_shape_contradicted_credits_chapter, 0.05),
+    (_shape_two_audio_intros, 0.03),
+    (_shape_conflicting_credit_clusters, 0.025),
+    (_shape_shared_part, 0.02),
+)
+
+
+def _random_file(rng, drawn=None):
+    """One file's candidates, context and locks. ``drawn`` counts the shapes the file got, by function."""
     duration = rng.choice((240_000, 1_320_000, 1_320_000, 2_700_000, 6_000_000))
     is_movie = rng.random() < (0.8 if duration == 6_000_000 else 0.1)
     order = ORDER if rng.random() < 0.4 else tuple(rng.sample(ORDER, rng.randint(2, len(ORDER))))
@@ -3428,149 +3584,22 @@ def _random_file(rng):
         elif roll < 0.08:
             wrong_type = T.CREDITS if t is T.INTRO else T.INTRO
             locked[t] = (Marker(wrong_type, start, start + 40_000, ("user",)),)
-    # The season's intro-chapter limit lands inside the 2-60 s spread of generated intro lengths half of the time. Drawn
-    # last, so every other draw of a seed stays what it was before the limit existed.
-    if rng.random() < 0.5:
-        x = replace(x, intro_chapter_limit_ms=rng.choice((20_000, 35_000, 50_000)))
-    # The database an importer plugin's copy names (rule 8), drawn after everything else for the same reason. A copy
-    # that appears twice (the same object) gets one name.
-    named = {}
-    for c in cands:
-        if c.source is S.SERVER_MARKERS_IMPORTED and id(c) not in named:
-            named[id(c)] = replace(c, copied_from=rng.choice(("", "introdb", "skipdb", "aniskip")))
-    cands = [named.get(id(c), c) for c in cands]
-    # A tenth of the files have their intros moved into the first seconds of the file, where an online one shorter than
-    # 20 s is a logo and is left out; drawn last for the same reason.
-    if rng.random() < 0.1:
-        moved = {}
-        for c in cands:
-            if c.type is T.INTRO and id(c) not in moved:
-                start = rng.choice((0, 1_999, 2_000))
-                moved[id(c)] = replace(
-                    c, start_ms=start, end_ms=start + rng.choice((7_000, 15_000, 19_999, 20_000, 22_000))
-                )
-        cands = [moved.get(id(c), c) for c in cands]
-    cands, x, locked = _draws_for_the_newer_rules(
-        *_draws_for_rules_2_3_6_14(cands, x, locked, start_anchor, end_anchor)
-    )
+    for shape, share in _SHAPES:
+        if rng.random() < share and (shaped := shape(rng, cands, x, locked)) is not None:
+            cands, x, locked = shaped
+            if drawn is not None:
+                drawn[shape] += 1
+    # Credit text only ever answers credits.
+    cands = [c for c in cands if c.source is not S.CREDITS_TEXT or c.type is T.CREDITS]
     return [_without_words(c) for c in cands], x, locked
 
 
-def _drawn_from(*drawn):
-    """The seed of a file's own draws. Without the fields added since that these files don't set, so a new one leaves
-    every seed's files as they were."""
-    return repr(drawn).replace(", shows_name=None", "")
-
-
 def _without_words(c):
-    """Credit text as today's reader answers: no words. A credit text answer carrying words is a credits section
-    (``test_decide_sections.py``), and the draws name a server in every origin. Applied after the draws, which seed
-    from the candidates as drawn."""
+    """Credit text as a reader that proved no words answers. A credit text answer carrying words is a credits section
+    (``test_decide_sections.py``), and the draws name a server in every origin."""
     if c.source is S.CREDITS_TEXT and not c.origin.startswith("the frames "):
         return replace(c, origin="")
     return c
-
-
-def _draws_for_the_newer_rules(cands, x, locked):
-    """The shapes the newer rules need, from a generator seeded by the file itself, as the other draws are.
-
-    A fifth of the files with a credits chapter get credit text read with it as the hint, on both sides of the 10 s
-    agreement tolerance, sometimes read with another chapter's start, sometimes beside another source agreeing with the
-    chapter (rule 3's move). A fifth of the files with an intro chapter get an online intro ending inside it, 5-5.001 s
-    or more before its end, and half of those season audio agreeing with that answer or with the chapter (rule 3's
-    season audio check).
-    """
-    rng = random.Random(_drawn_from("newer-rules", cands, x.duration_ms, x.publish_when, x.source_order))
-    credits_chapters = [c for c in cands if c.type is T.CREDITS and c.source is S.CHAPTERS]
-    if credits_chapters and rng.random() < 0.2:
-        chosen = max(credits_chapters, key=lambda c: c.start_ms)
-        hint_ms = chosen.start_ms if rng.random() < 0.8 else chosen.start_ms + 5_000
-        offset = rng.choice((-60_000, -10_001, -10_000, 10_000, 10_001, 30_000))
-        cands = [c for c in cands if c.source is not S.CREDITS_TEXT or c.type is not T.CREDITS]
-        verdict = rng.choice(("move", "move", "keep"))
-        cands.append(Candidate(T.CREDITS, chosen.start_ms + offset, None, S.CREDITS_TEXT, 1.0,
-                               f"the frames {verdict} the credits chapter at {hint_ms} ms"))  # fmt: skip
-        if rng.random() < 0.3:
-            cands.append(Candidate(T.CREDITS, chosen.start_ms + 2_000, None, rng.choice((S.SKIPDB, S.SERVER_MARKERS)),
-                                   origin="server-1"))  # fmt: skip
-    intro_chapters = [c for c in cands if c.type is T.INTRO and c.source is S.CHAPTERS and c.end_ms is not None]
-    if intro_chapters and rng.random() < 0.3:
-        chosen = min(intro_chapters, key=lambda c: c.start_ms)
-        # The online answer ends 5-5.001 s before the chapter or half-way through it.
-        end = chosen.end_ms - rng.choice((5_000, 5_001, max(5_001, (chosen.end_ms - chosen.start_ms) // 2)))
-        crowd = rng.choice((S.INTRODB, S.SKIPDB, S.SERVER_MARKERS_IMPORTED))
-        cands.append(Candidate(T.INTRO, chosen.start_ms, end, crowd, 1.0, "jellyfin-1"))
-        if rng.random() < 0.6:
-            cands = [c for c in cands if c.source not in _REF_AUDIO]
-            audio_end = rng.choice((end + 2_000, end - 1_000, chosen.end_ms - 1_000))
-            cands.append(Candidate(T.INTRO, chosen.start_ms + 1_000, audio_end, S.SEASON_AUDIO, 1.0, "4/5"))
-    # A tenth of the files get season audio one other episode supports, starting 15-15.001 s or more after an online
-    # intro that agrees on the end (rule 4: a partial match doesn't set the start).
-    online = [c for c in cands if c.type is T.INTRO and c.source in (S.INTRODB, S.SKIPDB) and c.end_ms is not None]
-    if online and rng.random() < 0.1:
-        o = rng.choice(online)
-        shift = rng.choice((15_000, 15_001, 40_000))
-        cands = [c for c in cands if not (c.type is T.INTRO and c.source in _REF_AUDIO)]
-        cands.append(Candidate(T.INTRO, o.start_ms + shift, o.end_ms + rng.choice((-1_000, 2_000)), S.SEASON_AUDIO,
-                               1.0, rng.choice(("1/1", "1/2", "2/2"))))  # fmt: skip
-    return cands, x, locked
-
-
-def _draws_for_rules_2_3_6_14(cands, x, locked, start_anchor, end_anchor):
-    """The shapes rules 2, 3, 6 and 14 need, from a generator seeded by the file itself, so the
-    shared stream -- and every file the seeds drew before -- stays as it was.
-
-    A fifth of the files have credits and previews ending just past the file, on both sides of the 5 s an online answer
-    may overshoot by (rule 2); a fifth get an IntroDB/TheIntroDB intro of a season audio answer's length (or 5-5.001 s
-    off it) shifted 10-80 s (rule 14).
-    """
-    # Not the frozenset of enabled types: its order follows string hashing, which changes from run to run.
-    rng = random.Random(_drawn_from(cands, x.duration_ms, x.publish_when, x.source_order))
-    duration = x.duration_ms
-    if rng.random() < 0.2:
-        ended = {}
-        for c in cands:
-            if c.type in (T.CREDITS, T.PREVIEW) and id(c) not in ended and rng.random() < 0.5:
-                ended[id(c)] = replace(c, end_ms=duration + rng.choice((2_001, 4_999, 5_000, 5_001)))
-        cands = [ended.get(id(c), c) for c in cands]
-    audio = [c for c in cands if c.type is T.INTRO and c.source is S.SEASON_AUDIO and c.end_ms is not None]
-    if audio and rng.random() < 0.2:
-        a = rng.choice(audio)
-        shift = rng.choice((-80_000, -40_000, -15_001, -15_000, -10_000, 15_001, 40_000))
-        length = a.end_ms - a.start_ms + rng.choice((-5_001, -5_000, 0, 3_000, 5_000, 5_001))
-        start = max(0, a.start_ms + shift)
-        crowd = rng.choice((S.INTRODB, S.THEINTRODB))
-        cands.append(Candidate(T.INTRO, start, start + length, crowd, rng.choice((0.9, 1.0))))
-    # And a twentieth have their credits replaced by a credits chapter SkipDB contradicts (Somebody Somewhere S03), with
-    # credit text agreeing with SkipDB, with the chapter, or not yet answered, and sometimes a server's marker (rule 3).
-    if rng.random() < 0.05:
-        early = end_anchor - rng.choice((15_000, 60_000))
-        scene = [Candidate(T.CREDITS, end_anchor, None, S.CHAPTERS), Candidate(T.CREDITS, early, duration, S.SKIPDB)]
-        text_at = rng.choice((None, early + 2_000, end_anchor + 1_000))
-        if text_at is not None:
-            scene.append(Candidate(T.CREDITS, text_at, None, S.CREDITS_TEXT))
-        if rng.random() < 0.3:
-            scene.append(Candidate(T.CREDITS, rng.choice((early + 3_000, end_anchor)), None, S.SERVER_MARKERS,
-                                   origin="server-1"))  # fmt: skip
-        cands = [c for c in cands if c.type is not T.CREDITS] + scene
-    # SkipDB no longer decides alone, so one source's own answers leaving too short a skip once composed (rule 6) come
-    # up less: a thirtieth of the files get two season audio intros agreeing on the end, one starting 2 s before it.
-    if rng.random() < 0.03:
-        end = start_anchor + 30_000
-        pair = [Candidate(T.INTRO, start_anchor, end, S.SEASON_AUDIO, 1.0, "3/5"),
-                Candidate(T.INTRO, end - 2_000, end + 1_000, S.SEASON_AUDIO, 1.0, "2/5")]  # fmt: skip
-        cands = [c for c in cands if c.type is not T.INTRO] + pair
-    # Only credit text wins a conflict between agreeing clusters: a fortieth of the files have their credits
-    # replaced by two clusters that conflict, credit text in one of them (in both, a fifth of the time).
-    if rng.random() < 0.025:
-        near, far = end_anchor, end_anchor + rng.choice((-30_000, 30_000))
-        scene = [Candidate(T.CREDITS, near, None, S.CREDITS_TEXT), Candidate(T.CREDITS, near + 1_000, None, S.SKIPDB),
-                 Candidate(T.CREDITS, far, None, S.THEINTRODB),
-                 Candidate(T.CREDITS, far + 2_000, None, S.SERVER_MARKERS, origin="server-1")]  # fmt: skip
-        if rng.random() < 0.2:
-            scene.append(Candidate(T.CREDITS, far + 1_000, None, S.CREDITS_TEXT))
-        cands = [c for c in cands if c.type is not T.CREDITS] + scene
-    return cands, x, locked
 
 
 # One seed of dense random files reaches every reason (the reference test asserts it); more seeds repeat the branches.
@@ -3589,17 +3618,21 @@ class TestMatchesReference:
     @pytest.mark.parametrize("seed", [20260913])
     def test_decide_matches_reference_and_ignores_input_order(self, seed):
         rng = random.Random(seed)
+        # A generator of its own, so shuffling doesn't change which files the seed draws.
+        shuffler = random.Random(seed)
         seen = set()
+        drawn = collections.Counter()
         for _ in range(FILES):
-            cands, x, locked = _random_file(rng)
+            cands, x, locked = _random_file(rng, drawn)
             got = decide(cands, x, locked)
             assert got == _ref_decide(cands, x, locked), (cands, x, locked)
             shuffled = cands[:]
-            rng.shuffle(shuffled)
+            shuffler.shuffle(shuffled)
             assert decide(shuffled, x, locked) == got, (cands, shuffled, x, locked)
             seen.update(_reason_kind(dec.reason) for dec in got.values())
         # A generator that stopped reaching a rule would make this test pass vacuously.
         assert seen == set(_EVERY_REASON)
+        assert all(drawn[shape] for shape, _share in _SHAPES), drawn
 
     def test_short_openings_match_the_reference(self):
         """Files whose intros sit at the very start, 9-25 s long, beside a few longer ones, a chapter or a recap."""
@@ -3685,8 +3718,8 @@ class TestThePartBothHave:
     )
     def test_it_counts(self, other, audio, listed, both):
         d = self._decide(intro(S.SEASON_AUDIO, *audio), intro(other, *listed))
-        assert d.markers == (Marker(T.INTRO, *both, d.markers[0].decided_by),)
-        assert set(d.markers[0].decided_by) == {"season_audio", other.value}
+        assert d.markers == (Marker(T.INTRO, *both, the_marker(d).decided_by),)
+        assert set(the_marker(d).decided_by) == {"season_audio", other.value}
         assert d.reason.startswith(f"{SHARED_PART_REASON}: ")
 
     @pytest.mark.parametrize(
@@ -3712,11 +3745,11 @@ class TestThePartBothHave:
         d = self._decide(audio, intro(S.THEINTRODB, 14_000, 14_000 + listed_ms))
         assert [(m.start_ms, m.end_ms) for m in d.markers] == ([(14_000, 14_000 + listed_ms)] if decided else [])
 
-    def test_a_servers_own_marker_is_left_as_it_is(self):
+    def test_a_servers_own_intro_elsewhere_blocks_the_part_season_audio_shares(self):
         d = self._decide(intro(S.SEASON_AUDIO, 0, 44_000), intro(S.SERVER_MARKERS, 1_000, 60_000, "plex"))
         assert (d.status, d.reason) == (DecisionStatus.NO_EVIDENCE, "sources disagree: season_audio, server_markers")
 
-    def test_a_servers_own_marker_stays_as_it_is(self):
+    def test_a_servers_own_intro_blocks_the_part_two_other_sources_share(self):
         plex = intro(S.SERVER_MARKERS, 1_000, 60_000, "plex")
         d = self._decide(intro(S.SEASON_AUDIO, 0, 44_500), intro(S.INTRODB, 0, 32_000), plex)
         assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
@@ -3724,8 +3757,8 @@ class TestThePartBothHave:
     def test_the_source_that_shares_the_most_is_taken(self):
         audio, apart = intro(S.SEASON_AUDIO, 0, 114_000), intro(S.THEINTRODB, 183_000, 293_000)
         d = self._decide(audio, intro(S.INTRODB, 0, 124_000), apart)
-        assert d.markers == (Marker(T.INTRO, 0, 114_000, d.markers[0].decided_by),)
-        assert set(d.markers[0].decided_by) == {"season_audio", "introdb"}
+        assert d.markers == (Marker(T.INTRO, 0, 114_000, the_marker(d).decided_by),)
+        assert set(the_marker(d).decided_by) == {"season_audio", "introdb"}
 
     @pytest.mark.parametrize("sources", [(S.INTRODB, S.SKIPDB), (S.SEASON_AUDIO_PREVIOUS, S.INTRODB)])
     def test_only_this_seasons_audio_settles_it(self, sources):
@@ -3779,8 +3812,6 @@ class TestProperties:
     def test_season_audio_decides_alone_only_an_intro_and_never_with_markers_on_servers(self, seed):
         # This season's audio decides an intro alone; the previous season's hint and markers already on a server still
         # never decide on their own, and season audio and a server's own still never agree on their own.
-        # Season audio also decides an intro at "medium" where another source disagrees or the other
-        # edge fails sanity; the reason then says so after "single source (season_audio)".
         only_agree = {*_REF_AUDIO, *_REF_SERVER}
         alone = 0
         for cands, x, locked in self._files(seed):
@@ -3860,22 +3891,63 @@ class TestProperties:
                 if mtype is T.INTRO and _ref_short_opening(cands, x) is not None:
                     continue  # a short opening is tried last, so what Medium alone decides comes before it
                 if high[mtype].status is DecisionStatus.DECIDED:
-                    # Only a decision Medium adds of the other type in the pair can take it back (rules 9-10).
+                    # Only an intro or recap decision Medium adds can take the other of the two back (rule 9): both are
+                    # left out as overlapping, or the other's settled contradiction isn't applied over it.
                     assert medium[mtype].status is DecisionStatus.NO_EVIDENCE, (cands, x)
-                    assert medium[mtype].reason in ("intro and recap overlap", "preview overlaps credits")
+                    other = T.RECAP if mtype is T.INTRO else T.INTRO
+                    assert medium[mtype].reason == "intro and recap overlap" or (
+                        mtype in _REF_START_TYPES and medium[other] != high[other] and _unlocked_decided(medium[other])
+                    ), (cands, x)
                 elif medium[mtype].status is DecisionStatus.DECIDED:
                     assert medium[mtype].reason.startswith(
                         ("single source (", SHARED_PART_REASON, LATEST_START_REASON)
                     ), (cands, x)
 
     @pytest.mark.parametrize("seed", SEEDS)
-    def test_every_decided_marker_passes_the_sanity_checks(self, seed):
+    def test_every_decided_span_passes_the_sanity_and_span_checks(self, seed):
         for cands, x, locked in self._files(seed):
             for mtype, decision in decide(cands, x, locked).items():
-                if _unlocked_decided(decision):
-                    marker = next(iter(decision.markers), None)
+                if not _unlocked_decided(decision):
+                    continue
+                assert spans_problem(mtype, decision.markers) is None, (cands, x, decision)
+                for marker in decision.markers:
                     probe = Candidate(mtype, marker.start_ms, marker.end_ms, S.CHAPTERS)
                     assert sanity_problem(probe, x) is None, (cands, x, decision)
+
+    @pytest.mark.parametrize("seed", SEEDS)
+    def test_input_order_never_matters(self, seed):
+        shuffler = random.Random(seed)
+        for cands, x, locked in self._files(seed):
+            shuffled = cands[:]
+            shuffler.shuffle(shuffled)
+            assert decide(shuffled, x, locked) == decide(cands, x, locked), (cands, shuffled, x, locked)
+
+    @pytest.mark.parametrize("seed", SEEDS)
+    def test_a_lock_of_the_right_type_always_wins(self, seed):
+        won = 0
+        for cands, x, locked in self._files(seed):
+            got = decide(cands, x, locked)
+            for mtype, lock in locked.items():
+                if any(m.type is not mtype for m in lock):
+                    continue
+                assert got[mtype].markers == tuple(replace(m, locked=True) for m in lock), (cands, x, locked)
+                won += 1
+        assert won
+
+    @pytest.mark.parametrize("seed", SEEDS)
+    def test_one_group_that_does_not_read_the_file_never_decides_alone(self, seed):
+        never_alone = {S.INTRODB, S.THEINTRODB, S.SKIPDB, S.SEASON_AUDIO_PREVIOUS, *_REF_SERVER}
+        checked = 0
+        for cands, x, locked in self._files(seed):
+            for mtype, decision in decide(cands, x, locked).items():
+                if not _unlocked_decided(decision):
+                    continue
+                sources = {S(name) for name in decision.markers[0].decided_by}
+                if sources <= never_alone:
+                    groups = {_ref_group(c) for c in cands if c.type is mtype and c.source in sources}
+                    assert len(groups) > 1, (cands, x, decision)
+                    checked += 1
+        assert checked
 
 
 class TestSeasonAudioSources:
@@ -3888,76 +3960,38 @@ class TestSeasonAudioSources:
     def _ctx(self, publish_when):
         return DecisionContext(self.DUR, False, publish_when, frozenset({MarkerType.INTRO}), self.ORDER)
 
-    def test_season_audio_alone_decides_an_intro(self):
-        # "If it doesn't exist online then use the GPU/CPU check".
-        c = [Candidate(MarkerType.INTRO, 126_000, 157_000, S.SEASON_AUDIO, 1.0, "10/10")]
-        d = decide(c, self._ctx("medium"), {})[MarkerType.INTRO]
-        assert (d.status, d.reason) == (DecisionStatus.DECIDED, "single source (season_audio)")
-        assert (next(iter(d.markers), None), d.proposed) == (
-            Marker(MarkerType.INTRO, 126_000, 157_000, ("season_audio",)),
-            None,
-        )
-
-    @pytest.mark.parametrize(
-        ("publish_when", "source", "why"),
-        [
-            ("medium", S.SEASON_AUDIO_PREVIOUS, "the previous season's audio found the intro; matching audio needs"),
-            ("high", S.SEASON_AUDIO_PREVIOUS, "the previous season's audio found the intro; matching audio needs"),
-            ("high", S.SEASON_AUDIO, 'season audio found the intro; at "high" a second source must agree'),
-        ],
-        ids=["hint-medium", "hint-high", "audio-high"],
-    )
-    def test_the_hint_alone_never_decides_nor_season_audio_at_high(self, publish_when, source, why):
-        c = [Candidate(MarkerType.INTRO, 126_000, 157_000, source, 1.0, "4/4")]
-        d = decide(c, self._ctx(publish_when), {})[MarkerType.INTRO]
-        assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
-        assert d.reason.startswith(f"only {why}"), d.reason
-        assert d.proposed == Marker(MarkerType.INTRO, 126_000, 157_000, (source.value,))
-
     @pytest.mark.parametrize("mtype", [MarkerType.CREDITS, MarkerType.RECAP, MarkerType.PREVIEW])
     def test_season_audio_alone_decides_nothing_but_an_intro(self, mtype):
+        # A guard: season audio only answers intros, so this input cannot come from a file.
         start, end = (20_000, 60_000) if mtype is MarkerType.RECAP else (1_290_000, 1_310_000)
         c = [Candidate(mtype, start, end, S.SEASON_AUDIO, 1.0, "10/10")]
         ctx = DecisionContext(self.DUR, False, "medium", frozenset({mtype}), self.ORDER)
         d = decide(c, ctx, {})[mtype]
-        assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
+        assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
         assert d.proposed == Marker(mtype, start, end, ("season_audio",))
         assert d.reason == f"only season audio found the {mtype.value}; matching audio needs another source to agree"
 
-    def test_season_audio_disagreeing_with_an_online_answer_decides_nothing(self):
+    def test_season_audio_and_an_online_intro_that_dont_overlap_decide_nothing(self):
         # Measured: where season audio and an online intro disagreed, both were wrong 6 times in 10.
         c = [
             Candidate(MarkerType.INTRO, 126_000, 157_000, S.SEASON_AUDIO, 1.0, "10/10"),
             Candidate(MarkerType.INTRO, 20_000, 60_000, S.INTRODB),
         ]
         d = decide(c, self._ctx("medium"), {})[MarkerType.INTRO]
-        assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
+        assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
         assert d.proposed == Marker(MarkerType.INTRO, 20_000, 60_000, ("introdb",))
         assert d.reason == "sources disagree: introdb/theintrodb, season_audio"
 
-    @pytest.mark.parametrize(
-        ("publish_when", "reason"), [("high", "only "), ("medium", "single source (season_audio)")]
-    )
-    def test_hint_and_same_season_audio_are_one_source(self, publish_when, reason):
-        # One source: at "high" it needs a second one; at "medium" this season's audio decides as if alone.
-        c = [
-            Candidate(MarkerType.INTRO, 126_000, 157_000, Source.SEASON_AUDIO_PREVIOUS, 1.0, "4/4"),
-            Candidate(MarkerType.INTRO, 126_500, 157_500, Source.SEASON_AUDIO, 1.0, "1/1"),
-        ]
-        d = decide(c, self._ctx(publish_when), {})[MarkerType.INTRO]
-        assert d.reason.startswith(reason), d.reason
-        assert "sources agree" not in d.reason
-
-    def test_hint_confirmed_by_an_independent_source_decides_at_high(self):
+    def test_hint_confirmed_by_an_independent_source_decides(self):
         c = [
             Candidate(MarkerType.INTRO, 126_000, 157_000, Source.SEASON_AUDIO_PREVIOUS, 1.0, "4/4"),
             Candidate(MarkerType.INTRO, 127_000, 158_800, Source.SKIPDB, 0.9),
         ]
-        d = decide(c, self._ctx("high"), {})[MarkerType.INTRO]
+        d = decide(c, self._ctx("medium"), {})[MarkerType.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert d.markers[0].decided_by == ("skipdb", "season_audio_previous")
+        assert the_marker(d).decided_by == ("skipdb", "season_audio_previous")
         # The agreed end comes from the first agreeing source in the user's order (SkipDB), the start is the later one.
-        assert (d.markers[0].start_ms, d.markers[0].end_ms) == (127_000, 158_800)
+        assert (the_marker(d).start_ms, the_marker(d).end_ms) == (127_000, 158_800)
 
     @pytest.mark.parametrize("server", [S.SERVER_MARKERS, S.SERVER_MARKERS_IMPORTED])
     @pytest.mark.parametrize("reverse", [False, True])
@@ -3970,36 +4004,7 @@ class TestSeasonAudioSources:
         ]
         d = decide(c[::-1] if reverse else c, self._ctx("medium"), {})[MarkerType.INTRO]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "single source (season_audio)")
-        assert next(iter(d.markers), None) == Marker(MarkerType.INTRO, 126_000, 157_000, ("season_audio",))
-
-    def test_the_single_source_rule_lets_only_markers_on_servers_stand_beside_it(self):
-        # decide() takes an agreeing IntroDB to the agreement rule first; the single-source rule must not count it.
-        from media_preview_generator.markers.decide import _decide_from_single_source
-
-        c = [
-            Candidate(MarkerType.INTRO, 126_000, 157_000, S.SEASON_AUDIO, 1.0, "9/9"),
-            Candidate(MarkerType.INTRO, 125_000, 158_000, S.INTRODB),
-        ]
-        d = _decide_from_single_source(MarkerType.INTRO, c, self._ctx("medium"))
-        # Season audio decides with its own edges, not as "single source (season_audio)" beside an agreeing server.
-        assert (d.status, next(iter(d.markers), None)) == (
-            DecisionStatus.DECIDED,
-            Marker(MarkerType.INTRO, 126_000, 157_000, ("season_audio",)),
-        )
-        assert d.reason == (
-            "single source (season_audio); only IntroDB and season audio have the intro; an online answer needs a "
-            "check against the file"
-        )
-
-    def test_season_audio_disagreeing_with_a_server_marker_decides_nothing(self):
-        c = [
-            Candidate(MarkerType.INTRO, 126_000, 157_000, S.SEASON_AUDIO, 1.0, "9/9"),
-            Candidate(MarkerType.INTRO, 146_000, 190_000, S.SERVER_MARKERS, 1.0, "plex-1"),
-        ]
-        d = decide(c, self._ctx("medium"), {})[MarkerType.INTRO]
-        assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
-        assert d.proposed == Marker(MarkerType.INTRO, 126_000, 157_000, ("season_audio",))
-        assert d.reason == "sources disagree: season_audio, server_markers"
+        assert the_marker(d) == Marker(MarkerType.INTRO, 126_000, 157_000, ("season_audio",))
 
     @pytest.mark.parametrize(
         ("publish_when", "audio", "server"),
@@ -4019,38 +4024,21 @@ class TestSeasonAudioSources:
             Candidate(MarkerType.INTRO, 125_000, 158_000, server, 1.0, "plex-1"),
         ]
         d = decide(c, self._ctx(publish_when), {})[MarkerType.INTRO]
-        assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
+        assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
         assert d.proposed == Marker(MarkerType.INTRO, 126_000, 157_000, (audio.value,))
         # Said plainly: "only season audio found the intro" would be wrong, a server's marker agrees.
         assert d.reason == (
             "Season audio and a server's own marker agree, but both come from matching audio; needs another source"
         )
 
-    @pytest.mark.parametrize(
-        ("others", "status", "reason"),
-        [
-            # a server's marker that disagrees: an intro disagreement writes nothing
-            (
-                [(S.SERVER_MARKERS, 140_000)],
-                DecisionStatus.NO_EVIDENCE,
-                "sources disagree: season_audio, server_markers",
-            ),
-            # the hint disagreeing with this season's audio: one source that contradicts itself
-            ([(S.SEASON_AUDIO_PREVIOUS, 140_000)], DecisionStatus.NO_EVIDENCE, "source disagrees with itself"),
-        ],
-        ids=["server-disagrees", "hint-disagrees"],
-    )
-    def test_other_audio_disagreements_keep_their_reasons(self, others, status, reason):
+    def test_a_hint_disagreeing_with_this_seasons_audio_is_one_source_contradicting_itself(self):
         c = [
             Candidate(MarkerType.INTRO, 126_000, 157_000, S.SEASON_AUDIO, 1.0, "9/9"),
-            *(Candidate(MarkerType.INTRO, start, start + 31_000, source, 1.0, "x") for source, start in others),
+            Candidate(MarkerType.INTRO, 140_000, 171_000, S.SEASON_AUDIO_PREVIOUS, 1.0, "x"),
         ]
         d = decide(c, self._ctx("medium"), {})[MarkerType.INTRO]
-        assert (d.status, d.reason) == (status, reason)
-        own = Marker(MarkerType.INTRO, 126_000, 157_000, ("season_audio",))
-        assert (next(iter(d.markers), None), d.proposed) == (
-            (own, None) if status is DecisionStatus.DECIDED else (None, own)
-        )
+        assert (d.status, d.markers, d.reason) == (DecisionStatus.NO_EVIDENCE, (), "source disagrees with itself")
+        assert d.proposed == Marker(MarkerType.INTRO, 126_000, 157_000, ("season_audio",))
 
     def test_season_audio_and_markers_on_servers_publish_once_an_outside_source_agrees(self):
         c = [
@@ -4058,31 +4046,21 @@ class TestSeasonAudioSources:
             Candidate(MarkerType.INTRO, 125_000, 158_000, Source.SERVER_MARKERS, 1.0, "plex-1"),
             Candidate(MarkerType.INTRO, 124_000, 156_000, Source.THEINTRODB),
         ]
-        d = decide(c, self._ctx("high"), {})[MarkerType.INTRO]
+        d = decide(c, self._ctx("medium"), {})[MarkerType.INTRO]
         assert d.status is DecisionStatus.DECIDED
         # Season audio reads this file, so its end is the agreed one, not TheIntroDB's (another release's times).
-        assert next(iter(d.markers), None) == Marker(
+        assert the_marker(d) == Marker(
             MarkerType.INTRO, 126_000, 157_000, ("theintrodb", "season_audio", "server_markers")
         )
 
-    @pytest.mark.parametrize("server", [S.SERVER_MARKERS, S.SERVER_MARKERS_IMPORTED])
-    def test_theintrodb_and_markers_on_servers_are_unchanged(self, server):
-        c = [
-            Candidate(MarkerType.INTRO, 124_000, 156_000, Source.THEINTRODB),
-            Candidate(MarkerType.INTRO, 125_000, 158_000, server, 1.0, "plex-1"),
-        ]
-        d = decide(c, self._ctx("high"), {})[MarkerType.INTRO]
-        expected = DecisionStatus.NO_EVIDENCE if server is S.SERVER_MARKERS_IMPORTED else DecisionStatus.DECIDED
-        assert d.status is expected  # an importer plugin's copy is TheIntroDB's own data (rule 8)
-
-    def test_same_season_audio_confirmed_by_an_agreement_only_source_decides_at_high(self):
+    def test_same_season_audio_confirmed_by_an_agreement_only_source_decides(self):
         c = [
             Candidate(MarkerType.INTRO, 126_000, 157_000, Source.SEASON_AUDIO, 1.0, "7/9"),
             Candidate(MarkerType.INTRO, 125_000, 160_000, Source.INTRODB),
         ]
-        d = decide(c, self._ctx("high"), {})[MarkerType.INTRO]
+        d = decide(c, self._ctx("medium"), {})[MarkerType.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             126_000,
             157_000,  # season audio's end: IntroDB's times are another release's
             ("introdb", "season_audio"),
@@ -4134,10 +4112,8 @@ class TestSeasonIntroChapterLimit:
     def test_flagged_cells_decide_nothing_alone(self, length, others, publish_when):
         chapter = intro(S.CHAPTERS, 30_000, 30_000 + length, "Intro")
         limit = intro_chapter_limit_ms(others)
-        d = decide(
-            [chapter], ctx(publish_when, types=(T.INTRO,)) if limit is None else _limited(publish_when, limit), {}
-        )
-        assert (d[T.INTRO].status, next(iter(d[T.INTRO].markers), None), d[T.INTRO].reason) == (
+        d = decide([chapter], _limited(publish_when, limit), {})
+        assert (d[T.INTRO].status, the_marker(d[T.INTRO]), d[T.INTRO].reason) == (
             DecisionStatus.NO_EVIDENCE,
             None,
             self.REASON,
@@ -4145,14 +4121,14 @@ class TestSeasonIntroChapterLimit:
         assert d[T.INTRO].proposed == Marker(T.INTRO, 30_000, 30_000 + length, ("chapters",))
 
     def test_a_chapter_exactly_at_the_limit_is_not_flagged(self):
-        d = decide([intro(S.CHAPTERS, 30_000, 74_000)], _limited("high", 44_000), {})[T.INTRO]
+        d = decide([intro(S.CHAPTERS, 30_000, 74_000)], _limited("medium", 44_000), {})[T.INTRO]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "chapters")
-        d = decide([intro(S.CHAPTERS, 30_000, 74_001)], _limited("high", 44_000), {})[T.INTRO]
-        assert (d.status, next(iter(d.markers), None), d.reason) == (DecisionStatus.NO_EVIDENCE, None, self.REASON)
+        d = decide([intro(S.CHAPTERS, 30_000, 74_001)], _limited("medium", 44_000), {})[T.INTRO]
+        assert (d.status, the_marker(d), d.reason) == (DecisionStatus.NO_EVIDENCE, None, self.REASON)
 
     def test_no_limit_means_no_check(self):
         d = decide([intro(S.CHAPTERS, 30_000, 118_000)], ctx(types=(T.INTRO,)), {})[T.INTRO]
-        assert (d.status, next(iter(d.markers), None)) == (
+        assert (d.status, the_marker(d)) == (
             DecisionStatus.DECIDED,
             Marker(T.INTRO, 30_000, 118_000, ("chapters",)),
         )
@@ -4179,7 +4155,7 @@ class TestSeasonIntroChapterLimit:
         cands = [intro(S.CHAPTERS, 30_000, 118_000, "Intro"), *(other if isinstance(other, list) else [other])]
         for order in (cands, cands[::-1]):
             d = decide(order, _limited(publish_when, 44_000), {})[T.INTRO]
-            assert (d.status, next(iter(d.markers), None), d.reason) == (DecisionStatus.DECIDED, expected, "chapters")
+            assert (d.status, the_marker(d), d.reason) == (DecisionStatus.DECIDED, expected, "chapters")
 
     @pytest.mark.parametrize(
         "servers",
@@ -4196,30 +4172,30 @@ class TestSeasonIntroChapterLimit:
     def test_a_flagged_chapter_confirmed_only_by_markers_on_servers_decides_nothing(self, servers):
         # Rule 7: a chapter that markers already on servers alone confirm still counts as chapters alone.
         d = decide([intro(S.CHAPTERS, 30_000, 118_000, "Intro"), *servers], _limited("medium", 44_000), {})[T.INTRO]
-        assert (d.status, next(iter(d.markers), None), d.reason) == (DecisionStatus.NO_EVIDENCE, None, self.REASON)
+        assert (d.status, the_marker(d), d.reason) == (DecisionStatus.NO_EVIDENCE, None, self.REASON)
         assert d.proposed == Marker(T.INTRO, 30_000, 118_000, ("chapters",))
 
     def test_a_flagged_chapter_with_a_source_that_disagrees_decides_nothing(self):
         cands = [intro(S.CHAPTERS, 30_000, 118_000, "Intro"), intro(S.SKIPDB, 90_000, 124_000)]
         d = decide(cands, _limited("medium", 44_000), {})[T.INTRO]
-        assert (d.status, next(iter(d.markers), None), d.reason) == (DecisionStatus.NO_EVIDENCE, None, self.REASON)
+        assert (d.status, the_marker(d), d.reason) == (DecisionStatus.NO_EVIDENCE, None, self.REASON)
         assert d.proposed == Marker(T.INTRO, 30_000, 118_000, ("chapters",))
 
     def test_a_flagged_chapter_backed_by_a_start_that_leaves_too_little_keeps_its_own_edges(self):
         # SkipDB confirms the end, but its start (116 s) would leave 2 s: the chapter stands as it is, uncredited.
         cands = [intro(S.CHAPTERS, 30_000, 118_000, "Intro"), intro(S.SKIPDB, 116_000, 120_000)]
-        d = decide(cands, _limited("high", 44_000), {})[T.INTRO]
+        d = decide(cands, _limited("medium", 44_000), {})[T.INTRO]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "chapters")
-        assert (next(iter(d.markers), None), d.proposed) == (Marker(T.INTRO, 30_000, 118_000, ("chapters",)), None)
+        assert (the_marker(d), d.proposed) == (Marker(T.INTRO, 30_000, 118_000, ("chapters",)), None)
 
     def test_only_intro_chapters_are_checked(self):
         recap = Candidate(T.RECAP, 0, 100_000, S.CHAPTERS, origin="Recap")
-        out = decide([recap], DecisionContext(DUR, False, "high", frozenset({T.RECAP}), ORDER, 20_000), {})
+        out = decide([recap], DecisionContext(DUR, False, "medium", frozenset({T.RECAP}), ORDER, 20_000), {})
         assert (out[T.RECAP].status, out[T.RECAP].reason) == (DecisionStatus.DECIDED, "chapters")
 
     def test_a_lock_still_wins(self):
         lock = Marker(T.INTRO, 30_000, 118_000, ("user",))
-        d = decide([intro(S.CHAPTERS, 30_000, 118_000)], _limited("high", 44_000), {T.INTRO: (lock,)})[T.INTRO]
+        d = decide([intro(S.CHAPTERS, 30_000, 118_000)], _limited("medium", 44_000), {T.INTRO: (lock,)})[T.INTRO]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "locked by user")
 
 
@@ -4296,8 +4272,8 @@ class TestImportedCopiesJoinTheDatabaseTheyImport:
             got = (
                 d.status,
                 *(
-                    (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by)
-                    if next(iter(d.markers), None)
+                    (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by)
+                    if the_marker(d)
                     else (None,) * 3
                 ),
             )
@@ -4336,8 +4312,8 @@ class TestImportedCopiesJoinTheDatabaseTheyImport:
             got = (
                 d.status,
                 *(
-                    (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by)
-                    if next(iter(d.markers), None)
+                    (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by)
+                    if the_marker(d)
                     else (None,) * 3
                 ),
             )
@@ -4345,9 +4321,9 @@ class TestImportedCopiesJoinTheDatabaseTheyImport:
 
     def test_copied_from_means_nothing_on_a_servers_own_markers(self):
         own = Candidate(T.INTRO, 128_000, 160_000, S.SERVER_MARKERS, origin="plex-1", copied_from="skipdb")
-        d = decide([intro(S.SKIPDB, 127_000, 157_000), own], ctx("high", types=(T.INTRO,)), {})[T.INTRO]
-        assert (d.status, d.markers[0].start_ms, d.markers[0].end_ms) == (DecisionStatus.DECIDED, 128_000, 157_000)
-        assert d.markers[0].decided_by == ("skipdb", "server_markers")
+        d = decide([intro(S.SKIPDB, 127_000, 157_000), own], ctx(types=(T.INTRO,)), {})[T.INTRO]
+        assert (d.status, the_marker(d).start_ms, the_marker(d).end_ms) == (DecisionStatus.DECIDED, 128_000, 157_000)
+        assert the_marker(d).decided_by == ("skipdb", "server_markers")
 
 
 # Every source alone and in every pair (an importer plugin's copy once per database it can name), for every marker type
@@ -4484,7 +4460,7 @@ def _expected_disagreeing(kinds, near, far, level):
         start, end = _own(chapter)
         if chapter.type is T.CREDITS and _plain_group(kinds[1] if chapter is near else kinds[0]) == "skipdb":
             # but SkipDB against a credits chapter nothing else agrees with has credit text read the file first
-            return DecisionStatus.NO_EVIDENCE, None, None, _REF_TEXT_WAITS
+            return DecisionStatus.NO_EVIDENCE, None, None, TEXT_CHECKS_CHAPTER_REASON
         # Rule 7: a server's own credits/preview starting inside the decided skip, more than 10 s from both ends,
         # moves the start to it.
         if other.source is S.SERVER_MARKERS and chapter.type in (T.CREDITS, T.PREVIEW):
@@ -4644,17 +4620,6 @@ class TestChosenWindowLetsCreditsStartBeforeTheLast25Percent:
         assert sanity_problem(candidate, ctx) == expected
 
 
-def _position_problem_as_written_before(mtype, start, ctx):
-    """The credits/preview position rules as ``sanity_problem`` spelled them out before ``earliest_credits_start_ms``."""
-    d = ctx.duration_ms
-    inside_chosen_window = mtype is T.CREDITS and d - start <= ctx.credits_window_ms and start * 2 >= d
-    if start * 100 < 75 * d and not inside_chosen_window:
-        return f"{mtype.value} starts before the last 25% of the file"
-    if mtype is T.CREDITS and ctx.is_movie and d - start > ctx.movie_credits_max_from_end_ms:
-        return f"movie credits start more than {ctx.movie_credits_max_from_end_ms // 1000} s before the end"
-    return None
-
-
 class TestEarliestCreditsStart:
     """The one earliest credits start both sides read: ``sanity_problem`` refuses exactly the starts before it, and the
     credit text detector never reads further back for one (``detector.find_credits``)."""
@@ -4666,19 +4631,6 @@ class TestEarliestCreditsStart:
     def _ctx(duration_ms, is_movie, window_ms, types=frozenset({T.CREDITS})):
         return DecisionContext(duration_ms, is_movie, "medium", types, (), movie_credits_max_from_end_ms=max(
             900_000, window_ms), credits_window_ms=window_ms)  # fmt: skip
-
-    @pytest.mark.parametrize("mtype", [T.CREDITS, T.PREVIEW])
-    def test_the_position_rules_refuse_what_they_refused_before(self, mtype):
-        rng = random.Random(20260923)
-        for duration_ms, is_movie, window_ms in itertools.product(self.DURATIONS, (False, True), self.WINDOWS):
-            ctx = self._ctx(duration_ms, is_movie, window_ms, frozenset({mtype}))
-            edges = (duration_ms // 2, -(-75 * duration_ms // 100), duration_ms - window_ms, duration_ms - 900_000)
-            starts = {edge + nudge for edge in edges for nudge in (-1, 0, 1)}
-            starts |= {rng.randrange(duration_ms - MIN_SEGMENT_MS) for _ in range(200)}
-            for start in sorted(s for s in starts if 0 <= s < duration_ms - MIN_SEGMENT_MS):
-                candidate = Candidate(mtype, start, None, S.CHAPTERS)
-                assert sanity_problem(candidate, ctx) == _position_problem_as_written_before(mtype, start, ctx), (
-                    duration_ms, is_movie, window_ms, start)  # fmt: skip
 
     def test_sanity_refuses_exactly_the_credits_starts_before_it(self):
         for duration_ms, is_movie, window_ms in itertools.product(self.DURATIONS, (False, True), self.WINDOWS):
@@ -4835,7 +4787,7 @@ class TestOnlineTimesFromAnotherSpeed:
         assert (start, end) == (310_729, 339_500)
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, f"sources agree: {online.value}, season_audio")
         # The scaled start is the later (shorter skip); the end is season audio's, which reads this file.
-        assert next(iter(d.markers), None) == Marker(MarkerType.INTRO, start, 338_000, (online.value, "season_audio"))
+        assert the_marker(d) == Marker(MarkerType.INTRO, start, 338_000, (online.value, "season_audio"))
 
     @pytest.mark.parametrize("frame_rate", [24000 / 1001, 24.0], ids=["23.976", "24"])
     def test_pal_times_on_a_film_rate_file_agree_once_scaled(self, frame_rate):
@@ -4846,36 +4798,34 @@ class TestOnlineTimesFromAnotherSpeed:
         assert (round(310_000 * scale), round(338_000 * scale)) == (323_240, 352_435)
         assert d.status is DecisionStatus.DECIDED
         # Season audio, which reads this file, sets the end; the start is the later one (IntroDB's, scaled).
-        assert next(iter(d.markers), None) == Marker(MarkerType.INTRO, 323_240, 352_000, ("introdb", "season_audio"))
+        assert the_marker(d) == Marker(MarkerType.INTRO, 323_240, 352_000, ("introdb", "season_audio"))
 
     @pytest.mark.parametrize("frame_rate", [24000 / 1001, 24.0, 25.0, None], ids=["23.976", "24", "25", "unknown"])
     def test_raw_times_that_agree_are_kept_even_where_the_scaled_ones_would_agree_too(self, frame_rate):
         # An early intro: 4.3 % of a 60 s end is 2.6 s, inside the 5 s tolerance either way. The raw reading agrees, so
-        # it is never scaled (scaled here it would end at 62.6 s on a film-rate file: later than any source said).
-        c = [Candidate(MarkerType.INTRO, 30_000, 60_000, S.INTRODB), self._audio(31_000, 61_500)]
+        # it is never scaled (scaled, the published start would be 33_367 or 30_689, not IntroDB's 32_000).
+        c = [Candidate(MarkerType.INTRO, 32_000, 60_000, S.INTRODB), self._audio(30_000, 61_500)]
         d = decide(c, self._ctx(frame_rate), {})[MarkerType.INTRO]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "sources agree: introdb, season_audio")
-        assert next(iter(d.markers), None) == Marker(
-            MarkerType.INTRO, 31_000, 61_500, ("introdb", "season_audio")
+        assert the_marker(d) == Marker(
+            MarkerType.INTRO, 32_000, 61_500, ("introdb", "season_audio")
         )  # season audio's end
-        assert c[0] in decide_module._on_file_clock(c, self._ctx(frame_rate))  # read as it is
 
     def test_raw_times_of_a_25_fps_show_timed_at_its_own_speed_are_kept(self):
         c = [self._audio(310_000, 338_000), Candidate(MarkerType.INTRO, 311_000, 339_000, S.INTRODB)]
         d = decide(c, self._ctx(25.0), {})[MarkerType.INTRO]
-        assert next(iter(d.markers), None) == Marker(MarkerType.INTRO, 311_000, 338_000, ("introdb", "season_audio"))
-        assert c[1] in decide_module._on_file_clock(c, self._ctx(25.0))  # read as it is, not scaled
+        assert the_marker(d) == Marker(MarkerType.INTRO, 311_000, 338_000, ("introdb", "season_audio"))
 
     @pytest.mark.parametrize("frame_rate", [None, 29.97, 30.0, 50.0], ids=["unknown-rate", "29.97", "30", "50"])
     def test_without_a_film_or_pal_rate_the_times_are_compared_as_they_are(self, frame_rate):
-        # Read as they are, IntroDB's times disagree with season audio; an intro disagreement writes nothing.
+        # Read as they are, IntroDB's times disagree with season audio and share only 14 s with it, under 20 s.
         c = [self._audio(310_000, 338_000), Candidate(MarkerType.INTRO, 324_000, 354_000, S.INTRODB)]
         d = decide(c, self._ctx(frame_rate), {})[MarkerType.INTRO]
         assert (d.status, d.reason) == (
             DecisionStatus.NO_EVIDENCE,
             "sources disagree: introdb/theintrodb, season_audio",
         )
-        assert (next(iter(d.markers), None), d.proposed) == (
+        assert (the_marker(d), d.proposed) == (
             None,
             Marker(MarkerType.INTRO, 324_000, 354_000, ("introdb",)),
         )
@@ -4888,7 +4838,7 @@ class TestOnlineTimesFromAnotherSpeed:
             DecisionStatus.NO_EVIDENCE,
             "sources disagree: introdb/theintrodb, season_audio",
         )
-        assert (next(iter(d.markers), None), d.proposed) == (
+        assert (the_marker(d), d.proposed) == (
             None,
             Marker(MarkerType.INTRO, 60_000, 90_000, ("introdb",)),
         )
@@ -4901,7 +4851,7 @@ class TestOnlineTimesFromAnotherSpeed:
              self._plex(322_622, 354_901)]  # fmt: skip
         d = decide(c, self._ctx(frame_rate), {})[MarkerType.INTRO]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "sources agree: introdb, server_markers")
-        assert next(iter(d.markers), None) == Marker(MarkerType.INTRO, 324_000, 354_000, ("introdb", "server_markers"))
+        assert the_marker(d) == Marker(MarkerType.INTRO, 324_000, 354_000, ("introdb", "server_markers"))
 
     @pytest.mark.parametrize("frame_rate", [25.0, 24000 / 1001, None], ids=["25", "23.976", "unknown"])
     def test_a_servers_marker_confirms_online_times_on_a_file_of_any_rate(self, frame_rate):
@@ -4909,7 +4859,7 @@ class TestOnlineTimesFromAnotherSpeed:
         c = [Candidate(MarkerType.INTRO, 324_000, 354_000, S.INTRODB), self._plex(322_622, 354_901)]
         d = decide(c, self._ctx(frame_rate), {})[MarkerType.INTRO]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "sources agree: introdb, server_markers")
-        assert next(iter(d.markers), None) == Marker(MarkerType.INTRO, 324_000, 354_000, ("introdb", "server_markers"))
+        assert the_marker(d) == Marker(MarkerType.INTRO, 324_000, 354_000, ("introdb", "server_markers"))
 
     def test_on_a_25_fps_file_a_servers_marker_the_files_own_check_agrees_with_still_counts(self):
         # A 25 fps show timed at its own speed: everything agrees, the server's marker shortens the skip as usual (its
@@ -4917,7 +4867,7 @@ class TestOnlineTimesFromAnotherSpeed:
         c = [Candidate(MarkerType.INTRO, 300_000, 330_000, S.INTRODB), self._audio(301_000, 331_000),
              self._plex(302_000, 329_500)]  # fmt: skip
         d = decide(c, self._ctx(25.0), {})[MarkerType.INTRO]
-        assert next(iter(d.markers), None) == Marker(
+        assert the_marker(d) == Marker(
             MarkerType.INTRO, 302_000, 331_000, ("introdb", "season_audio", "server_markers")
         )
 
@@ -4926,23 +4876,23 @@ class TestOnlineTimesFromAnotherSpeed:
         chapter = Candidate(MarkerType.INTRO, 310_000, 338_000, S.CHAPTERS, origin="Intro")
         c = [chapter, Candidate(MarkerType.INTRO, 324_000, 354_000, S.INTRODB), self._plex(322_622, 354_901)]
         d = decide(c, self._ctx(frame_rate), {})[MarkerType.INTRO]
-        assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
+        assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
         assert d.proposed == Marker(MarkerType.INTRO, 310_000, 338_000, ("chapters",))
         assert d.reason == "chapters contradicted by agreeing sources: introdb, server_markers"
 
     def test_a_lone_online_answer_still_needs_a_check_against_the_file(self):
         c = [Candidate(MarkerType.INTRO, 324_000, 354_000, S.INTRODB)]
         d = decide(c, self._ctx(25.0), {})[MarkerType.INTRO]
-        assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
+        assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
         assert d.proposed == Marker(MarkerType.INTRO, 324_000, 354_000, ("introdb",))
         assert d.reason == "only IntroDB has the intro; an online answer needs a check against the file"
 
     def test_skipdb_matches_the_files_own_duration_and_is_never_scaled(self):
-        # Never scaled, SkipDB disagrees with season audio: an intro disagreement writes nothing.
+        # Never scaled, SkipDB disagrees with season audio and shares only 14 s with it, under 20 s.
         c = [self._audio(310_000, 338_000), Candidate(MarkerType.INTRO, 324_000, 354_000, S.SKIPDB)]
         d = decide(c, self._ctx(25.0), {})[MarkerType.INTRO]
         assert (d.status, d.reason) == (DecisionStatus.NO_EVIDENCE, "sources disagree: season_audio, skipdb")
-        assert (next(iter(d.markers), None), d.proposed) == (
+        assert (the_marker(d), d.proposed) == (
             None,
             Marker(MarkerType.INTRO, 324_000, 354_000, ("skipdb",)),
         )
@@ -4957,14 +4907,14 @@ class TestOnlineTimesFromAnotherSpeed:
         own = Marker(MarkerType.INTRO, 310_000, 338_000, ("season_audio",))
         if agrees:
             # Scaled, the copy agrees; being a server's marker it only lets season audio decide as it would alone.
-            assert (d.status, next(iter(d.markers), None), d.reason) == (
+            assert (d.status, the_marker(d), d.reason) == (
                 DecisionStatus.DECIDED,
                 own,
                 "single source (season_audio)",
             )
         else:
-            # Not scaled, the copy disagrees: an intro disagreement writes nothing.
-            assert (d.status, next(iter(d.markers), None), d.proposed) == (DecisionStatus.NO_EVIDENCE, None, own)
+            # Not scaled, the copy disagrees and shares only 14 s, under 20 s.
+            assert (d.status, the_marker(d), d.proposed) == (DecisionStatus.NO_EVIDENCE, None, own)
             assert d.reason == "sources disagree: season_audio, skipdb"
 
     def test_a_scaled_answer_agreeing_with_a_servers_own_marker_decides_like_a_raw_one_would(self):
@@ -4973,7 +4923,7 @@ class TestOnlineTimesFromAnotherSpeed:
         d = decide(c, self._ctx(25.0), {})[MarkerType.INTRO]
         assert d.status is DecisionStatus.DECIDED
         start, end = round(324_000 * self.FILM_ON_PAL), round(354_000 * self.FILM_ON_PAL)
-        assert next(iter(d.markers), None) == Marker(MarkerType.INTRO, start, end, ("introdb", "server_markers"))
+        assert the_marker(d) == Marker(MarkerType.INTRO, start, end, ("introdb", "server_markers"))
 
     @pytest.mark.parametrize(
         ("text_at", "decided_by"),
@@ -4991,19 +4941,9 @@ class TestOnlineTimesFromAnotherSpeed:
         assert sanity_problem(online, ctx) == "starts past the end of the file"
         d = decide([text, online], ctx, {})[MarkerType.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert d.markers[0].decided_by == decided_by
+        assert the_marker(d).decided_by == decided_by
         expected_start = round(2_500_000 * self.FILM_ON_PAL) if "introdb" in decided_by else text_at
-        assert d.markers[0].start_ms == expected_start
-
-    def test_the_server_marker_shortening_sees_the_answers_as_read_on_the_files_clock(self):
-        c = [self._audio(310_000, 338_000), Candidate(MarkerType.INTRO, 324_000, 354_000, S.INTRODB)]
-        with patch.object(
-            decide_module, "_shorten_to_server_markers", wraps=decide_module._shorten_to_server_markers
-        ) as sh:
-            decide(c, self._ctx(25.0), {})
-        seen = sh.call_args.args[1]
-        scaled = Candidate(MarkerType.INTRO, 310_729, 339_500, S.INTRODB)
-        assert scaled in seen and c[1] not in seen
+        assert the_marker(d).start_ms == expected_start
 
 
 class TestListingsMovedByTheSeason:
@@ -5021,7 +4961,7 @@ class TestListingsMovedByTheSeason:
         d = self._decide(self.HEARD, self.LISTED)[T.INTRO]
         assert d.reason.startswith(f"{LISTING_MOVED_REASON}; sources agree")
         assert [(m.start_ms, m.end_ms) for m in d.markers] == [(93_000, 108_000)]
-        assert set(d.markers[0].decided_by) == {"theintrodb", "season_audio"}
+        assert set(the_marker(d).decided_by) == {"theintrodb", "season_audio"}
 
     @pytest.mark.parametrize("shifts", [{}, {S.INTRODB: 10_000}, {S.THEINTRODB: 20_000}])
     def test_only_by_a_shift_of_its_own_source_that_fits(self, shifts):
@@ -5069,7 +5009,7 @@ class TestListingsMovedByTheSeason:
         listed_credits = [credits(S.THEINTRODB, DUR - 60_000), credits(S.CREDITS_TEXT, DUR - 60_000)]
         d = self._decide(self.HEARD, self.LISTED, *listed_credits, locked={T.INTRO: lock})
         assert (d[T.INTRO].markers, d[T.INTRO].reason) == (lock, "locked by user")
-        assert d[T.CREDITS].markers[0].start_ms == DUR - 60_000
+        assert the_marker(d[T.CREDITS]).start_ms == DUR - 60_000
 
 
 class TestListingShift:
@@ -5101,7 +5041,7 @@ class TestFileClockMayMatter:
             (
                 [
                     Candidate(T.INTRO, 324_000, 354_000, S.INTRODB),
-                    Candidate(T.CREDITS, 2_400_000, None, S.SEASON_AUDIO),
+                    Candidate(T.CREDITS, 2_400_000, None, S.CREDITS_TEXT),
                 ],
                 False,
             ),
@@ -5180,14 +5120,14 @@ class TestTheFilesOwnIntroEnd:
         cands = [replace(self.SOUTH_PARK[0], source=online), self.SOUTH_PARK[1]]
         d = decide(cands, ctx("medium"), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms) == (120, 33_600)
-        assert set(d.markers[0].decided_by) == {online.value, "season_audio"}
+        assert (the_marker(d).start_ms, the_marker(d).end_ms) == (120, 33_600)
+        assert set(the_marker(d).decided_by) == {online.value, "season_audio"}
 
     def test_agreeing_sources_that_dont_read_the_file_keep_the_online_end(self):
         # A server's own marker never supplies an edge (rule 7), and it doesn't read this file for us either.
         cands = [intro(S.INTRODB, 0, 30_000), intro(S.SERVER_MARKERS, 0, 33_000, origin="plex-1")]
         d = decide(cands, ctx("medium"), {})[T.INTRO]
-        assert (d.status, d.markers[0].end_ms) == (DecisionStatus.DECIDED, 30_000)
+        assert (d.status, the_marker(d).end_ms) == (DecisionStatus.DECIDED, 30_000)
 
     def test_the_contradiction_check_reads_the_files_end_too(self):
         # Chapters say 0-35.5 s. IntroDB and season audio agree on the intro; composed with IntroDB's end (30.0) they
@@ -5195,7 +5135,7 @@ class TestTheFilesOwnIntroEnd:
         cands = [intro(S.CHAPTERS, 0, 35_500), *self.SOUTH_PARK]
         d = decide(cands, ctx("medium"), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert d.markers[0].end_ms == 35_500
+        assert the_marker(d).end_ms == 35_500
 
     def test_credits_keep_the_online_start(self):
         # Credits' checked edge is the start: the rule leaves them to the source order (IntroDB above credit text), up
@@ -5203,7 +5143,7 @@ class TestTheFilesOwnIntroEnd:
         cands = [credits(S.INTRODB, 1_250_000), credits(S.CREDITS_TEXT, 1_251_000)]
         d = decide(cands, ctx("medium"), {})[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert d.markers[0].start_ms == 1_250_000
+        assert the_marker(d).start_ms == 1_250_000
 
 
 class TestALoneSkipDbAnswerNeverDecides:
@@ -5214,35 +5154,12 @@ class TestALoneSkipDbAnswerNeverDecides:
 
     WW_S04E01 = 3_249_600
 
-    @pytest.mark.parametrize("level", ["high", "medium"])
-    @pytest.mark.parametrize(
-        "cand",
-        [
-            intro(S.SKIPDB, 563_100, 582_600),
-            Candidate(T.RECAP, 20_000, 60_000, S.SKIPDB),
-            credits(S.SKIPDB, 2_900_000, 3_000_000),
-            Candidate(T.PREVIEW, 3_100_000, 3_140_000, S.SKIPDB),
-        ],
-        ids=["intro", "recap", "credits", "preview"],
-    )
-    def test_skipdb_alone_decides_nothing_for_every_type(self, cand, level):
-        x = ctx(level, duration=self.WW_S04E01, types=(cand.type,))
-        d = decide([cand], x, {})[cand.type]
-        own = Marker(cand.type, cand.start_ms, cand.end_ms, ("skipdb",))
-        why = f"only SkipDB has the {cand.type.value}; an online answer needs a check against the file"
-        assert (d.status, next(iter(d.markers), None), d.proposed, d.reason) == (
-            DecisionStatus.NO_EVIDENCE,
-            None,
-            own,
-            why,
-        )
-
     def test_westworld_s04e08_a_short_skipdb_intro_waits_beside_a_failing_chapter_and_a_stale_marker(self):
         chapter = Candidate(T.INTRO, 223_000, 3_454_000, S.CHAPTERS, origin="Intro")  # runs to the credits: too long
         skipdb = intro(S.SKIPDB, 214_500, 237_100)
         stale = Candidate(T.INTRO, 216_402, 315_037, S.SERVER_MARKERS, origin="plex", stale=True)
         d = decide([chapter, skipdb, stale], ctx("medium", duration=3_525_600, types=(T.INTRO,)), {})[T.INTRO]
-        assert (d.status, next(iter(d.markers), None), d.reason) == (
+        assert (d.status, the_marker(d), d.reason) == (
             DecisionStatus.NO_EVIDENCE,
             None,
             "only SkipDB has the intro; an online answer needs a check against the file",
@@ -5251,12 +5168,12 @@ class TestALoneSkipDbAnswerNeverDecides:
 
     def test_season_audio_that_ends_the_title_sequence_later_disagrees_with_a_short_skipdb_intro(self):
         # Westworld S04E08 once season audio has read the season: 217.8-315.9 s, the frame-checked title sequence.
-        # An intro disagreement writes nothing.
+        # The two share 19.3 s, under the 20 s the shared part needs.
         cands = [intro(S.SKIPDB, 214_500, 237_100), Candidate(T.INTRO, 217_834, 315_915, S.SEASON_AUDIO, 1.0, "1/1")]
         for order in (cands, cands[::-1]):
             d = decide(order, ctx("medium", duration=3_525_600, types=(T.INTRO,)), {})[T.INTRO]
             assert (d.status, d.reason) == (DecisionStatus.NO_EVIDENCE, "sources disagree: season_audio, skipdb")
-            assert (next(iter(d.markers), None), d.proposed) == (None, Marker(T.INTRO, 214_500, 237_100, ("skipdb",)))
+            assert (the_marker(d), d.proposed) == (None, Marker(T.INTRO, 214_500, 237_100, ("skipdb",)))
 
     def test_skipdb_agreeing_with_season_audio_decides(self):
         # Somebody Somewhere S03E06: SkipDB 66.3-76.7 s, season audio 66.1-76.9 s.
@@ -5264,7 +5181,7 @@ class TestALoneSkipDbAnswerNeverDecides:
         for order in (cands, cands[::-1]):
             d = decide(order, ctx("medium", duration=1_721_472, types=(T.INTRO,)), {})[T.INTRO]
             assert (d.status, d.reason) == (DecisionStatus.DECIDED, "sources agree: skipdb, season_audio")
-            assert next(iter(d.markers), None) == Marker(T.INTRO, 66_300, 76_700, ("skipdb", "season_audio"))
+            assert the_marker(d) == Marker(T.INTRO, 66_300, 76_700, ("skipdb", "season_audio"))
 
 
 class TestAnOnlineCreditsEndJustPastTheFile:
@@ -5296,7 +5213,7 @@ class TestAnOnlineCreditsEndJustPastTheFile:
         for order in (cands, cands[::-1]):
             d = decide(order, x, {})[T.CREDITS]
             assert (d.status, d.reason) == (DecisionStatus.DECIDED, "sources agree: introdb, credits_text")
-            assert next(iter(d.markers), None) == Marker(T.CREDITS, introdb[0], duration, ("introdb", "credits_text"))
+            assert the_marker(d) == Marker(T.CREDITS, introdb[0], duration, ("introdb", "credits_text"))
 
     @pytest.mark.parametrize(
         ("source", "copied_from", "allowed_ms"),
@@ -5341,9 +5258,6 @@ class TestAnOnlineCreditsEndJustPastTheFile:
         assert file_clock_may_matter(cands, DUR) is may_matter
 
 
-_TEXT_WAITS = "chapters contradicted by skipdb; waiting for credit text to check them"
-
-
 def _text_wins(names):
     return "credit text and agreeing sources contradict the chapters: " + names
 
@@ -5371,22 +5285,22 @@ class TestSkipDbAgainstACreditsChapter:
     def test_skipdb_against_the_chapter_waits_for_credit_text(self, level):
         d = self._decide([self.CHAPTER, self.SKIPDB], level=level)
         chapter = Marker(T.CREDITS, 1_620_243, 1_638_304, ("chapters",))
-        assert (d.status, next(iter(d.markers), None), d.proposed, d.reason) == (
+        assert (d.status, the_marker(d), d.proposed, d.reason) == (
             DecisionStatus.NO_EVIDENCE,
             None,
             chapter,
-            _TEXT_WAITS,
+            TEXT_CHECKS_CHAPTER_REASON,
         )
 
     def test_credit_text_agreeing_with_skipdb_outvotes_the_chapter_with_its_own_start(self):
         d = self._decide([self.CHAPTER, self.SKIPDB, credits(S.CREDITS_TEXT, 1_560_000)])
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, _text_wins("skipdb, credits_text"))
-        assert next(iter(d.markers), None) == Marker(T.CREDITS, 1_560_000, 1_638_300, ("skipdb", "credits_text"))
+        assert the_marker(d) == Marker(T.CREDITS, 1_560_000, 1_638_300, ("skipdb", "credits_text"))
 
     def test_credit_text_agreeing_with_the_chapter_keeps_it(self):
         d = self._decide([self.CHAPTER, self.SKIPDB, credits(S.CREDITS_TEXT, 1_621_000)])
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "chapters")
-        assert next(iter(d.markers), None) == Marker(T.CREDITS, 1_620_243, 1_638_304, ("chapters",))
+        assert the_marker(d) == Marker(T.CREDITS, 1_620_243, 1_638_304, ("chapters",))
 
     def test_credit_text_agreeing_with_neither_leaves_the_chapter(self):
         d = self._decide([self.CHAPTER, self.SKIPDB, credits(S.CREDITS_TEXT, 1_590_000)])
@@ -5405,22 +5319,26 @@ class TestSkipDbAgainstACreditsChapter:
     def test_a_skipdb_importer_copy_is_skipdb_again(self):
         copy = Candidate(T.CREDITS, 1_559_200, 1_638_300, S.SERVER_MARKERS_IMPORTED, origin="jf", copied_from="skipdb")
         d = self._decide([self.CHAPTER, copy])
-        assert (d.status, next(iter(d.markers), None), d.reason) == (DecisionStatus.NO_EVIDENCE, None, _TEXT_WAITS)
+        assert (d.status, the_marker(d), d.reason) == (
+            DecisionStatus.NO_EVIDENCE,
+            None,
+            TEXT_CHECKS_CHAPTER_REASON,
+        )
 
     def test_a_marker_made_for_an_earlier_file_confirms_nothing_either_way(self):
         stale = replace(self.PLEX, stale=True)
         waiting = self._decide([self.CHAPTER, self.SKIPDB, stale])
-        assert (waiting.status, next(iter(waiting.markers), None), waiting.reason) == (
+        assert (waiting.status, the_marker(waiting), waiting.reason) == (
             DecisionStatus.NO_EVIDENCE,
             None,
-            _TEXT_WAITS,
+            TEXT_CHECKS_CHAPTER_REASON,
         )
         d = self._decide([self.CHAPTER, self.SKIPDB, stale, credits(S.CREDITS_TEXT, 1_560_000)])
-        assert next(iter(d.markers), None) == Marker(T.CREDITS, 1_560_000, 1_638_300, ("skipdb", "credits_text"))
+        assert the_marker(d) == Marker(T.CREDITS, 1_560_000, 1_638_300, ("skipdb", "credits_text"))
 
     def test_a_fresh_server_marker_and_skipdb_still_contradict_the_chapter_until_credit_text_reads(self):
         d = self._decide([self.CHAPTER, self.SKIPDB, self.PLEX])
-        assert (d.status, next(iter(d.markers), None), d.reason) == (
+        assert (d.status, the_marker(d), d.reason) == (
             DecisionStatus.NO_EVIDENCE,
             None,
             "chapters contradicted by agreeing sources: skipdb, server_markers",
@@ -5431,14 +5349,15 @@ class TestSkipDbAgainstACreditsChapter:
         # Source order would give SkipDB's start (1559.2 s); the file's own frames say 1565.0 s.
         d = self._decide([self.CHAPTER, self.SKIPDB, self.PLEX, credits(S.CREDITS_TEXT, 1_565_000)])
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, _text_wins("skipdb, credits_text, server_markers"))
-        assert next(iter(d.markers), None) == Marker(
-            T.CREDITS, 1_565_000, 1_638_272, ("skipdb", "credits_text", "server_markers")
-        )
+        assert the_marker(d) == Marker(T.CREDITS, 1_565_000, 1_638_272, ("skipdb", "credits_text", "server_markers"))
 
     def test_credit_text_agreeing_with_plexs_own_marker_outvotes_the_chapter(self):
         d = self._decide([self.CHAPTER, self.PLEX, credits(S.CREDITS_TEXT, 1_560_000)])
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, _text_wins("credits_text, server_markers"))
-        assert (d.markers[0].start_ms, set(d.markers[0].decided_by)) == (1_560_000, {"credits_text", "server_markers"})
+        assert (the_marker(d).start_ms, set(the_marker(d).decided_by)) == (
+            1_560_000,
+            {"credits_text", "server_markers"},
+        )
 
     def test_an_intro_chapter_skipdb_contradicts_still_decides(self):
         cands = [intro(S.CHAPTERS, 60_000, 90_000), intro(S.SKIPDB, 150_000, 200_000)]
@@ -5471,7 +5390,7 @@ class TestAnotherReleasesIntroBesideSeasonAudio:
     def test_westworld_s03e03_season_audio_decides(self):
         d = self._decide([intro(S.INTRODB, 243_000, 341_000), self._audio(293_253, 390_838)], self.WW_S03E03)
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "single source (season_audio)")
-        assert next(iter(d.markers), None) == Marker(T.INTRO, 293_253, 390_838, ("season_audio",))
+        assert the_marker(d) == Marker(T.INTRO, 293_253, 390_838, ("season_audio",))
 
     def test_westworld_s03e07_five_seconds_longer_leaves_the_part_they_share(self):
         d = self._decide([intro(S.INTRODB, 232_000, 334_000), self._audio(288_051, 385_018)], 3_617_638)
@@ -5512,7 +5431,7 @@ class TestAnotherReleasesIntroBesideSeasonAudio:
         d = self._decide([intro(S.INTRODB, *online), self._audio(300_000, 360_000)])
         own = Marker(T.INTRO, 300_000, 360_000, ("season_audio",))
         if left_out:
-            assert (d.status, next(iter(d.markers), None), d.reason) == (
+            assert (d.status, the_marker(d), d.reason) == (
                 DecisionStatus.DECIDED,
                 own,
                 "single source (season_audio)",
@@ -5521,7 +5440,7 @@ class TestAnotherReleasesIntroBesideSeasonAudio:
             assert d.markers == (Marker(T.INTRO, 300_000, 300_000 + shared, ("introdb", "season_audio")),)
             assert d.reason.startswith(SHARED_PART_REASON)
         else:
-            assert (d.status, next(iter(d.markers), None), d.reason) == (
+            assert (d.status, the_marker(d), d.reason) == (
                 DecisionStatus.NO_EVIDENCE,
                 None,
                 self.DISAGREE,
@@ -5533,13 +5452,13 @@ class TestAnotherReleasesIntroBesideSeasonAudio:
         d = self._decide([intro(S.INTRODB, 250_000, 250_000 + length), self._audio(300_000, 300_000 + length)])
         own = Marker(T.INTRO, 300_000, 300_000 + length, ("season_audio",))
         if left_out:
-            assert (d.status, next(iter(d.markers), None), d.reason) == (
+            assert (d.status, the_marker(d), d.reason) == (
                 DecisionStatus.DECIDED,
                 own,
                 "single source (season_audio)",
             )
         else:
-            assert (d.status, next(iter(d.markers), None), d.reason) == (
+            assert (d.status, the_marker(d), d.reason) == (
                 DecisionStatus.NO_EVIDENCE,
                 None,
                 self.DISAGREE,
@@ -5573,7 +5492,7 @@ class TestAnotherReleasesIntroBesideSeasonAudio:
         d = self._decide([other, self._audio(293_253, 390_838)], self.WW_S03E03)
         own = Marker(T.INTRO, 293_253, 390_838, ("season_audio",))
         if left_out:
-            assert (d.status, next(iter(d.markers), None), d.reason) == (
+            assert (d.status, the_marker(d), d.reason) == (
                 DecisionStatus.DECIDED,
                 own,
                 "single source (season_audio)",
@@ -5593,7 +5512,7 @@ class TestAnotherReleasesIntroBesideSeasonAudio:
         # The hint never decides alone, so the disagreement leaves the intro undecided.
         cands = [intro(S.INTRODB, 243_000, 341_000), self._audio(293_253, 390_838, S.SEASON_AUDIO_PREVIOUS)]
         d = self._decide(cands, self.WW_S03E03)
-        assert (d.status, next(iter(d.markers), None), d.reason) == (DecisionStatus.NO_EVIDENCE, None, self.DISAGREE)
+        assert (d.status, the_marker(d), d.reason) == (DecisionStatus.NO_EVIDENCE, None, self.DISAGREE)
         assert d.proposed == Marker(T.INTRO, 243_000, 341_000, ("introdb",))
 
 
@@ -5611,26 +5530,15 @@ class TestKeepPublishedThroughARuleChange:
         )
 
     def test_kept_where_todays_rules_leave_the_type_undecided(self):
-        decision = TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "why today")
-        kept = self._keep(decision, self.INTRO, [Candidate(T.INTRO, 60_000, 90_000, S.SKIPDB)])
-        assert (kept.status, next(iter(kept.markers), None), kept.proposed) == (
-            DecisionStatus.DECIDED,
-            self.INTRO,
-            None,
-        )
-        assert kept.reason == "kept: published before a rule change; today's rules: why today"
-        assert decide_module.kept_before_rule_change(kept.reason)
-
-    def test_a_marker_a_former_review_cell_published_is_kept_through_the_rule_change(self):
         # A lone SkipDB intro, once "Needs review", now decides nothing; the marker it published before stays while
         # SkipDB's answer still agrees with it and nothing newer disagrees.
         skipdb = Candidate(T.INTRO, 60_000, 90_000, S.SKIPDB)
         today = decide([skipdb], ctx("medium"), {})[T.INTRO]
-        assert (today.status, next(iter(today.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
+        assert (today.status, the_marker(today)) == (DecisionStatus.NO_EVIDENCE, None)
         assert today.reason == "only SkipDB has the intro; an online answer needs a check against the file"
         kept = self._keep(today, self.INTRO, [skipdb])
         assert kept.status is DecisionStatus.DECIDED
-        assert (kept.markers[0].start_ms, kept.markers[0].end_ms, kept.markers[0].decided_by) == (
+        assert (the_marker(kept).start_ms, the_marker(kept).end_ms, the_marker(kept).decided_by) == (
             60_000,
             90_000,
             ("skipdb",),
@@ -5730,7 +5638,7 @@ class TestSeasonAudioChecksAnIntroChapter:
 
     def test_an_online_answer_ending_inside_the_chapter_waits_for_season_audio(self):
         d = decide([self.CHAPTER, intro(S.INTRODB, 0, 103_000)], ctx("medium"), {})[T.INTRO]
-        assert (d.status, next(iter(d.markers), None), d.reason) == (
+        assert (d.status, the_marker(d), d.reason) == (
             DecisionStatus.NO_EVIDENCE,
             None,
             decide_module.AUDIO_CHECKS_CHAPTER_REASON,
@@ -5742,7 +5650,7 @@ class TestSeasonAudioChecksAnIntroChapter:
         # here, or failed to read the file (``LocalDetectorSpec.failed_here``); one source never overrides a chapter.
         order = tuple(s for s in ORDER if s != "season_audio")
         d = decide([self.CHAPTER, intro(S.INTRODB, 0, 103_000)], ctx("medium", order=order), {})[T.INTRO]
-        assert (d.status, next(iter(d.markers), None)) == (
+        assert (d.status, the_marker(d)) == (
             DecisionStatus.DECIDED,
             Marker(T.INTRO, 0, 134_000, ("chapters",)),
         )
@@ -5761,24 +5669,31 @@ class TestSeasonAudioChecksAnIntroChapter:
     )
     def test_which_answers_have_season_audio_check_the_chapter(self, online, waits):
         d = decide([self.CHAPTER, online], ctx("medium"), {})[T.INTRO]
-        assert (d.reason == decide_module.AUDIO_CHECKS_CHAPTER_REASON) is waits
+        if waits:
+            assert (d.status, d.markers, d.reason) == (
+                DecisionStatus.NO_EVIDENCE,
+                (),
+                decide_module.AUDIO_CHECKS_CHAPTER_REASON,
+            )
+        else:
+            assert [(m.start_ms, m.end_ms, m.decided_by) for m in d.markers] == [(0, 134_000, ("chapters",))]
 
     def test_an_online_answer_ending_before_the_chapter_starts_is_another_segment(self):
         chapter = intro(S.CHAPTERS, 159_500, 196_500, "Intro")
         d = decide([chapter, intro(S.INTRODB, 0, 15_000)], ctx("medium"), {})[T.INTRO]
-        assert (d.status, d.markers[0].start_ms) == (DecisionStatus.DECIDED, 159_500)
+        assert (d.status, the_marker(d).start_ms) == (DecisionStatus.DECIDED, 159_500)
 
     def test_season_audio_agreeing_with_the_online_answer_ends_the_intro_there(self):
         cands = [self.CHAPTER, intro(S.INTRODB, 0, 103_000), intro(S.SEASON_AUDIO, 0, 104_211)]
         d = decide(cands, ctx("medium"), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert next(iter(d.markers), None) == Marker(T.INTRO, 0, 104_211, ("introdb", "season_audio"))
+        assert the_marker(d) == Marker(T.INTRO, 0, 104_211, ("introdb", "season_audio"))
         assert d.reason == decide_module.AUDIO_OVER_CHAPTER_REASON + "introdb, season_audio"
 
     def test_season_audio_agreeing_with_the_chapter_keeps_it(self):
         cands = [self.CHAPTER, intro(S.INTRODB, 0, 103_000), intro(S.SEASON_AUDIO, 5_000, 132_000)]
         d = decide(cands, ctx("medium"), {})[T.INTRO]
-        assert (d.status, d.markers[0].end_ms) == (DecisionStatus.DECIDED, 134_000)
+        assert (d.status, the_marker(d).end_ms) == (DecisionStatus.DECIDED, 134_000)
 
     def test_a_chapter_ending_partway_through_the_titles_gives_way_to_season_audio_and_the_online_answers(self):
         # Issue #629, Silo S03E04: the chapter stops before the title card and five sources share its start.
@@ -5813,9 +5728,9 @@ class TestSeasonAudioChecksAnIntroChapter:
         d = decide(cands, ctx("medium"), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
         assert d.reason.startswith(decide_module.AUDIO_OVER_CHAPTER_REASON)
-        assert d.markers[0].start_ms == 121_000
-        assert d.markers[0].end_ms == (201_000 if online is S.SKIPDB else 200_000)
-        assert set(d.markers[0].decided_by) == {online.value, "season_audio"}
+        assert the_marker(d).start_ms == 121_000
+        assert the_marker(d).end_ms == (201_000 if online is S.SKIPDB else 200_000)
+        assert set(the_marker(d).decided_by) == {online.value, "season_audio"}
 
     @pytest.mark.parametrize(
         "agreeing",
@@ -5887,7 +5802,7 @@ class TestSeasonAudioChecksAnIntroChapter:
 
     def test_season_audio_keeps_the_chapter_when_the_contradicting_pair_hides_behind_a_bridge(self):
         # TheIntroDB agrees with the chapter and with SkipDB, so its cluster doesn't contradict the chapter; SkipDB and
-        # the imported IntroDB answer still agree with each other beyond it.
+        # the IntroDB answer still agree with each other beyond it.
         cands = [
             intro(S.CHAPTERS, 10_000, 100_000),
             intro(S.SEASON_AUDIO, 10_000, 98_000, "8/9"),
@@ -5897,7 +5812,7 @@ class TestSeasonAudioChecksAnIntroChapter:
         ]
         d = decide(cands, ctx("medium"), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert d.markers[0].end_ms == 100_000
+        assert the_marker(d).end_ms == 100_000
 
     def test_the_previous_seasons_audio_doesnt_keep_a_contradicted_chapter(self):
         cands = [
@@ -5922,7 +5837,7 @@ class TestSeasonAudioChecksAnIntroChapter:
         ]
         d = decide(cands, ctx("medium"), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert d.markers[0].end_ms == expected
+        assert the_marker(d).end_ms == expected
 
 
 class TestAPartialSeasonMatchDoesntSetTheStart:
@@ -5930,23 +5845,21 @@ class TestAPartialSeasonMatchDoesntSetTheStart:
     with each other alone at 63-112 s of a 5-112 s title sequence IntroDB had right)."""
 
     @pytest.mark.parametrize(
-        ("label", "audio_start", "start", "decided_by"),
+        ("label", "audio_start", "start"),
         [
-            ("1/1", 63_406, 6_000, ("introdb", "season_audio")),
-            ("1/2", 63_406, 6_000, ("introdb", "season_audio")),
-            ("2/4", 63_406, 63_406, ("introdb", "season_audio")),  # more episodes share it: the opening's start
-            ("1/1", 21_000, 21_000, ("introdb", "season_audio")),  # 15 s after: an ordinary disagreement on the start
-            ("1/1", 21_001, 6_000, ("introdb", "season_audio")),
+            ("1/1", 63_406, 6_000),
+            ("1/2", 63_406, 6_000),
+            ("2/4", 63_406, 63_406),  # more episodes share it: the opening's start
+            ("1/1", 21_000, 21_000),  # 15 s after: an ordinary disagreement on the start
+            ("1/1", 21_001, 6_000),
         ],
         ids=["one-of-one", "one-of-two", "two-of-four", "15-s", "15.001-s"],
     )
-    def test_season_audio_one_other_episode_supports_leaves_an_earlier_agreeing_start(
-        self, label, audio_start, start, decided_by
-    ):
+    def test_season_audio_one_other_episode_supports_leaves_an_earlier_agreeing_start(self, label, audio_start, start):
         cands = [intro(S.INTRODB, 6_000, 113_000), intro(S.SEASON_AUDIO, audio_start, 112_075, label)]
         d = decide(cands, ctx("medium"), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert next(iter(d.markers), None) == Marker(T.INTRO, start, 112_075, decided_by)
+        assert the_marker(d) == Marker(T.INTRO, start, 112_075, ("introdb", "season_audio"))
 
     def test_a_servers_marker_starting_earlier_never_moves_it(self):
         cands = [
@@ -5955,7 +5868,24 @@ class TestAPartialSeasonMatchDoesntSetTheStart:
             intro(S.SERVER_MARKERS, 6_000, 112_500, "plex-1"),
         ]
         d = decide(cands, ctx("medium"), {})[T.INTRO]
-        assert d.markers[0].start_ms == 63_406  # SkipDB starts only 3.4 s earlier; the server's marker never counts
+        assert the_marker(d).start_ms == 63_406  # SkipDB starts only 3.4 s earlier; the server's marker never counts
+
+
+class TestSupportOfASeasonAudioAnswer:
+    """How many other episodes share the sound, which season audio writes into the answer's label."""
+
+    @pytest.mark.parametrize(
+        ("label", "support"),
+        [("8/9", 8), ("1/1", 1), ("12/23", 12), ("", 0), ("3", 0), ("Title Sequence", 0), ("a/b", 0)],
+    )
+    def test_it_is_read_from_the_label_and_0_without_one(self, label, support):
+        assert support_of(intro(S.SEASON_AUDIO, 60_000, 90_000, label)) == support
+
+    @pytest.mark.parametrize(("label", "outweighs"), [("3/9", True), ("2/9", False), ("", False), ("Titles", False)])
+    def test_titles_outweigh_a_listing_only_where_three_others_play_them(self, label, outweighs):
+        audio = replace(intro(S.SEASON_AUDIO, 60_000, 90_000, label), shows_name=False)
+        listed = [intro(S.INTRODB, 200_000, 230_000)]
+        assert heard_after_a_scene(audio, listed, DUR) is outweighs
 
 
 class TestFitToReadableEnd:
@@ -6048,7 +5978,7 @@ class TestAgreeingSourcesContradictAChapter:
             credits(S.SKIPDB, 1_245_900, 1_293_200),
         ]
         d = self._credits(cands)
-        assert (d.status, d.markers[0].start_ms) == (DecisionStatus.DECIDED, 1_256_000)
+        assert (d.status, the_marker(d).start_ms) == (DecisionStatus.DECIDED, 1_256_000)
         assert d.reason.startswith(TEXT_OVER_CHAPTER_REASON)
 
     def test_credit_text_agreeing_with_a_chapter_backs_it_against_an_agreeing_pair(self):
@@ -6062,7 +5992,7 @@ class TestAgreeingSourcesContradictAChapter:
         d = self._credits(cands)
         assert d.markers == (Marker(T.CREDITS, 1_260_000, DUR, ("chapters", "credits_text")),)
         assert d.reason == (
-            "chapters, on-screen text agrees; agreeing sources contradict the result: introdb/theintrodb, skipdb"
+            "chapters, credit text agrees; agreeing sources contradict the result: IntroDB/TheIntroDB, SkipDB"
         )
 
     def test_a_chapter_season_audio_agrees_with_keeps_its_end_against_a_shorter_agreeing_answer(self):
@@ -6103,19 +6033,6 @@ class TestAgreeingSourcesContradictAChapter:
         out = decide([*intros, recap], x, {})
         assert out[T.RECAP].markers == (Marker(T.RECAP, 30_000, 53_000, ("chapters",)),)
         assert out[T.INTRO].status is DecisionStatus.NO_EVIDENCE
-
-    def test_credits_settled_here_never_take_a_decided_preview_away(self):
-        cands = [
-            credits(S.CHAPTERS, 1_290_000, DUR),
-            credits(S.INTRODB, 1_240_000),
-            credits(S.SKIPDB, 1_240_000),
-        ]
-        preview = Candidate(T.PREVIEW, 1_295_000, DUR, S.CHAPTERS)
-        x = replace(ctx("medium"), enabled_types=frozenset(T))
-        assert decide(cands, x, {})[T.CREDITS].status is DecisionStatus.DECIDED
-        out = decide([*cands, preview], x, {})
-        assert out[T.PREVIEW].status is DecisionStatus.DECIDED
-        assert out[T.CREDITS].status is DecisionStatus.NO_EVIDENCE
 
     @pytest.mark.parametrize(("gap", "joined"), [(0, True), (1_000, True), (1_001, False)])
     def test_credits_chapters_that_touch_are_one_roll(self, gap, joined):
@@ -6330,7 +6247,7 @@ class TestAgreedIntroStart:
     def test_a_start_only_one_source_has_gives_way_to_one_two_have(self, found, start_s):
         decided = self._intro(*found)
         assert decided.status is DecisionStatus.DECIDED
-        assert decided.markers[0].start_ms == start_s * 1000
+        assert the_marker(decided).start_ms == start_s * 1000
 
     @pytest.mark.parametrize(
         ("found", "span_s"),
@@ -6346,7 +6263,7 @@ class TestAgreedIntroStart:
     def test_a_start_is_not_scaled_where_that_only_brings_the_ends_together(self, found, span_s):
         decided = self._intro(*found, frame_rate=self.FILM)
         assert decided.status is DecisionStatus.DECIDED
-        assert (decided.markers[0].start_ms, decided.markers[0].end_ms) == (span_s[0] * 1000, span_s[1] * 1000)
+        assert (the_marker(decided).start_ms, the_marker(decided).end_ms) == (span_s[0] * 1000, span_s[1] * 1000)
 
     def test_a_listed_start_that_fails_the_checks_is_not_kept(self):
         # Listed after 35 % of the file, where one source can't put an intro; at the file's own speed it is before that.
@@ -6357,7 +6274,7 @@ class TestAgreedIntroStart:
         x = DecisionContext(1_000_000, False, "medium", frozenset({MarkerType.INTRO}), SOURCE_ORDER, frame_rate=25.0)
         decided = decide(found, x, {})[MarkerType.INTRO]
         assert decided.status is DecisionStatus.DECIDED
-        assert decided.markers[0].start_ms == 349_000
+        assert the_marker(decided).start_ms == 349_000
 
     @pytest.mark.parametrize(
         ("found", "frame_rate", "start_s"),
@@ -6372,4 +6289,4 @@ class TestAgreedIntroStart:
     def test_times_from_a_release_at_another_speed_are_still_scaled(self, found, frame_rate, start_s):
         decided = self._intro(*found, frame_rate=frame_rate)
         assert decided.status is DecisionStatus.DECIDED
-        assert decided.markers[0].start_ms == pytest.approx(start_s * 1000, abs=100)
+        assert the_marker(decided).start_ms == pytest.approx(start_s * 1000, abs=100)

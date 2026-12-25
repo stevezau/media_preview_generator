@@ -19,16 +19,19 @@ from loguru import logger
 
 from media_preview_generator.markers import job_runner, pipeline, titles
 from media_preview_generator.markers.decide import (
+    APP_PUBLISH_WHEN,
     AUDIO_OVER_CHAPTER_REASON,
     KEPT_BEFORE_RULE_CHANGE,
     LATEST_START_REASON,
     SHARED_PART_REASON,
     TEXT_MOVES_CHAPTER_REASON,
     TEXT_OVER_CHAPTER_REASON,
+    DecisionContext,
     DecisionStatus,
     TypeDecision,
     chapter_hint,
     chapter_over_story,
+    decide,
 )
 from media_preview_generator.markers.job_log import (
     ALREADY_DECIDED,
@@ -929,7 +932,7 @@ class TestFileBlocks:
 class TestConcurrentWorkers:
     def test_two_workers_finishing_at_once_interleave_but_every_line_still_carries_its_own_title(self, store, tmp_path):
         paths = [_accused(tmp_path, episode) for episode in (1, 2)]
-        titles = ["Accused S04E01", "Accused S04E02"]
+        names = ["Accused S04E01", "Accused S04E02"]
         reg = _plex(paths[0])
         ctx = _job(store, paths[0], reg, on_worker=True)
         records: list[str] = []
@@ -988,8 +991,10 @@ class TestConcurrentWorkers:
 
         assert errors == []
         # No block, no lock: both files' steps interleave line by line, one worker's record between the other's.
-        assert any(titles[0] in a and titles[1] in b for a, b in zip(records, records[1:], strict=False))
-        for n, title in enumerate(titles, 1):
+        # A block per file would switch title once; two files writing live switch at least twice.
+        owners = [next(name for name in names if name in line) for line in records if any(n in line for n in names)]
+        assert sum(a != b for a, b in zip(owners, owners[1:], strict=False)) >= 2, records
+        for n, title in enumerate(names, 1):
             own = [line for line in records if title in line]
             assert own == [
                 f"{title} · Checking chapters… none (asked now)",
@@ -1494,8 +1499,8 @@ class TestDecidedLine:
             (TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "sources disagree: chapters, introdb"),
              "intro nothing found (sources disagree: chapters, introdb)"),
             (NONE_DECIDED[T.INTRO], "intro nothing found"),
-            (TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), None, "2 candidate(s) failed sanity checks"),
-             "credits nothing found (2 candidate(s) failed sanity checks)"),
+            (TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), None, "source disagrees with itself"),
+             "credits nothing found (source disagrees with itself)"),
             (TypeDecision(T.CREDITS, DecisionStatus.DISABLED, (), None, "kept Plex's and Emby's own markers"),
              "credits kept Plex's and Emby's own"),
             (TypeDecision(T.RECAP, DecisionStatus.DISABLED, (), None, "detection off"), "recap: detection off"),
@@ -1506,6 +1511,39 @@ class TestDecidedLine:
     )  # fmt: skip
     def test_type_phrase(self, decision, expected):
         assert type_phrase(decision) == expected
+
+    @pytest.mark.parametrize(
+        ("candidates", "why"),
+        [
+            (
+                [
+                    Candidate(T.INTRO, 60_000, 104_000, Source.THEINTRODB),
+                    Candidate(T.INTRO, 60_000, 108_000, Source.SKIPDB),
+                    Candidate(T.INTRO, 60_000, 102_999, Source.INTRODB),
+                    Candidate(T.INTRO, 60_000, 102_999, Source.SERVER_MARKERS, origin="plex-1"),
+                ],
+                "agreeing sources contradict the result: IntroDB/TheIntroDB, a server's own marker",
+            ),
+            (
+                [Candidate(T.CREDITS, 2_300_000, None, Source.CHAPTERS), Candidate(T.CREDITS, 2_400_000, None, Source.SKIPDB)],
+                "chapters contradicted by SkipDB; waiting for credit text to check them",
+            ),
+            (
+                [Candidate(T.CREDITS, 100_000, None, Source.SKIPDB)],
+                "1 answer failed the sanity checks: its times can't be right for this file",
+            ),
+            (
+                [Candidate(T.CREDITS, 100_000, None, Source.SKIPDB), Candidate(T.CREDITS, 90_000, None, Source.INTRODB)],
+                "2 answers failed the sanity checks: their times can't be right for this file",
+            ),
+        ],
+        ids=["result-contradicted", "waits-for-credit-text", "one-insane-answer", "two-insane-answers"],
+    )  # fmt: skip
+    def test_an_undecided_types_reason_reads_in_plain_words(self, candidates, why):
+        order = ("skipdb", "theintrodb", "introdb", "chapters", "credits_text", "server_markers")
+        mtype = candidates[0].type
+        ctx = DecisionContext(2_600_000, False, APP_PUBLISH_WHEN, frozenset({mtype}), order)
+        assert type_phrase(decide(candidates, ctx, {})[mtype]) == f"{mtype.value} nothing found ({why})"
 
     def test_two_credits_spans_are_listed_in_order(self):
         two = TypeDecision(
@@ -1688,28 +1726,6 @@ class TestSentLine:
         # The same shape, but ``had`` really is our own record: this one is ours to call removed.
         result = _server(ServerStatus.WRITTEN, (INTRO_M,), had=(INTRO_M, CREDITS_M_OLD), had_is_ours=True)
         assert server_result_line(result) == "[Plex] Unchanged intro 0:41–1:12; removed credits (it no longer holds)"
-
-
-class TestUnchangedFilesWriteNothing:
-    """A file whose answer didn't change and whose servers are up to date writes no job-log lines, as an unchanged
-    preview doesn't: a recheck over a whole library doesn't fill the log."""
-
-    def test_a_hundred_file_recheck_logs_nothing(self, store, tmp_path, job_log):
-        paths = [_accused(tmp_path, episode) for episode in range(1, 6)]
-        reg = _plex(paths[0])
-
-        def run_all():
-            ctx = _job(store, paths[0], reg, now=lambda: datetime.now(UTC))
-            for n, path in enumerate(paths):
-                out, _ = _run(ctx, path, {"plex-1": ready_publisher()}, probe=_probe(), hints={"plex-1": f"item-{n}"})
-            return out
-
-        run_all()
-        job_log.clear()
-        out = run_all()
-
-        assert out.outcome_key == FileOutcome.UP_TO_DATE.value
-        assert _messages(job_log) == []
 
 
 class TestTitles:
@@ -1905,15 +1921,13 @@ class TestTitles:
         publisher = ready_publisher()
         item = ProcessableItem(canonical_path=movie, server_id="", item_id_by_server={"plex-1": "item-plex-1"})
         try:
-            started = time.monotonic()
             out, _ = self._check(self._quiet_job(store, reg), item, publisher)
-            took = time.monotonic() - started
 
+            assert not answered.is_set()  # the file didn't wait for a server that hasn't answered
             assert out.outcome_key == FileOutcome.PUBLISHED.value
             assert publisher.write.call_count == 1
             # Named by its cleaned file name; the file waited no longer than the lookup's timeout.
             assert _messages(job_log)[0] == "Heat (1995): checking credits (films get credits only)"
-            assert took < 0.2 + 1.0, took
             assert server.get_external_ids.call_count == 1
         finally:
             release.set()
@@ -1999,18 +2013,18 @@ class TestTitleCache:
         assert titles.TITLE_CACHE.get("/m/x.mkv") is None
 
     def test_while_every_lookup_slot_is_held_a_file_skips_its_lookup_at_once(self, monkeypatch):
-        monkeypatch.setattr(titles, "_IN_FLIGHT", threading.BoundedSemaphore(1))
-        titles._IN_FLIGHT.acquire()
-        try:
-            ask = MagicMock(return_value={"title": "X"})
-            started = time.monotonic()
-            assert titles.look_up("/m/x.mkv", [ask], timeout_s=5) == titles.NO_TITLE
-            assert time.monotonic() - started < 1
-            ask.assert_not_called()
-            # Not asked, so not counted: a later job may still ask once.
-            assert titles.TITLE_CACHE.get("/m/x.mkv") is None
-        finally:
-            titles._IN_FLIGHT.release()
+        slots = MagicMock(spec=threading.BoundedSemaphore())
+        slots.acquire.return_value = False
+        monkeypatch.setattr(titles, "_IN_FLIGHT", slots)
+        ask = MagicMock(return_value={"title": "X"})
+
+        assert titles.look_up("/m/x.mkv", [ask], timeout_s=5) == titles.NO_TITLE
+
+        slots.acquire.assert_called_once_with(blocking=False)  # "at once": it never waits for a slot
+        slots.release.assert_not_called()
+        ask.assert_not_called()
+        # Not asked, so not counted: a later job may still ask once.
+        assert titles.TITLE_CACHE.get("/m/x.mkv") is None
 
     def test_the_first_server_with_a_title_names_the_film(self):
         asks = [MagicMock(side_effect=RuntimeError("down")), MagicMock(return_value=None),
@@ -2158,17 +2172,13 @@ class TestStartLine:
 
 class TestTotalsLine:
     def test_every_outcome_a_file_had_is_counted_and_the_skipped_sources_last(self):
-        outcome = {
-            FileOutcome.PUBLISHED.value: 2,
-            FileOutcome.UP_TO_DATE.value: 1,
-            FileOutcome.WAITING.value: 1,
-            FileOutcome.NO_MARKERS.value: 1,
-            FileOutcome.FAILED.value: 1,
-        }
+        # A different count per outcome, so two words swapped in the line are caught; a new outcome changes the total.
+        outcome = {member.value: count for count, member in enumerate(FileOutcome, 1)}
         line = totals_line(outcome, {"Plex": 2, "Jellyfin": 1}, {"TheIntroDB": 3, "SkipDB": 0})
         assert line == (
-            "Done: 6 files · 1 sent to Jellyfin · 2 sent to Plex · 1 nothing found · 1 already up to date · "
-            "1 waiting for a server · 1 failed · TheIntroDB skipped for 3 files"
+            "Done: 45 files · 1 sent to Jellyfin · 2 sent to Plex · 5 nothing found · 2 already up to date · "
+            "3 waiting for a server · 4 skipped · 6 on no server with Intro & Credits on · 7 not on disk · "
+            "8 gone from disk · 9 failed · TheIntroDB skipped for 3 files"
         )
 
     def test_a_job_with_no_files_says_so(self):

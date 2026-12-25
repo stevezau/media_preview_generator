@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
 from media_preview_generator.markers.decide import (
     SECTIONS_REASON,
     DecisionContext,
@@ -13,7 +15,9 @@ from media_preview_generator.markers.decide import (
     shortened_by,
     took_start_from_text,
 )
+from media_preview_generator.markers.job_log import type_phrase
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
+from tests.markers.decision_helpers import spans
 from tests.markers.pipeline_helpers import SOURCE_ORDER
 
 T = MarkerType
@@ -41,10 +45,6 @@ def text(start_s: float, end_s: float | None, words: str = "Directed by", *, rol
 WINTER_SOLDIER_SECTIONS = [(7584.7, 7694.7), (7790.7, 8098.7), (8142.7, None)]
 
 
-def spans(decision) -> list[tuple[int, int | None]]:
-    return [(m.start_ms, m.end_ms) for m in decision.markers]
-
-
 class TestWinterSoldier:
     def test_winter_soldier_gets_three_sections(self):
         candidates = [credits(S.SKIPDB, 8136.9)]
@@ -63,40 +63,36 @@ class TestWinterSoldier:
         assert "Directed by, Cast" in decision.reason
         assert all(m.type is T.CREDITS and not m.locked for m in decision.markers)
 
-    def test_a_servers_last_section_is_not_agreement_on_the_start(self):
-        # Plex's last section and SkipDB agree on 8140 s, but Plex has earlier sections: that is not a roll start.
+    def test_without_a_text_read_a_servers_last_section_still_counts(self):
         candidates = [credits(S.SKIPDB, 8140.0)]
         candidates += [credits(S.SERVER_MARKERS, a, b, "plex-1") for a, b in WINTER_SOLDIER_SECTIONS]
-        candidates += [text(8142.7, None)]
 
-        with_text = decide(candidates, ctx(), {})[T.CREDITS]
-        without_text = decide([c for c in candidates if c.source is not S.CREDITS_TEXT], ctx(), {})[T.CREDITS]
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
 
-        assert with_text.status is DecisionStatus.DECIDED
-        assert len(with_text.markers) == 1
-        assert abs(with_text.markers[0].start_ms - sec(8142.7)) <= sec(3)
-        assert {"skipdb", "credits_text"} <= set(with_text.markers[0].decided_by)
-        # Nothing read the file: today's answer, unchanged.
-        assert without_text.markers[0].decided_by == ("skipdb", "server_markers")
+        assert decision.markers[0].decided_by == ("skipdb", "server_markers")
 
     def test_a_servers_later_section_agreeing_with_the_roll_is_agreement(self):
-        # At "high" nothing wins a disagreement: the reader's roll and Plex's last section agree, so it publishes.
+        # The reader's roll and Plex's last section agree, so the last span is credited to both.
         candidates = [credits(S.SERVER_MARKERS, a, b, "plex-1") for a, b in WINTER_SOLDIER_SECTIONS]
         candidates += [text(7600.0, 7650.0, "Directed by"), text(8143.0, None, "", roll=True)]
 
-        decision = decide(candidates, ctx(publish_when="high"), {})[T.CREDITS]
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
 
         assert decision.status is DecisionStatus.DECIDED
         assert spans(decision)[-1] == (sec(8143.0), DUR)
         assert set(decision.markers[-1].decided_by) == {"credits_text", "server_markers"}
 
     def test_a_servers_later_section_away_from_the_roll_is_still_dropped(self):
-        candidates = [credits(S.SERVER_MARKERS, a, b, "plex-1") for a, b in WINTER_SOLDIER_SECTIONS]
-        candidates += [text(7600.0, 7650.0, "Directed by"), text(7900.0, None, "", roll=True)]
+        # Plex's last section and SkipDB agree on 8140 s. Plex has earlier sections, so that is no evidence of where the
+        # credits start: the file's own roll at 7900 s stands.
+        candidates = [credits(S.SKIPDB, 8140.0)]
+        candidates += [credits(S.SERVER_MARKERS, a, b, "plex-1") for a, b in WINTER_SOLDIER_SECTIONS]
+        candidates += [text(7900.0, None, roll=True)]
 
-        decision = decide(candidates, ctx(publish_when="high"), {})[T.CREDITS]
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
 
-        assert decision.status is not DecisionStatus.DECIDED
+        assert decision.markers == (Marker(T.CREDITS, sec(7900.0), DUR, ("credits_text",)),)
+        assert decision.reason == "single source (credits_text); sources disagree: credits_text, server_markers, skipdb"
 
 
 class TestReaderAndDecidedStart:
@@ -208,7 +204,7 @@ class TestRuleSevenAndSections:
 
 class TestAnswersWithoutWords:
     def test_credit_text_without_words_is_a_start_not_a_section(self):
-        # Today's reader names no words: its start never moves an agreed chapter, and nothing becomes a section.
+        # A reader answer that proved no words: its start never moves an agreed chapter, and nothing becomes a section.
         candidates = [credits(S.CHAPTERS, 7700.0), credits(S.SKIPDB, 7702.0), text(7584.7, None, "")]
 
         decision = decide(candidates, ctx(), {})[T.CREDITS]
@@ -296,6 +292,17 @@ class TestServerSectionsAfter:
 
         assert spans(decision)[-1] == (sec(8100.0), DUR)
 
+    def test_a_start_the_same_server_shortened_is_still_told_beside_its_later_section(self):
+        candidates = [credits(S.INTRODB, 5500.0, 5700.0), credits(S.SKIPDB, 5501.0, 5700.0)]
+        candidates += [credits(S.SERVER_MARKERS, a, b, "plex-1") for a, b in [(5560.0, 5700.0), (5800.0, 5950.0)]]
+
+        decision = decide(candidates, ctx(duration=6_000_000), {})[T.CREDITS]
+
+        assert spans(decision) == [(sec(5560.0), sec(5700.0)), (sec(5800.0), sec(5950.0))]
+        assert decision.reason.endswith("; plus 1 later section from server markers")
+        assert shortened_by(decision.reason) == ("plex-1",)
+        assert type_phrase(decision).endswith("start moved to the server's own marker)")
+
     def test_without_a_later_server_section_nothing_is_added(self):
         candidates = [text(7900.0, None, "Directed by", roll=True), credits(S.SERVER_MARKERS, 7902.0, None, "plex-1")]
 
@@ -303,3 +310,36 @@ class TestServerSectionsAfter:
 
         assert len(decision.markers) == 1
         assert "later" not in decision.reason
+
+    @staticmethod
+    def _sections_then_two_server_ones(text_sections: int) -> list[Candidate]:
+        starts = [7300.0 + 60 * i for i in range(text_sections)]
+        candidates = [text(a, a + 30, roll=a == starts[0]) for a in starts]
+        servers = [(starts[0] + 2, starts[0] + 32), (7900.0, 7930.0), (7960.0, 7990.0)]
+        candidates += [credits(S.SERVER_MARKERS, a, b, "plex-1") for a, b in servers]
+        return candidates
+
+    @pytest.mark.parametrize(("text_sections", "added"), [(7, 1), (8, 0)], ids=["room-for-one", "full"])
+    def test_later_sections_stop_at_eight_spans(self, text_sections, added):
+        decision = decide(self._sections_then_two_server_ones(text_sections), ctx(), {})[T.CREDITS]
+
+        assert len(decision.markers) == 8
+        assert spans(decision)[:text_sections] == [
+            (sec(7300.0 + 60 * i), sec(7330.0 + 60 * i)) for i in range(text_sections)
+        ]
+        assert [m for m in decision.markers if m.decided_by == ("server_markers",)] == (
+            [Marker(T.CREDITS, sec(7900.0), sec(7930.0), ("server_markers",))] if added else []
+        )
+        assert ("plus 1 later section" in decision.reason) is bool(added)
+
+    def test_only_the_best_ranked_servers_later_sections_are_added(self):
+        candidates = [text(5508.0, 6024.0, "", roll=True)]
+        candidates += [credits(S.SERVER_MARKERS, a, b, "plex-1") for a, b in [(5499.0, 5631.0), (6040.0, 6060.0)]]
+        candidates += [
+            credits(S.SERVER_MARKERS_IMPORTED, a, b, "jf-1") for a, b in [(5499.0, 5631.0), (6070.0, 6090.0)]
+        ]
+
+        decision = decide(candidates, ctx(duration=6100_000), {})[T.CREDITS]
+
+        assert spans(decision)[1:] == [(sec(6040.0), sec(6060.0))]
+        assert decision.reason.endswith("; plus 1 later section from server markers")

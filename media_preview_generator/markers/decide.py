@@ -1,5 +1,65 @@
-"""Decision rules: locks, sanity bounds, chapters, agreeing independent sources, a single source at
-"Medium", the cross-type overlap checks, and then shortening credits/previews to the servers' own markers.
+"""Decision rules for one file's markers (:func:`decide`).
+
+Comments here, in the other markers modules and in the tests cite these rules by number:
+
+1. A user's lock wins, even for a type that is turned off (:func:`_decide_types`).
+2. Every answer has to pass the sanity checks (:func:`sanity_problem`): inside the file and at least 3 s long; an intro
+   or recap in the first 35 %, at most 5 minutes long and ending before the file does; credits and previews in the last
+   25 %, or in the credits window the user chose; a movie's credits in its last 15 minutes. An IntroDB or TheIntroDB
+   intro under 20 s from the file's start is a logo.
+3. A chapter decides (the first intro or recap, the last credits or preview) unless independent sources that agree with
+   each other contradict it; one source never does. Where the detector that reads this file is one of them, they decide
+   instead; where it agrees with the chapter, the chapter stays. A chapter only an online answer contradicts waits for
+   that detector, and an intro chapter much longer than the season's needs another source
+   (:func:`_decide_from_chapters`).
+4. Without a chapter, two independent sources that agree decide: an intro's or recap's end within 5 s, the start of
+   credits or a preview within 10 s. The other edge is the one that skips less (:func:`_compose_cluster`).
+5. Groups of agreeing sources that conflict decide nothing unless credit text is in exactly one, and a result an
+   agreeing pair contradicts is undone unless a read of this file backs it (:func:`_decide_from_cliques`,
+   :func:`_undone_if_contradicted`).
+6. One source decides alone only when it reads this file: chapters, credit text, or season audio for an intro. Credit
+   text also wins against answers that disagree with it (:func:`_decide_from_single_source`).
+7. Markers a server already has only back other sources: they never decide alone, nor supply the edge sources agree on.
+   They can shorten a skip, and a server's own can start decided credits or a preview later
+   (:func:`_shorten_to_server_markers`).
+8. Sources that copy each other count as one (:func:`_group`): IntroDB and TheIntroDB, an importer plugin's copy and the
+   database it imports, season audio and the previous season's.
+9. An intro and a recap that overlap by more than 5 s are both left out, or only a chapter's recap where season audio
+   overruled the file's intro chapter (:func:`_demote_overlapping_intro_and_recap`).
+10. A preview marker is only ever the user's own: detection never decides one, so nothing here checks it against the
+    credits.
+11. A type nothing decides has no marker, and the reason says why. ``Marker.decided_by`` names the sources that supplied
+    an edge and those that agree with them.
+12. Online times from a release at the other speed of a PAL speed-up are read on this file's clock
+    (:func:`_on_file_clock`).
+13. An agreed intro's or recap's end comes from a source that reads this file, when one agrees
+    (:func:`_compose_cluster`).
+14. An IntroDB or TheIntroDB intro as long as season audio's but elsewhere in the file is another release's, and counts
+    for nothing (:func:`_without_another_releases_intro`).
+15. A file replaced by one of the same length keeps its marker of a type nothing answers for (``carry_over``).
+16. A rule change alone never takes a published marker off (:func:`keep_published`).
+
+The order they apply in, with the stages that have no number:
+
+- The answers: a server's marker made for an earlier file is dropped, a listed intro moves to where the season's files
+  play it (:func:`_moved_listings`), and the sound other episodes share with a listed opening joins as season audio's
+  (``DecisionContext.heard_opening``).
+- Each type by itself (:func:`_decide_types`): the lock (1), or the sane answers (2, 12, 14), for credits with an early
+  start two sources agree on (:func:`_confirmed_early_credits`) and one start per source
+  (:func:`_for_the_start_rules`). Then a chapter, agreeing sources or one source decide (:func:`_decide_type`: 3 to 8
+  and 13), or the part of an intro two sources share (:func:`_part_both_have`).
+- The types against each other (9, 10), and what settles agreeing sources that contradict a chapter or each other
+  (:func:`_settle_a_contradiction`).
+- Decided credits and previews: a server's later start (7), the sections credit text read (:func:`_credit_sections`) and
+  a server's later ones (:func:`_server_sections_after`).
+- An intro still undecided: a confirmed short opening (:func:`_decide_short_opening`), and only then what settles its
+  contradiction.
+- ``pipeline._decide_early`` calls :func:`decide` on different sets of the stored answers until one gives an intro:
+  without the titles only the show's name tells, with them, with what the show's other episodes tell
+  (``pipeline._decide_by_other_episodes``), without the times listed online
+  (``pipeline._decide_over_other_listings``), and last with a contradicted intro settled.
+- ``pipeline._with_a_late_intro`` then asks for an intro after 35 % of the file (:func:`late_intro`), and the pipeline
+  applies rules 16 and 15.
 
 Every result depends only on the set of candidates, never on the order they arrive in.
 """
@@ -31,19 +91,47 @@ DECIDE_RULES_VERSION = 24
 # A decided type whose published marker today's rules would leave without one keeps it, until new or changed evidence
 # contradicts it (``keep_published``); the reason starts with this.
 KEPT_BEFORE_RULE_CHANGE = "kept: published before a rule change"
+# How far apart two answers for an intro or recap may end and still agree (rule 4). It is how near the titles' end an
+# answer had to be to count as right when season audio was measured on 118 episodes with studio chapters (91 right, 13
+# wrong, 14 missed).
 INTRO_END_TOLERANCE_MS = 5_000
 # How near another source's start has to be to back an agreed intro's start (:func:`_backed_starts`).
 INTRO_START_BACKED_MS = 5_000
 # How much further from another source's start an intro may end up when its times are read at the other speed
 # (:func:`_on_file_clock`): an early intro's start hardly moves, and may be a second or two off for other reasons.
 SCALED_START_SLACK_MS = 2_000
-# Season audio and an online listing with the same titles at another time are this close in length.
+# Season audio and an online listing with the same titles at another time are this close in length, where a shift is
+# worked out from the two (:func:`listing_shift_ms`). Tighter than the end tolerance rule 14 only drops an answer on: a
+# shift is the middle of the start's and the end's, so a 5 s length difference leaves it 2.5 s uncertain, more than two
+# episodes' shifts may differ by (``audio.season.SAME_SHIFT_MS``).
 SAME_TITLES_LENGTH_MS = 3_000
+# How near a moved listing's start and end have to be to what season audio hears here (:func:`_moved_listings`).
+MOVED_LISTING_HEARD_WITHIN_MS = 3_000
+# How far apart two answers for credits or a preview may start and still agree (rule 4): what counted as right when
+# credit text was measured on 80 files (its version 3: 66 right, 1 early, 5 late).
 CREDITS_START_TOLERANCE_MS = 10_000
+# An end this near the file's end is the file's end: a source's idea of the file's length can be a little off. A
+# convention, not measured.
 EOF_CLAMP_MS = 2_000
+# The shortest marker worth a skip button. A convention, not measured.
 MIN_SEGMENT_MS = 3_000
+# The longest an intro or recap can be: a longer one is a mislabelled chapter, such as a film's whole opening. A
+# convention, not measured.
 MAX_INTRO_MS = 300_000
+# How far before its end a movie's credits can start. In 102 movies with credits chapters the longest ran 852 s, and
+# 95 % of them 563 s or less.
 MOVIE_CREDITS_MAX_FROM_END_MS = 900_000
+# Where in the file an intro or recap can start at the latest without a second proof, and credits or a preview at the
+# earliest (rule 2). Season audio listens to the part before the first one (``audio.fingerprint.WINDOW_FRACTION``, which
+# a test keeps equal to it). A credits window the user chose moves the second one, but never before the middle of the
+# file: a window longer than a short file can't switch the rule off. Whole percents, so comparing is exact
+# (0.35 * 1_320_000 == 461999.99999999994 in binary floating point).
+LATEST_INTRO_START_PERCENT = 35
+EARLIEST_CREDITS_PERCENT = 75
+EARLIEST_CHOSEN_CREDITS_PERCENT = 50
+# How far an intro may run into a recap (rule 9), and a preview into the credits (``carry_over``, where a replaced
+# file's marker is checked against the other type's). Conventions, not measured: the distances at which two answers for
+# the same edge still agree (rule 4).
 INTRO_RECAP_MAX_OVERLAP_MS = 5_000
 INTRO_RECAP_OVERLAP_REASON = "intro and recap overlap"
 PREVIEW_CREDITS_MAX_OVERLAP_MS = 10_000
@@ -55,7 +143,7 @@ SEASON_INTRO_CHAPTER_MIN_MARGIN_MS = 30_000
 LONG_INTRO_CHAPTER_REASON = "Intro chapter is much longer than the rest of the season's"
 # Rule 3 for credits: a SkipDB answer against a credits chapter nothing else
 # agrees with has credit text read the file's frames; credit text with an independent source outvotes the chapter.
-TEXT_CHECKS_CHAPTER_REASON = "chapters contradicted by skipdb; waiting for credit text to check them"
+TEXT_CHECKS_CHAPTER_REASON = "chapters contradicted by SkipDB; waiting for credit text to check them"
 TEXT_OVER_CHAPTER_REASON = "credit text and agreeing sources contradict the chapters: "
 TEXT_MOVES_CHAPTER_REASON = "chapters, the start moved to the credit roll the frames show"
 # Why a credits chapter gives no credits when people talk behind the names on it until they end
@@ -77,8 +165,9 @@ TEXT_OVER_ONLINE_MS = 5_000
 # frames are read a second apart, so a smaller gap says nothing.
 EPISODE_TEXT_AFTER_ONLINE_MS = 1_000
 # The note a credits decision's reason carries when credit text supplied the start of agreeing answers over another
-# source that isn't a server's marker, by :func:`_text_starts_over` or by the user's order (:func:`took_start_from_text`).
-# A server's marker may still move that start later afterwards (rule 7), which the reason then adds.
+# source that isn't a server's marker, by :func:`_text_starts_over` or by the user's order
+# (:func:`took_start_from_text`). A server's marker may still move that start later afterwards (rule 7), which the
+# reason then adds.
 TEXT_START_NOTE = "start from credit text"
 # IntroDB data looks partly seeded from other sources, so IntroDB and TheIntroDB are always one
 # independence group -- never two votes, whether or not they agree with each other.
@@ -102,26 +191,26 @@ _IMPORTED_GROUP = {"introdb": _INTRODB_GROUP, "skipdb": Source.SKIPDB.value, "an
 # Plex's own 23 right / 15 wrong). IntroDB takes no duration and TheIntroDB answers the closest cut it has. SkipDB's
 # duration match proves the cut, not the segment's edges (three episodes of one show alone covered 20 s of a 97 s
 # title sequence, a season of another show ended 5-11 s late on 4 of 4 online cases), so it too waits for a check
-# against the file. Markers already on servers never decide alone (rule 7). The previous season's audio stays a hint: alone it
-# was 48 useful / 10 wrong / 24 missed (precision 83 %), so it needs a second source.
+# against the file. Markers already on servers never decide alone (rule 7). The previous season's audio stays a hint:
+# alone it was 48 useful / 10 wrong / 24 missed (precision 83 %), so it needs a second source.
 _AGREEMENT_ONLY = SERVER_SOURCES | {
     Source.INTRODB,
     Source.THEINTRODB,
     Source.SKIPDB,
     Source.SEASON_AUDIO_PREVIOUS,
 }
-# Season audio doesn't confirm markers already on a server on its own: a server's own intro detection matches audio across
-# episodes too (precision first). Agreement needs a source outside these.
+# Season audio doesn't confirm markers already on a server on its own: a server's own intro detection matches audio
+# across episodes too (precision first). Agreement needs a source outside these.
 _SEASON_AUDIO_GROUP = frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS})
 _AUDIO_OR_SERVER = SERVER_SOURCES | _SEASON_AUDIO_GROUP
 SEASON_AUDIO_WITH_SERVER_REASON = (
     "Season audio and a server's own marker agree, but both come from matching audio; needs another source"
 )
 # The level the app decides at: one source that checks the file itself may decide alone (rule 6). The stricter "high"
-# (always two agreeing sources) left most of a library undecided and was removed from Settings; ``DecisionContext`` still
-# takes it, for measurements and tests.
+# (always two agreeing sources) left most of a library undecided and was removed from Settings; ``DecisionContext``
+# still takes it, for measurements and tests.
 APP_PUBLISH_WHEN = "medium"
-# How a reason names a source (the words Settings uses for it).
+# How a reason names a source, mid-sentence.
 _SOURCE_LABELS = {
     Source.CHAPTERS: "chapters",
     Source.THEINTRODB: "TheIntroDB",
@@ -129,7 +218,7 @@ _SOURCE_LABELS = {
     Source.SKIPDB: "SkipDB",
     Source.SEASON_AUDIO: "season audio",
     Source.SEASON_AUDIO_PREVIOUS: "the previous season's audio",
-    Source.CREDITS_TEXT: "on-screen text",
+    Source.CREDITS_TEXT: "credit text",
     Source.SERVER_MARKERS: "a server's own marker",
     Source.SERVER_MARKERS_IMPORTED: "a server's imported marker",
 }
@@ -144,7 +233,6 @@ _READS_THE_FILE = frozenset({Source.CHAPTERS, Source.SEASON_AUDIO, Source.SEASON
 _WINS_A_DISAGREEMENT = frozenset({Source.CREDITS_TEXT})
 # The detector that reads the file for a type agreeing sources can leave contradicted (:func:`_settle_a_contradiction`).
 _DETECTOR_OF = {MarkerType.INTRO: Source.SEASON_AUDIO, MarkerType.CREDITS: Source.CREDITS_TEXT}
-_READ_LABELS = {Source.SEASON_AUDIO: "season audio", Source.CREDITS_TEXT: "credit text"}
 _NEEDS_ANOTHER_SOURCE = "it needs another source to agree"
 _ONLINE_ALONE = "an online answer needs a check against the file"
 _SERVER_ALONE = "a server's marker needs another source to agree"
@@ -169,12 +257,13 @@ _TIMED_ON_ANY_RELEASE_COPY = "introdb"
 # is a logo at the start of the file, not the show's intro (one show: IntroDB gives Netflix's "N", 0-7 s, for all
 # 10 episodes, where season audio finds the theme at 263.0-284.8 s on E01). Season audio takes such a stretch of its
 # own only when it finds nothing else (``audio.season``'s ``FILE_START_S`` and ``MIN_FILE_START_LENGTH_S``, which a
-# test keeps equal to these); none of 43 verified online intros was shorter than 10 s there, and the 3 IntroDB and TheIntroDB intros of
-# 10-20 s there on the labelled sets were all wrong. Below 20 s neither counts unless confirmed
+# test keeps equal to these); none of 43 verified online intros was shorter than 10 s there, and the 3 IntroDB and
+# TheIntroDB intros of 10-20 s there on the labelled sets were all wrong. Below 20 s neither counts unless confirmed
 # (:func:`_decide_short_opening`).
 ONLINE_LOGO_BEFORE_MS = 2_000
 MIN_ONLINE_INTRO_AT_START_MS = 20_000
-# A stretch at the file's start of 10-20 s is the show's title sequence only when confirmed (:func:`_decide_short_opening`).
+# A stretch at the file's start of 10-20 s is the show's title sequence only when confirmed
+# (:func:`_decide_short_opening`).
 MIN_SHORT_OPENING_MS = 10_000
 # Two openings of one season are the same one when they end this close: season audio places the same sound to well under
 # a second, and a logo of another length ends elsewhere.
@@ -185,15 +274,23 @@ MIN_SEASON_OPENINGS = 2
 LISTED_PAST_OPENING_MS = 10_000
 # Credits or a preview of IntroDB, TheIntroDB or an importer plugin's copy of them run to the end of the release their
 # users timed, which can run a few seconds past this file's end (one show: IntroDB 2.8-4.8 s past on 20 episodes;
-# two of those episodes start within 1 s of credit text). Up to this far past the end such an answer is clamped like any other; further,
-# the release's clock is off by as much (one show's S12E15: 9.8 s past, starting 8 s after the file's credits;
-# another show's S03E12 on the online set: 8 s past, 10 s early).
+# two of those episodes start within 1 s of credit text). Up to this far past the end such an answer is clamped like any
+# other; further, the release's clock is off by as much (one show's S12E15: 9.8 s past, starting 8 s after the file's
+# credits; another show's S03E12 on the online set: 8 s past, 10 s early).
 ONLINE_END_PAST_FILE_MS = 5_000
 # An IntroDB or TheIntroDB intro with season audio's length (within the 5 s end tolerance) that starts more than this
 # far from it is the same intro on another release's clock (one show's S03E03-E08: 50-80 s earlier, a release without
 # the episode's recap), not a contradiction (rule 14). A shift of a few seconds is two answers disagreeing about one
 # segment's edges (two other shows: season audio wrong), so it still disagrees.
 OTHER_RELEASE_MIN_SHIFT_MS = 15_000
+# A season audio intro one other episode supports may be only part of the opening when another source starts more than
+# this before it (:func:`_partial_season_match`). The same length of time as ``OTHER_RELEASE_MIN_SHIFT_MS``, which asks
+# whether two answers are one intro on two clocks.
+PARTIAL_MATCH_EARLIER_START_MS = 15_000
+# The least two sources must share for that part to count as the intro, where they start or end it too far apart to
+# agree (:func:`_part_both_have`, :func:`_part_the_sides_share`): a shorter part can be a logo (the one wrong one in 67
+# shows was a 13 s logo). The same length as ``MIN_ONLINE_INTRO_AT_START_MS``, which asks whether one answer is a logo.
+MIN_SHARED_INTRO_MS = 20_000
 # Both must be at least this long: a short card matches a stretch of another length by chance (one episode,
 # a 16 s title card beside a 15 s season audio answer elsewhere). The show's name on screen in season audio's rules that
 # out (Top Gear S04E04: 21 s from the file's start, listed 20 s long and 30 s later).
@@ -208,8 +305,9 @@ LATER_SECTIONS_REASON = "plus {n} later {sections} from server markers"
 NO_EVIDENCE_REASON = "no evidence"
 # The same, for a file whose only answer is season audio's short opening (:func:`without_audio_openings`).
 UNCONFIRMED_OPENING_REASON = (
-    "only season audio found an intro, 10 to 20 s at the very start of the file, which can be a logo;"
-    " the show's name on screen, IntroDB, TheIntroDB or the show's other episodes need to confirm it"
+    f"only season audio found an intro, {MIN_SHORT_OPENING_MS // 1000} to {MIN_ONLINE_INTRO_AT_START_MS // 1000} s at the"
+    " very start of the file, which can be a logo; the show's name on screen, IntroDB, TheIntroDB or the show's other"
+    " episodes need to confirm it"
 )
 # A short opening decided by the season's other episodes (:func:`_season_confirms`); the reason starts with this, so it
 # stays confirmed when they are deleted or can't be read (``audio.season``). The second is how builds that only counted
@@ -223,13 +321,14 @@ SEASON_CONFIRMED_REASONS = (
 LISTED_PAST_REASON = "IntroDB or TheIntroDB lists an opening that runs on a few seconds past the one season audio found"
 # A short opening decided by its own frames (``Candidate.shows_name``).
 NAME_SHOWN_REASON = "the show's name is on screen during or just after the opening season audio found"
-# A short opening decided by where else its sound plays (``DecisionContext.opening_plays_later``), and one decided by two
-# other episodes playing the sound of a listing (``DecisionContext.heard_opening``). Both are read back by
+# A short opening decided by where else its sound plays (``DecisionContext.opening_plays_later``), and one decided by
+# two other episodes playing the sound of a listing (``DecisionContext.heard_opening``). Both are read back by
 # ``audio.season``: what the other episodes told stands when they are deleted or can't be read.
 PLAYS_LATER_REASON = "two other episodes of the show play the same sound after their opening scene"
 HEARD_OPENING_REASON = "two other episodes of the season play the sound of the opening IntroDB or TheIntroDB lists"
-# Titles nothing in the file settles, told by other episodes that have them as their intro (``audio.season.known_titles``,
-# which reads it back: such an intro is no proof for the next episode, and stays when the others are deleted).
+# Titles nothing in the file settles, told by other episodes that have them as their intro
+# (``audio.season.known_titles``, which reads it back: such an intro is no proof for the next episode, and stays when
+# the others are deleted).
 KNOWN_TITLES_REASON = "two other episodes of the show have the same sound as their intro"
 # The same, told by their pictures (``audio.season.pictured_titles``, which reads it back).
 KNOWN_PICTURES_REASON = "another episode of the season has the same pictures as its intro"
@@ -247,19 +346,22 @@ LATE_INTRO_NOTE = "an intro later in the file"
 # A late intro where season audio read the show's name on a card of its own at a listing.
 LATE_NAME_REASON = "the show's name is on screen where an intro is listed"
 # A title card this close before the credits is the end title (Foe: the name, then the credits; The Bad Guy S01E01: the
-# name, the next episode's trailer, then the credits).
+# name, the next episode's trailer, then the credits). False cards ended up to 35 s before the credits, the real ones
+# found so far nine minutes or more, so the limit sits between the two.
 END_TITLE_BEFORE_CREDITS_MS = 120_000
 # A late intro may run this far into the credits: the sources that say where each is differ by a few seconds.
 LATE_INTRO_PAST_CREDITS_MS = 5_000
 # An intro whose every answer is refused only for starting after 35% of the file, and nothing else proves it.
-LATE_NEEDS_PROOF_REASON = "an intro after 35% of the file needs a second proof"
+LATE_NEEDS_PROOF_REASON = f"an intro after {LATEST_INTRO_START_PERCENT}% of the file needs a second proof"
 # Two answers of different groups whose starts and ends are both this close are one proof: one database copied the
 # other (Watchmen S01E09: IntroDB, SkipDB and Plex's marker are the same wrong scene).
 COPIED_TIMES_MS = 60
-# How many other episodes must play titles after a scene to outweigh a listing when neither shows the show's name: a name
-# in script letters or drawn as a logo can't be read (The Cook of Castamar, ONE PIECE).
+# How many other episodes must play titles after a scene to outweigh a listing when neither shows the show's name: a
+# name in script letters or drawn as a logo can't be read (The Cook of Castamar, ONE PIECE).
 MIN_HEARD_OVER_LISTED = 3
-# Sound before this can be a logo or a rating card that every episode opens with.
+# Sound this early in the file itself can be a logo or a rating card that every episode opens with, so it never
+# outweighs a listing (:func:`heard_after_a_scene`). ``audio.season.MIN_OPENING_SCENE_S`` (20 s) measures something
+# else: how much later than this file other episodes play the sound it opens on.
 HEARD_AFTER_A_SCENE_MS = 30_000
 # An intro season audio and another source have, but start or end apart (:func:`_part_both_have`).
 SHARED_PART_REASON = "sources disagree on where the titles start or end, so only the part they share counts"
@@ -272,8 +374,8 @@ TOUCHING_CHAPTERS_MS = 1_000
 _CHAPTERS_CONTRADICTED = "chapters contradicted by agreeing sources"
 _SOURCES_CONFLICT = "agreeing sources conflict"
 _RESULT_CONTRADICTED = "agreeing sources contradict the result"
-# An intro decided by an online listing moved to where the season's files play it (``DecisionContext.listing_shifts_ms``).
-# Read back by ``audio.season`` too.
+# An intro decided by an online listing moved to where the season's files play it
+# (``DecisionContext.listing_shifts_ms``). Read back by ``audio.season`` too.
 LISTING_MOVED_REASON = "the times listed online are off by the same amount here and in two other episodes of the season"
 # An opening left out because no other episode of the season has its sound (``DecisionContext.copied_opening_unheard``);
 # read back by ``audio.season.copied_opening_unheard``.
@@ -281,7 +383,8 @@ COPIED_OPENING_REASON = (
     "SkipDB has exactly the same intro times as IntroDB or TheIntroDB, so one copied the other,"
     " and no other episode of the season has that sound"
 )
-_SHORTENED_RE = re.compile(r"; start shortened to the server's own marker(?: \(([^)]*)\))?$")
+# A later stage can add its own note after it (:func:`_server_sections_after`).
+_SHORTENED_RE = re.compile(r"; start shortened to the server's own marker(?: \(([^)]*)\))?(?=; |$)")
 # :func:`chapter_hint`'s label, read back.
 _CHAPTER_HINT_RE = re.compile(r"^the frames (move|keep) the credits chapter at (\d+) ms(?: to (\d+) ms)?$")
 _ENUM_ORDER = {source: i for i, source in enumerate(Source)}
@@ -322,8 +425,10 @@ class DecisionContext:
             this file well into theirs. Titles can follow an opening scene; a logo or rating card opens the file.
         heard_opening: The part of an opening IntroDB or TheIntroDB lists here that at least two other episodes of the
             season play, as season audio's answer; None when season audio has an answer of its own or they don't.
-        listing_shifts_ms: How much later than IntroDB or TheIntroDB lists them this file plays its titles, where at least
-            two other episodes of the season do by the same (``audio.season.listing_shifts``).
+        listing_shifts_ms: How much later than IntroDB or TheIntroDB lists them this file plays its titles, where at
+            least two other episodes of the season do by the same (``audio.season.listing_shifts``).
+        answered_sources: Sources that have read the file though no answer of theirs is weighed here, so no rule waits
+            for them. They keep their place in ``source_order``.
         intro_anywhere: An intro may start anywhere in the file: only :func:`late_intro` asks that, with two proofs.
     """
 
@@ -344,6 +449,7 @@ class DecisionContext:
     heard_opening: Candidate | None = None
     listing_shifts_ms: Mapping[Source, int] = field(default_factory=dict)
     intro_anywhere: bool = False
+    answered_sources: frozenset[Source] = frozenset()
 
 
 # A file holding several episodes, as Sonarr and Plex name one: "S01E04-E05" (a range) or "S01E04E05".
@@ -431,25 +537,29 @@ def sanity_problem(candidate: Candidate, ctx: DecisionContext) -> str | None:
     problem = _times_problem(candidate, ctx)
     if problem is None and timed_on_any_release(candidate) and is_short_opening(candidate, ctx.duration_ms):
         return (
-            f"online intro shorter than {MIN_ONLINE_INTRO_AT_START_MS // 1000} s from the file's first 2 s:"
-            " a logo at the start of the file"
+            f"online intro shorter than {MIN_ONLINE_INTRO_AT_START_MS // 1000} s from the file's first"
+            f" {ONLINE_LOGO_BEFORE_MS // 1000} s: a logo at the start of the file"
         )
     return problem
 
 
 def starts_late(start_ms: int, duration_ms: int) -> bool:
-    """Whether a time lies after 35% of the file, where an intro or recap isn't sane by itself (:func:`late_intro`).
-
-    Integer cross-multiplication avoids float error at the exact boundary: 0.35 * 1_320_000 == 461999.99999999994 in
-    binary floating point.
-    """
-    return start_ms * 100 > 35 * duration_ms
+    """Whether a time lies after 35% of the file (``LATEST_INTRO_START_PERCENT``), where an intro or recap isn't sane by
+    itself (:func:`late_intro`)."""
+    return start_ms * 100 > LATEST_INTRO_START_PERCENT * duration_ms
 
 
 def fits_anywhere(candidate: Candidate, duration_ms: int) -> bool:
     """Whether an intro passes every sanity check but the one of where it starts."""
     anywhere = DecisionContext(duration_ms, False, APP_PUBLISH_WHEN, frozenset(), (), intro_anywhere=True)
     return candidate.type is MarkerType.INTRO and sanity_problem(candidate, anywhere) is None
+
+
+def support_of(audio: Candidate) -> int:
+    """How many other episodes of the season share the sound of a season audio answer, read from its label
+    (``Candidate.origin``, "support/others": "8/9"); 0 when it has no such label."""
+    support, _, others = audio.origin.partition("/")
+    return int(support) if support.isdecimal() and others.isdecimal() else 0
 
 
 def is_short_opening(candidate: Candidate, duration_ms: int) -> bool:
@@ -471,8 +581,7 @@ def heard_after_a_scene(
     if (audio.shows_name is not False and not on_a_server) or audio.start_ms < HEARD_AFTER_A_SCENE_MS:
         return False
     end_ms = resolve_end_ms(audio, duration_ms)
-    support = int(audio.origin.partition("/")[0] or 0)
-    return support >= MIN_HEARD_OVER_LISTED and all(
+    return support_of(audio) >= MIN_HEARD_OVER_LISTED and all(
         c.start_ms >= end_ms or resolve_end_ms(c, duration_ms) <= audio.start_ms for c in listed
     )
 
@@ -691,7 +800,7 @@ def _times_problem(candidate: Candidate, ctx: DecisionContext) -> str | None:
             return f"{candidate.type.value} runs to end of file"
         anywhere = ctx.intro_anywhere and candidate.type is MarkerType.INTRO
         if not anywhere and starts_late(start, d):
-            return f"{candidate.type.value} starts after 35% of the file"
+            return f"{candidate.type.value} starts after {LATEST_INTRO_START_PERCENT}% of the file"
         if length > MAX_INTRO_MS:
             return f"{candidate.type.value} too long"
     else:
@@ -703,7 +812,7 @@ def _times_problem(candidate: Candidate, ctx: DecisionContext) -> str | None:
         if at_part_edge:
             return None
         if start < _earliest_placed_ms(d, window_ms):
-            return f"{candidate.type.value} starts before the last 25% of the file"
+            return f"{candidate.type.value} starts before the last {100 - EARLIEST_CREDITS_PERCENT}% of the file"
         if candidate.type is MarkerType.CREDITS and start < earliest_credits_start_ms(
             d,
             is_movie=ctx.is_movie,
@@ -841,16 +950,17 @@ def fit_markers_to_end(markers: Sequence[Marker], end_ms: int | None) -> list[Ma
 
 
 def _earliest_placed_ms(duration_ms: int, window_ms: int) -> int:
-    """The earliest credits or preview start the position rule keeps: the last 25 % of the file, or anywhere inside a
-    window the user chose (0 for none) that doesn't reach before the middle of the file -- so a window longer than a
-    short file can't switch the rule off.
-
-    Integer ceilings, so ``start >= this`` is exactly the cross-multiplication ``start * 100 >= 75 * d`` (and
-    ``start * 2 >= d``), with no float rounding at the boundary.
+    """The earliest credits or preview start the position rule keeps: the last 25 % of the file
+    (``EARLIEST_CREDITS_PERCENT``), or anywhere inside a window the user chose (0 for none) that doesn't reach before
+    the middle of the file (``EARLIEST_CHOSEN_CREDITS_PERCENT``).
     """
-    last_quarter = -(-75 * duration_ms // 100)
-    inside_window = max(duration_ms - window_ms, -(-duration_ms // 2))
-    return min(last_quarter, inside_window)
+
+    def percent_of_file(percent: int) -> int:
+        """Rounded up, so ``start >= this`` is exactly ``start * 100 >= percent * duration_ms``."""
+        return -(-percent * duration_ms // 100)
+
+    inside_window = max(duration_ms - window_ms, percent_of_file(EARLIEST_CHOSEN_CREDITS_PERCENT))
+    return min(percent_of_file(EARLIEST_CREDITS_PERCENT), inside_window)
 
 
 def earliest_credits_start_ms(
@@ -898,6 +1008,11 @@ def _group(candidate: Candidate) -> str:
     if candidate.source is Source.SERVER_MARKERS_IMPORTED and candidate.copied_from in _IMPORTED_GROUP:
         return _IMPORTED_GROUP[candidate.copied_from]
     return _INDEPENDENCE_GROUP.get(candidate.source, candidate.source.value)
+
+
+def _group_label(group: str) -> str:
+    """How a reason names an independence group (:func:`_group`)."""
+    return "IntroDB/TheIntroDB" if group == _INTRODB_GROUP else _SOURCE_LABELS[Source(group)]
 
 
 def _tolerance_ms(mtype: MarkerType) -> int:
@@ -1105,10 +1220,10 @@ def _compose_cluster(
 
     An intro's or recap's end: with a confirming source that reads this file (``_READS_THE_FILE``), an answer
     :func:`timed_on_any_release` doesn't supply it, whatever the order -- its times come from another release (South
-    Park S01: IntroDB's 30.0 s and season audio's 33.6 s agree, the theme ends at 35.5 s). Credits keep the order, except
-    with ``text_start`` (a cluster weighed against a credits chapter, rule 3): a confirming credit text answer then
-    supplies the start, which it reads from this file's frames. A confirming credit text answer also supplies the start
-    when the source-order winner's is too far from it (:func:`_text_starts_over`).
+    Park S01: IntroDB's 30.0 s and season audio's 33.6 s agree, the theme ends at 35.5 s). Credits keep the order,
+    except with ``text_start`` (a cluster weighed against a credits chapter, rule 3): a confirming credit text answer
+    then supplies the start, which it reads from this file's frames. A confirming credit text answer also supplies the
+    start when the source-order winner's is too far from it (:func:`_text_starts_over`).
     """
     confirmed = [c for c in cluster if any(_group(o) != _group(c) and _agree(c, o, ctx.duration_ms) for o in cluster)]
     confirmed_non_server = [c for c in confirmed if c.source not in SERVER_SOURCES]
@@ -1148,17 +1263,17 @@ def _text_starts_over(text: Candidate, winner: Candidate, ctx: DecisionContext) 
 
 def _partial_season_match(candidate: Candidate, confirmed: list[Candidate]) -> bool:
     """Whether a season audio intro may be only part of the opening, so it doesn't set an agreed intro's start (rule 4):
-    one other episode supports it (its label ``support/others``), and an agreeing answer of another source that isn't a
-    server's marker starts more than ``OTHER_RELEASE_MIN_SHIFT_MS`` (15 s) before it. Two files can share only part of their
-    opening (a season split over three disks left two episodes matched with each other alone, at 63-112 s of a 5-112 s
-    title sequence IntroDB had right), where a stretch more episodes share is the opening itself.
+    one other episode supports it (:func:`support_of`), and an agreeing answer of another source that isn't a
+    server's marker starts more than ``PARTIAL_MATCH_EARLIER_START_MS`` (15 s) before it. Two files can share only part
+    of their opening (a season split over three disks left two episodes matched with each other alone, at 63-112 s of a
+    5-112 s title sequence IntroDB had right), where a stretch more episodes share is the opening itself.
     """
-    if candidate.source is not Source.SEASON_AUDIO or candidate.origin.split("/")[0] != "1":
+    if candidate.source is not Source.SEASON_AUDIO or support_of(candidate) != 1:
         return False
     return any(
         c.source not in SERVER_SOURCES
         and _group(c) != _group(candidate)
-        and candidate.start_ms - c.start_ms > OTHER_RELEASE_MIN_SHIFT_MS
+        and candidate.start_ms - c.start_ms > PARTIAL_MATCH_EARLIER_START_MS
         for c in confirmed
     )
 
@@ -1177,10 +1292,14 @@ def _contradicting_groups(marker: Marker, pool: list[Candidate], ctx: DecisionCo
     return sorted({_group(c) for pair in pairs for c in pair})
 
 
-def _chapter_choice_key(c: Candidate, duration_ms: int) -> tuple[int, int]:
-    """First intro/recap chapter or last credits/preview chapter; on a start tie, the earlier end (shorter skip)."""
-    start = c.start_ms if c.type in _START_SEGMENTS else -c.start_ms
-    return start, resolve_end_ms(c, duration_ms)
+def _chosen_chapter(chapters: Iterable[Candidate], duration_ms: int) -> Candidate:
+    """The chapter of a type the rules decide from (rule 3), of at least one: the first intro or recap chapter, or the
+    last credits or preview one; on a tied start, the one with the earlier end (shorter skip)."""
+
+    def key(c: Candidate) -> tuple[int, int]:
+        return c.start_ms if c.type in _START_SEGMENTS else -c.start_ms, resolve_end_ms(c, duration_ms)
+
+    return min(chapters, key=key)
 
 
 def intro_chapter_length_ms(candidates: Iterable[Candidate], duration_ms: int) -> int | None:
@@ -1193,7 +1312,7 @@ def intro_chapter_length_ms(candidates: Iterable[Candidate], duration_ms: int) -
     Returns:
         The chosen intro chapter's length, or None when the episode has no sane intro chapter.
     """
-    sanity = DecisionContext(duration_ms, False, "high", frozenset({MarkerType.INTRO}), ())
+    sanity = DecisionContext(duration_ms, False, APP_PUBLISH_WHEN, frozenset({MarkerType.INTRO}), ())
     chapters = [
         c
         for c in candidates
@@ -1201,7 +1320,7 @@ def intro_chapter_length_ms(candidates: Iterable[Candidate], duration_ms: int) -
     ]
     if not chapters:
         return None
-    chosen = min(chapters, key=lambda c: _chapter_choice_key(c, duration_ms))
+    chosen = _chosen_chapter(chapters, duration_ms)
     return resolve_end_ms(chosen, duration_ms) - chosen.start_ms
 
 
@@ -1245,7 +1364,7 @@ def _decide_from_chapters(
     while credit text is among the sources and hasn't answered, so the file's frames are read
     (``TEXT_CHECKS_CHAPTER_REASON``).
     """
-    chosen = min(chapters, key=lambda c: _chapter_choice_key(c, ctx.duration_ms))
+    chosen = _chosen_chapter(chapters, ctx.duration_ms)
     chapter_marker = _own_marker(chosen, ctx)
     chapter_value = _checked_value(mtype, chapter_marker)
     tol = _tolerance_ms(mtype)
@@ -1314,20 +1433,18 @@ def _text_over_chapter(clusters: list[list[Candidate]], mtype: MarkerType, ctx: 
     """Credits decided by the agreeing clusters that contradict a credits chapter, when each holds credit text and a
     source of another group (rule 3): the file's own frames and an independent answer outvote the chapter (one season's
     run of episodes: a streaming release's "Credits" chapters 40-70 s late, credit text and SkipDB within 2 s of the
-    frame-checked start). A server's own marker counts: Plex and Emby markers are never read back from an item this app
-    published to, so it is the server's own reading of the frames (production server, 2026-12-06: 195 files left without credits,
-    the chapter starting on the closing scene in 4 of 5 frame-checked). The start is credit text's; the rest is
-    composed as rule 4 composes.
+    frame-checked start). Every cluster spans two groups (:func:`_agreeing_cliques`), so one with credit text holds
+    another group's answer too. A server's own marker counts: Plex and Emby markers are never read back from an item
+    this app published to, so it is the server's own reading of the frames (production server, 2026-12-06: 195 files
+    left without credits, the chapter starting on the closing scene in 4 of 5 frame-checked). The start is credit
+    text's; the rest is composed as rule 4 composes.
 
     Returns:
-        The decision, or None when a cluster lacks such a pair or the clusters disagree with each other: the chapter
+        The decision, or None when a cluster lacks credit text or the clusters disagree with each other: the chapter
         is then judged as before (``_decide_from_chapters``).
     """
-    for cluster in clusters:
-        if not any(c.source is Source.CREDITS_TEXT for c in cluster):
-            return None
-        if not any(_group(c) != Source.CREDITS_TEXT.value for c in cluster):
-            return None
+    if not all(any(c.source is Source.CREDITS_TEXT for c in cluster) for cluster in clusters):
+        return None
     decision = _decide_from_cliques(mtype, clusters, ctx, text_start=True)
     if not _agreed(decision):
         return None
@@ -1454,7 +1571,7 @@ def credits_chapter_start_ms(
     ]
     if not chapters:
         return None
-    return min(chapters, key=lambda c: _chapter_choice_key(c, duration_ms)).start_ms
+    return _chosen_chapter(chapters, duration_ms).start_ms
 
 
 def _text_moves_chapter(
@@ -1500,27 +1617,31 @@ def _audio_over_chapter(
 ) -> TypeDecision | None:
     """An intro decided by the agreeing clusters that contradict an intro chapter, when each holds this season's audio
     answer and a source of another group that isn't a server's marker (rule 3). Season audio is the sound this file
-    shares with the season's other episodes, so with an independent answer it outvotes a release's label: the chapter may
-    run on into the episode, stop partway through the titles (before the title card, or at a chorus) or lie off them
+    shares with the season's other episodes, so with an independent answer it outvotes a release's label: the chapter
+    may run on into the episode, stop partway through the titles (before the title card, or at a chorus) or lie off them
     altogether (a release's chapters 60-100 s late, over the story). Composed as rule 4 composes. Without season audio
-    the online answers don't decide: they can agree on an end that runs into the episode.
+    the online answers don't decide: they can agree on an end that runs into the episode. Every cluster holds a source
+    that is neither a server's marker nor season audio (:func:`_agreeing_cliques`), so one with season audio has the
+    independent answer too.
 
     Returns:
-        The decision, or None when a cluster lacks such a pair, the clusters disagree with each other, or season audio
+        The decision, or None when a cluster lacks season audio, the clusters disagree with each other, or season audio
         agrees with the chapter too and the chapter ends first: the chapter is then judged as before
         (``_decide_from_chapters``).
     """
-    for cluster in clusters:
-        if not any(c.source is Source.SEASON_AUDIO for c in cluster):
-            return None
-        if not any(c.source not in SERVER_SOURCES and _group(c) != Source.SEASON_AUDIO.value for c in cluster):
-            return None
+    if not all(any(c.source is Source.SEASON_AUDIO for c in cluster) for cluster in clusters):
+        return None
     decision = _decide_from_cliques(MarkerType.INTRO, clusters, ctx)
     if not _agreed(decision):
         return None
     if _decided_marker(decision).end_ms > chapter.end_ms and _reads_that_agree(chapter, others, ctx):
         return None
     return replace(decision, reason=AUDIO_OVER_CHAPTER_REASON + ", ".join(_decided_marker(decision).decided_by))
+
+
+def _may_still_answer(source: Source, ctx: DecisionContext) -> bool:
+    """Whether a rule can wait for this source's answer: it is turned on and hasn't read the file yet."""
+    return source.value in ctx.source_order and source not in ctx.answered_sources
 
 
 def _audio_should_check_chapter(chapter: Marker, others: list[Candidate], ctx: DecisionContext) -> bool:
@@ -1530,9 +1651,9 @@ def _audio_should_check_chapter(chapter: Marker, others: list[Candidate], ctx: D
     asks: the chapter may then skip into the episode. Any other lone answer leaves the chapter deciding without the
     season being read for it: one source still never overrides a chapter. Season audio agreeing with the online answer
     does, wherever they end (:func:`_audio_over_chapter`)."""
-    if Source.SEASON_AUDIO.value not in ctx.source_order:
+    if not _may_still_answer(Source.SEASON_AUDIO, ctx):
         return False
-    if any(c.source in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS) for c in others):
+    if any(c.source in _SEASON_AUDIO_GROUP for c in others):
         return False
     tol = _tolerance_ms(MarkerType.INTRO)
     ends = [(c, resolve_end_ms(c, ctx.duration_ms)) for c in others]
@@ -1552,7 +1673,7 @@ def _text_should_check_chapter(chapter_value: int, others: list[Candidate], ctx:
     answered. SkipDB matches this file's duration, so its disagreement is worth reading the frames for; one source
     still never overrides a chapter. A server's marker made for an earlier file never reaches here (it confirms
     nothing, :func:`decide`)."""
-    if Source.CREDITS_TEXT.value not in ctx.source_order or any(c.source is Source.CREDITS_TEXT for c in others):
+    if not _may_still_answer(Source.CREDITS_TEXT, ctx) or any(c.source is Source.CREDITS_TEXT for c in others):
         return False
     tol = _tolerance_ms(MarkerType.CREDITS)
     if any(abs(c.start_ms - chapter_value) <= tol for c in others):
@@ -1573,7 +1694,7 @@ def _decide_from_cliques(
         rank = _sort_key(ctx)
         # Stable sort: clusters sharing a winner keep ascending compared-value order.
         ranked = sorted(composed, key=lambda mw: rank(mw[1]))
-        names = " vs ".join(dict.fromkeys(_group(winner) for _, winner in ranked))
+        names = " vs ".join(dict.fromkeys(_group_label(_group(winner)) for _, winner in ranked))
         read = [cl for cl in cliques if any(c.source in _WINS_A_DISAGREEMENT for c in cl)]
         if len(read) != 1:
             return _no_evidence(mtype, ranked[0][0], f"{_SOURCES_CONFLICT}: {names}")
@@ -1645,8 +1766,8 @@ def _decide_from_single_source(mtype: MarkerType, sane: list[Candidate], ctx: De
 
     Where a second group disagrees, or the group's own candidates give an insane other edge, credit text
     (``_WINS_A_DISAGREEMENT``) still decides at "medium" with its own edges: the file's own frames outrank an online
-    answer timed on whichever release. Season audio doesn't: an intro disagreement stays undecided (measured: both sides wrong 6/10). A group that contradicts itself, or sources none of which may decide alone,
-    decide nothing.
+    answer timed on whichever release. Season audio doesn't: an intro disagreement stays undecided (measured: both sides
+    wrong 6/10). A group that contradicts itself, or sources none of which may decide alone, decide nothing.
     """
     ranked = sorted(sane, key=_sort_key(ctx))
     groups = sorted({_group(c) for c in sane})
@@ -1685,11 +1806,11 @@ def _decide_from_single_source(mtype: MarkerType, sane: list[Candidate], ctx: De
 
 def _part_both_have(mtype: MarkerType, sane: list[Candidate], ctx: DecisionContext) -> TypeDecision | None:
     """The intro of a file where season audio and another source have the same titles, but start or end them too far
-    apart to agree: the part they share, at least ``MIN_ONLINE_INTRO_AT_START_MS`` long, or ``MIN_SHORT_OPENING_MS`` (or
-    all of season audio's) with the show's name on screen in season audio's. People leave a cast card or a fade out of the titles, and season
-    audio stops where a season's episodes stop sounding alike. Whichever of the two is right, what they share lies
-    inside the titles. A server's own marker isn't such a source, and nothing is decided where a server has one: with
-    nothing written, that marker stays as it is.
+    apart to agree: the part they share, at least ``MIN_SHARED_INTRO_MS`` long, or ``MIN_SHORT_OPENING_MS`` (or
+    all of season audio's) with the show's name on screen in season audio's. People leave a cast card or a fade out of
+    the titles, and season audio stops where a season's episodes stop sounding alike. Whichever of the two is right,
+    what they share lies inside the titles. A server's own marker isn't such a source, and nothing is decided where a
+    server has one: with nothing written, that marker stays as it is.
 
     Args:
         mtype: The marker type (only intros are decided so).
@@ -1705,7 +1826,7 @@ def _part_both_have(mtype: MarkerType, sane: list[Candidate], ctx: DecisionConte
         return None
     shared = []
     for audio in (c for c in sane if c.source is Source.SEASON_AUDIO):
-        least_ms = MIN_ONLINE_INTRO_AT_START_MS
+        least_ms = MIN_SHARED_INTRO_MS
         if audio.shows_name:  # a title card can be shorter: then all of it must be listed
             least_ms = min(MIN_SHORT_OPENING_MS, resolve_end_ms(audio, ctx.duration_ms) - audio.start_ms)
         for other in (c for c in sane if _group(c) != _group(audio)):
@@ -1809,12 +1930,13 @@ def _on_file_clock(of_type: list[Candidate], ctx: DecisionContext) -> list[Candi
 
     An answer :func:`timed_on_any_release` is read scaled only when, as it is, it agrees with no sane candidate of
     another independent group and, scaled, it is sane and agrees with one, at the edges
-    :func:`_read_at_the_other_speed` gives it; that includes an answer that fails sanity as it is (credits timed on the longer film-rate release can start after a 25 fps file ends). A raw reading that agrees
-    is always kept: an early intro can agree both ways (4.3 % of a 60 s end is 2.6 s), and scaling it then would move an
-    edge no source reported. An answer that agrees neither way stays as it is, so it still disagrees (or, failing
-    sanity, is left out). A server's own marker counts as on any file: one made for an earlier file of the item
-    (``Candidate.stale``) is dropped as :func:`decide` starts, before this runs, and an older version's answer from a
-    Plex server showing our markers isn't stored as evidence (``pipeline._drop_older_reader_answer``).
+    :func:`_read_at_the_other_speed` gives it; that includes an answer that fails sanity as it is (credits timed on the
+    longer film-rate release can start after a 25 fps file ends). A raw reading that agrees is always kept: an early
+    intro can agree both ways (4.3 % of a 60 s end is 2.6 s), and scaling it then would move an edge no source reported.
+    An answer that agrees neither way stays as it is, so it still disagrees (or, failing sanity, is left out). A
+    server's own marker counts as on any file: one made for an earlier file of the item (``Candidate.stale``) is dropped
+    as :func:`decide` starts, before this runs, and an older version's answer from a Plex server showing our markers
+    isn't stored as evidence (``pipeline._drop_older_reader_answer``).
 
     Each answer is judged against the sane candidates as they came, so the result doesn't depend on their order.
 
@@ -1874,17 +1996,14 @@ def _without_another_releases_intro(sane: list[Candidate], ctx: DecisionContext)
         return sane
     d = ctx.duration_ms
 
-    def length(c: Candidate) -> int:
-        return resolve_end_ms(c, d) - c.start_ms
-
     def on_another_clock(c: Candidate) -> bool:
         if c.type not in _START_SEGMENTS or not timed_on_any_release(c):
             return False
         if any(_group(o) != _group(c) and _agree(c, o, d) for o in sane):
             return False
         return any(
-            (a.shows_name or min(length(c), length(a)) >= OTHER_RELEASE_MIN_LENGTH_MS)
-            and abs(length(c) - length(a)) <= INTRO_END_TOLERANCE_MS
+            (a.shows_name or min(_length_ms(c, d), _length_ms(a, d)) >= OTHER_RELEASE_MIN_LENGTH_MS)
+            and _same_titles(c, a, d, within_ms=INTRO_END_TOLERANCE_MS)
             and abs(c.start_ms - a.start_ms) > OTHER_RELEASE_MIN_SHIFT_MS
             for a in audio
         )
@@ -1935,6 +2054,12 @@ def _refused_only_for_starting_late(of_type: list[Candidate], ctx: DecisionConte
     return all(starts_late(c.start_ms, ctx.duration_ms) and fits_anywhere(c, ctx.duration_ms) for c in of_type)
 
 
+def _failed_sanity_reason(count: int) -> str:
+    """Why a type has nothing: each of the ``count`` answers it had failed :func:`sanity_problem`."""
+    answers, their = ("answer", "its") if count == 1 else ("answers", "their")
+    return f"{count} {answers} failed the sanity checks: {their} times can't be right for this file"
+
+
 def _decide_type(
     mtype: MarkerType, of_type: list[Candidate], sane: list[Candidate], ctx: DecisionContext
 ) -> TypeDecision:
@@ -1945,7 +2070,7 @@ def _decide_type(
         if not sane:
             return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, CHAPTER_OVER_STORY_REASON)
     if not sane:
-        reason = NO_EVIDENCE_REASON if not of_type else f"{len(of_type)} candidate(s) failed sanity checks"
+        reason = NO_EVIDENCE_REASON if not of_type else _failed_sanity_reason(len(of_type))
         if mtype is MarkerType.INTRO and of_type and _refused_only_for_starting_late(of_type, ctx):
             reason = LATE_NEEDS_PROOF_REASON
         return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, reason)
@@ -1957,7 +2082,7 @@ def _decide_type(
         decision = _decide_from_chapters(mtype, chapters, others, ctx)
         # Another chapter of this type can be one side of a contradicting pair (e.g. a second "Intro"
         # chapter that SkipDB agrees with); only the chosen chapter itself is left out.
-        chosen = min(chapters, key=lambda c: _chapter_choice_key(c, ctx.duration_ms))
+        chosen = _chosen_chapter(chapters, ctx.duration_ms)
         guard_pool = [c for c in sane if c is not chosen]
     elif cliques := _agreeing_cliques(sane, mtype, ctx):
         decision = _decide_from_cliques(mtype, cliques, ctx)
@@ -1978,7 +2103,7 @@ def _undone_if_contradicted(
     contradicting = _contradicting_groups(_decided_marker(decision), pool, ctx)
     if not contradicting:
         return decision
-    reason = f"{_RESULT_CONTRADICTED}: {', '.join(contradicting)}"
+    reason = f"{_RESULT_CONTRADICTED}: {', '.join(_group_label(g) for g in contradicting)}"
     return _no_evidence(decision.type, _decided_marker(decision), reason)
 
 
@@ -2003,7 +2128,7 @@ def _settle_a_contradiction(
     if not decision.reason.startswith((_CHAPTERS_CONTRADICTED, _SOURCES_CONFLICT, _RESULT_CONTRADICTED)):
         return None
     chapters = [c for c in sane if c.source is Source.CHAPTERS]
-    chosen = min(chapters, key=lambda c: _chapter_choice_key(c, ctx.duration_ms), default=None)
+    chosen = _chosen_chapter(chapters, ctx.duration_ms) if chapters else None
     if chosen is not None and (reads := _reads_that_agree(_own_marker(chosen, ctx), [*sections, *sane], ctx)):
         confirmed = _chapter_a_read_confirms(chosen, reads, ctx)
         return replace(confirmed, reason=f"{confirmed.reason}; {decision.reason}")
@@ -2044,7 +2169,7 @@ def _from_the_files_own_read(
         over = AUDIO_OVER_CHAPTER_REASON if mtype is MarkerType.INTRO else TEXT_OVER_CHAPTER_REASON
         reason = over + names
     else:
-        reason = f"sources agree: {names}; {undecided.reason}, the side {_READ_LABELS[detector]} agrees with is used"
+        reason = f"sources agree: {names}; {undecided.reason}, the side {_SOURCE_LABELS[detector]} agrees with is used"
     return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason)
 
 
@@ -2073,7 +2198,7 @@ def _from_another_chapter(
     confirmed = [c for c in chapters if c is not chosen and any(_agree(c, o, d) for o in others)]
     if not confirmed:
         return None
-    chapter = min(confirmed, key=lambda c: _chapter_choice_key(c, d))
+    chapter = _chosen_chapter(confirmed, d)
     decision = _decide_from_chapters(mtype, [chapter], others, ctx)
     decision = _undone_if_contradicted(decision, sane, [c for c in sane if c is not chapter], ctx)
     if decision.status is not DecisionStatus.DECIDED:
@@ -2100,7 +2225,7 @@ def _part_the_sides_share(
     """An intro or credits whose agreeing sources contradict the file's chapter, or each other, with no read of the file
     to settle it: what the chapter and every answer of an agreeing pair have in common.
 
-    An intro is the part they share, at least ``MIN_ONLINE_INTRO_AT_START_MS`` long. Credits start at the latest start:
+    An intro is the part they share, at least ``MIN_SHARED_INTRO_MS`` long. Credits start at the latest start:
     an early one is on the last scene, a late one is somewhere in the roll. They end at the earliest end after it.
     A lone answer of the detector that reads this file counts too, while enough is left with it (Dark Matter S02E08: the
     chapter and the online answers run on past the titles, season audio stops with them).
@@ -2131,7 +2256,7 @@ def _part_the_sides_share(
         ends = [resolve_end_ms(c, ctx.duration_ms) for c in answers]
         if mtype is MarkerType.CREDITS:
             ends = [end for end in ends if end - start >= MIN_SEGMENT_MS]
-        if not ends or (mtype is MarkerType.INTRO and min(ends) - start < MIN_ONLINE_INTRO_AT_START_MS):
+        if not ends or (mtype is MarkerType.INTRO and min(ends) - start < MIN_SHARED_INTRO_MS):
             continue
         checked, other = (min(ends), start) if mtype is MarkerType.INTRO else (start, min(ends))
         marker = _composed_marker(mtype, checked, other, {c.source for c in answers}, ctx)
@@ -2192,7 +2317,8 @@ def _shorten_to_server_markers(decision: TypeDecision, sane: list[Candidate], ct
         return decision
     # A start never moves past one the reader proved with words: that would skip a credits section's first card.
     text_starts = [c.start_ms for c in _credit_text_sections(sane, ctx) if c.start_ms > marker.start_ms]
-    # A server within the usual tolerance still says where the credits are: another one's far later start can't outrank it.
+    # A server within the usual tolerance still says where the credits are: another one's far later start can't outrank
+    # it.
     agreeing = [c for c in own if abs(c.start_ms - marker.start_ms) <= _tolerance_ms(mtype)]
     first_start: dict[str, int] = {}
     for c in agreeing or own:
@@ -2429,17 +2555,18 @@ def keep_published(
 ) -> TypeDecision:
     """Today's decision for a type, or the marker published before the rules changed, kept in its place.
 
-    A re-decide that only a rule change causes never takes a published marker off the servers: where today's rules leave the type without a marker, the marker stays while a source
-    it was decided by still gives an answer that agrees with it, and no new or changed answer disagrees with it. An
-    answer that disagreed before and is only stored again (a forced run, a parser's new version reading the same
-    answer) is no news. An answer agrees as two sources do (rule 4): its end within 5 s for an intro or recap, its start
-    within 10 s for credits or a preview. Today's rules deciding the type, whatever the answer, replace it; a marker
-    carried over from a replaced file rests on no source and isn't kept.
+    A re-decide that only a rule change causes never takes a published marker off the servers: where today's rules leave
+    the type without a marker, the marker stays while a source it was decided by still gives an answer that agrees with
+    it, and no new or changed answer disagrees with it. An answer that disagreed before and is only stored again (a
+    forced run, a parser's new version reading the same answer) is no news. An answer agrees as two sources do (rule 4):
+    its end within 5 s for an intro or recap, its start within 10 s for credits or a preview. Today's rules deciding the
+    type, whatever the answer, replace it; a marker carried over from a replaced file rests on no source and isn't kept.
 
     A marker resting only on sources that never decide alone (an online answer, rule 6) was kept for installs with
     nothing that reads the file to check it. Where something did read the file, the check has been made: it isn't kept
     when a source that reads the file answers the type and disagrees, or when a detector that reads the file for the
-    type (``read_by``) read it at its version now and gave no agreeing answer (a lone SkipDB intro that season audio found nothing to match, 9 s into the story).
+    type (``read_by``) read it at its version now and gave no agreeing answer (a lone SkipDB intro that season audio
+    found nothing to match, 9 s into the story).
 
     Args:
         decision: Today's decision for the type.
@@ -2510,11 +2637,10 @@ def _demote(decision: TypeDecision, reason: str) -> TypeDecision:
     return _no_evidence(decision.type, decision.markers[0] if decision.markers else None, reason)
 
 
-def _apply_overlap_demotions(out: dict[MarkerType, TypeDecision]) -> None:
-    """Cross-type overlap checks, run once every per-type decision is already made.
+def _demote_overlapping_intro_and_recap(out: dict[MarkerType, TypeDecision]) -> None:
+    """The cross-type overlap check (rule 9), run once every per-type decision is already made.
 
-    Both markers in a pair are read before either is possibly rewritten, so demoting one can
-    never change what the other pair-check sees.
+    Both markers are read before either is possibly rewritten.
     """
     intro_d, recap_d = out[MarkerType.INTRO], out[MarkerType.RECAP]
     if (
@@ -2534,16 +2660,6 @@ def _apply_overlap_demotions(out: dict[MarkerType, TypeDecision]) -> None:
         if not _is_locked(recap_d):
             out[MarkerType.RECAP] = _demote(recap_d, INTRO_RECAP_OVERLAP_REASON)
 
-    preview_d, credits_d = out[MarkerType.PREVIEW], out[MarkerType.CREDITS]
-    if (
-        preview_d.status is DecisionStatus.DECIDED
-        and credits_d.status is DecisionStatus.DECIDED
-        and _overlap_ms(preview_d, credits_d) > PREVIEW_CREDITS_MAX_OVERLAP_MS
-        and not _is_locked(preview_d)
-    ):
-        # Credits always keep -- only preview is ever demoted by this check.
-        out[MarkerType.PREVIEW] = _demote(preview_d, "preview overlaps credits")
-
 
 def _usable_lock(mtype: MarkerType, lock: object) -> bool:
     """Whether a lock is a non-empty tuple of markers that passes :func:`spans_problem` for ``mtype``."""
@@ -2555,12 +2671,22 @@ def _usable_lock(mtype: MarkerType, lock: object) -> bool:
     )
 
 
+def _length_ms(candidate: Candidate, duration_ms: int) -> int:
+    return resolve_end_ms(candidate, duration_ms) - candidate.start_ms
+
+
+def _same_titles(a: Candidate, b: Candidate, duration_ms: int, *, within_ms: int) -> bool:
+    """Whether two answers, wherever they lie, can be the same titles: their lengths are within ``within_ms``."""
+    return abs(_length_ms(a, duration_ms) - _length_ms(b, duration_ms)) <= within_ms
+
+
 def listing_shift_ms(listed: Candidate, audio: Candidate, duration_ms: int) -> int | None:
     """How much later season audio hears the titles than an online listing of the same length has them (negative:
     earlier). None when the two aren't the same length: then they don't have the same titles."""
     start = audio.start_ms - listed.start_ms
     end = resolve_end_ms(audio, duration_ms) - resolve_end_ms(listed, duration_ms)
-    return None if abs(end - start) > SAME_TITLES_LENGTH_MS else round((start + end) / 2)
+    same = _same_titles(listed, audio, duration_ms, within_ms=SAME_TITLES_LENGTH_MS)
+    return round((start + end) / 2) if same else None
 
 
 def _decided_unlocked(decision: TypeDecision) -> bool:
@@ -2589,8 +2715,8 @@ def _moved_listings(candidates: list[Candidate], ctx: DecisionContext) -> list[C
         shift = ctx.listing_shifts_ms.get(c.source, 0)
         shifted = replace(c, start_ms=c.start_ms + shift, end_ms=resolve_end_ms(c, d) + shift)
         heard = any(
-            abs(a.start_ms - shifted.start_ms) <= SAME_TITLES_LENGTH_MS
-            and abs(resolve_end_ms(a, d) - resolve_end_ms(shifted, d)) <= SAME_TITLES_LENGTH_MS
+            abs(a.start_ms - shifted.start_ms) <= MOVED_LISTING_HEARD_WITHIN_MS
+            and abs(resolve_end_ms(a, d) - resolve_end_ms(shifted, d)) <= MOVED_LISTING_HEARD_WITHIN_MS
             for a in audio
         )
         return shifted if shift and heard else c
@@ -2614,9 +2740,9 @@ def decide(
         locked: User-locked spans by type. A lock is the user's whole answer for the type: it always wins,
             including over a disabled type, and every span is returned with `locked=True` so the cross-type
             overlap checks never demote it, whatever the passed flags say. A value that isn't a tuple of
-            :class:`Marker`, or fails :func:`spans_problem` for its key, is ignored. The flag carries on to the publishers, which read it to
-            override "Keep Plex's" / "Keep Emby's" for that type —
-            so nothing here may drop it from a decided marker.
+            :class:`Marker`, or fails :func:`spans_problem` for its key, is ignored. The flag carries on to the
+            publishers, which read it to override "Keep Plex's" / "Keep Emby's" for that type — so nothing here may drop
+            it from a decided marker.
         settle_intro: Whether an intro agreeing sources leave contradicted is settled (:func:`_settle_a_contradiction`).
 
     Returns:
@@ -2624,7 +2750,8 @@ def decide(
     """
     # A server's own marker made for an earlier file at this path (``Candidate.stale``: Plex keeps an item's markers
     # when its file is replaced) counts for nothing, as an unusable server answer: it confirms, decides and shortens
-    # nothing. Every rule below reads ``candidates``, so dropping it here is the one place decide reads the flag.
+    # nothing. Every rule below reads ``candidates``, so dropping it here covers them all; :func:`late_intro` takes its
+    # own list from the caller.
     candidates = [c for c in candidates if not c.stale]
     if ctx.listing_shifts_ms:
         as_listed = replace(ctx, listing_shifts_ms={})
@@ -2674,7 +2801,7 @@ def decide(
 
 def _with_audio_answered(ctx: DecisionContext) -> DecisionContext:
     """The context once season audio read the file and found nothing: no rule waits for its answer."""
-    return replace(ctx, source_order=tuple(s for s in ctx.source_order if s != Source.SEASON_AUDIO.value))
+    return replace(ctx, answered_sources=ctx.answered_sources | {Source.SEASON_AUDIO})
 
 
 def _decide_types(
@@ -2689,7 +2816,7 @@ def _decide_types(
 
     Contradictions are settled (:func:`_settle_a_contradiction`) once every type has its usual decision, an intro's only
     with ``settle_intro``, and only where the answer takes no other type's marker away
-    (:func:`_apply_overlap_demotions`).
+    (:func:`_demote_overlapping_intro_and_recap`).
     """
     out: dict[MarkerType, TypeDecision] = {}
     settled: dict[MarkerType, TypeDecision] = {}
@@ -2723,10 +2850,10 @@ def _decide_types(
                 if answer := _settle_a_contradiction(out[mtype], weighed, sections, type_ctx):
                     settled[mtype] = answer
 
-    _apply_overlap_demotions(out)
+    _demote_overlapping_intro_and_recap(out)
     for mtype, decision in settled.items():
         with_answer = {**out, mtype: decision}
-        _apply_overlap_demotions(with_answer)
+        _demote_overlapping_intro_and_recap(with_answer)
         if with_answer == {**out, mtype: decision}:
             out = with_answer
     for mtype, decision in out.items():
@@ -2803,9 +2930,9 @@ def rests_on_an_intro_chapter(decision: TypeDecision) -> bool:
 
 
 def _gives_way_to_a_late_intro(decision: TypeDecision, ctx: DecisionContext) -> bool:
-    """Whether an intro decision may be replaced by one later in the file: none was made, or it rests on an intro chapter
-    alone (it can be the opening scene: Alice in Borderland S03E01) or on a short opening season audio alone found (a
-    logo: American Horror Story S13E01). A lock and a disabled type stay."""
+    """Whether an intro decision may be replaced by one later in the file: none was made, or it rests on an intro
+    chapter alone (it can be the opening scene: Alice in Borderland S03E01) or on a short opening season audio alone
+    found (a logo: American Horror Story S13E01). A lock and a disabled type stay."""
     if decision.status is DecisionStatus.NO_EVIDENCE:
         return True
     if decision.status is not DecisionStatus.DECIDED or _is_locked(decision):

@@ -1113,29 +1113,26 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
         store: The markers store.
 
     Returns:
-        ``known``, ``canonical_path``, ``duration_ms``, ``is_movie``, ``sharing`` (per type, what sharing with TheIntroDB did or will do: ``{status, at, detail}``; None when sharing is
-        off), ``use_ours`` (the file is set to send this app's
-        markers to servers that keep their own: a type left to the servers reads as decided and plans replace, not
-        keep), ``decisions`` by type (a type of
-        ``_left_to_servers`` reads with the kept status, not as decided; ``marker.locked_at`` when
-        the user locked it, ``proposed.decided_by`` = the sources behind a proposal the editor would override, and
-        ``shortened_by``:
-        ``{"servers": [names]}`` when the servers' own markers shortened a decided credits/preview start, else None), ``evidence`` rows (empty
-        lookups have ``type`` None) and one row per owning server with what it shows now (``current``, read live;
-        None when that failed; each marker with ``ours``: this app sent it there, and ``stale``: a Plex marker made for
-        an earlier file at this path, which only a ready Plex's database can tell; the page waits at most
-        ``UI_STALE_WAIT_S`` for it), the
-        item's length as that server has it (``duration_ms``: read only for a file with no stored length whose server
-        shows markers, else None), whether it keeps its own markers (``keeps_server_markers``: "Keep Plex's" / "Keep
-        Emby's"), what is ours there, this file's last publish (``publish_status``, ``publish_message``), the server
-        item's last publish (``item_status``; another version of a shared Plex item may have written or failed
-        since), and the ``plan``: ``will_add``, ``will_replace``, ``will_remove``, ``up_to_date``, ``waiting`` (Plex
-        versions disagree), ``keeps_plex`` / ``keeps_emby`` (the server shows its own markers of a decided type and is
-        set to keep them; ``plan_reason`` names the kept types, also on other plans, and on Emby says when decided
-        credits end before the file does),
-        ``not_enabled``, ``nothing_to_publish``, or ``unknown`` (the server's markers couldn't be read, or its row
-        failed: then ``error`` says why), with ``plan_reason``, and ``version_count`` (a Plex item's versions, which
-        share one marker set; None for other servers or when it couldn't be read).
+        ``known``, ``canonical_path``, ``duration_ms``, ``is_movie``, ``sharing`` (per type, what sharing with
+        TheIntroDB did or will do: ``{status, at, detail}``; None when sharing is off), ``use_ours`` (the file is set to
+        send this app's markers to servers that keep their own: a type left to the servers reads as decided and plans
+        replace, not keep), ``decisions`` by type (a type of ``_left_to_servers`` reads with the kept status, not as
+        decided; ``marker.locked_at`` when the user locked it, ``proposed.decided_by`` = the sources behind a proposal
+        the editor would override, and ``shortened_by``: ``{"servers": [names]}`` when the servers' own markers
+        shortened a decided credits/preview start, else None), ``evidence`` rows (empty lookups have ``type`` None) and
+        one row per owning server with what it shows now (``current``, read live; None when that failed; each marker
+        with ``ours``: this app sent it there, and ``stale``: a Plex marker made for an earlier file at this path, which
+        only a ready Plex's database can tell; the page waits at most ``UI_STALE_WAIT_S`` for it), the item's length as
+        that server has it (``duration_ms``: read only for a file with no stored length whose server shows markers, else
+        None), whether it keeps its own markers (``keeps_server_markers``: "Keep Plex's" / "Keep Emby's"), what is ours
+        there, this file's last publish (``publish_status``, ``publish_message``), the server item's last publish
+        (``item_status``; another version of a shared Plex item may have written or failed since), and the ``plan``:
+        ``will_add``, ``will_replace``, ``will_remove``, ``up_to_date``, ``waiting`` (Plex versions disagree),
+        ``keeps_plex`` / ``keeps_emby`` (the server shows its own markers of a decided type and is set to keep them;
+        ``plan_reason`` names the kept types, also on other plans, and on Emby says when decided credits end before the
+        file does), ``not_enabled``, ``nothing_to_publish``, or ``unknown`` (the server's markers couldn't be read, or
+        its row failed: then ``error`` says why), with ``plan_reason``, and ``version_count`` (a Plex item's versions,
+        which share one marker set; None for other servers or when it couldn't be read).
     """
     rec = store.get_file(canonical_path)
     decisions = store.get_decisions(rec.id) if rec else {}
@@ -1272,14 +1269,14 @@ def season_payload(canonical_path: str, *, registry: Any, store: MarkerStore) ->
         ``folder``; ``show`` and ``season`` as the Publish job names them (the show folder's name; "Season N" or
         "Specials"); ``servers`` (the enabled servers owning the asked file, in registry order, with
         ``markers_enabled``: Intro & Credits on there and its library selected); ``episodes`` (the season group's
-        files from every disk of the library, sorted; each with ``path``, ``name``, ``episode`` "E01", ``known``, ``duration_ms``, ``intro`` and
-        ``credits`` in ``item_payload``'s decision shape without ``shortened_by`` (read the same way: a type of
-        ``_left_to_servers`` has the kept status and doesn't count as ready), ``evidence`` chips
-        ``{source, label}``, and ``servers`` dots ``{server_id: {state, message}}``: ``off`` (Intro & Credits off
-        there, or this episode's library not selected or excluded), ``ok`` (last publish wrote markers of ours),
-        ``none`` (written with nothing of ours, or never published), ``waiting``, ``failed`` or ``skipped``); and
-        ``counts``: ``episodes`` (the files listed), ``total_episodes`` (the season's size before the 40-nearest
-        cap) and ``ready`` (at least one decided marker of any type: what Publish sends).
+        files from every disk of the library, sorted; each with ``path``, ``name``, ``episode`` "E01", ``known``,
+        ``duration_ms``, ``intro`` and ``credits`` in ``item_payload``'s decision shape without ``shortened_by`` (read
+        the same way: a type of ``_left_to_servers`` has the kept status and doesn't count as ready), ``evidence`` chips
+        ``{source, label}``, and ``servers`` dots ``{server_id: {state, message}}``: ``off`` (Intro & Credits off there,
+        or this episode's library not selected or excluded), ``ok`` (last publish wrote markers of ours), ``none``
+        (written with nothing of ours, or never published), ``waiting``, ``failed`` or ``skipped``); and ``counts``:
+        ``episodes`` (the files listed), ``total_episodes`` (the season's size before the 40-nearest cap) and ``ready``
+        (at least one decided marker of any type: what Publish sends).
     """
     videos = season_videos(canonical_path, registry.configs())
     group = season_group(canonical_path, videos)

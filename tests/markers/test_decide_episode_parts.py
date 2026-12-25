@@ -6,6 +6,7 @@ import pytest
 
 from media_preview_generator.markers.decide import (
     DecisionContext,
+    decide,
     episode_parts,
     part_edges_ms,
     sanity_problem,
@@ -44,16 +45,38 @@ def _credits(start_ms: int) -> Candidate:
 
 
 def _ctx(parts: int) -> DecisionContext:
-    return DecisionContext(1_413_000, False, "high", frozenset({MarkerType.CREDITS}), (), episode_parts=parts)
+    return DecisionContext(1_413_000, False, "medium", frozenset({MarkerType.CREDITS}), (), episode_parts=parts)
 
 
 def test_credits_at_an_episodes_end_in_a_double_episode_are_placed() -> None:
     assert sanity_problem(_credits(707_000), _ctx(2)) is None
 
 
-def test_a_server_marker_at_an_episodes_end_is_placed_like_any_other() -> None:
-    plex = Candidate(MarkerType.CREDITS, 664_000, None, Source.SERVER_MARKERS)
-    assert sanity_problem(plex, _ctx(2)) is not None
+@pytest.mark.parametrize(
+    "source",
+    [
+        Source.SERVER_MARKERS,
+        Source.SERVER_MARKERS_IMPORTED,
+        Source.CHAPTERS,
+        Source.INTRODB,
+        Source.THEINTRODB,
+        Source.SKIPDB,
+    ],
+)
+def test_only_credit_text_places_credits_at_an_episodes_end(source: Source) -> None:
+    # 707 s is inside the first episode's edge, where the credit text answer above is accepted.
+    other = Candidate(MarkerType.CREDITS, 707_000, None, source)
+    assert sanity_problem(other, _ctx(2)) == "credits starts before the last 25% of the file"
+
+
+@pytest.mark.parametrize(("parts", "starts"), [(2, [707_000, 1_380_000]), (1, [1_380_000])], ids=["double", "single"])
+def test_a_double_episode_is_decided_with_credits_at_each_episodes_end(parts: int, starts: list[int]) -> None:
+    sections = [
+        Candidate(MarkerType.CREDITS, 707_000, 716_000, Source.CREDITS_TEXT, origin="Directed by"),
+        Candidate(MarkerType.CREDITS, 1_380_000, None, Source.CREDITS_TEXT, origin="Cast", credit_roll=True),
+    ]
+    decision = decide(sections, _ctx(parts), {})[MarkerType.CREDITS]
+    assert [m.start_ms for m in decision.markers] == starts
 
 
 def test_credits_mid_file_in_a_single_episode_are_refused() -> None:

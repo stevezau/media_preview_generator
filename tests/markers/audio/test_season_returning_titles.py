@@ -23,9 +23,10 @@ from media_preview_generator.markers.probe import MediaProbe
 from media_preview_generator.markers.season_cache import SeasonCache
 from media_preview_generator.markers.speed import FILM_FPS, PAL_FPS
 from media_preview_generator.servers.base import Library, ServerType
-from tests.markers.audio.helpers import DUR, N_POINTS, SEASON_RAW, SIL, Audio, Plant, noise, pts, season_spec
+from tests.markers.audio.helpers import DUR, N_POINTS, SIL, Audio, Plant, noise, pts, season_spec
+from tests.markers.audio.season_helpers import episode_files, season_context
 from tests.markers.fakes import ready_publisher, server_config
-from tests.markers.pipeline_helpers import _ctx, _registry, _run
+from tests.markers.pipeline_helpers import _run
 
 TITLES, REST, LOGO = 21, 22, 23
 OPENING = IntroSegment(0.0, 14.0, 4)
@@ -220,25 +221,16 @@ def _one_logo_in_every_season(path: str) -> np.ndarray:
 @pytest.fixture
 def show(tmp_path):
     def make(season_no: int, episodes: int = 4) -> list[str]:
-        folder = tmp_path / "media" / "tv" / "Show (2002) {tvdb-1}" / f"Season {season_no:02d}"
-        folder.mkdir(parents=True, exist_ok=True)
-        paths = [folder / f"Show (2002) - S{season_no:02d}E{e:02d}.mkv" for e in range(1, episodes + 1)]
-        for e, path in enumerate(paths, 1):
-            if not path.exists():
-                path.write_bytes(b"x" * (100 + e))
-        return [str(path) for path in paths]
+        names = (f"S{season_no:02d}E{e:02d}" for e in range(1, episodes + 1))
+        return episode_files(tmp_path, "Show (2002)", *names)
 
     return make
-
-
-def _context(store, path, **kwargs):
-    return _ctx(store, _registry(path, ServerType.PLEX), detectors=(season_spec(),), settings_raw=SEASON_RAW, **kwargs)
 
 
 def _publish(store, path, probe=None, **kwargs):
     """One episode's whole run, and its intro as (start s, end s), None when none is published."""
     publisher = ready_publisher()
-    _run(_context(store, path, **kwargs), path, {"plex-1": publisher}, probe=probe, stage="process")
+    _run(season_context(store, path, **kwargs), path, {"plex-1": publisher}, probe=probe, stage="process")
     rec = store.get_file(path)
     decision = store.get_decisions(rec.id)[MarkerType.INTRO]
     if decision.status is not DecisionStatus.DECIDED:
@@ -248,7 +240,7 @@ def _publish(store, path, probe=None, **kwargs):
 
 
 def _due(store, path, **kwargs) -> bool:
-    return season.season_audio_due(store.get_file(path), _context(store, path, **kwargs))
+    return season.season_audio_due(store.get_file(path), season_context(store, path, **kwargs))
 
 
 def _fingerprint(store, *seasons: list[str]) -> None:
@@ -453,7 +445,7 @@ class TestTheDetector:
             if asked == "redo":  # of an answer an earlier version made
                 monkeypatch.setattr(season, "SEASON_AUDIO_VERSION", season.SEASON_AUDIO_VERSION + 1)
                 monkeypatch.setattr(season, "SEASON_AUDIO_ANSWER_VERSION", season.SEASON_AUDIO_ANSWER_VERSION + 1)
-            ctx = _context(store, s3[0], redo_older=asked == "redo", force=asked == "re-detect")
+            ctx = season_context(store, s3[0], redo_older=asked == "redo", force=asked == "re-detect")
             pipeline._run_detector(ctx, store.get_file(s3[0]), season_spec(), gpu=None, gpu_device_path=None,
                                    phase=lambda _t: None, cancel_check=None, pause_check=None)  # fmt: skip
         rec = store.get_file(s3[0])
@@ -493,7 +485,7 @@ class TestTheDetector:
         s1, s2, s3 = show(1), show(2), show(3)
         with Audio(points=_episode_points):
             _fingerprint(store, s1, s2)
-            ctx = _context(store, s3[0])
+            ctx = season_context(store, s3[0])
             ctx.seasons = SeasonCache(ttl_s=3600.0)
             real, broken = season.other_season_files, [True]
 
@@ -509,7 +501,7 @@ class TestTheDetector:
 
     def test_a_show_in_one_folder_is_asked_for_the_other_seasons_of_each_episode(self, store, tmp_path):
         first, second = _touch(tmp_path / "media" / "tv" / "Show (2002)", "Show - S01E01.mkv", "Show - S02E01.mkv")
-        ctx = _context(store, first)
+        ctx = season_context(store, first)
         ctx.seasons = SeasonCache(ttl_s=3600.0)
         assert season._SeasonView(ctx, first).other_seasons() == ((second,),)
         assert season._SeasonView(ctx, second).other_seasons() == ((first,),)
@@ -552,7 +544,7 @@ def test_the_detector_hands_the_pipeline_a_signature_it_finds_current(store, sho
     show(2)
     with Audio(points=_episode_points):
         _publish(store, s1[0])
-        ctx = _context(store, s1[0])
+        ctx = season_context(store, s1[0])
         stored = store.get_detector_run(store.get_file(s1[0]).id, Source.SEASON_AUDIO)
         view = season._season_view(ctx, s1[0])
         # Nothing is listed late here: the part for it is there and empty.
@@ -873,8 +865,8 @@ class TestTitlesTheShowsNameConfirms:
             if intro is None:
                 audio.read.clear()
                 rec = store.get_file(episodes[0])
-                assert season.season_audio_needs_worker(rec, _context(store, episodes[0])) is False
-                season.detect_season_audio(rec, ctx=_context(store, episodes[0]))
+                assert season.season_audio_needs_worker(rec, season_context(store, episodes[0])) is False
+                season.detect_season_audio(rec, ctx=season_context(store, episodes[0]))
                 assert audio.read == []
 
     def test_their_frames_are_read_a_day_later_when_only_the_first_part_could_be(self, store, show):
@@ -890,7 +882,7 @@ class TestTitlesTheShowsNameConfirms:
         with Audio(points=_first_part, words=words) as audio:
             assert _publish(store, episodes[0], now=lambda: now[0])[0] is None
             now[0] += timedelta(days=1)
-            rec, ctx = store.get_file(episodes[0]), _context(store, episodes[0], now=lambda: now[0])
+            rec, ctx = store.get_file(episodes[0]), season_context(store, episodes[0], now=lambda: now[0])
             assert season.season_audio_due(rec, ctx) is True
             assert season.season_audio_needs_worker(rec, ctx) is True
             audio.words = _name_at(28.0)
@@ -922,7 +914,10 @@ class TestTitlesTheShowsNameConfirms:
             assert path == episodes[0]
             assert (how["start_s"], end_s) == (pytest.approx(99.0, abs=0.3), pytest.approx(109.0, abs=0.3))
             audio.read.clear()
-            assert season.season_audio_needs_worker(store.get_file(episodes[0]), _context(store, episodes[0])) is False
+            assert (
+                season.season_audio_needs_worker(store.get_file(episodes[0]), season_context(store, episodes[0]))
+                is False
+            )
             assert _publish(store, episodes[0])[0] == intro
             assert audio.read == []
 
@@ -966,7 +961,10 @@ class TestTitlesTheShowsNameConfirms:
         with Audio(points=_talked_over, words=_name_at(17.5)) as audio:
             assert _publish(store, episodes[1])[0] == (0, 19)
             audio.read.clear()
-            assert season.season_audio_needs_worker(store.get_file(episodes[1]), _context(store, episodes[1])) is False
+            assert (
+                season.season_audio_needs_worker(store.get_file(episodes[1]), season_context(store, episodes[1]))
+                is False
+            )
             assert _publish(store, episodes[1])[0] == (0, 19)
         assert audio.read == []
 
@@ -976,7 +974,7 @@ class TestTitlesTheShowsNameConfirms:
             assert _publish(store, episodes[1])[0] == (0, 19)
             audio.words = _name_at(40.0)
             assert season.season_audio_needs_worker(
-                store.get_file(episodes[1]), _context(store, episodes[1], force=True)
+                store.get_file(episodes[1]), season_context(store, episodes[1], force=True)
             )
             assert _publish(store, episodes[1], force=True)[0] is None
 
@@ -985,7 +983,7 @@ class TestTitlesTheShowsNameConfirms:
         with Audio(points=_talked_over, words=_name_at(17.5)):
             _fingerprint(store, episodes)
             member = store.get_file(episodes[1])
-            assert season.season_audio_needs_worker(member, _context(store, episodes[1])) is True
+            assert season.season_audio_needs_worker(member, season_context(store, episodes[1])) is True
 
     @pytest.mark.parametrize("force", [False, True])
     def test_frames_that_cant_be_read_are_read_again_a_day_later(self, store, show, force):
@@ -1022,7 +1020,7 @@ class TestTitlesTheShowsNameConfirms:
             assert audio.read == [] and _due(store, s1[0]) is False
             _fingerprint(store, s2)
             assert _due(store, s1[0]) is True
-            assert season.season_audio_needs_worker(store.get_file(s1[0]), _context(store, s1[0])) is True
+            assert season.season_audio_needs_worker(store.get_file(s1[0]), season_context(store, s1[0])) is True
             assert _publish(store, s1[0])[0] == (0, 19)
             assert _due(store, s1[0]) is False
 
@@ -1062,7 +1060,7 @@ class TestTitlesTheShowsNameConfirms:
             _fingerprint(store, show(2))
             audio.read.clear()
             assert _due(store, s1[0]) is (intro is None)
-            assert season.season_audio_needs_worker(store.get_file(s1[0]), _context(store, s1[0])) is False
+            assert season.season_audio_needs_worker(store.get_file(s1[0]), season_context(store, s1[0])) is False
             assert _publish(store, s1[0])[0] == intro
             assert audio.read == [] and _due(store, s1[0]) is False
 
@@ -1083,15 +1081,17 @@ class TestTitlesTheShowsNameConfirms:
             assert _publish(store, s1[0])[0] == (0, 19)
             _fingerprint(store, show(2))
             audio.words = unreadable
-            assert season.season_audio_needs_worker(store.get_file(s1[0]), _context(store, s1[0])) is True
-            assert _publish(store, s1[0], force=True)[0] == (0, 19)
+            assert season.season_audio_needs_worker(store.get_file(s1[0]), season_context(store, s1[0])) is True
+            now = [datetime(2026, 12, 23, tzinfo=UTC)]
+            assert _publish(store, s1[0], force=True, now=lambda: now[0])[0] == (0, 19)
             audio.words = _name_at(17.5, 27.0)
-            assert _publish(store, s1[0], now=lambda: datetime.now(UTC) + timedelta(days=2))[0] == (0, 29)
+            now[0] += timedelta(days=1)
+            assert _publish(store, s1[0], now=lambda: now[0])[0] == (0, 29)
 
     def test_a_season_of_two_with_no_other_season_is_never_read(self, store, show):
         episodes = show(1, episodes=2)
         with Audio(points=_talked_over, words=_name_at(17.5)) as audio:
             assert _publish(store, episodes[0])[0] is None
             rec = store.get_file(episodes[0])
-            assert season.season_audio_needs_worker(rec, _context(store, episodes[0])) is False
+            assert season.season_audio_needs_worker(rec, season_context(store, episodes[0])) is False
         assert audio.read == []

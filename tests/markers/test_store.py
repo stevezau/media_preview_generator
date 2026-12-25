@@ -264,32 +264,19 @@ def test_save_decisions_matrix(store):
     assert d[T.RECAP].status is DecisionStatus.DISABLED and d[T.INTRO].settings_fingerprint == "f2"
 
 
-def test_a_legacy_needs_review_row_reads_as_no_evidence_and_is_listed_for_deciding_again(store):
-    """The rules before 2026-10-02 stored ``needs_review``; nothing writes it now. Such a row loads as no evidence,
-    keeps its reason and proposal, and lists the file for the decide-again job while the file is on disk."""
+def test_a_legacy_needs_review_row_reads_as_no_evidence(store):
+    """The rules before 2026-10-02 stored ``needs_review``; nothing writes it now. Such a row loads as no evidence and
+    keeps its reason and proposal."""
     legacy = store.upsert_file(
         _ident("/m/Show/Season 01/S01E01.mkv"), duration_ms=1_320_000, season_key=None, is_movie=False
     )
-    other = store.upsert_file(
-        _ident("/m/Show/Season 01/S01E02.mkv"), duration_ms=1_320_000, season_key=None, is_movie=False
+    store._conn.execute(
+        "INSERT INTO decisions (file_id, type, status, reason, proposed_start_ms, proposed_end_ms, "
+        "settings_fingerprint, decided_at, decided_by) VALUES (?, 'intro', 'needs_review', 'sources disagree', "
+        "1000, 30000, 'fp', '2026-09-01T00:00:00+00:00', '[\"skipdb\"]')",
+        (legacy.id,),
     )
-    gone = store.upsert_file(
-        _ident("/m/Show/Season 01/S01E03.mkv"), duration_ms=1_320_000, season_key=None, is_movie=False
-    )
-    for rec in (legacy, gone):
-        store._conn.execute(
-            "INSERT INTO decisions (file_id, type, status, reason, proposed_start_ms, proposed_end_ms, "
-            "settings_fingerprint, decided_at, decided_by) VALUES (?, 'intro', 'needs_review', 'sources disagree', "
-            "1000, 30000, 'fp', '2026-09-01T00:00:00+00:00', '[\"skipdb\"]')",
-            (rec.id,),
-        )
     store._conn.commit()
-    store.save_decisions(
-        other.id,
-        {T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "no evidence")},
-        settings_fingerprint="fp",
-    )
-    store.mark_missing(gone)
 
     row = store.get_decisions(legacy.id)[T.INTRO]
     assert (row.status, row.reason, row.proposed_start_ms, row.proposed_end_ms, row.decided_by) == (
@@ -299,7 +286,6 @@ def test_a_legacy_needs_review_row_reads_as_no_evidence_and_is_listed_for_decidi
         30000,
         ("skipdb",),
     )
-    assert store.get_decisions(gone.id)[T.INTRO].status is DecisionStatus.NO_EVIDENCE
 
 
 def test_save_decisions_never_overwrites_locked_marker(store):
@@ -344,7 +330,7 @@ class TestUserMarkers:
         from media_preview_generator.markers.decide import DecisionContext, decide
 
         locked = Marker(T.INTRO, 1_000, 30_000, ("user",), locked=True)
-        ctx = DecisionContext(1_320_000, False, "high", frozenset({T.INTRO}), ("chapters",), None)
+        ctx = DecisionContext(1_320_000, False, "medium", frozenset({T.INTRO}), ("chapters",), None)
         assert decide([], ctx, {T.INTRO: (locked,)})[T.INTRO].reason == store_mod.LOCKED_BY_USER
 
     def test_a_save_whose_decision_write_fails_leaves_no_marker_either(self, store):
@@ -439,17 +425,20 @@ def test_publish_state_upsert_and_list(store):
     assert store.get_publish_state(rec.id, "other") is None
 
 
-def test_files_in_season(store):
-    for i in range(3):
-        store.upsert_file(
-            _ident(f"/m/S/Season 01/E0{i}.mkv"), duration_ms=1, season_key="/m/S/Season 01", is_movie=False
-        )
-    store.upsert_file(_ident("/m/S/Season 02/E01.mkv"), duration_ms=1, season_key="/m/S/Season 02", is_movie=False)
-    assert [f.canonical_path for f in store.files_in_season("/m/S/Season 01")] == [
-        "/m/S/Season 01/E00.mkv",
-        "/m/S/Season 01/E01.mkv",
-        "/m/S/Season 01/E02.mkv",
-    ]
+def test_an_original_title_is_stored_and_a_listing_without_one_keeps_it(store):
+    identity = FileIdentity("/m/Film.mkv", 100, 1)
+    first = store.upsert_file(identity, duration_ms=600000, season_key=None, is_movie=True)
+    assert first.original_title is None
+    named = store.upsert_file(
+        identity, duration_ms=600000, season_key=None, is_movie=True, original_title="PREZIDENTKA"
+    )
+    assert named.original_title == "PREZIDENTKA"
+    again = store.upsert_file(identity, duration_ms=600000, season_key=None, is_movie=True)
+    assert again.original_title == "PREZIDENTKA"
+    replaced = store.upsert_file(
+        FileIdentity("/m/Film.mkv", 200, 2), duration_ms=600000, season_key=None, is_movie=True
+    )
+    assert replaced.original_title == "PREZIDENTKA"
 
 
 def test_source_usage_round_trip(store):
@@ -499,9 +488,9 @@ def test_identity_change_leaves_other_files_alone(store):
         store.replace_evidence(r.id, Source.SKIPDB, [Candidate(T.CREDITS, 900_000, None, Source.SKIPDB)])
         store.save_decisions(r.id, {T.CREDITS: _decided(T.CREDITS, 900_000, 1_000_000)}, settings_fingerprint="f")
         store.lock_marker(r.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
-        # No public writer for fingerprints yet -- insert directly under the store's own lock.
-        with store._lock:
-            store._conn.execute("INSERT INTO fingerprints VALUES (?, 'intro', 0, 10, 1, x'00')", (r.id,))
+        assert store.set_fingerprint(
+            r.id, size=r.size, mtime_ns=r.mtime_ns, window="intro", start_s=0.0, length_s=10.0, algorithm=1, points=b""
+        )
 
     store.upsert_file(_ident("/m/a.mkv", size=101), duration_ms=1_000_000, season_key=None, is_movie=True)
 
@@ -634,7 +623,7 @@ def test_replace_evidence_chapters_share_one_key_regardless_of_titled_labels(sto
 
 def test_replace_evidence_server_markers_by_origin_replace_independently(store):
     """Two different server origins under the same source must not clobber each
-    other, and evidence_fetched_at must be scoped to its own origin (store.py ~386-393)."""
+    other, and evidence_fetched_at must be scoped to its own origin."""
     rec = store.upsert_file(_ident(), duration_ms=1_320_000, season_key=None, is_movie=False)
     plex = Candidate(T.INTRO, 1_000, 2_000, Source.SERVER_MARKERS, origin="plex-1")
     jf = Candidate(T.INTRO, 3_000, 4_000, Source.SERVER_MARKERS, origin="jf-1")
@@ -811,16 +800,6 @@ def test_file_record_exposes_size_mtime_season_and_is_movie(store):
     assert (rec.size, rec.mtime_ns, rec.season_key, rec.is_movie) == (555, 777, "/m/Show/Season 01", True)
 
 
-def test_set_publish_state_leaves_the_retired_hash_columns_empty(store):
-    rec = store.upsert_file(_ident(), duration_ms=1, season_key=None, is_movie=False)
-    first = [Marker(T.INTRO, 1, 5000, ("chapters",))]
-    store.set_publish_state(rec.id, "jf-1", item_id="abc", markers=first, status="written")
-    store.set_publish_state(rec.id, "jf-1", item_id="abc", markers=None, status="failed")
-    with store._lock:
-        row = store._conn.execute("SELECT markers_hash, verified_at FROM publish_state").fetchone()
-    assert (row["markers_hash"], row["verified_at"]) == (None, None)
-
-
 def test_unchanged_upsert_on_one_file_does_not_touch_another_files_row(store):
     """A mutant dropping WHERE id=? from upsert_file's UNCHANGED-branch UPDATE would blast
     every file's duration_ms to the same COALESCE(?, duration_ms) value."""
@@ -854,18 +833,6 @@ def test_no_evidence_decision_on_one_file_does_not_delete_another_files_marker(s
         settings_fingerprint="f",
     )
     assert store.get_markers(b.id) == {T.INTRO: (Marker(T.INTRO, 5_000, 25_000, ("chapters",)),)}
-
-
-def test_publish_state_updated_at_uses_clock_when_markers_are_kept(tmp_path):
-    fixed = datetime(2026, 9, 13, 12, 0, 0, tzinfo=UTC)
-    s = MarkerStore(str(tmp_path / "markers.db"), clock=lambda: fixed)
-    try:
-        rec = s.upsert_file(_ident(), duration_ms=1, season_key=None, is_movie=False)
-        s.set_publish_state(rec.id, "plex-1", item_id="1", markers=None, status="failed")
-        row = s.get_publish_state(rec.id, "plex-1")
-        assert row.updated_at == fixed.isoformat()
-    finally:
-        s.close()
 
 
 def test_get_evidence_falls_back_to_lookup_key_when_label_is_empty(store):
@@ -1108,11 +1075,13 @@ class TestPublishedItems:
         assert store.published_items("plex-1") == []
 
     def test_files_for_an_item_are_looked_up_by_index(self, store):
-        plan = store._conn.execute(
-            "EXPLAIN QUERY PLAN SELECT f.canonical_path FROM publish_state p JOIN files f ON f.id = p.file_id "
-            "WHERE p.server_id=? AND p.item_id=?",
-            ("plex-1", "7"),
-        ).fetchall()
+        store.files_for_item("plex-1", "7")  # pools the reader that is traced
+        (reader,) = store._readers
+        statements: list[str] = []
+        reader.set_trace_callback(statements.append)
+        store.files_for_item("plex-1", "7")
+        (query,) = statements
+        plan = reader.execute(f"EXPLAIN QUERY PLAN {query}").fetchall()
         assert any("idx_publish_state_item" in str(tuple(row)) for row in plan)
 
 
@@ -1626,20 +1595,15 @@ class TestForgetFile:
         assert store.is_use_ours(rec.id) is True
         assert store.get_file(rec.canonical_path) is not None
 
-    def test_other_files_are_untouched(self, store):
-        a = store.upsert_file(_ident("/m/a.mkv"), duration_ms=1_000_000, season_key=None, is_movie=True)
-        b = store.upsert_file(_ident("/m/b.mkv"), duration_ms=1_000_000, season_key=None, is_movie=True)
-        for r in (a, b):
-            store.save_decisions(r.id, {T.CREDITS: _decided(T.CREDITS, 900_000, 1_000_000)}, settings_fingerprint="f")
-            store.lock_marker(r.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
-
-        store.forget_file(a.id)
-
-        assert T.CREDITS in store.get_decisions(b.id)
-        assert T.INTRO in store.get_markers(b.id)
-
     def test_an_unknown_file_does_nothing(self, store):
-        store.forget_file(12345)
+        rec = store.upsert_file(_ident(), duration_ms=1_000_000, season_key=None, is_movie=True)
+        store.save_decisions(rec.id, {T.CREDITS: _decided(T.CREDITS, 900_000, 1_000_000)}, settings_fingerprint="f")
+        before = (store.get_decisions(rec.id), store.get_markers(rec.id))
+
+        store.forget_file(rec.id + 1)
+
+        assert (store.get_decisions(rec.id), store.get_markers(rec.id)) == before
+        assert before[1][T.CREDITS]
 
 
 class TestDurationRemeasured:

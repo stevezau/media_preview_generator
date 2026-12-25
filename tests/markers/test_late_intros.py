@@ -66,8 +66,12 @@ PAIRS = [
 
 
 class TestTwoProofs:
-    @pytest.mark.parametrize("percent", [40, 55, 85])
-    @pytest.mark.parametrize(("first", "second"), PAIRS, ids=lambda s: s.value)
+    # One position for every pair, and one far into the file: past 35%, where it lies changes nothing.
+    @pytest.mark.parametrize(
+        ("first", "second", "percent"),
+        [*((*pair, 55) for pair in PAIRS), (*PAIRS[0], 85)],
+        ids=lambda value: getattr(value, "value", value),
+    )
     def test_two_separate_sources_are_accepted_wherever_they_are(self, first, second, percent):
         start, end = at(percent)
         found = late([intro(first, start, end), intro(second, start + 500, end + 500)])
@@ -191,10 +195,11 @@ class TestEarlyAnswers:
         assert late(cands) is None
         assert decide(cands, ctx(), {})[T.RECAP].status is DecisionStatus.NO_EVIDENCE
 
-    def test_a_recap_over_the_late_intro_refuses_it(self):
-        start, end = at(55)
-        locked = {T.RECAP: (Marker(T.RECAP, start - 10_000, start + 10_000, ("user",), locked=True),)}
-        assert late(self.PAIR, locked=locked) is None
+    @pytest.mark.parametrize(("overlap_ms", "accepted"), [(5_000, True), (5_001, False)])
+    def test_a_recap_over_the_late_intro_refuses_it_past_five_seconds(self, overlap_ms, accepted):
+        start = late(self.PAIR).markers[0].start_ms
+        locked = {T.RECAP: (Marker(T.RECAP, start - 10_000, start + overlap_ms, ("user",), locked=True),)}
+        assert (late(self.PAIR, locked=locked) is not None) is accepted
 
 
 class TestHeard:
@@ -267,14 +272,19 @@ class TestHeard:
 
 def test_the_reason_for_one_late_answer_beside_an_early_one_is_unchanged():
     cands = [intro(S.INTRODB, *at(55)), intro(S.SKIPDB, 100_000, 160_000)]
-    assert decide(cands, ctx(), {})[T.INTRO].reason != LATE_NEEDS_PROOF_REASON
+    decision = decide(cands, ctx(), {})[T.INTRO]
+    assert decision.status is DecisionStatus.NO_EVIDENCE
+    assert decision.reason.startswith("only SkipDB has the intro"), decision.reason
 
 
 def test_the_order_of_the_answers_doesnt_matter():
     start, end = at(55)
     cands = [intro(S.INTRODB, start, end), intro(S.SKIPDB, start + 300, end + 300)]
     cands.append(intro(S.CHAPTERS, start + 900, end + 900))
-    assert late(cands) == late(list(reversed(cands)))
+    found = late(cands)
+    assert found is not None
+    assert (found.markers[0].start_ms, found.markers[0].end_ms) == (start + 900, end + 900)
+    assert late(list(reversed(cands))) == found
 
 
 def test_an_early_intro_untouched_by_a_stale_server_marker():

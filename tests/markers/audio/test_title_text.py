@@ -25,10 +25,10 @@ from media_preview_generator.markers.decide import (
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.nodes import remote_ops
 from media_preview_generator.nodes.executor import Placement, placed_on
-from media_preview_generator.servers.base import ServerType
-from tests.markers.audio.helpers import N_POINTS, SEASON_RAW, Audio, Plant, noise, season_spec
+from tests.markers.audio.helpers import DUR, N_POINTS, SEASON_RAW, Audio, Plant, noise
+from tests.markers.audio.season_helpers import episode_files, season_context
 from tests.markers.fakes import ready_publisher
-from tests.markers.pipeline_helpers import _ctx, _registry, _run
+from tests.markers.pipeline_helpers import _run
 
 PATH = "/tv/Top Gear (2002) {tvdb-1}/Season 32/Top Gear (2002) - S32E03 - Episode 3.mkv"
 
@@ -280,20 +280,11 @@ def _points(length_s: float):
 
 @pytest.fixture
 def episodes(tmp_path):
-    folder = tmp_path / "media" / "tv" / "Top Gear (2002) {tvdb-1}" / "Season 32"
-    folder.mkdir(parents=True)
-    paths = [folder / f"Top Gear (2002) - S32E{e:02d}.mkv" for e in range(1, 5)]
-    for size, path in enumerate(paths, 100):
-        path.write_bytes(b"x" * size)
-    return [str(path) for path in paths]
-
-
-def _context(store, path, **kwargs):
-    return _ctx(store, _registry(path, ServerType.PLEX), detectors=(season_spec(),), settings_raw=SEASON_RAW, **kwargs)
+    return episode_files(tmp_path, "Top Gear (2002)", *(f"S32E{e:02d}" for e in range(1, 5)))
 
 
 def _publish(store, path, **kwargs):
-    _run(_context(store, path, **kwargs), path, {"plex-1": ready_publisher()}, stage="process")
+    _run(season_context(store, path, **kwargs), path, {"plex-1": ready_publisher()}, stage="process")
     decision = store.get_decisions(store.get_file(path).id)[MarkerType.INTRO]
     return decision.status is DecisionStatus.DECIDED, decision.reason
 
@@ -329,7 +320,7 @@ class TestTheDetector:
     def test_its_frames_are_read_once_but_for_a_re_detect(self, store, episodes, words, force, reads):
         with Audio(points=_points(14.0), words=words) as audio:
             first = _publish(store, episodes[0])
-            season.detect_season_audio(store.get_file(episodes[0]), ctx=_context(store, episodes[0], force=force))
+            season.detect_season_audio(store.get_file(episodes[0]), ctx=season_context(store, episodes[0], force=force))
             assert _publish(store, episodes[0]) == first
         assert len(audio.read) == reads
 
@@ -350,11 +341,11 @@ class TestTheDetector:
             assert _publish(store, episodes[0], now=lambda: now[0]) == (False, UNCONFIRMED_OPENING_REASON)
             assert len(audio.read) == 1
             now[0] += timedelta(hours=1)
-            ctx = _context(store, episodes[0], now=lambda: now[0])
+            ctx = season_context(store, episodes[0], now=lambda: now[0])
             assert season.season_audio_needs_worker(store.get_file(episodes[0]), ctx) is True
             assert _publish(store, episodes[0], now=lambda: now[0])[0] is True
             now[0] += timedelta(days=30)
-            later = _context(store, episodes[0], now=lambda: now[0])
+            later = season_context(store, episodes[0], now=lambda: now[0])
             assert season.season_audio_due(store.get_file(episodes[0]), later) is False
         assert len(audio.read) == 2
 
@@ -363,9 +354,9 @@ class TestTheDetector:
             raise frames.DecodeTimeoutError("timed out")
 
         with Audio(points=_points(14.0), words=NAME) as audio:
-            _publish(store, episodes[0])
+            before = _publish(store, episodes[0])
             audio.words = unreadable
-            assert _publish(store, episodes[0], force=True) == (True, _publish(store, episodes[0])[1])
+            assert before[0] is True and _publish(store, episodes[0], force=True) == before
             assert len(audio.read) == 2
         assert _opening(store, episodes[0]).shows_name is True
 
@@ -383,7 +374,7 @@ class TestTheDetector:
             _publish(store, first)
             (found,) = store.get_evidence(store.get_file(first).id)
             assert found.source is Source.SEASON_AUDIO_PREVIOUS and found.shows_name is None
-            assert season.season_audio_needs_worker(store.get_file(first), _context(store, first)) is False
+            assert season.season_audio_needs_worker(store.get_file(first), season_context(store, first)) is False
         assert audio.read == []
 
     def test_reading_frames_is_a_workers_job(self, store, episodes):
@@ -391,9 +382,9 @@ class TestTheDetector:
             _publish(store, episodes[0])  # fingerprints the season
             _publish(store, episodes[1])
             rec = store.get_file(episodes[1])
-            assert season.season_audio_needs_worker(rec, _context(store, episodes[1])) is False  # read already
+            assert season.season_audio_needs_worker(rec, season_context(store, episodes[1])) is False  # read already
             store.replace_evidence(rec.id, Source.SEASON_AUDIO, [_opening(store, episodes[1])], version=1)
-            assert season.season_audio_needs_worker(rec, _context(store, episodes[1])) is True
+            assert season.season_audio_needs_worker(rec, season_context(store, episodes[1])) is True
 
     @pytest.mark.parametrize(
         "error",
@@ -408,7 +399,30 @@ class TestTheDetector:
             raise error
 
         with Audio(points=_points(14.0), words=cancelled):
-            _run(_context(store, episodes[0]), episodes[0], {"plex-1": ready_publisher()}, stage="process")
+            _run(season_context(store, episodes[0]), episodes[0], {"plex-1": ready_publisher()}, stage="process")
+        assert store.get_detector_run(store.get_file(episodes[0]).id, Source.SEASON_AUDIO) is None
+
+    @pytest.mark.parametrize(
+        "error", [frames.DecodeTimeoutError("timed out"), textdet_helper.TextDetUnavailableError("no helper")]
+    )
+    def test_a_read_that_fails_as_the_job_is_cancelled_stores_no_answer(self, store, episodes, error):
+        """A cancel can surface as an ordinary failure, which would otherwise hold the opening for a day."""
+
+        def fails(_path):
+            raise error
+
+        stat = os.stat(episodes[0])
+        rec = store.upsert_file(
+            FileIdentity(episodes[0], stat.st_size, stat.st_mtime_ns),
+            duration_ms=DUR,
+            season_key=os.path.dirname(episodes[0]),
+            is_movie=False,
+        )
+        with Audio(points=_points(14.0), words=fails) as audio, pytest.raises(pipeline.DetectorUnavailableError):
+            season.detect_season_audio(
+                rec, ctx=season_context(store, episodes[0]), cancel_check=lambda: bool(audio.read)
+            )
+        assert len(audio.read) == 1
         assert store.get_detector_run(store.get_file(episodes[0]).id, Source.SEASON_AUDIO) is None
 
     @pytest.mark.parametrize(("gpu", "gpu_worker"), [("INTEL", True), (None, True), (None, False)])
@@ -418,7 +432,7 @@ class TestTheDetector:
             _publish(store, episodes[0])
             audio.read.clear()
             season.detect_season_audio(
-                store.get_file(episodes[0]), ctx=_context(store, episodes[0], force=True), gpu=gpu,
+                store.get_file(episodes[0]), ctx=season_context(store, episodes[0], force=True), gpu=gpu,
                 gpu_device_path=device, gpu_worker=gpu_worker, ffmpeg_threads=3,
             )  # fmt: skip
         ((_path, _end_s, how),) = audio.read
@@ -450,7 +464,7 @@ class TestTheDetector:
                 FileIdentity(str(other), 1, 1), duration_ms=1, season_key=str(other.parent), is_movie=False
             )
         with Audio(points=_points(14.0), words=lambda _path: [["TOP GEAR"], *([name] for name in others)]):
-            answer = season.detect_season_audio(rec, ctx=_context(store, episodes[0], force=True))
+            answer = season.detect_season_audio(rec, ctx=season_context(store, episodes[0], force=True))
         assert answer.candidates[0].shows_name is (len(others) < 2)
 
     def test_a_remote_worker_reads_on_its_node(self, store, episodes, monkeypatch):
@@ -460,7 +474,7 @@ class TestTheDetector:
         )  # fmt: skip
         monkeypatch.setattr(remote_ops, "compute_fingerprint", lambda path, *_a, **_k: _points(14.0)(path))
         rec = self._stored(store, episodes)
-        ctx = _context(store, episodes[0], force=True)
+        ctx = season_context(store, episodes[0], force=True)
         with Audio(points=_points(14.0)) as audio, placed_on(Placement("n1", "NAS")):
             answer = season.detect_season_audio(rec, ctx=ctx)
         assert answer.candidates[0].shows_name is True
@@ -510,7 +524,7 @@ class TestAnOpeningListedAsLonger:
             times = round(listed_from_s * 1000), round(listed_s * 1000)
             listing = Candidate(MarkerType.INTRO, *times, Source.INTRODB)
             store.replace_evidence(rec.id, Source.INTRODB, [listing])
-            ctx = _context(store, paths[0], **kwargs)
+            ctx = season_context(store, paths[0], **kwargs)
             assert season.season_audio_needs_worker(rec, ctx)
             answer = season.detect_season_audio(rec, ctx=ctx)
         ((_path, read_to_s, _how),) = audio.read[-1:]
@@ -542,7 +556,9 @@ class TestAnOpeningListedAsLonger:
         )
         store.set_detector_run(rec.id, Source.SEASON_AUDIO, answer.signature)
         with Audio(points=_points(14.0)):
-            decision = pipeline._decide(_context(store, named[0]), rec, frozenset({MarkerType.INTRO}))[MarkerType.INTRO]
+            decision = pipeline._decide(season_context(store, named[0]), rec, frozenset({MarkerType.INTRO}))[
+                MarkerType.INTRO
+            ]
         assert [(m.start_ms, m.end_ms) for m in decision.markers] == [(0, 18_500)]
 
     def test_titles_showing_the_name_outlast_a_listing_and_what_the_season_plays(self, store, episodes):
@@ -557,7 +573,7 @@ class TestAnOpeningListedAsLonger:
             )
             version = season.SEASON_AUDIO_ANSWER_VERSION
             store.replace_evidence(rec.id, Source.SEASON_AUDIO, [titles], version=version)
-            decision = pipeline._decide(_context(store, episodes[0]), rec, frozenset({MarkerType.INTRO}))
+            decision = pipeline._decide(season_context(store, episodes[0]), rec, frozenset({MarkerType.INTRO}))
         assert [(m.start_ms, m.end_ms) for m in decision[MarkerType.INTRO].markers] == [(400, 25_600)]
 
     def test_it_doesnt_move_the_end_two_listings_agree_on(self, store, named):
@@ -569,7 +585,9 @@ class TestAnOpeningListedAsLonger:
             store.replace_evidence(rec.id, Source.SEASON_AUDIO, [opening], version=season.SEASON_AUDIO_ANSWER_VERSION)
             for source in (Source.INTRODB, Source.SKIPDB):
                 _list(store, named[0], (0.0, 14.0), source=source)
-            decision = pipeline._decide(_context(store, named[0]), rec, frozenset({MarkerType.INTRO}))[MarkerType.INTRO]
+            decision = pipeline._decide(season_context(store, named[0]), rec, frozenset({MarkerType.INTRO}))[
+                MarkerType.INTRO
+            ]
         assert [(m.start_ms, m.end_ms) for m in decision.markers] == [(0, 14_000)]
 
     def test_a_card_after_what_is_listed_doesnt_count(self):
@@ -591,10 +609,10 @@ class TestAnOpeningListedAsLonger:
         )
         store.set_detector_run(rec.id, Source.SEASON_AUDIO, answer.signature)
         with Audio(points=_points(14.0)) as audio:
-            ctx = _context(store, named[0])
+            ctx = season_context(store, named[0])
             assert not season.season_audio_due(rec, ctx) and not season.season_audio_needs_worker(rec, ctx)
             assert season.detect_season_audio(rec, ctx=ctx) == answer and audio.read == []
-            forced = _context(store, named[0], force=True)
+            forced = season_context(store, named[0], force=True)
             assert season.season_audio_needs_worker(rec, forced)
             season.detect_season_audio(rec, ctx=forced)
             assert len(audio.read) == 1
@@ -605,19 +623,15 @@ def _list(store, path, *spans_s: tuple[float, float], source=Source.INTRODB) -> 
     store.replace_evidence(store.get_file(path).id, source, found)
 
 
-def _with_sources(store, path, raw=SEASON_RAW, **kwargs):
-    return _ctx(store, _registry(path, ServerType.PLEX), detectors=(season_spec(),), settings_raw=raw, **kwargs)
-
-
 def _look(store, path, raw=SEASON_RAW, **kwargs):
     """The season audio step, its answer stored as the pipeline does, and the intro decided from it."""
-    ctx, rec = _with_sources(store, path, raw, **kwargs), store.get_file(path)
+    ctx, rec = season_context(store, path, raw, **kwargs), store.get_file(path)
     answer = season.detect_season_audio(rec, ctx=ctx)
     version = season.SEASON_AUDIO_ANSWER_VERSION
     store.replace_evidence(rec.id, Source.SEASON_AUDIO, answer.candidates, version=version)
     store.set_detector_run(rec.id, Source.SEASON_AUDIO, answer.signature)
     types = frozenset({MarkerType.INTRO})
-    decision = pipeline._decide(_with_sources(store, path, raw), rec, types)[MarkerType.INTRO]
+    decision = pipeline._decide(season_context(store, path, raw), rec, types)[MarkerType.INTRO]
     store.save_decisions(rec.id, {MarkerType.INTRO: decision}, settings_fingerprint="f")
     return [(m.start_ms / 1000, m.end_ms / 1000, m.decided_by) for m in decision.markers]
 
@@ -671,13 +685,13 @@ class TestTitlesListedOnline:
             assert _look(store, episodes[0]) == [] and audio.read == []
             rec, due = (
                 store.get_file(episodes[0]),
-                lambda: season.season_audio_due(rec, _with_sources(store, episodes[0])),
+                lambda: season.season_audio_due(rec, season_context(store, episodes[0])),
             )
             assert not due()
             _list(store, episodes[0], LISTED_S)
-            assert due() and season.season_audio_needs_worker(rec, _with_sources(store, episodes[0]))
+            assert due() and season.season_audio_needs_worker(rec, season_context(store, episodes[0]))
             assert _look(store, episodes[0]) == [] and len(audio.read) == 1
-            assert not due() and not season.season_audio_needs_worker(rec, _with_sources(store, episodes[0]))
+            assert not due() and not season.season_audio_needs_worker(rec, season_context(store, episodes[0]))
             assert _look(store, episodes[0]) == [] and len(audio.read) == 1
 
     @pytest.mark.parametrize("why", ["heard-in-others", "known-in-others", "turned-off", "too-long"])
@@ -744,7 +758,7 @@ class TestTitlesListedElsewhere:
             self._undecided(store, paths)
             audio.read.clear()
             _list(store, paths[0], listed)
-            assert season.season_audio_needs_worker(store.get_file(paths[0]), _with_sources(store, paths[0]))
+            assert season.season_audio_needs_worker(store.get_file(paths[0]), season_context(store, paths[0]))
             found = _look(store, paths[0], **kwargs)
         return [(round(start), round(end)) for start, end, _by in found], audio.read
 
@@ -851,7 +865,7 @@ class TestTitlesListedElsewhere:
             _list(store, episodes[0], (100.0, 125.0))
             raw = {**SEASON_RAW, "sources": without}
             rec, types = store.get_file(episodes[0]), frozenset({MarkerType.INTRO})
-            found = pipeline._decide(_with_sources(store, episodes[0], raw), rec, types)[MarkerType.INTRO].markers
+            found = pipeline._decide(season_context(store, episodes[0], raw), rec, types)[MarkerType.INTRO].markers
         assert [round(m.start_ms / 1000) for m in found] == ([120] if off == "introdb" else [])
 
     def test_a_chapter_agreeing_listings_contradict_doesnt_come_back(self, store, episodes):
@@ -906,11 +920,11 @@ class TestTitlesListedElsewhere:
             assert len(_look(store, episodes[0])) == 1 and audio.read == []
             rec, due = (
                 store.get_file(episodes[0]),
-                lambda: season.season_audio_due(rec, _with_sources(store, episodes[0])),
+                lambda: season.season_audio_due(rec, season_context(store, episodes[0])),
             )
             assert not due()
             _list(store, episodes[0], self.RECAP_S)
             assert due()
             assert len(_look(store, episodes[0])) == 1 and len(audio.read) == 1
-            assert not due() and not season.season_audio_needs_worker(rec, _with_sources(store, episodes[0]))
+            assert not due() and not season.season_audio_needs_worker(rec, season_context(store, episodes[0]))
             assert len(_look(store, episodes[0])) == 1 and len(audio.read) == 1
