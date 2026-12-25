@@ -89,7 +89,7 @@ def capacity_for_groups(
 
         try:
             note_work_waiting({g["node"] for g in compatible})
-        except Exception as exc:  # noqa: BLE001 - only brings a check forward; the capacity answer stands
+        except Exception as exc:  # only brings a check forward; the capacity answer stands
             logger.debug("Couldn't bring the next check of nodes forward: {}", exc)
     return {
         "configured": sum(g["count"] for g in compatible),
@@ -205,9 +205,7 @@ def wake_group_runtime() -> None:
     _capacity_changed.set()
     dispatcher = get_dispatcher()
     if dispatcher is not None:
-        dispatcher.worker_pool._group_refresh_at = -10.0
-        dispatcher._has_work.set()
-        dispatcher._worker_done.set()
+        dispatcher.wake()
 
 
 def _opening_text(opening: object) -> str:

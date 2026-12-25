@@ -258,10 +258,12 @@ class TestNodeDrops:
         assert tracker.outcome_counts == {"markers_published": 0, "failed": 1}
         (row,) = rows
         assert row.args[0] == "/m/a.mkv" and row.args[1].value == "failed"
-        assert row.args[2] == "node NAS unavailable (it dropped the file twice)"
+        assert row.args[2] == "node NAS unavailable (it dropped the file 2 times)"
         # A webhook job reads these to word the file as the node's failure, never as one no server found.
         assert tracker.get_result()["failed_paths"] == ["/m/a.mkv"]
-        assert tracker.get_result()["node_failures"] == {"/m/a.mkv": "node NAS unavailable (it dropped the file twice)"}
+        assert tracker.get_result()["node_failures"] == {
+            "/m/a.mkv": "node NAS unavailable (it dropped the file 2 times)"
+        }
         assert tracker.active_processing == 0
 
     @pytest.mark.parametrize(("other", "other_name"), [("b", "B"), (None, "")], ids=["other-node", "this-app"])
@@ -573,7 +575,7 @@ class TestNodeDrops:
         assert sorted(seen) == ["a", "b"]  # the retry went to the other node
         (row,) = rows
         first, second = (name.upper() for name in seen)
-        assert row.args[2] == f"nodes {first} and {second} unavailable (each dropped the file once)"
+        assert row.args[2] == f"nodes {first} and {second} unavailable (they dropped the file 2 times)"
         assert tracker.node_failures == {"/m/1.mkv": row.args[2]}
 
     def test_a_file_the_worker_itself_fails_is_not_a_node_failure(self):

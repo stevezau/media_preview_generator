@@ -163,7 +163,7 @@ def read_node_hardware(policies: Iterable[dict]) -> NodeHardware:
         try:
             views[node_id] = registry.view(node_id)
             capacities[node_id] = registry.capacity(node_id)
-        except Exception as exc:  # noqa: BLE001 - any registry failure must read as "no capacity", not stop reconcile
+        except Exception as exc:  # any registry failure must read as "no capacity", not stop reconcile
             if node_id not in _failed_reads:
                 logger.warning(
                     "Could not read node {} from the node registry ({}); its members get no workers", node_id, exc

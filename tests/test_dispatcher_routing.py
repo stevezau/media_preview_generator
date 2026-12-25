@@ -21,7 +21,7 @@ from media_preview_generator.jobs.dispatcher import (
     EXCLUDED_SCAN_LIMIT,
     JobDispatcher,
     JobTracker,
-    _forget_gpu_waits,
+    _forget_file_limits,
     _nodes_off,
     reset_dispatcher,
 )
@@ -643,7 +643,7 @@ class TestClaimCost:
         dispatcher = JobDispatcher(pool)
         tracker = _job("/m/news.mkv", labelled=("/m/dune.mkv",))
         with dispatcher._trackers_lock:
-            _forget_gpu_waits(tracker, "/m/dune.mkv")
+            _forget_file_limits(tracker, "/m/dune.mkv")
 
         with patch.object(dispatcher, "_first_free_file") as sweep:
             worker, item = dispatcher._claim_worker(tracker, [])
@@ -1131,7 +1131,7 @@ class TestPrefers:
     def test_a_finished_file_drops_its_needed_entry_too(self):
         tracker = self._tracker("j1", "/m/av1.mkv", needs=("/m/av1.mkv",))
 
-        _forget_gpu_waits(tracker, "/m/av1.mkv")
+        _forget_file_limits(tracker, "/m/av1.mkv")
 
         assert (tracker.requirements, tracker.needed) == ({}, {})
 

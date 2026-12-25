@@ -778,7 +778,7 @@ def test_check_thread_raising_still_releases_global_and_kind_slots(kind):
     dispatcher.shutdown()
 
 
-def test_failed_check_thread_start_releases_slots_and_keeps_the_item():
+def test_failed_check_thread_start_releases_slots_keeps_the_item_and_backs_off(loguru_caplog):
     from media_preview_generator.jobs.dispatcher import JobTracker
 
     pool = WorkerPool(cpu_workers=0, gpu_workers=0, selected_gpus=[])
@@ -800,21 +800,63 @@ def test_failed_check_thread_start_releases_slots_and_keeps_the_item():
         def start(self):
             raise RuntimeError("can't start new thread")
 
-    with (
-        patch("media_preview_generator.jobs.dispatcher.threading", SimpleNamespace(Thread=_UnstartableThread)),
-        pytest.raises(RuntimeError),
-    ):
+    starts = []
+
+    class _CountedThread(_UnstartableThread):
+        def start(self):
+            starts.append(None)
+            super().start()
+
+    with patch("media_preview_generator.jobs.dispatcher.threading", SimpleNamespace(Thread=_CountedThread)):
+        dispatcher._submit_checks()  # no raise: the rest of the dispatch loop's pass must still run
+        dispatcher._submit_checks()  # nothing is tried again until the back-off is over
+        assert len(starts) == 1
+        dispatcher._checks_retry_at = 0.0
         dispatcher._submit_checks()
+        assert len(starts) == 2
+    warnings = [r for r in loguru_caplog.records if "couldn't start a thread to check" in r.getMessage()]
+    assert len(warnings) == 1  # once per CHECK_THREAD_WARNING_S, not once per try
     assert dispatcher._checks_in_flight == 0
     assert dispatcher._checks_by_kind == {"intro_credits": 0}
     assert list(tracker.check_queue) == items
 
     # The next tick, with thread creation working again, still checks every item.
+    dispatcher._checks_retry_at = 0.0
     with patch("media_preview_generator.processing.generator._notify_file_result"):
         dispatcher._submit_checks()
         assert tracker.wait(timeout=10)
     assert tracker.outcome_counts["markers_published"] == 2
     dispatcher.shutdown()
+
+
+def test_no_file_is_handed_to_a_worker_while_check_threads_cannot_start():
+    from media_preview_generator.jobs.dispatcher import JobTracker
+
+    pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+    dispatcher = JobDispatcher(pool)
+    progress = MagicMock()
+    tracker = JobTracker("jt", [], _config(), MagicMock(), callbacks={"progress_callback": progress})
+    tracker.total_items = 1
+    tracker.item_queue.extend(_items("/m/a.mkv"))
+    dispatcher._trackers["jt"] = tracker
+    ticks = []
+
+    def threads_cannot_start():
+        ticks.append(None)
+        dispatcher._checks_retry_at = time.monotonic() + 60
+
+    dispatcher._submit_checks = threads_cannot_start
+    try:
+        with patch.object(dispatcher, "_assign_tasks") as assign:
+            dispatcher._has_work.set()
+            dispatcher._ensure_dispatch_running()
+            deadline = time.monotonic() + 10
+            while (len(ticks) < 3 or not progress.called) and time.monotonic() < deadline:
+                time.sleep(0.01)
+    finally:
+        dispatcher.shutdown()
+    assign.assert_not_called()
+    assert progress.called  # the rest of the pass still ran
 
 
 @pytest.mark.parametrize(
