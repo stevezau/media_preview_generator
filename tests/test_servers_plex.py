@@ -2641,7 +2641,10 @@ class TestListItemsPaging:
 
         section.search.side_effect = search
 
-        items = list(wrapper.list_items("2"))
+        items = []
+        with pytest.raises(requests.exceptions.ConnectionError, match="Plex went away"):
+            for item in wrapper.list_items("2"):
+                items.append(item)
 
         assert [i.remote_path for i in items] == ["/data/a.mkv", "/data/b.mkv"]
 

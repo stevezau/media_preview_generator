@@ -98,7 +98,7 @@ def test_full_scan_submits_requested_order(
 
     if route == "single_plex":
         dispatch = MagicMock(return_value={"completed": 6, "failed": 0, "cancelled": False})
-        assert orchestrator._run_plex_full_scan_phase(
+        assert not orchestrator._run_plex_full_scan_phase(
             config,
             registry,
             dispatch_items=dispatch,

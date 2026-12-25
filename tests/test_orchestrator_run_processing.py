@@ -1101,6 +1101,26 @@ class TestErrorHandling:
 
         assert sum(result["outcome"].values()) == 0
         assert [message for level, message in records if level == "ERROR" and "Plex" in message], records
+        assert "refused" in result["warning"]
+        assert "No files were processed" in result["warning"]
+
+    def test_full_scan_keeps_the_files_listed_before_a_listing_error(self, tmp_path):
+        config = _make_config(tmp_path)
+        items = _processables([("k1", "M1", "movie")])
+
+        def listing(*_args, **_kwargs):
+            yield from items
+            raise ConnectionError("http://plex/x?X-Plex-Token=s3cret refused")
+
+        with (
+            patch(f"{MODULE}._enumerate_plex_full_scan_items", side_effect=listing),
+            patch(f"{MODULE}._dispatch_processable_items", return_value=_pool_result(completed=1)) as dispatch,
+        ):
+            result = run_processing(config, selected_gpus=[])
+
+        assert [item for _cfg, item in dispatch.call_args.args[0]] == items
+        assert "The files listed before that were still processed" in result["warning"]
+        assert "s3cret" not in result["warning"]
 
     def test_keyboard_interrupt_swallowed(self, tmp_path):
         """KeyboardInterrupt during enumeration is caught and returns

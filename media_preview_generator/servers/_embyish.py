@@ -381,16 +381,12 @@ class EmbyApiClient(MediaServer):
 
     # ------------------------------------------------ Public query helpers
     def query_items(self, params: dict[str, Any]) -> list[dict[str, Any]]:
-        """Run a parameterised ``GET /Items`` query and return the ``Items`` list.
+        """Run one ``GET /Items`` query for a search and return its ``Items``.
 
-        Public counterpart to the private :meth:`_request` so callers in the
-        :mod:`processing` package don't need to reach across module boundaries
-        for the recently-added scan (``SortBy=DateCreated``) or any other
-        ad-hoc Items-endpoint query both Emby and Jellyfin share.
+        Listing a library goes through :meth:`iter_items`, which raises; a search shows no matches instead.
 
-        Returns the parsed ``Items`` array (empty list on transport failure;
-        the failure is logged so the caller can stay quiet on routine
-        outages without losing diagnostic signal).
+        Returns:
+            The rows, or an empty list when the request failed (logged as a warning).
         """
         try:
             response = self._request("GET", "/Items", params=params)
@@ -1026,8 +1022,9 @@ class EmbyApiClient(MediaServer):
     ) -> Iterator[MediaItem]:
         """Yield every video :class:`MediaItem` inside the given library (paged by :meth:`iter_items`).
 
-        A library whose first page can't be read is skipped with a warning. A later page that can't be read raises:
-        returning quietly would pass off part of a library as the whole of it.
+        Raises:
+            Exception: A page couldn't be read, the first or a later one: an empty or short list would pass off a
+                library that couldn't be listed as one that was.
         """
         fields = "Path,MediaSourceCount,DateCreated,OriginalTitle"
         if self.type is ServerType.EMBY:
@@ -1047,56 +1044,29 @@ class EmbyApiClient(MediaServer):
         if sort_by in ("newest", "oldest"):
             params["SortBy"] = "DateCreated"
             params["SortOrder"] = "Descending" if sort_by == "newest" else "Ascending"
-        received = 0
-        try:
-            for raw in self.iter_items(params, cancel_check=cancel_check):
-                received += 1
-                if not isinstance(raw, dict):
-                    continue
-                title = _format_emby_title(raw)
-                # A single library item can hold several
-                # versions (alternate/merged versions), each a distinct file.
-                # Emit one MediaItem per version so every version gets a
-                # preview; single-version items pay no extra round-trip.
-                media_type = str(raw.get("Type") or "").lower() or None
-                original_title = different_title(raw.get("OriginalTitle"), title) if media_type == "movie" else None
-                for version_id, version_path in self.media_item_versions(raw):
-                    yield MediaItem(
-                        id=version_id,
-                        library_id=library_id,
-                        title=title,
-                        remote_path=version_path,
-                        added_at=parse_added_at(raw.get("DateCreated"), naive_is_utc=True),
-                        media_type=media_type,
-                        series_id=metadata_id(raw.get("SeriesId")),
-                        season_number=metadata_integer(raw.get("ParentIndexNumber")),
-                        year=metadata_integer(raw.get("ProductionYear"), minimum=1),
-                        original_title=original_title,
-                    )
-        except Exception as exc:
-            if not received:
-                logger.warning(
-                    "Could not list items in {} library {} ({}: {}). This library will be skipped for this run: "
-                    "verify the server is reachable, the API key / token is still valid, and that the library "
-                    "hasn't been deleted on the server side.",
-                    self.vendor_name,
-                    library_id,
-                    type(exc).__name__,
-                    exc,
+        for raw in self.iter_items(params, cancel_check=cancel_check):
+            if not isinstance(raw, dict):
+                continue
+            title = _format_emby_title(raw)
+            # A single library item can hold several
+            # versions (alternate/merged versions), each a distinct file.
+            # Emit one MediaItem per version so every version gets a
+            # preview; single-version items pay no extra round-trip.
+            media_type = str(raw.get("Type") or "").lower() or None
+            original_title = different_title(raw.get("OriginalTitle"), title) if media_type == "movie" else None
+            for version_id, version_path in self.media_item_versions(raw):
+                yield MediaItem(
+                    id=version_id,
+                    library_id=library_id,
+                    title=title,
+                    remote_path=version_path,
+                    added_at=parse_added_at(raw.get("DateCreated"), naive_is_utc=True),
+                    media_type=media_type,
+                    series_id=metadata_id(raw.get("SeriesId")),
+                    season_number=metadata_integer(raw.get("ParentIndexNumber")),
+                    year=metadata_integer(raw.get("ProductionYear"), minimum=1),
+                    original_title=original_title,
                 )
-                return
-            logger.error(
-                "Partial enumeration of {} library {}: the page starting at StartIndex={} couldn't be read "
-                "({}: {}). {} item(s) already listed; this library is INCOMPLETE. Re-run the scan once the "
-                "server is healthy to pick up the rest.",
-                self.vendor_name,
-                library_id,
-                received,
-                type(exc).__name__,
-                exc,
-                received,
-            )
-            raise
 
     def _user_scope(self) -> dict[str, str]:
         """``UserId`` when the sign-in has one: without it Jellyfin lists nothing outside the public catalogue."""

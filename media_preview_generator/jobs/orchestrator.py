@@ -20,6 +20,7 @@ from ..processing.generator import ProcessingResult, clear_failures, log_failure
 from ..processing.retry_queue import CHAPTER_PUBLISHER_STATUSES, PENDING_PUBLISHER_STATUSES, publisher_needs_retry
 from ..scan_filters import ScanFilters
 from ..servers.ownership import find_owning_servers, webhook_path_candidates
+from ..utils import redact_secrets
 from .checkpoints import checkpoint_items
 from .group_runtime import refresh_worker_groups
 from .parking import JobParked
@@ -846,19 +847,14 @@ def _enumerate_items_for_servers(
 
                 all_items.append((server_cfg, item))
         except Exception as exc:
+            reason = redact_secrets(f"{type(exc).__name__}: {exc}")
             logger.warning(
-                "Couldn't list items on {} server {!r} ({}: {}). Continuing with the next server in scope.",
+                "Couldn't list items on {} server {!r} ({}). Continuing with the next server in scope.",
                 server_cfg.type.value,
                 server_cfg.name or server_cfg.id,
-                type(exc).__name__,
-                exc,
+                reason,
             )
-            enumeration_errors.append(
-                (
-                    server_cfg.name or server_cfg.id or server_cfg.type.value,
-                    f"{type(exc).__name__}: {exc}",
-                )
-            )
+            enumeration_errors.append((server_cfg.name or server_cfg.id or server_cfg.type.value, reason))
 
     return _one_entry_per_file(all_items), enumeration_errors
 
@@ -936,7 +932,7 @@ def _listing_warning(errors: list[tuple[str, str]], *, any_items: bool) -> str:
     """
     names = ", ".join(name for name, _err in errors)
     detail = "; ".join(f"{name}: {msg}" for name, msg in errors)
-    consequence = "Their libraries were skipped; other servers added items" if any_items else "No items were processed"
+    consequence = "Files that couldn't be listed were left out" if any_items else "No items were processed"
     return (
         f"Couldn't list items on {len(errors)} server(s) ({names}). {consequence}. {detail}. "
         "Run the job again once the server is healthy."
@@ -1944,20 +1940,20 @@ def _run_plex_full_scan_phase(
     cancel_check: Callable[[], bool] | None,
     totals: dict,
     aggregate_outcome: dict,
-) -> bool:
+) -> str:
     """Enumerate the full Plex library and dispatch every item.
 
     Mutates ``totals`` (keys: ``processed``, ``successful``, ``failed``,
-    ``cancelled``) and ``aggregate_outcome`` in place. Returns ``True`` if
-    enumeration completed (even if no items were found); ``False`` if the
-    enumeration itself raised — the caller should treat that as a fatal
-    job error.
+    ``cancelled``) and ``aggregate_outcome`` in place. Returns the job warning
+    when not everything could be listed (the items listed before the error are
+    still dispatched), else ``""``.
 
     The dispatch goes through the same unified per-vendor processor →
     ProcessableItem → process_canonical_path path that Emby and Jellyfin
     use, so per-item logs mention the per-vendor adapter.
     """
     all_media_items: list = []
+    warning = ""
     try:
         for item in _enumerate_plex_full_scan_items(
             config,
@@ -1969,21 +1965,28 @@ def _run_plex_full_scan_phase(
                 totals["cancelled"] = True
                 break
             all_media_items.append(item)
-    except Exception:
+    except Exception as exc:
         logger.exception(
-            "Couldn't list the Plex libraries. Check that Plex is reachable and that the token on the server's "
+            "Couldn't list all of the Plex libraries. Check that Plex is reachable and that the token on the server's "
             "Connection tab is valid."
         )
-        return False
+        consequence = (
+            "The files listed before that were still processed" if all_media_items else "No files were processed"
+        )
+        warning = (
+            f"Couldn't list all of the Plex libraries: {redact_secrets(f'{type(exc).__name__}: {exc}')}. "
+            f"{consequence}. Check that Plex is reachable and that the token on the server's Connection tab is valid, "
+            "then run the job again."
+        )
 
     if cancel_check and cancel_check():
         logger.info("Cancelled before any file started. Nothing was processed.")
         totals["cancelled"] = True
-        return True
+        return warning
 
     if not all_media_items:
         logger.info("No matching media items found across selected libraries")
-        return True
+        return warning
     all_media_items = [item for _cfg, item in _one_entry_per_file([(None, item) for item in all_media_items])]
 
     # When sort_by is "random", shuffle the combined cross-library list so
@@ -2004,7 +2007,7 @@ def _run_plex_full_scan_phase(
     outcome = result.get("outcome") or {}
     for k, v in outcome.items():
         aggregate_outcome[k] = aggregate_outcome.get(k, 0) + v
-    return True
+    return warning
 
 
 def run_processing(
@@ -2238,7 +2241,7 @@ def run_processing(
             )
             return_data = {"webhook_resolution": webhook_resolution_payload}
         else:
-            ok = _run_plex_full_scan_phase(
+            listing_warning = _run_plex_full_scan_phase(
                 config,
                 registry,
                 dispatch_items=_dispatch_items,
@@ -2247,14 +2250,8 @@ def run_processing(
                 totals=totals,
                 aggregate_outcome=aggregate_outcome,
             )
-            if not ok:
-                return {
-                    "outcome": aggregate_outcome,
-                    "warning": (
-                        "Couldn't list the Plex libraries, so nothing was processed. Check that Plex is reachable and "
-                        "that the token on the server's Connection tab is valid."
-                    ),
-                }
+            if listing_warning:
+                return_data["warning"] = listing_warning
 
         summary = _format_outcome_summary(aggregate_outcome)
         if totals["cancelled"]:

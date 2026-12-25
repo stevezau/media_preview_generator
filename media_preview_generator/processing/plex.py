@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from typing import Any
 
 from loguru import logger
 
@@ -48,27 +49,14 @@ class PlexProcessor(_MediaServerProcessor):
         filter when the filter syntax isn't supported (some plexapi/PMS
         combinations reject it for certain section types). A photo library's videos
         come from :func:`photo_videos_key`, which filters and sorts by itself.
+
+        Raises:
+            LibrariesNotListedError: After the last library, when any of them couldn't be listed in full.
+            Exception: Plex couldn't be reached, or couldn't list its libraries.
         """
         client = PlexServer(server_config)
-        try:
-            plex = client._connect()  # noqa: SLF001 — sibling-module access by design
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "Could not connect to Plex server {!r} for recently-added scan: {}. This job finds no items.",
-                server_config.name or server_config.id,
-                exc,
-            )
-            return
-
-        try:
-            sections = retry_plex_call(plex.library.sections)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "Could not list Plex sections on server {!r}: {}.",
-                server_config.name or server_config.id,
-                exc,
-            )
-            return
+        plex = client._connect()  # noqa: SLF001 — sibling-module access by design
+        sections = retry_plex_call(plex.library.sections)
 
         wanted = previews_library_ids(server_config, library_ids)
         if wanted == []:
@@ -78,18 +66,7 @@ class PlexProcessor(_MediaServerProcessor):
         cutoff = datetime.now(UTC) - timedelta(hours=lookback_hours)
         cutoff_naive = cutoff.replace(tzinfo=None)
 
-        for section in sections:
-            section_id = str(getattr(section, "key", "") or "")
-            if wanted_ids is not None and section_id not in wanted_ids:
-                continue
-
-            metadata_type = getattr(section, "METADATA_TYPE", "")
-            if metadata_type not in {"movie", "episode", PHOTO_LIBRARY_KIND}:
-                continue
-            if metadata_type == PHOTO_LIBRARY_KIND and not (
-                section_id in saved and saved[section_id].enabled_as(metadata_type)
-            ):
-                continue  # nobody has switched it on
+        def recent(section: Any, section_id: str, metadata_type: str) -> Iterator[ProcessableItem]:
             libtype = "movie" if metadata_type == "movie" else "episode"
             if metadata_type == PHOTO_LIBRARY_KIND:
                 # One request already filters and sorts, so the fallback below only repeats it.
@@ -107,17 +84,7 @@ class PlexProcessor(_MediaServerProcessor):
                     getattr(section, "title", "?"),
                     exc,
                 )
-                try:
-                    results = retry_plex_call(newest_first)
-                except Exception as exc2:  # noqa: BLE001
-                    logger.warning(
-                        "Recently-added scan: could not search Plex library {!r} ({}: {}). "
-                        "Skipping this library for this run.",
-                        getattr(section, "title", "?"),
-                        type(exc2).__name__,
-                        exc2,
-                    )
-                    continue
+                results = retry_plex_call(newest_first)
 
             # GitHub #226 — see utils.to_utc_naive docstring; comparing
             # a naive UTC cutoff to a naive *local* added_at silently
@@ -157,6 +124,24 @@ class PlexProcessor(_MediaServerProcessor):
                             library_id=section_id or None,
                             original_title=original_title,
                         )
+
+        def listings() -> Iterator[tuple[str, Iterator[ProcessableItem]]]:
+            for section in sections:
+                section_id = str(getattr(section, "key", "") or "")
+                if wanted_ids is not None and section_id not in wanted_ids:
+                    continue
+
+                metadata_type = getattr(section, "METADATA_TYPE", "")
+                if metadata_type not in {"movie", "episode", PHOTO_LIBRARY_KIND}:
+                    continue
+                if metadata_type == PHOTO_LIBRARY_KIND and not (
+                    section_id in saved and saved[section_id].enabled_as(metadata_type)
+                ):
+                    continue  # nobody has switched it on
+                title = str(getattr(section, "title", "") or section_id)
+                yield title, recent(section, section_id, metadata_type)
+
+        yield from self._walk_libraries(server_config, listings())
 
 
 register_processor(ServerType.PLEX, PlexProcessor())

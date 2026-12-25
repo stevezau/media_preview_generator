@@ -9,9 +9,9 @@ from unittest.mock import MagicMock
 import pytest
 from loguru import logger
 
-from media_preview_generator.processing import _embyish, get_processor_for
+from media_preview_generator.processing import get_processor_for
 from media_preview_generator.processing.types import ProcessableItem
-from media_preview_generator.servers import EmbyServer, JellyfinServer
+from media_preview_generator.servers import EmbyServer, JellyfinServer, _embyish
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
 pytestmark = pytest.mark.parametrize("vendor", ["emby", "jellyfin"])
@@ -70,7 +70,7 @@ def _ids(items: list[ProcessableItem]) -> list[str]:
 
 
 def test_a_bulk_import_larger_than_one_page_is_listed_whole(vendor: str, scan: Scan, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(_embyish, "_RECENT_PAGE_SIZE", 3)
+    monkeypatch.setattr(_embyish, "_LIST_ITEMS_PAGE_SIZE", 3)
     recent = [_row(f"new-{n}") for n in range(8)]
 
     items, requests = scan(vendor, {"films": recent}, (_FILMS,))
@@ -80,7 +80,7 @@ def test_a_bulk_import_larger_than_one_page_is_listed_whole(vendor: str, scan: S
 
 
 def test_paging_stops_at_the_first_item_older_than_the_window(vendor: str, scan: Scan, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(_embyish, "_RECENT_PAGE_SIZE", 3)
+    monkeypatch.setattr(_embyish, "_LIST_ITEMS_PAGE_SIZE", 3)
     rows = [_row(f"new-{n}") for n in range(4)] + [_row(f"old-{n}", hours_ago=72) for n in range(20)]
 
     items, requests = scan(vendor, {"films": rows}, (_FILMS,))
@@ -94,7 +94,7 @@ def test_paging_stops_at_the_first_item_older_than_the_window(vendor: str, scan:
 def test_an_item_whose_added_date_cant_be_read_is_left_out_and_the_rest_are_listed(
     vendor: str, scan: Scan, monkeypatch: pytest.MonkeyPatch, added: str | None
 ):
-    monkeypatch.setattr(_embyish, "_RECENT_PAGE_SIZE", 2)
+    monkeypatch.setattr(_embyish, "_LIST_ITEMS_PAGE_SIZE", 2)
     rows = [_row("before"), _row("undated", DateCreated=added), _row("after")]
     messages: list[str] = []
     sink = logger.add(lambda m: messages.append(m.record["message"]), level="DEBUG")

@@ -322,17 +322,14 @@ class TestListItems:
         params = req.call_args.kwargs.get("params", {})
         assert params.get("Limit") == _LIST_ITEMS_PAGE_SIZE
 
-    def test_first_page_failure_swallowed_and_library_skipped(self, jelly):
-        """An exception on the FIRST request is a whole-library outage:
-        log a warning, yield nothing, return cleanly. Matches the
-        pre-pagination behaviour ``_shared.py:list_canonical_paths``
-        already handles by ``continue``-ing to the next library."""
+    def test_a_first_page_that_cant_be_read_raises_once_its_attempts_are_used(self, jelly):
+        """A library that couldn't be listed must never look like an empty one."""
         with (
             patch.object(JellyfinServer, "_request", side_effect=RuntimeError("server down")) as req,
             patch("media_preview_generator.servers._embyish.time.sleep") as mock_sleep,
         ):
-            items = list(jelly.list_items("lib-1"))
-        assert items == []
+            with pytest.raises(RuntimeError, match="server down"):
+                list(jelly.list_items("lib-1"))
         assert req.call_count == mock_sleep.call_count + 1  # every attempt but the last backs off first
 
     def test_list_items_keeps_extended_timeout_on_retries(self, jelly):
@@ -459,9 +456,9 @@ class TestListItems:
             patch.object(JellyfinServer, "_request", side_effect=_always_fails),
             patch("media_preview_generator.servers._embyish.time.sleep"),
         ):
-            items = list(jelly.list_items("lib-1"))
+            with pytest.raises(_requests.exceptions.ReadTimeout):
+                list(jelly.list_items("lib-1"))
 
-        assert items == []
         assert len(attempts) == _LIST_ITEMS_MAX_ATTEMPTS, (
             f"Expected exactly _LIST_ITEMS_MAX_ATTEMPTS={_LIST_ITEMS_MAX_ATTEMPTS} attempts; "
             f"got {len(attempts)}. Pin the budget exactly so a silent inflation can't ship."
