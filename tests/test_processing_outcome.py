@@ -190,40 +190,12 @@ class TestJobProgressOutcome:
 
 
 class TestJobManagerSetOutcome:
-    """Test JobManager.set_job_outcome method."""
+    """``set_job_outcome`` for a job that is gone; storing and replacing an outcome is in ``tests/test_jobs.py``."""
 
-    def test_set_job_outcome_stores_data(self):
-        """set_job_outcome stores outcome dict on the job."""
-        manager = JobManager.__new__(JobManager)
-        manager._lock = __import__("threading").Lock()
-        manager._jobs = {}
-        manager._save_jobs = MagicMock()
-        manager._socketio = None
-        manager._on_progress_callbacks = []
-
-        from media_preview_generator.web.jobs import Job
-
-        job = Job(id="test-123", library_name="Movies")
-        manager._jobs["test-123"] = job
-
-        outcome = {
-            "generated": 100,
-            "skipped_bif_exists": 50,
-            "skipped_file_not_found": 0,
-            "failed": 2,
-        }
-        manager.set_job_outcome("test-123", outcome)
-
-        assert job.progress.outcome == outcome
-
-    def test_set_job_outcome_nonexistent_job(self):
-        """set_job_outcome returns None for unknown job_id."""
-        manager = JobManager.__new__(JobManager)
-        manager._lock = __import__("threading").Lock()
-        manager._jobs = {}
-
-        result = manager.set_job_outcome("nonexistent", {"generated": 1})
-        assert result is None
+    def test_set_job_outcome_nonexistent_job(self, tmp_path):
+        manager = JobManager(config_dir=str(tmp_path))
+        assert manager.set_job_outcome("nonexistent", {"generated": 1}) is None
+        manager.close()
 
 
 class TestMisconfigurationDetection:
