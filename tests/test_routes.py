@@ -4218,6 +4218,8 @@ class TestLibrariesAPI:
             Library(id="1", name="Movies", enabled=True, kind="movie", remote_paths=()),
             Library(id="2", name="TV", enabled=False, kind="episode", remote_paths=()),
             Library(id="3", name="Audiobooks", enabled=False, kind="track", remote_paths=()),
+            # Made on the server after the last refresh: a scan leaves it out, so the picker does too.
+            Library(id="4", name="New", enabled=True, kind="movie", remote_paths=()),
         ]
         fake_registry = MagicMock()
         fake_registry.get.return_value = fake_server
@@ -4238,6 +4240,7 @@ class TestLibrariesAPI:
         assert "1" in ids, f"enabled library 'Movies' (id=1) must be in response; got {ids!r}"
         assert "2" not in ids, f"disabled library 'TV' (id=2) must be filtered; got {ids!r}"
         assert "3" not in ids, f"disabled library 'Audiobooks' (id=3) must be filtered; got {ids!r}"
+        assert "4" not in ids, f"a library not in the saved list must be filtered; got {ids!r}"
 
     def test_get_libraries_no_config(self, client):
         """Libraries endpoint with no Plex AND no other media servers returns

@@ -173,6 +173,9 @@ def _configured_servers() -> list[dict]:
 def _enabled_libraries(registry: ServerRegistry, entry: dict) -> tuple[list[dict] | None, str | None, int]:
     """One configured server's enabled libraries, each tagged with the server so a picker can tell them apart.
 
+    A library the server has but the saved list doesn't is left out, as a scan leaves it out
+    (``processing._shared.previews_library_ids``). With no saved list every enabled one is offered.
+
     Returns:
         ``(libraries, None, 200)``, or ``(None, error_message, http_status)``.
     """
@@ -181,12 +184,13 @@ def _enabled_libraries(registry: ServerRegistry, entry: dict) -> tuple[list[dict
     if server is None:
         return None, SERVER_CLIENT_FAILED, 500
 
+    saved = {str(lib.get("id")) for lib in entry.get("libraries") or [] if isinstance(lib, dict)}
     rows: list[dict] = []
     try:
         for lib in server.list_libraries():
-            # A disabled library can't be scanned, so a picker must not offer it. The Edit server window gets the
-            # full list from /api/servers/<id>.
-            if not lib.enabled:
+            # A disabled or unsaved library can't be scanned, so a picker must not offer it. The Edit server window
+            # gets the full list from /api/servers/<id>.
+            if not lib.enabled or (saved and str(lib.id) not in saved):
                 continue
             kind = (lib.kind or "").lower()
             rows.append(
