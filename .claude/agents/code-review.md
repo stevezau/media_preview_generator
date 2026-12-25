@@ -7,6 +7,7 @@ tools:
   - Grep
   - Glob
   - Bash(git diff *)
+  - Bash(gh pr diff *)
   - Bash(git log *)
 ---
 
@@ -17,6 +18,7 @@ rest of the app uses, with tests that fail if the code is wrong.
 
 **Input:** the base branch (`origin/dev`) and the approved plan, if there is one. Review `git diff <base>...HEAD`,
 or `git diff HEAD` when the caller names no base. Read each changed file around the changed lines.
+Given a pull request number, review `gh pr diff <n>` instead.
 
 ## Look for
 

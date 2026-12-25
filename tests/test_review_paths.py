@@ -417,3 +417,11 @@ def test_every_module_that_writes_plex_s_database_is_a_safety_path():
 )
 def test_user_text_outside_docs_gets_a_docs_review(path):
     assert "docs-review" in review_paths_module().reviewers_for([(path, 1, 0)])
+
+
+@pytest.mark.parametrize("agent", ["code-review", "safety-review", "docs-review", "architecture-review"])
+def test_every_reviewer_can_read_a_pull_request_by_number(agent):
+    text = (REPO / ".claude" / "agents" / f"{agent}.md").read_text()
+
+    assert "  - Bash(gh pr diff *)\n" in text
+    assert "`gh pr diff <n>`" in text

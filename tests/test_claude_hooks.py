@@ -647,6 +647,9 @@ class TestNoMergeGuard:
             "gh issue comment 5 -b api",
             "echo review gh pr",
             "gh api repos/o/r/merge-queue",
+            "gh api -X POST repos/o/r/issues/5/comments -f body='see /merge'",
+            "gh api -X POST repos/o/r/issues/5/comments -f body='see .claude/hooks for it'",
+            "gh api -X POST repos/o/r/issues/5/comments -f body='fixed in repos/o/r now'",
             "gh pr view 5",
             "gh pr create --draft",
             "git status",
@@ -803,6 +806,15 @@ class TestNoMergeGuard:
         assert any("no_merge_guard.py" in command for command in commands)
         assert {"Bash(gh pr merge *)", "Bash(gh pr review *)"} <= set(settings["permissions"]["deny"])
         assert "Bash(gh api *)" not in settings["permissions"]["deny"]
+
+
+def test_every_hook_command_quotes_the_project_folder():
+    settings = json.loads((REPO / ".claude" / "settings.json").read_text())
+    commands = [hook["command"] for groups in settings["hooks"].values() for group in groups for hook in group["hooks"]]
+
+    assert commands
+    for command in commands:
+        assert command.count("$CLAUDE_PROJECT_DIR") == len(re.findall(r'"\$CLAUDE_PROJECT_DIR[^"]*"', command)), command
 
 
 def test_settings_has_no_edit_guard_or_implementer_switch():
