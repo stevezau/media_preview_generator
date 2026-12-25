@@ -11,6 +11,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
+from media_preview_generator import utils
 from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.jobs.worker import WorkerPool
@@ -27,6 +28,15 @@ from media_preview_generator.web.jobs import Job, JobManager
 from tests.markers.conftest import app, client  # noqa: F401 - fixtures
 
 from .test_plex_db import FIELDS, FIX, PLEX_ITEM_TRIGGERS
+
+
+@pytest.fixture(autouse=True)
+def outside_a_container(monkeypatch):
+    """The same commands wherever the tests run. In a container the app looks for ``setpriv`` with a subprocess of its
+    own, which the faked ``Popen`` would take for an FFmpeg."""
+    monkeypatch.setattr(utils, "_CONTAINER_MARKERS", ())
+    for name in ("container", "DOCKER_CONTAINER"):
+        monkeypatch.delenv(name, raising=False)
 
 
 def record_at(version: int, *args, **kwargs) -> bool:

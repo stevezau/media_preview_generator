@@ -37,3 +37,12 @@ def clean_node_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("NODE_TEMP_DIR", str(tmp_path / "node-tmp"))
     monkeypatch.setattr(info, "_ffmpeg", lambda: {"path": "/usr/bin/ffmpeg", "version": "ffmpeg version 7.1"})
+
+
+@pytest.fixture(autouse=True)
+def no_container_marker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whatever box the tests run on, no Docker or Podman marker file: the mount table a test hands the node alone
+    decides whether its undo record would survive an update."""
+    from media_preview_generator.nodes.server import plex_db
+
+    monkeypatch.setattr(plex_db, "_CONTAINER_MARKERS", ())
