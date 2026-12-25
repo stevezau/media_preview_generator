@@ -44,6 +44,8 @@ def handoff(tmp_path, monkeypatch):
             "outcome_counts": {"loudness_written": 2, "failed": 1},
             "publishers_aggregate": {},
             "cpu_fallback_files": 1,
+            "slow_path_files": 3,
+            "slow_path_interval": 6,
             "total_items": 4,
         },
     }
@@ -117,6 +119,7 @@ def test_old_checkpoint_cleanup_failure_does_not_fail_committed_park(handoff, mo
     dispatcher.detach_parked.assert_called_once_with(job.id)
     assert job.status is JobStatus.PENDING and job.progress.processed_items == 3
     assert job.progress.cpu_fallback_files == 1
+    assert (job.progress.slow_path_files, job.progress.slow_path_interval) == (3, 6)
     assert read_checkpoint(manager.config_dir, job.id, job.config["parked_checkpoint"])["bookkeeping"] == {
         "retry": ["x"]
     }
