@@ -1,11 +1,4 @@
-"""Plex implementation of the :class:`MediaServer` interface.
-
-This is a thin façade over the existing :mod:`media_preview_generator.plex_client`
-helpers so the rest of the codebase can be migrated to the abstract interface
-without rewriting Plex-specific logic. As the multi-server refactor lands, the
-inline calls in :mod:`processing.generator` and :mod:`web.webhooks` are
-re-routed through this class.
-"""
+"""Plex implementation of the :class:`MediaServer` interface, on top of the :mod:`..plex_client` helpers."""
 
 from __future__ import annotations
 
@@ -14,11 +7,11 @@ import json
 import os
 import threading
 import time
-import unicodedata
 from collections.abc import Callable, Collection, Iterator
 from functools import partial
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
+from urllib.parse import quote, urlencode
 
 import requests
 import urllib3
@@ -27,6 +20,8 @@ from loguru import logger
 from ..config import resolve_frame_interval
 from ..scan_filters import metadata_id, metadata_integer, parse_added_at
 from ..utils import redact_secrets
+from ._flag_targets import flag_refusal
+from ._readiness import has_no_critical_failure
 from .base import (
     PHOTO_LIBRARY_KIND,
     ConnectionResult,
@@ -42,6 +37,9 @@ from .base import (
     different_title,
 )
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
+from .path_match import ends_in, folder_and_name, path_key
+from .plex_scheduled_jobs import MOVIE_TV_SECTION_TYPES, PLEX_JOBS_BY_KEY
+from .rating_key import bare_rating_key
 
 if TYPE_CHECKING:
     import xml.etree.ElementTree as ET
@@ -54,15 +52,11 @@ if TYPE_CHECKING:
 # serves no marker of that type in the library, its own or anyone else's, so no skip button shows there. Only TV
 # libraries have the intro one; both default to on.
 LIBRARY_MARKER_DETECTION_PREFS: dict[str, str] = {
-    "intro": "enableIntroMarkerGeneration",
-    "credits": "enableCreditsMarkerGeneration",
+    key: PLEX_JOBS_BY_KEY[key].library_pref for key in ("intro", "credits")
 }
 # Plex's server-wide detection prefs (Settings → Library → Generate intro / credits video markers). ``never`` stops its
 # own detection everywhere and leaves every marker served.
-SERVER_MARKER_DETECTION_PREFS: dict[str, str] = {
-    "intro": "GenerateIntroMarkerBehavior",
-    "credits": "GenerateCreditsMarkerBehavior",
-}
+SERVER_MARKER_DETECTION_PREFS: dict[str, str] = {key: PLEX_JOBS_BY_KEY[key].server_pref for key in ("intro", "credits")}
 
 # Plex sometimes answers Analyze without running it (seen while it was busy adding new items); one more
 # request after a short pause usually works.
@@ -71,18 +65,21 @@ _ANALYZE_RETRY_DELAY_S = 2.0
 
 # Libraries are listed one page at a time so a full scan never holds the whole library in memory: one call
 # for a 121k-episode library peaked at ~2 GB per job, and the worker never handed that memory back to the
-# system (prod 2026-12-02: 16.7 GB held after ten nightly runs).
+# system.
 _LIST_ITEMS_PAGE_SIZE = 1000
 
 # A bulk scan reads every part's bundle hash from Plex's database at once instead of asking /tree once per file: Plex
-# answers those one at a time (70-150 ms each under a scan's load, against 0.4 s to read a 117k-file library, measured
-# on a production server 2026-10-15). The same read gives each part's preview flag to any job that skips an existing BIF. Read again once
-# older than this, so a file Plex re-hashes during a long job is seen within that time.
+# answers those one at a time (70-150 ms each under a scan's load, against under a second for a whole library). The same
+# read gives each part's preview flag to any job that skips an existing BIF. Read again once older than this, so a file
+# Plex re-hashes during a long job is seen within that time.
 _BUNDLE_PARTS_READ_TTL_S = 300.0
 # Short: /tree answers while the database is busy (a marker write holding it), so nothing waits on it for long.
 _BUNDLE_PARTS_READ_DEADLINE_S = 2.0
 # Read to tell whether Plex's database is on a local disk (tests point it at their own).
 _MOUNTINFO_PATH = "/proc/self/mountinfo"
+
+# A section's ``METADATA_TYPE`` -> the ``type=`` id of the videos it lists. Libraries of any other type hold none.
+_PLEX_VIDEO_TYPE_IDS: dict[str, int] = {"movie": 1, "episode": 4, PHOTO_LIBRARY_KIND: 12}
 
 _SD_FLAG = '"mi:indexes":"sd"'
 _SD_FLAG_URL_FORM = "mi%3Aindexes=sd"
@@ -110,15 +107,10 @@ def preview_flag_shown(extra_data: str) -> bool:
 # SQLite doesn't short-circuit AND, so json_extract sits behind a CASE: it raises on text that isn't JSON.
 _SQL_PREVIEW_FLAG = (
     "CASE WHEN mp.extra_data IS NULL THEN 0"
-    ' WHEN instr(mp.extra_data, \'"mi:indexes":"sd"\') > 0 THEN 1'
+    f" WHEN instr(mp.extra_data, '{_SD_FLAG}') > 0 THEN 1"
     " WHEN json_valid(mp.extra_data) THEN coalesce(json_extract(mp.extra_data, '$.\"mi:indexes\"') = 'sd', 0)"
-    " ELSE instr(mp.extra_data, 'mi%3Aindexes=sd') > 0 END"
+    f" ELSE instr(mp.extra_data, '{_SD_FLAG_URL_FORM}') > 0 END"
 )
-
-
-def _flag_key(path: str) -> str:
-    """A part's file path in the form used to compare Plex's paths with ours."""
-    return unicodedata.normalize("NFC", path.replace("\\", "/"))
 
 
 def _pref_bool(value: Any) -> bool | None:
@@ -191,6 +183,17 @@ def _search_in_pages(section: Any, retry: Callable[..., Any], search_kwargs: dic
         start += len(page)
 
 
+def _hit_locations(hit: Any) -> list[str]:
+    """A search hit's file or folder paths; empty when they can't be read (plexapi may reload the item for them)."""
+    from ..plex_client import _extract_item_locations
+
+    try:
+        return _extract_item_locations(hit)
+    except Exception as exc:
+        logger.debug("Can't read a Plex search hit's locations: {}", exc)
+        return []
+
+
 def _listed_original_title(m: Any) -> object:
     """The ``originalTitle`` a listing already carries; None when it has none.
 
@@ -198,6 +201,11 @@ def _listed_original_title(m: Any) -> object:
     film), so only what the listing loaded is read.
     """
     return vars(m).get("originalTitle")
+
+
+def _section_by_key(sections: list[Any], library_id: str) -> Any | None:
+    """The library section with this key in an already fetched section list, else None."""
+    return next((s for s in sections if str(getattr(s, "key", "") or "") == str(library_id)), None)
 
 
 def _plex_item_id(m: Any) -> str:
@@ -261,9 +269,30 @@ def _synthesize_legacy_config(cfg: ServerConfig) -> SimpleNamespace:
         exclude_paths=list(cfg.exclude_paths or []),
         plex_library_ids=enabled_lib_ids,
         plex_libraries=[],  # legacy name-based selector — superseded by ids
-        plex_config_folder=(cfg.output or {}).get("plex_config_folder", "/plex"),
+        plex_config_folder=str((cfg.output or {}).get("plex_config_folder") or ""),
         plex_bif_frame_interval=resolve_frame_interval(cfg.output),
     )
+
+
+class _PrefRow(NamedTuple):
+    """What a preference's Setup Health row shows, besides its label and value."""
+
+    check_id: str
+    docs_anchor: str
+    tooltip: str
+    explanation: str
+    enable_body: str
+    disable_body: str
+
+
+class _PlexPref(NamedTuple):
+    """One server-wide Plex preference this app recommends a value for."""
+
+    flag: str
+    label: str
+    recommended: bool
+    rationale: str
+    row: _PrefRow
 
 
 class PlexServer(MediaServer):
@@ -274,10 +303,8 @@ class PlexServer(MediaServer):
     * A :class:`ServerConfig` (new canonical shape, used by the multi-server
       registry) — internally synthesized into a legacy Config-shaped
       namespace so existing ``plex_client`` helpers keep working unchanged.
-    * A duck-typed legacy ``Config`` (or test mock with ``plex_*`` attrs) —
-      used as-is. Kept for the connection-probe shim in
-      ``api_servers._instantiate_for_probe`` and for tests that build a
-      single-Plex setup from the legacy global config.
+    * A duck-typed legacy ``Config`` (or test mock with ``plex_*`` attrs),
+      used as-is. Only tests build a client this way.
 
     The underlying ``plexapi`` connection is created lazily on first use; the
     class is therefore cheap to instantiate from configuration without paying
@@ -306,7 +333,7 @@ class PlexServer(MediaServer):
                 server_id=server_id or "plex",
                 name=name or "Plex",
             )
-        self._plex = None  # type: ignore[assignment]
+        self._plex: Any = None
         # Double-checked-locking guard for ``_connect``. Without this,
         # N parallel workers cold-hitting the same PlexServer instance
         # all see ``self._plex is None`` simultaneously, all open a
@@ -398,71 +425,112 @@ class PlexServer(MediaServer):
         """Return the server-wide preference entries from ``GET /:/prefs``."""
         return self._plex_http("get", "/:/prefs").json().get("MediaContainer", {}).get("Setting", [])
 
+    def _write_prefs(self, send: Callable[[], object], action: str) -> str | None:
+        """Send one preference write: every change to Plex's server or library settings goes through here.
+
+        Args:
+            send: Makes the request.
+            action: What is being done, for the log ("set ... to Never").
+
+        Returns:
+            None on success, otherwise why not, with secrets masked.
+        """
+        from . import plex_scheduled_jobs
+
+        try:
+            send()
+        except Exception as exc:
+            error = redact_secrets(str(exc))
+            logger.warning("Couldn't {} on server {!r}: {}", action, self.name, error)
+            return error
+        finally:
+            # Also after a failure: Plex may have applied part of it.
+            plex_scheduled_jobs.invalidate(self.id)
+        return None
+
+    def _put_through_plexapi(self, path: str, prefs: dict[str, Any]) -> None:
+        plex = self._connect()
+        plex.query(f"{path}?{urlencode(prefs)}", method=plex._session.put)
+
+    def _put_server_prefs(self, prefs: dict[str, Any], action: str) -> str | None:
+        """Set server-wide preferences in one ``PUT /:/prefs``; None on success, else why not."""
+        return self._write_prefs(partial(self._put_through_plexapi, "/:/prefs", prefs), action)
+
+    def _put_library_prefs(self, library_id: str, prefs: dict[str, Any], action: str) -> str | None:
+        """Set one library's own settings (``PUT /library/sections/{id}/prefs``); None on success, else why not.
+
+        The ``/prefs`` path doesn't validate the library's agent, so it also works for custom-agent libraries,
+        which Plex's library edit request refuses.
+        """
+        path = f"/library/sections/{quote(str(library_id), safe='')}/prefs"
+        return self._write_prefs(partial(self._put_through_plexapi, path, prefs), action)
+
+    def server_prefs(self) -> dict[str, Any]:
+        """Plex's server-wide preferences by id, read fresh.
+
+        Raises:
+            requests.RequestException: Plex couldn't be reached, or refused.
+            ValueError: Plex's answer wasn't JSON.
+        """
+        from .plex_scheduled_jobs import prefs_by_id
+
+        return prefs_by_id(self._fetch_prefs())
+
     def test_connection(self) -> ConnectionResult:
         """Probe the Plex server identity via ``GET /``.
 
-        Mirrors the logic in ``web/routes/api_plex.py:test_plex_connection``
-        but returns a structured :class:`ConnectionResult`. Never raises on
-        transport errors; failures are reported via ``ok=False``.
+        Never raises on transport errors or an answer that isn't Plex's: those are reported via ``ok=False``, with
+        any password in the saved URL masked.
         """
         if not self._has_credentials():
             return ConnectionResult(ok=False, message="The Plex URL and token are required.")
-        url = (self._config.plex_url or "").rstrip("/")
-
         try:
-            response = self._plex_http("get", "/")
-            container = response.json().get("MediaContainer", {})
-            return ConnectionResult(
-                ok=True,
-                server_id=container.get("machineIdentifier") or None,
-                server_name=container.get("friendlyName") or None,
-                version=container.get("version") or None,
-                message="Connected",
-            )
-        except requests.exceptions.SSLError as e:
-            return ConnectionResult(
-                ok=False,
-                message=ssl_failed_message(e),
-            )
-        except requests.exceptions.Timeout:
-            return ConnectionResult(
-                ok=False,
-                message=timed_out_message("Plex", url, int(getattr(self._config, "plex_timeout", 10) or 10)),
-            )
-        except requests.exceptions.ConnectionError as e:
-            return ConnectionResult(
-                ok=False,
-                message=unreachable_message("Plex", url, e),
-            )
-        except requests.exceptions.HTTPError as e:
-            status = e.response.status_code if e.response is not None else None
+            container = self._plex_http("get", "/").json().get("MediaContainer", {})
+        except (ValueError, requests.RequestException) as exc:
+            return ConnectionResult(ok=False, message=redact_secrets(self._connection_failure(exc)))
+        return ConnectionResult(
+            ok=True,
+            server_id=container.get("machineIdentifier") or None,
+            server_name=container.get("friendlyName") or None,
+            version=container.get("version") or None,
+            message="Connected",
+        )
+
+    def _connection_failure(self, exc: Exception) -> str:
+        """What a failed :meth:`test_connection` tells the user to do."""
+        url = (self._config.plex_url or "").rstrip("/")
+        # The order matters: SSLError is a ConnectionError, and MissingSchema, InvalidURL and requests' own
+        # JSONDecodeError are all ValueErrors and RequestExceptions.
+        if isinstance(exc, requests.exceptions.SSLError):
+            return ssl_failed_message(exc)
+        if isinstance(exc, requests.exceptions.Timeout):
+            return timed_out_message("Plex", url, int(getattr(self._config, "plex_timeout", 10) or 10))
+        if isinstance(exc, requests.exceptions.ConnectionError):
+            return unreachable_message("Plex", url, exc)
+        if isinstance(exc, requests.exceptions.HTTPError):
+            status = exc.response.status_code if exc.response is not None else None
             if status == 401:
-                msg = "Plex rejected the token (401)"
-            elif status == 403:
-                msg = "Access denied by Plex server (403)"
-            elif status == 404:
-                msg = f"URL reachable but did not return Plex server identity (404). Check '{url}'"
-            else:
-                msg = f"Plex returned HTTP {status}"
-            return ConnectionResult(ok=False, message=msg)
-        except (ValueError, requests.RequestException) as e:
-            return ConnectionResult(ok=False, message=f"Couldn't test the connection: {e}")
+                return "Plex rejected the authentication token (401). Re-authenticate with Plex or check your token."
+            if status == 403:
+                return "Access denied by Plex server (403). Ensure your account has access."
+            if status == 404:
+                return (
+                    f"URL reachable but did not return Plex server identity (404). Check '{url}' is your Plex base URL."
+                )
+            return f"Plex returned HTTP {status}."
+        if isinstance(exc, requests.exceptions.MissingSchema):
+            return f"Invalid URL '{url}'. Include the scheme, e.g. http://plex:32400."
+        if isinstance(exc, requests.exceptions.InvalidURL):
+            return f"Invalid URL '{url}': {exc}"
+        if isinstance(exc, ValueError):
+            return "Server responded but did not return valid Plex data. The URL may not be pointing at a Plex server."
+        return f"Couldn't test the connection: {exc}"
 
     def list_libraries(self) -> list[Library]:
         """Enumerate libraries from Plex, applying the user's enabled-list filter.
 
-        When constructed from a multi-server ``ServerConfig`` (the modern path),
-        prefer the per-library ``enabled`` flag from that snapshot — this
-        matches the Emby/Jellyfin behaviour and respects the user's UI tick
-        even when ALL libraries are unticked. The legacy
-        ``plex_library_ids`` / ``plex_libraries`` selectors stay as a fallback
-        for the duck-typed legacy ``Config`` (and tests that pass a mock).
-
-        Why: previously this method consulted ONLY the synthesized
-        ``plex_library_ids``, which is empty when the user has unticked
-        every library. Empty list was misread as "no filter" → ``enabled=True``
-        for every section, so a Plex-pinned scan happily walked all
-        libraries the user thought they had disabled.
+        A saved ``ServerConfig`` decides with each library's ``enabled`` flag, so unticking every library means none
+        is enabled. The ``plex_library_ids`` / ``plex_libraries`` selectors are the fallback for a client without one.
 
         Raises:
             Exception: Plex couldn't be reached, or refused.
@@ -529,10 +597,8 @@ class PlexServer(MediaServer):
         generation has no display impact.
 
         Plex's per-section preference is ``enableBIFGeneration`` —
-        bool-as-string ``"0"`` or ``"1"`` accepted via plexapi's
-        ``editAdvanced``. (NOT ``scannerThumbnailVideoFiles`` —
-        that name doesn't exist on modern Plex sections; the
-        BIF-generation toggle is the right field.)
+        ``0`` or ``1``. (NOT ``scannerThumbnailVideoFiles``, which modern
+        Plex sections don't have.)
 
         ``library_ids=None`` means "every library on this server".
         """
@@ -541,222 +607,88 @@ class PlexServer(MediaServer):
         try:
             sections = retry_plex_call(self._connect().library.sections)
         except Exception as exc:
-            return {"_global": f"failed to list sections: {exc}"}
+            return {"_global": f"failed to list sections: {redact_secrets(str(exc))}"}
 
-        target = set(library_ids) if library_ids else None
+        target = None if library_ids is None else set(library_ids)
         results: dict[str, str] = {}
         # Setting value goes to Plex as 0/1 in the query string.
         value = 1 if scan_extraction else 0
         for section in sections:
-            # Issue #237: never write enableBIFGeneration on
-            # music/photo libraries. The setting is video-specific,
-            # and our readiness UI doesn't surface them. But the route
-            # accepts library_ids=None (server-wide apply) and external
-            # callers (curl / Tdarr / API consumers) could trigger
-            # this path — defend at the write-site like Emby/Jellyfin.
+            # The setting is video-only, and the API accepts library_ids=None, so refuse music and photo libraries
+            # here (#237).
             section_type = str(getattr(section, "type", "") or "")
-            if section_type not in ("movie", "show"):
+            if section_type not in MOVIE_TV_SECTION_TYPES:
                 continue
             section_key = str(getattr(section, "key", "") or "")
             if not section_key:
                 continue
             if target is not None and section_key not in target:
                 continue
-            try:
-                section.editAdvanced(enableBIFGeneration=value)
-                results[section_key] = "ok"
-                continue
-            except Exception as exc:
-                primary_msg = str(exc)
-                # plexapi's editAdvanced sends
-                # ``PUT /library/sections/{id}?agent=X&prefs[…]=…`` and
-                # Plex 400s with *"unable to find built-in agent group
-                # for provided 'agent'"* when X is a custom agent
-                # (Sportarr / XBMCnfo / community agents). The
-                # codebase used to treat that 400 as a permanent
-                # "manual fix only" verdict.
-                #
-                # Verified 2026-05-11 against a live Sportarr library:
-                # ``PUT /library/sections/{id}/prefs?enableBIFGeneration=N``
-                # succeeds (HTTP 200, value actually changes). Same
-                # subpath as the GET that ``section.settings()`` reads
-                # from; this asymmetric write handler does NOT
-                # re-validate the agent. So a 400 on the full-section
-                # edit path is recoverable: retry via /prefs subpath
-                # before surfacing failure.
-                looks_like_agent_rejection = "agent" in primary_msg.lower() and "400" in primary_msg
-                if not looks_like_agent_rejection:
-                    logger.warning(
-                        "Could not update Plex library {} BIF-generation preference on server {!r}: {}",
-                        section_key,
-                        self.name,
-                        exc,
-                    )
-                    results[section_key] = f"error: {exc}"
-                    continue
-
-                fallback_error = self._set_bif_via_prefs_subpath(section, value)
-                if fallback_error is None:
-                    logger.info(
-                        "Plex library {} on server {!r}: editAdvanced rejected the section's "
-                        "custom agent; /prefs subpath PUT succeeded.",
-                        section_key,
-                        self.name,
-                    )
-                    results[section_key] = "ok"
-                    continue
-
-                logger.warning(
-                    "Plex library {} on server {!r}: BOTH editAdvanced and /prefs subpath failed. "
-                    "editAdvanced: {} | /prefs PUT: {}",
-                    section_key,
-                    self.name,
-                    primary_msg,
-                    fallback_error,
-                )
-                results[section_key] = f"error: {fallback_error}"
+            error = self._put_library_prefs(
+                section_key,
+                {"enableBIFGeneration": value},
+                f"change preview generation in Plex library {section_key}",
+            )
+            results[section_key] = "ok" if error is None else f"error: {error}"
         return results
 
-    def _set_bif_via_prefs_subpath(self, section: Any, value: int) -> str | None:
-        """Write ``enableBIFGeneration`` via the section's ``/prefs`` subpath.
-
-        Plex's ``PUT /library/sections/{id}/prefs?<setting>=<value>``
-        endpoint is the asymmetric write counterpart to the GET that
-        ``section.settings()`` uses to read prefs. Unlike the
-        full-section edit handler at ``PUT /library/sections/{id}``
-        (which plexapi's ``editAdvanced`` uses and which validates
-        the section's agent against Plex's built-in registry), the
-        ``/prefs`` subpath does NOT re-validate the agent — so it
-        works for custom-agent libraries (Sportarr / XBMCnfo /
-        community agents) that the full-section handler 400s on
-        with *"unable to find built-in agent group for provided
-        'agent'"*.
-
-        Verified empirically on 2026-05-11 against a live Sportarr
-        library: ``PUT /library/sections/12/prefs?enableBIFGeneration=0``
-        returned 200 and the read-back value actually changed from
-        ``true`` to ``false`` (and was restored to ``true`` cleanly).
-
-        Returns ``None`` on success or the error string on failure so
-        the caller can log Plex's verbatim response.
-        """
-        from urllib.parse import urlencode
-
-        plex = self._connect()
-        section_key = getattr(section, "key", None)
-        if section_key is None:
-            return "no section key on plexapi object"
-
-        url = f"/library/sections/{section_key}/prefs?{urlencode({'enableBIFGeneration': value})}"
-        try:
-            plex.query(url, method=plex._session.put)
-            return None
-        except Exception as exc:
-            return str(exc)
-
     def get_vendor_extraction_status(self) -> dict[str, Any]:
-        """Audit per-section ``enableBIFGeneration`` to drive the Edit modal CTA.
+        """Audit each movie and TV library's ``enableBIFGeneration``, the setting ``set_vendor_extraction`` writes.
 
-        Reads the same field ``set_vendor_extraction`` writes — for each
-        section we treat ``enableBIFGeneration == False`` as the
-        recommended/stopped state (Plex isn't generating its own BIFs).
-        Custom-agent sections often fail the audit the same way they fail
-        ``set_vendor_extraction`` (HTTP 400 from plexapi's editAdvanced
-        because Plex's section-edit endpoint validates the agent against
-        a built-in registry); we count those as ``skipped`` so the UI can
-        render the same "1 skipped (custom agent — toggle in Plex UI)"
-        footnote that ``set_vendor_extraction`` does.
+        Returns:
+            Aggregate counts plus ``libraries``, one ``{key, name, state}`` per library. ``state`` is ``"extracting"``,
+            ``"stopped"`` or ``"unreadable"`` (counted in ``skipped_count``; ``reason`` then says why).
 
-        Returns a dict with aggregate counts plus a per-library
-        ``libraries`` list (``[{key, name, state}]``, where ``state`` is
-        one of ``"extracting"`` / ``"stopped"`` / ``"skipped"``). The
-        readiness probe uses the per-library detail to emit one
-        actionable row per library; older callers using only the
-        aggregate counts continue to work unchanged.
+        Raises:
+            Exception: Plex's library list couldn't be read.
         """
         from ..plex_client import retry_plex_call
 
-        try:
-            sections = retry_plex_call(self._connect().library.sections)
-        except Exception as exc:
-            logger.debug("Plex preview-generation status probe failed for {!r}: {}", self.name, exc)
-            return {
-                "extracting_count": 0,
-                "stopped_count": 0,
-                "skipped_count": 0,
-                "total": 0,
-                "libraries": [],
-            }
+        sections = retry_plex_call(self._connect().library.sections)
 
-        extracting = stopped = skipped = 0
+        extracting = stopped = unreadable = 0
         libraries: list[dict[str, Any]] = []
         for section in sections:
-            # Issue #237: skip music/photo libraries entirely. The
-            # ``enableBIFGeneration`` setting only exists for video
-            # libraries — for music/photo it's either absent (would land
-            # in "skipped" with a misleading "Change in Plex UI" row that
-            # tells the user to disable a toggle that doesn't exist) or
-            # present but irrelevant. ``section.type`` is plexapi's raw
-            # type string (movie/show/artist/photo) — same field
-            # ``api_libraries.py`` uses to gate the library picker, so
-            # this filter is consistent with what users see elsewhere
-            # in the UI. ``METADATA_TYPE`` is intentionally not used: it
-            # resolves to "episode" for TV (item-level type, not
-            # section-level).
-            section_type = str(getattr(section, "type", "") or "")
-            if section_type not in ("movie", "show"):
+            # ``section.type``, not ``METADATA_TYPE``, which is "episode" for a TV library. Music and photo libraries
+            # have no preview setting (#237).
+            if str(getattr(section, "type", "") or "") not in MOVIE_TV_SECTION_TYPES:
                 continue
             section_key = str(getattr(section, "key", "") or "")
             section_title = str(getattr(section, "title", "") or section_key or "Unknown library")
+            library: dict[str, Any] = {"key": section_key, "name": section_title}
+            libraries.append(library)
             try:
-                # plexapi exposes per-section settings (the "Advanced"
-                # tab in Plex web UI) via ``section.settings()`` —
-                # NOT ``section.advanced``/``section.preferences`` which
-                # don't exist. The relevant entry is enableBIFGeneration
-                # (a Bool-typed Setting). The GET that reads settings
-                # works for every library type (built-in OR custom
-                # agent) — it doesn't validate the agent like the
-                # full-section edit PUT does.
+                # ``settings()`` is the library's Advanced tab; reading it works whatever the library's agent.
                 settings = retry_plex_call(section.settings)
                 bif_setting = next(
                     (s for s in settings if str(getattr(s, "id", "")) == "enableBIFGeneration"),
                     None,
                 )
                 if bif_setting is None:
-                    skipped += 1
-                    libraries.append({"key": section_key, "name": section_title, "state": "skipped"})
-                    continue
-                # Setting.value is True/False for bool settings.
-                # No edit-probe needed at audit time: every library
-                # (including custom-agent ones) is writable via the
-                # ``/library/sections/{id}/prefs`` subpath that
-                # ``set_vendor_extraction`` falls back to. Pre-fix the
-                # audit did a no-op ``section.edit()`` to detect
-                # custom-agent rejection and demoted those libraries
-                # to "skipped" so the UI hid the Apply button. With
-                # the /prefs fallback in place, that demotion was
-                # wrong — Sports IS auto-fixable. Drop the probe.
-                if bool(getattr(bif_setting, "value", False)):
-                    extracting += 1
-                    libraries.append({"key": section_key, "name": section_title, "state": "extracting"})
-                else:
-                    stopped += 1
-                    libraries.append({"key": section_key, "name": section_title, "state": "stopped"})
+                    raise ValueError("Plex didn't list this library's setting")
             except Exception as exc:
+                unreadable += 1
+                library["state"] = "unreadable"
+                library["reason"] = redact_secrets(str(exc))
                 logger.debug(
                     "Could not audit Plex section {} BIF-generation on {!r}: {}",
                     section_key or "?",
                     self.name,
-                    exc,
+                    library["reason"],
                 )
-                skipped += 1
-                libraries.append({"key": section_key, "name": section_title, "state": "skipped"})
+                continue
+            if bool(getattr(bif_setting, "value", False)):
+                extracting += 1
+                library["state"] = "extracting"
+            else:
+                stopped += 1
+                library["state"] = "stopped"
 
         return {
             "extracting_count": extracting,
             "stopped_count": stopped,
-            "skipped_count": skipped,
-            "total": extracting + stopped + skipped,
+            "skipped_count": unreadable,
+            "total": extracting + stopped + unreadable,
             "libraries": libraries,
         }
 
@@ -773,30 +705,93 @@ class PlexServer(MediaServer):
     # surfacing them here removes the "why didn't it pick up the file?"
     # head-scratch.
 
-    _PLEX_RECOMMENDED_PREFS: tuple[tuple[str, str, Any, str, str], ...] = (
-        (
-            "FSEventLibraryUpdatesEnabled",
-            "Scan my library automatically",
-            True,
-            "recommended",
-            "With this off, Plex doesn't notice new files by itself. It only learns about them when this app "
-            "asks it to scan or the periodic scan runs.",
+    # Every one is "recommended": scans driven from outside (autopulse, Tdarr) work without them. Turning them on
+    # or off deletes nothing, so every confirm is a plain button.
+    _PLEX_RECOMMENDED_PREFS: tuple[_PlexPref, ...] = (
+        _PlexPref(
+            flag="FSEventLibraryUpdatesEnabled",
+            label="Scan my library automatically",
+            recommended=True,
+            rationale=(
+                "With this off, Plex doesn't notice new files by itself. It only learns about them when this app "
+                "asks it to scan or the periodic scan runs."
+            ),
+            row=_PrefRow(
+                check_id="fsevent_updates",
+                docs_anchor="fsevent-updates",
+                tooltip="Plex watches your library folders for changes",
+                explanation=(
+                    "<p>Plex watches your library folders and notices added, removed and renamed files as they "
+                    "happen.</p>"
+                    "<p>Turn this on. With it off, Plex only learns about new files when this app asks it to scan "
+                    "or the periodic scan runs, so new Sonarr and Radarr imports can stay invisible for a long "
+                    "time.</p>"
+                ),
+                enable_body=(
+                    "Plex will watch library folders and pick up new files as they arrive. This fixes most "
+                    "cases of Plex not noticing a file."
+                ),
+                disable_body=(
+                    "Plex will stop watching library folders. Files added by Sonarr, Radarr or rsync won't show "
+                    "up in Plex until the periodic scan runs or this app asks Plex to scan. You can turn it back "
+                    "on."
+                ),
+            ),
         ),
-        (
-            "FSEventLibraryPartialScanEnabled",
-            "Run a partial scan when changes are detected",
-            True,
-            "recommended",
-            "With this off, every new file triggers a scan of the whole library, which can take many minutes "
-            "for one new episode.",
+        _PlexPref(
+            flag="FSEventLibraryPartialScanEnabled",
+            label="Run a partial scan when changes are detected",
+            recommended=True,
+            rationale=(
+                "With this off, every new file triggers a scan of the whole library, which can take many minutes "
+                "for one new episode."
+            ),
+            row=_PrefRow(
+                check_id="fsevent_partial",
+                docs_anchor="fsevent-partial",
+                tooltip="Scan only the folder that changed",
+                explanation=(
+                    "<p>When Plex sees a change, it scans only the folder that changed instead of the whole "
+                    "library.</p>"
+                    "<p>Turn this on. A full scan of a large library takes many minutes, and with it off every "
+                    "new file triggers one.</p>"
+                ),
+                enable_body=(
+                    "Plex will scan only the folder that changed. This saves minutes per file on large libraries."
+                ),
+                disable_body=(
+                    "Every change will trigger a full library scan. On large libraries this takes many minutes "
+                    "per added file, and scans can pile up. You can turn it back on."
+                ),
+            ),
         ),
-        (
-            "ScheduledLibraryUpdatesEnabled",
-            "Scan my library periodically (safety net)",
-            True,
-            "recommended",
-            "Catches files that Plex missed on network mounts or after a container restart. Plex's default "
-            "interval is fine.",
+        _PlexPref(
+            flag="ScheduledLibraryUpdatesEnabled",
+            label="Scan my library periodically (safety net)",
+            recommended=True,
+            rationale=(
+                "Catches files that Plex missed on network mounts or after a container restart. Plex's default "
+                "interval is fine."
+            ),
+            row=_PrefRow(
+                check_id="scheduled_scan",
+                docs_anchor="scheduled-scan",
+                tooltip="Periodic library scan as a safety net",
+                explanation=(
+                    "<p>Plex scans your libraries at a fixed interval, whether or not it saw any changes.</p>"
+                    "<p>Turn this on. Network mounts (SMB, NFS) don't always report file changes, and a "
+                    "container restart can lose events. The periodic scan catches whatever was missed.</p>"
+                ),
+                enable_body=(
+                    "Plex will scan your libraries at its usual interval and catch anything the folder watcher "
+                    "missed. Most useful on network mounts."
+                ),
+                disable_body=(
+                    "Plex will stop scanning on a schedule. New files are found only through the folder watcher "
+                    "or a manual scan. On network mounts, files can stay invisible for hours. You can turn it "
+                    "back on."
+                ),
+            ),
         ),
     )
 
@@ -807,39 +802,31 @@ class PlexServer(MediaServer):
         per mis-set preference. Server-wide flags get
         ``library_id=None`` / ``library_name=""`` — the UI groups
         these as "Server settings" rather than under any one library.
+
+        Raises:
+            requests.RequestException: The preferences couldn't be read (an empty list means all is well).
+            ValueError: Plex's answer wasn't JSON.
         """
         if not self._has_credentials():
             return []
 
-        try:
-            settings = self._fetch_prefs()
-        except Exception as exc:
-            logger.warning(
-                "Could not load Plex preferences for health check on {!r}: {}. "
-                "Setup Health will report 'unavailable' until Plex is reachable.",
-                self.name,
-                exc,
-            )
-            return []
-
-        # Index settings by id for cheap lookups.
-        current_by_id = {str(s.get("id") or ""): s.get("value") for s in settings if isinstance(s, dict)}
+        current_by_id = self.server_prefs()
 
         issues: list[HealthCheckIssue] = []
-        for pref_id, label, recommended, severity, rationale in self._PLEX_RECOMMENDED_PREFS:
-            current = current_by_id.get(pref_id)
-            if current == recommended:
+        for pref in self._PLEX_RECOMMENDED_PREFS:
+            current = current_by_id.get(pref.flag)
+            if _pref_bool(current) is pref.recommended:
                 continue
             issues.append(
                 HealthCheckIssue(
                     library_id=None,
                     library_name="",
-                    flag=pref_id,
-                    label=label,
-                    rationale=rationale,
+                    flag=pref.flag,
+                    label=pref.label,
+                    rationale=pref.rationale,
                     current=current,
-                    recommended=recommended,
-                    severity=severity,
+                    recommended=pref.recommended,
+                    severity="recommended",
                     fixable=True,
                 )
             )
@@ -863,133 +850,43 @@ class PlexServer(MediaServer):
         # way; this saves the user a confusing "applied 3" message when
         # in reality only 1 actually changed).
         try:
-            settings = self._fetch_prefs()
+            current_by_id = self.server_prefs()
         except Exception as exc:
             return {"_global": f"failed to fetch preferences: {redact_secrets(str(exc))}"}
-
-        current_by_id = {str(s.get("id") or ""): s.get("value") for s in settings if isinstance(s, dict)}
 
         target_flags = set(flags) if flags is not None else None
         results: dict[str, str] = {}
 
-        for pref_id, _label, recommended, _sev, _rationale in self._PLEX_RECOMMENDED_PREFS:
-            if target_flags is not None and pref_id not in target_flags:
+        for pref in self._PLEX_RECOMMENDED_PREFS:
+            if target_flags is not None and pref.flag not in target_flags:
                 continue
-            if current_by_id.get(pref_id) == recommended:
+            if _pref_bool(current_by_id.get(pref.flag)) is pref.recommended:
                 continue
-            # Plex's bool prefs accept "true"/"false" strings on the
-            # query string. Ints go as their string form. The API
-            # returns 200 with no body on success and 4xx on a
-            # bad/unknown id.
-            value_str = "true" if recommended is True else ("false" if recommended is False else str(recommended))
-            try:
-                self._plex_http("put", "/:/prefs", params={pref_id: value_str})
-                results[f":{pref_id}"] = "ok"
-            except Exception as exc:
-                logger.warning(
-                    "Could not update Plex preference {} on server {!r}: {}",
-                    pref_id,
-                    self.name,
-                    exc,
-                )
-                results[f":{pref_id}"] = f"error: {redact_secrets(str(exc))}"
+            results[f":{pref.flag}"] = self._set_server_flag(pref.flag, "true" if pref.recommended else "false")
 
         return results
 
-    # Turning these on or off deletes nothing, so every confirm is a plain button.
-    _PLEX_FLAG_METADATA: dict[str, dict[str, Any]] = {
-        "FSEventLibraryUpdatesEnabled": {
-            "check_id": "fsevent_updates",
-            "docs_anchor": "fsevent-updates",
-            "tooltip": "Plex watches your library folders for changes",
-            "explanation": (
-                "<p>Plex watches your library folders and notices added, removed and renamed files as they "
-                "happen.</p>"
-                "<p>Turn this on. With it off, Plex only learns about new files when this app asks it to scan "
-                "or the periodic scan runs, so new Sonarr and Radarr imports can stay invisible for a long "
-                "time.</p>"
-            ),
-            "enable_body": (
-                "Plex will watch library folders and pick up new files as they arrive. This fixes most "
-                "cases of Plex not noticing a file."
-            ),
-            "disable_body": (
-                "Plex will stop watching library folders. Files added by Sonarr, Radarr or rsync won't show "
-                "up in Plex until the periodic scan runs or this app asks Plex to scan. You can turn it back "
-                "on."
-            ),
-        },
-        "FSEventLibraryPartialScanEnabled": {
-            "check_id": "fsevent_partial",
-            "docs_anchor": "fsevent-partial",
-            "tooltip": "Scan only the folder that changed",
-            "explanation": (
-                "<p>When Plex sees a change, it scans only the folder that changed instead of the whole "
-                "library.</p>"
-                "<p>Turn this on. A full scan of a large library takes many minutes, and with it off every "
-                "new file triggers one.</p>"
-            ),
-            "enable_body": (
-                "Plex will scan only the folder that changed. This saves minutes per file on large libraries."
-            ),
-            "disable_body": (
-                "Every change will trigger a full library scan. On large libraries this takes many minutes "
-                "per added file, and scans can pile up. You can turn it back on."
-            ),
-        },
-        "ScheduledLibraryUpdatesEnabled": {
-            "check_id": "scheduled_scan",
-            "docs_anchor": "scheduled-scan",
-            "tooltip": "Periodic library scan as a safety net",
-            "explanation": (
-                "<p>Plex scans your libraries at a fixed interval, whether or not it saw any changes.</p>"
-                "<p>Turn this on. Network mounts (SMB, NFS) don't always report file changes, and a "
-                "container restart can lose events. The periodic scan catches whatever was missed.</p>"
-            ),
-            "enable_body": (
-                "Plex will scan your libraries at its usual interval and catch anything the folder watcher "
-                "missed. Most useful on network mounts."
-            ),
-            "disable_body": (
-                "Plex will stop scanning on a schedule. New files are found only through the folder watcher "
-                "or a manual scan. On network mounts, files can stay invisible for hours. You can turn it "
-                "back on."
-            ),
-        },
-    }
+    def _set_server_flag(self, pref_id: str, value: str) -> str:
+        """Write one server-wide preference; an ``apply_flag_values`` result string."""
+        send = partial(self._plex_http, "put", "/:/prefs", params={pref_id: value})
+        error = self._write_prefs(send, f"update Plex preference {pref_id}")
+        return "ok" if error is None else f"error: {error}"
 
-    def _plex_flag_actions(self, flag: str, current: Any) -> dict[str, Any]:
-        """Build the ``actions`` blob for a Plex pref row.
-
-        Every toggle carries a button-confirm blob with an explanation
-        of what the action does — users always see what they're about
-        to do before the POST fires.
-        """
-        meta = self._PLEX_FLAG_METADATA.get(flag, {})
-        actions: dict[str, Any] = {}
-        # Plex prefs return bool values; normalise for comparison.
-        current_bool = bool(current) if not isinstance(current, str) else current.lower() == "true"
-        if not current_bool:
-            actions["enable"] = {
+    @staticmethod
+    def _plex_flag_actions(pref: _PlexPref, current: Any) -> dict[str, Any]:
+        """The ``actions`` blob for a preference row: turn it on, or off when it already is, each confirmed first."""
+        name, value, body = (
+            ("disable", False, pref.row.disable_body)
+            if _pref_bool(current) is True
+            else ("enable", True, pref.row.enable_body)
+        )
+        return {
+            name: {
                 "action": "apply_flag",
-                "args": {"flag": flag, "value": True},
-                "confirm": {
-                    "kind": "button",
-                    "phrase": "",
-                    "body": meta.get("enable_body") or "",
-                },
+                "args": {"flag": pref.flag, "value": value},
+                "confirm": {"kind": "button", "phrase": "", "body": body},
             }
-        if current_bool:
-            actions["disable"] = {
-                "action": "apply_flag",
-                "args": {"flag": flag, "value": False},
-                "confirm": {
-                    "kind": "button",
-                    "phrase": "",
-                    "body": meta.get("disable_body") or "",
-                },
-            }
-        return actions
+        }
 
     def apply_flag_values(self, targets: list[FlagTarget]) -> dict[str, str]:
         """Set each ``(flag, value)`` pair explicitly on Plex's server-wide prefs.
@@ -1006,29 +903,18 @@ class PlexServer(MediaServer):
         if not self._has_credentials():
             return {"_global": "Enter the Plex URL and token."}
 
+        offered = {pref.flag for pref in self._PLEX_RECOMMENDED_PREFS}
         results: dict[str, str] = {}
         for target in targets:
             pref_id = str(target.get("flag") or "")
             if not pref_id:
                 continue
             want = target.get("value")
-            if isinstance(want, bool):
-                value_str = "true" if want else "false"
-            elif isinstance(want, str):
-                value_str = want.lower() if want.lower() in ("true", "false") else str(want)
-            else:
-                value_str = str(want)
-            try:
-                self._plex_http("put", "/:/prefs", params={pref_id: value_str})
-                results[f":{pref_id}"] = "ok"
-            except Exception as exc:
-                logger.warning(
-                    "Could not update Plex preference {} on server {!r}: {}",
-                    pref_id,
-                    self.name,
-                    exc,
-                )
-                results[f":{pref_id}"] = f"error: {redact_secrets(str(exc))}"
+            refusal = flag_refusal(pref_id, want, offered)
+            if refusal:
+                results[f":{pref_id}"] = refusal
+                continue
+            results[f":{pref_id}"] = self._set_server_flag(pref_id, "true" if want else "false")
         return results
 
     def _hold_previews_check(self, prefs: dict[str, Any]) -> dict[str, Any] | None:
@@ -1051,191 +937,141 @@ class PlexServer(MediaServer):
             logger.debug("Plex job settings probe failed for {!r}: {}", self.name, exc)
             return None
 
-    def previews_readiness(self) -> dict[str, Any]:
-        """Unified readiness payload for the Previews readiness card.
+    @staticmethod
+    def _unread_settings_check(reason: str) -> dict[str, Any]:
+        """The one Library settings row when Plex's server-wide settings couldn't be read."""
+        return {
+            "id": "library_settings_read",
+            "label": "Couldn't read this server's settings",
+            "docs_anchor": "library-settings",
+            "tooltip": "This app couldn't read Plex's server-wide settings",
+            "explanation": (
+                "<p>This app reads Plex's library scan settings to check that new files are picked up. Check the "
+                "reason below, then click Check again.</p>"
+            ),
+            "ok": False,
+            "severity": "recommended",
+            "current": "unknown",
+            "recommended": None,
+            "actions": {},
+            "reason": f"Couldn't read this server's settings: {reason}",
+            "meta": {},
+        }
 
-        Returns the envelope documented on
-        :meth:`MediaServer.previews_readiness`. Plex sections:
-        ``connection``, ``version``, ``markers`` (Intro & Credits —
-        only when the feature is on, plus one row when it is off),
-        ``library_settings`` (FSEvent prefs — server-wide),
-        ``server_config_folder`` (writable probe),
-        ``vendor_extraction``, ``path_mappings``.
-
-        Plex has no plugin architecture and no trickplay geometry knob;
-        most "checks" are server-wide prefs or filesystem state.
-        """
-        import os as _os
-
-        sections: list[dict[str, Any]] = []
-
-        # --- Connection + version probe ------------------------------
-        connection_result = self.test_connection()
-        sections.append(
-            {
-                "id": "connection",
-                "title": "Connection",
-                "docs_anchor": "connection",
-                "ok": connection_result.ok,
-                "severity": "critical",
-                "checks": [
-                    {
-                        "id": "reachable",
-                        "label": "Plex reachable",
-                        "docs_anchor": "connection",
-                        "tooltip": "This app can reach Plex and Plex accepted the token",
-                        "explanation": (
-                            "<p>This app asked Plex for its identity and got an answer. Every other check on "
-                            "this card depends on it.</p>"
-                            "<p>If it fails, check the URL (<code>localhost</code> inside this container is "
-                            "the container itself, so use the host's IP), that the Plex token is still "
-                            "valid, that Plex is running, and that Verify SSL is off for a self-signed "
-                            "certificate. Fix them in Edit server, Connection tab.</p>"
-                        ),
-                        "ok": connection_result.ok,
-                        "severity": "critical",
-                        "current": "reachable" if connection_result.ok else "unreachable",
-                        "recommended": "reachable",
-                        "actions": {},
-                        "reason": "" if connection_result.ok else connection_result.message,
-                        "meta": {},
-                    }
-                ],
-            }
-        )
-
-        sections.append(
-            {
-                "id": "version",
-                "title": "Server version",
-                "docs_anchor": "version",
-                "ok": True,
-                "severity": "info",
-                "checks": [
-                    {
-                        "id": "server_version",
-                        "label": f"Plex {connection_result.version}" if connection_result.version else "Plex version",
-                        "docs_anchor": "version",
-                        "tooltip": "Any recent Plex release works",
-                        "explanation": (
-                            "<p>The version Plex reports. Any recent release works with this app, so there "
-                            "is nothing to set.</p>"
-                        ),
-                        "ok": True,
-                        "severity": "info",
-                        "current": connection_result.version or "unknown",
-                        "recommended": None,
-                        "actions": {},
-                        "reason": None,
-                        "meta": {},
-                    }
-                ],
-            }
-        )
-
-        # --- Intro & Credits -----------------------
-        # Built from the facts the Intro & Credits tab already asked for, never a second probe — except Plex's
-        # per-library "Intro markers" / "Credits markers" settings, read fresh (see markers_readiness.marker_facts);
-        # a server with the feature off gets the one row that says so and nothing else.
-        from ..markers import readiness as markers_readiness
-
-        marker_facts = markers_readiness.marker_facts(self, self._server_config)
-        if marker_facts.enabled is False:
-            sections.append(markers_readiness.off_section())
-        elif marker_facts.on:
-            marker_section = markers_readiness.plex_section(marker_facts)
-            if marker_section is not None:
-                sections.append(marker_section)
-
-        # --- Library settings (server-wide FSEvent prefs) -----------
-        library_checks: list[dict[str, Any]] = []
-        library_section_ok = True
-        library_severity = "info"
-
-        current_by_id: dict[str, Any] = {}
-        if self._has_credentials():
-            try:
-                settings = self._fetch_prefs()
-                current_by_id = {str(s.get("id") or ""): s.get("value") for s in settings if isinstance(s, dict)}
-            except Exception as exc:
-                logger.debug("Plex prefs probe failed for {!r}: {}", self.name, exc)
-
-        from .chapter_readiness import chapter_readiness_section
-
-        chapter_section = chapter_readiness_section(self, self._server_config, current_by_id)
-        if chapter_section is not None:
-            sections.append(chapter_section)
-
-        from .loudness_readiness import loudness_readiness_section
-
-        loudness_section = loudness_readiness_section(self, self._server_config, current_by_id)
-        if loudness_section is not None:
-            sections.append(loudness_section)
-
-        from .voice_readiness import voice_readiness_section
-
-        voice_section = voice_readiness_section(self, self._server_config, current_by_id)
-        if voice_section is not None:
-            sections.append(voice_section)
-
-        hold_check = self._hold_previews_check(current_by_id)
-        if hold_check is not None:
-            library_checks.append(hold_check)
-            library_section_ok = False
-            if library_severity != "critical":
-                library_severity = "recommended"
-
-        for pref_id, label, recommended, severity, rationale in self._PLEX_RECOMMENDED_PREFS:
-            current = current_by_id.get(pref_id)
-            row_ok = current == recommended
-            if not row_ok:
-                library_section_ok = False
-                if severity == "critical":
-                    library_severity = "critical"
-                elif library_severity != "critical":
-                    library_severity = "recommended"
-            meta = self._PLEX_FLAG_METADATA.get(pref_id, {})
-            library_checks.append(
+    @staticmethod
+    def _connection_section(connection_result: ConnectionResult) -> dict[str, Any]:
+        """Whether Plex answered and accepted the token."""
+        return {
+            "id": "connection",
+            "title": "Connection",
+            "docs_anchor": "connection",
+            "ok": connection_result.ok,
+            "severity": "critical",
+            "checks": [
                 {
-                    "id": meta.get("check_id", pref_id),
-                    "label": label,
-                    "docs_anchor": meta.get("docs_anchor", "library-settings"),
-                    "tooltip": meta.get("tooltip", rationale),
-                    "explanation": meta.get("explanation")
-                    or f"<p>{meta.get('tooltip', '') or ''}</p><p>{rationale}</p>",
-                    "ok": row_ok,
-                    "severity": severity,
-                    "current": current,
-                    "recommended": recommended,
-                    "actions": self._plex_flag_actions(pref_id, current),
-                    "reason": None if row_ok else rationale,
-                    "meta": {"flag": pref_id},
+                    "id": "reachable",
+                    "label": "Plex reachable",
+                    "docs_anchor": "connection",
+                    "tooltip": "This app can reach Plex and Plex accepted the token",
+                    "explanation": (
+                        "<p>This app asked Plex for its identity and got an answer. Every other check on "
+                        "this card depends on it.</p>"
+                        "<p>If it fails, check the URL (<code>localhost</code> inside this container is "
+                        "the container itself, so use the host's IP), that the Plex token is still "
+                        "valid, that Plex is running, and that Verify SSL is off for a self-signed "
+                        "certificate. Fix them in Edit server, Connection tab.</p>"
+                    ),
+                    "ok": connection_result.ok,
+                    "severity": "critical",
+                    "current": "reachable" if connection_result.ok else "unreachable",
+                    "recommended": "reachable",
+                    "actions": {},
+                    "reason": "" if connection_result.ok else connection_result.message,
+                    "meta": {},
                 }
-            )
+            ],
+        }
 
-        sections.append(
-            {
-                "id": "library_settings",
-                "title": "Library settings",
-                "docs_anchor": "library-settings",
-                "ok": library_section_ok,
-                "severity": library_severity,
-                "checks": library_checks,
-            }
-        )
+    @staticmethod
+    def _version_section(version: str | None) -> dict[str, Any]:
+        """The version Plex reports; nothing to set."""
+        return {
+            "id": "version",
+            "title": "Server version",
+            "docs_anchor": "version",
+            "ok": True,
+            "severity": "info",
+            "checks": [
+                {
+                    "id": "server_version",
+                    "label": f"Plex {version}" if version else "Plex version",
+                    "docs_anchor": "version",
+                    "tooltip": "Any recent Plex release works",
+                    "explanation": (
+                        "<p>The version Plex reports. Any recent release works with this app, so there "
+                        "is nothing to set.</p>"
+                    ),
+                    "ok": True,
+                    "severity": "info",
+                    "current": version or "unknown",
+                    "recommended": None,
+                    "actions": {},
+                    "reason": None,
+                    "meta": {},
+                }
+            ],
+        }
 
-        # --- Plex config folder (filesystem writability) ------------
-        # IMPORTANT: pure read-only probe. os.access only — never
-        # open(), tempfile, or chmod. The user's Plex config folder
-        # might contain hundreds of GB of bundles; we must NEVER risk
-        # a stray write that misbehaves.
+    def _library_settings_section(self, prefs: dict[str, Any], prefs_error: str | None) -> dict[str, Any]:
+        """Plex's server-wide library scan settings, after any scheduled job that delays new previews.
+
+        ``prefs_error`` says why ``prefs`` couldn't be read; no setting is then called right or wrong.
+        """
+        checks: list[dict[str, Any]] = []
+        hold_check = self._hold_previews_check(prefs)
+        if hold_check is not None:
+            checks.append(hold_check)
+        if prefs_error is not None:
+            checks.append(self._unread_settings_check(prefs_error))
+        else:
+            for pref in self._PLEX_RECOMMENDED_PREFS:
+                current = prefs.get(pref.flag)
+                row_ok = _pref_bool(current) is pref.recommended
+                checks.append(
+                    {
+                        "id": pref.row.check_id,
+                        "label": pref.label,
+                        "docs_anchor": pref.row.docs_anchor,
+                        "tooltip": pref.row.tooltip,
+                        "explanation": pref.row.explanation,
+                        "ok": row_ok,
+                        "severity": "recommended",
+                        "current": current,
+                        "recommended": pref.recommended,
+                        "actions": self._plex_flag_actions(pref, current),
+                        "reason": None if row_ok else pref.rationale,
+                        "meta": {"flag": pref.flag},
+                    }
+                )
+        ok = all(check["ok"] for check in checks)
+        return {
+            "id": "library_settings",
+            "title": "Library settings",
+            "docs_anchor": "library-settings",
+            "ok": ok,
+            "severity": "info" if ok else "recommended",
+            "checks": checks,
+        }
+
+    def _config_folder_section(self) -> dict[str, Any]:
+        """Whether the Plex config folder is there and writable. Read-only: ``os.access``, never a test write."""
         plex_config_folder = str(getattr(self._config, "plex_config_folder", "") or "").strip()
         folder_ok = True
         folder_current = "unset"
         folder_reason: str | None = None
         if plex_config_folder:
-            exists = _os.path.isdir(plex_config_folder)
-            writable = exists and _os.access(plex_config_folder, _os.W_OK)
+            exists = os.path.isdir(plex_config_folder)
+            writable = exists and os.access(plex_config_folder, os.W_OK)
             if not exists:
                 folder_ok = False
                 folder_current = "missing"
@@ -1252,48 +1088,41 @@ class PlexServer(MediaServer):
         else:
             folder_ok = False
             folder_reason = "Plex config folder is not configured."
-        sections.append(
-            {
-                "id": "plex_config_folder",
-                "title": "Plex config folder",
-                "docs_anchor": "plex-config-folder",
-                "ok": folder_ok,
-                "severity": "critical" if not folder_ok else "info",
-                "checks": [
-                    {
-                        "id": "config_folder_writable",
-                        "label": "Plex config folder is writable",
-                        "docs_anchor": "plex-config-folder",
-                        "tooltip": "The folder where this app saves previews for Plex",
-                        "explanation": (
-                            "<p>This app saves previews under <code>&lt;config&gt;/Media/localhost/...</code> "
-                            "in the Plex config folder. The check tests that the folder exists in this "
-                            "container and that this app can write to it. It changes nothing in the "
-                            "folder.</p>"
-                            "<p>If it fails, previews are made but can't be saved. Check that the folder is "
-                            "mounted read-write (not <code>:ro</code>), that the host path is right, and "
-                            "that PUID and PGID match the user that owns the folder. Fix the path in Edit "
-                            "server, Connection tab, and the mount in your Docker compose file.</p>"
-                        ),
-                        "ok": folder_ok,
-                        "severity": "critical" if not folder_ok else "info",
-                        "current": folder_current,
-                        "recommended": "writable",
-                        "actions": {},
-                        "reason": folder_reason,
-                        "meta": {"path": plex_config_folder},
-                    }
-                ],
-            }
-        )
+        return {
+            "id": "plex_config_folder",
+            "title": "Plex config folder",
+            "docs_anchor": "plex-config-folder",
+            "ok": folder_ok,
+            "severity": "critical" if not folder_ok else "info",
+            "checks": [
+                {
+                    "id": "config_folder_writable",
+                    "label": "Plex config folder is writable",
+                    "docs_anchor": "plex-config-folder",
+                    "tooltip": "The folder where this app saves previews for Plex",
+                    "explanation": (
+                        "<p>This app saves previews under <code>&lt;config&gt;/Media/localhost/...</code> "
+                        "in the Plex config folder. The check tests that the folder exists in this "
+                        "container and that this app can write to it. It changes nothing in the "
+                        "folder.</p>"
+                        "<p>If it fails, previews are made but can't be saved. Check that the folder is "
+                        "mounted read-write (not <code>:ro</code>), that the host path is right, and "
+                        "that PUID and PGID match the user that owns the folder. Fix the path in Edit "
+                        "server, Connection tab, and the mount in your Docker compose file.</p>"
+                    ),
+                    "ok": folder_ok,
+                    "severity": "critical" if not folder_ok else "info",
+                    "current": folder_current,
+                    "recommended": "writable",
+                    "actions": {},
+                    "reason": folder_reason,
+                    "meta": {"path": plex_config_folder},
+                }
+            ],
+        }
 
-        # --- Vendor-side extraction ---------------------------------
-        # Promote this from a single aggregate "stopped on N/M" info row
-        # to one actionable row per library, mirroring how Emby and
-        # Jellyfin render their per-library trickplay flags. Users with
-        # 5 libraries where 2 still have BIF generation on now see two
-        # explicit recommended-severity rows with per-library Disable
-        # buttons, instead of one info row that hides the offenders.
+    def _vendor_extraction_section(self) -> dict[str, Any]:
+        """One row per library on whether Plex makes its own previews there."""
         vendor_probe_ok = True
         vendor_probe_reason = ""
         try:
@@ -1308,27 +1137,18 @@ class PlexServer(MediaServer):
                 "libraries": [],
             }
             vendor_probe_ok = False
-            vendor_probe_reason = f"Could not read library extraction state: {exc}"
+            vendor_probe_reason = f"Could not read library extraction state: {redact_secrets(str(exc))}"
 
         vendor_explanation = (
             "<p>When this is on, Plex makes its own previews while it analyzes a library. This app makes the "
             "same previews.</p>"
             "<p>Turn it off. If both write previews, Plex's pass can overwrite this app's with a "
             "lower-quality or differently-spaced version.</p>"
-            "<p>Libraries that use a custom agent (XBMCnfoMovieImporter and similar) can't be changed from "
-            'here. Turn off "Generate video preview thumbnails" for them in Plex.</p>'
         )
 
         vendor_checks: list[dict[str, Any]] = []
         if not vendor_probe_ok:
-            # Probe failed entirely — surface as recommended (not info)
-            # so the frontend's info-filter doesn't drop it and the
-            # user actually sees that we couldn't read state. Pre-fix
-            # this was severity="info"; the filter dropped it and the
-            # vendor section rendered as empty/silent. Severity stays
-            # below critical because a missed probe doesn't break
-            # preview playback — but the user still needs to know the
-            # audit is blind.
+            # "recommended", not "info": the page hides info rows. Not critical: playback doesn't depend on it.
             vendor_checks.append(
                 {
                     "id": "vendor_extraction_state",
@@ -1348,7 +1168,7 @@ class PlexServer(MediaServer):
         else:
             libs = extraction_status.get("libraries") or []
             auditable = [lib for lib in libs if lib.get("state") in ("extracting", "stopped")]
-            skipped = [lib for lib in libs if lib.get("state") == "skipped"]
+            unreadable = [lib for lib in libs if lib.get("state") == "unreadable"]
 
             for lib in auditable:
                 section_key = str(lib.get("key") or "")
@@ -1363,9 +1183,6 @@ class PlexServer(MediaServer):
                         "tooltip": "Stop Plex making its own previews on this library",
                         "explanation": vendor_explanation,
                         "ok": not extracting,
-                        # Recommended (not info) so the section bubbles up amber
-                        # in the new "Recommended" UI bucket and the per-library
-                        # offenders stop hiding under an info-coloured banner.
                         "severity": "recommended",
                         "current": bool(extracting),
                         "recommended": False,
@@ -1407,58 +1224,22 @@ class PlexServer(MediaServer):
                     }
                 )
 
-            # Custom-agent libraries can't be toggled via the API. Emit
-            # one Manual row per library so each appears in the
-            # Recommended bucket as its own to-do — pre-fix this was a
-            # single aggregate "1 library/libraries can't be toggled via
-            # API" row at info severity, which the frontend's new info
-            # filter would drop entirely. Per-library rows match how
-            # auditable libraries are rendered (one row each) and let
-            # the user check them off in their head as they toggle each
-            # one in Plex web UI.
-            for lib in skipped:
+            for lib in unreadable:
                 section_key = str(lib.get("key") or "")
                 section_name = str(lib.get("name") or section_key or "library")
                 vendor_checks.append(
                     {
-                        "id": f"vendor_extraction_skipped:{section_key}"
-                        if section_key
-                        else "vendor_extraction_skipped",
-                        # Label matches the auditable-row format
-                        # exactly — the "Manual fix needed" badge that
-                        # the frontend stamps on actionless rows
-                        # carries the "this is a manual fix" signal, so
-                        # no "(manual)" suffix is needed in the label.
+                        "id": f"vendor_extraction_unreadable:{section_key}",
                         "label": f"{section_name}: Plex's own previews",
                         "docs_anchor": "vendor-extraction",
-                        "tooltip": "Custom-agent library: change it in Plex",
+                        "tooltip": "This app couldn't read this library's setting",
                         "explanation": vendor_explanation,
-                        # ok=False so the row surfaces in the Recommended
-                        # bucket; severity=recommended so it doesn't gate
-                        # overall_ok (which only critical does).
                         "ok": False,
                         "severity": "recommended",
-                        # Bool current/recommended so the side-by-side
-                        # diff renders the same "On → Off" pills as the
-                        # auditable rows. The "Manual fix needed" badge
-                        # (stamped by the frontend when actions is
-                        # empty) and the reason text below carry the
-                        # manual-fix signal.
-                        "current": True,
-                        "recommended": False,
+                        "current": "unknown",
+                        "recommended": "stopped",
                         "actions": {},
-                        # Action-first reason so the user reads what to
-                        # DO before any technical explanation. The "why
-                        # this app can't do it for you" is one short
-                        # parenthetical at the end — Plex rejects API
-                        # writes for custom-agent libraries, but the
-                        # user doesn't need to know that to take
-                        # action.
-                        "reason": (
-                            f"In Plex, open {section_name}, then Edit, Advanced, and untick "
-                            f'"Generate video preview thumbnails". Plex only allows this change in its own '
-                            f"web app for custom-agent libraries."
-                        ),
+                        "reason": f"Couldn't read this library's setting: {lib.get('reason')}. Click Check again.",
                         "meta": {"library_id": section_key, "library_name": section_name},
                     }
                 )
@@ -1483,100 +1264,118 @@ class PlexServer(MediaServer):
                     }
                 )
 
-        # Section is OK only when every per-library row passes. Keeps
-        # severity "recommended" so a row with extraction on amber-flags
-        # the section without bumping overall_ok (which is critical-only).
         vendor_section_ok = vendor_probe_ok and all(c.get("ok") for c in vendor_checks)
-        # Section severity drives the right-side badge on the section
-        # header. "recommended" when ANY row is failing (auditable
-        # extracting, manual skipped, or probe-failed) so the section
-        # surfaces in the Recommended bucket; "info" only when every
-        # row is passing (then frontend hides them anyway).
-        if vendor_section_ok:
-            vendor_section_severity = "info"
-        else:
-            vendor_section_severity = "recommended"
+        vendor_section_severity = "info" if vendor_section_ok else "recommended"
 
-        sections.append(
-            {
-                "id": "vendor_extraction",
-                "title": "Plex's own preview generation",
-                "docs_anchor": "vendor-extraction",
-                "ok": vendor_section_ok,
-                "severity": vendor_section_severity,
-                "checks": vendor_checks,
-            }
-        )
+        return {
+            "id": "vendor_extraction",
+            "title": "Plex's own preview generation",
+            "docs_anchor": "vendor-extraction",
+            "ok": vendor_section_ok,
+            "severity": vendor_section_severity,
+            "checks": vendor_checks,
+        }
 
-        # --- Path mappings (read-only diagnostic row) ---------------
+    def _path_mappings_section(self) -> dict[str, Any]:
+        """Whether each path mapping's local folder exists here."""
         mapping_rows = list(getattr(self._config, "path_mappings", None) or [])
         broken: list[str] = []
         for row in mapping_rows:
             if not isinstance(row, dict):
                 continue
             local_prefix = str(row.get("local_prefix") or "").strip()
-            if local_prefix and not _os.path.isdir(local_prefix):
+            if local_prefix and not os.path.isdir(local_prefix):
                 broken.append(local_prefix)
         mappings_ok = not broken
-        sections.append(
-            {
-                "id": "path_mappings",
-                "title": "Path mappings",
-                "docs_anchor": "path-mappings",
-                "ok": mappings_ok,
-                "severity": "recommended" if not mappings_ok else "info",
-                "checks": [
-                    {
-                        "id": "path_mappings_valid",
-                        "label": f"{len(mapping_rows)} path mapping{'s' if len(mapping_rows) != 1 else ''} configured",
-                        "docs_anchor": "path-mappings",
-                        "tooltip": "Each mapping must point at a folder that exists in this container",
-                        "explanation": (
-                            "<p>A path mapping turns the paths Plex reports (for example "
-                            "<code>/data/Movies</code>) into the paths this app can read (for example "
-                            "<code>/mnt/media/Movies</code>). The check tests that the local folder of each "
-                            "mapping exists in this container.</p>"
-                            "<p>If it fails, this app can't find the file Plex names and makes no preview "
-                            "for it. Check for a removed or renamed Docker volume, a typo in the mapping, or "
-                            "an unmounted disk. Fix the mapping in Edit server, Path mappings tab.</p>"
-                        ),
-                        "ok": mappings_ok,
-                        "severity": "recommended" if not mappings_ok else "info",
-                        "current": len(mapping_rows) - len(broken),
-                        "recommended": len(mapping_rows),
-                        "actions": {},
-                        "reason": (f"{len(broken)} mapping folder(s) missing in this container: " + ", ".join(broken))
-                        if broken
-                        else None,
-                        "meta": {"broken": broken},
-                    }
-                ],
-            }
-        )
+        return {
+            "id": "path_mappings",
+            "title": "Path mappings",
+            "docs_anchor": "path-mappings",
+            "ok": mappings_ok,
+            "severity": "recommended" if not mappings_ok else "info",
+            "checks": [
+                {
+                    "id": "path_mappings_valid",
+                    "label": f"{len(mapping_rows)} path mapping{'s' if len(mapping_rows) != 1 else ''} configured",
+                    "docs_anchor": "path-mappings",
+                    "tooltip": "Each mapping must point at a folder that exists in this container",
+                    "explanation": (
+                        "<p>A path mapping turns the paths Plex reports (for example "
+                        "<code>/data/Movies</code>) into the paths this app can read (for example "
+                        "<code>/mnt/media/Movies</code>). The check tests that the local folder of each "
+                        "mapping exists in this container.</p>"
+                        "<p>If it fails, this app can't find the file Plex names and makes no preview "
+                        "for it. Check for a removed or renamed Docker volume, a typo in the mapping, or "
+                        "an unmounted disk. Fix the mapping in Edit server, Path mappings tab.</p>"
+                    ),
+                    "ok": mappings_ok,
+                    "severity": "recommended" if not mappings_ok else "info",
+                    "current": len(mapping_rows) - len(broken),
+                    "recommended": len(mapping_rows),
+                    "actions": {},
+                    "reason": (f"{len(broken)} mapping folder(s) missing in this container: " + ", ".join(broken))
+                    if broken
+                    else None,
+                    "meta": {"broken": broken},
+                }
+            ],
+        }
 
-        # ``overall_ok`` gates the big red "action needed" banner on
-        # the modal header. Only TRUE blockers should fail it: any
-        # check (in any section) with severity=critical AND ok=False.
-        # Recommended-severity failures (library_settings FSEvent prefs
-        # post-#237, vendor_extraction per-library rows, path mapping
-        # warnings) live in the amber Recommended bucket and must not
-        # promote the header to red.
-        #
-        # Pre-#237 this was hard-coded to AND together connection_ok /
-        # library_section_ok / folder_ok / mappings_ok. After demoting
-        # FSEventLibraryUpdatesEnabled from critical to recommended,
-        # library_section_ok could still be False on a row that's only
-        # advisory — which spuriously failed overall_ok. The general
-        # form here walks the emitted checks, so new severities added
-        # later self-resolve without revisiting this line.
-        overall_ok = not any(
-            (check.get("severity") == "critical" and check.get("ok") is False)
-            for section in sections
-            for check in (section.get("checks") or [])
-        )
+    def previews_readiness(self) -> dict[str, Any]:
+        """Unified readiness payload for the Previews readiness card.
+
+        Returns the envelope documented on :meth:`MediaServer.previews_readiness`. Plex sections, in order:
+        ``connection``, ``version``, ``markers`` (Intro & Credits: its rows, or one row saying it is off),
+        ``chapter_thumbnails``, ``plex_loudness`` and ``plex_voice`` (each only while that feature is on),
+        ``library_settings`` (server-wide scan preferences), ``plex_config_folder``, ``vendor_extraction`` and
+        ``path_mappings``.
+        """
+        from ..markers import readiness as markers_readiness
+        from .chapter_readiness import chapter_readiness_section
+        from .loudness_readiness import loudness_readiness_section
+        from .voice_readiness import voice_readiness_section
+
+        connection_result = self.test_connection()
+        sections = [
+            self._connection_section(connection_result),
+            self._version_section(connection_result.version),
+        ]
+
+        # Built from the facts the Intro & Credits tab already asked for, never a second probe, except Plex's
+        # per-library "Intro markers" / "Credits markers" settings, read fresh (see markers_readiness.marker_facts).
+        marker_facts = markers_readiness.marker_facts(self, self._server_config)
+        if marker_facts.enabled is False:
+            sections.append(markers_readiness.off_section())
+        elif marker_facts.on:
+            marker_section = markers_readiness.plex_section(marker_facts)
+            if marker_section is not None:
+                sections.append(marker_section)
+
+        prefs: dict[str, Any] = {}
+        prefs_error: str | None = None
+        if not self._has_credentials():
+            prefs_error = "Enter the Plex URL and token."
+        else:
+            try:
+                prefs = self.server_prefs()
+            except Exception as exc:
+                prefs_error = redact_secrets(str(exc))
+                logger.debug("Plex prefs probe failed for {!r}: {}", self.name, prefs_error)
+
+        for builder in (chapter_readiness_section, loudness_readiness_section, voice_readiness_section):
+            section = builder(self, self._server_config, prefs)
+            if section is not None:
+                sections.append(section)
+
+        sections += [
+            self._library_settings_section(prefs, prefs_error),
+            self._config_folder_section(),
+            self._vendor_extraction_section(),
+            self._path_mappings_section(),
+        ]
         return {
             "vendor": "plex",
-            "overall_ok": overall_ok,
+            "overall_ok": has_no_critical_failure(sections),
             "sections": sections,
         }
 
@@ -1603,10 +1402,7 @@ class PlexServer(MediaServer):
             )
             return
 
-        target = next(
-            (s for s in sections if str(getattr(s, "key", "") or "") == str(library_id)),
-            None,
-        )
+        target = _section_by_key(sections, library_id)
         if target is None:
             logger.warning(
                 "Plex library with id {} no longer exists on the server: it may have been "
@@ -1623,7 +1419,7 @@ class PlexServer(MediaServer):
             search_kwargs["sort"] = "addedAt:asc"
         if target.METADATA_TYPE == "episode":
             search_kwargs["libtype"] = "episode"
-        elif target.METADATA_TYPE not in ("movie", PHOTO_LIBRARY_KIND):
+        if target.METADATA_TYPE not in _PLEX_VIDEO_TYPE_IDS:
             logger.info(
                 "Skipping Plex library {} (unsupported METADATA_TYPE={})",
                 target.title,
@@ -1644,7 +1440,7 @@ class PlexServer(MediaServer):
                 locations = _extract_item_locations(m)
                 if not locations:
                     continue
-                # #268: one MediaItem per version. A Plex item can have
+                # One MediaItem per version (#268). A Plex item can have
                 # several versions (1080p + 4K), each a distinct file in
                 # ``locations``. Emitting one item per file gives every
                 # version its own BIF; the shared ``bundle_metadata`` holds
@@ -1678,87 +1474,55 @@ class PlexServer(MediaServer):
                 exc,
             )
 
-    def search_items(self, query: str, limit: int = 50) -> list[MediaItem]:
-        """Search Plex via ``searchHubs()`` (cross-library index lookup).
+    def _ranked_hits(self, query: str, limit: int) -> tuple[SearchQuery, list[tuple[str, Any]]]:
+        """Plex's own search for ``query``, ranked: the parsed query and ``(kind, plexapi object)`` pairs.
 
-        Pre-fix this called ``library.search(title=needle)`` which is
-        scoped to the user's enabled-library config. Live regression
-        2026-05-10: a multi-server install with ``plex_library_ids = []``
-        (or no library IDs persisted at all) got zero hits across the
-        ENTIRE Plex catalogue. The user typed "the matrix" and saw an
-        empty list because no per-section was selected for the search
-        to walk.
+        ``/hubs/search`` covers every library: the per-server library selection is for processing, not browsing.
+        ``kind`` is ``.type`` first: a show hit's ``METADATA_TYPE`` can be "episode" (what the hub holds).
 
-        ``searchHubs()`` is Plex's cross-library hub-search endpoint
-        (``/hubs/search``). It always queries every section, which is
-        what the Preview Inspector needs — the user's per-server library
-        filter is for ingestion, not for browsing. Cost-wise it's
-        comparable to a single ``library.search()`` per section but
-        without the per-section round-trips. When the parsed query
-        carries S##E##, we follow up by drilling into the matched
-        Series for the specific episode.
-
-        Empty query → empty list. Failures (auth, network) → empty
-        list with a WARNING — the inspector renders an empty result
-        rather than spinning.
+        Raises:
+            Exception: Plex couldn't be reached, or refused.
         """
-        from ..plex_client import _build_episode_title, _extract_item_locations, retry_plex_call
+        from ..plex_client import _build_episode_title
         from ..search import SearchQuery
         from ..search.rank import filter_and_rank
 
         sq = SearchQuery.parse(query)
         if sq.is_empty:
-            return []
+            return sq, []
 
-        plex = self._connect()
-        try:
-            # searchHubs returns Hub objects (one per type — movies,
-            # shows, episodes, actors…); each hub contains items.
-            hubs = _search_hubs(plex, sq, limit)
-        except Exception as exc:
-            logger.warning(
-                "Plex search for {!r} failed ({}: {}). Verify Plex is reachable; falling back to "
-                "no-results so the inspector page renders an empty list rather than spinning.",
-                sq.raw,
-                type(exc).__name__,
-                exc,
-            )
-            return []
-
-        # Project hub items into (name, type, carrier) tuples so the
-        # shared rank pass can compare them against the parsed query.
-        candidates: list[tuple[str, str, Any]] = []
-        for m in hubs or []:
+        candidates: list[tuple[str, str, tuple[str, Any]]] = []
+        for hit in _search_hubs(self._connect(), sq, limit) or []:
             try:
-                metadata_type = getattr(m, "METADATA_TYPE", "") or getattr(m, "type", "")
-                if metadata_type == "episode":
-                    title = _build_episode_title(m)
-                else:
-                    title = getattr(m, "title", "") or ""
-                candidates.append((title, str(metadata_type or "").lower(), m))
+                kind = str(getattr(hit, "type", "") or getattr(hit, "METADATA_TYPE", "")).lower()
+                title = _build_episode_title(hit) if kind == "episode" else (getattr(hit, "title", "") or "")
+                candidates.append((title, kind, (kind, hit)))
             except Exception as exc:
                 logger.debug("Skipping Plex search hit due to projection error: {}", exc)
-                continue
 
-        ranked = filter_and_rank(sq, candidates, limit=limit * 2)
+        return sq, filter_and_rank(sq, candidates, limit=limit * 2)
 
+    def search_items(self, query: str, limit: int = 50) -> list[MediaItem]:
+        """Search Plex for playable files (the Preview Inspector): a show is expanded into its episodes.
+
+        When the query carries ``S##E##`` a show is drilled straight to that episode. An empty query gives an empty
+        list; a hit that can't be read is skipped.
+
+        Raises:
+            Exception: Plex couldn't be reached, or refused.
+        """
+        from ..plex_client import _build_episode_title, retry_plex_call
+
+        sq, ranked = self._ranked_hits(query, limit)
         items: list[MediaItem] = []
 
-        def _project_to_media_item(plex_obj, metadata_type: str) -> MediaItem | None:
-            """Convert a plexapi item into a MediaItem, or None if unprojectable."""
+        def _project_to_media_item(plex_obj: Any, kind: str) -> MediaItem | None:
+            """A MediaItem for ``plex_obj``; None for one with no file of its own, or that can't be read."""
             try:
-                locations = _extract_item_locations(plex_obj)
-            except Exception:
-                locations = []
-            if not locations:
-                # Show / parent-level matches with no MediaPart of their own —
-                # the inspector needs an actual media file.
-                return None
-            try:
-                if metadata_type == "episode":
-                    title = _build_episode_title(plex_obj)
-                else:
-                    title = getattr(plex_obj, "title", "") or ""
+                locations = _hit_locations(plex_obj)
+                if not locations:
+                    return None
+                title = _build_episode_title(plex_obj) if kind == "episode" else (getattr(plex_obj, "title", "") or "")
                 return MediaItem(
                     id=_plex_item_id(plex_obj),
                     title=title,
@@ -1769,59 +1533,27 @@ class PlexServer(MediaServer):
                 logger.debug("Skipping Plex search hit due to projection error: {}", exc)
                 return None
 
-        for m in ranked:
+        for kind, hit in ranked:
             if len(items) >= limit:
                 break
-            # Prefer .type over METADATA_TYPE: plexapi's plex.search() can
-            # return Show items whose METADATA_TYPE is "episode" (the type
-            # of items inside the search hub) while .type is "show" (the
-            # actual object kind). Trusting METADATA_TYPE first leaks Show
-            # rows into the episode-projection branch and produces an
-            # un-loadable result with the show's title and bundle path
-            # rather than expanding into the show's episodes.
-            metadata_type = getattr(m, "type", "") or getattr(m, "METADATA_TYPE", "")
-
-            if metadata_type == "show":
-                if sq.has_episode:
-                    # User typed S##E## — drill straight to the specific episode.
-                    try:
-                        ep = retry_plex_call(m.episode, season=sq.season, episode=sq.episode)
-                    except Exception as exc:
-                        logger.debug(
-                            "Plex episode lookup S{}E{} on {!r} failed: {}",
-                            sq.season,
-                            sq.episode,
-                            getattr(m, "title", "?"),
-                            exc,
-                        )
-                        continue
-                    projected = _project_to_media_item(ep, "episode")
-                    if projected is not None:
-                        items.append(projected)
-                    continue
-                # Plain show-name query (no S##E##) — expand into every episode
-                # so the inspector lets the user browse the whole show. Mirrors
-                # what the legacy /bif/search did for show hubs (api_bif.py:408).
+            if kind != "show":
+                playable = [(hit, kind)]
+            else:
                 try:
-                    episodes = retry_plex_call(m.episodes)
+                    if sq.has_episode:
+                        episodes = [retry_plex_call(hit.episode, season=sq.season, episode=sq.episode)]
+                    else:
+                        episodes = retry_plex_call(hit.episodes) or []
+                    playable = [(episode, "episode") for episode in episodes]
                 except Exception as exc:
-                    logger.debug(
-                        "Plex episode expansion for {!r} failed: {}",
-                        getattr(m, "title", "?"),
-                        exc,
-                    )
+                    logger.debug("Plex episode lookup on a show hit for {!r} failed: {}", sq.raw, exc)
                     continue
-                for ep in episodes or []:
-                    if len(items) >= limit:
-                        break
-                    projected = _project_to_media_item(ep, "episode")
-                    if projected is not None:
-                        items.append(projected)
-                continue
-
-            projected = _project_to_media_item(m, str(metadata_type or ""))
-            if projected is not None:
-                items.append(projected)
+            for plex_obj, obj_kind in playable:
+                if len(items) >= limit:
+                    break
+                projected = _project_to_media_item(plex_obj, obj_kind)
+                if projected is not None:
+                    items.append(projected)
 
         if not items:
             logger.info(
@@ -1837,138 +1569,64 @@ class PlexServer(MediaServer):
     def search_suggestions(self, query: str, limit: int = 20) -> list[MediaSuggestion]:
         """Container-level hits for the Manual Generation picker.
 
-        Reuses the same ``/hubs/search`` + rank path as :meth:`search_items`,
-        but keeps shows whole: a show hit becomes one suggestion carrying its
-        folder ``locations`` (Plex spreads a show across multiple disks, so
-        every location is kept) instead of being expanded into episodes. Movies
-        and standalone episode hits become leaf suggestions. When the query
-        carries ``S##E##`` a show is drilled straight to that one episode.
+        Unlike :meth:`search_items`, shows stay whole: a show hit becomes one suggestion carrying its folder
+        ``locations`` (Plex spreads a show across disks, so every one is kept). Movies and episode hits become leaf
+        suggestions. When the query carries ``S##E##`` a show is drilled straight to that one episode. A hit that
+        can't be read is skipped.
+
+        Raises:
+            Exception: Plex couldn't be reached, or refused.
         """
-        from ..plex_client import _build_episode_title, _extract_item_locations, retry_plex_call
-        from ..search import SearchQuery
-        from ..search.rank import filter_and_rank
+        from ..plex_client import _build_episode_title, retry_plex_call
 
-        sq = SearchQuery.parse(query)
-        if sq.is_empty:
-            return []
+        sq, ranked = self._ranked_hits(query, limit)
 
-        plex = self._connect()
-        try:
-            hubs = _search_hubs(plex, sq, limit)
-        except Exception as exc:
-            logger.warning(
-                "Plex suggestion search for {!r} failed ({}: {}). Returning no results so the "
-                "Manual Generation picker renders an empty list rather than spinning.",
-                sq.raw,
-                type(exc).__name__,
-                exc,
+        def _suggestion(kind: str, hit: Any) -> MediaSuggestion:
+            library_id = str(getattr(hit, "librarySectionID", "") or "")
+            if kind == "show" and sq.has_episode:
+                hit, kind = retry_plex_call(hit.episode, season=sq.season, episode=sq.episode), "episode"
+            elif kind == "show":
+                # The dispatcher expands the show's folders into episodes. leafCount (the episode count) rides
+                # along on the hub result, so it's free display metadata.
+                leaf = getattr(hit, "leafCount", None)
+                return MediaSuggestion(
+                    kind="show",
+                    title=getattr(hit, "title", "") or "",
+                    year=getattr(hit, "year", None),
+                    remote_paths=tuple(_hit_locations(hit)),
+                    library_id=library_id,
+                    child_count=leaf if isinstance(leaf, int) else None,
+                )
+            elif kind not in ("episode", "clip"):
+                kind = "movie"
+            return MediaSuggestion(
+                kind=kind,
+                title=_build_episode_title(hit) if kind == "episode" else (getattr(hit, "title", "") or ""),
+                year=getattr(hit, "year", None),
+                remote_paths=tuple(_hit_locations(hit)),
+                library_id=library_id,
             )
-            return []
-
-        candidates: list[tuple[str, str, Any]] = []
-        for m in hubs or []:
-            try:
-                obj_type = str(getattr(m, "type", "") or getattr(m, "METADATA_TYPE", "")).lower()
-                title = _build_episode_title(m) if obj_type == "episode" else (getattr(m, "title", "") or "")
-                candidates.append((title, obj_type, m))
-            except Exception as exc:
-                logger.debug("Skipping Plex suggestion hit due to projection error: {}", exc)
-                continue
-
-        ranked = filter_and_rank(sq, candidates, limit=limit * 2)
 
         suggestions: list[MediaSuggestion] = []
         seen: set[tuple[str, tuple[str, ...]]] = set()
-
-        def _emit(suggestion: MediaSuggestion) -> None:
-            key = (suggestion.kind, suggestion.remote_paths)
-            if not suggestion.remote_paths or key in seen:
-                return
-            seen.add(key)
-            suggestions.append(suggestion)
-
-        for m in ranked:
+        for kind, hit in ranked:
             if len(suggestions) >= limit:
                 break
-            obj_type = str(getattr(m, "type", "") or getattr(m, "METADATA_TYPE", "")).lower()
-            library_id = str(getattr(m, "librarySectionID", "") or "")
-            year = getattr(m, "year", None)
-
-            if obj_type == "show":
-                if sq.has_episode:
-                    try:
-                        ep = retry_plex_call(m.episode, season=sq.season, episode=sq.episode)
-                    except Exception as exc:
-                        logger.debug("Plex episode drill S{}E{} failed: {}", sq.season, sq.episode, exc)
-                        continue
-                    ep_locations = _extract_item_locations(ep)
-                    _emit(
-                        MediaSuggestion(
-                            kind="episode",
-                            title=_build_episode_title(ep),
-                            year=getattr(ep, "year", None),
-                            remote_paths=tuple(ep_locations),
-                            library_id=library_id,
-                        )
-                    )
-                    continue
-                # Plain show query — keep the show whole; the dispatcher expands
-                # its folder(s) into episodes. leafCount is the episode count and
-                # rides along on the hub result, so it's free display metadata.
-                show_locations = _extract_item_locations(m)
-                leaf = getattr(m, "leafCount", None)
-                _emit(
-                    MediaSuggestion(
-                        kind="show",
-                        title=getattr(m, "title", "") or "",
-                        year=year,
-                        remote_paths=tuple(show_locations),
-                        library_id=library_id,
-                        child_count=int(leaf) if isinstance(leaf, int) else None,
-                    )
-                )
+            try:
+                suggestion = _suggestion(kind, hit)
+            except Exception as exc:
+                logger.debug("Skipping Plex suggestion hit due to projection error: {}", exc)
                 continue
-
-            kind = obj_type if obj_type in ("episode", "clip") else "movie"
-            title = _build_episode_title(m) if kind == "episode" else (getattr(m, "title", "") or "")
-            _emit(
-                MediaSuggestion(
-                    kind=kind,
-                    title=title,
-                    year=year,
-                    remote_paths=tuple(_extract_item_locations(m)),
-                    library_id=library_id,
-                )
-            )
-
+            key = (suggestion.kind, suggestion.remote_paths)
+            if suggestion.remote_paths and key not in seen:
+                seen.add(key)
+                suggestions.append(suggestion)
         return suggestions
 
     def resolve_item_to_remote_path(self, item_id: str) -> str | None:
-        """Return ``item.media[0].parts[0].file`` for ``item_id``, else ``None``.
-
-        Mirrors the lookup in ``web/webhooks.py:_resolve_plex_paths_from_rating_key``
-        but returns a single path (the first usable one) for the abstract
-        interface. Returns ``None`` for any failure, by design — the
-        dispatcher routes that into the slow-backoff retry queue.
-        """
-        from ..plex_client import retry_plex_call
-
-        try:
-            plex = self._connect()
-            item = retry_plex_call(plex.fetchItem, int(item_id))
-        except (ValueError, TypeError) as exc:
-            logger.debug("Plex item id {!r} is not numeric: {}", item_id, exc)
-            return None
-        except Exception as exc:
-            logger.debug("Plex fetchItem({}) failed: {}", item_id, exc)
-            return None
-
-        for media in getattr(item, "media", None) or []:
-            for part in getattr(media, "parts", None) or []:
-                file_path = getattr(part, "file", None)
-                if file_path:
-                    return str(file_path)
-        return None
+        """The first file of ``item_id`` (see :meth:`resolve_item_to_remote_paths`), else None."""
+        versions = self.resolve_item_to_remote_paths(item_id)
+        return versions[0][1] if versions else None
 
     def resolve_item_to_remote_paths(self, item_id: str) -> list[tuple[str, str]]:
         """Return ``[(ratingKey, file)]`` for EVERY version (MediaPart) of ``item_id``.
@@ -1976,24 +1634,20 @@ class PlexServer(MediaServer):
         A Plex item can hold several versions (1080p + 4K); a native webhook
         that resolves only the parent ratingKey would otherwise preview just the
         first. This walks every ``media[*].parts[*].file`` so the webhook fans
-        out one dispatch per version — the per-item analog of #268's
-        ``list_items`` per-``locations`` emission. All versions share the bare
-        ratingKey as their id; :class:`PlexBundleAdapter` selects each version's
-        bundle hash by matching the per-version canonical path.
-
-        (The ``/webhook`` Plex endpoint already fans out via
-        ``web/webhooks.py``; this brings the universal ``/incoming`` router to
-        parity.)
+        out one dispatch per version. All versions share the bare ratingKey as
+        their id; :class:`PlexBundleAdapter` selects each version's bundle hash
+        by matching the per-version canonical path. Any failure returns an empty
+        list, which the dispatcher routes into the slow-backoff retry queue.
         """
         from ..plex_client import retry_plex_call
 
-        bare = str(item_id).rsplit("/", 1)[-1]
+        bare = bare_rating_key(item_id)
+        if bare is None:
+            logger.debug("Plex item id {!r} is not numeric", item_id)
+            return []
         try:
             plex = self._connect()
             item = retry_plex_call(plex.fetchItem, int(bare))
-        except (ValueError, TypeError) as exc:
-            logger.debug("Plex item id {!r} is not numeric: {}", item_id, exc)
-            return []
         except Exception as exc:
             logger.debug("Plex fetchItem({}) failed: {}", item_id, exc)
             return []
@@ -2018,42 +1672,34 @@ class PlexServer(MediaServer):
         Uses Plex's per-section ``type=<media_type>&file=<basename>``
         filter — an indexed equality lookup against MediaPart.file
         scoped to a single Plex media type, sub-second on libraries
-        of any size. The ``type=`` parameter is REQUIRED: omitting it
-        makes Plex return HTTP 500 silently (the legacy
-        ``section.all()`` walk this replaced burned 30-90s on large
-        libraries because it streamed every item's metadata just to
-        filter client-side; the legacy ``_search_by_file_path`` in
-        plex_client.py always sent ``type=``, but a copy of the URL
-        without it bricks every reverse-lookup. ``type=`` is 1 for
-        movies, 4 for episodes — derived from the section's
-        ``METADATA_TYPE``.)
+        of any size. The ``type=`` parameter is REQUIRED: without it
+        Plex answers HTTP 500 and no path resolves. It is 1 for movies
+        and 4 for episodes, derived from the section's ``METADATA_TYPE``.
 
-        Verifies via the trailing two path components (parent dir +
-        basename) so two unrelated files with the same basename don't
-        collide. Yields nothing when no match exists or the API call
-        fails; the dispatcher then routes the publisher to the
-        slow-backoff retry queue (the file may not yet be indexed).
-        A file in two libraries, or a multi-episode file, yields each item.
-        The base class :meth:`MediaServer.resolve_remote_path_to_item_id`
-        loops mapped candidates through this hook so callers can pass
-        canonical paths.
+        A file whose whole path equals ``server_view_path``, or a path-mapped
+        form of it, wins. Without one, a file in a folder of the same name
+        counts only when every such hit is one and the same file: two shows can
+        both hold ``Season 01/S01E01.mkv``, and guessing would pick another
+        show's item. Yields nothing when no match exists or the API call fails;
+        the dispatcher then routes the publisher to the slow-backoff retry queue
+        (the file may not yet be indexed). A file in two libraries, or a
+        multi-episode file, yields each item.
 
         ``library_ids`` (section keys) replaces the preview-library filter
         below: Intro & Credits passes the libraries that hold the file,
         which can have previews turned off.
         """
-        import os as _os
-        import urllib.parse
-
-        from ..plex_client import _resolve_item_media_type, retry_plex_call
+        from ..config.paths import expand_path_mapping_candidates
+        from ..plex_client import retry_plex_call
 
         if not server_view_path:
             return
 
-        basename = _os.path.basename(server_view_path)
+        basename = os.path.basename(server_view_path)
         if not basename:
             return
-        target_tail = "/".join(server_view_path.rstrip("/").split("/")[-2:]).replace("\\", "/")
+        same_file = {path_key(path) for path in expand_path_mapping_candidates(server_view_path, self.path_mappings)}
+        tail = folder_and_name(server_view_path)
 
         try:
             plex = self._connect()
@@ -2062,19 +1708,8 @@ class PlexServer(MediaServer):
             logger.debug("Plex reverse-lookup: section enumeration failed: {}", exc)
             return
 
-        # Plex's file= filter is scoped per (section_key, type_id). Movie
-        # libraries use type=1, TV libraries use type=4 (episodes), photo
-        # libraries type=12 (their videos); other METADATA_TYPEs (artist etc.)
-        # don't host video for previews and are skipped.
-        type_id_for_section = {
-            "movie": 1,
-            "episode": 4,
-            PHOTO_LIBRARY_KIND: 12,
-        }
-        # Respect the user's enabled-library selection. The
-        # legacy ``_search_by_file_path`` in plex_client.py honours
-        # this; the new resolver must too. Without it, a same-basename
-        # collision in a user-disabled library (e.g. a 4K mirror of a
+        # Respect the user's enabled-library selection. Without it, a
+        # same-basename collision in a user-disabled library (e.g. a 4K mirror of a
         # movie also in the enabled HD library) returns the disabled
         # library's id → downstream ``server_owns_path`` re-check
         # drops the publisher → silent no-publish for the file the
@@ -2096,6 +1731,9 @@ class PlexServer(MediaServer):
                 return str(getattr(section, "title", "")).strip().lower() in selected_library_titles
             return True
 
+        found_exactly = False
+        same_tail: list[tuple[str, str]] = []
+        unread_section = False
         # Photo libraries last, as in ``ownership._library_matches``: a file also in a movie library is that movie first.
         for section in sorted(sections, key=lambda s: getattr(s, "METADATA_TYPE", "") == PHOTO_LIBRARY_KIND):
             if not _is_selected(section):
@@ -2103,11 +1741,10 @@ class PlexServer(MediaServer):
             section_key = getattr(section, "key", None)
             if section_key is None:
                 continue
-            media_type = _resolve_item_media_type(getattr(section, "METADATA_TYPE", ""))
-            type_id = type_id_for_section.get(media_type or "")
+            type_id = _PLEX_VIDEO_TYPE_IDS.get(str(getattr(section, "METADATA_TYPE", "")))
             if type_id is None:
                 continue
-            ekey = f"/library/sections/{section_key}/all?type={type_id}&file={urllib.parse.quote(basename)}"
+            ekey = f"/library/sections/{section_key}/all?type={type_id}&file={quote(basename)}"
             try:
                 items = retry_plex_call(plex.fetchItems, ekey)
             except Exception as exc:
@@ -2117,19 +1754,26 @@ class PlexServer(MediaServer):
                     section_key,
                     exc,
                 )
+                unread_section = True
                 continue
             for item in items:
                 rating_key = getattr(item, "ratingKey", None)
-                files = (
+                if rating_key is None:
+                    continue
+                files = [
                     str(getattr(part, "file", None) or "").replace("\\", "/")
                     for media in getattr(item, "media", None) or []
                     for part in getattr(media, "parts", None) or []
-                )
-                match = next(
-                    (file for file in files if _os.path.basename(file) == basename and file.endswith(target_tail)), None
-                )
-                if rating_key is not None and match:
-                    yield str(rating_key), match
+                ]
+                exact = next((file for file in files if path_key(file) in same_file), None)
+                if exact:
+                    found_exactly = True
+                    yield str(rating_key), exact
+                    continue
+                same_tail += [(str(rating_key), file) for file in files if ends_in(file, tail)]
+        # A section that couldn't be read may hold the exact file, or a second one with the same tail.
+        if not found_exactly and not unread_section and len({path_key(file) for _key, file in same_tail}) == 1:
+            yield from dict(same_tail).items()
 
     def _trigger_path_refresh(self, server_view_path: str) -> None:
         """Trigger a partial Plex library scan for one server-view path.
@@ -2173,13 +1817,13 @@ class PlexServer(MediaServer):
                 self.name,
             )
             return False
-        bare_id = str(item_id).rsplit("/", 1)[-1]
-        if not bare_id.isdecimal():
+        bare_id = bare_rating_key(item_id)
+        if bare_id is None:
             raise ValueError("Plex preview notification requires a numeric item ID")
         plex = self._connect()
         targets = [bare_id]
         try:
-            before = self._items_holding_file(plex, bare_id, canonical_path)
+            before = self._preview_flags_by_item(plex, bare_id, canonical_path)
             if before.get(bare_id):
                 targets = []
             targets += [key for key, shown in before.items() if key != bare_id and not shown]
@@ -2194,7 +1838,7 @@ class PlexServer(MediaServer):
                 plex.query(f"/library/metadata/{key}/analyze", method=plex._session.put)
             # Plex finishes Analyze before it answers, so the flag is set by now unless Plex skipped the request.
             try:
-                after = self._items_holding_file(plex, bare_id, canonical_path)
+                after = self._preview_flags_by_item(plex, bare_id, canonical_path)
             except Exception as exc:
                 logger.debug("Could not confirm Plex shows the previews for {}: {}", canonical_path, exc)
                 return True
@@ -2202,10 +1846,11 @@ class PlexServer(MediaServer):
             if not targets:
                 return True
         logger.warning(
-            "{} isn't showing the previews for {} after two re-read requests. "
+            "{} isn't showing the previews for {} after {} re-read requests. "
             "Library Health lists it, and its Review & fix asks again.",
             self.name,
             canonical_path,
+            _ANALYZE_ATTEMPTS,
         )
         return True
 
@@ -2216,12 +1861,12 @@ class PlexServer(MediaServer):
         """
         from ..config.paths import expand_path_mapping_candidates
 
-        exact = {_flag_key(path) for path in expand_path_mapping_candidates(canonical_path, self.path_mappings)}
+        exact = {path_key(path) for path in expand_path_mapping_candidates(canonical_path, self.path_mappings)}
         tail = "/".join(canonical_path.replace("\\", "/").rstrip("/").split("/")[-2:])
 
         def flagged(video: Any) -> bool | None:
             parts = list(video.iter("Part"))
-            files = [_flag_key(str(part.get("file") or "")) for part in parts]
+            files = [path_key(str(part.get("file") or "")) for part in parts]
             mine = [part for part, file in zip(parts, files, strict=True) if file in exact]
             if not mine:
                 # Roots differ when no mapping is set up; folder + file name only counts when it picks one part,
@@ -2250,13 +1895,11 @@ class PlexServer(MediaServer):
         """
         from ..config.paths import expand_path_mapping_candidates
 
-        bare_id = str(item_id or "").rsplit("/", 1)[-1]
-        if not bare_id.isdecimal():
-            bare_id = ""
+        bare_id = bare_rating_key(item_id)
         _parts, flags = self._database_read()
         if flags is not None:
             for candidate in expand_path_mapping_candidates(canonical_path, self.path_mappings):
-                items = flags.get(_flag_key(candidate))
+                items = flags.get(path_key(candidate))
                 if items is None:
                     continue
                 if bare_id:
@@ -2294,7 +1937,7 @@ class PlexServer(MediaServer):
         _parts, flags = self._database_read()
         if flags is not None:
             for candidate in expand_path_mapping_candidates(canonical_path, self.path_mappings):
-                flagged = flags.get(_flag_key(candidate))
+                flagged = flags.get(path_key(candidate))
                 if flagged:
                     return sorted(int(item) for item in flagged)
         for candidate in expand_path_mapping_candidates(canonical_path, self.path_mappings):
@@ -2304,7 +1947,7 @@ class PlexServer(MediaServer):
                 return sorted(found)
         return []
 
-    def _items_holding_file(self, plex: Any, bare_id: str, canonical_path: str) -> dict[str, bool]:
+    def _preview_flags_by_item(self, plex: Any, bare_id: str, canonical_path: str) -> dict[str, bool]:
         """Map each Plex item holding this file to whether its copy of the part carries the preview flag.
 
         Plex keeps a separate item, with its own copy of the part, for each episode of a multi-episode file and for
@@ -2343,12 +1986,9 @@ class PlexServer(MediaServer):
         :meth:`PlexBundleAdapter.compute_output_paths`); webhook and path-only jobs hash the file.
 
         ``item_id`` may be either a bare ratingKey (``"557676"``) or a full
-        Plex API path (``"/library/metadata/557676"``); we normalise both so
-        a caller that accidentally passes the URL form doesn't end up
-        querying ``/library/metadata//library/metadata/557676/tree`` (404,
-        previously misreported as ``not_indexed``). The path-form input
-        used to be the silent root cause of every Sonarr/Radarr → Plex
-        webhook returning ``skipped_not_indexed``.
+        Plex API path (``"/library/metadata/557676"``): using the path form as
+        it is would ask for ``/library/metadata//library/metadata/557676/tree``,
+        which is a 404.
 
         With ``quiet=True`` (the per-file fast path in bulk scans) the call is not
         retried and a failure logs at DEBUG: the caller falls back to hashing the
@@ -2363,12 +2003,9 @@ class PlexServer(MediaServer):
         """
         from ..plex_client import retry_plex_call
 
-        # Accept either bare ratingKey or full /library/metadata/<id>
-        # form. Strip any prefix segments so the f-string below can't double.
-        item_id_str = str(item_id or "").strip()
-        bare_id = item_id_str.rsplit("/", 1)[-1] if item_id_str else ""
-        if not bare_id:
-            logger.warning("Plex /tree called with empty item_id; cannot compute bundle hash")
+        bare_id = bare_rating_key(item_id)
+        if bare_id is None:
+            logger.warning("Plex /tree needs a numeric item id, got {!r}; cannot compute bundle hash", item_id)
             return []
         if quiet:
             from_database = self._parts_from_database(bare_id)
@@ -2379,6 +2016,8 @@ class PlexServer(MediaServer):
             data = retry_plex_call(
                 self._connect().query, f"/library/metadata/{bare_id}/tree", max_retries=0 if quiet else 3
             )
+            if data is None:
+                raise ValueError("Plex sent an empty answer")
         except Exception as exc:
             (logger.debug if quiet else logger.warning)(
                 "Plex /tree query failed for item {!r} ({}: {}). Bundle metadata is unavailable.",
@@ -2481,7 +2120,7 @@ class PlexServer(MediaServer):
             if bundle_hash and file_path:
                 entry.append((str(bundle_hash), str(file_path), size if isinstance(size, int) else -1))
             if file_path:
-                items = flags.setdefault(_flag_key(str(file_path)), {})
+                items = flags.setdefault(path_key(str(file_path)), {})
                 items[str(item)] = items.get(str(item), True) and bool(flagged)
         logger.debug("[{}] Read {} part hashes from Plex's database in {:.2f} s", self.name, len(rows),
                      time.monotonic() - started)  # fmt: skip
@@ -2532,8 +2171,8 @@ class PlexServer(MediaServer):
         """
         from ..plex_client import retry_plex_call
 
-        bare_id = str(item_id or "").strip().rsplit("/", 1)[-1]
-        if not bare_id:
+        bare_id = bare_rating_key(item_id)
+        if bare_id is None:
             return None
 
         def _first_node(key: str) -> ET.Element | None:
@@ -2626,23 +2265,12 @@ class PlexServer(MediaServer):
 
     def get_marker_detection_prefs(self) -> dict[str, str | None]:
         """Plex's own intro/credits detection prefs, read fresh (Plex hides them on servers without Plex Pass)."""
-        from plexapi.exceptions import NotFound
-        from plexapi.settings import Settings
-
-        out: dict[str, str | None] = {"intro": None, "credits": None}
         try:
-            conn = self._connect()
-            # A new Settings object: plexapi caches server.settings for the connection's lifetime.
-            settings = Settings(conn, conn.query(Settings.key))
+            prefs = self.server_prefs()
         except Exception as exc:
             logger.debug("Plex marker prefs unavailable for {}: {}", self.name, exc)
-            return out
-        for key, pref in SERVER_MARKER_DETECTION_PREFS.items():
-            try:
-                out[key] = str(settings.get(pref).value)
-            except NotFound:
-                out[key] = None
-        return out
+            prefs = {}
+        return {key: str(prefs[pref]) if pref in prefs else None for key, pref in SERVER_MARKER_DETECTION_PREFS.items()}
 
     def get_library_marker_detection(self, library_ids: Collection[str]) -> dict[str, dict[str, Any]] | None:
         """Each library's own intro/credits detection switch (Edit library → Advanced), read fresh.
@@ -2675,7 +2303,7 @@ class PlexServer(MediaServer):
         for section in sections:
             section_type = str(getattr(section, "type", "") or "")
             section_key = str(getattr(section, "key", "") or "")
-            if section_type not in ("movie", "show") or section_key not in wanted:
+            if section_type not in MOVIE_TV_SECTION_TYPES or section_key not in wanted:
                 continue
             entry: dict[str, Any] = {"type": section_type, "intro": None, "credits": None}
             out[section_key] = entry
@@ -2693,9 +2321,7 @@ class PlexServer(MediaServer):
     def turn_on_library_marker_detection(self, library_id: str, prefs: Collection[str]) -> str | None:
         """Switch one library's own "Intro markers" and/or "Credits markers" setting back on.
 
-        While one is off, Plex serves no marker of that type in the library, ours included. The same
-        ``PUT /library/sections/{id}/prefs`` write as :meth:`_set_bif_via_prefs_subpath`, which also works for
-        custom-agent libraries.
+        While one is off, Plex serves no marker of that type in the library, ours included.
 
         Args:
             library_id: The section key.
@@ -2707,8 +2333,6 @@ class PlexServer(MediaServer):
         Raises:
             ValueError: ``prefs`` is empty or names anything else.
         """
-        from urllib.parse import quote, urlencode
-
         from ..plex_client import retry_plex_call
 
         allowed = set(LIBRARY_MARKER_DETECTION_PREFS.values())
@@ -2719,28 +2343,21 @@ class PlexServer(MediaServer):
             plex = self._connect()
             sections = retry_plex_call(plex.library.sections)
         except Exception as exc:
-            return f"couldn't list Plex's libraries: {exc}"
-        section = next((s for s in sections if str(getattr(s, "key", "") or "") == str(library_id)), None)
+            return f"couldn't list Plex's libraries: {redact_secrets(str(exc))}"
+        section = _section_by_key(sections, library_id)
         if section is None:
             return f"library {library_id} not found on this Plex"
         section_type = str(getattr(section, "type", "") or "")
-        if section_type not in ("movie", "show"):
+        if section_type not in MOVIE_TV_SECTION_TYPES:
             return f"library {library_id} is not a movie or TV library"
         if LIBRARY_MARKER_DETECTION_PREFS["intro"] in names and section_type != "show":
             return f"library {library_id} has no intro detection: only TV libraries do"
-        url = f"/library/sections/{quote(str(library_id), safe='')}/prefs?{urlencode({name: 1 for name in names})}"
-        try:
-            plex.query(url, method=plex._session.put)
-        except Exception as exc:
-            logger.warning(
-                "Could not turn on the marker settings of Plex library {} on {!r}: {}",
-                library_id,
-                self.name,
-                redact_secrets(str(exc)),
-            )
-            return redact_secrets(str(exc))
-        logger.info("Turned on {} for Plex library {} on {!r}", ", ".join(names), library_id, self.name)
-        return None
+        error = self._put_library_prefs(
+            library_id, {name: 1 for name in names}, f"turn on the marker settings of Plex library {library_id}"
+        )
+        if error is None:
+            logger.info("Turned on {} for Plex library {} on {!r}", ", ".join(names), library_id, self.name)
+        return error
 
     def set_marker_detection_never(self, types: Collection[str]) -> str | None:
         """Set Plex's server-wide intro and/or credits detection to Never, in one ``PUT /:/prefs``.
@@ -2757,21 +2374,14 @@ class PlexServer(MediaServer):
         Raises:
             ValueError: ``types`` is empty or names anything else.
         """
-        from urllib.parse import urlencode
-
         wanted = set(types)
         if not wanted or not wanted <= set(SERVER_MARKER_DETECTION_PREFS):
             raise ValueError(f"types must be one or both of {sorted(SERVER_MARKER_DETECTION_PREFS)}")
         prefs = {pref: "never" for kind, pref in SERVER_MARKER_DETECTION_PREFS.items() if kind in wanted}
-        try:
-            plex = self._connect()
-            plex.query(f"/:/prefs?{urlencode(prefs)}", method=plex._session.put)
-        except Exception as exc:
-            error = redact_secrets(str(exc))
-            logger.warning("Could not set Plex's own marker detection to Never on {!r}: {}", self.name, error)
-            return error
-        logger.info("Set {} to never on {!r}", ", ".join(prefs), self.name)
-        return None
+        error = self._put_server_prefs(prefs, "set Plex's own marker detection to Never")
+        if error is None:
+            logger.info("Set {} to never on {!r}", ", ".join(prefs), self.name)
+        return error
 
     def set_loudness_analysis_never(self) -> str | None:
         """Set Plex's server-wide loudness analysis to Never (``PUT /:/prefs``); None on success, else why not."""
@@ -2786,15 +2396,10 @@ class PlexServer(MediaServer):
         return self._set_pref_never(PLEX_VOICE_PREF, "voice activity detection")
 
     def _set_pref_never(self, pref: str, label: str) -> str | None:
-        try:
-            plex = self._connect()
-            plex.query(f"/:/prefs?{pref}=never", method=plex._session.put)
-        except Exception as exc:
-            error = redact_secrets(str(exc))
-            logger.warning("Could not set Plex's own {} to Never on {!r}: {}", label, self.name, error)
-            return error
-        logger.info("Set {} to never on {!r}", pref, self.name)
-        return None
+        error = self._put_server_prefs({pref: "never"}, f"set Plex's own {label} to Never")
+        if error is None:
+            logger.info("Set {} to never on {!r}", pref, self.name)
+        return error
 
     def set_library_loudness_analysis_off(self, library_ids: Collection[str]) -> str | None:
         """Turn Plex's per-library "Enable Loudness Analysis" off for the given movie and TV libraries.
@@ -2826,45 +2431,28 @@ class PlexServer(MediaServer):
 
     def _turn_library_job_off(self, job_key: str, label: str, library_ids: Collection[str]) -> str | None:
         """Write one Plex job's per-library switch to 0 in each given movie or TV library."""
-        from urllib.parse import quote
-
         from ..plex_client import retry_plex_call
-        from . import plex_scheduled_jobs
 
         try:
             plex = self._connect()
             sections = retry_plex_call(plex.library.sections)
         except Exception as exc:
             return f"couldn't list Plex's libraries: {redact_secrets(str(exc))}"
-        by_key = {str(getattr(s, "key", "") or ""): s for s in sections}
-        pref = next(job.library_pref for job in plex_scheduled_jobs.PLEX_JOBS if job.key == job_key)
-        try:
-            for library_id in dict.fromkeys(str(i) for i in library_ids):
-                section = by_key.get(library_id)
-                if section is None:
-                    return f"library {library_id} not found on this Plex"
-                title = str(getattr(section, "title", "") or library_id)
-                if str(getattr(section, "type", "") or "") not in ("movie", "show"):
-                    return f"{title} is not a movie or TV library"
-                try:
-                    plex.query(
-                        f"/library/sections/{quote(library_id, safe='')}/prefs?{pref}=0", method=plex._session.put
-                    )
-                except Exception as exc:
-                    error = redact_secrets(str(exc))
-                    logger.warning(
-                        "Could not turn off Plex's {} in library {} ({}) on {!r}: {}",
-                        label,
-                        library_id,
-                        title,
-                        self.name,
-                        error,
-                    )
-                    return f"{title}: {error}"
-                logger.info("Turned off Plex's {} in library {} ({}) on {!r}", label, library_id, title, self.name)
-            return None
-        finally:
-            plex_scheduled_jobs.invalidate(self.id)
+        pref = PLEX_JOBS_BY_KEY[job_key].library_pref
+        for library_id in dict.fromkeys(str(i) for i in library_ids):
+            section = _section_by_key(sections, library_id)
+            if section is None:
+                return f"library {library_id} not found on this Plex"
+            title = str(getattr(section, "title", "") or library_id)
+            if str(getattr(section, "type", "") or "") not in MOVIE_TV_SECTION_TYPES:
+                return f"{title} is not a movie or TV library"
+            error = self._put_library_prefs(
+                library_id, {pref: 0}, f"turn off Plex's {label} in library {library_id} ({title})"
+            )
+            if error is not None:
+                return f"{title}: {error}"
+            logger.info("Turned off Plex's {} in library {} ({}) on {!r}", label, library_id, title, self.name)
+        return None
 
     def set_jobs_for_previews(self, prefs: dict[str, str]) -> str | None:
         """Set Plex's server-wide job settings (``{pref id: value}``) in one ``PUT /:/prefs``.
@@ -2872,17 +2460,10 @@ class PlexServer(MediaServer):
         Returns:
             None on success, otherwise why not.
         """
-        from urllib.parse import urlencode
-
-        try:
-            plex = self._connect()
-            plex.query(f"/:/prefs?{urlencode(prefs)}", method=plex._session.put)
-        except Exception as exc:
-            error = redact_secrets(str(exc))
-            logger.warning("Could not set Plex's scheduled jobs on {!r}: {}", self.name, error)
-            return error
-        logger.info("Set {} on {!r}", ", ".join(f"{pref}={value}" for pref, value in prefs.items()), self.name)
-        return None
+        error = self._put_server_prefs(prefs, "set Plex's scheduled jobs")
+        if error is None:
+            logger.info("Set {} on {!r}", ", ".join(f"{pref}={value}" for pref, value in prefs.items()), self.name)
+        return error
 
     def hidden_marker_types(self, library_id: str) -> frozenset[str] | None:
         """The marker types Plex hides in one library: those whose own setting (Edit library → Advanced) is off.
@@ -2910,8 +2491,6 @@ class PlexServer(MediaServer):
             return self._hidden_types[key]
 
     def _read_hidden_marker_types(self, library_id: str) -> frozenset[str] | None:
-        from urllib.parse import quote
-
         from ..plex_client import retry_plex_call
 
         try:
@@ -2949,7 +2528,9 @@ class PlexServer(MediaServer):
         """
         from ..plex_client import retry_plex_call
 
-        bare_id = str(item_id or "").strip().rsplit("/", 1)[-1]
+        bare_id = bare_rating_key(item_id)
+        if bare_id is None:
+            return None
         try:
             root = retry_plex_call(self._connect().query, f"/library/metadata/{bare_id}?includeMarkers=1")
         except Exception as exc:
@@ -2996,7 +2577,9 @@ class PlexServer(MediaServer):
         """
         from ..plex_client import retry_plex_call
 
-        bare_id = str(item_id or "").strip().rsplit("/", 1)[-1]
+        bare_id = bare_rating_key(item_id)
+        if bare_id is None:
+            return None
         try:
             root = retry_plex_call(self._connect().query, f"/library/metadata/{bare_id}")
         except Exception as exc:
@@ -3028,7 +2611,9 @@ class PlexServer(MediaServer):
         """
         from ..plex_client import retry_plex_call
 
-        bare_id = str(item_id or "").strip().rsplit("/", 1)[-1]
+        bare_id = bare_rating_key(item_id)
+        if bare_id is None:
+            return None
         try:
             root = retry_plex_call(self._connect().query, f"/library/metadata/{bare_id}")
         except Exception as exc:
@@ -3042,34 +2627,23 @@ class PlexServer(MediaServer):
     def parse_webhook(self, payload: dict[str, Any] | bytes, headers: dict[str, str]) -> WebhookEvent | None:
         """Normalise a Plex webhook payload to a :class:`WebhookEvent`.
 
-        Plex sends multipart form-data with a JSON ``payload`` field. This
-        method accepts either the parsed JSON ``dict`` (when an upstream
-        layer already extracted it) or raw ``bytes`` for the multipart body.
+        Plex sends multipart form-data with a JSON ``payload`` field; the
+        webhook route passes that field parsed.
 
         Returns ``None`` when the event is not relevant to BIF generation
         (e.g. ``media.play``, ``media.pause``).
         """
-        if isinstance(payload, bytes | bytearray):
-            try:
-                data = json.loads(payload.decode("utf-8", errors="replace"))
-            except (json.JSONDecodeError, ValueError):
-                return None
-        elif isinstance(payload, dict):
-            data = payload
-        else:
+        if not isinstance(payload, dict):
             return None
 
-        if not isinstance(data, dict):
-            return None
-
-        event_type = str(data.get("event") or "")
+        event_type = str(payload.get("event") or "")
         # Only library.new is interesting for BIF generation; the others all
         # describe playback state which is irrelevant here.
         if event_type != "library.new":
             return None
 
-        metadata = data.get("Metadata") or {}
+        metadata = payload.get("Metadata") or {}
         rating_key = metadata.get("ratingKey")
         item_id = str(rating_key) if rating_key not in (None, "") else None
 
-        return WebhookEvent(event_type=event_type, item_id=item_id, raw=data)
+        return WebhookEvent(event_type=event_type, item_id=item_id, raw=payload)

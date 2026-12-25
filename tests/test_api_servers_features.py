@@ -4,7 +4,7 @@
 * Vendor extraction status (GET /api/servers/{id}/vendor-extraction/status)
 * Server health check (GET /api/servers/{id}/health-check)
 * Server health check apply (POST /api/servers/{id}/health-check/apply)
-* One-click Jellyfin plugin install (POST /api/servers/{id}/install-plugin)
+* Scheduled trickplay task toggle (POST /api/servers/{id}/scheduled-trickplay)
 """
 
 from __future__ import annotations
@@ -82,11 +82,6 @@ def _seed_plex_server(server_id: str = "plex-1") -> None:
             }
         ],
     )
-
-
-# ---------------------------------------------------------------------------
-# POST /api/servers/{id}/vendor-extraction (commits a5070b6, 9e4ce73, 2c925db)
-# ---------------------------------------------------------------------------
 
 
 class TestVendorExtractionToggle:
@@ -197,13 +192,14 @@ class TestVendorExtractionToggle:
             PlexServer,
             "set_vendor_extraction",
             return_value={"6": skipped_reason},
-        ):
+        ) as mock_set:
             response = client.post(
                 "/api/servers/plex-1/vendor-extraction",
                 json={"scan_extraction": False, "library_ids": ["6"]},
                 headers=auth_headers,
             )
 
+        mock_set.assert_called_once_with(scan_extraction=False, library_ids=["6"])
         body = response.get_json()
         # The HTTP layer succeeded — the call reached the backend.
         # But the targeted toggle did NOT actually apply, so ok=false.
@@ -228,13 +224,14 @@ class TestVendorExtractionToggle:
             PlexServer,
             "set_vendor_extraction",
             return_value={"1": "ok", "6": skipped_reason},
-        ):
+        ) as mock_set:
             response = client.post(
                 "/api/servers/plex-1/vendor-extraction",
                 json={"scan_extraction": False, "library_ids": ["1", "6"]},
                 headers=auth_headers,
             )
 
+        mock_set.assert_called_once_with(scan_extraction=False, library_ids=["1", "6"])
         body = response.get_json()
         assert body["ok"] is False
         assert body["ok_count"] == 1
@@ -286,22 +283,14 @@ class TestVendorExtractionToggle:
             headers=auth_headers,
         )
         assert r3.status_code == 400
-        # Empty library_ids list — REJECTED. The server-side method
-        # treats an empty list as "every library" (truthiness check),
-        # so passing `[]` would silently mass-toggle every section
-        # when the obvious reading is "no libraries". This is the
-        # exact scope-blow-up the validator's empty-list guard exists
-        # to prevent — pin it so a future "let's accept []" loosening
-        # would fail this test.
+        # Empty library_ids list: rejected. A request that selects nothing is a
+        # mistake worth reporting rather than a silent no-op.
         r4 = client.post(
             "/api/servers/jelly-1/vendor-extraction",
             json={"scan_extraction": False, "library_ids": []},
             headers=auth_headers,
         )
-        assert r4.status_code == 400, (
-            f"Empty library_ids must 400 (would otherwise apply server-wide). Got {r4.status_code} "
-            f"with body {r4.get_json()!r}"
-        )
+        assert r4.status_code == 400, f"Empty library_ids must 400. Got {r4.status_code} with body {r4.get_json()!r}"
         body = r4.get_json() or {}
         assert "non-empty" in (body.get("error") or ""), body
 
@@ -313,11 +302,6 @@ class TestVendorExtractionToggle:
             headers=auth_headers,
         )
         assert response.status_code == 404
-
-
-# ---------------------------------------------------------------------------
-# GET /api/servers/{id}/vendor-extraction/status
-# ---------------------------------------------------------------------------
 
 
 class TestScheduledTrickplayToggle:
@@ -448,11 +432,6 @@ class TestVendorExtractionStatus:
         assert "unreachable" in response.get_json().get("error", "").lower()
 
 
-# ---------------------------------------------------------------------------
-# GET /api/servers/{id}/health-check (commit be11807)
-# ---------------------------------------------------------------------------
-
-
 class TestServerHealthCheck:
     """Per-server settings audit. Returns per-library issues that the user
     can one-click apply via /apply.
@@ -533,11 +512,6 @@ class TestServerHealthCheck:
         _seed_jellyfin_server()
         response = client.get("/api/servers/does-not-exist/health-check", headers=auth_headers)
         assert response.status_code == 404
-
-
-# ---------------------------------------------------------------------------
-# POST /api/servers/{id}/health-check/apply (commit 4592852)
-# ---------------------------------------------------------------------------
 
 
 class TestServerHealthCheckApply:

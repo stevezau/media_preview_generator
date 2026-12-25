@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import urllib.parse
@@ -31,8 +32,11 @@ import requests
 from loguru import logger
 
 from ..config import resolve_frame_interval
-from ._embyish import NO_ANSWER_ERRORS, EmbyApiClient, is_video_library_folder, library_folder_id
-from .base import FlagTarget, HealthCheckIssue, ServerType, WebhookEvent
+from ..utils import redact_secrets
+from ._embyish import NO_ANSWER_ERRORS
+from ._embyish_health import EmbyishHealthClient, LibraryRead, RecommendedSetting, library_options
+from ._readiness import has_no_critical_failure, unread_scheduled_task_section
+from .base import ServerConfig, ServerType, WebhookEvent
 from .ownership import apply_inverse_path_mappings
 
 # Floor on how often a single Jellyfin server may receive a full
@@ -49,6 +53,52 @@ _full_refresh_sent_at: dict[str, float] = {}
 _monotonic = time.monotonic
 # Jellyfin re-reads the file (ffprobe, metadata providers) inside this call before answering.
 _REFRESH_IF_CHANGED_TIMEOUT_S = 120
+_PING_TIMEOUT_S = 10
+# An unanswered ping is kept only as long as a ping can take: a hung server then holds a job up at most half the time,
+# and one that comes back is seen within seconds.
+_PING_UNANSWERED_TTL_S = 10.0
+_SCAN_EXTRACTION_FLAG = "ExtractTrickplayImagesDuringLibraryScan"
+# How Jellyfin finds previews without the Bridge plugin; every Setup Health text about it follows this. From
+# Jellyfin's source: a scan runs trickplay only for a new or changed video and only with scan-time extraction on
+# (TrickplayProvider), while the daily task runs it for every video (TrickplayImagesTask).
+_NO_PLUGIN_PICKUP = (
+    "Without the plugin, a library scan picks up a new or changed video's previews if scan-time extraction is on. "
+    "All other previews wait for Jellyfin's daily Generate Trickplay Images task (3 AM by default), and never "
+    "appear if that task has no schedule."
+)
+
+
+def _safe_trickplay_root(reported: str) -> str | None:
+    """The plugin's trickplay folder as a path inside Jellyfin's config folder.
+
+    Args:
+        reported: The folder as the plugin sent it; a Windows Jellyfin writes it with backslashes.
+
+    Returns:
+        The folder with forward slashes, or None when it is empty, absolute, has a drive letter or leaves the folder
+        with "..": tiles are written under it.
+    """
+    root = reported.strip().replace("\\", "/").rstrip("/")
+    if not root or root.startswith("/") or re.match(r"[A-Za-z]:", root) or ".." in root.split("/"):
+        return None
+    return root
+
+
+def _plugin_error(response: requests.Response) -> str | None:
+    """The error text the Bridge plugin put in an answer; None when the body isn't the plugin's.
+
+    Its own 404 carries ``{"error": ...}``; a bare 404 means the route doesn't exist (no plugin, or an older one).
+    """
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return str(body["error"]) if isinstance(body, dict) and "error" in body else None
+
+
+def _record_step(result: dict[str, Any], step: str, ok: bool, detail: str = "") -> None:
+    """Add one row to the step list the UI shows while a fix runs."""
+    result["steps"].append({"step": step, "ok": ok, "detail": detail})
 
 
 def _claim_full_refresh(key: str) -> float | None:
@@ -77,7 +127,7 @@ def _release_full_refresh(key: str, claimed_at: float) -> None:
             del _full_refresh_sent_at[key]
 
 
-class JellyfinServer(EmbyApiClient):
+class JellyfinServer(EmbyishHealthClient):
     """Wrap a single Jellyfin server in the :class:`MediaServer` interface.
 
     Args:
@@ -96,14 +146,13 @@ class JellyfinServer(EmbyApiClient):
 
     vendor_name = "Jellyfin"
 
-    def __init__(self, config) -> None:
+    def __init__(self, config: ServerConfig) -> None:
         super().__init__(config, default_name="Jellyfin")
-        # Per-instance cache of Media Preview Bridge plugin presence —
-        # read by the dispatcher to decide whether an item-id lookup is
-        # worth paying for (plugin ⇒ ~200ms, no plugin ⇒ ~30s cold).
-        # Populated by ``check_plugin_installed`` and refreshed after
-        # ``install_plugin``. ``None`` means "not probed yet".
+        # The last definite answer about the Media Preview Bridge plugin; None until the server has given one. Read
+        # it through ``plugin_installed``.
         self._media_preview_bridge_installed: bool | None = None
+        # When a ping last got no usable answer, and why.
+        self._unanswered_ping: tuple[float, str] | None = None
         # Jellyfin's off-media trickplay folder relative to the config root
         # (e.g. ``data/trickplay``), reported by the plugin's ``Ping``.
         # ``None`` until probed; the off-media adapter falls back to its
@@ -120,10 +169,13 @@ class JellyfinServer(EmbyApiClient):
 
         Read by :class:`JellyfinTrickplayAdapter` in off-media mode so the
         on-disk location tracks the running server even if a future Jellyfin
-        version moves it. ``None`` when the plugin hasn't been probed (or
-        an older plugin that doesn't report it) — the adapter then uses its
-        built-in ``data/trickplay`` default.
+        version moves it. Off-media, reading it asks the plugin first, so a
+        publish that already knows its item id uses the same folder as any
+        other. ``None`` when the plugin gave no answer or no usable folder —
+        the adapter then uses its built-in ``data/trickplay`` default.
         """
+        if self._off_media():
+            self.plugin_installed()
         return self._offmedia_trickplay_root
 
     def _off_media(self) -> bool:
@@ -134,8 +186,7 @@ class JellyfinServer(EmbyApiClient):
         Jellyfin's data folder and the recommended library options, plugin
         requirement and readiness checks all flip accordingly.
         """
-        output = (self._config.output or {}) if getattr(self, "_config", None) else {}
-        return not bool(output.get("save_with_media", True))
+        return not bool((self._config.output or {}).get("save_with_media", True))
 
     def _trigger_path_refresh(self, server_view_path: str) -> None:
         """Nudge Jellyfin to scan a single server-view path.
@@ -148,8 +199,10 @@ class JellyfinServer(EmbyApiClient):
 
         On failure (4xx/5xx), falls back to a rate-limited full
         ``/Library/Refresh`` so we still nudge the server even when
-        the path-based endpoint is unavailable. The base wrapper logs
-        any exception this method raises at warning level.
+        the path-based endpoint is unavailable. A server that gave no
+        answer isn't sent a second request: that error is raised. The
+        base wrapper logs any exception this method raises at warning
+        level.
 
         The base class (see :meth:`MediaServer.trigger_refresh`) calls
         this once per mapped candidate so multi-disk installs nudge
@@ -168,14 +221,17 @@ class JellyfinServer(EmbyApiClient):
                 server_view_path,
             )
             return
+        except NO_ANSWER_ERRORS:
+            raise
         except Exception as exc:
             logger.warning(
-                "Jellyfin /Library/Media/Updated failed for {}: {}: falling back to /Library/Refresh",
+                "[{}] /Library/Media/Updated failed for {}: {}: falling back to /Library/Refresh",
+                self.name,
                 server_view_path,
                 exc,
             )
 
-        self._maybe_trigger_full_refresh()
+        self._maybe_trigger_full_refresh("path-based nudge failed")
 
     def _trigger_item_refresh(self, item_id: str) -> None:
         """Refresh metadata + register published trickplay for one item.
@@ -187,40 +243,20 @@ class JellyfinServer(EmbyApiClient):
            Registers the trickplay row directly via Jellyfin's
            ``ITrickplayManager.SaveTrickplayInfo`` so the player can
            serve scrubbing previews immediately, no flag flips and no
-           ffmpeg. Returns 404 if the plugin isn't installed —
-           silently swallowed so single-step setups still work.
+           ffmpeg. A missing route means the plugin isn't installed;
+           any other refusal is logged as a warning.
 
         2. ``POST /Items/{id}/Refresh`` — standard metadata refresh.
            On failure, falls back to a rate-limited full
            ``/Library/Refresh``.
 
-        The base wrapper logs any exception this method raises.
+        A server that gave no answer isn't sent the next request: that
+        error is raised. The base wrapper logs any exception this method
+        raises.
         """
-        # 1. Plugin bridge — instant trickplay registration.
-        # width / intervalMs MUST match the JellyfinTrickplayAdapter's
-        # configured values, NOT hardcoded defaults. Without this, a user with a non-default
-        # ``output.width`` (e.g. 480) writes tiles into
-        # ``<basename>.trickplay/480 - 10x10/`` but the plugin gets
-        # asked to register ``<basename>.trickplay/320 - 10x10/`` —
-        # which doesn't exist → 404 → silent registration miss → the
-        # user-visible delay drops from "instant" to "next 3 AM scan".
-        # Plugin's controller verifies the width-specific tile dir
-        # exists before committing the trickplay row.
-        output = (self._config.output or {}) if getattr(self, "_config", None) else {}
-        adapter_width = int(output.get("width") or 320)
-        # Plugin expects intervalMs (milliseconds); the adapter's
-        # ``frame_interval`` is in seconds. Convert here so the two
-        # views agree: tiles named "<width> - 10x10/<index>.jpg"
-        # match the row registered with the matching intervalMs.
-        adapter_interval_ms = resolve_frame_interval(output) * 1000
-        # The plugin asks Jellyfin GetTrickplayDirectory(item, …, saveWithMedia)
-        # to locate the tiles before registering, so it MUST be told the same
-        # storage mode the JellyfinTrickplayAdapter wrote with. Omitting it
-        # let the param default to true on the plugin: an off-media publish
-        # (save_with_media=False) was then checked against the media-adjacent
-        # path, which doesn't exist → 404 → silent registration miss → off-media
-        # trickplay only appeared at the next scheduled scan, never instantly.
-        save_with_media = bool(output.get("save_with_media", True))
+        # The plugin looks for the tiles where these say before it registers them, so they must be what
+        # JellyfinTrickplayAdapter wrote with: width, interval and whether they sit beside the media.
+        geometry = self._adapter_geometry()
         # Quoted: the id arrives from webhook payloads, and "../" or "?" mustn't reach another route.
         quoted_id = urllib.parse.quote(str(item_id), safe="")
         try:
@@ -228,9 +264,9 @@ class JellyfinServer(EmbyApiClient):
                 "POST",
                 f"/MediaPreviewBridge/Trickplay/{quoted_id}",
                 params={
-                    "width": adapter_width,
-                    "intervalMs": adapter_interval_ms,
-                    "saveWithMedia": str(save_with_media).lower(),
+                    "width": geometry["width"],
+                    "intervalMs": geometry["interval_ms"],
+                    "saveWithMedia": str(not self._off_media()).lower(),
                 },
             )
             if resp.status_code == 204:
@@ -239,22 +275,26 @@ class JellyfinServer(EmbyApiClient):
                     self.name,
                     item_id,
                 )
-            elif resp.status_code == 404:
+            elif resp.status_code == 404 and _plugin_error(resp) is None:
                 logger.debug(
                     "Media Preview Bridge plugin not installed on Jellyfin {!r}: "
                     "trickplay will be picked up by the next library scan instead.",
                     self.name,
                 )
             else:
-                logger.debug(
-                    "Media Preview Bridge plugin returned HTTP {} for {}: {}",
-                    resp.status_code,
+                logger.warning(
+                    "[{}] Media Preview Bridge didn't register trickplay for item {} (HTTP {}): {}",
+                    self.name,
                     item_id,
-                    resp.text[:200] if resp.text else "",
+                    resp.status_code,
+                    _plugin_error(resp) or (resp.text or "")[:200],
                 )
+        except NO_ANSWER_ERRORS:
+            raise
         except Exception as exc:
             logger.warning(
-                "Media Preview Bridge plugin call failed for {}: {}",
+                "[{}] Media Preview Bridge plugin call failed for {}: {}",
+                self.name,
                 item_id,
                 exc,
             )
@@ -269,10 +309,12 @@ class JellyfinServer(EmbyApiClient):
                 item_id,
             )
             return
+        except NO_ANSWER_ERRORS:
+            raise
         except Exception as exc:
-            logger.warning("Jellyfin per-item refresh failed for {}: {}", item_id, exc)
+            logger.warning("[{}] Jellyfin per-item refresh failed for {}: {}", self.name, item_id, exc)
 
-        self._maybe_trigger_full_refresh()
+        self._maybe_trigger_full_refresh("item refresh failed")
 
     def refresh_if_file_changed(self, item_id: str, canonical_path: str) -> None:
         """Have Jellyfin finish its own refresh of a changed file before new trickplay is written.
@@ -311,7 +353,7 @@ class JellyfinServer(EmbyApiClient):
                 item_id,
             )
 
-    def _maybe_trigger_full_refresh(self) -> None:
+    def _maybe_trigger_full_refresh(self, reason: str) -> None:
         """Last-resort rate-limited full ``/Library/Refresh``.
 
         Without rate-limiting, a webhook burst (Sonarr season-pack
@@ -319,6 +361,9 @@ class JellyfinServer(EmbyApiClient):
         Jellyfin for minutes and outpaces what a real scan can cover.
         At most one is sent per server per ``_JELLYFIN_FULL_REFRESH_COOLDOWN_S``,
         across every caller in the process; a request that fails doesn't count.
+
+        Args:
+            reason: What failed, for the log.
         """
         throttle_key = (self._config.url or "").rstrip("/")
         claimed_at = _claim_full_refresh(throttle_key)
@@ -332,13 +377,10 @@ class JellyfinServer(EmbyApiClient):
         try:
             response = self._request("POST", "/Library/Refresh")
             response.raise_for_status()
-            logger.info(
-                "[{}] Triggered full library refresh (path-based nudge unavailable)",
-                self.name,
-            )
+            logger.info("[{}] Triggered full library refresh ({})", self.name, reason)
         except Exception as exc:
             _release_full_refresh(throttle_key, claimed_at)
-            logger.debug("Jellyfin /Library/Refresh failed: {}", exc)
+            logger.debug("[{}] Jellyfin /Library/Refresh failed: {}", self.name, exc)
 
     def _uncached_resolve_remote_path_to_item_id(self, remote_path: str) -> str | None:
         """Path → item id with the Media Preview Bridge plugin shortcut.
@@ -351,9 +393,11 @@ class JellyfinServer(EmbyApiClient):
         tokens like 4K / HDR / DV / release-group brackets).
 
         Falls back to the library-scoped ``searchTerm`` + enumeration
-        path on the base class when the plugin isn't installed (404)
-        or any other transport error. Caller-side cache wraps both
-        paths so repeat queries within the TTL are free.
+        path on the base class when the plugin isn't installed or answers
+        with an error. The plugin's "no item at this path" is final for a
+        path inside a saved library folder, and a server that gave no answer
+        isn't asked again. Caller-side cache wraps both paths so repeat
+        queries within the TTL are free.
 
         The dispatcher passes the LOCAL canonical path; both the plugin's
         ``FindByPath`` and the base class's library scoping key on the path as
@@ -368,8 +412,7 @@ class JellyfinServer(EmbyApiClient):
         # EVERY candidate the path_mappings produce — overlapping mounts can yield
         # more than one, and we mustn't silently drop a valid resolution. No-op
         # (single passthrough candidate) for local==remote setups.
-        mappings = (self._config.path_mappings or []) if getattr(self, "_config", None) else []
-        for server_path in apply_inverse_path_mappings(remote_path, mappings):
+        for server_path in apply_inverse_path_mappings(remote_path, self._config.path_mappings or []):
             result = self._resolve_server_path_to_item_id(server_path)
             if result:
                 return result
@@ -392,9 +435,10 @@ class JellyfinServer(EmbyApiClient):
             # slow-backoff retry queue try again later; losing one webhook
             # fire to an overloaded server is far cheaper.
             logger.warning(
-                "Media Preview Bridge ResolvePath unreachable for {!r} ({}: {}): "
+                "[{}] Media Preview Bridge ResolvePath unreachable for {!r} ({}: {}): "
                 "skipping base-resolver fallback to avoid a second timeout against the "
                 "same overloaded server. Slow-backoff retry queue will pick this up.",
+                self.name,
                 remote_path,
                 type(exc).__name__,
                 exc,
@@ -405,7 +449,8 @@ class JellyfinServer(EmbyApiClient):
             # is plugin-specific and the base resolver may still find
             # the file via Pass 0/1/2. Fall through.
             logger.debug(
-                "Media Preview Bridge ResolvePath failed for {!r}: {}: falling back to public API",
+                "[{}] Media Preview Bridge ResolvePath failed for {!r}: {}: falling back to public API",
+                self.name,
                 remote_path,
                 exc,
             )
@@ -424,27 +469,28 @@ class JellyfinServer(EmbyApiClient):
                 # silently re-paying the Pass-0 cost on every webhook
                 # is visible.
                 logger.debug(
-                    "Media Preview Bridge ResolvePath returned 200 with empty itemId for {!r}: "
+                    "[{}] Media Preview Bridge ResolvePath returned 200 with empty itemId for {!r}: "
                     "falling back to base resolver. Plugin may be misconfigured.",
+                    self.name,
                     remote_path,
                 )
             except (ValueError, AttributeError) as exc:
                 logger.debug(
-                    "Media Preview Bridge ResolvePath returned bad JSON for {!r}: {}",
+                    "[{}] Media Preview Bridge ResolvePath returned bad JSON for {!r}: {}",
+                    self.name,
                     remote_path,
                     exc,
                 )
         elif response.status_code == 404:
-            # Two possible meanings: (a) plugin not installed (no route
-            # registered), or (b) plugin installed and definitively no
-            # item at this path. Either way, fall through to the base
-            # class — its library-prefix short-circuit handles (b)
-            # correctly in microseconds, and its scoped-search handles
-            # (a) without the user seeing a delay.
-            return super()._uncached_resolve_remote_path_to_item_id(remote_path)
+            # The plugin's own 404 means no item has this exact path. Under a saved library folder the path is
+            # written as Jellyfin writes it, so the search behind it could only match a different file. Elsewhere,
+            # and without the plugin, the public search still runs.
+            if _plugin_error(response) is not None and self._find_owning_library_id(remote_path) is not None:
+                return None
         else:
             logger.debug(
-                "Media Preview Bridge ResolvePath returned HTTP {} for {!r}: falling back",
+                "[{}] Media Preview Bridge ResolvePath returned HTTP {} for {!r}: falling back",
+                self.name,
                 response.status_code,
                 remote_path,
             )
@@ -471,6 +517,17 @@ class JellyfinServer(EmbyApiClient):
     # the old address keeps working; treat it as ours rather than adding a duplicate.
     LEGACY_PLUGIN_REPO_URLS = ("https://stevezau.github.io/media_preview_generator/jellyfin-plugin/manifest.json",)
 
+    def plugin_installed(self) -> bool | None:
+        """Whether the Media Preview Bridge plugin is installed; asks once and keeps a definite answer.
+
+        Returns:
+            True or False, or None when the server gave no answer to tell by.
+        """
+        if self._media_preview_bridge_installed is not None:
+            return self._media_preview_bridge_installed
+        probe = self.check_plugin_installed()
+        return None if probe.get("unknown") else bool(probe.get("installed"))
+
     def check_plugin_installed(self) -> dict[str, Any]:
         """Probe the plugin's anonymous Ping endpoint.
 
@@ -480,16 +537,21 @@ class JellyfinServer(EmbyApiClient):
           * ``version`` — plugin version string when installed, else empty.
           * ``error`` — short description of the failure mode for the UI
             (e.g. ``"timeout"``, ``"404"``, ``"connection refused"``).
+          * ``unknown`` — only present, and True, when the server gave no answer to tell by: no HTTP answer, or a
+            5xx, which Jellyfin sends on every route while it starts up.
 
         Tolerant to all transport failures — connection-test code paths
         call this and the user shouldn't see a stack trace just because
         the plugin isn't installed yet.
         """
+        if self._unanswered_ping is not None and _monotonic() - self._unanswered_ping[0] < _PING_UNANSWERED_TTL_S:
+            return self._unknown_plugin(self._unanswered_ping[1])
         try:
-            response = self._request("GET", "/MediaPreviewBridge/Ping")
+            response = self._request("GET", "/MediaPreviewBridge/Ping", timeout=_PING_TIMEOUT_S)
         except Exception as exc:
-            self._media_preview_bridge_installed = False
-            return {"installed": False, "version": "", "error": f"{type(exc).__name__}: {exc}"[:200]}
+            return self._remember_unanswered_ping(redact_secrets(f"{type(exc).__name__}: {exc}")[:200])
+        if response.status_code >= 500:
+            return self._remember_unanswered_ping(f"HTTP {response.status_code}")
         if response.status_code != 200:
             self._media_preview_bridge_installed = False
             return {"installed": False, "version": "", "error": f"HTTP {response.status_code}"}
@@ -497,11 +559,17 @@ class JellyfinServer(EmbyApiClient):
             payload = response.json()
             installed = bool(payload.get("ok"))
             self._media_preview_bridge_installed = installed
-            # Cache the off-media trickplay root the plugin reports (added in
-            # 10.11.0.3). Older plugins omit it → stays None and the adapter
-            # uses its built-in default.
-            root = str(payload.get("trickplayRoot") or "").strip()
-            self._offmedia_trickplay_root = root or None
+            # The off-media trickplay root the plugin reports (10.11.0.3+). Older plugins omit it → stays None and
+            # the adapter uses its built-in default.
+            reported = str(payload.get("trickplayRoot") or "")
+            self._offmedia_trickplay_root = _safe_trickplay_root(reported)
+            if reported.strip() and self._offmedia_trickplay_root is None:
+                logger.warning(
+                    "[{}] Ignoring the trickplay folder Jellyfin reported, {!r}: it isn't a folder inside the "
+                    "Jellyfin config folder. Using the default, data/trickplay.",
+                    self.name,
+                    reported,
+                )
             return {
                 "installed": installed,
                 "version": str(payload.get("version") or ""),
@@ -509,7 +577,15 @@ class JellyfinServer(EmbyApiClient):
             }
         except (ValueError, AttributeError) as exc:
             self._media_preview_bridge_installed = False
-            return {"installed": False, "version": "", "error": f"bad JSON: {exc}"[:200]}
+            return {"installed": False, "version": "", "error": redact_secrets(f"bad JSON: {exc}")[:200]}
+
+    def _remember_unanswered_ping(self, error: str) -> dict[str, Any]:
+        self._unanswered_ping = (_monotonic(), error)
+        return self._unknown_plugin(error)
+
+    @staticmethod
+    def _unknown_plugin(error: str) -> dict[str, Any]:
+        return {"installed": False, "version": "", "error": error, "unknown": True}
 
     # Ids reach these routes from webhook hints and API callers: quoted, so "../" or "?" can't reach another route.
     @staticmethod
@@ -536,12 +612,7 @@ class JellyfinServer(EmbyApiClient):
         try:
             resp = self._request("GET", self._bridge_markers_path(item_id))
             if resp.status_code == 404:
-                try:
-                    body = resp.json()
-                except ValueError:
-                    body = None
-                # The plugin's own 404 carries {"error": ...}; a bare 404 means the route doesn't exist.
-                return None if isinstance(body, dict) and "error" in body else empty
+                return empty if _plugin_error(resp) is None else None
             if resp.status_code != 200:
                 return None
             body = resp.json()
@@ -683,23 +754,20 @@ class JellyfinServer(EmbyApiClient):
         """
         result: dict[str, Any] = {"steps": [], "ok": False, "error": ""}
 
-        def _record(step: str, ok: bool, detail: str = "") -> None:
-            result["steps"].append({"step": step, "ok": ok, "detail": detail})
-
         # 1. Read existing repos.
         try:
             response = self._request("GET", "/Repositories")
             response.raise_for_status()
             repos = response.json() or []
         except Exception as exc:
-            result["error"] = f"could not read repositories: {exc}"
-            _record("read_repositories", False, str(exc))
+            result["error"] = f"could not read repositories: {redact_secrets(str(exc))}"
+            _record_step(result, "read_repositories", False, redact_secrets(str(exc)))
             return result
         if not isinstance(repos, list):
             result["error"] = f"unexpected /Repositories shape: {type(repos).__name__}"
-            _record("read_repositories", False, result["error"])
+            _record_step(result, "read_repositories", False, result["error"])
             return result
-        _record("read_repositories", True, f"{len(repos)} existing")
+        _record_step(result, "read_repositories", True, f"{len(repos)} existing")
 
         # 2. Append our repo if missing, under the current address. The install below
         # must name the repository that's actually registered.
@@ -714,51 +782,49 @@ class JellyfinServer(EmbyApiClient):
             new_repos = list(repos)
             new_repos.append(
                 {
-                    "Name": "Media Preview Bridge",
+                    "Name": self.PLUGIN_NAME,
                     "Url": self.PLUGIN_REPO_URL,
                     "Enabled": True,
                 }
             )
             try:
                 self._request("POST", "/Repositories", json_body=new_repos).raise_for_status()
-                _record("add_repository", True, "appended")
+                _record_step(result, "add_repository", True, "appended")
             except Exception as exc:
-                result["error"] = f"could not add repository: {exc}"
-                _record("add_repository", False, str(exc))
+                result["error"] = f"could not add repository: {redact_secrets(str(exc))}"
+                _record_step(result, "add_repository", False, redact_secrets(str(exc)))
                 return result
         else:
-            _record("add_repository", True, f"already present ({registered_url})")
+            _record_step(result, "add_repository", True, f"already present ({registered_url})")
 
         # 3. Trigger install. Jellyfin downloads asynchronously — POST
         # only queues the job. The package name in the URL must match
         # the manifest's ``name`` field exactly.
-        from urllib.parse import quote
-
         try:
             self._request(
                 "POST",
-                f"/Packages/Installed/{quote(self.PLUGIN_NAME)}",
+                f"/Packages/Installed/{urllib.parse.quote(self.PLUGIN_NAME)}",
                 params={
                     "assemblyGuid": self.PLUGIN_GUID,
                     "repositoryUrl": registered_url,
                 },
             ).raise_for_status()
-            _record("queue_install", True, "queued")
+            _record_step(result, "queue_install", True, "queued")
         except Exception as exc:
-            result["error"] = f"could not queue install: {exc}"
-            _record("queue_install", False, str(exc))
+            result["error"] = f"could not queue install: {redact_secrets(str(exc))}"
+            _record_step(result, "queue_install", False, redact_secrets(str(exc)))
             return result
 
         # 4. Restart so the new plugin loads. Jellyfin's restart endpoint
         # responds 204 immediately and starts the shutdown asynchronously.
         try:
             self._request("POST", "/System/Restart").raise_for_status()
-            _record("restart", True, "restart requested: wait ~30s then poll plugin status")
+            _record_step(result, "restart", True, "restart requested: wait ~30s then poll plugin status")
         except Exception as exc:
             # Restart is the only step that fails benignly — plugin is
             # downloaded, just won't load until next manual restart.
-            _record("restart", False, str(exc))
-            result["error"] = f"plugin queued but restart failed: {exc}"
+            _record_step(result, "restart", False, redact_secrets(str(exc)))
+            result["error"] = f"plugin queued but restart failed: {redact_secrets(str(exc))}"
             result["ok"] = True  # install succeeded even if restart didn't
             # Cache is intentionally NOT flipped here — the plugin isn't
             # live until the restart completes. The caller polls
@@ -776,10 +842,8 @@ class JellyfinServer(EmbyApiClient):
         """Reverse of :meth:`install_plugin`: delete the plugin, restart Jellyfin.
 
         Used by the "Uninstall plugin" row on the Previews readiness
-        card. Falls the server back from Mode A (instant activation) to
-        Mode B (scan-nudge / 3 AM task adoption) — published tiles stay
-        on disk and are re-discovered via the normal trickplay import
-        path after Jellyfin restarts, so the change isn't data-destructive.
+        card. Published tiles stay on disk; later ones are picked up by a
+        library scan or the daily task, so no data is lost.
 
         Steps, all best-effort with structured errors so the UI can
         surface progress:
@@ -805,38 +869,35 @@ class JellyfinServer(EmbyApiClient):
         """
         result: dict[str, Any] = {"steps": [], "ok": False, "error": ""}
 
-        def _record(step: str, ok: bool, detail: str = "") -> None:
-            result["steps"].append({"step": step, "ok": ok, "detail": detail})
-
         try:
             response = self._request("DELETE", f"/Plugins/{self.PLUGIN_GUID}")
         except Exception as exc:
-            result["error"] = f"could not send uninstall request: {exc}"
-            _record("uninstall_package", False, str(exc))
+            result["error"] = f"could not send uninstall request: {redact_secrets(str(exc))}"
+            _record_step(result, "uninstall_package", False, redact_secrets(str(exc)))
             return result
 
         if response.status_code in (200, 204):
-            _record("uninstall_package", True, "removed")
+            _record_step(result, "uninstall_package", True, "removed")
         elif response.status_code == 404:
             # Already gone — this is the desired end state, treat as success.
-            _record("uninstall_package", True, "already not installed")
+            _record_step(result, "uninstall_package", True, "already not installed")
         else:
             detail = f"HTTP {response.status_code}"
-            body = (response.text or "")[:200]
+            body = redact_secrets(response.text or "")[:200]
             if body:
                 detail = f"{detail}: {body}"
             result["error"] = f"uninstall failed: {detail}"
-            _record("uninstall_package", False, detail)
+            _record_step(result, "uninstall_package", False, detail)
             return result
 
         try:
             self._request("POST", "/System/Restart").raise_for_status()
-            _record("restart", True, "restart requested: wait ~30s then poll plugin status")
+            _record_step(result, "restart", True, "restart requested: wait ~30s then poll plugin status")
         except Exception as exc:
             # Restart is the only step that fails benignly — plugin is
             # removed, just won't unload until next manual restart.
-            _record("restart", False, str(exc))
-            result["error"] = f"plugin removed but restart failed: {exc}"
+            _record_step(result, "restart", False, redact_secrets(str(exc)))
+            result["error"] = f"plugin removed but restart failed: {redact_secrets(str(exc))}"
             result["ok"] = True  # uninstall succeeded even if restart didn't
             return result
 
@@ -857,7 +918,7 @@ class JellyfinServer(EmbyApiClient):
     # pages, especially when getting any one wrong silently breaks
     # the pipeline.
 
-    def _recommended_settings(self) -> tuple[tuple[str, str, bool, str, str], ...]:
+    def _recommended_settings(self) -> tuple[RecommendedSetting, ...]:
         """Settings + rationale, parameterised by plugin presence.
 
         ``ExtractTrickplayImagesDuringLibraryScan`` is the only flag
@@ -875,11 +936,7 @@ class JellyfinServer(EmbyApiClient):
         the UI renders them top-to-bottom and critical issues should
         land first.
         """
-        plugin = getattr(self, "_media_preview_bridge_installed", None)
-        # When plugin state is unknown (never probed), assume "no
-        # plugin" for settings recommendations — safe default, Mode B
-        # works without plugin and survives a later plugin install
-        # without any re-fix needed (extra flag = redundant, not broken).
+        plugin = self.plugin_installed()
         plugin_installed = bool(plugin)
         scan_ext_recommended = not plugin_installed
         scan_ext_severity = "recommended" if plugin_installed else "critical"
@@ -888,9 +945,9 @@ class JellyfinServer(EmbyApiClient):
             "previews right away and Jellyfin making its own during scans is wasted "
             "CPU. Turn it off."
             if plugin_installed
-            else "Without the plugin, Jellyfin needs this on to pick up the previews "
-            "this app saves. With it off, new previews only appear at 3 AM, when "
-            "Jellyfin's daily task runs. Turn it on."
+            else "Without the plugin, Jellyfin needs this on for a library scan to pick up "
+            "a new or changed video's previews. With it off, they wait for Jellyfin's daily "
+            "3 AM task. Turn it on."
         )
 
         # Off-media flips SaveTrickplayWithMedia: the app writes into
@@ -911,8 +968,8 @@ class JellyfinServer(EmbyApiClient):
                 "instead of '<config>/data/trickplay/'."
             )
 
-        return (
-            (
+        settings = (
+            RecommendedSetting(
                 "EnableTrickplayImageExtraction",
                 "Trickplay enabled in Jellyfin",
                 True,
@@ -920,21 +977,21 @@ class JellyfinServer(EmbyApiClient):
                 "Without this, Jellyfin ignores this app's previews and deletes them on the next "
                 "library refresh. Keep it on.",
             ),
-            (
+            RecommendedSetting(
                 "SaveTrickplayWithMedia",
                 save_with_media_label,
                 not off_media,
                 "critical",
                 save_with_media_rationale,
             ),
-            (
-                "ExtractTrickplayImagesDuringLibraryScan",
+            RecommendedSetting(
+                _SCAN_EXTRACTION_FLAG,
                 "Jellyfin scan-time extraction",
                 scan_ext_recommended,
                 scan_ext_severity,
                 scan_ext_rationale,
             ),
-            (
+            RecommendedSetting(
                 "EnableRealtimeMonitor",
                 "Auto-detect new files (real-time monitoring)",
                 True,
@@ -943,64 +1000,24 @@ class JellyfinServer(EmbyApiClient):
                 'so they stay "not in library yet" longer.',
             ),
         )
+        # Which value is right depends on the plugin, so there is no advice while nobody can say whether it is there.
+        return tuple(s for s in settings if plugin is not None or s.flag != _SCAN_EXTRACTION_FLAG)
 
-    def check_settings_health(self) -> list[HealthCheckIssue]:
-        """Return a per-library audit of preview-relevant Jellyfin settings.
+    def apply_recommended_settings(self, flags: list[str] | None = None) -> dict[str, str]:
+        """``EmbyishHealthClient.apply_recommended_settings``, refused while the plugin's state is unknown.
 
-        Walks ``/Library/VirtualFolders`` once and emits one
-        :class:`HealthCheckIssue` per (library, mis-set flag) pair.
-        Empty list means all libraries are configured correctly.
-
-        The flags inspected are documented in :meth:`_recommended_settings`
-        — extending the audit means adding a tuple there; check + apply
-        + UI explanation stay in sync automatically.
+        Returns:
+            As the base method; a single ``"_global"`` entry and no change when scan-time extraction is asked for and
+            the server didn't say whether the plugin is installed.
         """
-        try:
-            response = self._request("GET", "/Library/VirtualFolders")
-            response.raise_for_status()
-            folders = response.json()
-        except Exception as exc:
-            logger.warning(
-                "Could not load Jellyfin library settings for health check on {!r}: {}. "
-                "Setup Health will report 'unknown' until the server is reachable again.",
-                self.name,
-                exc,
-            )
-            return []
-
-        if not isinstance(folders, list):
-            return []
-
-        issues: list[HealthCheckIssue] = []
-        recommended = self._recommended_settings()
-        for raw in folders:
-            if not isinstance(raw, dict):
-                continue
-            # Issue #237: music/photo/book libraries don't expose the
-            # trickplay flags — skip them before per-flag evaluation.
-            if not is_video_library_folder(raw):
-                continue
-            lib_id = library_folder_id(raw)
-            lib_name = str(raw.get("Name") or "")
-            options = raw.get("LibraryOptions") or {}
-            for flag, label, want, severity, rationale in recommended:
-                current = bool(options.get(flag, False))
-                if current == want:
-                    continue
-                issues.append(
-                    HealthCheckIssue(
-                        library_id=lib_id,
-                        library_name=lib_name,
-                        flag=flag,
-                        label=label,
-                        rationale=rationale,
-                        current=current,
-                        recommended=want,
-                        severity=severity,
-                        fixable=True,
-                    )
+        if (flags is None or _SCAN_EXTRACTION_FLAG in flags) and self.plugin_installed() is None:
+            return {
+                "_global": (
+                    "Couldn't tell whether the Media Preview Bridge plugin is installed: Jellyfin didn't answer. "
+                    "Nothing was changed. Try again when Jellyfin is running."
                 )
-        return issues
+            }
+        return super().apply_recommended_settings(flags)
 
     # ------------------------------------------------------------------
     # UX metadata for per-check toggles + tooltips
@@ -1012,40 +1029,7 @@ class JellyfinServer(EmbyApiClient):
     # payload, the tooltip, the doc anchor and the destructive-confirm
     # blob can never drift apart.
 
-    # Destructive-confirm payloads. Each is rendered into the frontend's
-    # confirm modal verbatim — phrase + body come from the server so
-    # unit tests can verify the right copy ships without scraping the JS.
-    # The (flag, False)→phrase map below is also consulted by the
-    # `/health-check/apply` route to enforce the type-to-confirm guard
-    # SERVER-SIDE — the UI modal is UX gloss, not a security boundary,
-    # so a curl/bookmarklet/XHR replay that skips the modal still has
-    # to carry the required phrase in the body or the route returns 400.
-    _CONFIRM_ENABLE_TRICKPLAY_OFF: dict[str, str] = {
-        "kind": "type",
-        "phrase": "disable trickplay",
-        "body": (
-            "Jellyfin will delete the .trickplay/ folders on its next library refresh. "
-            "All previews this app made are removed, and you have to generate them again. "
-            "Type the phrase below to confirm."
-        ),
-    }
-    _CONFIRM_SAVE_TRICKPLAY_OFF: dict[str, str] = {
-        "kind": "button",
-        "phrase": "",
-        "body": (
-            "Jellyfin will stop looking for previews next to your media files. "
-            "The previews stay on disk but Jellyfin can't see them until you turn this back on."
-        ),
-    }
-    _CONFIRM_SCAN_EXTRACTION_OFF: dict[str, str] = {
-        "kind": "button",
-        "phrase": "",
-        "body": (
-            "Without this and without the Media Preview Bridge plugin, Jellyfin "
-            "only picks up this app's previews at 3 AM, when its daily task runs. "
-            "New files have no preview until then."
-        ),
-    }
+    # Confirm dialogs are rendered by the page verbatim: phrase and body come from the server.
     _CONFIRM_UNINSTALL_PLUGIN: dict[str, str] = {
         "kind": "button",
         "phrase": "",
@@ -1057,30 +1041,8 @@ class JellyfinServer(EmbyApiClient):
         ),
     }
 
-    # Per-flag metadata — structured so the ⓘ popover, the
-    # enable-confirm dialog, and the disable-confirm dialog all read
-    # from the same source of truth. Keys:
-    #
-    #   check_id / docs_anchor — stable identifiers for the API + docs.
-    #   tooltip                — short one-line label (shown inline beside
-    #                            the row; NOT the popover body).
-    #   explanation            — multi-paragraph rich HTML for the ⓘ
-    #                            popover: what / why / what-happens-if-you
-    #                            -flip-it. Covers BOTH directions. Rendered
-    #                            via innerHTML (only server-controlled
-    #                            literals land here — no user input).
-    #   enable_body            — PLAIN-TEXT prose for the "Enable" confirm
-    #                            dialog (no HTML tags — rendered via
-    #                            textContent). Explains what turning the
-    #                            flag ON does and what it costs.
-    #   disable_body           — same for "Disable", PLAIN TEXT. Destructive
-    #                            cases cite the concrete data-loss risk.
-    #   disable_kind           — "type" for data-destructive flips
-    #                            (requires the user to type the exact
-    #                            phrase), "button" otherwise. Defaults
-    #                            to "button".
-    #   disable_phrase         — required typed phrase when
-    #                            disable_kind == "type". Ignored otherwise.
+    # Keys: see ``EmbyishHealthClient._FLAG_METADATA``. A key ending in ``_with_plugin``, ``_no_plugin`` or
+    # ``_off_media`` stands in for the plain one where the text depends on the server's state (``_flag_texts``).
     _FLAG_METADATA: dict[str, dict[str, Any]] = {
         "EnableTrickplayImageExtraction": {
             "check_id": "enable_trickplay",
@@ -1124,6 +1086,22 @@ class JellyfinServer(EmbyApiClient):
             "disable_body": (
                 "Jellyfin will stop looking for previews next to your media files. The previews stay "
                 "on disk but Jellyfin can't see them until you turn this back on."
+            ),
+            "tooltip_off_media": "Where Jellyfin looks for trickplay",
+            "explanation_off_media": (
+                "<p>Where Jellyfin looks for previews. Off means in Jellyfin's data folder, "
+                "<code>&lt;config&gt;/data/trickplay/</code>, which is where this app saves them for this server. "
+                "On means next to the video file.</p>"
+                "<p>Keep it off. When it is on, Jellyfin can't find the previews this app saved in its data "
+                "folder. They stay on disk and show again when you turn it off.</p>"
+            ),
+            "enable_body_off_media": (
+                "Jellyfin will look for previews next to each media file. This app saves this server's previews "
+                "in Jellyfin's data folder, so Jellyfin can't see them until you turn this off again."
+            ),
+            "disable_body_off_media": (
+                "Jellyfin will look for previews in its data folder, where this app saves them for this server, "
+                "so they show again."
             ),
         },
         "ExtractTrickplayImagesDuringLibraryScan": {
@@ -1185,184 +1163,42 @@ class JellyfinServer(EmbyApiClient):
     def destructive_confirm_phrase(cls, flag: str, value: Any) -> str | None:
         """Return the typed-phrase required to set ``flag`` to ``value``, or None.
 
-        Used by :meth:`_flag_actions` (to emit the confirm payload for
-        the UI) AND by the ``/health-check/apply`` route (to enforce
-        the same guardrail server-side — a curl/bookmarklet that skips
-        the confirm modal still has to carry the phrase in the body or
-        the request 400s). The UI modal is UX gloss; this map is the
-        single source of truth for "which flag flips need a typed ack".
-
-        Currently only ``EnableTrickplayImageExtraction -> False`` is
-        guarded this way because it's the one data-destructive case in
-        the Jellyfin surface (other disable paths are reversible).
+        The ``/health-check/apply`` route asks this to enforce the dialog's guardrail server-side: a request that
+        skips the page still has to carry the phrase. ``_FLAG_METADATA`` marks the changes that delete data with
+        ``disable_kind`` "type"; the dialog shows the same phrase.
         """
-        if flag == "EnableTrickplayImageExtraction" and value is False:
-            return cls._CONFIRM_ENABLE_TRICKPLAY_OFF["phrase"]
+        meta = cls._FLAG_METADATA.get(flag, {})
+        if value is False and meta.get("disable_kind") == "type":
+            return meta["disable_phrase"]
         return None
 
-    def _flag_actions(self, flag: str, current: bool, plugin_installed: bool) -> dict[str, Any]:
-        """Build the ``actions`` blob for a flag row.
-
-        Each action carries ``{action, args, confirm}`` — rendered into
-        the server payload verbatim so the UI's dispatcher is
-        data-driven (no frontend heuristics for which toggles are safe).
-
-        Every enable/disable carries a confirm blob so users always see
-        an explanation of what they're about to do before the POST
-        fires. ``kind`` is "button" for reversible flips and "type" for
-        data-destructive flips (only ``EnableTrickplayImageExtraction →
-        false`` today).
-
-        The plugin-state-dependent disable copy for
-        ``ExtractTrickplayImagesDuringLibraryScan`` is resolved here
-        (the disable is less urgent with the plugin installed).
-        """
-        meta = self._FLAG_METADATA.get(flag, {})
-
-        disable_body = meta.get("disable_body") or ""
-        # Plugin-state-dependent disable body for scan-extraction.
-        if flag == "ExtractTrickplayImagesDuringLibraryScan":
-            if plugin_installed:
-                disable_body = meta.get("disable_body_with_plugin") or disable_body
-            else:
-                disable_body = meta.get("disable_body_no_plugin") or disable_body
-
-        disable_kind = meta.get("disable_kind", "button")
-        disable_phrase = meta.get("disable_phrase", "")
-
-        actions: dict[str, Any] = {}
-        # Only expose the action that would CHANGE state — offering an
-        # "enable" toggle on an already-enabled flag is UX noise.
-        if not current:
-            actions["enable"] = {
-                "action": "apply_flag",
-                "args": {"flag": flag, "value": True},
-                "confirm": {
-                    "kind": "button",
-                    "phrase": "",
-                    "body": meta.get("enable_body") or "",
-                },
-            }
-        if current:
-            actions["disable"] = {
-                "action": "apply_flag",
-                "args": {"flag": flag, "value": False},
-                "confirm": {
-                    "kind": disable_kind,
-                    "phrase": disable_phrase,
-                    "body": disable_body,
-                },
-            }
-        return actions
-
-    def apply_flag_values(self, targets: list[FlagTarget]) -> dict[str, str]:
-        """Set each ``(flag, value)`` pair to its explicit value across libraries.
-
-        Jellyfin's ``/Library/VirtualFolders/LibraryOptions`` is a
-        wholesale replace — we POST the full existing ``LibraryOptions``
-        dict back with just the targeted flags rewritten. Fields we
-        omit revert to their defaults (same pattern as
-        :meth:`apply_recommended_settings`).
-
-        Args:
-            targets: List of ``{flag, value, library_ids}`` rows. When
-                ``library_ids`` is ``None`` or missing, the flag is
-                applied to every library; otherwise only the listed
-                ids are touched.
-
-        Returns:
-            Dict keyed ``"<library_id>:<flag>"`` so the UI can render a
-            per-row outcome.
-        """
-        if not targets:
-            return {}
-
-        per_flag: dict[str, list[FlagTarget]] = {}
-        for target in targets:
-            flag = str(target.get("flag") or "")
-            if not flag:
-                continue
-            per_flag.setdefault(flag, []).append(target)
-
-        def edit(lib_id: str, options: dict) -> list[str]:
-            changed: list[str] = []
-            for flag, target_rows in per_flag.items():
-                # An entry with matching library_ids wins over a
-                # wildcard (library_ids=None) entry.
-                chosen: FlagTarget | None = None
-                for row in target_rows:
-                    lib_ids = row.get("library_ids")
-                    if lib_ids is None:
-                        if chosen is None:
-                            chosen = row
-                    elif lib_id in lib_ids:
-                        chosen = row
-                        break
-                if chosen is None:
-                    continue
-                want = chosen.get("value")
-                # Normalise booleans so "true"/"True" etc. compare right.
-                if isinstance(want, str):
-                    want = want.lower() in ("true", "1", "yes", "on")
-                if bool(options.get(flag, False)) == bool(want):
-                    continue
-                options[flag] = bool(want)
-                changed.append(flag)
-            return changed
-
-        return self._update_video_library_options(edit)
-
-    def apply_recommended_settings(self, flags: list[str] | None = None) -> dict[str, str]:
-        """Flip every mis-set flag to its recommended value across all libraries.
-
-        Args:
-            flags: Restrict to the named flag list, or ``None`` for "every
-                fixable issue currently surfaced by ``check_settings_health``".
-                Names are the API-side flag keys (e.g. ``"EnableRealtimeMonitor"``).
-
-        Returns dict keyed ``"<library_id>:<flag>"`` so the UI can render
-        a per-row outcome ("✓ ok" or "✗ <error>"). Errors fetching the
-        library list collapse to a single ``{"_global": "..."}`` entry.
-
-        Implementation note: Jellyfin's ``/Library/VirtualFolders/LibraryOptions``
-        is a wholesale replace, not a diff — we POST the full existing
-        ``LibraryOptions`` dict back with just the targeted flags
-        rewritten. Any field we omit reverts to its default, which has
-        bitten previous one-off update attempts.
-        """
-        target_flags = set(flags) if flags is not None else None
-        recommended = self._recommended_settings()
-
-        def edit(_lib_id: str, options: dict) -> list[str]:
-            changed: list[str] = []
-            for flag, _label, want, _sev, _rationale in recommended:
-                if target_flags is not None and flag not in target_flags:
-                    continue
-                if bool(options.get(flag, False)) == want:
-                    continue
-                options[flag] = want
-                changed.append(flag)
-            return changed
-
-        return self._update_video_library_options(edit)
+    def _flag_texts(self, flag: str) -> dict[str, Any]:
+        """The texts that fit this server: scan extraction depends on the plugin, the location on off-media."""
+        texts = super()._flag_texts(flag)
+        if flag == _SCAN_EXTRACTION_FLAG:
+            plugin = "with_plugin" if self.plugin_installed() else "no_plugin"
+            return {**texts, "disable_body": texts[f"disable_body_{plugin}"]}
+        if flag == "SaveTrickplayWithMedia" and self._off_media():
+            return {**texts, **{k.removesuffix("_off_media"): v for k, v in texts.items() if k.endswith("_off_media")}}
+        return texts
 
     # ------------------------------------------------------------------
     # Unified "Previews readiness" probe + auto-fix
     # ------------------------------------------------------------------
 
     def _adapter_geometry(self) -> dict[str, int]:
-        """Our Jellyfin trickplay adapter's geometry (read once).
+        """The trickplay geometry the adapter writes for this server.
 
-        Width + frame_interval come from this server's ``output`` settings
-        (shared shape with the plugin-registration path at line 144 above
-        so the two views can never disagree). Tile dimensions are the
-        adapter's hardcoded 10x10 constants.
+        Width and interval come from the server's ``output`` settings, the tile grid from the adapter.
         """
-        output = (self._config.output or {}) if getattr(self, "_config", None) else {}
+        # Imported here: output.base imports servers.base, and the servers package imports this module.
+        from ..output.jellyfin_trickplay import _TILE_H, _TILE_W
+
+        output = self._config.output or {}
         return {
             "width": int(output.get("width") or 320),
-            "tile_w": 10,
-            "tile_h": 10,
+            "tile_w": _TILE_W,
+            "tile_h": _TILE_H,
             "interval_ms": resolve_frame_interval(output) * 1000,
         }
 
@@ -1430,7 +1266,7 @@ class JellyfinServer(EmbyApiClient):
         except Exception as exc:
             return {
                 "ok": False,
-                "error": f"Could not read /System/Configuration: {exc}",
+                "error": f"Could not read /System/Configuration: {redact_secrets(str(exc))}",
                 "before": None,
                 "after": None,
             }
@@ -1470,7 +1306,7 @@ class JellyfinServer(EmbyApiClient):
             update = self._request("POST", "/System/Configuration", json_body=mutated_config)
             update.raise_for_status()
         except Exception as exc:
-            return {"ok": False, "error": str(exc), "before": before_tp, "after": after_tp}
+            return {"ok": False, "error": redact_secrets(str(exc)), "before": before_tp, "after": after_tp}
         return {"ok": True, "error": "", "before": before_tp, "after": after_tp}
 
     def _check_trickplay_options(self) -> dict[str, Any]:
@@ -1482,7 +1318,6 @@ class JellyfinServer(EmbyApiClient):
                 "ok": False,
                 "server": None,
                 "ours": ours,
-                "fix_kind": "set_trickplay_options",
                 "reason": "Could not read server TrickplayOptions",
             }
         mismatches: list[str] = []
@@ -1499,7 +1334,6 @@ class JellyfinServer(EmbyApiClient):
             "ok": not mismatches,
             "server": server,
             "ours": ours,
-            "fix_kind": "set_trickplay_options" if mismatches else None,
             "reason": "; ".join(mismatches) if mismatches else "",
         }
 
@@ -1528,8 +1362,8 @@ class JellyfinServer(EmbyApiClient):
     def previews_readiness(self) -> dict[str, Any]:
         """Unified readiness payload for the Previews readiness card.
 
-        Walks the four independent probes (connection implicit, version,
-        plugin, per-library flags, server-wide TrickplayOptions) and
+        Probes the connection, version, plugin, config folder (off-media),
+        library flags, server-wide TrickplayOptions and daily task, and
         emits them as ``sections`` the frontend renders in order. Each
         check carries explicit enable/disable ``actions`` blobs so the
         UI toggles are data-driven.
@@ -1555,10 +1389,9 @@ class JellyfinServer(EmbyApiClient):
         # whether plugin absence is a real break (any library in Mode A —
         # ``ExtractTrickplayImagesDuringLibraryScan = false`` — requires
         # the plugin to adopt our tiles; without it, scrubbing previews
-        # never render). The library-settings section below reuses the
-        # same ``folders`` payload.
-        folders = self._fetch_library_folders()
-        mode_a_library_names = self._mode_a_library_names(folders)
+        # never render). The library sections below reuse the same read.
+        libraries = self._read_libraries()
+        mode_a_library_names = self._mode_a_library_names(libraries)
         # Off-media mode requires the plugin unconditionally: the app writes
         # tiles into Jellyfin's data folder and the plugin is the only thing
         # that registers them there with the correct ThumbnailCount.
@@ -1573,125 +1406,47 @@ class JellyfinServer(EmbyApiClient):
         markers_on = marker_facts.on
         plugin_required = bool(mode_a_library_names) or off_media or markers_on
 
-        sections: list[dict[str, Any]] = []
-        connection_sections, connection_ok, version_ok = self._connection_version_sections()
-        sections.extend(connection_sections)
-
-        plugin_sections, plugin_ok = self._plugin_sections(
-            plugin, plugin_installed, plugin_required, mode_a_library_names, off_media, marker_facts
+        sections = self._connection_version_sections()
+        sections.extend(
+            self._plugin_sections(
+                plugin, plugin_installed, plugin_required, mode_a_library_names, off_media, marker_facts
+            )
         )
-        sections.extend(plugin_sections)
 
         if off_media:
             sections.append(self._config_folder_section())
 
-        library_section, library_section_ok = self._library_settings_section(folders, plugin_installed)
-        sections.append(library_section)
-
-        server_section, server_ok = self._server_options_section()
-        sections.append(server_section)
-
-        sections.append(self._vendor_extraction_section(plugin_installed))
+        sections.append(self._library_settings_section(libraries))
+        sections.append(self._server_options_section())
+        sections.append(self._vendor_extraction_section(plugin_installed, libraries))
 
         scheduled_section = self._scheduled_trickplay_section(plugin_installed)
         if scheduled_section is not None:
             sections.append(scheduled_section)
-        sched_section_ok = scheduled_section is None or bool(scheduled_section["ok"])
 
-        overall_ok = (
-            connection_ok and version_ok and plugin_ok and library_section_ok and server_ok and sched_section_ok
-        )
         return {
             "vendor": "jellyfin",
-            "overall_ok": overall_ok,
+            "overall_ok": has_no_critical_failure(sections),
             "sections": sections,
         }
 
-    def _fetch_library_folders(self) -> Any:
-        """Fetch ``/Library/VirtualFolders``, returning ``[]`` when the probe fails.
+    def _mode_a_library_names(self, libraries: LibraryRead) -> list[str]:
+        """Names of the video libraries with scan-time trickplay extraction off (Mode A), in library order."""
+        return [
+            str(raw.get("Name") or "").strip() or "library"
+            for _lib_id, raw in libraries.folders
+            if library_options(raw).get("ExtractTrickplayImagesDuringLibraryScan") is False
+        ]
 
-        Returns:
-            The decoded JSON payload (normally a list of folder dicts).
-        """
-        try:
-            response = self._request("GET", "/Library/VirtualFolders")
-            response.raise_for_status()
-            folders = response.json()
-        except Exception as exc:
-            logger.debug("Library flags probe failed for {!r}: {}", self.name, exc)
-            folders = []
-        return folders
-
-    def _mode_a_library_names(self, folders: Any) -> list[str]:
-        """Names of video libraries with scan-time trickplay extraction disabled (Mode A).
-
-        Args:
-            folders: Payload from :meth:`_fetch_library_folders`.
-
-        Returns:
-            Library names, in folder order.
-        """
-        mode_a_library_names: list[str] = []
-        if isinstance(folders, list):
-            for raw in folders:
-                if not isinstance(raw, dict):
-                    continue
-                # Issue #237: music/photo libraries don't influence
-                # plugin-required logic — they can't be in Mode A
-                # meaningfully (no video tiles to register).
-                if not is_video_library_folder(raw):
-                    continue
-                options = raw.get("LibraryOptions") or {}
-                if options.get("ExtractTrickplayImagesDuringLibraryScan") is False:
-                    mode_a_library_names.append(str(raw.get("Name") or "").strip() or "library")
-        return mode_a_library_names
-
-    def _connection_version_sections(self) -> tuple[list[dict[str, Any]], bool, bool]:
-        """Build the ``connection`` and ``version`` sections.
-
-        Returns:
-            ``(sections, connection_ok, version_ok)``.
-        """
-        sections: list[dict[str, Any]] = []
+    def _connection_version_sections(self) -> list[dict[str, Any]]:
+        """Build the ``connection`` and ``version`` sections."""
         version_value, connection_reason = self._probe_system_version()
-        connection_ok = not connection_reason
         version_ok = True
         version_reason = ""
-        if connection_ok:
+        if not connection_reason:
             version_ok, version_reason = self._check_min_version(version_value)
 
-        sections.append(
-            {
-                "id": "connection",
-                "title": "Connection",
-                "docs_anchor": "connection",
-                "ok": connection_ok,
-                "severity": "critical",
-                "checks": [
-                    {
-                        "id": "reachable",
-                        "label": "Jellyfin reachable",
-                        "docs_anchor": "connection",
-                        "tooltip": "This app can reach Jellyfin and Jellyfin accepted the credentials",
-                        "explanation": (
-                            "<p>This app asked Jellyfin for its system information and got an answer. Every "
-                            "other check on this card depends on it.</p>"
-                            "<p>If it fails, check the URL (<code>localhost</code> inside this container is "
-                            "the container itself, so use the host's IP), that the API key is still valid, "
-                            "and that Jellyfin is running. Fix them in Edit server, Connection tab.</p>"
-                        ),
-                        "ok": connection_ok,
-                        "severity": "critical",
-                        "current": "reachable" if connection_ok else "unreachable",
-                        "recommended": "reachable",
-                        "actions": {},
-                        "reason": connection_reason,
-                        "meta": {},
-                    }
-                ],
-            }
-        )
-
+        sections = [self._connection_section(connection_reason)]
         sections.append(
             {
                 "id": "version",
@@ -1723,7 +1478,7 @@ class JellyfinServer(EmbyApiClient):
                 ],
             }
         )
-        return sections, connection_ok, version_ok
+        return sections
 
     def _plugin_sections(
         self,
@@ -1733,7 +1488,7 @@ class JellyfinServer(EmbyApiClient):
         mode_a_library_names: list[str],
         off_media: bool,
         marker_facts: Any,
-    ) -> tuple[list[dict[str, Any]], bool]:
+    ) -> list[dict[str, Any]]:
         """Build the ``plugin`` section (plus the Intro & Credits off section when markers are disabled).
 
         Args:
@@ -1745,7 +1500,7 @@ class JellyfinServer(EmbyApiClient):
             marker_facts: Intro & Credits facts for this server.
 
         Returns:
-            ``(sections, plugin_ok)``.
+            The sections.
         """
         from ..markers import readiness as markers_readiness
 
@@ -1755,8 +1510,7 @@ class JellyfinServer(EmbyApiClient):
         # User-facing labels avoid "Mode A/B" jargon — users don't know
         # what the modes mean and the row label is the first thing they
         # see. "Instant activation" vs. "Activates on next scan" is
-        # self-explanatory. The ⓘ explanation still mentions Mode A/B
-        # in parens for users following the docs.
+        # self-explanatory.
         if plugin_installed:
             plugin_mode = "Instant activation"
         elif plugin_required:
@@ -1798,9 +1552,8 @@ class JellyfinServer(EmbyApiClient):
         # has scan-extraction enabled (so Jellyfin itself adopts our tiles
         # on the next scan) AND this server isn't being sent intro and
         # credits markers. If any library is configured for Mode A —
-        # ``ExtractTrickplayImagesDuringLibraryScan=false`` — plugin
-        # absence means nothing ever registers the tiles and previews
-        # never render in the player; with markers on, nothing carries
+        # ``ExtractTrickplayImagesDuringLibraryScan=false`` — only the
+        # daily task registers the tiles; with markers on, nothing carries
         # them either. In those states the row is a real failure, not
         # advisory.
         plugin_ok = plugin_installed or not plugin_required
@@ -1830,8 +1583,9 @@ class JellyfinServer(EmbyApiClient):
                 libs = ", ".join(mode_a_library_names)
                 why.append(
                     f"The plugin is required because scan-time extraction is off on: {libs}. "
-                    f"Without it, Jellyfin never picks up this app's previews. Install the "
-                    f"plugin, or turn scan-time extraction back on for those libraries."
+                    "Without the plugin, their new previews wait for Jellyfin's daily 3 AM task, "
+                    "and never appear if that task has no schedule. Install the plugin, or turn "
+                    "scan-time extraction back on for those libraries."
                 )
             plugin_reason = " ".join(why) + (f" Probe: {probe_error}" if probe_error else "")
             plugin_current = "not installed"
@@ -1854,12 +1608,10 @@ class JellyfinServer(EmbyApiClient):
                     "Jellyfin as soon as it is made.</p>"
                     "<ul>"
                     "<li>With the plugin, new previews appear in the player right after they are made.</li>"
-                    "<li>Without it, Jellyfin finds them at its next library scan, usually within minutes, "
-                    "or at the 3 AM Generate Trickplay Images task at the latest.</li>"
+                    f"<li>{_NO_PLUGIN_PICKUP}</li>"
                     "</ul>"
-                    "<p>The plugin is required when scan-time extraction is off in any library. Without it "
-                    "nothing registers the previews and none appear in the player. Install the plugin or turn "
-                    "scan-time extraction back on for those libraries.</p>"
+                    "<p>The plugin is required when scan-time extraction is off in any library. Install the "
+                    "plugin or turn scan-time extraction back on for those libraries.</p>"
                     "<p>Installing or removing the plugin restarts Jellyfin (about 30 seconds). Existing "
                     "previews stay on disk.</p>"
                     + (
@@ -1909,7 +1661,7 @@ class JellyfinServer(EmbyApiClient):
         )
         if marker_facts.enabled is False:
             sections.append(markers_readiness.off_section())
-        return sections, plugin_ok
+        return sections
 
     def _config_folder_section(self) -> dict[str, Any]:
         """Build the off-media ``jellyfin_config_folder`` section (read-only mount probe).
@@ -2011,95 +1763,8 @@ class JellyfinServer(EmbyApiClient):
             ],
         }
 
-    def _library_settings_section(self, folders: Any, plugin_installed: bool) -> tuple[dict[str, Any], bool]:
-        """Build the per-library per-flag ``library_settings`` section.
-
-        Args:
-            folders: Payload from :meth:`_fetch_library_folders`.
-            plugin_installed: Whether the Bridge plugin is installed.
-
-        Returns:
-            ``(section, library_section_ok)``.
-        """
-        # --- Library settings — per-library per-flag rows ------------
-        # ``folders`` was fetched above (needed for the plugin section's
-        # Mode A detection). Reuse it here instead of hitting Jellyfin twice.
-        recommended = self._recommended_settings()
-        library_checks: list[dict[str, Any]] = []
-
-        library_section_ok = True
-        library_severity = "info"
-        if isinstance(folders, list):
-            for raw in folders:
-                if not isinstance(raw, dict):
-                    continue
-                # Issue #237: skip music/photo/book libraries — they
-                # don't expose the trickplay flags, so emitting per-flag
-                # rows for them tells users to disable settings the host
-                # UI doesn't show.
-                if not is_video_library_folder(raw):
-                    continue
-                lib_id = library_folder_id(raw)
-                lib_name = str(raw.get("Name") or "")
-                options = raw.get("LibraryOptions") or {}
-                for flag, label, want, severity, rationale in recommended:
-                    current = bool(options.get(flag, False))
-                    row_ok = current == want
-                    if not row_ok:
-                        library_section_ok = False
-                        if severity == "critical":
-                            library_severity = "critical"
-                        elif library_severity != "critical":
-                            library_severity = "recommended"
-                    meta = self._FLAG_METADATA.get(flag, {})
-                    actions = self._flag_actions(flag, current, plugin_installed)
-                    # Scope actions to THIS library rather than the wildcard
-                    # so a broken flag on one library doesn't surprise users
-                    # with a server-wide flip.
-                    for key in ("enable", "disable"):
-                        if key in actions:
-                            actions[key]["args"] = {
-                                **actions[key]["args"],
-                                "library_ids": [lib_id] if lib_id else None,
-                            }
-                    library_checks.append(
-                        {
-                            "id": f"{meta.get('check_id', flag)}:{lib_id}",
-                            "label": f"{lib_name or 'library'}: {label}",
-                            "docs_anchor": meta.get("docs_anchor", "library-settings"),
-                            "tooltip": meta.get("tooltip", rationale),
-                            # Rich-HTML multi-paragraph what/why/impact for
-                            # the ⓘ popover. Falls back to tooltip + rationale
-                            # when a flag hasn't been enriched yet so old
-                            # rows still render something.
-                            "explanation": meta.get("explanation")
-                            or f"<p>{meta.get('tooltip', '') or ''}</p><p>{rationale}</p>",
-                            "ok": row_ok,
-                            "severity": severity,
-                            "current": current,
-                            "recommended": want,
-                            "actions": actions,
-                            "reason": None if row_ok else rationale,
-                            "meta": {"flag": flag, "library_id": lib_id, "library_name": lib_name},
-                        }
-                    )
-
-        library_section = {
-            "id": "library_settings",
-            "title": "Library settings",
-            "docs_anchor": "library-settings",
-            "ok": library_section_ok,
-            "severity": library_severity,
-            "checks": library_checks,
-        }
-        return library_section, library_section_ok
-
-    def _server_options_section(self) -> tuple[dict[str, Any], bool]:
-        """Build the ``server_options`` section (server-wide TrickplayOptions geometry).
-
-        Returns:
-            ``(section, server_ok)``.
-        """
+    def _server_options_section(self) -> dict[str, Any]:
+        """Build the ``server_options`` section (server-wide TrickplayOptions geometry)."""
         # --- Server-wide TrickplayOptions geometry -------------------
         options_check = self._check_trickplay_options()
         server_ok = bool(options_check.get("ok"))
@@ -2153,36 +1818,18 @@ class JellyfinServer(EmbyApiClient):
                 }
             ],
         }
-        return server_section, server_ok
+        return server_section
 
-    def _vendor_extraction_section(self, plugin_installed: bool) -> dict[str, Any]:
+    def _vendor_extraction_section(self, plugin_installed: bool, libraries: LibraryRead) -> dict[str, Any]:
         """Build the advisory ``vendor_extraction`` section.
 
         Args:
             plugin_installed: Whether the Bridge plugin is installed.
+            libraries: The libraries, read once for the whole card.
 
         Returns:
             The section dict.
         """
-        # --- Vendor-side extraction (advisory for Jellyfin) ----------
-        vendor_probe_ok = True
-        vendor_probe_reason = ""
-        try:
-            extraction_status = self.get_vendor_extraction_status()
-        except Exception as exc:
-            logger.debug("Jellyfin preview-generation status probe failed for {!r}: {}", self.name, exc)
-            extraction_status = {"extracting_count": 0, "stopped_count": 0, "skipped_count": 0, "total": 0}
-            vendor_probe_ok = False
-            vendor_probe_reason = f"Could not read library extraction state: {exc}"
-        stopped = extraction_status.get("stopped_count", 0)
-        extracting = extraction_status.get("extracting_count", 0)
-        if not vendor_probe_ok:
-            vendor_current = "unknown (probe failed)"
-        elif stopped + extracting:
-            vendor_current = f"stopped on {stopped}/{stopped + extracting}"
-        else:
-            vendor_current = "unknown"
-
         # Same plugin-aware rule as the per-library row in
         # ``_recommended_settings``: without the plugin, scan-time
         # extraction is how Jellyfin adopts our tiles, so never offer to
@@ -2205,17 +1852,17 @@ class JellyfinServer(EmbyApiClient):
         else:
             vendor_recommended = "running (no Media Preview Bridge plugin)"
             vendor_fix_action = "enable"
-            vendor_tooltip = "Keep Jellyfin's scan-time extraction on: it's how Jellyfin picks up this app's previews"
+            vendor_tooltip = "Keep on: without the plugin, a library scan needs it to pick up previews"
             vendor_why = (
-                "<p>Keep it on. The Media Preview Bridge plugin isn't installed, so Jellyfin only picks "
-                "up this app's previews during a library scan with this setting on. With it off they "
-                "are unused until Jellyfin's 3 AM task. To stop Jellyfin's own extraction, install the "
-                "plugin first.</p>"
+                "<p>Keep it on. The Media Preview Bridge plugin isn't installed, so a library scan picks "
+                "up a new or changed video's previews only with this setting on. With it off they wait "
+                "for Jellyfin's 3 AM task. To stop Jellyfin's own extraction, install the plugin "
+                "first.</p>"
             )
             enable_body = (
                 "Turns Jellyfin's scan-time trickplay extraction on for every library. Without the "
-                "Media Preview Bridge plugin, this is how Jellyfin picks up this app's previews at its "
-                "next scan."
+                "Media Preview Bridge plugin, this is how a library scan picks up the previews of new and "
+                "changed videos."
             )
         vendor_actions: dict[str, Any] = {
             "enable": {
@@ -2238,6 +1885,7 @@ class JellyfinServer(EmbyApiClient):
                 },
             }
 
+        state = self._vendor_extraction_state(libraries)
         return {
             "id": "vendor_extraction",
             "title": "Jellyfin's own preview generation",
@@ -2246,7 +1894,7 @@ class JellyfinServer(EmbyApiClient):
             # severity for this flag. When the probe itself fails we
             # surface that (ok=False, info) so the UI doesn't lie
             # about state we couldn't read.
-            "ok": vendor_probe_ok,
+            "ok": state["ok"],
             "severity": "info",
             "checks": [
                 {
@@ -2258,16 +1906,13 @@ class JellyfinServer(EmbyApiClient):
                         "<p>Whether Jellyfin makes its own trickplay previews during library scans, set for "
                         "every library at once.</p>" + vendor_why
                     ),
-                    "ok": vendor_probe_ok,
+                    **state,
                     "severity": "info",
-                    "current": vendor_current,
                     "recommended": vendor_recommended,
                     # ``recommended`` is a descriptive string, so the JS
                     # direction-picker needs this hint to pick the right key.
                     "fix_action": vendor_fix_action,
-                    "actions": vendor_actions,
-                    "reason": vendor_probe_reason or None,
-                    "meta": extraction_status,
+                    "actions": vendor_actions if state["ok"] else {},
                 }
             ],
         }
@@ -2282,26 +1927,14 @@ class JellyfinServer(EmbyApiClient):
             The section dict, or ``None`` when the task isn't present.
         """
         # --- Scheduled "Generate Trickplay Images" task --------------
-        # Jellyfin ships with a daily 3 AM task that walks every video
-        # and generates its own trickplay tiles via FFmpeg. The decision
-        # to keep this task ON or OFF depends entirely on whether the
-        # Media Preview Bridge plugin is installed:
-        #
-        #   Plugin installed (Mode A): this app's published tiles are
-        #     registered instantly via a direct DB-write API call. The
-        #     scheduled task ends up re-doing work that's already done,
-        #     burning CPU + competing with library scans. Recommend OFF.
-        #
-        #   Plugin NOT installed (Mode B): the scheduled task IS the
-        #     only path by which Jellyfin ever sees this app's tiles.
-        #     Disabling it silently breaks trickplay. Recommend ON.
-        #
-        # The check below renders one row in either mode so users see
-        # the relationship explicitly. Severity is conditional: amber
-        # "Recommended" when we're suggesting disable for a Mode A user;
-        # red "Critical" when we're warning a Mode B user that disabling
-        # would break trickplay registration entirely.
+        # Jellyfin's daily 3 AM task walks every video and makes the trickplay it lacks. With the Bridge plugin
+        # that only repeats this app's work (amber: disable it). Without the plugin it registers the previews a
+        # library scan leaves out (see _NO_PLUGIN_PICKUP), so a task without triggers is red.
         sched_state = self.get_scheduled_trickplay_state()
+        if sched_state.get("error"):
+            return unread_scheduled_task_section(
+                self.vendor_name, sched_state["error"], "recommended" if plugin_installed else "critical"
+            )
         if not sched_state.get("found"):
             return None
         sched_check = self._scheduled_trickplay_check(sched_state, plugin_installed)
@@ -2327,6 +1960,15 @@ class JellyfinServer(EmbyApiClient):
         triggers_count = int(sched_state.get("triggers_count") or 0)
         task_state = (sched_state.get("state") or "").lower()
         task_running_note = " (running now)" if task_state == "running" else ""
+        plural = "" if triggers_count == 1 else "s"
+        enabled_text = f"enabled ({triggers_count} active trigger{plural}){task_running_note}"
+        shared = {
+            "id": "scheduled_trickplay_task",
+            "label": "Jellyfin's daily 'Generate Trickplay Images' task",
+            "docs_anchor": "scheduled-trickplay",
+            "reason": None,
+            "meta": sched_state,
+        }
 
         sched_explanation_common = (
             "<p>Jellyfin's <code>Generate Trickplay Images</code> scheduled task runs daily at 3 AM by "
@@ -2335,19 +1977,15 @@ class JellyfinServer(EmbyApiClient):
             "<ul>"
             "<li>With the plugin, this app registers each new preview in Jellyfin as soon as it is made. "
             "The daily task only repeats work and competes with library scans.</li>"
-            "<li>Without the plugin, the daily task is the only way Jellyfin learns about this app's "
-            "previews. If it is disabled, the files stay on disk and no previews appear in the "
-            "player.</li>"
+            f"<li>{_NO_PLUGIN_PICKUP}</li>"
             "</ul>"
         )
 
         if plugin_installed:
-            # Mode A — plugin handles registration. Daily task is wasted CPU.
+            # The plugin handles registration, so the daily task is wasted CPU.
             if triggers_count > 0:
                 sched_check = {
-                    "id": "scheduled_trickplay_task",
-                    "label": "Jellyfin's daily 'Generate Trickplay Images' task",
-                    "docs_anchor": "scheduled-trickplay",
+                    **shared,
                     "tooltip": (
                         "The Bridge plugin already registers trickplay instantly, so this daily task only "
                         "repeats the work. Recommend disabling it."
@@ -2360,7 +1998,7 @@ class JellyfinServer(EmbyApiClient):
                     ),
                     "ok": False,
                     "severity": "recommended",
-                    "current": f"enabled ({triggers_count} active trigger{'s' if triggers_count != 1 else ''}){task_running_note}",
+                    "current": enabled_text,
                     "recommended": "disabled (Bridge plugin handles registration)",
                     # Explicit hint for both the per-row "Apply
                     # recommended" button and the bulk fix-plan:
@@ -2402,14 +2040,10 @@ class JellyfinServer(EmbyApiClient):
                             },
                         },
                     },
-                    "reason": None,
-                    "meta": sched_state,
                 }
             else:
                 sched_check = {
-                    "id": "scheduled_trickplay_task",
-                    "label": "Jellyfin's daily 'Generate Trickplay Images' task",
-                    "docs_anchor": "scheduled-trickplay",
+                    **shared,
                     "tooltip": "Disabled: the Bridge plugin handles registration directly.",
                     "explanation": (
                         sched_explanation_common + "<p>The Bridge plugin registers previews and the daily task "
@@ -2437,48 +2071,38 @@ class JellyfinServer(EmbyApiClient):
                             },
                         },
                     },
-                    "reason": None,
-                    "meta": sched_state,
                 }
         else:
-            # Mode B — no plugin. The daily task is the registration path.
+            # No plugin: the daily task registers what library scans leave out.
             if triggers_count > 0:
                 sched_check = {
-                    "id": "scheduled_trickplay_task",
-                    "label": "Jellyfin's daily 'Generate Trickplay Images' task",
-                    "docs_anchor": "scheduled-trickplay",
-                    "tooltip": "Keep enabled: without the Bridge plugin, Jellyfin finds this app's previews through it",
+                    **shared,
+                    "tooltip": "Keep enabled: without the Bridge plugin, a library scan doesn't pick up every preview",
                     "explanation": (
-                        sched_explanation_common + "<p>The Bridge plugin is not installed, so this task is the "
-                        "only way Jellyfin learns about this app's previews. Keep it enabled.</p>"
+                        sched_explanation_common + "<p>The Bridge plugin is not installed. Keep this task "
+                        "enabled.</p>"
                         "<p>Installing the Media Preview Bridge plugin (see the plugin row) registers previews "
-                        "right away instead of up to 24 hours later.</p>"
+                        "right away.</p>"
                     ),
                     "ok": True,
                     "severity": "info",
-                    "current": f"enabled ({triggers_count} active trigger{'s' if triggers_count != 1 else ''}){task_running_note}",
+                    "current": enabled_text,
                     "recommended": "keep enabled (no Bridge plugin)",
                     "actions": {},
-                    "reason": None,
-                    "meta": sched_state,
                 }
             else:
                 sched_check = {
-                    "id": "scheduled_trickplay_task",
-                    "label": "Jellyfin's daily 'Generate Trickplay Images' task",
-                    "docs_anchor": "scheduled-trickplay",
-                    "tooltip": "Without the Bridge plugin and without this task, Jellyfin never sees this app's previews",
+                    **shared,
+                    "tooltip": "Without the Bridge plugin and without this task, some previews never appear",
                     "explanation": (
                         sched_explanation_common + "<p>The Bridge plugin is not installed and the daily task has "
-                        "no triggers, so no previews appear in the player.</p>"
-                        "<p>Install the Bridge plugin (previews register right away), or enable this task "
-                        "(previews register up to 24 hours after each new file).</p>"
+                        "no triggers.</p>"
+                        "<p>Install the Bridge plugin (previews register right away), or enable this task.</p>"
                     ),
                     "ok": False,
                     "severity": "critical",
                     "current": "disabled (no triggers)",
                     "recommended": "enabled (no Bridge plugin)",
-                    # Mode B + no triggers: the fix is to re-enable.
                     "fix_action": "enable",
                     "actions": {
                         "enable": {
@@ -2488,15 +2112,12 @@ class JellyfinServer(EmbyApiClient):
                                 "kind": "button",
                                 "phrase": "",
                                 "body": (
-                                    "Restores the daily 3 AM trigger. Without this task and without the "
-                                    "Bridge plugin, Jellyfin never finds this app's previews and none appear "
-                                    "in the player."
+                                    "Restores the daily 3 AM trigger, which picks up every preview a "
+                                    "library scan leaves out."
                                 ),
                             },
                         },
                     },
-                    "reason": None,
-                    "meta": sched_state,
                 }
         return sched_check
 
@@ -2517,20 +2138,17 @@ class JellyfinServer(EmbyApiClient):
         result: dict[str, Any] = {"steps": [], "ok": True, "error": ""}
 
         def _record(step: str, ok: bool, detail: str = "") -> None:
-            result["steps"].append({"step": step, "ok": ok, "detail": detail})
+            _record_step(result, step, ok, detail)
             if not ok:
                 result["ok"] = False
                 if not result["error"]:
                     result["error"] = detail
 
-        # ALWAYS probe the plugin first so the per-instance cache is
-        # warm before apply_recommended_settings reads it. Without
-        # this, a fresh JellyfinServer instance (every HTTP request
-        # spawns one) sees cache=None and defaults to Mode B
-        # recommendations — which is WRONG for a plugin-installed
-        # setup. Probing here costs ~200ms and unblocks the correct
-        # Mode A settings flips below.
         plugin_state = self.check_plugin_installed()
+        if plugin_state.get("unknown"):
+            # Installing and the recommended settings both depend on the answer.
+            _record("check_plugin", False, f"Jellyfin didn't answer: {plugin_state.get('error')}")
+            return result
 
         if install_plugin:
             if plugin_state.get("installed"):
@@ -2539,7 +2157,7 @@ class JellyfinServer(EmbyApiClient):
                 try:
                     install_outcome = self.install_plugin()
                 except Exception as exc:
-                    _record("install_plugin", False, str(exc))
+                    _record("install_plugin", False, redact_secrets(str(exc)))
                     return result
                 if install_outcome.get("ok"):
                     _record(
@@ -2559,12 +2177,15 @@ class JellyfinServer(EmbyApiClient):
         if "_global" in settings_outcome:
             _record("apply_recommended_settings", False, settings_outcome["_global"])
         else:
-            errors = [k for k, v in settings_outcome.items() if not str(v).startswith("ok")]
-            if errors:
+            failed = {k: str(v) for k, v in settings_outcome.items() if not str(v).startswith("ok")}
+            if failed:
+                key, outcome = next(iter(failed.items()))
+                flag = key.rsplit(":", 1)[-1]
+                count = "1 change" if len(failed) == 1 else f"{len(failed)} changes"
                 _record(
                     "apply_recommended_settings",
                     False,
-                    f"{len(errors)} issue(s): {errors[0]}",
+                    f"Couldn't make {count} to library settings. {flag}: {outcome.removeprefix('error: ')}",
                 )
             else:
                 _record(
@@ -2604,38 +2225,6 @@ class JellyfinServer(EmbyApiClient):
             ("SaveTrickplayWithMedia", not self._off_media()),
         )
 
-    def get_vendor_extraction_status(self) -> dict[str, int]:
-        """Report per-library vendor-extraction state without writing.
-
-        A library counts as ``stopped`` only when EVERY flag in
-        :meth:`_vendor_extraction_flags` matches its recommended value;
-        if any one is wrong it counts as ``extracting`` (the bulk apply
-        would still touch this library).
-        """
-        try:
-            folders = self._video_library_folders()
-        except Exception as exc:
-            logger.debug("Jellyfin preview-generation status probe failed for {!r}: {}", self.name, exc)
-            return {"extracting_count": 0, "stopped_count": 0, "skipped_count": 0, "total": 0}
-
-        extracting = stopped = 0
-        for _lib_id, raw in folders:
-            options = raw.get("LibraryOptions") or {}
-            all_recommended = all(
-                bool(options.get(flag, False)) == want for flag, want in self._vendor_extraction_flags()
-            )
-            if all_recommended:
-                stopped += 1
-            else:
-                extracting += 1
-
-        return {
-            "extracting_count": extracting,
-            "stopped_count": stopped,
-            "skipped_count": 0,  # Jellyfin's per-library API never refuses, no skips
-            "total": extracting + stopped,
-        }
-
     def set_vendor_extraction(
         self,
         *,
@@ -2648,9 +2237,7 @@ class JellyfinServer(EmbyApiClient):
         Server modal. When the user lets THIS app handle preview
         generation, Jellyfin's own scan-time extraction is wasted CPU.
 
-        Three flags + one scheduled task all need handling — Jellyfin's
-        trickplay subsystem is gated by several knobs and missing any
-        one re-introduces the spike:
+        Jellyfin's trickplay is gated by several settings:
 
         1. ``EnableTrickplayImageExtraction`` — KEEP True. This is the
            detection / serving gate AND a destructive prune flag — when
@@ -2660,23 +2247,12 @@ class JellyfinServer(EmbyApiClient):
            ``scan_extraction``. ``TrickplayProvider.FetchInternal``
            early-returns when this is False, skipping per-item scan
            extraction.
-        3. ``SaveTrickplayWithMedia`` — set True when ``scan_extraction``
-           is False. Without this Jellyfin looks for trickplay under
-           ``<config>/data/trickplay/<id[..2]>/<id>/...`` (where we never
-           write); with it, Jellyfin looks under
-           ``<media_dir>/<basename>.trickplay/<width> - <tileW>x<tileH>/``
-           (where ``JellyfinTrickplayAdapter`` does write).
+        3. ``SaveTrickplayWithMedia`` — when ``scan_extraction`` is False,
+           set to match where the adapter writes: True beside the media,
+           False off-media (Jellyfin's data folder).
 
-        The "Refresh Trickplay Images" daily scheduled task is left at
-        its default 3am trigger. Clearing it causes a silent failure: ``RefreshTrickplayDataAsync``
-        is THE import path for our published trickplay, so without the
-        daily run our files sit on disk and Jellyfin's web client gets
-        404 on the trickplay HLS endpoint. With the task running, it
-        imports our files cheaply for covered items (no ffmpeg) and
-        only generates for items we haven't processed yet — a bounded
-        CPU spike that shrinks as the library is covered. The user can
-        still strip the trigger manually via Jellyfin admin if they
-        want a no-ffmpeg-ever guarantee.
+        The daily "Generate Trickplay Images" task is left alone: without
+        the Bridge plugin it is what imports the previews a scan skips.
 
         ``library_ids=None`` means "every library".
         """
@@ -2695,7 +2271,7 @@ class JellyfinServer(EmbyApiClient):
             return ["extraction"]
 
         return self._update_video_library_options(
-            edit, library_ids=set(library_ids) if library_ids else None, key_per_flag=False
+            edit, library_ids=None if library_ids is None else set(library_ids), key_per_flag=False
         )
 
     def parse_webhook(

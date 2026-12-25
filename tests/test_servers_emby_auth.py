@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from unittest.mock import MagicMock, patch
 
+import pytest
 import requests
 
 from media_preview_generator.servers._mediabrowser_auth import mediabrowser_authorization_header
@@ -12,6 +13,7 @@ from media_preview_generator.servers.emby_auth import (
     EmbyAuthResult,
     authenticate_emby_with_password,
 )
+from media_preview_generator.servers.jellyfin_auth import authenticate_jellyfin_with_password
 from tests.conftest import tls_error
 
 
@@ -27,15 +29,11 @@ class TestAuthorizationHeader:
 
     def test_no_token_component_on_handshake_form(self):
         # The unauthenticated handshake form must NOT carry a token.
-        from media_preview_generator.servers._mediabrowser_auth import mediabrowser_authorization_header
-
         header = mediabrowser_authorization_header(device_id="abc123")
         assert "Token=" not in header
 
     def test_token_component_prepended_when_supplied(self):
         # Authenticated form Jellyfin 10.11+/12.0 requires (#282).
-        from media_preview_generator.servers._mediabrowser_auth import mediabrowser_authorization_header
-
         header = mediabrowser_authorization_header(device_id="abc123", token="tok-xyz")
         assert header.startswith('MediaBrowser Token="tok-xyz"')
         assert 'DeviceId="abc123"' in header
@@ -57,7 +55,6 @@ class TestAuthenticateEmbyWithPassword:
                 base_url="http://emby:8096",
                 username="admin",
                 password="hunter2",
-                device_id_override="test-device",
             )
 
         assert isinstance(result, EmbyAuthResult)
@@ -65,6 +62,7 @@ class TestAuthenticateEmbyWithPassword:
         assert result.access_token == "tok-abc"
         assert result.user_id == "user-1"
         assert result.server_id == "srv-xyz"
+        assert result.server_name == "Office Emby"
 
     def test_calls_correct_endpoint_with_correct_body(self):
         with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
@@ -76,15 +74,32 @@ class TestAuthenticateEmbyWithPassword:
                 base_url="http://emby:8096",
                 username="admin",
                 password="pw",
-                device_id_override="d1",
             )
 
             args, kwargs = post.call_args
             assert args[0] == "http://emby:8096/Users/AuthenticateByName"
             assert kwargs["json"] == {"Username": "admin", "Pw": "pw"}
             # Authorization header contains the strict scheme.
-            assert "MediaBrowser " in kwargs["headers"]["Authorization"]
-            assert 'DeviceId="d1"' in kwargs["headers"]["Authorization"]
+            assert kwargs["headers"]["Authorization"].startswith("MediaBrowser ")
+
+    @pytest.mark.parametrize(
+        "sign_in",
+        [authenticate_emby_with_password, authenticate_jellyfin_with_password],
+        ids=["emby", "jellyfin"],
+    )
+    def test_each_sign_in_sends_its_own_device_id(self, sign_in):
+        """Jellyfin drops the tokens it holds for the same user and DeviceId at every sign-in, so with one shared id a
+        second install, or a second entry for the same server, would sign the first one out."""
+        with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
+            post.return_value = MagicMock(status_code=200)
+            post.return_value.json.return_value = {"AccessToken": "tok", "User": {"Id": "1"}}
+            for _ in range(2):
+                sign_in(base_url="http://server:8096", username="admin", password="pw")
+
+        headers = [call.kwargs["headers"]["Authorization"] for call in post.call_args_list]
+        device_ids = [re.search(r'DeviceId="([^"]+)"', header).group(1) for header in headers]
+        assert len(device_ids) == 2
+        assert device_ids[0] != device_ids[1]
 
     def test_strips_trailing_slash_from_base_url(self):
         with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
@@ -174,12 +189,6 @@ class TestAuthenticateEmbyWithPassword:
         assert "AccessToken" in result.message
 
     def test_invalid_json_treated_as_failure(self):
-        """Non-JSON 200 response → ok=False AND a useful error message.
-
-        Audit fix — original asserted only ok=False. A regression returning
-        ok=False with empty/None message would leave the user staring at a
-        blank UI error. Assert the message is non-empty + mentions parsing.
-        """
         with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
             response = MagicMock(status_code=200)
             response.json.side_effect = ValueError("not json")
@@ -192,7 +201,38 @@ class TestAuthenticateEmbyWithPassword:
             )
 
         assert result.ok is False
-        assert result.message, "ok=False must surface a non-empty user-visible message"
+        assert result.message == "Emby auth response was not valid JSON"
+
+    def test_an_unreachable_server_says_it_couldnt_connect(self):
+        with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
+            post.side_effect = requests.exceptions.ConnectionError("Connection refused")
+
+            result = authenticate_emby_with_password(base_url="http://emby:8096", username="admin", password="pw")
+
+        assert result.ok is False
+        assert result.message.startswith("Couldn't connect to Emby at http://emby:8096: Connection refused. ")
+
+    @pytest.mark.parametrize("body", [["a", "list"], "text", None], ids=["list", "string", "null"])
+    def test_json_that_is_not_an_object_is_reported(self, body):
+        with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
+            post.return_value = MagicMock(status_code=200)
+            post.return_value.json.return_value = body
+
+            result = authenticate_emby_with_password(base_url="http://emby:8096", username="admin", password="pw")
+
+        assert result.ok is False
+        assert result.message == "Emby auth response was not valid JSON"
+
+    def test_sign_in_works_without_a_user_object(self):
+        with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
+            post.return_value = MagicMock(status_code=200)
+            post.return_value.json.return_value = {"AccessToken": "tok", "User": "admin"}
+
+            result = authenticate_emby_with_password(base_url="http://emby:8096", username="admin", password="pw")
+
+        assert result.ok is True
+        assert result.access_token == "tok"
+        assert result.user_id is None
 
     def test_timeout_returns_specific_message(self):
         with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
@@ -237,3 +277,26 @@ class TestAuthenticateEmbyWithPassword:
         )
         assert not result.ok
         assert "username" in result.message.lower()
+
+
+@pytest.mark.parametrize(
+    ("answer", "failure"),
+    [
+        (None, requests.ConnectionError("refused")),
+        (None, requests.Timeout()),
+        (None, requests.TooManyRedirects("http://bob:hunter2@emby:8096/Users")),
+        (MagicMock(status_code=500, text="error at http://bob:hunter2@emby:8096/Users"), None),
+    ],
+    ids=["unreachable", "timeout", "other-request-error", "http-error"],
+)
+def test_a_failed_sign_in_masks_a_password_in_the_server_url(answer, failure):
+    with patch(
+        "media_preview_generator.servers._mediabrowser_auth.requests.post", return_value=answer, side_effect=failure
+    ):
+        result = authenticate_emby_with_password(
+            base_url="http://bob:hunter2@emby:8096", username="admin", password="pw"
+        )
+
+    assert result.ok is False
+    assert "bob:" in result.message
+    assert "hunter2" not in result.message

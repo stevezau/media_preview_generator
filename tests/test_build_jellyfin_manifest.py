@@ -728,6 +728,15 @@ class TestListReleases:
             list_releases("stevezau/../../evil", lambda url: (b"[]", None))
 
 
+class TestTemplateUrl:
+    @pytest.mark.parametrize(
+        "path", ["../../other/repo", "a/../../etc/passwd", "/etc/passwd"], ids=["parent", "nested-parent", "absolute"]
+    )
+    def test_refuses_a_path_outside_the_repository(self, path) -> None:
+        with pytest.raises(ManifestError, match="inside the repository"):
+            builder.template_url("stevezau/media_preview_generator", path, "plugin-v10.11.0.4")
+
+
 class TestMain:
     TAG_TEMPLATE_URL = f"{CONTENTS}?ref=plugin-v10.11.0.4"
 
@@ -840,3 +849,13 @@ class TestMain:
 
         assert not out.exists()
         assert "::error::" in capsys.readouterr().err
+
+    def test_out_dash_prints_only_the_manifest(self, fake_http, tmp_path, monkeypatch, capsys) -> None:
+        monkeypatch.chdir(tmp_path)
+
+        assert main(self._args("-")) == 0
+
+        captured = capsys.readouterr()
+        assert json.loads(captured.out)[0]["versions"]
+        assert "Jellyfin manifest:" in captured.err
+        assert list(tmp_path.iterdir()) == []

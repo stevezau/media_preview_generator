@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from unittest.mock import MagicMock, patch
 
+from media_preview_generator.servers._mediabrowser_auth import mediabrowser_authorization_header
 from media_preview_generator.servers.jellyfin_auth import (
     QuickConnectInitiation,
     authenticate_jellyfin_with_password,
@@ -12,6 +13,14 @@ from media_preview_generator.servers.jellyfin_auth import (
     initiate_quick_connect,
     poll_quick_connect,
 )
+
+
+def _headers(device_id: str) -> dict[str, str]:
+    """What every Quick Connect request sends to name this app and the sign-in's device."""
+    return {
+        "Authorization": mediabrowser_authorization_header(device_id=device_id),
+        "Accept": "application/json",
+    }
 
 
 class TestPasswordAuth:
@@ -29,12 +38,15 @@ class TestPasswordAuth:
                 base_url="http://jellyfin:8096",
                 username="admin",
                 password="hunter2",
-                device_id_override="d1",
+                device_id_override="dev-1",
             )
 
         assert result.ok is True
         assert result.access_token == "tok-jf"
         assert result.user_id == "user-jf"
+        assert result.server_name == "Family Jellyfin"
+        assert post.call_args.kwargs["json"] == {"Username": "admin", "Pw": "hunter2"}
+        assert 'DeviceId="dev-1"' in post.call_args.kwargs["headers"]["Authorization"]
 
     def test_uses_authenticatebyname_endpoint(self):
         with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
@@ -94,13 +106,19 @@ class TestPasswordAuth:
 
 class TestInitiateQuickConnect:
     def test_success_returns_code_and_secret(self):
-        with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
+        with patch("media_preview_generator.servers.jellyfin_auth.requests.post") as post:
             response = MagicMock(status_code=200)
             response.json.return_value = {"Code": "ABC123", "Secret": "abc-secret"}
             post.return_value = response
 
-            initiation, message = initiate_quick_connect(base_url="http://jellyfin:8096")
+            initiation, message = initiate_quick_connect(base_url="http://jellyfin:8096/", device_id_override="dev-1")
 
+        post.assert_called_once_with(
+            "http://jellyfin:8096/QuickConnect/Initiate",
+            headers=_headers("dev-1"),
+            timeout=30,
+            verify=True,
+        )
         assert isinstance(initiation, QuickConnectInitiation)
         assert initiation.code == "ABC123"
         assert initiation.secret == "abc-secret"
@@ -120,7 +138,7 @@ class TestInitiateQuickConnect:
         assert post.call_args.kwargs["verify"] is True
 
     def test_401_explains_quick_connect_disabled(self):
-        with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
+        with patch("media_preview_generator.servers.jellyfin_auth.requests.post") as post:
             post.return_value = MagicMock(status_code=401, text="forbidden")
 
             initiation, message = initiate_quick_connect(base_url="http://jellyfin:8096")
@@ -134,7 +152,7 @@ class TestInitiateQuickConnect:
         assert "url" in message.lower()
 
     def test_response_missing_fields(self):
-        with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
+        with patch("media_preview_generator.servers.jellyfin_auth.requests.post") as post:
             response = MagicMock(status_code=200)
             response.json.return_value = {"Code": "ABC"}  # no Secret
             post.return_value = response
@@ -142,6 +160,7 @@ class TestInitiateQuickConnect:
             initiation, message = initiate_quick_connect(base_url="http://jellyfin:8096")
 
         assert initiation is None
+        assert message == "Quick Connect response missing Code or Secret"
 
 
 class TestPollQuickConnect:
@@ -168,8 +187,16 @@ class TestPollQuickConnect:
             authenticated, _ = poll_quick_connect(
                 base_url="http://jellyfin:8096",
                 secret="abc",
+                device_id_override="dev-1",
             )
 
+        get.assert_called_once_with(
+            "http://jellyfin:8096/QuickConnect/Connect",
+            params={"secret": "abc"},
+            headers=_headers("dev-1"),
+            timeout=30,
+            verify=True,
+        )
         assert authenticated is True
 
     def test_404_handled(self):
@@ -187,7 +214,7 @@ class TestPollQuickConnect:
 
 class TestExchangeQuickConnect:
     def test_success(self):
-        with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
+        with patch("media_preview_generator.servers.jellyfin_auth.requests.post") as post:
             response = MagicMock(status_code=200)
             response.json.return_value = {
                 "AccessToken": "qc-token",
@@ -199,13 +226,21 @@ class TestExchangeQuickConnect:
             result = exchange_quick_connect(
                 base_url="http://jellyfin:8096",
                 secret="abc",
+                device_id_override="dev-1",
             )
 
+        post.assert_called_once_with(
+            "http://jellyfin:8096/Users/AuthenticateWithQuickConnect",
+            json={"Secret": "abc"},
+            headers={**_headers("dev-1"), "Content-Type": "application/json"},
+            timeout=30,
+            verify=True,
+        )
         assert result.ok is True
         assert result.access_token == "qc-token"
 
     def test_401_explains_not_yet_approved(self):
-        with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
+        with patch("media_preview_generator.servers.jellyfin_auth.requests.post") as post:
             post.return_value = MagicMock(status_code=401, text="not approved")
 
             result = exchange_quick_connect(
@@ -216,19 +251,6 @@ class TestExchangeQuickConnect:
         assert not result.ok
         assert "approved" in result.message.lower()
 
-    def test_uses_authenticatewithquickconnect_endpoint(self):
-        with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
-            response = MagicMock(status_code=200)
-            response.json.return_value = {"AccessToken": "tok", "User": {"Id": "1"}}
-            post.return_value = response
-
-            exchange_quick_connect(
-                base_url="http://jellyfin:8096",
-                secret="abc",
-            )
-
-            assert post.call_args.args[0] == "http://jellyfin:8096/Users/AuthenticateWithQuickConnect"
-
     def test_missing_secret(self):
         """Missing secret → no HTTP call AND ok=False with useful message.
 
@@ -237,7 +259,7 @@ class TestExchangeQuickConnect:
         Mirror the ``test_missing_url_short_circuits`` pattern in this file:
         patch ``requests.post`` and assert it was NOT called.
         """
-        with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
+        with patch("media_preview_generator.servers.jellyfin_auth.requests.post") as post:
             result = exchange_quick_connect(base_url="http://jellyfin:8096", secret="")
 
         assert not result.ok

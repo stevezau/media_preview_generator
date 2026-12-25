@@ -26,6 +26,8 @@ _BUTLER_START_PREF = "ButlerStartHour"
 _BUTLER_END_PREF = "ButlerEndHour"
 _SCHEDULED = "scheduled"
 _ASAP = "asap"
+# The Plex library section types that hold films or episodes: the ones with per-library video settings.
+MOVIE_TV_SECTION_TYPES = ("movie", "show")
 HOLD_PREVIEWS_CHECK_ID = "plex_scheduled_jobs_hold_previews"
 SET_JOBS_ACTION = "set_plex_jobs_for_previews"
 
@@ -37,7 +39,8 @@ class PlexJob:
     key: str
     label: str
     server_pref: str
-    library_pref: str | None
+    # Empty for a job Plex has no per-library switch for.
+    library_pref: str = ""
 
 
 PLEX_JOBS: tuple[PlexJob, ...] = (
@@ -45,8 +48,10 @@ PLEX_JOBS: tuple[PlexJob, ...] = (
     PlexJob("credits", "Credits markers", "GenerateCreditsMarkerBehavior", "enableCreditsMarkerGeneration"),
     PlexJob("loudness", "Loudness analysis", "LoudnessAnalysisBehavior", "enableLoudnessAnalysis"),
     PlexJob("voice", "Voice activity detection", "GenerateVADBehavior", "enableVoiceActivityGeneration"),
-    PlexJob("chapter_thumbs", "Chapter thumbnails", "GenerateChapterThumbBehavior", None),
+    PlexJob("chapter_thumbs", "Chapter thumbnails", "GenerateChapterThumbBehavior"),
 )
+# The one place Plex's job setting ids are spelled; look a job up here rather than repeating them.
+PLEX_JOBS_BY_KEY: dict[str, PlexJob] = {job.key: job for job in PLEX_JOBS}
 
 
 @dataclass(frozen=True)
@@ -66,6 +71,11 @@ class PlexJobSettings:
 
 _cache: dict[str, tuple[float, PlexJobSettings]] = {}
 _cache_lock = threading.Lock()
+
+
+def prefs_by_id(entries: list[Any]) -> dict[str, Any]:
+    """The entries of ``GET /:/prefs`` as ``{pref id: value}``."""
+    return {str(entry.get("id") or ""): entry.get("value") for entry in entries if isinstance(entry, dict)}
 
 
 def _hour(value: Any) -> int | None:
@@ -104,7 +114,7 @@ def read_library_prefs(server: PlexServer, sections: list[Any] | None = None) ->
         if section_type == PHOTO_LIBRARY_KIND:
             libraries[str(section.key)] = None
             continue
-        if section_type not in ("movie", "show"):
+        if section_type not in MOVIE_TV_SECTION_TYPES:
             continue
         switches: dict[str, bool] = {}
         for setting in retry_plex_call(section.settings, max_retries=0):
@@ -134,7 +144,7 @@ def plex_library_state(
     selected_ids = {lib.id for lib in selected}
     has_other = any(
         (music_counts and section_type == "artist")
-        or (section_type in ("movie", "show") and str(section.key) not in selected_ids)
+        or (section_type in MOVIE_TV_SECTION_TYPES and str(section.key) not in selected_ids)
         for section in sections
         for section_type in [str(getattr(section, "type", "") or "")]
     )
@@ -161,8 +171,7 @@ def read_settings(server: PlexServer, *, fresh: bool = False) -> PlexJobSettings
         if cached is not None:
             return cached
     try:
-        prefs = {str(p.get("id") or ""): p.get("value") for p in server._fetch_prefs() if isinstance(p, dict)}
-        settings = _settings_from_prefs(prefs, read_library_prefs(server))
+        settings = _settings_from_prefs(prefs_by_id(server._fetch_prefs()), read_library_prefs(server))
     except Exception as exc:
         logger.debug("Plex job settings unavailable for {}: {}", server.name, exc)
         return None
@@ -197,7 +206,7 @@ def held_jobs(settings: PlexJobSettings, library_id: str | None) -> list[PlexJob
         job
         for job in PLEX_JOBS
         if settings.server.get(job.server_pref) == _SCHEDULED
-        and (job.library_pref is None or switches.get(job.library_pref, True))
+        and (not job.library_pref or switches.get(job.library_pref, True))
     ]
 
 
@@ -216,12 +225,16 @@ def window_open(settings: PlexJobSettings, now: datetime) -> bool:
 
 
 def chapter_thumbnails_on(config: ServerConfig | None) -> bool:
-    """Chapter thumbnails register only after Plex has analyzed the file, so a held refresh would starve them."""
+    """Whether this app makes chapter thumbnails for the server."""
     return config is not None and config.output.get("chapter_thumbnails") is True
 
 
 def should_hold(server: PlexServer, library_id: str | None, now: datetime | None = None) -> bool:
-    """Whether a re-read of this library's files has to wait for Plex's maintenance window."""
+    """Whether a re-read of this library's files has to wait for Plex's maintenance window.
+
+    Never with chapter thumbnails on: they register only after Plex has analyzed the file, so a held re-read would
+    starve them.
+    """
     if chapter_thumbnails_on(getattr(server, "server_config", None)):
         return False
     settings = read_settings(server)
@@ -335,7 +348,7 @@ def app_jobs(config: ServerConfig) -> set[str]:
         jobs.add("loudness")
     if load_server_voice(config).enabled:
         jobs.add("voice")
-    if config.output.get("chapter_thumbnails") is True:
+    if chapter_thumbnails_on(config):
         jobs.add("chapter_thumbs")
     return jobs
 
@@ -348,9 +361,8 @@ def wanted_prefs(server: PlexServer, config: ServerConfig) -> dict[str, str]:
     """
     if chapter_thumbnails_on(config):
         return {}
-    prefs = {str(p.get("id") or ""): p.get("value") for p in server._fetch_prefs() if isinstance(p, dict)}
     check = readiness_check(
-        prefs,
+        prefs_by_id(server._fetch_prefs()),
         read_library_prefs(server),
         [lib.id for lib in config.libraries if lib.enabled],
         app_jobs(config),
@@ -358,5 +370,4 @@ def wanted_prefs(server: PlexServer, config: ServerConfig) -> dict[str, str]:
     )
     if check is None:
         return {}
-    by_key = {job.key: job for job in PLEX_JOBS}
-    return {by_key[key].server_pref: value for key, value in check["meta"]["jobs"].items()}
+    return {PLEX_JOBS_BY_KEY[key].server_pref: value for key, value in check["meta"]["jobs"].items()}
