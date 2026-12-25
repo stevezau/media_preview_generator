@@ -25,7 +25,7 @@ from ...utils import redact_secrets
 from ..auth import api_token_required
 from ..settings_manager import saved_server
 from . import api
-from ._helpers import SERVER_CLIENT_FAILED, param_to_bool, resolve_plex_credentials
+from ._helpers import SERVER_CLIENT_FAILED
 
 _SPORTS_AGENT_PATTERNS = ("sportarr", "sportscanner")
 
@@ -267,8 +267,6 @@ def get_libraries():
     Modes:
       * ``?server_id=<id>`` — list libraries from that configured server
         (Plex / Emby / Jellyfin). Each row is tagged with its server identity.
-      * ``?url=&token=`` — hit Plex directly with credentials that haven't
-        been saved (Plex only). The saved token is only used for the saved URL.
       * (no params) — list libraries across every enabled configured server,
         tagged with ``server_id`` / ``server_name`` / ``server_type``. A server
         that can't be listed is reported in ``errors``.
@@ -280,20 +278,4 @@ def get_libraries():
             return jsonify({"error": err, "libraries": []}), status
         return jsonify({"libraries": libs})
 
-    plex_url = request.args.get("url")
-    plex_token = request.args.get("token")
-    if not plex_url and not plex_token:
-        return _all_libraries_response()
-
-    from ..settings_manager import get_settings_manager
-
-    settings = get_settings_manager()
-    verify_ssl = param_to_bool(request.args.get("verify_ssl"), settings.plex_verify_ssl)
-    plex_url, plex_token = resolve_plex_credentials(plex_url, plex_token, settings)
-    if not plex_url or not plex_token:
-        return jsonify({"error": "Enter the Plex URL and token.", "libraries": []}), 400
-
-    libraries, err, status = plex_libraries_or_error(plex_url, plex_token, verify_ssl=verify_ssl)
-    if err:
-        return jsonify({"error": err, "libraries": []}), status
-    return jsonify({"libraries": libraries})
+    return _all_libraries_response()

@@ -177,7 +177,7 @@ class TestPlexTokenOnlyGoesToStoredUrl:
     def test_libraries_endpoint_refuses_stored_token_for_other_url(self, make_client):
         client = make_client(self.STORED)
         with patch("requests.get") as get:
-            resp = client.get("/api/plex/libraries?url=http://attacker.example:32400", headers=AUTH)
+            resp = client.post("/api/plex/libraries", headers=AUTH, json={"url": "http://attacker.example:32400"})
         assert resp.status_code == 400
         get.assert_not_called()
 
@@ -195,13 +195,12 @@ class TestPlexTokenOnlyGoesToStoredUrl:
         assert resp.status_code == 400
         get.assert_not_called()
 
-    def test_api_libraries_does_not_send_stored_token_to_other_url(self, make_client):
+    def test_libraries_endpoint_takes_no_credentials_in_the_address(self, make_client):
         client = make_client(self.STORED)
         with patch("requests.get") as get:
-            client.get("/api/libraries?url=http://attacker.example:32400", headers=AUTH)
-        for call in get.call_args_list:
-            assert "SECRET-STORED" not in json.dumps(call.kwargs.get("headers", {}))
-            assert "attacker.example" not in str(call.args)
+            resp = client.get("/api/plex/libraries?url=http://other:32400&token=mine", headers=AUTH)
+        assert resp.status_code == 405
+        get.assert_not_called()
 
 
 SYSTEM_DIAGNOSTICS = ["/api/system/notifications", "/api/system/timezone", "/api/system/vulkan"]

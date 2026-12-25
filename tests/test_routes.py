@@ -4205,18 +4205,6 @@ class TestLibrariesAPI:
     """Test /api/libraries endpoint."""
 
     @patch("requests.get")
-    def test_typed_url_and_token_are_what_plex_is_asked_with(self, mock_get, client):
-        mock_get.return_value.json.return_value = {
-            "MediaContainer": {"Directory": [{"key": "1", "title": "Movies", "type": "movie"}]}
-        }
-
-        resp = client.get("/api/libraries?url=http://typed:32400&token=typed-token", headers=_api_headers())
-
-        assert [lib["name"] for lib in resp.get_json()["libraries"]] == ["Movies"]
-        assert mock_get.call_args.args[0] == "http://typed:32400/library/sections"
-        assert mock_get.call_args.kwargs["headers"]["X-Plex-Token"] == "typed-token"
-
-    @patch("requests.get")
     def test_the_flat_plex_settings_of_a_removed_server_list_nothing(self, mock_get, client):
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -4530,7 +4518,7 @@ class TestPlexLibrariesAPI:
     """Test /api/plex/libraries endpoint."""
 
     @patch("requests.get")
-    def test_get_plex_libraries(self, mock_get, client):
+    def test_plex_libraries(self, mock_get, client):
         # Mock at the HTTP boundary (requests.get) instead of the in-module
         # _fetch_libraries_via_http helper. Mocking the helper lets a real bug
         # in the helper slip past — the webhook double-prefix regression
@@ -4552,7 +4540,7 @@ class TestPlexLibrariesAPI:
         mock_response.raise_for_status = MagicMock()
         mock_get.return_value = mock_response
 
-        resp = client.get("/api/plex/libraries", headers=_api_headers())
+        resp = client.post("/api/plex/libraries", headers=_api_headers())
         assert resp.status_code == 200
         libs = resp.get_json()["libraries"]
         assert len(libs) == 1
@@ -4563,12 +4551,12 @@ class TestPlexLibrariesAPI:
         assert call.args[0].startswith("http://plex:32400")
         assert call.kwargs["headers"]["X-Plex-Token"] == "test-token"
 
-    def test_get_plex_libraries_no_creds(self, client):
+    def test_plex_libraries_no_creds(self, client):
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
         sm.apply_changes(deletes=["plex_url", "plex_token"])
-        resp = client.get("/api/plex/libraries", headers=_api_headers())
+        resp = client.post("/api/plex/libraries", headers=_api_headers())
         assert resp.status_code == 400
         # Pin reason — bare 400 collides with shape errors / sandbox failures.
         body = resp.get_json()
@@ -4576,7 +4564,7 @@ class TestPlexLibrariesAPI:
         assert body["libraries"] == []
 
     @patch("requests.get")
-    def test_get_plex_libraries_ssl_error_returns_specific_message(self, mock_get, client):
+    def test_plex_libraries_ssl_error_returns_specific_message(self, mock_get, client):
         """``SSLError`` subclasses ``ConnectionError``; it must still name the certificate, as with Plex's
         self-signed one on a direct IP address.
         """
@@ -4590,15 +4578,15 @@ class TestPlexLibrariesAPI:
         # propagates, and the route's SSLError handler converts to 502.
         mock_get.side_effect = tls_error("certificate verify failed", verify_message="self-signed certificate")
 
-        resp = client.get("/api/plex/libraries", headers=_api_headers())
+        resp = client.post("/api/plex/libraries", headers=_api_headers())
         assert resp.status_code == 502
         body = resp.get_json()
         assert "Couldn't verify the SSL certificate: self-signed certificate" in body["error"]
         assert "turn off Verify SSL certificate" in body["error"]
 
     @patch("requests.get")
-    def test_get_plex_libraries_passes_verify_ssl_override(self, mock_get, client):
-        """verify_ssl query param flows through to requests.get."""
+    def test_plex_libraries_passes_verify_ssl_override(self, mock_get, client):
+        """``verify_ssl`` in the body flows through to requests.get."""
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
@@ -4610,7 +4598,7 @@ class TestPlexLibrariesAPI:
         mock_response.raise_for_status = MagicMock()
         mock_get.return_value = mock_response
 
-        resp = client.get("/api/plex/libraries?verify_ssl=false", headers=_api_headers())
+        resp = client.post("/api/plex/libraries", headers=_api_headers(), json={"verify_ssl": False})
         assert resp.status_code == 200
         assert mock_get.call_args.kwargs["verify"] is False
 

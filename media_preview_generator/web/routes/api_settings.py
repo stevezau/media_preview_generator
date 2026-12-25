@@ -119,7 +119,7 @@ def _picked_libraries(raw: object) -> dict[str, dict]:
 
     Args:
         raw: The ``selected_libraries`` of a settings save. Each is an id, or an object with the ``id``, ``name`` and
-            ``type`` that ``GET /api/plex/libraries`` gives. An id alone is saved without a kind, which a Photo library
+            ``type`` that ``POST /api/plex/libraries`` gives. An id alone is saved without a kind, which a Photo library
             needs to be on (``Library.enabled_as``).
     """
     picked: dict[str, dict] = {}

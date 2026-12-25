@@ -1,4 +1,4 @@
-"""What the two Plex library routes, the connection test and the all-servers list answer when a server fails."""
+"""What the Plex library route, the connection test and the all-servers list answer when a server fails."""
 
 from __future__ import annotations
 
@@ -57,26 +57,23 @@ FAILURES = [
 ]
 
 
-def _library_call(client, route: str):
-    if route == "get":
-        return client.get(f"/api/libraries?url={URL}&token=tok", headers=AUTH)
+def _library_call(client):
     return client.post("/api/plex/libraries", headers=AUTH, json={"url": URL, "token": "tok"})
 
 
-@pytest.mark.parametrize("route", ["get", "post"])
 class TestPlexLibraryFailures:
     @pytest.mark.parametrize(("error", "status", "words"), FAILURES)
-    def test_request_failure_gets_its_own_status_and_words(self, client, route, error, status, words):
+    def test_request_failure_gets_its_own_status_and_words(self, client, error, status, words):
         with patch("requests.get", side_effect=error):
-            resp = _library_call(client, route)
+            resp = _library_call(client)
 
         assert resp.status_code == status
         assert words.lower() in resp.get_json()["error"].lower()
 
     @pytest.mark.parametrize("response", [_web_page(), _json(b"[1]"), _json(b'{"MediaContainer": 5}')])
-    def test_answer_that_is_not_plex_says_so(self, client, route, response):
+    def test_answer_that_is_not_plex_says_so(self, client, response):
         with patch("requests.get", return_value=response):
-            resp = _library_call(client, route)
+            resp = _library_call(client)
 
         assert resp.status_code == 502
         assert "may not be pointing at a Plex server" in resp.get_json()["error"]
@@ -106,7 +103,7 @@ class TestUrlWithoutToken:
         settings.set("plex_token", "saved-token")
 
         with patch("requests.get") as get, patch("media_preview_generator.plex_client.plex_server") as connect:
-            resp = client.get(f"/api/libraries?url={URL}", headers=AUTH)
+            resp = client.post("/api/plex/libraries", headers=AUTH, json={"url": URL})
 
         assert resp.status_code == 400
         assert resp.get_json()["error"] == "Enter the Plex URL and token."

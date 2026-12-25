@@ -1303,7 +1303,7 @@ configured). A bad value returns `400` with `error` and saves nothing. The accep
 - Zero workers make jobs wait until a worker is enabled. Saving worker counts never clears Pause all or the pause
   schedule.
 - `selected_libraries` turns previews on for the libraries it lists on the first Plex server and off for its others. List
-  each by its id, or as an object with the `id`, `name` and `type` that `GET /api/plex/libraries` returns. A Photo
+  each by its id, or as an object with the `id`, `name` and `type` that `POST /api/plex/libraries` returns. A Photo
   library that isn't saved yet needs its `type`: listed by id alone, it stays off.
 - `markers` (the Intro & Credits block) may be partial. Posted keys merge over the stored block: `detect` key by key,
   `sources` by `id` (a list naming every source sets their order, a shorter one updates those sources where they are, and
@@ -1316,7 +1316,7 @@ configured). A bad value returns `400` with `error` and saves nothing. The accep
 | POST | `/api/plex/auth/pin` | Create a Plex sign-in PIN. Returns `{"id": 12345, "code": "ABCD1234", "auth_url": "https://app.plex.tv/auth#?clientID=...&code=ABCD1234"}`. |
 | POST | `/api/plex/auth/pin/{id}` | Whether the PIN was approved: `{"authenticated": true, "auth_token": "..."}` or `{"authenticated": false, "auth_token": null}`. Until setup is finished, an approved token is also saved. |
 | GET | `/api/plex/servers` | The user's Plex servers (below). |
-| GET, POST | `/api/plex/libraries` | Libraries from a Plex server (below). |
+| POST | `/api/plex/libraries` | Libraries from a Plex server (below). |
 | POST | `/api/plex/test` | Test a Plex connection. Body `{"url": "...", "token": "..."}`. Returns `{"success": true, "server_name": "...", "error": null}` or `{"success": false, "error": "..."}`. |
 
 `GET /api/plex/servers`:
@@ -1339,9 +1339,19 @@ configured). A bad value returns `400` with `error` and saves nothing. The accep
 }
 ```
 
-`/api/plex/libraries` takes optional `url`, `token` and `verify_ssl`, which default to the saved Plex values. Send a
-token with `POST`, in a JSON body, so it stays out of URLs and access logs. `GET` takes the same three as query
-parameters. `400` when no URL or token is available.
+`/api/plex/libraries` takes a JSON body with optional `url`, `token` and `verify_ssl`, which default to the saved Plex
+values. The saved token is used only for the saved URL, so another URL needs its own `token`. `400` when no URL or
+token is available.
+
+```json
+{
+  "url": "http://plex:32400",
+  "token": "your-plex-token",
+  "verify_ssl": true
+}
+```
+
+Response:
 
 ```json
 {
@@ -1697,7 +1707,7 @@ start and stop times.
 | GET | `/api/health` | No | Health check. |
 | GET | `/api/system/status` | Yes | `gpus`, `gpu_check_unfinished` (why the GPUs aren't known yet, empty otherwise), `gpu_check_error` (why the last check failed, empty otherwise), `running_job` and `pending_jobs`. |
 | GET | `/api/system/config` | Yes | Current configuration. |
-| GET | `/api/libraries` | Yes | Libraries across every enabled server, each tagged with `server_id`, `server_name` and `server_type`. `type` is `movie`, `show`, `photo` or empty; `display_type` names the library's kind (for example `sports` or `home_videos`). `scan_note` says why a scan finds nothing in an Emby or Jellyfin home video, music video or photo library (empty for every other library). `?server_id=` limits it to one server. `?url=&token=&verify_ssl=` lists a Plex server that isn't saved yet (the saved token is only sent to the saved address). A server that can't be listed is named in `errors` (`server_id`, `server_name`, `error`) beside the other servers' libraries; with `?server_id=` the answer is `502` with `error`. |
+| GET | `/api/libraries` | Yes | Libraries across every enabled server, each tagged with `server_id`, `server_name` and `server_type`. `type` is `movie`, `show`, `photo` or empty; `display_type` names the library's kind (for example `sports` or `home_videos`). `scan_note` says why a scan finds nothing in an Emby or Jellyfin home video, music video or photo library (empty for every other library). `?server_id=` limits it to one server. A server that can't be listed is named in `errors` (`server_id`, `server_name`, `error`) beside the other servers' libraries; with `?server_id=` the answer is `502` with `error`. |
 
 ### Multi-media-server endpoints
 
