@@ -21,7 +21,7 @@ compute_output_paths and publish are wrapped independently).
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
@@ -32,6 +32,7 @@ from media_preview_generator.processing.multi_server import (
     process_canonical_path,
 )
 from media_preview_generator.servers import Library, ServerRegistry, ServerType
+from media_preview_generator.servers.jellyfin import JellyfinServer
 from tests.helpers.generate_images import generate_images_result
 from tests.helpers.multi_server import populate_frames, seed_canonical_file, server_config
 
@@ -105,6 +106,8 @@ def test_one_publisher_unreachable_others_succeed_aggregate_is_published(mock_co
             side_effect=fake_generate_images,
         ),
         patch.object(EmbyBifAdapter, "publish", autospec=True, side_effect=fake_emby_publish),
+        # Jellyfin is the healthy one: it answers when told about its new preview.
+        patch.object(JellyfinServer, "_request", return_value=MagicMock(status_code=204)),
     ):
         result = process_canonical_path(
             canonical_path=str(media_file),
