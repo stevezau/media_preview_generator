@@ -126,7 +126,7 @@ def read_library_prefs(server: PlexServer, sections: list[Any] | None = None) ->
 
 
 def plex_library_state(
-    server: Any, selected: list[Library], library_pref: str, music_counts: bool = True
+    server: Any, selected: list[Library], library_pref: str, music_counts: bool
 ) -> tuple[list[Library], bool | None]:
     """The selected libraries Plex's own job is still on for, and whether Plex has other libraries.
 
@@ -292,7 +292,7 @@ def readiness_check(
     check: dict[str, Any] = {
         "id": HOLD_PREVIEWS_CHECK_ID,
         "label": f"New previews only show in Plex after its maintenance window ({window_text(settings)})",
-        "docs_anchor": "library-settings",
+        "docs_anchor": "maintenance-window",
         "tooltip": "Plex starts jobs set to a scheduled task as soon as the app asks it to show a new preview.",
         "explanation": (
             f"<p>To show a new preview, this app has to ask Plex to re-read the file. Plex starts every job set to "
