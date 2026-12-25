@@ -58,39 +58,26 @@ def reset_webhook_debounce() -> None:
 
     Called by ``/api/__test/reset`` so a session-scoped Flask subprocess
     can be reused across e2e tests without one test's in-flight webhook
-    state contaminating the next. Three pieces of module-level state
-    must go together:
+    state contaminating the next. The module-level state must go together:
 
     * ``_pending_timers`` — ``threading.Timer`` instances scheduled by
       ``_schedule_webhook_job``. If left running, a Timer scheduled by
-      Test A's webhook will fire 60 s later inside Test B's
-      JobManager — producing the *"webhook debounce never fired"*
-      symptom documented in commit ``3179358``.
+      one test's webhook fires later inside the next test's JobManager.
     * ``_pending_batches`` — the payload-aggregation dict keyed by
       debounce source. Even if the Timer is cancelled, a surviving
       batch entry makes the next ``_schedule_webhook_job`` call for
       the same source ATTACH to the orphan batch instead of starting
       a fresh one — and that batch has no live Timer to fire it.
-      Verified via ``/api/webhooks/pending`` probe (2026-05-12): the
-      dict entry survives reset even after the Timer thread is gone.
-    * ``_recent_dispatches`` — the 600 s TTL dedup table. Without
-      clearing, Test B's first webhook for ``/data/foo.mkv`` is seen
-      as a "duplicate of a recent dispatch" from Test A and silently
-      dropped, producing the *"schedules-list assertions saw stale
-      rows"* symptom from the same commit.
+    * ``_recent_dispatches`` and ``_import_file_events`` — the dedup
+      tables. Without clearing, a later test's webhook for the same
+      file is dropped as a duplicate.
 
-    All three live under ``_pending_lock``; cancel + clear atomically.
+    All of it lives under ``_pending_lock``; cancel + clear atomically.
     Caller must already hold ``MPG_TEST_RESET=1`` gate.
     """
     with _pending_lock:
         for timer in _pending_timers.values():
-            try:
-                timer.cancel()
-            except Exception:
-                # Best-effort — a Timer mid-execution (rare; fires after
-                # 60 s default) may raise on cancel. Continue so the
-                # rest of the cleanup still runs.
-                pass
+            timer.cancel()
         _pending_timers.clear()
         _pending_batches.clear()
         _recent_dispatches.clear()
@@ -372,10 +359,7 @@ def _resolve_webhook_server_context(server_id: str | None) -> tuple[str | None, 
     """
     if not server_id:
         return None, None, None
-    try:
-        raw = get_settings_manager().get("media_servers") or []
-    except Exception:
-        return None, None, None
+    raw = get_settings_manager().get("media_servers") or []
     if not isinstance(raw, list):
         return None, None, None
     entry = next((e for e in raw if isinstance(e, dict) and e.get("id") == server_id), None)
@@ -1394,9 +1378,6 @@ def _schedule_webhook_job(
                 batch["file_paths"].add(normalized_path)
                 batch["titles"].append(safe_title)
                 if deleted_paths:
-                    # Defensive: older batches may not have the field if they
-                    # were created by a stale code path concurrently.
-                    batch.setdefault("deleted_paths", set())
                     for old in deleted_paths:
                         if old:
                             batch["deleted_paths"].add(old)
@@ -2009,12 +1990,8 @@ def _resolve_plex_files_from_rating_key(
     Returns ``([], None)`` on any failure (item not found, Plex
     unreachable, no media parts).
     """
-    try:
-        from ..config import derive_legacy_plex_view, load_config
-        from ..plex_client import plex_server, retry_plex_call
-    except ImportError as exc:
-        logger.debug("Webhook: cannot import plex client modules: {}", exc)
-        return [], None
+    from ..config import derive_legacy_plex_view, load_config
+    from ..plex_client import plex_server, retry_plex_call
 
     try:
         # log_validation_errors=False — the warning below is the
@@ -2101,10 +2078,8 @@ def _walk_to_leaf_items(item) -> list:
 
     Movies / Episodes / Tracks are already leaves. Shows yield every
     episode across all seasons; Seasons yield their episodes. Anything
-    else (Album, Artist, etc.) gets best-effort treatment via
-    ``.episodes()`` / ``.tracks()`` if present, otherwise the item
-    itself is returned and the caller's media-walk handles the
-    "no parts" case.
+    else with ``.episodes()`` yields those, otherwise the item itself is
+    returned and the caller's media-walk handles the "no parts" case.
 
     Wrapped in retry_plex_call so transient API hiccups don't drop the
     webhook silently — the lazy ``.episodes()`` call hits the Plex
@@ -2117,10 +2092,6 @@ def _walk_to_leaf_items(item) -> list:
     if item_type in {"movie", "episode", "track", "clip"}:
         return [item]
     try:
-        if item_type == "show":
-            return list(retry_plex_call(item.episodes) or [])
-        if item_type == "season":
-            return list(retry_plex_call(item.episodes) or [])
         if hasattr(item, "episodes"):
             return list(retry_plex_call(item.episodes) or [])
     except Exception as exc:
@@ -2219,12 +2190,7 @@ def _resolve_plex_source_server_id(payload: dict) -> str | None:
     """
     pin_id = (request.args.get("server_id") or "").strip() or None
 
-    raw_servers: list[dict[str, Any]] = []
-    try:
-        raw_servers = get_settings_manager().get("media_servers") or []
-    except Exception as exc:
-        logger.debug("Plex webhook routing: could not read media_servers ({}); falling back to no pin.", exc)
-        return pin_id if pin_id else None
+    raw_servers: list[dict[str, Any]] = get_settings_manager().get("media_servers") or []
 
     if pin_id:
         # Strict pin validation: id must point at an ENABLED PLEX entry.
