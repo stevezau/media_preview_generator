@@ -835,9 +835,14 @@
         document.getElementById('workerGroupAdd').onclick = () => add(false);
         document.getElementById('workerGroupAddCpu').onclick = () => add(true);
         document.getElementById('workerGroupApply').onclick = () => save().catch(() => {});
-        document.getElementById('workerGroupCancel').onclick = async () => { draft = null; dirty = false; editing = null; renderEditor(); await load(true); message('Changes discarded. Latest groups loaded.'); };
+        document.getElementById('workerGroupCancel').onclick = async () => { dropDraft(); renderEditor(); await load(true); message('Changes discarded. Latest groups loaded.'); };
     }
 
+    // The draft and what was noted about its members go together.
+    function dropDraft() {
+        draft = null; dirty = false; editing = null;
+        memberNotes.clear(); cpuOnlyRemoved.clear();
+    }
     function ensureDraft() { if (!draft) draft = clone(snapshot.groups); }
     function focusEditor(id) {
         if (editing !== id) return;
@@ -1163,7 +1168,7 @@
             for (const key of ['start', 'end']) row.querySelector('[data-time="' + key + '"]').onchange = event => { window[key] = event.target.value; changed(); };
             row.querySelector('[data-remove-window]').onclick = () => { group.availability.windows.splice(Number(row.dataset.window), 1); changed(); renderEditor(); };
         });
-        document.getElementById('workerGroupClose').onclick = () => { editing = null; if (!dirty) draft = null; renderSettings(); renderEditor(); document.getElementById(dirty ? 'workerGroupApply' : 'workerGroupAdd').focus(); };
+        document.getElementById('workerGroupClose').onclick = () => { if (dirty) editing = null; else dropDraft(); renderSettings(); renderEditor(); document.getElementById(dirty ? 'workerGroupApply' : 'workerGroupAdd').focus(); };
         document.getElementById('workerGroupDuplicate').onclick = () => { const duplicate = clone(group); duplicate.id = newId('group-'); duplicate.name += ' copy'; duplicate.members.forEach(member => { member.id = newId('m'); }); dirty = true; draft.push(duplicate); edit(duplicate.id); };
         document.getElementById('workerGroupRemove').onclick = () => { draft = draft.filter(item => item.id !== group.id); editing = null; changed(); renderEditor(); };
     }
@@ -1199,7 +1204,7 @@
         let failure = '';
         try {
             snapshot = await request('PUT', '', { groups: draft, revision: snapshot.revision });
-            draft = null; dirty = false; editing = null; renderSettings(); renderEditor(); renderDashboard();
+            dropDraft(); renderSettings(); renderEditor(); renderDashboard();
             message(snapshot.warning || 'Worker groups saved.', !!snapshot.warning);
         } catch (error) {
             const text = error.conflict ? 'Groups changed elsewhere. Discard your draft to load the latest.' : error.message;
