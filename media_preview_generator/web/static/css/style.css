@@ -941,8 +941,8 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
     }
     .navbar-toggler .navbar-toggler-glyph {
         font-size: 1.375rem;
-        /* A block: on a line of its own text the icon's offset adds a fraction of a pixel to the bar. */
-        display: block;
+        /* Flex, so the icon's baseline offset adds no fraction of a pixel to the bar, whatever the font. */
+        display: flex;
         line-height: 1;
     }
     .navbar-toggler:hover,

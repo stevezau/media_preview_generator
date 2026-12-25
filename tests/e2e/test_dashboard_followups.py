@@ -252,13 +252,18 @@ class TestQueuedProgressText:
         expect(line).to_have_text("Waiting to start")
         later = "Queued: waiting to start (2 of 3 jobs starting up)"
 
-        authed_page.evaluate(
-            "message => updateJobProgress('12345678-aaaa-4bbb-8ccc-1234567890ab', { current_item: message })", later
+        # Read in the same task as the event: a queue read the page starts on its own redraws the row from the server's
+        # list, which here still holds the first message.
+        drawn = authed_page.evaluate(
+            """message => {
+                updateJobProgress('12345678-aaaa-4bbb-8ccc-1234567890ab', { current_item: message });
+                const line = document.querySelector('.job-row .queue-phase-line');
+                return [line.title, line.getAttribute('aria-label'), line.textContent.trim()];
+            }""",
+            later,
         )
 
-        expect(line).to_have_attribute("title", later)
-        expect(line).to_have_attribute("aria-label", later)
-        expect(line).to_have_text("Waiting to start")
+        assert drawn == [later, later, "Waiting to start"]
 
     def test_plain_queued_label_stays_when_no_reason_exists(self, authed_page: Page, app_url: str) -> None:
         self._open(authed_page, app_url, "")

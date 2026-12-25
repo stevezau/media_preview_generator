@@ -24,6 +24,8 @@ def _open_picker_via_wizard(page: Page, app_url: str, start: str | None = None) 
     """Drive to wizard step 3 and click the Plex config folder Browse button, with ``start`` typed in the field."""
     drive_wizard_to(page, app_url, 3)
     if start is not None:
+        # The saved folder lands in the field when the step's settings arrive; typing before that is overwritten.
+        expect(page.locator("#step3Next")).to_be_enabled()
         page.locator("#wizardPlexConfigFolder").fill(start)
     watch_modal_shown(page, "folderPickerModal")  # Pick and ✕ are ignored while it opens
     page.locator("#wizardPlexConfigFolderBrowseBtn").click()
