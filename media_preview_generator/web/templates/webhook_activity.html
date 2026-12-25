@@ -283,8 +283,6 @@ function renderHistoryPage() {
         const idx = start + localIdx;
         const tr = document.createElement('tr');
         tr.id = 'history-row-' + idx;
-        const time = new Date(evt.timestamp);
-        const relative = timeAgo(time);
 
         const [sourceName, sourceIcon] = historySourceInfo(evt.source);
         const sourceClass = HISTORY_SOURCES[evt.source] ? evt.source : 'custom';
@@ -308,11 +306,11 @@ function renderHistoryPage() {
         const serverCell = serverName && serverName.toLowerCase() !== sourceName.toLowerCase()
             ? '<span class="pill">' + escapeHtml(serverName) + '</span>' : '';
 
-        // Each file logs a Queued row and then a Triggered row; fading the Queued one stops the pair reading as
-        // a duplicate.
+        // A file in a debounce batch logs a queued row and later a triggered one; fading the first stops the pair
+        // reading as a duplicate.
         tr.className = 'wh-row' + (evt.status === 'queued' ? ' faded' : '');
         tr.innerHTML =
-            '<td class="wh-time" title="' + escapeHtml(time.toLocaleString()) + '">' + escapeHtml(relative) + '</td>' +
+            '<td class="wh-time">' + formatRelativeTime(evt.timestamp) + '</td>' +
             '<td class="wh-src">' + sourceBadge + '</td>' +
             '<td class="wh-srv">' + serverCell + '</td>' +
             '<td class="wh-title-cell">' + titleCell + '</td>' +
@@ -429,17 +427,6 @@ async function clearHistory() {
     } catch (e) {
         showFailure('clear webhook activity', e);
     }
-}
-
-function timeAgo(date) {
-    const seconds = Math.floor((new Date() - date) / 1000);
-    if (seconds < 60) return 'just now';
-    const minutes = Math.floor(seconds / 60);
-    if (minutes < 60) return minutes + 'm ago';
-    const hours = Math.floor(minutes / 60);
-    if (hours < 24) return hours + 'h ago';
-    const days = Math.floor(hours / 24);
-    return days + 'd ago';
 }
 </script>
 {% endblock %}
