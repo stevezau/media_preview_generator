@@ -140,7 +140,7 @@ def test_plex_webhook_test_ping_records_history(mock_schedule, client):
 
     import media_preview_generator.web.webhooks as wh
 
-    assert any(e.get("source") == "plex" and e.get("status") == "test" for e in wh._webhook_history)
+    assert [(e["source"], e["status"], e["server_id"]) for e in wh._webhook_history] == [("plex", "test", "all")]
 
 
 def test_plex_webhook_missing_rating_key_returns_400(client):

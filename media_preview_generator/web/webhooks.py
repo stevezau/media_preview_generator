@@ -244,6 +244,10 @@ def _authenticate_webhook(f):
     return decorated_function
 
 
+# The history's ``server_id`` for a webhook meant for every server. webhook_activity.html labels it.
+_EVERY_SERVER = "all"
+
+
 def _add_history_entry(
     source: str,
     event_type: str,
@@ -261,9 +265,9 @@ def _add_history_entry(
 
     Optional batch metadata (job_id, path_count, files_preview) is included
     for triggered debounced batches so the UI can show which files were in
-    the batch. ``server_id`` / ``server_name`` / ``server_type`` capture the
-    pinned destination for multi-server-aware history (the new ``?server_id=``
-    query param on inbound webhook URLs).
+    the batch. ``server_id`` / ``server_name`` / ``server_type`` name the server
+    the webhook is pinned to or came from; without one it is recorded as meant
+    for every server.
     """
     entry: dict[str, object] = {
         "timestamp": datetime.now(UTC).isoformat(),
@@ -280,8 +284,7 @@ def _add_history_entry(
         from .routes.job_runner import _FILE_NAMES_SHOWN
 
         entry["files_preview"] = files_preview[:_FILE_NAMES_SHOWN]
-    if server_id:
-        entry["server_id"] = server_id
+    entry["server_id"] = server_id or _EVERY_SERVER
     if server_name:
         entry["server_name"] = server_name
     if server_type:
@@ -1635,7 +1638,14 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
             get_job_manager().complete_job(
                 batch["job_id"], error="Couldn't start this webhook job: the webhooks named no file."
             )
-            _add_history_entry(source, "Download", "", "ignored_no_paths", job_id=batch["job_id"])
+            _add_history_entry(
+                source,
+                "Download",
+                "",
+                "ignored_no_paths",
+                job_id=batch["job_id"],
+                **saved_server_labels(batch.get("server_id")),
+            )
             return False
 
         basenames = [os.path.basename(p) for p in webhook_paths]
@@ -1716,7 +1726,14 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
             title_label,
         )
         fail_unstarted_job(batch["job_id"], exc)
-        _add_history_entry(source, "Download", title_label, "error", job_id=batch["job_id"])
+        _add_history_entry(
+            source,
+            "Download",
+            title_label,
+            "error",
+            job_id=batch["job_id"],
+            **saved_server_labels(batch.get("server_id")),
+        )
         return False
 
 

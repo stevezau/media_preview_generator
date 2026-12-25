@@ -448,6 +448,7 @@ def _ignored(
     history_status: str = "ignored",
     http_status: int = 202,
     server_cfg: ServerConfig | None = None,
+    unknown_server_id: str = "",
     advice: str = "",
 ) -> tuple[Response, int]:
     """Log a delivery that queues nothing, put it in the webhook history and answer it.
@@ -459,6 +460,7 @@ def _ignored(
         history_status: The webhook history's status.
         http_status: The answer's status code.
         server_cfg: The server the delivery is from, when known.
+        unknown_server_id: The id a per-server URL names when no such server is configured.
         advice: What the user can do about it; makes the log line a warning.
 
     Returns:
@@ -472,7 +474,11 @@ def _ignored(
         reason,
         f". {advice}" if advice else "",
     )
-    _add_history_entry(kind, event or "Webhook", "", history_status, **_server_labels(server_cfg))
+    labels = _server_labels(server_cfg)
+    if unknown_server_id:
+        # Such a delivery reaches no server, so it must not be listed as meant for every one.
+        labels = {"server_id": unknown_server_id, "server_name": unknown_server_id}
+    _add_history_entry(kind, event or "Webhook", "", history_status, **labels)
     body = {"status": "ignored", "kind": kind, "reason": reason}
     if http_status >= 400:
         body["error"] = reason
@@ -657,7 +663,13 @@ def webhook_per_server(server_id: str):
         return _ignored(kind, "webhooks disabled", event=event, history_status="disabled", server_cfg=server_cfg)
 
     if server_cfg is None:
-        return _ignored(kind, f"server {server_id!r} not configured", event=event, http_status=404)
+        return _ignored(
+            kind,
+            f"server {server_id!r} not configured",
+            event=event,
+            http_status=404,
+            unknown_server_id=server_id,
+        )
     if not server_cfg.enabled:
         # The server exists but the user has switched it off — return 202
         # (accepted-but-ignored) so the webhook source treats it as success

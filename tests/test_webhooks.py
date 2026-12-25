@@ -1445,6 +1445,23 @@ class TestWebhookAuthHeaderPrecedence:
         assert resp.status_code == 401
 
 
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("radarr", {"eventType": "Test"}),
+        ("custom", {"file_path": "/data/movies/Foo.mkv"}),
+        ("server/gone", {"path": "/data/movies/Foo.mkv"}),
+    ],
+    ids=["test-event", "queued", "unknown-server"],
+)
+def test_a_history_entry_says_whether_it_was_meant_for_every_server(client, app, path, body):
+    import media_preview_generator.web.webhooks as wh
+
+    client.post(f"/api/webhooks/{path}", json=body, headers=_auth_headers())
+
+    assert {entry["server_id"] for entry in wh._webhook_history} == {"gone" if path == "server/gone" else "all"}
+
+
 class TestWebhookHistoryDiskRoundTrip:
     """Webhook history survives a restart: ``_add_history_entry`` writes ``$CONFIG_DIR/webhook_history.json`` and
     ``_load_history_from_disk`` reads it back in order, capped at ``_HISTORY_MAX``."""
