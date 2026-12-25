@@ -7,7 +7,6 @@ import json
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.models import MarkerType, Source
 from media_preview_generator.markers.outcomes import ServerStatus
-from media_preview_generator.markers.park_state import restore_context, snapshot_context
 from media_preview_generator.markers.sources.online import LookupResult, Refusal
 from tests.markers.fakes import FakeRegistry
 from tests.markers.pipeline_helpers import _ctx
@@ -41,12 +40,12 @@ def _worked_job(store):
 
 def _parked(ctx) -> dict:
     """What the checkpoint file on disk gives back."""
-    return json.loads(json.dumps(snapshot_context(ctx)))
+    return json.loads(json.dumps(ctx.snapshot()))
 
 
 def test_a_parked_job_keeps_every_count_and_promise(store):
     before, after = _worked_job(store), _job(store)
-    restore_context(after, _parked(before))
+    after.restore(_parked(before))
 
     assert after.decided_by.snapshot() == {"intro": {"chapters": 1}, "credits": {"credits_text": 1}}
     assert after.busy_promised() == {"/m/busy.mkv"}
@@ -59,7 +58,7 @@ def test_a_parked_job_keeps_every_count_and_promise(store):
 
 def test_the_restored_job_goes_on_counting(store):
     after = _job(store)
-    restore_context(after, _parked(_worked_job(store)))
+    after.restore(_parked(_worked_job(store)))
     locked = LookupResult(
         "unavailable", detail="TheIntroDB rejected the API key (HTTP 403)", reason=Refusal.ACCOUNT_LOCKED
     )
@@ -74,7 +73,7 @@ def test_the_restored_job_goes_on_counting(store):
 
 
 def test_the_saved_names_stay_readable_by_a_job_parked_before_an_update(store):
-    assert set(snapshot_context(_worked_job(store))) == {
+    assert set(_worked_job(store).snapshot()) == {
         "decided_by",
         "budget_exhausted",
         "key_refused",
@@ -87,5 +86,5 @@ def test_the_saved_names_stay_readable_by_a_job_parked_before_an_update(store):
 
 def test_a_checkpoint_without_the_counts_restores_to_a_fresh_job(store):
     after = _job(store)
-    restore_context(after, {})
-    assert snapshot_context(after) == snapshot_context(_job(store))
+    after.restore({})
+    assert after.snapshot() == _job(store).snapshot()

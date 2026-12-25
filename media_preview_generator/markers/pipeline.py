@@ -725,6 +725,45 @@ class PipelineContext:
                 skipped[_ONLINE_LABELS[source]] = skipped.get(_ONLINE_LABELS[source], 0) + count
         return [totals_line(outcome, sent, skipped)]
 
+    def snapshot(self) -> dict[str, Any]:
+        """The job's settled counts and promises, kept while it is parked; unfinished files are freshly checked.
+
+        Never holds clients, capability caches, file locks or detectors. The key names are what a job parked before an
+        update saved, so they stay as they are.
+
+        Returns:
+            JSON values for :meth:`restore`.
+        """
+        with self._budget_lock:
+            budget_exhausted = {source.value: count for source, count in self._budget_exhausted.items()}
+            key_refused = {source.value: refusal for source, refusal in self._key_refused.items()}
+        with self._summary_lock:
+            return {
+                "decided_by": self.decided_by.snapshot(),
+                "budget_exhausted": budget_exhausted,
+                "key_refused": key_refused,
+                "sent": dict(self._sent),
+                "missing": self._missing,
+                "busy_promised": sorted(self._busy_promised),
+                "replaced_at_start": dict(self._replaced_at_start),
+            }
+
+    def restore(self, saved: Mapping[str, Any]) -> None:
+        """Seed a fresh context with a parked job's :meth:`snapshot`, before any file is submitted.
+
+        Args:
+            saved: The snapshot; empty restores nothing.
+        """
+        self.decided_by.restore(saved.get("decided_by", {}))
+        with self._budget_lock:
+            self._budget_exhausted = {Source(key): value for key, value in saved.get("budget_exhausted", {}).items()}
+            self._key_refused = {Source(key): tuple(value) for key, value in saved.get("key_refused", {}).items()}
+        with self._summary_lock:
+            self._busy_promised = set(saved.get("busy_promised", []))
+            self._sent = dict(saved.get("sent", {}))
+            self._missing = int(saved.get("missing", 0))
+            self._replaced_at_start = dict(saved.get("replaced_at_start", {}))
+
 
 @dataclass(frozen=True)
 class _Owning:
