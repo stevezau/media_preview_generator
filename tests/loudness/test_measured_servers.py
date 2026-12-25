@@ -114,7 +114,7 @@ def test_migration_concurrent_first_connect(store, fingerprint_column):
             barrier.wait()
             with closing(measured._connect(store)):
                 pass
-        except BaseException as exc:  # noqa: BLE001 - reported below
+        except BaseException as exc:  # reported below
             errors.append(exc)
 
     threads = [threading.Thread(target=open_store) for _ in range(2)]

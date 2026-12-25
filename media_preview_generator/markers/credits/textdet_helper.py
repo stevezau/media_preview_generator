@@ -535,7 +535,7 @@ def _report_cpu_fallback(on_cpu: Callable[[str], None] | None, reason: str | Non
     prefix = CREDITS_KEPT_ON_CPU_PREFIX if kept else CREDITS_ON_CPU_PREFIX
     try:
         on_cpu(f"{prefix}: {reason}")
-    except Exception as exc:  # noqa: BLE001 - see docstring
+    except Exception as exc:  # see docstring
         logger.debug("Couldn't show the text detection CPU fallback on the worker row: {}", exc)
 
 
@@ -1283,7 +1283,7 @@ class TextDetectorPool:
         user attaches without turning on debug logging. Never raises: it is only a log line."""
         try:
             vulkan = getattr(self._vulkan_info(), "device", None)
-        except Exception as exc:  # noqa: BLE001 - see docstring
+        except Exception as exc:  # see docstring
             vulkan = f"unknown ({type(exc).__name__})"
         fields = {
             "device": key,
@@ -1656,7 +1656,7 @@ def _configured_cpu_workers() -> int:
             # finishing their files, and a node's members run their own helpers.
             return configured_cpu_workers_for(settings.worker_groups, "intro_credits")
         return 1 if settings is None else max(0, int(settings.cpu_threads))
-    except Exception as exc:  # noqa: BLE001 - a helper count must never fail a request
+    except Exception as exc:  # a helper count must never fail a request
         logger.debug("Couldn't read the CPU worker count for text detection, so one CPU helper: {}", exc)
         return 1
 
@@ -1685,7 +1685,7 @@ def _vulkan_adapters() -> list[tuple[str, int]] | None:
     """
     try:
         return _ask_vulkan_loader()
-    except Exception as exc:  # noqa: BLE001 - a broken check must never count as a GPU failure
+    except Exception as exc:  # a broken check must never count as a GPU failure
         logger.debug("Couldn't list the Vulkan devices: {}: {}", type(exc).__name__, exc)
         return None
 
@@ -1836,7 +1836,7 @@ def _start_detector(textdet: Any, textrec: Any, args: argparse.Namespace) -> tup
         recognition = textrec.webgpu_session(args.rec_model, found[index], args.threads)
         try:
             scripts = [textrec.script_webgpu_session(path, found[index], args.threads) for path in script_paths]
-        except Exception as exc:  # noqa: BLE001 - optional models: they read on the CPU, the GPU keeps the rest
+        except Exception as exc:  # optional models: they read on the CPU, the GPU keeps the rest
             scripts = [textrec.script_cpu_session(path, args.threads) for path in script_paths]
             script_problems.append(f"the other scripts' models read on the CPU: {type(exc).__name__}: {exc}")
         gpu = engine(detection, recognition, scripts, "webgpu")
@@ -1857,7 +1857,7 @@ def _start_detector(textdet: Any, textrec: Any, args: argparse.Namespace) -> tup
         # credit text here.
         # ONNX Runtime has already printed its own "falling back to CPUExecutionProvider" block to stderr above this.
         return cpu(), ready("cpu", None, f"this GPU has no usable WebGPU adapter: {exc}")
-    except Exception as exc:  # noqa: BLE001 - any EP or driver failure means the CPU, this time
+    except Exception as exc:  # any EP or driver failure means the CPU, this time
         return cpu(), ready("cpu", None, f"the WebGPU session failed: {type(exc).__name__}: {exc}", failed=True)
     if result.use_gpu:
         return gpu, ready("webgpu", asdict(result), "")
@@ -1888,7 +1888,7 @@ def _serve(engine: Any, protocol: BinaryIO, idle_exit_s: float) -> int:
                 _send(protocol, {"id": request["id"], "text": engine.read(planes)})
             else:
                 _send(protocol, {"id": request["id"], "boxes": engine.detect(planes)})
-        except Exception as exc:  # noqa: BLE001 - the parent decides what a failed request means
+        except Exception as exc:  # the parent decides what a failed request means
             _send(protocol, {"id": request["id"], "error": f"{type(exc).__name__}: {exc}"})
 
 

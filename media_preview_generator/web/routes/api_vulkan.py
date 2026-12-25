@@ -58,7 +58,7 @@ def gpus_with_vulkan(gpus: list[dict]) -> list[dict]:
     """
     try:
         checks = get_vulkan_checks(gpus, _diagnose_vulkan_environment)
-    except Exception as exc:  # noqa: BLE001 - the check only adds detail to the GPU list
+    except Exception as exc:  # the check only adds detail to the GPU list
         logger.warning(
             "Couldn't work out why Vulkan is unavailable ({}: {}). The GPU list is shown without that detail; "
             "GPU detection itself isn't affected.",
@@ -332,7 +332,7 @@ def _cpu_preview_workers_configured() -> bool:
             return True
         pool = _get_shared_worker_pool()
         return pool is None or not pool.runs_kind_on_other_gpu(JOB_KIND_PREVIEWS, ())
-    except Exception as exc:  # noqa: BLE001 - a warning that can't read settings must still show
+    except Exception as exc:  # a warning that can't read settings must still show
         logger.debug("Vulkan warning: couldn't read the CPU workers ({}); assuming one makes previews.", exc)
         return True
 
@@ -592,7 +592,7 @@ def _vulkan_check_lines(gpus: list[dict]) -> list[str]:
     """The diagnostic bundle's lines for each GPU's Vulkan check, with the raw facts behind it."""
     try:
         checks = get_vulkan_checks(gpus, _diagnose_vulkan_environment)
-    except Exception as exc:  # noqa: BLE001 - the rest of the bundle is still worth copying
+    except Exception as exc:  # the rest of the bundle is still worth copying
         return [f"  (the check failed: {type(exc).__name__}: {exc})"]
     lines = []
     for gpu, check in zip(gpus, checks, strict=True):

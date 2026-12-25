@@ -526,8 +526,8 @@ class _NotANode(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    do_GET = _answer  # noqa: N815
-    do_POST = _answer  # noqa: N815
+    do_GET = _answer
+    do_POST = _answer
 
     def log_message(self, *args: object) -> None:
         pass

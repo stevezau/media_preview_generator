@@ -95,7 +95,7 @@ def test_missing_stream_is_an_error(db):
         plex_db.write_stream(db, 999, FIELDS, deadline=1e12)
 
 
-def test_a_database_another_program_keeps_locked_is_busy_and_nothing_is_written(db):  # noqa: F811
+def test_a_database_another_program_keeps_locked_is_busy_and_nothing_is_written(db):
     holder = sqlite3.connect(db._path(), isolation_level=None)
     holder.execute("BEGIN IMMEDIATE")
     try:
@@ -107,7 +107,7 @@ def test_a_database_another_program_keeps_locked_is_busy_and_nothing_is_written(
     assert _extra(db, 11) == BEFORE
 
 
-def test_a_url_form_row_stays_in_url_form(db):  # noqa: F811
+def test_a_url_form_row_stays_in_url_form(db):
     url_form = encode_extra_data(json.loads(BEFORE), url_form=True)
     conn = sqlite3.connect(db._path())
     conn.execute("UPDATE media_streams SET extra_data = ? WHERE id = 11", (url_form,))

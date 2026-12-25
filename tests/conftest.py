@@ -61,7 +61,7 @@ def _share_werkzeug_url_builders() -> None:
         return
     builders: dict[tuple, object] = {}
 
-    def shared_compile_builder(self: Rule, append_unknown: bool = True):  # noqa: ANN202 - Werkzeug's private signature
+    def shared_compile_builder(self: Rule, append_unknown: bool = True):  # Werkzeug's private signature
         trace = getattr(self, "_trace", None)
         defaults = self.defaults or {}
         if trace is None or any(is_dynamic and part in defaults for is_dynamic, part in trace):

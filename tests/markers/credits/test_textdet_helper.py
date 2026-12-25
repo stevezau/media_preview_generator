@@ -167,7 +167,7 @@ class Concurrent:
             for _ in range(each):
                 try:
                     self.results.append(call())
-                except BaseException as exc:  # noqa: BLE001 - collected for the assertion
+                except BaseException as exc:  # collected for the assertion
                     self.errors.append(exc)
 
         self.threads = [threading.Thread(target=work, args=(one,)) for one in calls]
@@ -1508,7 +1508,7 @@ class StubTextDet:
             raise self.webgpu_error
         return "gpu-session"
 
-    def TextDetector(self, session, *, backend):  # noqa: N802 - the name textdet exports
+    def TextDetector(self, session, *, backend):  # the name textdet exports
         if backend == "cpu":
             return StubDetector(self.cpu_counts, self.cpu_ms, self.clock, backend="cpu")
         return StubDetector(self.gpu_counts, self.gpu_ms, self.clock, backend="webgpu",
@@ -1570,7 +1570,7 @@ class StubTextRec:
             if fh.read() == b"wrong":
                 raise StubTextDet.ModelError(f"The text recognition model at {path} isn't the expected file")
 
-    def TextReader(self, detector, session, scripts=()):  # noqa: N802 - the name textrec exports
+    def TextReader(self, detector, session, scripts=()):  # the name textrec exports
         self.readers.append(list(scripts))
         return StubReader(detector, differs=self.gpu_reads_differ)
 
@@ -1931,7 +1931,7 @@ def test_a_second_worker_on_one_device_never_acts_on_a_stale_gpu_verdict(envs, m
     def work():
         try:
             results.append(env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0"))
-        except BaseException as exc:  # noqa: BLE001 - collected for the assertion
+        except BaseException as exc:  # collected for the assertion
             errors.append(exc)
 
     first = threading.Thread(target=work)

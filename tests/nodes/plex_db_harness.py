@@ -148,7 +148,7 @@ def _remote(node, server=None) -> tuple[RemoteLoudnessDb, FlaskSession]:
 def _extra(folder: Path, table: str, row_id: int) -> str | None:
     conn = sqlite3.connect(plex_db.plex_db_path(str(folder)))
     try:
-        return conn.execute(f"SELECT extra_data FROM {table} WHERE id = ?", (row_id,)).fetchone()[0]  # noqa: S608
+        return conn.execute(f"SELECT extra_data FROM {table} WHERE id = ?", (row_id,)).fetchone()[0]
     finally:
         conn.close()
 

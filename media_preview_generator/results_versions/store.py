@@ -76,19 +76,19 @@ def connect(
 
 def delete_older(conn: sqlite3.Connection, table: str, version: int) -> None:
     """Drop every row of ``table`` below ``version``, whichever server or key it has."""
-    conn.execute(f"DELETE FROM {table} WHERE results_version < ?", (version,))  # noqa: S608
+    conn.execute(f"DELETE FROM {table} WHERE results_version < ?", (version,))
     conn.commit()
 
 
 def count_older(conn: sqlite3.Connection, table: str, version: int, extra_where: str = "") -> int:
     """How many rows of ``table`` are below ``version``, optionally also matching ``extra_where`` (a constant)."""
     where = f"results_version < ?{f' AND {extra_where}' if extra_where else ''}"
-    row = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}", (version,)).fetchone()  # noqa: S608
+    row = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}", (version,)).fetchone()
     return int(row[0])
 
 
 def delete_keys(conn: sqlite3.Connection, table: str, key_cols: Sequence[str], keys: Iterable[Sequence]) -> None:
     """Drop the rows of ``table`` whose ``key_cols`` equal each of ``keys``; nothing else."""
     where = " AND ".join(f"{col} = ?" for col in key_cols)
-    conn.executemany(f"DELETE FROM {table} WHERE {where}", [tuple(key) for key in keys])  # noqa: S608
+    conn.executemany(f"DELETE FROM {table} WHERE {where}", [tuple(key) for key in keys])
     conn.commit()

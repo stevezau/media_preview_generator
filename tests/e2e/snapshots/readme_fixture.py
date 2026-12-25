@@ -227,7 +227,7 @@ def seed_jobs(config_dir: str | Path) -> dict[str, Any]:
     """
     # Imported lazily so importing this module doesn't drag in the whole
     # web app just to read fixture data.
-    from media_preview_generator.web.jobs import (  # noqa: PLC0415
+    from media_preview_generator.web.jobs import (
         Job,
         JobProgress,
         JobStatus,
@@ -321,7 +321,7 @@ def seed_jobs(config_dir: str | Path) -> dict[str, Any]:
         # Record a per-server publish for the Tears of Steel job (D9 shape,
         # Worker._capture_publishers)
         # so its Files tab shows one pill per server — the Publish screenshot.
-        from media_preview_generator.web.jobs import JobManager  # noqa: PLC0415
+        from media_preview_generator.web.jobs import JobManager
 
         tears = next(row for row in rows if row.library_name == "Tears of Steel (2012)")
         video = "/media/movies/Tears of Steel (2012)/Tears of Steel (2012).mp4"

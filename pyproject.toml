@@ -211,6 +211,7 @@ select = [
     "I",   # isort
     "B",   # flake8-bugbear
     "UP",  # pyupgrade (modernizes typing, f-strings, etc.)
+    "RUF100",  # a noqa that silences nothing: it claims a checked exception where no check runs
 ]
 ignore = [
     "E501",  # line-too-long handled by formatter
@@ -223,6 +224,8 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["B011"]  # assert False is fine in tests
+# A verbatim copy whose UP007 noqa the pinned ruff needs and newer ones call unused.
+"tests/markers/credits/rapidocr_reference.py" = ["RUF100"]
 "media_preview_generator/gpu/__init__.py" = ["F401"]  # public-API re-export
 "media_preview_generator/processing/__init__.py" = ["F401"]  # public-API re-export
 

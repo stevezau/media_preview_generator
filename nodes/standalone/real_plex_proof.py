@@ -51,7 +51,7 @@ def _plex(plex: str, path: str, *, method: str = "GET") -> ET.Element:
     return ET.fromstring(response.content or b"<MediaContainer/>")  # nosec B314 - Plex's own answer
 
 
-def _wait_for(what: str, probe, timeout_s: float = 180.0):  # noqa: ANN001, ANN202 - a small polling helper
+def _wait_for(what: str, probe, timeout_s: float = 180.0):  # a small polling helper
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         try:

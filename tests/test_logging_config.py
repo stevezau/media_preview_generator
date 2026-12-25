@@ -40,9 +40,9 @@ def _reset_logging_state():
     """
     from loguru import logger as _loguru_logger
 
-    snapshot = dict(_loguru_logger._core.handlers)  # noqa: SLF001
+    snapshot = dict(_loguru_logger._core.handlers)
     # setup_logging installs a global patcher; loguru's configure(patcher=None) leaves it in place, so put it back here.
-    patcher = _loguru_logger._core.patcher  # noqa: SLF001
+    patcher = _loguru_logger._core.patcher
     # ...and a handler on the standard library's root logger (stdlib records into loguru).
     stdlib_root_handlers = list(logging.root.handlers)
     logging.root.handlers = [h for h in stdlib_root_handlers if not isinstance(h, _logging_mod._StdlibToLoguru)]
@@ -57,14 +57,14 @@ def _reset_logging_state():
         _logging_mod._managed_handler_ids = []
         _logging_mod._initial_setup_done = False
         _logging_mod._broadcaster = old_broadcaster
-        _loguru_logger._core.patcher = patcher  # noqa: SLF001
+        _loguru_logger._core.patcher = patcher
         # Restore loguru's pre-test handler set so test-scoped StringIO
         # sinks can't outlive the test that created them.
         _loguru_logger.remove()
         for handler in snapshot.values():
             try:
                 _loguru_logger.add(
-                    handler._sink,  # noqa: SLF001
+                    handler._sink,
                     level=handler.levelno,
                 )
             except Exception:
@@ -370,7 +370,7 @@ class TestStdlibLogging:
         assert self._app_log_line(app_log, "fetch failed")["level"] == "ERROR"
 
     def test_a_level_loguru_doesnt_know_keeps_its_number(self, start, stdlib_logger):
-        with patch.dict(logging._levelToName), patch.dict(logging._nameToLevel):  # noqa: SLF001
+        with patch.dict(logging._levelToName), patch.dict(logging._nameToLevel):
             logging.addLevelName(35, "NOTICE")  # a library's own level name
             read = start()
             stdlib_logger("custom").log(35, "a notice")

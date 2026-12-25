@@ -971,7 +971,7 @@ class TestConcurrentWorkers:
                     ctx=ctx,
                     worker_name=name,
                 )
-            except BaseException as exc:  # noqa: BLE001 - reported below
+            except BaseException as exc:  # reported below
                 errors.append(exc)
 
         try:

@@ -91,7 +91,7 @@ class _MediaServerProcessor:
         client = self._make_client(server_config)
         try:
             return client.list_libraries()
-        except Exception as exc:  # noqa: BLE001 — protocol contract is "empty list on failure"
+        except Exception as exc:  # protocol contract is "empty list on failure"
             logger.warning(
                 "Could not list libraries on {} server {!r}: {}. "
                 "It is skipped until this works. "
@@ -247,7 +247,7 @@ class _MediaServerProcessor:
         client = self._make_client(server_config)
         try:
             remote_path = client.resolve_item_to_remote_path(item_id)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "Could not resolve {} item id {!r} on server {!r}: {}",
                 self.vendor_name,

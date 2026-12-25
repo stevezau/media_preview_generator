@@ -166,12 +166,12 @@ def _restore(db_path: str, log: BinaryIO, *, dry_run: bool) -> int:
             if undo_target(conn, record) != record["target"]:
                 changed += 1
                 continue
-            row = conn.execute(f"SELECT extra_data FROM {table} WHERE id = ?", (row_id,)).fetchone()  # noqa: S608
+            row = conn.execute(f"SELECT extra_data FROM {table} WHERE id = ?", (row_id,)).fetchone()
             back = restored(record["before"], record["after"], row[0]) if row is not None else False
             if back is False:
                 changed += 1
                 continue
-            conn.execute(f"UPDATE {table} SET extra_data = ? WHERE id = ?", (back, row_id))  # noqa: S608 - fixed names
+            conn.execute(f"UPDATE {table} SET extra_data = ? WHERE id = ?", (back, row_id))  # fixed names
             restored_count += 1
         conn.execute("ROLLBACK" if dry_run else "COMMIT")
     except (sqlite3.Error, OSError, PublishError) as exc:

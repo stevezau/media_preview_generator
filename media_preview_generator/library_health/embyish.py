@@ -108,7 +108,7 @@ def count_embyish(
             )
         except CheckCancelled:
             raise
-        except Exception as exc:  # noqa: BLE001 - one library failing must not hide the others
+        except Exception as exc:  # one library failing must not hide the others
             logger.warning("Library Health: could not count {} on {}: {}", scope.name, cfg.name, exc)
             libraries.append(scope.uncounted(CellState.ERROR, str(exc)))
             continue
@@ -160,7 +160,7 @@ def _fetch_page(
             response = request("GET", "/Items", params=params, timeout=_LIST_ITEMS_TIMEOUT_S)
             response.raise_for_status()
             return cast(dict[str, Any], response.json())
-        except Exception as exc:  # noqa: BLE001 - any failure is worth another try; the last one is re-raised
+        except Exception as exc:  # any failure is worth another try; the last one is re-raised
             if attempt >= _LIST_ITEMS_MAX_ATTEMPTS:
                 raise
             wait = _LIST_ITEMS_RETRY_BASE_WAIT_S * (2 ** (attempt - 1))

@@ -190,7 +190,7 @@ def check_schema(conn: sqlite3.Connection) -> None:
         PublishError: UNSUPPORTED_SCHEMA.
     """
     for table, required in _REQUIRED_COLUMNS.items():
-        cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}  # noqa: S608 - fixed table names
+        cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}  # fixed table names
         if missing := required - cols:
             raise PublishError(
                 f"Plex database looks different from the tested version (table {table} lacks {sorted(missing)}); "
@@ -401,7 +401,7 @@ def read_streams(
             # The guarded database skips the table check when it passed moments ago; any other runs it every time.
             getattr(db, "check_schema_for_read", check_schema)(conn)
             rows = conn.execute(
-                _STREAM_SELECT + f"WHERE mp.file IN ({marks}) AND mp.deleted_at IS NULL AND mi.deleted_at IS NULL "  # noqa: S608
+                _STREAM_SELECT + f"WHERE mp.file IN ({marks}) AND mp.deleted_at IS NULL AND mi.deleted_at IS NULL "
                 "AND " + NOT_OPTIMIZED_COPY + ' ORDER BY mp.id, ms."index"',
                 plex_paths,
             ).fetchall()

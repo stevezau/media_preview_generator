@@ -25,7 +25,7 @@ def record_failure(features: tuple[Feature, ...], path: str, reason: str) -> Non
         store = default_store()
         for feature in features:
             store.record_failure(feature, path, info.st_size, info.st_mtime_ns, reason)
-    except Exception as exc:  # noqa: BLE001 - bookkeeping must never fail a job
+    except Exception as exc:  # bookkeeping must never fail a job
         logger.debug("Could not record the failure for {}: {}", path, exc)
 
 
@@ -35,7 +35,7 @@ def clear_failure(features: tuple[Feature, ...], path: str) -> None:
         store = default_store()
         for feature in features:
             store.clear_failure(feature, path)
-    except Exception as exc:  # noqa: BLE001 - bookkeeping must never fail a job
+    except Exception as exc:  # bookkeeping must never fail a job
         logger.debug("Could not clear the recorded failure for {}: {}", path, exc)
 
 

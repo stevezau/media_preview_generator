@@ -1654,7 +1654,7 @@ class LocalPlexDb(PlexDatabase):
     @staticmethod
     def _check_schema(conn: sqlite3.Connection) -> None:
         for table, required in _REQUIRED_COLUMNS.items():
-            cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}  # noqa: S608 - fixed table names
+            cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}  # fixed table names
             missing = required - cols
             if missing:
                 raise PublishError(
@@ -1730,7 +1730,7 @@ class LocalPlexDb(PlexDatabase):
                 "JOIN metadata_items md ON md.id = mi.metadata_item_id "
                 "JOIN metadata_items own ON own.id = ? AND own.library_section_id IS md.library_section_id "
                 "AND own.metadata_type IS md.metadata_type "
-                f"WHERE mp.file IN ({marks}) AND mp.deleted_at IS NULL AND mi.deleted_at IS NULL "  # noqa: S608
+                f"WHERE mp.file IN ({marks}) AND mp.deleted_at IS NULL AND mi.deleted_at IS NULL "
                 "AND md.deleted_at IS NULL AND md.id != own.id ORDER BY 1",
                 (rating_key, *files),
             )
@@ -2365,7 +2365,7 @@ class LocalPlexDb(PlexDatabase):
         if plan.replaced_texts:
             placeholders = ",".join("?" * len(plan.replaced_texts))
             conn.execute(
-                f"DELETE FROM taggings WHERE metadata_item_id=? AND +tag_id=? AND text IN ({placeholders})",  # noqa: S608
+                f"DELETE FROM taggings WHERE metadata_item_id=? AND +tag_id=? AND text IN ({placeholders})",
                 (rating_key, tag_id, *plan.replaced_texts),
             )
         conn.executemany(

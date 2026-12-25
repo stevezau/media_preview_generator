@@ -459,7 +459,7 @@ def _serve(argv: list[str] | None) -> int:
     def serve() -> None:
         try:
             server.run()
-        except Exception:  # noqa: BLE001 - the node must still stop its tasks below
+        except Exception:  # the node must still stop its tasks below
             logger.opt(exception=True).error("The node's server stopped with an error")
 
     signal.signal(signal.SIGTERM, on_signal)
