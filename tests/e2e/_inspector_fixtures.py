@@ -863,8 +863,21 @@ RESET_ROUTES: dict[str, tuple[str, dict, int]] = {
 }
 
 
+# Opening the editor or a confirm row glides the page there. On a busy machine a click lands while it still moves: the
+# button leaves between mouse down and mouse up, and Playwright's own retry scrolls glide too. So the page jumps here.
+_NO_GLIDE = """
+(() => {
+    const scroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (options) {
+        return scroll.call(this, Object.assign({}, options, { behavior: 'instant' }));
+    };
+})();
+"""
+
+
 def install(page: Page, api: InspectorApi | None = None) -> InspectorApi:
     """Route every Inspector call on ``page`` to ``api`` (a fresh one with the three boards when None)."""
+    page.add_init_script(_NO_GLIDE)
     if api is None:
         api = InspectorApi()
         for make in (checked_episode, unchecked_film, undecided_film):
