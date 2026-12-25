@@ -226,7 +226,7 @@ def _without_secrets(value: Any, registry: Any) -> Any:
 
 def _library_roots(registry: Any) -> list[str]:
     """Local folders of every library on every enabled server, whatever the library's preview opt-in."""
-    from ...servers.ownership import apply_path_mappings
+    from ...servers.ownership import library_local_folders
 
     roots: list[str] = []
     for cfg in registry.configs():
@@ -235,7 +235,7 @@ def _library_roots(registry: Any) -> list[str]:
         for lib in cfg.libraries:
             for remote in lib.remote_paths:
                 if (remote or "").strip():
-                    roots.extend(r for r in apply_path_mappings(remote, cfg.path_mappings or []) if (r or "").strip())
+                    roots.extend(r for r in library_local_folders(remote, cfg.path_mappings or []) if (r or "").strip())
     return roots
 
 

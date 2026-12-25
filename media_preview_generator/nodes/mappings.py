@@ -80,7 +80,7 @@ def library_roots(servers: list[dict]) -> list[LibraryRoot]:
     Returns:
         One entry per distinct (server, library, folder), in settings order.
     """
-    from ..servers.ownership import apply_path_mappings
+    from ..servers.ownership import library_local_folders
     from ..servers.registry import UnsupportedServerTypeError, server_config_from_dict
 
     out: list[LibraryRoot] = []
@@ -96,7 +96,7 @@ def library_roots(servers: list[dict]) -> list[LibraryRoot]:
             if not lib.enabled:
                 continue
             for remote in lib.remote_paths:
-                for local in apply_path_mappings(remote, cfg.path_mappings):
+                for local in library_local_folders(remote, cfg.path_mappings):
                     root = local.rstrip("/") or "/"
                     key = (cfg.id, lib.id, root)
                     if key in seen:
@@ -472,6 +472,9 @@ def run_test_access(
     for root in roots:
         picked = samples[root]
         sampling = samplings[root]
+        if root not in inside and not picked and not sampling.opened and not sampling.timed_out:
+            if (root.server_id, root.library_id, root.remote) in held:
+                continue
         if not covered(root):
             libraries.append(
                 {
@@ -490,9 +493,6 @@ def run_test_access(
                 }
             )
             continue
-        if root not in inside and not picked and not sampling.opened and not sampling.timed_out:
-            if (root.server_id, root.library_id, root.remote) in held:
-                continue
         rows = []
         for f in picked:
             result = results.get(f["path"]) or {}
