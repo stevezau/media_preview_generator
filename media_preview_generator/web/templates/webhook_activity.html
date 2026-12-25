@@ -30,11 +30,11 @@
                 <input type="search" id="historySearch" placeholder="Search title or file" aria-label="Title or file">
             </div>
             <div class="dropdown">
-                <button type="button" class="wh-fbtn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Filter by source">Source: <b id="historySourceLabel">All</b> <i class="bi bi-chevron-down"></i></button>
+                <button type="button" class="wh-fbtn" data-bs-toggle="dropdown" aria-expanded="false">Source: <b id="historySourceLabel">All</b> <i class="bi bi-chevron-down" aria-hidden="true"></i><span class="visually-hidden">, filter by source</span></button>
                 <div class="dropdown-menu wh-menu" id="historySourceMenu"></div>
             </div>
             <div class="dropdown">
-                <button type="button" class="wh-fbtn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Filter by server">Server: <b id="historyServerLabel">All</b> <i class="bi bi-chevron-down"></i></button>
+                <button type="button" class="wh-fbtn" data-bs-toggle="dropdown" aria-expanded="false">Server: <b id="historyServerLabel">All</b> <i class="bi bi-chevron-down" aria-hidden="true"></i><span class="visually-hidden">, filter by server</span></button>
                 <div class="dropdown-menu wh-menu" id="historyServerMenu"></div>
             </div>
             <button type="reset" class="wh-reset d-none" id="historyReset">Reset filters</button>
