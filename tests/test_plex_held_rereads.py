@@ -155,9 +155,24 @@ def test_flush_sends_no_more_than_the_queue_has_room_for(monkeypatch):
 
 
 def test_flush_sends_nothing_when_the_queue_is_full(monkeypatch):
-    _hold()
+    # More files than the headroom: a negative room used as a slice would still send some of them.
+    for i in range(40):
+        _hold(path=f"/media/{i}.mkv")
     enqueue = _flush_with(monkeypatch, servers={"plex-1": True}, hold_answers={"plex-1": False}, slots=0)
     enqueue.assert_not_called()
+
+
+def test_flush_shares_the_queues_room_between_servers(monkeypatch):
+    for server_id in ("plex-1", "plex-2"):
+        _hold(server_id, "/media/a.mkv")
+        _hold(server_id, "/media/b.mkv")
+    enqueue = _flush_with(
+        monkeypatch,
+        servers={"plex-1": True, "plex-2": True},
+        hold_answers={"plex-1": False, "plex-2": False},
+        slots=35,
+    )
+    assert enqueue.call_count == 3
 
 
 def test_flush_leaves_headroom_in_the_queue(monkeypatch):
