@@ -33,6 +33,7 @@ from ._helpers import (
     expect_modal_shown,
     settle,
     touch_edit_form,
+    wait_until,
     watch_modal_shown,
 )
 from ._mocks import _fulfill_json, mock_servers_refresh_libraries
@@ -183,15 +184,6 @@ class TestPlexTab:
         block = authed_page.locator("#markersStatusBlock")
         expect(block).to_contain_text("it can replace this app's markers; Plex's are kept", timeout=5000)
         expect(block).not_to_contain_text("which are then written again")
-
-    def test_detection_never_renders_off(self, authed_page: Page, app_url: str) -> None:
-        server = _plex_server()
-        details = _plex_ready_details(detection={"intro": "never", "credits": "never"})
-        _mock_server_page(
-            authed_page, server, _status(server, "ready", "Written into this Plex server's database", details)
-        )
-        _open_tab(authed_page, app_url, server)
-        expect(authed_page.locator("#markersStatusBlock .markers-detection")).to_have_text("Off", timeout=5000)
 
     @pytest.mark.parametrize(
         ("detection", "badge"),
@@ -841,6 +833,36 @@ class TestEmbyTab:
         authed_page.locator("#markersInstallPluginBtn").click()
         expect(block).to_contain_text("Emby is restarting", timeout=5000)
         assert captured["installs"] == [{"method": "POST", "url": f"{app_url}/api/servers/emby-1/install-plugin"}]
+
+    @pytest.mark.parametrize("vendor", ["emby", "jellyfin"])
+    @pytest.mark.parametrize("reopened", [False, True], ids=["dialog-left-open", "dialog-reopened"])
+    def test_the_status_is_checked_again_once_after_a_plugin_install(
+        self, authed_page: Page, app_url: str, vendor: str, reopened: bool
+    ) -> None:
+        server = _vendor_server(vendor, f"{vendor}-1")
+        needs_plugin = _status(server, "needs_plugin", "Install the plugin", {"catalog_listed": True})
+        captured = _mock_server_page(authed_page, server, needs_plugin)
+        authed_page.clock.install()
+        _open_tab(authed_page, app_url, server)
+        block = authed_page.locator("#markersStatusBlock")
+        authed_page.locator("#markersInstallPluginBtn").click()
+        expect(block).to_contain_text("is restarting. Checking again in 20 s", timeout=5000)
+        captured["state"]["status"] = _status(server, "ready", "", {"plugin_version": "9.9.0.0"})
+        if reopened:
+            # The new dialog reads the status itself; the old one's timer must not read it too.
+            authed_page.locator("#editServerModal .btn-close").first.click()
+            expect(authed_page.locator("#editServerModal")).to_be_hidden()
+            authed_page.locator(f".edit-server-btn[data-id='{server['id']}']").click()
+            expect(authed_page.locator("#editServerModal")).to_be_visible()
+            wait_until(authed_page, lambda: captured["status_calls"] == 2)
+        calls_before = captured["status_calls"]
+
+        authed_page.clock.run_for(20_500)
+        settle(authed_page)
+
+        expect(block).to_contain_text("9.9.0.0")
+        expect(authed_page.locator("#markersInstallPluginBtn")).to_have_count(0)
+        assert captured["status_calls"] == calls_before + (0 if reopened else 1)
 
     def test_needs_plugin_not_in_the_catalog_links_the_manual_install_guide(
         self, authed_page: Page, app_url: str
