@@ -102,6 +102,10 @@ def normalise_url(raw: object) -> tuple[str | None, str]:
     return urllib.parse.urlunsplit((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path, "", "")), ""
 
 
+# Where a node's key can be read. A Windows or macOS node never writes it to its log: its installer prints it.
+KEY_PLACES = "the node's log (Docker) or node.json (Windows and macOS, where the installer also prints it)"
+
+
 def normalise_key(raw: object, stored: str) -> tuple[str | None, str]:
     """Validate a node key; ``****`` (or leaving it out) keeps the stored one.
 
@@ -116,10 +120,7 @@ def normalise_key(raw: object, stored: str) -> tuple[str | None, str]:
         return None, "The node's key must be text"
     key = stored if raw is None or raw == KEY_MASK else raw.strip()
     if not key:
-        return None, (
-            "Enter the node's key (in the node's log the first time it starts; on Windows, printed by the installer "
-            "and kept in node.json)"
-        )
+        return None, f"Enter the node's key. Find it in {KEY_PLACES}."
     if key != stored and not (len(key) <= KEY_MAX_LEN and sendable_key(key)):
         return None, f"The node's key must be up to {KEY_MAX_LEN} printable ASCII characters with no spaces"
     return key, ""
