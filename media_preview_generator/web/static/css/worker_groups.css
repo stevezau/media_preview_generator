@@ -142,7 +142,7 @@
  .dashboard-layout .worker-job-logs::after { content:""; position:absolute; inset:-10px -6px; }
 }
 
-/* ===== Dense worker table: any enabled group with 5+ workers; the card layout above is untouched otherwise ===== */
+/* ===== Dense worker table: the panel's layout whenever a worker group is enabled ===== */
 .wg-more, .wg-idle-row, .wg-cols { display:none; }
 /* The headings and the rows share one set of columns. */
 #workerGroupDashboard { --wg-cols:76px minmax(0, 1fr) 138px minmax(230px, 330px) 108px 76px; }
