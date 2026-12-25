@@ -82,7 +82,7 @@ class TestCsrfFetchWrapper:
 
 @pytest.mark.e2e
 class TestLoginFormWithCsrf:
-    # Signing in through the form with its token is covered by test_webapp.py's login tests.
+    # Signing in through the form with its token is covered by test_webapp.py's login test.
     def test_an_expired_sign_in_page_says_so(self, page: Page, app_url: str) -> None:
         page.goto(f"{app_url}/login")
         page.context.clear_cookies()  # the session holding the form's token is gone, as after a restart
