@@ -43,6 +43,12 @@ from tests.helpers.pools import join
 LACKS_HEVC = f"GPU processing failed ({GPU_LACKS_FORMAT} this video's format) for /m/hevc.mkv (exit code 1)"
 
 
+def _refuse(tracker, path, refused):
+    """Leave a file as ``_requeue_for_another_gpu`` does: waiting for a GPU none of ``refused`` is."""
+    tracker.file_record(path).gpus_refused = refused
+    tracker.refused_keys[path] = frozenset(refused)
+
+
 @pytest.fixture(autouse=True)
 def _reset():
     with fresh_dispatch_state():
@@ -82,7 +88,7 @@ class TestHandOff:
         assert (tracker.successful, tracker.failed) == (1, 0)
         assert tracker.outcome_counts == {"markers_published": 1, "failed": 0}
         assert tracker.cpu_fallback_files == 0
-        assert tracker.gpus_refused == {}  # dropped once the file finished
+        assert tracker.files == {}  # dropped once the file finished
         assert [r.args[0] for r in rows] == ["/m/hevc.mkv"]
         assert tracker.active_processing == 0
 
@@ -134,7 +140,7 @@ class TestHandOff:
         tracker, _rows = run_dispatch(named_pool("quadro", "cpu"), process, "/m/hevc.mkv")
 
         assert process.runs_of("/m/hevc.mkv") == [QUADRO, None]
-        assert tracker.gpus_refused == {}
+        assert tracker.files == {}
         assert tracker.cpu_fallback_files == 1
 
     @pytest.mark.parametrize("kind", [FALLBACK_IO_ERROR, FALLBACK_STALL], ids=["io-error", "stall"])
@@ -144,7 +150,7 @@ class TestHandOff:
         tracker, _rows = run_dispatch(named_pool("quadro", "intel"), process, "/m/hevc.mkv")
 
         assert process.runs_of("/m/hevc.mkv") == [QUADRO, None]
-        assert tracker.gpus_refused == {}
+        assert tracker.files == {}
 
     @pytest.mark.parametrize(
         "kind", [FALLBACK_HWACCEL, FALLBACK_STOPPED_PART_WAY, FALLBACK_SIGNAL], ids=["driver", "part-way", "signal"]
@@ -165,7 +171,7 @@ class TestHandOff:
         tracker, _rows = run_dispatch(pool, process, "/m/hevc.mkv")
 
         assert process.runs_of("/m/hevc.mkv") == [QUADRO, None]
-        assert tracker.gpus_refused == {}
+        assert tracker.files == {}
 
 
 class TestPreviewsHandOff:
@@ -227,7 +233,7 @@ class TestWaitMessage:
         tracker = JobTracker("j1", queued_items(), dispatch_config(), MagicMock(), kind="intro_credits")
         (item,) = queued_items("/m/Dune Part Two (2024).mkv")
         tracker.item_queue.append(item)
-        tracker.gpus_refused[item.canonical_path] = {f"gpu:{QUADRO}": "Quadro M1200"}
+        _refuse(tracker, item.canonical_path, {f"gpu:{QUADRO}": "Quadro M1200"})
 
         assert dispatcher._node_wait(tracker) == (
             "Waiting for another GPU: Quadro M1200 can't decode Dune Part Two (2024).mkv"
@@ -298,7 +304,7 @@ class TestQueue:
         assert process.runs_of("/m/h264.mkv") == [QUADRO]
         assert all(process.runs_of(path) == [QUADRO, INTEL] for path in hevc)
         assert (tracker.successful, tracker.failed) == (82, 0)
-        assert tracker.gpus_refused == {}
+        assert tracker.files == {}
 
     def test_cancelling_the_job_while_a_file_waits_ends_it(self):
         handed_back = threading.Event()
@@ -483,8 +489,7 @@ class TestFrozenGpu:
         tracker = JobTracker("j1", queued_items(), dispatch_config(), MagicMock(), kind="intro_credits")
         (item,) = queued_items("/m/hevc.mkv")
         tracker.item_queue.append(item)
-        tracker.gpus_refused[item.canonical_path] = {f"gpu:{QUADRO}": "Quadro M1200"}
-        tracker.refused_keys[item.canonical_path] = frozenset({f"gpu:{QUADRO}"})
+        _refuse(tracker, item.canonical_path, {f"gpu:{QUADRO}": "Quadro M1200"})
         return tracker
 
     @pytest.mark.parametrize("frozen", [True, False], ids=["frozen", "running"])
@@ -510,7 +515,7 @@ class TestFrozenGpu:
         dispatcher = JobDispatcher(named_pool("quadro", "intel"))
         self._night_job(dispatcher, frozen)
         tracker = self._waiting_job()
-        tracker.gpu_errors["/m/hevc.mkv"] = {f"gpu:{QUADRO}": CodecNotSupportedError(LACKS_HEVC)}
+        tracker.file_record("/m/hevc.mkv").gpu_errors = {f"gpu:{QUADRO}": CodecNotSupportedError(LACKS_HEVC)}
         dispatcher._trackers["j1"] = tracker
 
         with patch.object(Worker, "assign_task", autospec=True) as assign:
@@ -529,13 +534,13 @@ class TestEnds:
         dispatcher = JobDispatcher(named_pool("quadro", "intel"))
         tracker = JobTracker("j1", queued_items(), dispatch_config(), MagicMock(), kind="intro_credits")
         (item,) = queued_items("/m/hevc.mkv")
-        tracker.gpus_refused[item.canonical_path] = {f"gpu:{QUADRO}": "Quadro M1200"}
-        tracker.gpu_errors[item.canonical_path] = {f"gpu:{QUADRO}": CodecNotSupportedError(LACKS_HEVC)}
+        _refuse(tracker, item.canonical_path, {f"gpu:{QUADRO}": "Quadro M1200"})
+        tracker.file_record(item.canonical_path).gpu_errors = {f"gpu:{QUADRO}": CodecNotSupportedError(LACKS_HEVC)}
 
         with patch("media_preview_generator.jobs.file_results.notify_file_result"):
             dispatcher._record_failed_item(tracker, item, "", "NAS can't see it")
 
-        assert (tracker.gpus_refused, tracker.gpu_errors) == ({}, {})
+        assert tracker.files == {}
 
     def test_the_waiting_count_drops_the_moment_a_gpu_takes_the_file(self):
         pool = named_pool("quadro", "intel")
@@ -557,7 +562,7 @@ class TestEnds:
         tracker.work_started = tracker.generation_started = True
         (item,) = queued_items("/m/hevc.mkv")
         tracker.item_queue.append(item)
-        tracker.gpus_refused[item.canonical_path] = {f"gpu:{QUADRO}": "Quadro M1200"}
+        _refuse(tracker, item.canonical_path, {f"gpu:{QUADRO}": "Quadro M1200"})
         tracker.gpu_waiting = 1
         dispatcher.worker_pool.workers[0].is_busy = True  # the Quadro, so only the Intel can take it
         dispatcher._trackers["j1"] = tracker
@@ -573,8 +578,7 @@ class TestClaimCost:
         waiting = queued_items(*(f"/m/hevc{n}.mkv" for n in range(2000)))
         tracker.item_queue.extend([*waiting, *queued_items("/m/h264.mkv")])
         for item in waiting:  # as _requeue_for_another_gpu leaves them
-            tracker.gpus_refused[item.canonical_path] = {f"gpu:{QUADRO}": "Quadro M1200"}
-            tracker.refused_keys[item.canonical_path] = frozenset({f"gpu:{QUADRO}"})
+            _refuse(tracker, item.canonical_path, {f"gpu:{QUADRO}": "Quadro M1200"})
 
         with (
             patch.object(pool, "runs_kind_on_other_gpu", wraps=pool.runs_kind_on_other_gpu) as check,
@@ -594,7 +598,7 @@ class TestClaimCost:
         tracker = JobTracker("j1", queued_items(), dispatch_config(), MagicMock(), kind="intro_credits")
         for item in queued_items("/m/a.mkv", "/m/b.mkv", "/m/c.mkv"):
             tracker.item_queue.append(item)
-            tracker.gpus_refused[item.canonical_path] = {f"gpu:{QUADRO}": "Quadro M1200"}
+            _refuse(tracker, item.canonical_path, {f"gpu:{QUADRO}": "Quadro M1200"})
 
         assert dispatcher._node_wait(tracker) == "Waiting for another GPU: Quadro M1200 can't decode 3 files"
 
@@ -608,7 +612,7 @@ class TestClaimCost:
         tracker.active_processing = 1
         (dune,) = queued_items("/m/Dune Part Two (2024).mkv")
         tracker.item_queue.extend([dune, *queued_items("/m/h264.mkv")])
-        tracker.gpus_refused[dune.canonical_path] = {f"gpu:{QUADRO}": "Quadro M1200"}
+        _refuse(tracker, dune.canonical_path, {f"gpu:{QUADRO}": "Quadro M1200"})
         dispatcher._trackers["j1"] = tracker
 
         dispatcher._emit_progress_updates()
@@ -625,8 +629,7 @@ class TestClaimCost:
         tracker = JobTracker("j1", queued_items(), dispatch_config(), MagicMock(), kind="intro_credits")
         for item in queued_items("/m/a.mkv", "/m/b.mkv"):
             tracker.item_queue.append(item)
-            tracker.gpus_refused[item.canonical_path] = {f"gpu:{QUADRO}": "Quadro M1200"}
-            tracker.refused_keys[item.canonical_path] = frozenset({f"gpu:{QUADRO}"})
+            _refuse(tracker, item.canonical_path, {f"gpu:{QUADRO}": "Quadro M1200"})
         return dispatcher, tracker
 
     def test_a_gpu_freeing_up_is_seen_on_the_next_pass(self, monkeypatch):
@@ -697,8 +700,7 @@ class TestClaimCost:
         for item in queued_items("/m/busy.mkv", "/m/free.mkv", "/m/h264.mkv"):
             tracker.item_queue.append(item)
         for path, refused in refusals.items():
-            tracker.gpus_refused[path] = refused
-            tracker.refused_keys[path] = frozenset(refused)
+            _refuse(tracker, path, refused)
 
         worker, item = dispatcher._claim_worker(tracker, [])
 
@@ -716,5 +718,5 @@ class TestClaimCost:
             dispatcher._requeue_for_another_gpu(worker, tracker, item)
             tracker.item_queue.popleft()
 
-        assert tracker.refused_keys == {"/m/hevc.mkv": frozenset(tracker.gpus_refused["/m/hevc.mkv"])}
+        assert tracker.refused_keys == {"/m/hevc.mkv": frozenset(tracker.files["/m/hevc.mkv"].gpus_refused)}
         assert len(tracker.refused_keys["/m/hevc.mkv"]) == 2

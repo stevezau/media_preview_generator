@@ -5,7 +5,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loguru import logger
@@ -48,6 +48,39 @@ class StartWait(NamedTuple):
     node_name: str
     failures: int
     retry_at: float
+
+
+@dataclass
+class FileState:
+    """What a job remembers about one unfinished file that a worker gave back (``JobTracker.files``)."""
+
+    # The name of the node behind each drop.
+    node_drops: list[str] = field(default_factory=list)
+    # How many of its never-taken starts counted toward ``MAX_NODE_START_FAILURES``.
+    node_start_failures: int = 0
+    # Each node that failed its start (node id -> its wait), so its retry avoids every node whose wait hasn't run out,
+    # not only the last one. Not checkpointed: a resumed file starts with no waits.
+    start_waits: dict[str, StartWait] = field(default_factory=dict)
+    # The node that last dropped it or failed to start it: its retry goes elsewhere when it can.
+    dropped_on: str | None = None
+    # The nodes (id -> name) that can't see it.
+    excluded_nodes: dict[str, str] = field(default_factory=dict)
+    # The node that dropped it and was handed it again, and one that then dropped it while a worker elsewhere runs its
+    # kind: that drop isn't counted, and it waits for a worker elsewhere from then on (a node that passes its idle
+    # checks but drops files under load would fail every file).
+    sent_back: str | None = None
+    stays_off: str | None = None
+    # The GPUs that couldn't run it (the worker's ``group_resource`` -> GPU name): its retry waits for a worker on
+    # another GPU while one runs its kind. Not checkpointed: a resumed file tries its first GPU again, a few seconds
+    # lost.
+    gpus_refused: dict[str, str] = field(default_factory=dict)
+    # Each of those GPUs' error: one that gets the file back later, after the GPU it waited for went away, reruns it on
+    # its CPU without trying its GPU again.
+    gpu_errors: dict[str, CodecNotSupportedError] = field(default_factory=dict)
+
+
+# What ``JobTracker.file_state`` answers for a file no worker has given back. Shared, so never written to.
+_NO_HISTORY = FileState()
 
 
 def _next_submission_order() -> int:
@@ -134,29 +167,12 @@ class JobTracker:
         # directly. Files are added (``queue_item``) and taken (``take_queued``) under ``_counts_lock``, because
         # ``cancel`` clears it from a web thread under that lock.
         self.item_queue: deque = deque()
-        # Files given back by a remote worker (dispatch loop only, under the dispatcher's ``_trackers_lock``):
-        # the name of the node behind each drop, how many of its never-taken starts counted toward
-        # ``MAX_NODE_START_FAILURES``, the node that last did either (its retry goes elsewhere when it can), and the
-        # nodes (id -> name) that can't see it.
-        self.node_drops: dict[str, list[str]] = {}
-        self.node_start_failures: dict[str, int] = {}
-        # Each node that failed a file's start (path -> node id -> its wait), so the file's retry avoids every node
-        # whose wait hasn't run out, not only the last one. Not checkpointed: a resumed file starts with no waits.
-        self.start_waits: dict[str, dict[str, StartWait]] = {}
-        self.dropped_on: dict[str, str] = {}
-        self.excluded_nodes: dict[str, dict[str, str]] = {}
-        # A dropped file handed back to the node that dropped it (path -> node id), and one that node dropped again
-        # while a worker elsewhere runs its kind: that drop isn't counted, and the file waits for a worker elsewhere
-        # from then on (a node that passes its idle checks but drops files under load would fail every file).
-        self.sent_back: dict[str, str] = {}
-        self.stays_off: dict[str, str] = {}
-        # The GPUs that couldn't run a file (path -> the worker's ``group_resource`` -> GPU name): its retry waits for
-        # a worker on another GPU while one runs its kind (dispatch loop only, under ``_trackers_lock``). Not
-        # checkpointed: a resumed file tries its first GPU again, a few seconds lost.
-        self.gpus_refused: dict[str, dict[str, str]] = {}
-        # Each of those GPUs' error (path -> ``group_resource`` -> error): one that gets the file back later, after the
-        # GPU it waited for went away, reruns it on its CPU without trying its GPU again.
-        self.gpu_errors: dict[str, dict[str, CodecNotSupportedError]] = {}
+        # Path -> what is remembered about a file a worker gave back, until it is recorded. Written under the
+        # dispatcher's ``_trackers_lock``.
+        self.files: dict[str, FileState] = {}
+        # The paths in ``files`` that a node dropped, failed to start or can't see: the dispatch loop asks whether
+        # there are any on every pass, too often to walk ``files``.
+        self.node_limited: set[str] = set()
         # What the queued or running files need from their worker, from the job's routing rules (``jobs.routing``).
         # GPU is the only capability: such a file waits for a GPU worker it can go to while one runs the job's kind,
         # even a busy one, and goes to any worker once none does. Set as the file is queued and dropped when it
@@ -165,8 +181,8 @@ class JobTracker:
         # The ones a ``NEEDS`` rule matched: what's left of ``requirements`` for a worker with nothing else to do
         # (``JobDispatcher._assign_tasks_locked``'s second pass). Kept with ``requirements``.
         self.needed: dict[str, Requirement] = {}
-        # Each file's refused GPUs as one frozenset, kept with ``gpus_refused``: ``JobDispatcher._first_free_file``
-        # sweeps thousands of waiting files by it.
+        # Each file's refused GPUs (``FileState.gpus_refused``) as one frozenset: ``JobDispatcher._first_free_file``
+        # sweeps thousands of waiting files by it, and these are the files that wait for another GPU.
         self.refused_keys: dict[str, frozenset[str]] = {}
         # Per pass of ``JobDispatcher._claim_worker`` (keyed by its ``idle``): when it last found every queued file
         # waiting for a busy GPU, and the queue length and which workers were busy then. The idle pass holds fewer
@@ -267,16 +283,61 @@ class JobTracker:
             self.failed_paths = list(carried_state.get("failed_paths", []))
             self.node_failures = dict(carried_state.get("node_failures", {}))
             # Older snapshots have none of these: their files start with no node tries counted.
-            self.node_drops = {path: list(names) for path, names in carried_state.get("node_drops", {}).items()}
-            self.node_start_failures = dict(carried_state.get("node_start_failures", {}))
-            self.dropped_on = dict(carried_state.get("dropped_on", {}))
-            self.excluded_nodes = {path: dict(nodes) for path, nodes in carried_state.get("excluded_nodes", {}).items()}
+            for path, names in carried_state.get("node_drops", {}).items():
+                self.file_record(path).node_drops = list(names)
+            for path, starts in carried_state.get("node_start_failures", {}).items():
+                self.file_record(path).node_start_failures = starts
+            for path, node_id in carried_state.get("dropped_on", {}).items():
+                self.node_record(path).dropped_on = node_id
+            for path, nodes in carried_state.get("excluded_nodes", {}).items():
+                self.node_record(path).excluded_nodes = dict(nodes)
             self.outcome_counts.update(carried_state.get("outcome_counts", {}))
             self.publishers_aggregate = dict(carried_state.get("publishers_aggregate", {}))
             self.cpu_fallback_files = int(carried_state.get("cpu_fallback_files", 0))
             self.slow_path_files = int(carried_state.get("slow_path_files", 0))
             self.slow_path_interval = int(carried_state.get("slow_path_interval", 0))
             self.total_items = len(items) + self.successful + self.failed
+
+    def file_state(self, path: str) -> FileState:
+        """What is remembered about a file, to read only."""
+        return self.files.get(path, _NO_HISTORY)
+
+    def file_record(self, path: str) -> FileState:
+        """A file's record, to write to. Caller holds the dispatcher's ``_trackers_lock``."""
+        record = self.files.get(path)
+        if record is None:
+            record = self.files[path] = FileState()
+        return record
+
+    def node_record(self, path: str) -> FileState:
+        """:meth:`file_record`, for a file a node dropped, failed to start or can't see."""
+        self.node_limited.add(path)
+        return self.file_record(path)
+
+    def forget_file(self, path: str) -> None:
+        """Drop a finished file's history and routing requirements.
+
+        Left behind, they keep the job on the file-by-file claim path, make queue scans reach past the file and go into
+        every checkpoint. A requeued file keeps them: call this only once the file is recorded. Caller holds the
+        dispatcher's ``_trackers_lock``.
+        """
+        self.files.pop(path, None)
+        self.node_limited.discard(path)
+        self.refused_keys.pop(path, None)
+        self.requirements.pop(path, None)
+        self.needed.pop(path, None)
+
+    def saved_node_history(self) -> dict[str, dict]:
+        """The files' node history in the shape a checkpoint saves it. Caller holds ``_trackers_lock``."""
+        files = self.files.items()
+        return {
+            "node_drops": {path: record.node_drops for path, record in files if record.node_drops},
+            "node_start_failures": {
+                path: record.node_start_failures for path, record in files if record.node_start_failures
+            },
+            "dropped_on": {path: record.dropped_on for path, record in files if record.dropped_on is not None},
+            "excluded_nodes": {path: record.excluded_nodes for path, record in files if record.excluded_nodes},
+        }
 
     @property
     def completed(self) -> int:
@@ -677,41 +738,18 @@ def nodes_off(tracker: JobTracker, path: str) -> set[str]:
 
     A file a GPU couldn't run waits only for another GPU that can take it; a GPU on one of these might never.
     """
-    off = set(tracker.excluded_nodes.get(path) or {})
-    off.update(tracker.start_waits.get(path) or {})
-    if (dropped_on := tracker.dropped_on.get(path)) is not None:
-        off.add(dropped_on)
+    record = tracker.file_state(path)
+    off = set(record.excluded_nodes)
+    off.update(record.start_waits)
+    if record.dropped_on is not None:
+        off.add(record.dropped_on)
     return off
-
-
-def forget_file_limits(tracker: JobTracker, path: str) -> None:
-    """Drop a finished file's refused GPUs, routing requirements and node history.
-
-    Left behind, they keep the job on the file-by-file claim path, make queue scans reach past the file and go into
-    every checkpoint. A requeued file keeps them: call this only once the file is recorded. Caller holds
-    ``_trackers_lock``.
-    """
-    for per_file in (
-        tracker.node_drops,
-        tracker.node_start_failures,
-        tracker.start_waits,
-        tracker.dropped_on,
-        tracker.excluded_nodes,
-        tracker.sent_back,
-        tracker.stays_off,
-    ):
-        per_file.pop(path, None)
-    tracker.gpus_refused.pop(path, None)
-    tracker.gpu_errors.pop(path, None)
-    tracker.refused_keys.pop(path, None)
-    tracker.requirements.pop(path, None)
-    tracker.needed.pop(path, None)
 
 
 def queue_head(queue: deque, extra: int = 0) -> list:
     """Copy the first EXCLUDED_SCAN_LIMIT queued files, and ``extra`` more.
 
-    ``extra`` is the number of files waiting for another GPU (``JobTracker.gpus_refused``), which sit at the queue's
+    ``extra`` is the number of files waiting for another GPU (``JobTracker.refused_keys``), which sit at the queue's
     front, plus for a sweep (``JobDispatcher._first_free_file``) the files that require a GPU
     (``JobTracker.requirements``), which can sit anywhere in it: without it enough of them would hide every file a
     free worker could take.

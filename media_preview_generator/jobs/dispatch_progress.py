@@ -72,9 +72,9 @@ class ProgressMixin(DispatcherState):
             active = [t for t in self._trackers.values() if not t.done_event.is_set()]
         now = time.monotonic()
         for tracker in active:
-            # Only nodes fill excluded_nodes and dropped_on, only GPUs that failed a file fill gpus_refused, and only
+            # Only nodes fill node_limited, only GPUs that failed a file fill refused_keys, and only
             # the routing rules a job's settings switch on fill requirements.
-            if not (tracker.excluded_nodes or tracker.dropped_on or tracker.gpus_refused or tracker.requirements):
+            if not (tracker.node_limited or tracker.refused_keys or tracker.requirements):
                 tracker.node_wait = ""
                 tracker.gpu_waiting = 0
                 tracker.required_gpu_waiting = (0, ())
@@ -94,10 +94,10 @@ class ProgressMixin(DispatcherState):
     def _gpu_waiting(self, tracker: JobTracker) -> int:
         """How many of the job's queued files wait for another GPU; they sit at the queue's head (``appendleft``)."""
         with self._trackers_lock:
-            if not tracker.gpus_refused:
+            if not tracker.refused_keys:
                 return 0
-            head = queue_head(tracker.item_queue, len(tracker.gpus_refused))
-            return sum(map(tracker.gpus_refused.__contains__, map(operator.attrgetter("canonical_path"), head)))
+            head = queue_head(tracker.item_queue, len(tracker.refused_keys))
+            return sum(map(tracker.refused_keys.__contains__, map(operator.attrgetter("canonical_path"), head)))
 
     def _required_gpu_waiting(self, tracker: JobTracker) -> tuple[int, tuple[str, ...]]:
         """How many of the job's queued files require a GPU while a GPU worker runs their kind, and their reasons.
@@ -114,7 +114,7 @@ class ProgressMixin(DispatcherState):
         with self._trackers_lock:
             if not tracker.requirements:
                 return 0, ()
-            required, refused = tracker.requirements, tracker.gpus_refused
+            required, refused = tracker.requirements, tracker.refused_keys
             reasons = [
                 required[path].reason
                 for path in map(
@@ -151,11 +151,10 @@ class ProgressMixin(DispatcherState):
                 return ""
             waits: list[tuple[frozenset[str], str | None]] = []
             gpu_waits: list[tuple[Any, dict[str, str]]] = []
-            for item in queue_head(tracker.item_queue, len(tracker.gpus_refused)):
-                excluded = tracker.excluded_nodes.get(item.canonical_path) or {}
-                dropped_on = tracker.dropped_on.get(item.canonical_path)
-                refused = tracker.gpus_refused.get(item.canonical_path)
-                if refused and not excluded and dropped_on is None and item.canonical_path not in tracker.start_waits:
+            for item in queue_head(tracker.item_queue, len(tracker.refused_keys)):
+                record = tracker.file_state(item.canonical_path)
+                excluded, dropped_on, refused = record.excluded_nodes, record.dropped_on, record.gpus_refused
+                if refused and not excluded and dropped_on is None and not record.start_waits:
                     gpu_waits.append((item, dict(refused)))
                     continue
                 if not excluded and dropped_on is None:

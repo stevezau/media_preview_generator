@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from ..processing.generator import ProcessingResult
-from .job_tracker import JobTracker, forget_file_limits
+from .job_tracker import JobTracker
 from .worker import WorkerPool
 
 if TYPE_CHECKING:
@@ -54,7 +54,7 @@ class DispatcherState:
 
         failed = ProcessingResult.FAILED.value
         with self._trackers_lock:
-            forget_file_limits(tracker, item.canonical_path)
+            tracker.forget_file(item.canonical_path)
         with tracker._counts_lock:
             tracker.outcome_counts[failed] = tracker.outcome_counts.get(failed, 0) + 1
         with failure_scope(tracker.job_id):

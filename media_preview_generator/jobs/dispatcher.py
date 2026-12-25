@@ -19,7 +19,7 @@ from ..web.jobs import PRIORITY_NORMAL
 from .dispatch_checks import CheckMixin
 from .dispatch_claim import ClaimMixin
 from .dispatch_progress import ProgressMixin
-from .job_tracker import JobTracker, forget_file_limits
+from .job_tracker import JobTracker
 from .worker import WorkerPool
 
 if TYPE_CHECKING:
@@ -274,10 +274,7 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
                             "failed": tracker.failed,
                             "failed_paths": tracker.failed_paths,
                             "node_failures": tracker.node_failures,
-                            "node_drops": tracker.node_drops,
-                            "node_start_failures": tracker.node_start_failures,
-                            "dropped_on": tracker.dropped_on,
-                            "excluded_nodes": tracker.excluded_nodes,
+                            **tracker.saved_node_history(),
                             "outcome_counts": tracker.outcome_counts,
                             "publishers_aggregate": tracker.publishers_aggregate,
                             "cpu_fallback_files": tracker.cpu_fallback_files,
@@ -464,7 +461,7 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
                     tracker.record_completion(success, worker.display_name, title, canonical_path=canonical_path)
                     with self._trackers_lock:
                         tracker.active_processing = max(0, tracker.active_processing - 1)
-                        forget_file_limits(tracker, canonical_path)
+                        tracker.forget_file(canonical_path)
             else:
                 # No tracker for this item — just log
                 success = worker.last_task_succeeded()

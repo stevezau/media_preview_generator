@@ -85,12 +85,11 @@ class ClaimMixin(DispatcherState):
             item: The :class:`ProcessableItem`.
         """
         with self._trackers_lock:
-            tracker.gpus_refused.setdefault(item.canonical_path, {})[worker.group_resource] = worker.gpu_label
+            record = tracker.file_record(item.canonical_path)
+            record.gpus_refused[worker.group_resource] = worker.gpu_label
             if worker.last_task_handed_off is not None:
-                tracker.gpu_errors.setdefault(item.canonical_path, {})[worker.group_resource] = (
-                    worker.last_task_handed_off
-                )
-            tracker.refused_keys[item.canonical_path] = frozenset(tracker.gpus_refused[item.canonical_path])
+                record.gpu_errors[worker.group_resource] = worker.last_task_handed_off
+            tracker.refused_keys[item.canonical_path] = frozenset(record.gpus_refused)
             tracker.queue_item(item, front=True)
             tracker.active_processing = max(0, tracker.active_processing - 1)
         try:
@@ -131,37 +130,35 @@ class ClaimMixin(DispatcherState):
         if dropped:
             self.worker_pool.mark_node_suspect(requeue.node_id)
         with self._trackers_lock:
+            record = tracker.node_record(path)
             if dropped:
-                tracker.dropped_on[path] = requeue.node_id
-            sent_back = tracker.sent_back.pop(path, None) == requeue.node_id
+                record.dropped_on = requeue.node_id
+            sent_back = record.sent_back == requeue.node_id
+            record.sent_back = None
             if (
                 requeue.reason == REQUEUE_NODE_UNAVAILABLE
                 and sent_back
-                and self.worker_pool.runs_kind_outside(
-                    tracker.kind, {*tracker.excluded_nodes.get(path, {}), requeue.node_id}
-                )
+                and self.worker_pool.runs_kind_outside(tracker.kind, {*record.excluded_nodes, requeue.node_id})
             ):
-                tracker.stays_off[path] = requeue.node_id
+                record.stays_off = requeue.node_id
             elif requeue.reason == REQUEUE_NODE_UNAVAILABLE:
-                drops = tracker.node_drops.setdefault(path, [])
+                drops = record.node_drops
                 drops.append(requeue.node_name)
                 if len(drops) >= MAX_NODE_DROPS:
                     failure = _drops_failure(drops)
             elif requeue.reason == REQUEUE_NODE_NOT_STARTED:
-                waits = tracker.start_waits.setdefault(path, {})
+                waits = record.start_waits
                 earlier = waits.get(requeue.node_id)
                 tries = earlier.failures + 1 if earlier else 1
                 wait_s = min(NODE_START_RETRY_S * 2 ** (tries - 1), NODE_START_RETRY_MAX_S)
                 waits[requeue.node_id] = StartWait(requeue.node_name, tries, time.monotonic() + wait_s)
                 # A worker off those nodes that runs its kind takes the file once it's free, so this try cost nothing.
-                if not self.worker_pool.runs_kind_outside(
-                    tracker.kind, {*tracker.excluded_nodes.get(path, {}), *waits}
-                ):
-                    starts = tracker.node_start_failures[path] = tracker.node_start_failures.get(path, 0) + 1
+                if not self.worker_pool.runs_kind_outside(tracker.kind, {*record.excluded_nodes, *waits}):
+                    starts = record.node_start_failures = record.node_start_failures + 1
                     if starts >= MAX_NODE_START_FAILURES:
                         failure = _starts_failure([wait.node_name for wait in waits.values()], requeue.message)
             else:
-                excluded = tracker.excluded_nodes.setdefault(path, {})
+                excluded = record.excluded_nodes
                 excluded[requeue.node_id] = requeue.node_name
                 if not self.worker_pool.can_run_outside(tracker.kind, excluded):
                     failure = self._not_visible_failure(tracker.kind, excluded)
@@ -225,7 +222,7 @@ class ClaimMixin(DispatcherState):
         self.worker_pool.refresh_suspect_nodes()
         back_nodes = self._nodes_back_since_drop()
         with self._trackers_lock:
-            gpu_waits = any(t.gpus_refused or t.requirements for t in self._trackers.values())
+            gpu_waits = any(t.refused_keys or t.requirements for t in self._trackers.values())
         unstarted = None
         try:
             unstarted = self._assign_tasks_locked(
@@ -256,13 +253,19 @@ class ClaimMixin(DispatcherState):
         pool's locks are taken, like the pool's suspect hold.
         """
         with self._trackers_lock:
-            dropped = {node for t in self._trackers.values() if t.item_queue for node in t.dropped_on.values()}
+            dropped = {
+                node
+                for t in self._trackers.values()
+                if t.item_queue
+                for path in t.node_limited
+                if (node := t.files[path].dropped_on) is not None
+            }
             waiting = {
                 node
                 for t in self._trackers.values()
-                if t.dropped_on
-                for item in queue_head(t.item_queue, len(t.gpus_refused))
-                if (node := t.dropped_on.get(item.canonical_path)) is not None
+                if t.node_limited
+                for item in queue_head(t.item_queue, len(t.refused_keys))
+                if (node := t.file_state(item.canonical_path).dropped_on) is not None
             }
         back = frozenset(node for node in dropped if checked_ready_since_drop(node))
         if waiting - back:
@@ -315,7 +318,7 @@ class ClaimMixin(DispatcherState):
         """
         pool = self.worker_pool
         requirements = tracker.needed if idle else tracker.requirements
-        if not (tracker.excluded_nodes or tracker.dropped_on or tracker.gpus_refused or requirements):
+        if not (tracker.node_limited or tracker.refused_keys or requirements):
             worker = pool._find_available_worker(claim=True, kind=tracker.kind)
             if worker is None:
                 return None
@@ -329,8 +332,8 @@ class ClaimMixin(DispatcherState):
         # under both locks on every pass of the dispatch loop: a pass with a free worker sweeps past them in one go
         # (``_first_free_file``), skips the sweep while nothing that could free one has changed, and each answer below
         # is worked out once per pass, not once per file.
-        any_node_limits = bool(tracker.excluded_nodes or tracker.dropped_on or tracker.start_waits)
-        gpu_waits = bool(tracker.gpus_refused or requirements)
+        any_node_limits = bool(tracker.node_limited)
+        gpu_waits = bool(tracker.refused_keys or requirements)
         sweep = gpu_waits and pool._find_available_worker(kind=tracker.kind) is not None
         if gpu_waits and not sweep and not any_node_limits:
             return None  # no free worker for this kind at all
@@ -341,7 +344,7 @@ class ClaimMixin(DispatcherState):
         # A file that requires a GPU can sit anywhere in the queue, so a sweep reaches past every one of them. With no
         # worker free, a job with node limits still looks at its head file by file: a file there may have no worker
         # left that can run it.
-        head = queue_head(tracker.item_queue, len(tracker.gpus_refused) + (len(requirements) if sweep else 0))
+        head = queue_head(tracker.item_queue, len(tracker.refused_keys) + (len(requirements) if sweep else 0))
         start = 0
         if sweep:
             first_free = self._first_free_file(tracker, head, frozen_jobs, requirements)
@@ -353,11 +356,12 @@ class ClaimMixin(DispatcherState):
         other_gpu_runs: dict[tuple[frozenset[str], frozenset[str]], bool] = {}
         no_free_gpu: set[frozenset[str]] = set()
         for index, item in enumerate(itertools.islice(head, start, None), start):
-            refused = tracker.gpus_refused.get(item.canonical_path) or {}
+            record = tracker.file_state(item.canonical_path)
+            refused = record.gpus_refused
             requirement = requirements.get(item.canonical_path)
-            excluded = tracker.excluded_nodes.get(item.canonical_path) or {}
-            dropped_on = tracker.dropped_on.get(item.canonical_path)
-            waits = tracker.start_waits.get(item.canonical_path) or {}
+            excluded = record.excluded_nodes
+            dropped_on = record.dropped_on
+            waits = record.start_waits
             # A file without node limits of its own finds no free GPU when the last one with its refused GPUs didn't.
             gpu_key = tracker.refused_keys.get(item.canonical_path) if refused else _ANY_GPU if requirement else None
             if gpu_key is not None and gpu_key in no_free_gpu and not (excluded or waits or dropped_on is not None):
@@ -386,7 +390,7 @@ class ClaimMixin(DispatcherState):
             if dropped_on is not None:
                 avoid = {*excluded, dropped_on}
                 worker = find(exclude_nodes=avoid | waiting, exclude_gpus=skip_gpus, gpu_only=gpu_only)
-                back = dropped_on in back_nodes and tracker.stays_off.get(item.canonical_path) != dropped_on
+                back = dropped_on in back_nodes and record.stays_off != dropped_on
                 if worker is None and (
                     dropped_on in waiting or (not back and pool.runs_kind_outside(tracker.kind, avoid))
                 ):
@@ -403,9 +407,9 @@ class ClaimMixin(DispatcherState):
                     worker.is_busy = False
                     return None
                 if dropped_on is not None and worker.node_id == dropped_on:
-                    tracker.sent_back[item.canonical_path] = dropped_on
-                else:
-                    tracker.sent_back.pop(item.canonical_path, None)
+                    record.sent_back = dropped_on
+                elif record.sent_back is not None:
+                    record.sent_back = None
                 return worker, item
             if gpu_bound:
                 if not node_limits:
@@ -445,7 +449,7 @@ class ClaimMixin(DispatcherState):
         pool = self.worker_pool
         paths = list(map(operator.attrgetter("canonical_path"), head))
         keys = list(map(tracker.refused_keys.get, paths))
-        limited = {*tracker.excluded_nodes, *tracker.dropped_on, *tracker.start_waits}
+        limited = tracker.node_limited
         if requirements or limited:
             keys = [
                 None if path in limited else _ANY_GPU if key is None and path in requirements else key
@@ -517,11 +521,12 @@ class ClaimMixin(DispatcherState):
                     tracker.generation_started = True
                     # Its last wait message is stale now; the next check, up to NODE_WAIT_CHECK_S away, would be late.
                     tracker.node_wait = ""
-                    if item.canonical_path in tracker.gpus_refused:
+                    if item.canonical_path in tracker.refused_keys:
                         tracker.gpu_waiting = max(0, tracker.gpu_waiting - 1)
                     self._stamp_pick(tracker)
                     requirement = tracker.requirements.get(item.canonical_path)
                     progress_callback = partial(self.worker_pool._update_worker_progress, worker)
+                    record = tracker.file_state(item.canonical_path)
                     try:
                         worker.assign_task(
                             item,
@@ -534,8 +539,8 @@ class ClaimMixin(DispatcherState):
                             process_fn=tracker.handlers.process_fn if tracker.handlers else None,
                             outcome_keys=tracker.handlers.outcome_keys if tracker.handlers else None,
                             pickup_fn=tracker.handlers.pickup_fn if tracker.handlers else None,
-                            gpus_refused=tracker.gpus_refused.get(item.canonical_path),
-                            gpu_error=(tracker.gpu_errors.get(item.canonical_path) or {}).get(worker.group_resource),
+                            gpus_refused=record.gpus_refused or None,
+                            gpu_error=record.gpu_errors.get(worker.group_resource),
                             other_gpu_runs=partial(
                                 self._other_gpu_runs,
                                 tracker.kind,

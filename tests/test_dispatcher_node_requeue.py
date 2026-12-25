@@ -391,7 +391,7 @@ class TestNodeDrops:
         dispatcher = JobDispatcher(pool)
         tracker = TestClaimWorker._tracker("/m/x.mkv")
         tracker.kind = "intro_credits"
-        tracker.dropped_on = {"/m/x.mkv": "n1"}
+        tracker.node_record("/m/x.mkv").dropped_on = "n1"
         try:
             assert dispatcher._node_wait(tracker) == "Waiting for a node: n1: checking it again"
         finally:
@@ -409,7 +409,8 @@ class TestNodeDrops:
         tracker = TestClaimWorker._tracker("/m/x.mkv")
         tracker.kind = "intro_credits"
         tracker.active_processing = 1
-        tracker.dropped_on = {"/m/x.mkv": "n1", "/m/done.mkv": "n2"}
+        tracker.node_record("/m/x.mkv").dropped_on = "n1"
+        tracker.node_record("/m/done.mkv").dropped_on = "n2"
         dispatcher._trackers["j"] = tracker
         try:
             dispatcher._assign_tasks()
@@ -429,7 +430,7 @@ class TestNodeDrops:
         tracker = TestClaimWorker._tracker("/m/y.mkv")
         tracker.kind = "intro_credits"
         tracker.active_processing = 1
-        tracker.dropped_on = {"/m/x.mkv": "n1"}  # ran elsewhere since
+        tracker.node_record("/m/x.mkv").dropped_on = "n1"  # ran elsewhere since
         dispatcher._trackers["j"] = tracker
         try:
             dispatcher._assign_tasks()
@@ -544,7 +545,7 @@ class TestNodeDrops:
             == "node NAS unavailable (it couldn't start the file 3 times). Last try: NAS couldn't start the task"
         )
         assert tracker.node_failures == {"/m/a.mkv": row.args[2]}
-        assert tracker.node_drops == {}
+        assert tracker.saved_node_history()["node_drops"] == {}
         assert tracker.active_processing == 0
 
     def test_a_node_whose_starts_fail_while_its_check_answers_gets_the_file_back_only_after_a_doubling_wait(
@@ -681,7 +682,7 @@ class TestNodeDrops:
         )
 
         assert (tracker.successful, tracker.failed) == (20, 0), [r.args[:3] for r in rows]
-        assert tracker.node_start_failures == {}
+        assert tracker.saved_node_history()["node_start_failures"] == {}
         assert any(node == "n1" and at >= 0.6 for node, at in tries)  # the node took files again once it was back
         assert tracker.active_processing == 0
 
@@ -807,7 +808,7 @@ class TestClaimWorker:
         pool = _pool(("a", "A"), ("b", "B"))
         pool.workers[1].is_busy = True
         tracker = self._tracker("/m/1.mkv", "/m/2.mkv")
-        tracker.dropped_on = {"/m/1.mkv": "a"}
+        tracker.node_record("/m/1.mkv").dropped_on = "a"
 
         worker, item = JobDispatcher(pool)._claim_worker(tracker, [])
         assert (worker.node_id, item.canonical_path) == ("a", "/m/2.mkv")
@@ -816,7 +817,7 @@ class TestClaimWorker:
     def test_a_file_a_node_dropped_goes_back_to_it_when_no_other_worker_runs_its_kind(self):
         pool = _pool(("a", "A"))
         tracker = self._tracker("/m/1.mkv")
-        tracker.dropped_on = {"/m/1.mkv": "a"}
+        tracker.node_record("/m/1.mkv").dropped_on = "a"
 
         worker, item = JobDispatcher(pool)._claim_worker(tracker, [])
         assert (worker.node_id, item.canonical_path) == ("a", "/m/1.mkv")
@@ -827,8 +828,8 @@ class TestClaimWorker:
     ):
         pool = _pool(("a", "A"))
         tracker = self._tracker("/m/1.mkv", "/m/2.mkv")
-        tracker.dropped_on = {"/m/1.mkv": "a"}
-        tracker.start_waits = {"/m/1.mkv": {"a": StartWait("A", 1, time.monotonic() + 60)}}
+        tracker.node_record("/m/1.mkv").dropped_on = "a"
+        tracker.node_record("/m/1.mkv").start_waits = {"a": StartWait("A", 1, time.monotonic() + 60)}
         dispatcher = JobDispatcher(pool)
 
         worker, item = dispatcher._claim_worker(tracker, [], back_nodes={"a"})
@@ -836,7 +837,7 @@ class TestClaimWorker:
         worker.is_busy = False
         assert dispatcher._claim_worker(tracker, [], back_nodes={"a"}) is None
 
-        tracker.start_waits["/m/1.mkv"]["a"] = StartWait("A", 1, time.monotonic() - 1)
+        tracker.files["/m/1.mkv"].start_waits["a"] = StartWait("A", 1, time.monotonic() - 1)
         worker, item = dispatcher._claim_worker(tracker, [], back_nodes={"a"})
         assert (worker.node_id, item.canonical_path) == ("a", "/m/1.mkv")
 
@@ -845,9 +846,9 @@ class TestClaimWorker:
         milliseconds and spent its five starts before either wait ran out."""
         pool = _pool(("a", "A"), ("b", "B"))
         tracker = self._tracker("/m/1.mkv", "/m/2.mkv")
-        tracker.dropped_on = {"/m/1.mkv": "b"}
+        tracker.node_record("/m/1.mkv").dropped_on = "b"
         later = time.monotonic() + 60
-        tracker.start_waits = {"/m/1.mkv": {"a": StartWait("A", 1, later), "b": StartWait("B", 1, later)}}
+        tracker.node_record("/m/1.mkv").start_waits = {"a": StartWait("A", 1, later), "b": StartWait("B", 1, later)}
         dispatcher = JobDispatcher(pool)
 
         worker, item = dispatcher._claim_worker(tracker, [], back_nodes={"a", "b"})
@@ -856,7 +857,7 @@ class TestClaimWorker:
         worker.is_busy = False
         assert dispatcher._claim_worker(tracker, [], back_nodes={"a", "b"}) is None  # so is a
 
-        tracker.start_waits["/m/1.mkv"]["a"] = StartWait("A", 1, time.monotonic() - 1)
+        tracker.files["/m/1.mkv"].start_waits["a"] = StartWait("A", 1, time.monotonic() - 1)
         worker, item = dispatcher._claim_worker(tracker, [], back_nodes={"a", "b"})
         assert (worker.node_id, item.canonical_path) == ("a", "/m/1.mkv")
 
@@ -875,18 +876,21 @@ class TestClaimWorker:
             requeue = NodeRequeue(REQUEUE_NODE_NOT_STARTED, node, node.upper(), f"{node} couldn't start the task")
             dispatcher._requeue_or_fail(pool.workers[0], tracker, item, requeue)
             tracker.item_queue.clear()
-            return round(tracker.start_waits["/m/1.mkv"][node].retry_at - before, 1)
+            return round(tracker.files["/m/1.mkv"].start_waits[node].retry_at - before, 1)
 
         assert [fail_start("a") for _ in range(4)] == [1.0, 2.0, 3.0, 3.0]
-        a_wait = tracker.start_waits["/m/1.mkv"]["a"]
+        a_wait = tracker.files["/m/1.mkv"].start_waits["a"]
         assert fail_start("b") == 1.0  # b's own first failure
-        assert tracker.dropped_on == {"/m/1.mkv": "b"}
+        assert tracker.saved_node_history()["dropped_on"] == {"/m/1.mkv": "b"}
 
         dropped = NodeRequeue(REQUEUE_NODE_UNAVAILABLE, "c", "C", "C stopped answering")
         dispatcher._requeue_or_fail(pool.workers[2], tracker, item, dropped)
-        assert tracker.dropped_on == {"/m/1.mkv": "c"}
-        assert tracker.start_waits["/m/1.mkv"]["a"] == a_wait
-        assert [(w.node_name, w.failures) for w in tracker.start_waits["/m/1.mkv"].values()] == [("A", 4), ("B", 1)]
+        assert tracker.saved_node_history()["dropped_on"] == {"/m/1.mkv": "c"}
+        assert tracker.files["/m/1.mkv"].start_waits["a"] == a_wait
+        assert [(w.node_name, w.failures) for w in tracker.files["/m/1.mkv"].start_waits.values()] == [
+            ("A", 4),
+            ("B", 1),
+        ]
 
     @pytest.mark.parametrize(
         ("others", "busy", "failed_before", "hidden_on", "counted"),
@@ -915,20 +919,20 @@ class TestClaimWorker:
         if busy:
             pool.workers[1].is_busy = True
         tracker = self._tracker()
-        tracker.excluded_nodes = {"/m/1.mkv": {node: node.upper() for node in hidden_on}} if hidden_on else {}
-        tracker.start_waits = {"/m/1.mkv": {node: StartWait(node.upper(), 1, 0.0) for node in failed_before}}
+        tracker.node_record("/m/1.mkv").excluded_nodes = {node: node.upper() for node in hidden_on} if hidden_on else {}
+        tracker.node_record("/m/1.mkv").start_waits = {node: StartWait(node.upper(), 1, 0.0) for node in failed_before}
         (item,) = queued_items("/m/1.mkv")
 
         not_started = NodeRequeue(REQUEUE_NODE_NOT_STARTED, "a", "A", "A couldn't start the task")
         JobDispatcher(pool)._requeue_or_fail(pool.workers[0], tracker, item, not_started)
 
-        assert tracker.node_start_failures.get("/m/1.mkv", 0) == counted
+        assert tracker.file_state("/m/1.mkv").node_start_failures == counted
         assert [i.canonical_path for i in tracker.item_queue] == ["/m/1.mkv"]
 
     def test_files_a_free_node_cant_see_are_passed_over_for_one_it_can(self):
         pool = _pool(("a", "A"))
         tracker = self._tracker("/m/1.mkv", "/m/2.mkv")
-        tracker.excluded_nodes = {"/m/1.mkv": {"a": "A"}}
+        tracker.node_record("/m/1.mkv").excluded_nodes = {"a": "A"}
         join(pool, Worker(9, "CPU", node_id="b", node_name="B"))
         pool.workers[1].is_busy = True  # B can run file 1, but it's busy
         stranded: list = []
@@ -941,7 +945,7 @@ class TestClaimWorker:
     def test_a_file_no_configured_worker_can_run_any_more_is_taken_off_the_queue_to_fail(self):
         pool = _pool(("a", "A"))
         tracker = self._tracker("/m/1.mkv")
-        tracker.excluded_nodes = {"/m/1.mkv": {"a": "A", "b": "B"}}
+        tracker.node_record("/m/1.mkv").excluded_nodes = {"a": "A", "b": "B"}
         stranded: list = []
 
         assert JobDispatcher(pool)._claim_worker(tracker, stranded) is None
@@ -957,7 +961,7 @@ class TestClaimWorker:
         busy_b.is_busy = True  # file 1 could still run on B, so it stays queued
         join(pool, busy_b)
         tracker = self._tracker("/m/1.mkv", "/m/2.mkv")
-        tracker.excluded_nodes = {"/m/1.mkv": {"a": "A"}}
+        tracker.node_record("/m/1.mkv").excluded_nodes = {"a": "A"}
         find = pool._find_available_worker
         appended: list[str] = []
 
@@ -993,7 +997,7 @@ class TestClaimWorker:
         pool = _pool(("a", "A"))
         tracker = self._tracker("/m/1.mkv", "/m/2.mkv")
         if excluded:
-            tracker.excluded_nodes = {"/m/1.mkv": {"b": "B"}}
+            tracker.node_record("/m/1.mkv").excluded_nodes = {"b": "B"}
         self._cancel_after_the_claim(pool, tracker)
 
         assert JobDispatcher(pool)._claim_worker(tracker, []) is None
@@ -1003,7 +1007,7 @@ class TestClaimWorker:
     def test_a_cancel_and_a_new_file_between_the_claim_and_taking_it_takes_neither(self):
         pool = _pool(("a", "A"))
         tracker = self._tracker("/m/1.mkv")
-        tracker.excluded_nodes = {"/m/1.mkv": {"b": "B"}}
+        tracker.node_record("/m/1.mkv").excluded_nodes = {"b": "B"}
         find = pool._find_available_worker
 
         def find_then_cancel_and_append(*args, **kwargs):
@@ -1049,8 +1053,9 @@ class TestParkAndResume:
         tracker = JobTracker(
             job_id="j", items=queued_items("/m/a.mkv", "/m/b.mkv"), config=dispatch_config(), registry=MagicMock()
         )
-        for field, value in self.NODE_STATE.items():
-            setattr(tracker, field, {path: (dict(v) if isinstance(v, dict) else v) for path, v in value.items()})
+        a, b = tracker.node_record("/m/a.mkv"), tracker.node_record("/m/b.mkv")
+        a.node_drops, a.dropped_on = ["N1"], "n1"
+        b.node_start_failures, b.excluded_nodes = 4, {"n2": "NAS"}
         tracker.park_requested = True
         dispatcher._trackers["j"] = tracker
         try:
@@ -1067,8 +1072,7 @@ class TestParkAndResume:
 
         resumed = JobTracker(job_id="j", items=[], config=dispatch_config(), registry=MagicMock(), carried_state=state)
 
-        for field, value in self.NODE_STATE.items():
-            assert getattr(resumed, field) == value, field
+        assert resumed.saved_node_history() == self.NODE_STATE
 
     def test_a_snapshot_from_before_the_node_counts_resumes_with_none(self, tmp_path):
         from media_preview_generator.jobs.checkpoints import read_checkpoint, write_checkpoint
@@ -1080,12 +1084,7 @@ class TestParkAndResume:
 
         resumed = JobTracker(job_id="j", items=[], config=dispatch_config(), registry=MagicMock(), carried_state=state)
 
-        assert (resumed.node_drops, resumed.node_start_failures, resumed.dropped_on, resumed.excluded_nodes) == (
-            {},
-            {},
-            {},
-            {},
-        )
+        assert resumed.saved_node_history() == {field: {} for field in self.NODE_STATE}
 
     @pytest.mark.parametrize(
         ("field", "bad"),
