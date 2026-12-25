@@ -1815,6 +1815,25 @@ class TestHealthCheckApplySetSchema:
         assert response.status_code == 200
         assert captured["flags"] == ["EnableRealtimeMonitor"]
 
+    @pytest.mark.parametrize(
+        ("results", "error"),
+        [
+            ({"m:EnableRealtimeMonitor": "ok", "t:EnableRealtimeMonitor": "error: 403 Forbidden"}, "403 Forbidden"),
+            ({"_global": "Jellyfin didn't answer."}, "Jellyfin didn't answer."),
+        ],
+    )
+    def test_a_failed_change_says_why(self, client, auth_headers, monkeypatch, results, error):
+        """The page shows ``error``; without it a failed change reads as "HTTP 200"."""
+        from media_preview_generator.servers.jellyfin import JellyfinServer
+
+        self._seed_jelly()
+        monkeypatch.setattr(JellyfinServer, "apply_recommended_settings", lambda self, flags=None: results)
+        monkeypatch.setattr(JellyfinServer, "check_plugin_installed", lambda self: {"installed": True})
+
+        response = client.post("/api/servers/jelly-1/health-check/apply", headers=auth_headers, json={})
+
+        assert response.get_json() == {"ok": False, "results": results, "error": error}
+
     def test_empty_body_still_fixes_everything(self, client, auth_headers, monkeypatch):
         """Legacy 'fix all' — empty body delegates to apply_recommended_settings(flags=None)."""
         from media_preview_generator.servers.jellyfin import JellyfinServer

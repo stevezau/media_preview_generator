@@ -221,14 +221,14 @@ def test_the_registered_url_is_saved_under_the_settings_lock(client, auth_header
     _seed(_server("plex-a", "TOKEN-A"))
     settings = get_settings_manager()
     held: list[bool] = []
-    update = settings.update
+    save = settings.set
 
-    def recording_update(values: dict) -> None:
-        if "media_servers" in values:
+    def recording_save(key: str, value: object) -> None:
+        if key == "media_servers":
             held.append(_lock_is_held())
-        update(values)
+        save(key, value)
 
-    monkeypatch.setattr(settings, "update", recording_update)
+    monkeypatch.setattr(settings, "set", recording_save)
 
     assert client.post(REGISTER, headers=auth_headers, json={}).status_code == 200
 

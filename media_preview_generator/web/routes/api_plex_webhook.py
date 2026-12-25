@@ -26,6 +26,7 @@ from loguru import logger
 
 from ..auth import api_token_required
 from . import api
+from ._helpers import update_server_entry
 from ._request import json_object
 from .api_settings import _loopback_in_docker_warning
 from .api_vendor_webhook import find_server_entry, webhook_url
@@ -109,22 +110,13 @@ def listed_in_plex(token: str, *urls: str) -> bool:
 
 def _persist_server_webhook_url(server_entry: dict | None, public_url: str) -> None:
     """Write the public URL back onto the server entry's ``output``."""
-    from ..settings_manager import get_settings_manager
-
     if not server_entry:
         return
-    settings = get_settings_manager()
-    with settings.locked():
-        media_servers = list(settings.get("media_servers") or [])
-        for i, s in enumerate(media_servers):
-            if isinstance(s, dict) and s.get("id") == server_entry.get("id"):
-                entry = dict(s)
-                output = dict(entry.get("output") or {})
-                output["webhook_public_url"] = public_url
-                entry["output"] = output
-                media_servers[i] = entry
-                break
-        settings.update({"media_servers": media_servers})
+
+    def set_url(entry: dict) -> None:
+        entry["output"] = {**(entry.get("output") or {}), "webhook_public_url": public_url}
+
+    update_server_entry(str(server_entry.get("id") or ""), set_url)
 
 
 def _remove_replaced_webhook(token: str, server_entry: dict | None, public_url: str) -> None:

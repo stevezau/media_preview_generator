@@ -231,6 +231,44 @@ def resolve_plex_credentials(url: str | None, token: str | None, settings) -> tu
     return url, token
 
 
+def get_media_servers() -> list[dict]:
+    """Read the persisted ``media_servers`` array as a list (default empty)."""
+    from ..settings_manager import get_settings_manager
+
+    raw = get_settings_manager().get("media_servers") or []
+    return list(raw) if isinstance(raw, list) else []
+
+
+def save_media_servers(servers: list[dict]) -> None:
+    """Atomically persist ``servers`` back into settings."""
+    from ..settings_manager import get_settings_manager
+
+    get_settings_manager().set("media_servers", servers)
+
+
+def update_server_entry(server_id: str, mutate: Callable[[dict], None]) -> dict | None:
+    """Apply ``mutate`` to the saved entry for ``server_id`` and persist it, all under the settings lock.
+
+    The entry is re-read inside the lock, so a slow network call made beforehand never overwrites a concurrent edit
+    with a stale copy.
+
+    Returns:
+        The updated entry, or ``None`` when the server no longer exists.
+    """
+    from ..settings_manager import get_settings_manager
+
+    with get_settings_manager().locked():
+        servers = get_media_servers()
+        for i, entry in enumerate(servers):
+            if isinstance(entry, dict) and entry.get("id") == server_id:
+                updated = dict(entry)
+                mutate(updated)
+                servers[i] = updated
+                save_media_servers(servers)
+                return updated
+    return None
+
+
 def _is_within_base(base_path: str, candidate_path: str) -> bool:
     """Return True if candidate_path is inside (or equal to) base_path.
 

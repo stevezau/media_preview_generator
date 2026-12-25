@@ -348,13 +348,14 @@ def dismiss_config_health_warning():
         return jsonify({"error": f"'{kind}' is not a dismissible advisory"}), 400
 
     settings = get_settings_manager()
-    dismissed = settings.get(DISMISSED_WARNINGS_SETTING, [])
-    if not isinstance(dismissed, list):
-        dismissed = []
-    if kind not in dismissed:
-        dismissed = [*dismissed, kind]
-        settings.set(DISMISSED_WARNINGS_SETTING, dismissed)
-        logger.info("Config-health advisory '{}' dismissed by the user", kind)
+    with settings.locked():
+        dismissed = settings.get(DISMISSED_WARNINGS_SETTING, [])
+        if not isinstance(dismissed, list):
+            dismissed = []
+        if kind not in dismissed:
+            dismissed = [*dismissed, kind]
+            settings.set(DISMISSED_WARNINGS_SETTING, dismissed)
+            logger.info("Config-health advisory '{}' dismissed by the user", kind)
     return jsonify({"ok": True, "dismissed": dismissed})
 
 

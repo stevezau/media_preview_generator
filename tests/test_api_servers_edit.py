@@ -345,6 +345,8 @@ class TestPlexOnlyRoutes:
     @pytest.mark.parametrize(
         ("url", "body", "message"),
         [
+            ("plex-loudness-analysis", {}, "Loudness analysis only applies to Plex."),
+            ("plex-loudness-library-analysis", {"library_ids": ["1"]}, "Loudness analysis only applies to Plex."),
             ("plex-voice-activity", {}, "Voice activity only applies to Plex."),
             ("plex-voice-library-activity", {"library_ids": ["1"]}, "Voice activity only applies to Plex."),
             ("plex-scheduled-jobs", {}, "Scheduled jobs only apply to Plex."),

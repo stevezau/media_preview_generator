@@ -39,9 +39,12 @@ from ._helpers import (
     SERVER_CLIENT_FAILED,
     SERVER_NOT_FOUND,
     api_error,
+    get_media_servers,
     log_failure,
     read_json_object,
     redacted,
+    save_media_servers,
+    update_server_entry,
 )
 from ._paths import clean_absolute_path
 
@@ -75,17 +78,6 @@ def _redact_auth(entry: dict) -> dict:
     return auth
 
 
-def _get_media_servers() -> list[dict]:
-    """Read the persisted ``media_servers`` array as a list (default empty)."""
-    raw = get_settings_manager().get("media_servers") or []
-    return list(raw) if isinstance(raw, list) else []
-
-
-def _save_media_servers(servers: list[dict]) -> None:
-    """Atomically persist ``servers`` back into settings."""
-    get_settings_manager().set("media_servers", servers)
-
-
 def _is_disabled(target: dict) -> bool:
     """True when the persisted media-servers entry is disabled.
 
@@ -114,28 +106,6 @@ def _enabled_target(server_id: str, *, readiness_envelope: bool = False) -> tupl
         msg = f"invalid server config: {redact_secrets(str(exc))}"
         return None, None, api_error(msg, 400, ok=False, message=msg)
     return target, cfg, None
-
-
-def _update_server_entry(server_id: str, mutate: Callable[[dict], None]) -> dict | None:
-    """Apply ``mutate`` to the saved entry for ``server_id`` and persist it, all under the settings lock.
-
-    The entry is re-read inside the lock, so a slow network call made beforehand never overwrites a concurrent edit
-    with a stale copy.
-
-    Returns:
-        The updated entry, or ``None`` when the server no longer exists.
-    """
-    settings = get_settings_manager()
-    with settings.locked():
-        servers = _get_media_servers()
-        for i, entry in enumerate(servers):
-            if isinstance(entry, dict) and entry.get("id") == server_id:
-                updated = dict(entry)
-                mutate(updated)
-                servers[i] = updated
-                _save_media_servers(servers)
-                return updated
-    return None
 
 
 def _disabled_response(target: dict, *, include_readiness_envelope: bool = False) -> tuple[Any, int]:
@@ -759,7 +729,7 @@ def get_path_owners():
 
     # Build a registry without instantiating live clients — we only need
     # the ownership resolver, which works off ServerConfig dataclasses.
-    registry = ServerRegistry.from_settings(_get_media_servers())
+    registry = ServerRegistry.from_settings(get_media_servers())
     matches = registry.find_owning_servers(path)
 
     return jsonify(
@@ -864,7 +834,7 @@ def refresh_server_libraries(server_id: str):
         if probed_identity and not entry.get("server_identity"):
             entry["server_identity"] = probed_identity
 
-    if _update_server_entry(server_id, apply_refresh) is None:
+    if update_server_entry(server_id, apply_refresh) is None:
         return jsonify({"error": SERVER_NOT_FOUND}), 404
 
     return jsonify(
@@ -920,14 +890,14 @@ def create_server():
             entry["server_identity"] = identity
 
     with get_settings_manager().locked():
-        servers = _get_media_servers()
+        servers = get_media_servers()
         if any(isinstance(s, dict) and s.get("id") == entry["id"] for s in servers):
             return jsonify({"error": f"server id {entry['id']!r} already exists"}), 409
         error = chosen_node_error(entry.get("markers"), None)
         if error:
             return jsonify({"error": error}), 400
         servers.append(entry)
-        _save_media_servers(servers)
+        save_media_servers(servers)
     logger.info("Added media server {!r} (id={})", entry["name"], entry["id"])
 
     return jsonify(_server_view(entry)), 201
@@ -963,7 +933,7 @@ def update_server(server_id: str):
 
     settings = get_settings_manager()
     with settings.locked():
-        servers = _get_media_servers()
+        servers = get_media_servers()
         index = next((i for i, s in enumerate(servers) if isinstance(s, dict) and s.get("id") == server_id), None)
         if index is None:
             return jsonify({"error": SERVER_NOT_FOUND}), 404
@@ -979,7 +949,7 @@ def update_server(server_id: str):
         if fresh_identity:
             updated["server_identity"] = fresh_identity
         servers[index] = updated
-        _save_media_servers(servers)
+        save_media_servers(servers)
     logger.info("Updated media server {!r} (id={})", updated["name"], server_id)
     return jsonify(_server_view(updated))
 
@@ -1005,9 +975,10 @@ def delete_server(server_id: str):
     if (target.get("type") or "").lower() == "plex":
         try:
             from .. import plex_webhook_registration as pwh
+            from .api_plex_webhook import server_token, stored_webhook_url
 
-            token = ((target.get("auth") or {}).get("token") or "").strip()
-            url = ((target.get("output") or {}).get("webhook_public_url") or "").strip()
+            token = server_token(target)
+            url = stored_webhook_url(target)
             if token and url:
                 pwh.unregister(token, url)
                 logger.info(
@@ -1025,8 +996,8 @@ def delete_server(server_id: str):
             )
 
     with get_settings_manager().locked():
-        remaining = [s for s in _get_media_servers() if not (isinstance(s, dict) and s.get("id") == server_id)]
-        _save_media_servers(remaining)
+        remaining = [s for s in get_media_servers() if not (isinstance(s, dict) and s.get("id") == server_id)]
+        save_media_servers(remaining)
     logger.info("Removed media server id={}", server_id)
     return jsonify({"deleted": server_id})
 
@@ -1263,7 +1234,7 @@ def _toggle_health_dismissal(server_id: str, check_id: str, *, dismiss: bool) ->
 
     Returns a (response_body, status_code) tuple. Read-modify-write of the
     matching media_servers entry runs under the settings lock
-    (``_update_server_entry``). Idempotent: re-dismissing an already-dismissed check or
+    (``update_server_entry``). Idempotent: re-dismissing an already-dismissed check or
     un-dismissing an un-dismissed one is a 200 no-op.
     """
 
@@ -1276,7 +1247,7 @@ def _toggle_health_dismissal(server_id: str, check_id: str, *, dismiss: bool) ->
             current = [c for c in current if c != check_id]
         entry["health_dismissals"] = current
 
-    updated = _update_server_entry(server_id, apply)
+    updated = update_server_entry(server_id, apply)
     if updated is None:
         return {"ok": False, "error": SERVER_NOT_FOUND}, 404
     current = updated["health_dismissals"]
@@ -1366,7 +1337,7 @@ def set_server_enabled(server_id: str):
     if "enabled" not in payload or not isinstance(payload["enabled"], bool):
         return jsonify({"error": "body must be {enabled: bool}"}), 400
 
-    entry = _update_server_entry(server_id, lambda e: e.__setitem__("enabled", payload["enabled"]))
+    entry = update_server_entry(server_id, lambda e: e.__setitem__("enabled", payload["enabled"]))
     if entry is None:
         return jsonify({"error": SERVER_NOT_FOUND}), 404
     logger.info("Server {!r} enabled={}", entry.get("name") or server_id, payload["enabled"])
@@ -1404,21 +1375,8 @@ def set_vendor_extraction(server_id: str):
     if "scan_extraction" not in request_body or not isinstance(request_body["scan_extraction"], bool):
         return jsonify({"error": "body must be {scan_extraction: bool}"}), 400
 
-    # Optional per-library scoping. Plex's previews-readiness panel emits
-    # one row per library, each carrying ``library_ids: [section_key]``
-    # so Disable buttons act on a single library at a time. Validate the
-    # shape before passing through — both the type guard AND the empty-
-    # list guard are load-bearing:
-    #   - wrong types (int, dict) would bypass the server-side method's
-    #     internal filter and apply server-wide (surprising scope
-    #     blow-up).
-    #   - an empty list is falsy (``set(library_ids) if library_ids
-    #     else None`` in the Plex client), so ``set_vendor_extraction``
-    #     interprets it as "every library" — the OPPOSITE of "no
-    #     libraries". A client posting ``[]`` would mass-toggle every
-    #     library when it meant the intent was "none of them". Reject
-    #     here so the route's behaviour matches the obvious reading of
-    #     the body shape.
+    # Optional per-library scoping (Setup Health's rows each name one library). A wrong type or an empty list is a
+    # mistake in the request: the clients would change no library, so say so instead of answering ok.
     library_ids: list[str] | None = None
     raw_library_ids = request_body.get("library_ids")
     if raw_library_ids is not None:
@@ -1428,8 +1386,8 @@ def set_vendor_extraction(server_id: str):
             return jsonify(
                 {
                     "error": (
-                        "library_ids must be non-empty: omit the field entirely to apply server-wide. "
-                        "An empty list is rejected because it would widen scope to every library."
+                        "library_ids must be non-empty: omit the field to change every library. "
+                        "An empty list names no library."
                     )
                 }
             ), 400
@@ -1609,7 +1567,7 @@ def _loudness_route() -> _PlexNativeJobRoute:
 
     return _PlexNativeJobRoute(
         kind="loudness",
-        not_plex=_MARKERS_NOT_PLEX,
+        not_plex="This server isn't Plex. Loudness analysis only applies to Plex.",
         off_error="Loudness is off for this server",
         no_libraries=LOUDNESS_NO_LIBRARIES,
         no_cpu_group=LOUDNESS_NO_CPU_GROUP,
@@ -1785,7 +1743,6 @@ def set_plex_scheduled_jobs(server_id: str):
     error, failed = _server_action(cfg, "Setting Plex's scheduled jobs", lambda: live.set_jobs_for_previews(prefs))
     if failed is not None:
         return failed
-    plex_scheduled_jobs.invalidate(live.id)
     return jsonify({"ok": not error, "error": error or ""}), 200
 
 
@@ -1947,7 +1904,8 @@ def apply_server_health_fixes(server_id: str):
       its recommended state (per-check disable toggles on the
       Previews readiness card).
 
-    Returns ``{"ok": bool, "results": {"<lib_id>:<flag>": "ok"|...}}``.
+    Returns ``{"ok": bool, "results": {"<lib_id>:<flag>": "ok"|...}}``, plus ``error``, the first failure's reason,
+    when ``ok`` is false.
     """
     body = read_json_object(may_be_empty=True)
 
@@ -2028,8 +1986,11 @@ def apply_server_health_fixes(server_id: str):
         return jsonify({"ok": False, "error": redact_secrets(str(exc))}), 502
 
     results = redacted(results)
-    all_ok = all(v == "ok" for v in results.values()) if results else True
-    return jsonify({"ok": all_ok, "results": results})
+    failures = [outcome for outcome in results.values() if outcome != "ok"]
+    answer: dict[str, Any] = {"ok": not failures, "results": results}
+    if failures:
+        answer["error"] = failures[0].removeprefix("error: ")
+    return jsonify(answer)
 
 
 @api.route("/servers/<server_id>/output-status", methods=["GET"])
