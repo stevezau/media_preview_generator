@@ -130,7 +130,28 @@ def test_register_removes_every_earlier_entry_of_this_server_and_no_other(accoun
 
     pwh.register("t", BASE, auth_token="NEW", previous=_STORED)
 
-    assert account.urls == [*_NOT_OURS, f"{BASE}?token=NEW"]
+    # An /incoming entry covers every server, so it keeps its address and only takes the new secret.
+    moved = [f"http://{host}:8080/api/webhooks/incoming?token=NEW" for host in ("app", "old-host")]
+    assert sorted(account.urls) == sorted([*_NOT_OURS, f"{BASE}?token=NEW", *moved])
+
+
+_INCOMING_WITH_SECRET = "http://app:8080/api/webhooks/incoming?token=NEW&delay=30"
+
+
+def test_register_leaves_an_incoming_entry_with_the_secret_alone(account):
+    account.urls = [_INCOMING_WITH_SECRET]
+
+    pwh.register("t", BASE, auth_token="NEW")
+
+    assert account.urls == [_INCOMING_WITH_SECRET, f"{BASE}?token=NEW"]
+
+
+def test_unregister_leaves_an_incoming_entry_with_the_secret_alone(account):
+    account.urls = [_INCOMING_WITH_SECRET, f"{BASE}?token=NEW"]
+
+    pwh.unregister("t", BASE, auth_token="NEW")
+
+    assert account.urls == [_INCOMING_WITH_SECRET]
 
 
 def test_register_keeps_a_legacy_entry_another_server_stores(account):

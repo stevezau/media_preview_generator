@@ -16,14 +16,16 @@ human-readable message when registration fails for any reason
 from __future__ import annotations
 
 from collections.abc import Iterable
-from urllib.parse import urlencode, urlparse, urlunparse
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse, urlunparse
 
 from loguru import logger
 
 from ..utils import redact_secrets
 
+# The address that covers every server. People add it in Plex by hand, so it is never replaced by one server's own.
+_INCOMING_PATH = "/api/webhooks/incoming"
 # Where earlier versions told Plex to post. Plex keeps calling such an entry until it is removed.
-_LEGACY_PATHS = ("/api/webhooks/plex", "/api/webhooks/incoming")
+_LEGACY_PATHS = ("/api/webhooks/plex", _INCOMING_PATH)
 
 _TOKEN_REJECTED = (
     "Plex token was rejected by plex.tv. Sign in to Plex again in Edit server, Connection tab, then try again."
@@ -147,6 +149,84 @@ def _build_authenticated_url(url: str, auth_token: str | None) -> str:
     return f"{base}?{urlencode({'token': auth_token})}"
 
 
+def is_incoming(url: str) -> bool:
+    """Whether ``url`` is at the address that covers every server."""
+    return urlparse(base_url(url)).path.endswith(_INCOMING_PATH)
+
+
+def has_token(url: str, auth_token: str | None) -> bool:
+    """Whether ``url`` carries ``auth_token`` as its ``?token=``. Never true for an empty token."""
+    return bool(auth_token) and parse_qs(urlparse(url).query).get("token") == [auth_token]
+
+
+def _with_token(url: str, auth_token: str | None) -> str:
+    """``url`` with ``auth_token`` as its ``?token=``, the rest of its query kept."""
+    if not auth_token or has_token(url, auth_token):
+        return url
+    parsed = urlparse(url)
+    query = dict(parse_qsl(parsed.query, keep_blank_values=True)) | {"token": auth_token}
+    return urlunparse(parsed._replace(query=urlencode(query)))
+
+
+def incoming_entries(registered: Iterable[str], urls: Iterable[str]) -> list[str]:
+    """The ``registered`` entries at the every-server address on the host of one of ``urls``."""
+    hosts = {(parsed.scheme, parsed.netloc) for parsed in (urlparse(base_url(url)) for url in urls if url)}
+    return [url for url in registered if is_incoming(url) and (urlparse(url).scheme, urlparse(url).netloc) in hosts]
+
+
+def _replace(account, current: list[str], wanted: list[str], stale: list[str]) -> list[str]:
+    """Add the ``wanted`` entries plex.tv doesn't list yet, then delete the ``stale`` ones.
+
+    Raises:
+        PlexWebhookError: An entry couldn't be added. Nothing has been deleted then.
+    """
+    missing = [url for url in wanted if url not in current]
+    for url in missing:
+        try:
+            account.addWebhook(url)
+        except Exception as exc:
+            raise _webhook_error(account, exc, "register the Plex webhook") from exc
+        logger.info("Registered Plex webhook (token embedded in URL): {}", base_url(url))
+
+    for stale_url in stale:
+        try:
+            account.deleteWebhook(stale_url)
+            logger.info("Removed stale Plex webhook with old auth: {}", base_url(stale_url))
+        except Exception as exc:
+            logger.warning(
+                "Could not remove the old Plex webhook entry {} on plex.tv ({}). "
+                "The new one is registered, but Plex keeps calling the old URL until you delete it at https://app.plex.tv/desktop#!/account → Webhooks.",
+                base_url(stale_url),
+                redact_secrets(str(exc)),
+            )
+
+    try:
+        return _read_webhooks(account)
+    except Exception:
+        return [*current, *missing]
+
+
+def move_incoming(token: str, url: str, auth_token: str) -> bool:
+    """Give the every-server entries on the host of ``url`` the token ``auth_token``, each at its own address.
+
+    Returns:
+        True when there was an entry to move.
+
+    Raises:
+        PlexWebhookError: On any failure to read or add.
+    """
+    account = _account(token)
+    try:
+        current = _read_webhooks(account)
+    except Exception as exc:
+        raise _webhook_error(account, exc, "read the existing Plex webhooks") from exc
+    stale = [u for u in incoming_entries(current, [url]) if not has_token(u, auth_token)]
+    if not stale:
+        return False
+    _replace(account, current, list(dict.fromkeys(_with_token(u, auth_token) for u in stale)), stale)
+    return True
+
+
 def list_webhooks(token: str) -> list[str]:
     """Return all webhook URLs currently registered on the account.
 
@@ -222,50 +302,37 @@ def register(
     except Exception as exc:
         raise _webhook_error(account, exc, "read the existing Plex webhooks") from exc
 
+    # This server's every-server entries keep their address and take the new token.
+    theirs = {base_url(other) for other in keep}
+    incoming = [
+        u
+        for u in incoming_entries(current, [target_base, previous])
+        if base_url(u) != target_base and base_url(u) not in theirs
+    ]
+    wanted = list(dict.fromkeys([target_with_auth, *(_with_token(u, auth_token) for u in incoming)]))
     # Stale: the same base URL with another (or no) token, for example after a secret change, and this server's
     # entries at its earlier address or a legacy path. All of them would fire next to the new one.
-    replaced = set(app_webhooks(current, [target_base, previous], keep=keep))
-    stale = [u for u in current if u != target_with_auth and (base_url(u) == target_base or u in replaced)]
-    present = target_with_auth in current
-    if present and not stale:
+    replaced = {*app_webhooks(current, [target_base, previous], keep=keep), *incoming}
+    stale = [u for u in current if u not in wanted and (base_url(u) == target_base or u in replaced)]
+    if not stale and all(u in current for u in wanted):
         logger.debug("Plex webhook already registered: {}", target_base)
         return current
 
-    if not present:
-        try:
-            account.addWebhook(target_with_auth)
-        except Exception as exc:
-            raise _webhook_error(account, exc, "register the Plex webhook") from exc
-        logger.info("Registered Plex webhook (token embedded in URL): {}", target_base)
-
-    for stale_url in stale:
-        try:
-            account.deleteWebhook(stale_url)
-            logger.info("Removed stale Plex webhook with old auth: {}", base_url(stale_url))
-        except Exception as exc:
-            logger.warning(
-                "Could not remove the old Plex webhook entry {} on plex.tv ({}). "
-                "The new one is registered, but Plex keeps calling the old URL until you delete it at https://app.plex.tv/desktop#!/account → Webhooks.",
-                base_url(stale_url),
-                redact_secrets(str(exc)),
-            )
-
-    try:
-        return _read_webhooks(account)
-    except Exception:
-        return current if present else [*current, target_with_auth]
+    return _replace(account, current, wanted, stale)
 
 
-def unregister(token: str, url: str, *, keep: Iterable[str] = ()) -> list[str]:
+def unregister(token: str, url: str, *, keep: Iterable[str] = (), auth_token: str = "") -> list[str]:
     """Remove the webhook for ``url`` from the account.
 
     Removes every entry :func:`app_webhooks` matches: with or without
     the ``?token=...`` query param, and at a legacy path on the same host.
+    An every-server entry that carries ``auth_token`` stays.
 
     Args:
         token: Plex authentication token.
         url: Webhook URL to remove (base URL is fine).
         keep: URLs other Plex servers store, which are left alone.
+        auth_token: The webhook secret.
 
     Returns:
         The list of registered webhook URLs after the call.
@@ -285,7 +352,9 @@ def unregister(token: str, url: str, *, keep: Iterable[str] = ()) -> list[str]:
     except Exception as exc:
         raise _webhook_error(account, exc, "read the existing Plex webhooks") from exc
 
-    matches = app_webhooks(current, [target_base], keep=keep)
+    matches = [
+        u for u in app_webhooks(current, [target_base], keep=keep) if not (is_incoming(u) and has_token(u, auth_token))
+    ]
     if not matches:
         logger.debug("Plex webhook not registered (no-op): {}", target_base)
         return current

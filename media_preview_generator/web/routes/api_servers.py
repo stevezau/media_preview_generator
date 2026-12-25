@@ -941,12 +941,14 @@ def delete_server(server_id: str):
     if (target.get("type") or "").lower() == "plex":
         try:
             from .. import plex_webhook_registration as pwh
+            from ..webhooks import stored_webhook_secret
             from .api_plex_webhook import other_webhook_urls, server_token, stored_webhook_url
 
             token = server_token(target)
             url = stored_webhook_url(target)
             if token and url:
-                pwh.unregister(token, url, keep=other_webhook_urls(target))
+                secret = stored_webhook_secret()
+                pwh.unregister(token, url, keep=other_webhook_urls(target), auth_token=secret)
                 logger.info(
                     "Removed Plex webhook registration for deleted server {} (url={})",
                     target.get("name") or server_id,

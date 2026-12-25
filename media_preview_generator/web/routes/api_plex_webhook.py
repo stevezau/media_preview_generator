@@ -19,6 +19,7 @@ from flask import jsonify, request
 from loguru import logger
 
 from ..auth import api_token_required
+from ..webhooks import stored_webhook_secret
 from . import api
 from ._helpers import read_json_object, update_server_entry
 from .api_settings import loopback_in_docker_warning
@@ -89,6 +90,14 @@ def stored_webhook_url(server_entry: dict | None) -> str:
     return str((server_entry.get("output") or {}).get("webhook_public_url") or "").strip()
 
 
+def registration_url(server_entry: dict) -> str:
+    """Where this server's own webhook belongs: its stored URL, or its per-server form when that is ``/incoming``."""
+    from .. import plex_webhook_registration as pwh
+
+    url = stored_webhook_url(server_entry)
+    return _rebuild_path_preserving_host(url, server_entry.get("id")) if pwh.is_incoming(url) else url
+
+
 def other_webhook_urls(server_entry: dict | None) -> list[str]:
     """The webhook URLs the other Plex servers store: the ones an action on this server leaves on plex.tv."""
     from ..settings_manager import get_settings_manager
@@ -104,17 +113,19 @@ def other_webhook_urls(server_entry: dict | None) -> list[str]:
 def listed_in_plex(token: str, *urls: str, keep: Iterable[str]) -> bool:
     """Whether plex.tv lists a webhook at one of these URLs, or an older one of this server's (``app_webhooks``).
 
+    An every-server (``/api/webhooks/incoming``) entry never counts: people add those by hand.
+
     Raises:
         PlexWebhookError: plex.tv couldn't be asked, so nothing is known either way.
     """
     from .. import plex_webhook_registration as pwh
 
-    registered = pwh.list_webhooks(token)
+    registered = [url for url in pwh.list_webhooks(token) if not pwh.is_incoming(url)]
     wanted = {pwh.base_url(url) for url in urls if url}
     return any(pwh.base_url(url) in wanted for url in registered) or bool(pwh.app_webhooks(registered, urls, keep=keep))
 
 
-def _persist_server_webhook_url(server_entry: dict | None, public_url: str) -> None:
+def persist_server_webhook_url(server_entry: dict | None, public_url: str) -> None:
     """Write the public URL back onto the server entry's ``output``."""
     if not server_entry:
         return
@@ -266,7 +277,7 @@ def plex_webhook_register():
             status_code,
         )
 
-    _persist_server_webhook_url(server_entry, public_url)
+    persist_server_webhook_url(server_entry, public_url)
 
     return jsonify(
         {
@@ -295,7 +306,8 @@ def plex_webhook_unregister():
 
     if token:
         try:
-            pwh.unregister(token, public_url, keep=other_webhook_urls(server_entry))
+            secret = stored_webhook_secret()
+            pwh.unregister(token, public_url, keep=other_webhook_urls(server_entry), auth_token=secret)
         except pwh.PlexWebhookError as exc:
             logger.warning(
                 "Could not remove the Plex webhook registration on plex.tv ({}). "

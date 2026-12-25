@@ -2014,8 +2014,8 @@ The three `plex_webhook` routes below need a signed-in session or the access tok
 
 Registers the direct Plex webhook with the plex.tv account of a Plex server, using that server's token. The registered URL
 points at `/api/webhooks/server/{server_id}` and carries the webhook secret. The server's earlier webhook entries are
-removed: its saved address, and `/api/webhooks/plex` and `/api/webhooks/incoming` on the old and new host. A URL another
-Plex server has saved stays.
+removed: its saved address and `/api/webhooks/plex` on the old and new host. A `/api/webhooks/incoming` entry on those
+hosts keeps its address and takes the webhook secret. A URL another Plex server has saved stays.
 
 **Request:**
 
