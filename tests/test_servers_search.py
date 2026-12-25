@@ -50,9 +50,7 @@ def _jelly() -> JellyfinServer:
 
 @pytest.mark.parametrize("server_factory", [_emby, _jelly])
 class TestEmbyishSearchBoyRegressionMatrix:
-    """The exact regression the user reported against Emby (and the
-    silent-fail equivalent on Jellyfin) MUST be fixed for both vendors.
-    """
+    """A search for one episode returns that episode, not every title sharing a word, on both vendors."""
 
     def test_the_boys_s01e01_returns_only_the_boys_episode(self, server_factory):
         server = server_factory()
@@ -85,9 +83,8 @@ class TestEmbyishSearchBoyRegressionMatrix:
                 },
             ]
         }
-        # The user-reported noise — every "Boys" Movie returned by the
-        # bare searchTerm fallback. Pre-fix all 6 came back to the UI;
-        # post-fix the ranker drops them below the 0.3 floor.
+        # The noise the bare searchTerm fallback returns: every "Boys" movie. The ranker drops them all below
+        # its 0.3 floor.
         noise_response = [
             {
                 "Id": "wonder-boys",
@@ -163,16 +160,15 @@ class TestEmbyishSearchBoyRegressionMatrix:
         """
         server = server_factory()
         candidates = [
+            {"Id": "reunion", "Type": "Movie", "Name": "Wonder Boys Reunion", "Path": "/m/Wonder Boys Reunion.mkv"},
             {"Id": "wonder-boys", "Type": "Movie", "Name": "Wonder Boys", "Path": "/m/Wonder Boys.mkv"},
             {"Id": "boys-state", "Type": "Movie", "Name": "Boys State", "Path": "/m/Boys State.mkv"},
         ]
         with patch.object(type(server), "query_items", return_value=candidates):
             results = server.search_items("wonder boys", limit=10)
-        # Wonder Boys is the exact-title match (1.0); Boys State only
-        # shares the "boys" token and falls below the 0.3 floor.
-        ids = [r.id for r in results]
-        assert "wonder-boys" in ids
-        assert "boys-state" not in ids
+        # The exact title comes first although the server listed it second, the longer one still passes, and
+        # Boys State only shares the "boys" token, below the 0.3 floor.
+        assert [r.id for r in results] == ["wonder-boys", "reunion"]
 
     def test_empty_query_returns_empty_without_calling_server(self, server_factory):
         server = server_factory()
@@ -196,14 +192,9 @@ class TestEmbyishSearchBoyRegressionMatrix:
 
 @pytest.mark.parametrize("server_factory", [_emby, _jelly])
 class TestEmbyishSearchPreviewInspectorBugFix:
-    """Direct regression coverage for the 2026-05-12 Preview Inspector
-    bug report: 'searching The Neighbourhood S01E08 returned 3 show
-    folders + S01E01..S01E08' on Emby, 'returned 3 show folders, no
-    episodes' on Jellyfin.
+    """The Preview Inspector's search returns episodes it can load: never show folders, never unrequested episodes.
 
-    The matrix is asymmetric across vendors only because of Jellyfin's
-    UserId requirement on /Shows/{id}/Episodes — the title/episode
-    filter logic is shared and must hold for both clients.
+    The title and episode filter is shared, so it must hold for both clients.
     """
 
     def _series_response(self):
@@ -226,12 +217,7 @@ class TestEmbyishSearchPreviewInspectorBugFix:
         }
 
     def test_episode_query_returns_only_the_requested_episode(self, server_factory):
-        """The exact user-reported bug — S01E08 query must surface only S01E08.
-
-        Pre-fix: Pass 1 returned S01E08, then Pass 2's searchTerm
-        fallback added S01E01..S01E08 + the Series row, leaving the
-        UI with 9 wrong rows above the right one.
-        """
+        """An S01E08 query lists only S01E08, though the searchTerm pass also returns the other episodes and the show."""
         server = server_factory()
 
         # Pass 2's noise — a Series row WITH a Path (the show folder)
@@ -323,10 +309,8 @@ class TestEmbyishSearchPreviewInspectorBugFix:
         Pass 2 must EXPAND the Series row into its episodes via
         /Shows/{id}/Episodes — not drop it as a non-loadable folder.
 
-        Pre-2026-05-12 (initial fix attempt): Pass 2 dropped Series
-        rows entirely. On Jellyfin that meant 0 results because
-        Pass 1's NameStartsWith doesn't match titles starting with
-        stop-words like 'The'. Now Pass 2's expansion mirrors Pass 1.
+        Dropping it would leave Jellyfin with no results for titles that start with a stop word, which its
+        NameStartsWith doesn't match.
         """
         server = server_factory()
         # Pass 1 misses (Jellyfin NameStartsWith quirk).
@@ -383,168 +367,56 @@ class TestEmbyishSearchPreviewInspectorBugFix:
 
 
 class TestEmbyishShowsEpisodesUserIdMatrix:
-    """Both vendors get UserId-parity coverage on /Shows/{id}/Episodes.
+    """``/Shows/{id}/Episodes`` carries ``UserId`` when the auth holds one and omits it otherwise.
 
-    Jellyfin-specific quirk: /Shows/{id}/Episodes returns 400 (or an
-    empty list) without UserId on any non-public catalogue — that's
-    the bug the user reported on 2026-05-12. Emby is permissive and
-    accepts the param either way, but we cover both vendors per the
-    .claude/rules/testing.md 'cover the matrix' rule:
-
-      (vendor=EMBY|JELLYFIN) × (auth.user_id present|absent) = 4 cells
-
-    The shared `self._user_id()` helper means a future change that
-    flips the conditional regresses both vendors at once; without
-    Emby coverage that regression would only surface against
-    Jellyfin in production.
-
-    Pin the SUT-controlled kwargs per .claude/rules/testing.md
-    'assert the kwargs the SUT controls'. Without these assertions the
-    fix is invisible — the test passes whether or not UserId is sent.
+    Jellyfin answers 400 (or an empty list) without it on a non-public catalogue, and treats an empty string as
+    a present but unusable value. Emby accepts either, but shares the code, so both vendors are covered.
     """
 
-    def test_jellyfin_threads_user_id_to_episodes_endpoint(self):
-        """auth carries user_id → /Shows/{id}/Episodes params include UserId."""
-        server = JellyfinServer(
-            ServerConfig(
-                id="jelly-1",
-                type=ServerType.JELLYFIN,
-                name="JellyTest",
-                enabled=True,
-                url="http://jelly:8096",
-                auth={"method": "password", "access_token": "tok", "user_id": "user-abc"},
-            )
+    @pytest.mark.parametrize(
+        ("server_class", "server_type", "auth", "expected_user_id"),
+        [
+            pytest.param(
+                JellyfinServer,
+                ServerType.JELLYFIN,
+                {"method": "password", "access_token": "tok", "user_id": "user-abc"},
+                "user-abc",
+                id="jellyfin-with-user",
+            ),
+            pytest.param(
+                JellyfinServer,
+                ServerType.JELLYFIN,
+                {"method": "api_key", "api_key": "k"},
+                None,
+                id="jellyfin-api-key-only",
+            ),
+            pytest.param(
+                EmbyServer,
+                ServerType.EMBY,
+                {"method": "api_key", "api_key": "k", "user_id": "emby-user"},
+                "emby-user",
+                id="emby-with-user",
+            ),
+            pytest.param(
+                EmbyServer, ServerType.EMBY, {"method": "api_key", "api_key": "k"}, None, id="emby-api-key-only"
+            ),
+        ],
+    )
+    def test_user_id_follows_the_auth(self, server_class, server_type, auth, expected_user_id):
+        server = server_class(
+            ServerConfig(id="s", type=server_type, name="Test", enabled=True, url="http://server:8096", auth=auth)
         )
-        with (
-            patch.object(JellyfinServer, "query_items") as qi,
-            patch.object(JellyfinServer, "_request") as req,
-        ):
+        with patch.object(server_class, "query_items") as qi, patch.object(server_class, "_request") as req:
             qi.return_value = [{"Id": "series-x", "Type": "Series", "Name": "Show"}]
-            ep_resp = MagicMock()
-            ep_resp.json.return_value = {"Items": []}
-            req.return_value = ep_resp
+            req.return_value.json.return_value = {"Items": []}
 
             server.search_items("Show S01E01", limit=10)
 
-        # Find the /Shows/.../Episodes call (Pass 1 may not be the
-        # only _request call if the SUT later re-uses it).
-        episode_calls = [
-            c for c in req.call_args_list if any("/Shows/" in str(a) and "/Episodes" in str(a) for a in c.args)
-        ]
-        assert episode_calls, "Pass 1 must call /Shows/{id}/Episodes"
-        params = episode_calls[0].kwargs.get("params") or {}
-        assert params.get("UserId") == "user-abc", (
-            f"Jellyfin /Shows/{{id}}/Episodes MUST include UserId from auth — got params={params}"
-        )
-
-    def test_jellyfin_omits_user_id_when_auth_has_none(self):
-        """API-key-only auth (no captured user_id) → no UserId param.
-
-        Sending UserId=None or UserId="" is worse than omitting it
-        entirely — Jellyfin treats the empty string as a missing-but-
-        present param and may 400. Symmetric to the /Items/{id}
-        adapter's behaviour.
-        """
-        server = JellyfinServer(
-            ServerConfig(
-                id="jelly-2",
-                type=ServerType.JELLYFIN,
-                name="JellyTest",
-                enabled=True,
-                url="http://jelly:8096",
-                auth={"method": "api_key", "api_key": "k"},  # no user_id
-            )
-        )
-        with (
-            patch.object(JellyfinServer, "query_items") as qi,
-            patch.object(JellyfinServer, "_request") as req,
-        ):
-            qi.return_value = [{"Id": "series-x", "Type": "Series", "Name": "Show"}]
-            ep_resp = MagicMock()
-            ep_resp.json.return_value = {"Items": []}
-            req.return_value = ep_resp
-
-            server.search_items("Show S01E01", limit=10)
-
-        episode_calls = [
-            c for c in req.call_args_list if any("/Shows/" in str(a) and "/Episodes" in str(a) for a in c.args)
-        ]
-        assert episode_calls, "Pass 1 must call /Shows/{id}/Episodes"
-        params = episode_calls[0].kwargs.get("params") or {}
-        assert "UserId" not in params, (
-            f"UserId must be omitted entirely (not set to None/'') when auth has no user_id — got {params}"
-        )
-
-    def test_emby_threads_user_id_to_episodes_endpoint(self):
-        """Emby half of the matrix. Emby tolerates either presence or
-        absence of UserId — but the SUT-controlled branch is the same
-        ``self._user_id() → ep_params["UserId"]`` line, so flipping
-        that conditional would regress Jellyfin silently if only the
-        Jellyfin row covered it.
-        """
-        server = EmbyServer(
-            ServerConfig(
-                id="emby-1",
-                type=ServerType.EMBY,
-                name="EmbyTest",
-                enabled=True,
-                url="http://emby:8096",
-                auth={"method": "api_key", "api_key": "k", "user_id": "emby-user"},
-            )
-        )
-        with (
-            patch.object(EmbyServer, "query_items") as qi,
-            patch.object(EmbyServer, "_request") as req,
-        ):
-            qi.return_value = [{"Id": "series-x", "Type": "Series", "Name": "Show"}]
-            ep_resp = MagicMock()
-            ep_resp.json.return_value = {"Items": []}
-            req.return_value = ep_resp
-
-            server.search_items("Show S01E01", limit=10)
-
-        episode_calls = [
-            c for c in req.call_args_list if any("/Shows/" in str(a) and "/Episodes" in str(a) for a in c.args)
-        ]
-        assert episode_calls, "Pass 1 must call /Shows/{id}/Episodes"
-        params = episode_calls[0].kwargs.get("params") or {}
-        assert params.get("UserId") == "emby-user", (
-            f"Emby /Shows/{{id}}/Episodes MUST include UserId from auth (parity with Jellyfin) — got {params}"
-        )
-
-    def test_emby_omits_user_id_when_auth_has_none(self):
-        """Symmetric: Emby API-key-only auth (no captured user_id)
-        must omit UserId entirely, not set it to None/''. Otherwise a
-        future Emby version that becomes strict about UserId would
-        regress for our paste-in-API-key users.
-        """
-        server = EmbyServer(
-            ServerConfig(
-                id="emby-2",
-                type=ServerType.EMBY,
-                name="EmbyTest",
-                enabled=True,
-                url="http://emby:8096",
-                auth={"method": "api_key", "api_key": "k"},  # no user_id
-            )
-        )
-        with (
-            patch.object(EmbyServer, "query_items") as qi,
-            patch.object(EmbyServer, "_request") as req,
-        ):
-            qi.return_value = [{"Id": "series-x", "Type": "Series", "Name": "Show"}]
-            ep_resp = MagicMock()
-            ep_resp.json.return_value = {"Items": []}
-            req.return_value = ep_resp
-
-            server.search_items("Show S01E01", limit=10)
-
-        episode_calls = [
-            c for c in req.call_args_list if any("/Shows/" in str(a) and "/Episodes" in str(a) for a in c.args)
-        ]
-        assert episode_calls, "Pass 1 must call /Shows/{id}/Episodes"
-        params = episode_calls[0].kwargs.get("params") or {}
-        assert "UserId" not in params, f"UserId must be omitted entirely when auth has no user_id — got {params}"
+        episode_params = [c.kwargs["params"] for c in req.call_args_list if c.args[1] == "/Shows/series-x/Episodes"]
+        assert episode_params, "the series' episodes must be listed"
+        for params in episode_params:
+            assert params.get("UserId") == expected_user_id
+            assert ("UserId" in params) is (expected_user_id is not None)
 
 
 class TestEmbyishSearchSeriesPassMissesGracefully:
@@ -552,11 +424,7 @@ class TestEmbyishSearchSeriesPassMissesGracefully:
         """Series-first NameStartsWith might miss (the user typed a
         partial title) — fallback searchTerm pass picks it up.
 
-        For an S##E## query, Pass 2 must still match the requested
-        season+episode (the new filter post-2026-05-12 fix). Pre-fix
-        this test fixture omitted ParentIndexNumber/IndexNumber and
-        the buggy code returned the row regardless — that was the
-        Emby bug shipping in disguise.
+        For an S##E## query, Pass 2 still matches the requested season and episode.
         """
         server = _emby()
         # Pass 1 finds nothing (NameStartsWith is strict).
@@ -592,10 +460,9 @@ class TestEmbyishSearchSeriesPassMissesGracefully:
 
 
 class TestPlexSearchBoyRegression:
-    """Plex's pre-fix path was different — it returned 0 results
-    because ``library.search`` was scoped to enabled libraries. The
-    fix routes through ``plex.search`` (cross-library hub search) and
-    runs the same shared ranker.
+    """Plex searches every library through ``plex.search`` (the hub search) and runs the same shared ranker.
+
+    ``library.search`` would be limited to the enabled libraries and miss files the Inspector must still find.
     """
 
     def _plex_server(self):
@@ -668,11 +535,8 @@ class TestPlexSearchBoyRegression:
     def test_show_name_query_expands_into_all_episodes(self):
         """Plain show-name search (no S##E##) drills into every episode.
 
-        Pre-fix the show row had no MediaPart so ``_extract_item_locations``
-        returned ``[]`` and the row was silently dropped — plain
-        ``"the boys"`` returned zero results on Plex even when the show
-        existed. Now show hits expand into their episodes so the user
-        can browse the whole series.
+        A show row has no MediaPart, so it has no location of its own: dropping it would return nothing for
+        ``"the boys"``.
         """
         server = self._plex_server()
 
