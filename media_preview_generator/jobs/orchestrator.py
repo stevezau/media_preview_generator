@@ -8,6 +8,7 @@ by the web layer (job_runner.py).
 import os
 import random
 from collections.abc import Callable, Collection, Iterator, Sequence
+from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -986,7 +987,8 @@ def _run_full_scan_multi_server(
         return counts
 
     if not all_items and enumeration_errors:
-        if errors_out is not None:
+        # Failed only when no server could be listed; with some answering and nothing to do, the warning is enough.
+        if errors_out is not None and len(enumeration_errors) == len(candidates):
             errors_out.append(_listing_warning(enumeration_errors, any_items=False))
         return counts
 
@@ -1095,7 +1097,8 @@ def _run_recently_added_multi_server(
         warnings_out.append(f"Recently added scan: {warning}")
 
     if not all_items:
-        if enumeration_errors and errors_out is not None and not (cancel_check and cancel_check()):
+        all_failed = len(enumeration_errors) == len(candidates)
+        if all_failed and errors_out is not None and not (cancel_check and cancel_check()):
             errors_out.append(_listing_warning(enumeration_errors, any_items=False))
         logger.info(
             "Recently added scan checked {} server(s) but found no items in the lookback window ({}h).",
@@ -1619,21 +1622,31 @@ def _webhook_path_forms(
 
     Returns:
         ``(local path, item ids)``, ``canonical_path``'s form first. With a pin there is one: the form the pinned
-        server's own libraries hold.
+        server's own libraries hold. A form outside ``MEDIA_ROOT`` is left out, so there may be none.
     """
+    from ..web.routes._helpers import MEDIA_ROOT, PATH_OUTSIDE_MEDIA_ROOT, _safe_resolve_within
+
     if isinstance(pin, str):
         pinned = [cfg for cfg in server_configs if cfg.id == pin]
         pinned_path, pinned_owners = _resolve_webhook_path_to_canonical(path, pinned, log_resolution=False)
         if pinned_owners and pin not in {m.server_id for m in find_owning_servers(canonical_path, server_configs)}:
             canonical_path = pinned_path
-        return [(canonical_path, dict(hints))]
-    forms = [(canonical_path, dict(hints))]
-    for form in _other_local_forms(path, canonical_path, server_configs):
+        forms = [(canonical_path, dict(hints))]
+        others = []
+    else:
+        forms = [(canonical_path, dict(hints))]
+        others = _other_local_forms(path, canonical_path, server_configs)
+    for form in others:
         # A hint naming a server that doesn't hold this form would publish it there a second time.
         holders = {m.server_id for m in find_owning_servers(form, server_configs)}
         logger.info("Webhook path {!r} is also at {!r} for another server, so it is processed there too.", path, form)
         forms.append((form, {sid: item_id for sid, item_id in hints.items() if sid in holders}))
-    return forms
+    # The check the manual routes make, on each path after mapping. MEDIA_ROOT is "/" unless it is set.
+    inside = [entry for entry in forms if _safe_resolve_within(entry[0], MEDIA_ROOT) is not None]
+    for form, _ids in forms:
+        if all(form != kept for kept, _ in inside):
+            logger.warning("{} Not processed: {}", PATH_OUTSIDE_MEDIA_ROOT, form)
+    return inside
 
 
 def _run_webhook_paths_phase(
@@ -1673,7 +1686,7 @@ def _run_webhook_paths_phase(
     """
     from ..plex_client import _expand_directory_to_media_files
     from ..processing.types import ProcessableItem as _PI
-    from ..web.routes._helpers import MEDIA_ROOT, PATH_OUTSIDE_MEDIA_ROOT, _safe_resolve_within
+    from ..web.routes._helpers import PATH_OUTSIDE_MEDIA_ROOT
     from .worker import resolve_per_item_pin
 
     raw_paths = list(config.webhook_paths or [])
@@ -1738,6 +1751,7 @@ def _run_webhook_paths_phase(
     # FAILED items entirely → retries paid the slow Jellyfin Pass 2
     # cost instead of using the hint short-circuit.
     canonical_to_input: dict[str, str] = {}
+    item_index: dict[str, int] = {}
     no_owners: list[str] = []
     for path in paths:
         # Resolve the webhook-source path to a server-view canonical
@@ -1752,13 +1766,35 @@ def _run_webhook_paths_phase(
         # and the job lands NO_OWNERS milliseconds later despite
         # multiple servers actually owning the file.
         canonical_path, owners = _resolve_webhook_path_to_canonical(path, server_configs)
-        # The check the manual routes make, on the path after mapping. MEDIA_ROOT is "/" unless it is set.
-        if _safe_resolve_within(canonical_path, MEDIA_ROOT) is None:
-            logger.warning("{} Not processed: {}", PATH_OUTSIDE_MEDIA_ROOT, path)
+        per_path = hints.get(path) or {}
+        # Hint dicts always have one entry today (vendor webhooks carry
+        # exactly one server hint); a future caller passing multiple
+        # gets dict-insertion order with a debug line so it's traceable.
+        if len(per_path) > 1:
+            logger.debug(
+                "ProcessableItem for {} has {} hint server(s); using first ({}). "
+                "Other hints still flow into item_id_by_server.",
+                path,
+                len(per_path),
+                next(iter(per_path)),
+            )
+        server_id = next(iter(per_path), "")
+
+        def _item(form: str, ids: dict, origin: str) -> _PI:
+            return _PI(
+                canonical_path=form,
+                server_id=origin if origin in ids else "",
+                item_id_by_server=ids,
+                title=os.path.basename(form.rstrip("/")) or form,
+                library_id=None,
+            )
+
+        pin = resolve_per_item_pin(config, _item(canonical_path, dict(per_path), server_id), registry)
+        forms = _webhook_path_forms(path, canonical_path, server_configs, per_path, pin)
+        if not forms:
             outside_media_root.append(path)
             continue
         owners_per_path.append(owners)
-        per_path = hints.get(path) or {}
         if not owners:
             # When no library covers the path BUT the
             # webhook payload supplied a vendor item-id hint (Plex
@@ -1785,35 +1821,22 @@ def _run_webhook_paths_phase(
                 path,
                 list(per_path.keys()),
             )
-        # Hint dicts always have one entry today (vendor webhooks carry
-        # exactly one server hint); a future caller passing multiple
-        # gets dict-insertion order with a debug line so it's traceable.
-        if len(per_path) > 1:
-            logger.debug(
-                "ProcessableItem for {} has {} hint server(s); using first ({}). "
-                "Other hints still flow into item_id_by_server.",
-                path,
-                len(per_path),
-                next(iter(per_path)),
-            )
-        server_id = next(iter(per_path), "")
-
-        def _item(form: str, ids: dict, origin: str) -> _PI:
-            return _PI(
-                canonical_path=form,
-                server_id=origin if origin in ids else "",
-                item_id_by_server=ids,
-                title=os.path.basename(form.rstrip("/")) or form,
-                library_id=None,
-            )
-
-        pin = resolve_per_item_pin(config, _item(canonical_path, dict(per_path), server_id), registry)
-        for form, ids in _webhook_path_forms(path, canonical_path, server_configs, per_path, pin):
+        for form, ids in forms:
             dispatched = _item(form, ids, server_id)
-            webhook_items.append(dispatched)
+            index = item_index.setdefault(dispatched.canonical_path, len(webhook_items))
+            if index == len(webhook_items):
+                webhook_items.append(dispatched)
+            else:
+                # Two senders reported one file: one item, with each server's id either knows. When they would
+                # scope it to different servers, it goes to every owner.
+                known = webhook_items[index]
+                for sid, item_id in dispatched.item_id_by_server.items():
+                    known.item_id_by_server.setdefault(sid, item_id)
+                if known.server_id != dispatched.server_id:
+                    webhook_items[index] = replace(known, server_id="")
             # Track canonical → raw input so a FAILED outcome can be
             # surfaced under the original webhook path.
-            canonical_to_input[dispatched.canonical_path] = path
+            canonical_to_input.setdefault(dispatched.canonical_path, path)
 
     _log_webhook_owning_servers(config, server_configs, owners_per_path)
 

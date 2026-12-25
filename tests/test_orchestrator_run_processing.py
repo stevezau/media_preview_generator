@@ -38,6 +38,7 @@ def _make_config(tmp_path, **overrides):
         "library_ids_by_server": None,
         "regenerate_thumbnails": False,
         "regenerated_paths": None,
+        "regenerate_only_on": None,
         "webhook_source": None,
         "webhook_deleted_paths": None,
         "routing_rules": {},

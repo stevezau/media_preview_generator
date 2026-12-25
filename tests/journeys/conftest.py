@@ -29,12 +29,19 @@ def make_plex_config_folder(tmp_path: Path) -> str:
     return str(folder)
 
 
-def build_journey_app(tmp_path: Path, monkeypatch, settings: dict, *, token: str = JOURNEY_TOKEN):
-    """Build the web app over a fresh config folder holding ``settings``, signed in by ``token``."""
+def build_journey_app(
+    tmp_path: Path, monkeypatch, settings: dict, *, token: str = JOURNEY_TOKEN, setup_state: dict | None = None
+):
+    """Build the web app over a fresh config folder holding ``settings``, signed in by ``token``.
+
+    ``setup_state`` is the wizard's saved step, for an app started with setup left open.
+    """
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     (config_dir / "settings.json").write_text(json.dumps(settings))
     (config_dir / "auth.json").write_text(json.dumps({"token": token}))
+    if setup_state is not None:
+        (config_dir / "setup_state.json").write_text(json.dumps(setup_state))
     monkeypatch.setenv("WEB_AUTH_TOKEN", token)
     # CONFIG_DIR is pointed at this folder only once its settings.json exists: a thread still finishing the
     # previous test can create the settings singleton at any moment, and one created for an empty folder

@@ -223,8 +223,9 @@ def _authenticate_webhook(f):
         # A ``?server_id=<id>`` on the inbound URL only picks the server the event is routed to. Auth itself uses only
         # the global webhook secret, then falls back to the API auth token.
         # The secret is accepted whatever the limit says. The access token also signs a person in, so it waits out the
-        # limit like everywhere else.
-        if webhook_secret and any(tokens_match(token, webhook_secret) for _method, token in candidates):
+        # limit like everywhere else, a secret that equals it included.
+        unlimited = webhook_secret and not validate_token(webhook_secret)
+        if unlimited and any(tokens_match(token, webhook_secret) for _method, token in candidates):
             return f(*args, **kwargs)
         if check_credentials(lambda: any(validate_token(token) for _method, token in candidates), scope=WEBHOOKS):
             return f(*args, **kwargs)

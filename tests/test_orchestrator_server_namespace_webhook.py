@@ -112,17 +112,18 @@ def _server(server_id: str, server_type: str, mount: str) -> object:
 class TestOneFileUnderTwoLocalMounts:
     """Publishing matches a server's own library folders, so each owner needs the file under its own mount."""
 
-    def _dispatch(self, configs, on_disk, *, pin=None, hints=None):
+    def _dispatch(self, configs, on_disk, *, pin=None, hints=None, paths=("/data/Movies/X.mkv",)):
         registry = MagicMock()
         registry.configs.return_value = configs
         registry.get_config.side_effect = lambda sid: next((c for c in configs if c.id == sid), None)
         config = SimpleNamespace(
-            webhook_paths=["/data/Movies/X.mkv"],
+            webhook_paths=list(paths),
             webhook_item_id_hints=hints,
             server_id_filter=pin,
             library_ids_by_server=None,
             regenerate_thumbnails=False,
             regenerated_paths=None,
+            regenerate_only_on=None,
             webhook_source=None,
             webhook_deleted_paths=None,
             routing_rules={},
@@ -163,6 +164,31 @@ class TestOneFileUnderTwoLocalMounts:
         assert set(result["input_by_canonical"]) == {self.PLEX_PATH, self.EMBY_PATH}
         assert set(result["input_by_canonical"].values()) == {"/data/Movies/X.mkv"}
 
+    def test_two_spellings_of_one_file_are_processed_once_each(self):
+        dispatched, _ = self._dispatch(
+            self._configs(),
+            {self.PLEX_PATH, self.EMBY_PATH},
+            hints={self.PLEX_PATH: {"plex-1": "5"}},
+            paths=("/data/Movies/X.mkv", self.PLEX_PATH),
+        )
+
+        assert [item.canonical_path for item in dispatched] == [self.PLEX_PATH, self.EMBY_PATH]
+        # The second sender's id is kept, and the file still goes to every server that owns it.
+        assert dispatched[0].item_id_by_server == {"plex-1": "5"}
+        assert dispatched[0].server_id == ""
+
+    @pytest.mark.parametrize(
+        ("root", "processed", "refused"),
+        [("/plex-mount", [PLEX_PATH], []), ("/elsewhere", [], ["/data/Movies/X.mkv"])],
+        ids=["second-mount-outside", "both-outside"],
+    )
+    def test_every_local_path_is_held_to_media_root(self, root, processed, refused):
+        with patch("media_preview_generator.web.routes._helpers.MEDIA_ROOT", root):
+            dispatched, result = self._dispatch(self._configs(), {self.PLEX_PATH, self.EMBY_PATH})
+
+        assert [item.canonical_path for item in dispatched] == processed
+        assert result["outside_media_root"] == refused
+
     def test_a_form_that_is_not_on_disk_adds_no_item(self):
         dispatched, _ = self._dispatch(self._configs(), {self.PLEX_PATH})
 
@@ -191,3 +217,21 @@ class TestOneFileUnderTwoLocalMounts:
             ("plex-1", {"plex-1": "5"}),
             ("", {}),
         ]
+
+
+def test_an_intro_and_credits_job_says_a_path_outside_media_root_was_not_processed():
+    from media_preview_generator.markers.job_runner import build_items
+
+    registry = MagicMock()
+    registry.configs.return_value = [_server("plex-1", "plex", "/plex-mount")]
+    with (
+        patch("media_preview_generator.web.routes._helpers.MEDIA_ROOT", "/elsewhere"),
+        patch(
+            "media_preview_generator.plex_client._expand_directory_to_media_files",
+            side_effect=lambda paths, mappings, cancel_check=None: paths,
+        ),
+    ):
+        items, warnings, _ = build_items({"file_paths": ["/plex-mount/Movies/X.mkv"]}, registry=registry)
+
+    assert items == []
+    assert any("/plex-mount/Movies/X.mkv" in warning for warning in warnings), warnings

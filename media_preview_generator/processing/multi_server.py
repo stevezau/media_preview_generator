@@ -1359,6 +1359,9 @@ def _refresh_after_publish(
             )
         # True for one held because the queue is full too: chapters must wait for that Analyze.
         return True
+    if new_output:
+        # A new preview is announced even to a server that was silent a moment ago: nothing would retry it.
+        server.forget_silence()
     try:
         server.trigger_refresh(item_id=item_id, remote_path=canonical_path, deleted_paths=deleted_paths)
     except Exception as exc:
@@ -1394,7 +1397,8 @@ def _already_current_result(
         ``PUBLISHED_PENDING_REGISTRATION`` when the server still has to index the file (so it is retried), else
         ``SKIPPED_OUTPUT_EXISTS``.
     """
-    # Only a plugin known to be there: with Jellyfin down, every current file of a scan would wait and be retried.
+    # Only a plugin known to be there, on a server that answers: with Jellyfin down, every current file of a scan
+    # would wait and be retried.
     needs_registration = server.looks_up_item_id(if_unanswered=False)
     refresh_requested = False
     if server.type is ServerType.PLEX or needs_registration or deleted_paths:
@@ -1573,18 +1577,21 @@ def _publish_one(
     # the server's library DB doesn't know about them yet. Mark as
     # PENDING_REGISTRATION so the dispatcher schedules a retry that
     # picks the freshly-indexed item id and fires the registration.
-    if item_id is None and server.looks_up_item_id():
+    unanswered = server.silent_lately()
+    if (item_id is None or unanswered) and server.looks_up_item_id():
+        if lookup_error and item_id is None:
+            message = f"Preview saved. Couldn't ask {server.name} for the file ({lookup_error}), so it will be added on a retry"
+        elif unanswered:
+            message = f"Preview saved. {server.name} didn't answer, so it will be added on a retry"
+        else:
+            message = f"Preview saved, waiting for {server.name} to index the file so it can be added (will retry)"
         return PublisherResult(
             server_id=server.id,
             server_name=server.name,
             adapter_name=adapter.name,
             status=PublisherStatus.PUBLISHED_PENDING_REGISTRATION,
             output_paths=output_paths,
-            message=(
-                f"Preview saved. Couldn't ask {server.name} for the file ({lookup_error}), so it will be added on a retry"
-                if lookup_error
-                else f"Preview saved, waiting for {server.name} to index the file so it can be added (will retry)"
-            ),
+            message=message,
             frame_source=frame_source,
         )
 
@@ -1598,6 +1605,11 @@ def _publish_one(
         frame_source=frame_source,
         plex_refresh_requested=refresh_requested,
     )
+
+
+def _regenerates(regenerate: bool | Collection[str], server_id: str) -> bool:
+    """Whether this run makes ``server_id``'s previews again: every server's (True) or the listed servers'."""
+    return regenerate if isinstance(regenerate, bool) else server_id in regenerate
 
 
 def _pin_includes(server_id_filter: str | Collection[str] | None, server_id: str) -> bool:
@@ -1627,7 +1639,7 @@ def _process_canonical_path_previews(
     ffmpeg_threads_override: int | None = None,
     cancel_check=None,
     pause_check=None,
-    regenerate: bool = False,
+    regenerate: bool | Collection[str] = False,
     server_id_filter: str | Collection[str] | None = None,
     phase_callback=None,
     deleted_paths: list[str] | None = None,
@@ -1649,7 +1661,7 @@ def _process_canonical_path_previews(
         item_id_by_server: Optional ``{server_id: item_id}`` hint —
             avoids a per-server lookup when the dispatcher already
             knows the id (typical for Plex / Emby / Jellyfin webhooks).
-        regenerate: When True, publish even if all output paths already
+        regenerate: When True (or for the server ids listed), publish even if all output paths already
             exist on disk.
         source_fingerprint: The caller's own recent stat of ``canonical_path``
             (a regular file), which saves stating it again.
@@ -2341,7 +2353,7 @@ def _process_canonical_path_previews(
                 adapter,
                 _bundle_for_server(server),
                 item_id,
-                skip_if_exists=not forced_regenerate and server.id not in older_server_ids,
+                skip_if_exists=not _regenerates(forced_regenerate, server.id) and server.id not in older_server_ids,
                 frame_source=upstream_frame_source,
                 deleted_paths=deleted_paths,
                 lookup_error=lookup_errors.get(server.id),
@@ -2418,7 +2430,7 @@ def process_canonical_path(
     ffmpeg_threads_override: int | None = None,
     cancel_check=None,
     pause_check=None,
-    regenerate: bool = False,
+    regenerate: bool | Collection[str] = False,
     server_id_filter: str | Collection[str] | None = None,
     phase_callback=None,
     chapter_progress_callback=None,
@@ -2503,7 +2515,7 @@ def process_canonical_path(
                 item_id_hint=item_id,
                 cancel_check=cancel_check,
                 trust_server_hash=_is_bulk_scan(source, config),
-                regenerate=regenerate,
+                regenerate=_regenerates(regenerate, server.id),
                 source_fingerprint=fingerprint,
                 reuse_recent_checks=True,
             )
@@ -2562,8 +2574,8 @@ def process_canonical_path(
         preparing_chapters()
     redo_chapters_older = "chapter_thumbnails" in getattr(config, "redo_older", ())
     needs_chapters = any(
-        chapter_work_needed(plan, regenerate=regenerate, redo_older=redo_chapters_older)
-        for item_plans in plans.values()
+        chapter_work_needed(plan, regenerate=_regenerates(regenerate, server_id), redo_older=redo_chapters_older)
+        for server_id, item_plans in plans.items()
         for _item_id, plan in item_plans
     )
     if check_only and not needs_chapters:
@@ -2604,7 +2616,7 @@ def process_canonical_path(
                 item_id_hint=item_id,
                 cancel_check=cancel_check,
                 trust_server_hash=_is_bulk_scan(source, config),
-                regenerate=regenerate,
+                regenerate=_regenerates(regenerate, server_id),
             )
 
         published = []
@@ -2621,7 +2633,7 @@ def process_canonical_path(
                 published.append((_failure(exc), False))
                 continue
             for _each, fresh_plan in fresh:
-                forced = regenerate and not regenerated
+                forced = _regenerates(regenerate, server_id) and not regenerated
                 # Items sharing a folder see its manifest at the new version once the first one has redone it.
                 redo = forced or (redo_chapters_older and chapters_older(fresh_plan))
                 try:

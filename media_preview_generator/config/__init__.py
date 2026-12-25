@@ -158,6 +158,9 @@ class Config:
     # A Regenerate job's retry: the files its chain already regenerated, which only wait on a server indexing them or
     # on Plex chapters. They aren't regenerated again (see ``jobs.worker.resolve_per_item_regenerate``).
     regenerated_paths: frozenset[str] | None = None
+    # The same retry, for a file that failed on some servers only: per path, the servers it failed on. Only their
+    # previews are made again; the others keep theirs.
+    regenerate_only_on: dict[str, frozenset[str]] | None = None
     # The features (results_versions.registry.REDO_SCOPE_KEYS) whose results an earlier version made that this job
     # redoes, and when previews' version was last bumped (epoch seconds; a Plex bundle older than it, bar clock skew, is
     # older).

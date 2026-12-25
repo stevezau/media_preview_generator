@@ -1,6 +1,8 @@
 """A webhook's Intro & Credits, loudness and voice jobs find a file on every server, under each server's own path."""
 
 import dataclasses
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -71,3 +73,29 @@ def test_the_retry_of_the_second_path_keeps_its_item_id(mounts):
     cfg = job_runner._with_merged_sender_hints(CONFIG, items, sent)
 
     assert cfg["webhook_item_id_hints"][emby_path] == {"emby-1": "e7"}
+
+
+@pytest.mark.parametrize("waiting", ["plex", "emby"])
+def test_a_retry_leaves_out_the_other_path_that_already_finished(mounts, waiting):
+    registry, plex_path, emby_path = mounts
+    waits = plex_path if waiting == "plex" else emby_path
+    sent = "/data/Movies/X.mkv" if waiting == "plex" else emby_path
+    cfg = {"file_paths": [sent], "parent_job_id": "head", job_runner.RETRY_HEAD_PATHS: {sent: waits}}
+    jm = MagicMock()
+    jm.get_file_results.return_value = [{"file": plex_path}, {"file": emby_path}]
+    state = SimpleNamespace(cfg=cfg)
+
+    items, _warnings, _sent, _listing = job_runner._list_files(
+        jm=jm,
+        job_id="retry",
+        state=state,
+        ctx=MagicMock(),
+        registry=registry,
+        checkpoint=None,
+        saved={},
+        cancel_check=lambda: False,
+        progress_callback=lambda *args: None,
+    )
+
+    assert [item.canonical_path for item in items] == [waits]
+    jm.get_file_results.assert_called_once_with("head")

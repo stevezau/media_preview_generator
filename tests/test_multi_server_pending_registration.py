@@ -22,6 +22,7 @@ from media_preview_generator.processing.multi_server import (
     PublisherStatus,
     _publish_one,
 )
+from media_preview_generator.servers.base import ServerNoAnswerError
 from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.plex import PlexServer
@@ -651,3 +652,50 @@ class TestRefreshIfFileChangedBeforePublish:
 
         assert EmbyServer.refresh_if_file_changed is MediaServer.refresh_if_file_changed
         assert PlexServer.refresh_if_file_changed is MediaServer.refresh_if_file_changed
+
+
+class TestOneSlowRequest:
+    """One Jellyfin request got no answer a moment ago."""
+
+    NUDGE = ("POST", "/Library/Media/Updated")
+    REGISTER = ("POST", "/MediaPreviewBridge/Trickplay/abc")
+
+    @staticmethod
+    def _silent_jelly() -> JellyfinServer:
+        """A server with the plugin known to be installed, inside the window after an unanswered request."""
+        jelly = _jelly()
+        jelly._media_preview_bridge_installed = True
+        with patch.object(JellyfinServer, "_request", side_effect=requests.Timeout("slow")):
+            with pytest.raises(ServerNoAnswerError):
+                jelly._uncached_resolve_remote_path_to_item_id("/tv/other.mkv")
+        return jelly
+
+    def _publish(self, tmp_path, **request) -> tuple[ms.PublisherResult, list[tuple[str, str]]]:
+        jelly = self._silent_jelly()
+        adapter = _adapter()
+        adapter.compute_output_paths.return_value = [tmp_path / "Movie.trickplay" / "320 - 10x10" / "0.jpg"]
+        with patch.object(JellyfinServer, "_request", **request) as sent, patch.object(ms, "write_meta"):
+            outcome = _publish_one(jelly, adapter, _bundle(tmp_path), item_id="abc", skip_if_exists=False)
+        return outcome, [call.args for call in sent.call_args_list]
+
+    def test_a_new_preview_is_still_announced_and_registered(self, tmp_path):
+        outcome, sent = self._publish(tmp_path, return_value=MagicMock(status_code=204))
+
+        assert outcome.status is PublisherStatus.PUBLISHED
+        assert self.NUDGE in sent and self.REGISTER in sent
+
+    def test_a_new_preview_the_server_did_not_answer_about_waits_for_a_retry(self, tmp_path):
+        outcome, sent = self._publish(tmp_path, side_effect=requests.Timeout("still slow"))
+
+        assert outcome.status is PublisherStatus.PUBLISHED_PENDING_REGISTRATION
+        assert self.NUDGE in sent and self.REGISTER not in sent
+
+    def test_a_current_file_is_not_swept_into_a_retry(self, tmp_path):
+        jelly = self._silent_jelly()
+        with patch.object(JellyfinServer, "_request") as sent:
+            outcome = ms._already_current_result(
+                jelly, _adapter(), None, [], str(tmp_path / "Movie.mkv"), None, lookup_error="Timeout: slow"
+            )
+
+        assert outcome.status is PublisherStatus.SKIPPED_OUTPUT_EXISTS
+        sent.assert_not_called()

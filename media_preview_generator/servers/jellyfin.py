@@ -181,6 +181,12 @@ class JellyfinServer(EmbyishHealthClient):
             return self._no_answer[1]
         return None
 
+    def forget_silence(self) -> None:
+        self._no_answer = None
+
+    def silent_lately(self) -> bool:
+        return self._silent_lately() is not None
+
     def _request_unless_silent(self, method: str, path: str, **kwargs: Any) -> requests.Response:
         """``_request`` for the calls made once per file, so a silent server isn't waited out for each of them.
 
@@ -514,9 +520,12 @@ class JellyfinServer(EmbyishHealthClient):
 
     def looks_up_item_id(self, *, if_unanswered: bool = True) -> bool:
         """Unless the Media Preview Bridge plugin is known to be missing: without it the lookup is slow and registers
-        nothing. By default no answer counts as installed, so a preview just written waits to be registered.
+        nothing. By default no answer counts as installed, so a preview just written waits to be registered. With
+        ``if_unanswered=False`` a server silent a moment ago counts as not to be asked.
         """
         installed = self.plugin_installed()
+        if not if_unanswered and self.silent_lately():
+            return False
         return if_unanswered if installed is None else installed
 
     def check_plugin_installed(self) -> dict[str, Any]:
