@@ -131,7 +131,7 @@ def test_job_history_cleanup_removes_loudness_ledger_and_sidecars(manager):
 
 @pytest.mark.parametrize("kind", sorted(LEDGER_KINDS))
 def test_revival_keeps_saved_counts_and_deadline_until_validation(manager, kind):
-    name = "voice activity" if kind == "voice" else kind
+    name = {"voice": "voice activity", "loudness": "loudness analysis"}.get(kind, kind)
     job = manager.create_job(kind=kind, config={"pause_reasons": ["manual"]})
     job.paused = True
     job.started_at = (datetime.now(UTC) - timedelta(days=2)).isoformat()

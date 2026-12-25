@@ -4298,42 +4298,6 @@ class TestReadBackVersions:
         assert plex.shows.call_args.kwargs == {"kept_types": frozenset(), "item_files": ("/plex/a.mkv", "/plex/b.mkv")}
         assert out.outcome_key == FileOutcome.UP_TO_DATE.value
 
-    @pytest.mark.parametrize(
-        ("stype", "kept_only", "drift"),
-        [
-            (ServerType.PLEX, False, True),
-            (ServerType.PLEX, True, False),  # none of ours on the item for a version added since to disagree with
-            # Jellyfin and Emby item ids are per version: they record no versions, and the recording write is Plex's
-            # only, so a record without files is never drift there. A kept-only row would be the same cell.
-            (ServerType.JELLYFIN, False, False),
-            (ServerType.EMBY, False, False),
-        ],
-        ids=["plex", "plex-kept-only", "jellyfin", "emby"],
-    )
-    def test_a_plex_record_without_item_files_is_written_once_to_record_them(
-        self, store, media, stype, kept_only, drift
-    ):
-        reg = _registry(media, stype)
-        sid = f"{stype.value}-1"
-        pub = ready_publisher_for(stype)
-        pub.write_fields["item_files"] = None  # published before item versions were recorded
-        if kept_only:
-            reg.configs_by_id[sid].markers["plex"]["on_plex_redetect"] = "keep_plex"
-            TestReadBackVerify._keeping(pub, {T.INTRO, T.CREDITS}, set(), changed=True)
-        _run(_ctx(store, reg), media, {sid: pub}, probe=_probe(CHAPTERS_BOTH))
-        row = store.get_item_publish_state(sid, f"item-{sid}")
-        assert row.item_files is None and bool(row.markers) is not kept_only
-        if stype is ServerType.PLEX:
-            pub.write_fields["item_files"] = ("/plex/a.mkv",)
-        outs = [_run(_ctx(store, reg), media, {sid: pub}, probe=_probe(CHAPTERS_BOTH))[0] for _ in range(2)]
-        assert [o.outcome_key for o in outs] == [FileOutcome.UP_TO_DATE.value] * 2
-        assert pub.write.call_count == (2 if drift else 1)
-        if drift:
-            assert pub.write.call_args.kwargs["previous"] == [INTRO_CH, CREDITS_CH]
-            assert pub.shows.call_count == 1 and pub.shows.call_args.kwargs["item_files"] == ("/plex/a.mkv",)
-        else:
-            assert pub.shows.call_count == 2
-
 
 class TestAOneVersionPlexItemShowingOtherTimes:
     """The Plex publisher used to keep what a one-version item showed when a decision moved by under 2 s

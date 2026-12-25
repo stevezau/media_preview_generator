@@ -392,7 +392,7 @@ class TestCouldntAskIsNotAbsent:
         with pytest.raises(ItemLookupError, match="HTTP 500"):
             server.find_item_id("/mnt/a.mkv")
 
-        assert server.resolve_calls == ["/mnt/a.mkv", "/data/a.mkv"]
+        assert server.resolve_calls == ["/data/a.mkv", "/mnt/a.mkv"]  # the server's own form first
         assert server.resolve_remote_path_to_item_id("/mnt/a.mkv") is None
 
     def test_another_spelling_that_finds_the_file_wins(self):
@@ -403,12 +403,12 @@ class TestCouldntAskIsNotAbsent:
         assert server.find_item_id("/mnt/a.mkv") == "7"
 
     def test_no_answer_ends_the_lookup(self):
-        server = _StubServer(_TWO_SPELLINGS, resolve_returns={"/mnt/a.mkv": ServerNoAnswerError("refused")})
+        server = _StubServer(_TWO_SPELLINGS, resolve_returns={"/data/a.mkv": ServerNoAnswerError("refused")})
 
         with pytest.raises(ServerNoAnswerError):
             server.find_item_id("/mnt/a.mkv")
 
-        assert server.resolve_calls == ["/mnt/a.mkv"]
+        assert server.resolve_calls == ["/data/a.mkv"]
 
     def test_a_file_the_server_does_not_have_is_none(self):
         assert _StubServer(_TWO_SPELLINGS).find_item_id("/mnt/a.mkv") is None

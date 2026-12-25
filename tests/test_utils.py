@@ -310,7 +310,7 @@ class TestNodeHints:
         from media_preview_generator.processing import generator
 
         templates = Path(utils.__file__).parent / "web" / "templates"
-        menu = (templates / "base.html").read_text()
+        menu = (templates / "_settings_nav.html").read_text()
         headings = {
             heading.strip()
             for heading in re.findall(

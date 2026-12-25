@@ -20,7 +20,7 @@ from loguru import logger
 
 from ..plex_client import retry_plex_call
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
-from ..servers.plex import PLEX_VIDEO_TYPE_IDS, PlexServer, listing_row
+from ..servers.plex import PLEX_VIDEO_TYPE_IDS, PlexServer, listing_row, photo_videos_key
 from ..utils import to_utc_naive
 from ._shared import _MediaServerProcessor, previews_library_ids
 from .registry import register_processor
@@ -81,8 +81,13 @@ class PlexProcessor(_MediaServerProcessor):
             section_id = str(getattr(section, "key", "") or "")
             metadata_type = getattr(section, "METADATA_TYPE", "")
             libtype = "movie" if metadata_type == "movie" else "episode"
-            by_date = partial(section.search, libtype=libtype, filters={"addedAt>>": cutoff})
-            newest_first = partial(section.search, libtype=libtype, sort="addedAt:desc")
+            if metadata_type == PHOTO_LIBRARY_KIND:
+                # One request already filters and sorts, so the fallback below only repeats it.
+                key = photo_videos_key(section_id, sort="addedAt:desc", added_since=int(cutoff.timestamp()))
+                by_date = newest_first = partial(plex.fetchItems, key)
+            else:
+                by_date = partial(section.search, libtype=libtype, filters={"addedAt>>": cutoff})
+                newest_first = partial(section.search, libtype=libtype, sort="addedAt:desc")
 
             try:
                 results = retry_plex_call(by_date)

@@ -80,7 +80,7 @@ def test_a_credits_decode(program, started):
 
 
 def test_a_fingerprint(program, started):
-    with pytest.raises(fingerprint.FingerprintError, match="failed to execute"):
+    with pytest.raises(fingerprint.FingerprintError, match="Couldn't start ffmpeg to fingerprint"):
         fingerprint.compute_fingerprint("/media/Movie.mkv", 600_000, ffmpeg=program)
 
     _assert_started_behind_setpriv(started, program)

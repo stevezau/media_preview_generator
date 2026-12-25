@@ -179,7 +179,7 @@ class TestBridgePing:
         bridge.down = False
         clock[0] += emby_module.BRIDGE_PING_ERROR_TTL_S
 
-        assert remove_markers() == []
+        assert remove_markers().ours == []
         assert bridge.deleted == ["/MediaPreviewBridge/Markers/42"]
 
     def test_a_server_that_does_not_answer_is_not_pinged_for_every_item(self, clock, bridge, server):
