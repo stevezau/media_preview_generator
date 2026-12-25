@@ -70,6 +70,9 @@ Box = tuple[int, int, int, int]
 # boxes are.
 Row = tuple[float, int, float, tuple[Box, ...]]
 
+# How the start and end are refined at 1 fps: what counts as the fade into the first card, how far around the coarse
+# answer is read, and how far apart two credit frames can be and still be one walk. None was measured on its own:
+# rule J was measured whole (on 80 files the credit text reading's version 3 was right on 66, early on 1, late on 5).
 FADE_LUMA = 12.0
 FADE_STEP_S = 4.0
 REFINE_BEFORE_S = 20.0
@@ -82,6 +85,7 @@ ANCHOR_MAX_STEPS = 1
 # The skip ends at the roll's last credit frame only when more than this much of the file follows it;
 # otherwise it runs to the end of the file (no end), so a closing logo or a few seconds of black never become a stop.
 KEEP_AFTER_CREDITS_S = 30.0
+# How far around the last credit frame the end is read at 1 fps. No measurement of its own, as for the start's above.
 REFINE_END_BEFORE_S = 1.0
 REFINE_END_AFTER_S = 20.0
 # A roll follows story. Text on screen all through the tail makes credit runs wherever its frames read enough boxes: a
@@ -166,8 +170,10 @@ class RuleParams:
     """Rule J's thresholds.
 
     Attributes:
-        dense: Text boxes a bright frame needs to count as a credit frame (signage in a lit scene gave 3+ boxes for
-            minutes: Checkin' It Twice).
+        dense: Text boxes a bright frame needs to count as a credit frame. Fewer let in far more of a scene's text
+            (Checkin' It Twice was 864 s early under a looser rule). Signage can still box this many for minutes; such
+            a run is left out only because the last run is taken, and an earlier one joins it only as the same roll
+            (:func:`same_roll`).
         min_boxes: Text boxes a dark frame needs (cards on black often show only 1–2 boxes at 320 px).
         dark: Mean luma below which a frame is dark.
         gap_s: Credit frames join a run across gaps up to this long.

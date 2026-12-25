@@ -90,7 +90,8 @@ SMALL_TEXT_MAX_HEIGHT_PX = 15
 # same verdict, but 8 starts one 241 s later.
 DENSE_BOXES = 6
 # A scene (lit frames without text) of this many seconds splits one credits section from the next (a mid-credits
-# scene); a shorter one is a cut inside the same cards. Dev-tuned.
+# scene); a shorter one is a cut inside the same cards. Tuned on the development files; no two frame-checked credits
+# sections of the truth sets are closer than this.
 SCENE_MIN_S = 12.0
 # Frames read for words in each stretch of text: its first, middle and last text frame, stopping once the section is
 # proven.
@@ -100,7 +101,7 @@ SECTION_READS = 3
 # the story prove nothing however often they are read.
 SECTION_ROLL_READS = 10
 # ... and is story when everyday words are read on at least this share of them. Credits in a script the reader can't
-# read show next to none, and stay.
+# read show next to none, and stay. Neither this share nor the card counts below have a recorded measurement.
 SIGNS_SHARE = 0.5
 # ... unless this many of them are cards of names, each naming other people: a cast list without a role on it.
 SECTION_NAME_CARDS = 3
@@ -115,22 +116,25 @@ SECTION_DENSE_MAX_S = 600.0
 # The whole sections step (the dense decode, every card read and every refine) shares this one time limit, left out of
 # the clock while paused like the look-back's. When it runs out the roll's answer stands without its sections.
 SECTIONS_TIMEOUT_S = 240.0
-# At most this many stretches are read for words, the ones nearest the roll's.
+# At most this many stretches are read for words, the ones nearest the roll's: a cost limit.
 SECTION_MAX_STRETCHES = 6
 # Words kept per section for the job log.
 SECTION_WORDS = 3
-# The roll's start may sit this much after its stretch's first text frame (the fade in before it).
+# The roll's start may sit this much after its stretch's first text frame (the fade in before it). A convention.
 ROLL_LEAD_S = 5.0
 # The frames between two sections are read every this many seconds, at most BRIDGE_MAX_READS of them (gaps longer than
 # that stay): the 320x180 decode that split them misses small or faint credits (a roll beside bloopers, names over a
 # textured background), which the larger read sees. A mid-credits scene shows no text on a read, so it stays a gap.
+# The most reads is a cost limit.
 BRIDGE_STEP_S = SCENE_MIN_S  # no longer than it, or a scene that splits two sections falls between reads
 BRIDGE_MAX_READS = 24
-# How far back a credits section's start looks for the cards that open it (:func:`_from_cards_before`): 12 s.
+# How far back a credits section's start looks for the cards that open it (:func:`_from_cards_before`): 12 s, in steps
+# short enough that a card of a couple of seconds can't fall between two reads.
 TITLE_BEFORE_STEP_S = 1.5
 TITLE_BEFORE_READS = 8
 # A server's credits section the reader's sections don't cover is read at this many frames, spread across it, and kept
-# when their words prove it (:func:`_proven_server_sections`); every read shares one time limit.
+# when their words prove it (:func:`_proven_server_sections`); every read shares one time limit. The count, and the
+# shortest part below, are cost limits with no recorded measurement.
 SERVER_SECTION_READS = 5
 # A part of a server's section shorter than this isn't read: a fade's tail beside one of the answer's sections.
 SERVER_PART_MIN_S = 5.0

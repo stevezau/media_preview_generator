@@ -21,7 +21,8 @@ VERSION = 1
 FPS = 4
 MAX_BIT_DIFF = 8
 # Frames whose grey levels vary by less than this (fades, black) show no picture: they are stored as 0, which no picture
-# hashes to, and match nothing.
+# hashes to, and match nothing. This limit and the shares and lengths below have no recorded measurement: they are
+# conventions for the least that can be told from pictures.
 MIN_STD = 8.0
 # How much of an intro's pictures, and how many seconds of them, an episode must show to have those titles.
 MIN_SHARE = 0.5

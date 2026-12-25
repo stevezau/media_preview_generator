@@ -467,13 +467,14 @@ class TestTheDetector:
         reader, other = (remote_ops, title_text) if on_node else (title_text, remote_ops)
         monkeypatch.setattr(other, "read_opening", MagicMock(side_effect=AssertionError))
         monkeypatch.setattr(
-            reader, "read_opening", lambda path, end_s, **how: asked.append((end_s, how["start_s"])) or [[], ["Top Gear"]]
+            reader, "read_opening",
+            lambda path, end_s, **how: asked.append((end_s, how["start_s"], how["ffmpeg"])) or [[], ["Top Gear"]],
         )  # fmt: skip
         with placed_on(Placement("n1", "NAS")) if on_node else contextlib.nullcontext():
             shown = title_text.look_for_name(
                 PATH, 30.0, ffmpeg="/ff", original_title=None, other_shows=tuple, start_s=20.0, gpu=None
             )
-        assert asked == [(30.0, 20.0)] and shown == ([20.5], [], [], [])
+        assert asked == [(30.0, 20.0, "/ff")] and shown == ([20.5], [], [], [])
 
     @pytest.mark.parametrize("others", [("Fargo Nights", "Westworld"), ("Westworld",)], ids=["two-others", "one"])
     def test_a_promo_naming_other_shows_of_the_library_isnt_the_titles(self, store, episodes, tmp_path, others):

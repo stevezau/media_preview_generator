@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import os
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from media_preview_generator.markers import pipeline
+from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.decide import FileLimits
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.pipeline import PipelineContext, check_item, process_item
-from media_preview_generator.markers.probe import Chapter, MediaProbe
+from media_preview_generator.markers.probe import Chapter, MediaProbe, probe_media
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.processing.types import ProcessableItem
@@ -165,6 +167,9 @@ def _run(ctx, media, publishers, probe=None, stage="check", probe_effect=None, h
     probe_kwargs = {"side_effect": probe_effect} if probe_effect else {"return_value": probe or _probe()}
     with (
         patch.object(pipeline, "probe_media", **probe_kwargs) as probe_mock,
+        # The season step reads frame rates with its own import: the same double, unless the test already put one there
+        # (``audio.helpers.Audio`` answers for the season's other episodes).
+        patch.object(season, "probe_media", probe_mock) if season.probe_media is probe_media else nullcontext(),
         patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: publishers.get(cfg.id)),
     ):
         fn = check_item if stage == "check" else process_item

@@ -76,6 +76,7 @@ BEFORE_GAP_S = 5
 SAME_PLACE = 0.75
 SAME_PLACE_SHARE = 0.25
 # Names roll over one held shot of the closing place too (a tree, a coast, a portrait); a scene cuts from shot to shot.
+# Neither this nor the correlation below has a recorded measurement.
 MAX_SHOT_S = 10
 # Two seconds are one shot when their pictures' layouts match by at least this (a correlation).
 _SAME_SHOT = 0.6
@@ -86,6 +87,7 @@ PAGES_SHARE = 0.25
 # A frame flatter than this is black or a plain card, which looks the same everywhere. People at night are at 5 to 7
 # (The Son S02E08).
 _FLAT = 4
+# The fewest seconds before the names that can say what the place looked like. A convention.
 _MIN_BEFORE = 3
 _LAYOUT_ROWS, _LAYOUT_COLUMNS = 18, 32
 # The credits left after the scene must be worth a marker (``decide.MIN_SEGMENT_MS``).

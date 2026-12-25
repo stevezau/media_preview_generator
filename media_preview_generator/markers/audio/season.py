@@ -40,6 +40,7 @@ from ..carry_over import is_carried_over
 from ..credits import frames
 from ..credits.credit_words import title_keys
 from ..decide import (
+    AUDIO_OR_SERVER,
     COPIED_OPENING_REASON,
     HEARD_OPENING_REASON,
     INTRO_END_TOLERANCE_MS,
@@ -75,8 +76,8 @@ from ..decide import (
 from ..external_ids import FolderNames, ids_from_path, is_extra, same_show_names, season_folder_number
 from ..freeze import Freeze
 from ..missing import adopt_moved, library_folders
-from ..models import ONLINE_SOURCES, SERVER_SOURCES, Candidate, FileIdentity, Marker, MarkerType, Source
-from ..probe import MediaProbe, ProbeError, ProbeStalledError, probe_media
+from ..models import ONLINE_SOURCES, Candidate, FileIdentity, Marker, MarkerType, Source
+from ..probe import ProbeError, ProbeStalledError, probe_media
 from ..progress import StepProgress, WorkerProgress
 from ..season_cache import SeasonCache, SeasonResults
 from ..sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
@@ -125,6 +126,8 @@ if TYPE_CHECKING:
 
 # The season step's own version, stored with its answers: raise it with any change that can alter an answer (the matcher,
 # the guards, how a group is picked or retimed, what is read for the show's name), so older answers can be told apart.
+# A raise alone reads no file again: older answers are kept until the user redoes older results (``markers.versions``) or
+# forces a run, or the season's files change.
 SEASON_AUDIO_VERSION = 22
 # What a pair's cached runs are versioned by (with the speeds, below). Apart from the season step's own version, so a
 # change to how runs are picked keeps the cached pairs: raise it only with a change to what a pair's runs are
@@ -173,6 +176,7 @@ MAX_COMPLETED_START_S = 10.0
 # part of titles, but only clips tell: with less than this before the rest, it is the next logo.
 MIN_CLIPS_S = 5.0
 SAME_OPENING_SHARE = 0.6
+# One other season alone could share a logo or an introduction with this one. A convention.
 MIN_OTHER_SEASONS = 2
 # How many are asked where such titles end, the nearest first: a show can have dozens, and its titles change over the
 # years. :func:`opening_pieces` compares with them all: an old episode can be a later broadcast's, with its titles (Top
@@ -181,10 +185,13 @@ MAX_OTHER_SEASONS = 8
 OPENING_HEAD_S = 75.0
 # Where all that finds no intro, the show's name on screen tells titles that sound alike only in part (:func:`opening_pieces`):
 # how long such a part must be, how far its place may move against the first one's, how near two episodes' ends must
-# be, and how late the first may start.
+# be, and how late the first may start. These four have no measured range.
 PIECE_MIN_RUN_S = 2.0
 PIECE_MAX_SHIFT_CHANGE_S = 0.3
 PIECE_END_TOLERANCE_S = 1.0
+# How near the starts of the other episodes' first moments must be to be one place (:func:`season_titles`): as tight as
+# two ends of a piece.
+PIECE_START_TOLERANCE_S = 1.0
 MAX_NAMED_START_S = 30.0
 # How long before a piece's sound starts its title card may already be up.
 PIECE_NAME_BEFORE_S = 1.0
@@ -205,7 +212,7 @@ MAX_SIBLINGS_ASKED = 12
 # Titles that follow a scene in this episode can be ones too few of its season play there: they open the other files, or
 # only other seasons have them (Top Gear S19E07, Amphibia S03E12). The show's name tells them from a logo or a music bed
 # (:func:`titles_after_a_scene`): how long such a stretch must be, how far into the file it is looked for, and how many
-# are read.
+# are read. The last two are cost limits.
 LATER_TITLES_MIN_RUN_S = 6.0
 LATER_TITLES_WITHIN_S = 600.0
 MAX_LATER_TITLES_READ = 2
@@ -220,13 +227,17 @@ CORE_FREE_EARLY_MIN_S = 30.0
 CORE_FREE_LATER_MIN_S = 10.0
 CORE_FREE_LATER_MIN_SUPPORT = 2
 # An opening split by a stretch that differs between episodes (a couch gag, an edit) is two clusters the matcher's gap
-# bridge can't join. Pieces that follow each other here and in the partners are judged as one block.
+# bridge can't join. Pieces that follow each other here and in the partners are judged as one block. With these limits,
+# 230 episodes labelled from frames went from 65 right, 86 wrong, 79 missed to 87, 70, 73.
 # The most a varying middle separates two pieces in this episode.
 BLOCK_MAX_GAP_S = 8.0
 # Pieces may overlap by this much at the join.
 BLOCK_MAX_OVERLAP_S = 1.0
 # How far a partner's alignment may move from one piece to the next: the varying middle runs longer or shorter there.
 BLOCK_MAX_SHIFT_CHANGE_S = 8.0
+# How many files of the previous season are asked for an episode alone in its season (their hint was right for 48 of 82
+# such episodes, wrong for 10), and the most episodes of a season compared, the nearest by number: a cost limit, as a
+# flat folder can hold hundreds.
 MAX_PREVIOUS_SEASON_FILES = 4
 MAX_GROUP_EPISODES = 40
 # A season member ffprobe couldn't read, or ffmpeg couldn't fingerprint, is left out of other episodes' season steps for
@@ -258,7 +269,7 @@ MAX_PICTURED_EPISODES = 12
 PICTURED_AROUND_S = 60.0
 # A stretch of pictures only one other episode has tells the titles with the show's or the episode's name on a card
 # (:func:`titles_to_their_card`): how soon after the stretch the card must come, how long it can stay up, and how long
-# its name may go unread in between.
+# its name may go unread in between. Conventions, with no recorded measurement.
 CARD_FOLLOWS_S = 3.0
 CARD_STAYS_S = 8.0
 CARD_UNREAD_S = 1.5
@@ -278,6 +289,9 @@ MAX_LISTED_SPOTS = 3
 # What is read around listed titles or the season's other intros starts and ends on whole multiples of this
 # (:func:`_on_the_grid`), so that one which moves a little, or another found since, rarely makes it read again.
 READ_GRID_S = 30.0
+# How much another episode's titles may differ in length from a listing and still be those listed
+# (:func:`_ending_as_known_titles`): a listed time is some seconds off at either end.
+LISTED_LENGTH_TOLERANCE_MS = 5_000
 # Titles heard to within this of the edge of what was compared may go on past it.
 AT_THE_EDGE_MS = 2_000
 # A listing that shares no more than this with the titles season audio heard is of another part of the file
@@ -291,7 +305,7 @@ MIN_HEARD_PAST_OPENING = 3
 CARD_FADES_IN_S = 2.0
 CARD_FADES_OUT_S = 3.0
 # An intro only these decided rests on its sound alone.
-_HEARD_ONLY = frozenset(s.value for s in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS, *SERVER_SOURCES))
+_HEARD_ONLY = frozenset(s.value for s in AUDIO_OR_SERVER)
 # How much of an opening's sound another episode must share for it to be heard there, and in how many episodes it must be
 # missing to count as unheard (:func:`_opening_heard`). Of 147 short openings only the online databases gave,
 # 145 shared 5 s or more with another episode.
@@ -302,7 +316,10 @@ SAME_SHIFT_MS = 2_000
 # An opening IntroDB or TheIntroDB lists that season audio didn't find (:func:`listed_opening_heard`). People time a
 # title sequence to the second, so one just under 20 s can be listed as 20 s or a little more.
 MAX_LISTED_OPENING_MS = 25_000
-# How far into another episode an opening's sound must play to follow a scene there (:func:`opening_plays_later`).
+# How much later counts as following a scene: how much later than in this file another episode plays an opening's
+# sound (:func:`opening_plays_later`), and how far into its own file an intro (:func:`_tells_others`) or a listing
+# (:func:`_where_most_agree`) starts. Shorter than ``decide.HEARD_AFTER_A_SCENE_MS`` (30 s), which a start has to pass
+# to outweigh a listing.
 MIN_OPENING_SCENE_S = 20.0
 # Between the season's signature and what an answer made with the show's other seasons says of them
 # (:func:`_with_other_seasons`): their signature while it waits for them, or that they completed it.
@@ -399,6 +416,16 @@ def _listing_failed(folder: str, exc: OSError, unreadable: set[str] | None) -> N
         _log_once_in_a_while(folder, "Season audio can't list {}: {}", folder, exc, warning=True)
 
 
+def is_utf8_name(path: str) -> bool:
+    """Whether a path can be asked of markers.db: a name in another encoding (an old Latin-1 one) can't be bound to
+    a query."""
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def folder_videos(folder: str, unreadable: set[str] | None = None) -> tuple[FolderVideo, ...]:
     """The video files of a folder that aren't extras (read once, then shared by every group of the folder).
 
@@ -407,7 +434,7 @@ def folder_videos(folder: str, unreadable: set[str] | None = None) -> tuple[Fold
         unreadable: Gains the folder when it is there but can't be read right now (``_PASSING_ERRNOS``).
 
     Returns:
-        Its videos; none when it can't be read.
+        Its videos whose names can be stored (:func:`is_utf8_name`); none when it can't be read.
     """
     try:
         with os.scandir(folder) as entries:
@@ -416,6 +443,7 @@ def folder_videos(folder: str, unreadable: set[str] | None = None) -> tuple[Fold
                 for entry in entries
                 if os.path.splitext(entry.name)[1].lower() in VIDEO_EXTENSIONS
                 and not is_extra(entry.path)
+                and is_utf8_name(entry.path)
                 and entry.is_file()
             )
     except OSError as exc:
@@ -1287,7 +1315,7 @@ def season_titles(
         for run in pair_runs(own, head[:moments], PIECE_START_MIN_RUN_S)
         if run.b_start_s < FILE_START_S
     ]
-    agree = [{n for other_s, n in starts if abs(other_s - at_s) <= PIECE_END_TOLERANCE_S} for at_s, _n in starts]
+    agree = [{n for other_s, n in starts if abs(other_s - at_s) <= PIECE_START_TOLERANCE_S} for at_s, _n in starts]
     places = [
         (len(alike), -max(0.0, at_s), alike)
         for (at_s, _n), alike in zip(starts, agree, strict=True)
@@ -2644,7 +2672,7 @@ def _ending_as_known_titles(ends: Sequence[tuple[float, float]], listed: tuple[i
         at_s
         for at_s, titles_s in ends
         if abs(at_s * 1000 - end_ms) <= INTRO_END_TOLERANCE_MS
-        and abs(titles_s * 1000 - (end_ms - start_ms)) <= INTRO_END_TOLERANCE_MS
+        and abs(titles_s * 1000 - (end_ms - start_ms)) <= LISTED_LENGTH_TOLERANCE_MS
     ]
     alike = max(([at for at in near if abs(at - end) <= PIECE_END_TOLERANCE_S] for end in near), key=len, default=[])
     return (start_ms, round(float(np.median(alike)) * 1000)) if len(alike) >= MIN_SEASON_OPENINGS else None
@@ -3168,9 +3196,7 @@ def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:
     return not card and any(_read_of(wanted, before) is None for wanted in _beside_shared_pictures(ctx, rec))
 
 
-def frame_rate_of(
-    ctx: PipelineContext, rec: FileRecord, *, probe: Callable[..., MediaProbe] | None = None
-) -> float | None:
+def frame_rate_of(ctx: PipelineContext, rec: FileRecord) -> float | None:
     """A file's video frame rate: the stored one, or, for a file stored before frame rates were read, one read now.
 
     A read that fails is remembered with the file's identity (the season members' probe failures) and not tried again
@@ -3181,7 +3207,6 @@ def frame_rate_of(
     Args:
         ctx: The job's context.
         rec: The file (its identity matches the disk: callers checked).
-        probe: The ffprobe reader (the caller's module's ``probe_media``); :func:`probe_media` by default.
 
     Returns:
         The rate, or None when the file has none or it couldn't be read.
@@ -3193,7 +3218,7 @@ def frame_rate_of(
     if _probe_failed_lately(ctx, identity):
         return None
     try:
-        probed = (probe if probe is not None else probe_media)(rec.canonical_path, ffprobe=ctx.ffprobe)
+        probed = probe_media(rec.canonical_path, ffprobe=ctx.ffprobe)
     except ProbeStalledError as exc:
         logger.debug("Frame rate of {} unread for now: {}", os.path.basename(rec.canonical_path), exc)
         return None
@@ -4580,11 +4605,11 @@ def season_audio_compared(rec: FileRecord, ctx: PipelineContext) -> bool:
     Returns:
         True when another episode of the season group has a stored fingerprint.
     """
-    unreadable: set[str] = set()
-    videos = season_videos(rec.canonical_path, _server_configs(ctx), unreadable)
-    if unreadable:
+    view = _season_view(ctx, rec.canonical_path)
+    group = view.group()
+    if view.unreadable:
         return False  # season audio waits (season_audio_due): it compared nothing this time
-    for path in season_group(rec.canonical_path, videos).episodes:
+    for path in group.episodes:
         if path == rec.canonical_path:
             continue
         member = ctx.store.get_file(path)

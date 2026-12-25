@@ -116,7 +116,7 @@ _OPERATIONS = {
     ),
     "read_opening": (
         lambda media, out, **checks: remote_ops.read_opening(
-            media, 1.0, gpu=None, gpu_device_path=None, gpu_worker=False, **checks
+            media, 1.0, ffmpeg="ffmpeg", gpu=None, gpu_device_path=None, gpu_worker=False, **checks
         ),
         lambda: {"words": []},
     ),
@@ -531,7 +531,7 @@ class TestEndPicture:
 
 
 class TestReadOpening:
-    ASKED = {"gpu": "NVIDIA", "gpu_device_path": "cuda:0", "gpu_worker": True}
+    ASKED = {"ffmpeg": "ffmpeg", "gpu": "NVIDIA", "gpu_device_path": "cuda:0", "gpu_worker": True}
 
     def test_the_words_and_fallbacks_come_back_as_locally(self, media, monkeypatch):
         _node(GPU)

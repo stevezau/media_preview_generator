@@ -52,6 +52,7 @@ from ..config import Config
 from ..display_rotation import display_matrix, rotation_filter
 from ..markers.probe import (
     FFPROBE_REAPER,
+    NO_DECODER_HINTS,
     ProbeError,
     ffprobe_path_for,
     last_video_time_s,
@@ -254,7 +255,7 @@ _STOP_SIGNALS = frozenset({1, 2, 9, 15})
 
 # FFmpeg's statement that it has no decoder at all for the stream it was asked to decode (previews decode only video).
 # Not "unknown codec": FFmpeg also prints that for audio and subtitle streams of files whose video decodes fine.
-NO_DECODER_PHRASE = "no decoder found for"
+NO_DECODER_PHRASE = NO_DECODER_HINTS[0]
 # What FFmpeg prints when it can't open or parse the file at all (gone, or a damaged container).
 INPUT_OPEN_FAILED_PHRASE = "Error opening input"
 _INPUT_FILE_ERRORS = ("No such file or directory", "Invalid data found when processing input", "Permission denied")

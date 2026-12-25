@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 import zlib
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import patch
@@ -13,7 +14,15 @@ from unittest.mock import patch
 import numpy as np
 
 from media_preview_generator.markers.audio import POINT_S, fingerprint, season
-from media_preview_generator.markers.audio.matcher import IntroSegment, file_hits, intro_for
+from media_preview_generator.markers.audio.matcher import (
+    Hit,
+    IntroSegment,
+    Run,
+    file_hits,
+    intro_candidates,
+    meets_quorum,
+    pair_runs,
+)
 from media_preview_generator.markers.models import FileIdentity
 from media_preview_generator.markers.probe import MediaProbe
 from media_preview_generator.markers.store import FileRecord, MarkerStore
@@ -32,6 +41,11 @@ OFFSETS = {
     "S02E01": 400,
     "S02E02": 900,
     "S02E03": 150,
+    "S02E04": 95,
+    "S02E05": 610,
+    "S02E06": 410,
+    "S02E07": 880,
+    "S02E08": 160,
 }
 SEASON_RAW = {"sources": [{"id": "theintrodb", "enabled": False}], "detect": {"intro": True, "credits": False}}
 SIL = season.SILENCE_POINT
@@ -155,6 +169,43 @@ def record(store: MarkerStore, path: str, *, size: int = 100) -> FileRecord:
     st = os.stat(path)
     identity = FileIdentity(path, st.st_size, st.st_mtime_ns)
     return store.upsert_file(identity, duration_ms=DUR, season_key=os.path.dirname(path), is_movie=False)
+
+
+def intro_for(hits: Sequence[Hit], others: int) -> IntroSegment | None:
+    """The best cluster of one episode's hits when it meets the quorum, from the matcher's own steps (the season step
+    walks every candidate, so the app has no such call).
+
+    Args:
+        hits: From ``file_hits``.
+        others: How many other episodes were compared.
+
+    Returns:
+        The cluster's median start/end and its support, or None below the quorum.
+    """
+    ranked = intro_candidates(hits)
+    if ranked and meets_quorum(ranked[0].segment.support, others):
+        return ranked[0].segment
+    return None
+
+
+def season_intros(points: Mapping[str, np.ndarray]) -> dict[str, IntroSegment | None]:
+    """:func:`intro_for` for every episode of a group at once, to compare with the reference matcher.
+
+    Args:
+        points: Fingerprint per episode key.
+
+    Returns:
+        Intro (or None) per key.
+    """
+    files = sorted(points)
+    cache: dict[tuple[str, str], list[Run]] = {}
+
+    def runs_between(x: str, y: str) -> list[Run]:
+        if (x, y) not in cache:
+            cache[(x, y)] = pair_runs(points[x], points[y])
+        return cache[(x, y)]
+
+    return {f: intro_for(file_hits(f, files, runs_between), len(files) - 1) for f in files}
 
 
 def season_spec():

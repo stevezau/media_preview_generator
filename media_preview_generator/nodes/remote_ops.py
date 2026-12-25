@@ -508,7 +508,7 @@ def read_opening(
     gpu: str | None,
     gpu_device_path: str | None,
     gpu_worker: bool,
-    ffmpeg: str = "",
+    ffmpeg: str,
     cancel_check: Callable[[], bool] | None = None,
     pause_check: Callable[[], bool] | None = None,
     ffmpeg_threads: int | None = None,

@@ -4,7 +4,7 @@ decode gives the CPU's frames byte for byte.
 
 Each synthetic episode shows a different picture every second over random-note audio; the partners carry the same
 content 5 s later, some with the audio shifted late in the container. The check must find every picture alike at the
-aligned offset and none a second either way, so a change to the fingerprint command (``-copyts``, ``apad``, a seek) or
+aligned offset and none two seconds either way, so a change to the fingerprint command (``-copyts``, ``apad``, a seek) or
 to how the audio start is read can't silently move the offsets.
 """
 
@@ -32,6 +32,9 @@ SECONDS = 45
 PREFIX_S = 5
 # Passed as the duration so the fingerprint window (35 %) covers the shared stretch.
 DURATION_MS = 120_000
+# Far enough from the aligned offset that no alignment the check tries (end_picture.ALIGNMENTS_S) reaches back to the
+# same one-second picture, whatever the fingerprints' own error.
+MISALIGNED_S = 2.0
 
 
 def _pictures(rng: np.random.Generator, count: int) -> list[np.ndarray]:
@@ -99,7 +102,7 @@ def _decoders():
     [("B.mkv", False), ("C.mkv", True), ("D.ts", False), ("E.ts", True)],
     ids=["mkv", "mkv-late-audio", "mpegts", "mpegts-late-audio"],
 )
-def test_the_aligned_pictures_match_and_a_second_either_way_do_not(season_files, partner, audio_late, gpu, device):
+def test_the_aligned_pictures_match_and_two_seconds_either_way_do_not(season_files, partner, audio_late, gpu, device):
     ffmpeg, paths = season_files
     points = {name: compute_fingerprint(paths[name], DURATION_MS, ffmpeg=ffmpeg) for name in ("A.mkv", partner)}
     run = max(season_pair_runs(points["A.mkv"], points[partner]), key=lambda r: r.a_end_s - r.a_start_s)
@@ -110,7 +113,8 @@ def test_the_aligned_pictures_match_and_a_second_either_way_do_not(season_files,
     assert abs(offset_s + starts.audio_offset_s - PREFIX_S) < 0.2
     reader = ep.Reader(ffmpeg=ffmpeg, gpu=gpu, gpu_device_path=device)
     end_s = min(run.a_end_s, 30.0)
-    shares = [reader.share(paths["A.mkv"], paths[partner], run.a_start_s, end_s, offset_s + d) for d in (0, -1, 1)]
+    shares = [reader.share(paths["A.mkv"], paths[partner], run.a_start_s, end_s, offset_s + d)
+              for d in (0, -MISALIGNED_S, MISALIGNED_S)]  # fmt: skip
     assert shares == [1.0, 0.0, 0.0]
 
 

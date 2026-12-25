@@ -7,25 +7,21 @@ from __future__ import annotations
 
 import errno
 import os
-import re
-import zlib
 
-import numpy as np
 import pytest
 
-from media_preview_generator.markers.audio import POINT_S, season
+from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.models import Source
 from media_preview_generator.markers.pipeline import DetectorUnavailableError
 from media_preview_generator.markers.season_cache import SeasonCache
 from media_preview_generator.servers.base import Library, ServerType
-from tests.markers.audio.helpers import INTRO, N_POINTS, SEASON_RAW, Audio, season_spec
+from tests.markers.audio.helpers import SEASON_RAW, Audio, fake_points, planted_ms, season_spec
 from tests.markers.audio.store_helpers import record
 from tests.markers.fakes import FakeRegistry, ready_publisher, server_config
 from tests.markers.pipeline_helpers import _ctx, _run
 from tests.markers.test_season_cache import _settled
 
 SHOW = "Lioness (2023) {tvdb-1}"
-OFFSETS = {e: at for e, at in zip(range(1, 9), (510, 300, 720, 95, 610, 410, 880, 160), strict=True)}
 
 
 def _library(*folders: str, sid: str = "plex-1", stype: ServerType = ServerType.PLEX, **kwargs):
@@ -337,6 +333,38 @@ class TestListedThroughTheJobsCache:
         assert unreadable == {str(disks[1])}
 
 
+class TestNameThatIsntUtf8:
+    """A name in another encoding (an old Latin-1 one) can't be bound to a markers.db query."""
+
+    def _season(self, disks) -> tuple[list[str], str]:
+        episodes = _episodes(disks[0], 1, 1, 2)
+        latin1 = os.path.join(os.path.dirname(episodes[0]), os.fsdecode(b"Lioness - S01E03 - Caf\xe9.mkv"))
+        with open(latin1, "wb") as fh:
+            fh.write(b"x" * 103)
+        return episodes, latin1
+
+    def test_the_other_episodes_of_its_season_are_still_decided(self, disks, store):
+        (e1, e2), _latin1 = self._season(disks)
+        registry = FakeRegistry({"plex-1": _library(str(disks[0]))})
+        ctx = _ctx(store, registry, detectors=(season_spec(),), settings_raw=SEASON_RAW)
+        with Audio(points=fake_points) as audio:
+            _run(ctx, e1, {"plex-1": ready_publisher()}, stage="process")
+        assert sorted(audio.computed) == [e1, e2]
+        (cand,) = [c for c in store.get_evidence(store.get_file(e1).id) if c.source is Source.SEASON_AUDIO]
+        assert cand.origin == "1/1"
+
+    def test_its_own_run_fails_with_the_reason(self, disks, store):
+        _others, latin1 = self._season(disks)
+        registry = FakeRegistry({"plex-1": _library(str(disks[0]))})
+        ctx = _ctx(store, registry, detectors=(season_spec(),), settings_raw=SEASON_RAW)
+        out, probe = _run(ctx, latin1, {"plex-1": ready_publisher()})
+        assert (out.outcome_key, out.message) == (
+            "failed",
+            "Couldn't read the file: its name isn't valid UTF-8. Rename the file, then run the job again",
+        )
+        probe.assert_not_called()
+
+
 class TestSeasonGroupAcrossDisks:
     def test_the_previous_season_is_read_from_every_disk_by_episode_number(self, disks):
         (s2e1,) = _episodes(disks[0], 2, 1)
@@ -347,22 +375,6 @@ class TestSeasonGroupAcrossDisks:
         assert season.previous_season_files(s2e1) == tuple(near)  # without the library: its own show folder only
         odd = s2e1.replace(f"{os.sep}{SHOW}{os.sep}", f"{os.sep}{SHOW}{os.sep}..{os.sep}{SHOW}{os.sep}")
         assert season.previous_season_files(odd, configs) == ()  # a path not in normal form reads nothing else
-
-
-def _points(path: str) -> np.ndarray:
-    episode = int(re.search(r"S\d\dE(\d\d)", path).group(1))
-    # Seeded from the file's name: the tmp path differs in every run, and the noise with it.
-    body = np.random.default_rng(zlib.crc32(os.path.basename(path).encode())).integers(
-        0, 2**32, size=N_POINTS, dtype=np.uint64
-    )
-    body = body.astype("<u4")
-    body[OFFSETS[episode] : OFFSETS[episode] + 240] = INTRO
-    return body
-
-
-def _planted_ms(path: str) -> tuple[int, int]:
-    at = OFFSETS[int(re.search(r"S\d\dE(\d\d)", path).group(1))]
-    return round(at * POINT_S * 1000), round((at + 239) * POINT_S * 1000)
 
 
 class TestSeasonAudioAcrossDisks:
@@ -378,11 +390,11 @@ class TestSeasonAudioAcrossDisks:
 
     def test_the_episode_alone_on_its_disk_matches_the_other_disks_episodes(self, lioness, store):
         e8, others, ctx = lioness
-        with Audio(points=_points) as audio:
+        with Audio(points=fake_points) as audio:
             _run(ctx, e8, {"plex-1": ready_publisher()}, stage="process")
         assert sorted(audio.computed) == sorted([e8, *others])
         (cand,) = [c for c in store.get_evidence(store.get_file(e8).id) if c.source is Source.SEASON_AUDIO]
-        start, end = _planted_ms(e8)
+        start, end = planted_ms(e8)
         assert abs(cand.start_ms - start) <= 500 and abs(cand.end_ms - end) <= 500
         assert (cand.origin, cand.confidence) == ("7/7", 1.0)
         # The previous season is asked only for an episode alone in its group.
@@ -390,7 +402,7 @@ class TestSeasonAudioAcrossDisks:
 
     def test_an_episode_on_the_other_disk_counts_the_lone_one_too(self, lioness, store):
         e8, others, ctx = lioness
-        with Audio(points=_points):
+        with Audio(points=fake_points):
             _run(ctx, others[0], {"plex-1": ready_publisher()}, stage="process")
         (cand,) = [c for c in store.get_evidence(store.get_file(others[0]).id) if c.source is Source.SEASON_AUDIO]
         assert cand.origin == "7/7"
@@ -398,7 +410,7 @@ class TestSeasonAudioAcrossDisks:
 
     def test_compared_counts_a_fingerprinted_episode_on_the_other_disk(self, lioness, store):
         e8, others, ctx = lioness
-        with Audio(points=_points):
+        with Audio(points=fake_points):
             _run(ctx, others[0], {"plex-1": ready_publisher()}, stage="process")
         rec = record(store, e8)
         assert season.season_audio_compared(rec, ctx) is True
@@ -410,7 +422,7 @@ class TestUnreadableDisk:
         _episodes(disks[1], 2, *range(1, 8))
         registry = FakeRegistry({"plex-1": _library(str(disks[0]), str(disks[1]))})
         ctx = _ctx(store, registry, detectors=(season_spec(),), settings_raw=SEASON_RAW)
-        with Audio(points=_points):
+        with Audio(points=fake_points):
             _run(ctx, e8, {"plex-1": ready_publisher()}, stage="process")
             rec = store.get_file(e8)
             answer = store.get_detector_run(rec.id, Source.SEASON_AUDIO)

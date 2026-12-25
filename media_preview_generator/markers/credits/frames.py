@@ -64,6 +64,9 @@ from ..probe import (
 from ..progress import StepProgress, WorkerProgress
 from .rule_j import FRAME_H, FRAME_W, Box, Row
 
+# How much of the end of a file is read for credits. Credits chapters of 400 TV episodes ran a median 72 s and 267 s at
+# the 95th percentile, 390 of them within 450 s (the rest were 462-463 s or mislabelled chapters); of 102 movies, 563 s
+# at the 95th percentile and 852 s at most.
 MOVIE_TAIL_S = 900.0
 EPISODE_TAIL_S = 450.0
 # Plex reads the last tenth of a file for credits; Automatic never reads less than that on a long file.

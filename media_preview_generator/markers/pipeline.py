@@ -44,6 +44,7 @@ from .audio.season import (
     SeasonReadAhead,
     copied_opening_unheard,
     frame_rate_of,
+    is_utf8_name,
     known_titles,
     late_listings,
     late_titles_decided,
@@ -63,6 +64,7 @@ from .credits.frames import gpu_failure_lines, tail_length_s
 from .credits.textdet_helper import TextDetState, text_detection_state
 from .decide import (
     APP_PUBLISH_WHEN,
+    AUDIO_OR_SERVER,
     DECIDE_RULES,
     DECIDE_RULES_VERSION,
     HEARD_OVER_LISTED_REASON,
@@ -270,9 +272,7 @@ _STORED_LOOKUPS = ("ok", "no_data")
 _CHAPTERS_AND_SERVERS = frozenset({Source.CHAPTERS.value, *(s.value for s in SERVER_SOURCES)})
 # An intro season audio decided alone (with the previous season's hint, or beside agreeing server markers): an online
 # answer may still disagree and send it to review, so the sources keep being asked on their schedule.
-_SEASON_AUDIO_AND_SERVERS = frozenset(
-    {Source.SEASON_AUDIO.value, Source.SEASON_AUDIO_PREVIOUS.value, *(s.value for s in SERVER_SOURCES)}
-)
+_SEASON_AUDIO_AND_SERVERS = frozenset(s.value for s in AUDIO_OR_SERVER)
 # Plex and Emby can't tell our markers from their own, and Plex shows one marker set per item across its versions, so
 # their markers are never read back from an item we published to. Jellyfin's reader leaves ours out itself.
 _ITEM_WIDE_MARKERS = frozenset({ServerType.PLEX, ServerType.EMBY})
@@ -293,6 +293,7 @@ OURS_SHOWN_DETAIL = "This server shows our markers now; what an older version re
 # type kept as Plex's own that can hold a marker of ours (``MarkerStore.published_to_item``). The reader skips it too.
 OURS_ON_ITEM_DETAIL = "This server's item may show our markers now; what an older version read from it isn't used"
 _CANCELLED = "cancelled by user"
+NAME_NOT_UTF8_MESSAGE = "Couldn't read the file: its name isn't valid UTF-8. Rename the file, then run the job again"
 # Outcomes of a file nothing was checked for: its job log line says which (``_log_closing``).
 _NOTHING_CHECKED = frozenset(
     o.value for o in (FileOutcome.FILE_NOT_FOUND, FileOutcome.NO_OWNERS, FileOutcome.SOURCE_GONE)
@@ -1373,7 +1374,7 @@ def _frame_rate(
     (``Candidate.stale``) isn't one: decide drops it before reading any clock. Season audio reads the rate it needs
     itself."""
     if file_clock_may_matter((c for c in evidence if c.source.value in order and not c.stale), rec.duration_ms or 0):
-        return frame_rate_of(ctx, rec, probe=probe_media)
+        return frame_rate_of(ctx, rec)
     return ctx.store.get_frame_rate(rec.id)[1]
 
 
@@ -4063,6 +4064,8 @@ class _FileRun:
             None to go on, else the outcome that ends the run here.
         """
         ctx, path, notes = self.ctx, self.path, self.notes
+        if not is_utf8_name(path):  # before the first store lookup, which would raise a codec error
+            return ItemOutcome(FileOutcome.FAILED.value, NAME_NOT_UTF8_MESSAGE)
         try:
             st = os.stat(path)
         except (FileNotFoundError, NotADirectoryError):

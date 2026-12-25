@@ -182,9 +182,9 @@ class TestCutAtTheLastSharedCard:
 
     OPENING = Plant(41, (0.0,) * 4, 26.0)
 
-    def _step(self, files, points, *, card_end_s, passes=lambda _candidate: False, target=0):
+    def _step(self, files, points, *, card_end_s, passes=lambda _candidate: False):
         return season.season_intro(
-            files[target], files, points, runs(points), end_picture_passes=passes, card_end_s=card_end_s
+            files[0], files, points, runs(points), end_picture_passes=passes, card_end_s=card_end_s
         )
 
     def test_an_opening_whose_end_picture_differs_ends_at_the_card(self):

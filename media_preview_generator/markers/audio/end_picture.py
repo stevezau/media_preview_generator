@@ -43,6 +43,10 @@ CHECK_VERSION = 5
 # Idents and music beds under a cold open start near the file's start; a candidate starting at or before this is
 # checked, a later one is taken as it is (the window the rule was measured with).
 EARLY_START_S = 30.0
+# What is compared (the last ``TAIL_S``, ``FPS`` times a second) and what passes: ``MIN_SHARE`` of the frame pairs, two
+# frames alike above ``MIN_CORRELATION``, or for flat ones within ``FLAT_MEAN_DIFF`` in mean brightness. Measured as one
+# guard on 118 labelled episodes (91 right, 12 wrong, 15 missed) with the other season audio guards. The median of three
+# partners keeps one partner from another release from turning a correct intro down.
 TAIL_S = 3.0
 FPS = 2
 DECODE_FPS = 8

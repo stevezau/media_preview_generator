@@ -202,7 +202,7 @@ _AGREEMENT_ONLY = SERVER_SOURCES | {
 # Season audio doesn't confirm markers already on a server on its own: a server's own intro detection matches audio
 # across episodes too (precision first). Agreement needs a source outside these.
 _SEASON_AUDIO_GROUP = frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS})
-_AUDIO_OR_SERVER = SERVER_SOURCES | _SEASON_AUDIO_GROUP
+AUDIO_OR_SERVER = SERVER_SOURCES | _SEASON_AUDIO_GROUP
 SEASON_AUDIO_WITH_SERVER_REASON = (
     "Season audio and a server's own marker agree, but both come from matching audio; needs another source"
 )
@@ -360,8 +360,8 @@ COPIED_TIMES_MS = 60
 # name in script letters or drawn as a logo can't be read (The Cook of Castamar, ONE PIECE).
 MIN_HEARD_OVER_LISTED = 3
 # Sound this early in the file itself can be a logo or a rating card that every episode opens with, so it never
-# outweighs a listing (:func:`heard_after_a_scene`). ``audio.season.MIN_OPENING_SCENE_S`` (20 s) measures something
-# else: how much later than this file other episodes play the sound it opens on.
+# outweighs a listing (:func:`heard_after_a_scene`). Season audio takes a start from 20 s on as after a scene where no
+# listing is being outweighed (``audio.season.MIN_OPENING_SCENE_S``).
 HEARD_AFTER_A_SCENE_MS = 30_000
 # An intro season audio and another source have, but start or end apart (:func:`_part_both_have`).
 SHARED_PART_REASON = "sources disagree on where the titles start or end, so only the part they share counts"
@@ -1146,7 +1146,7 @@ def _agreeing_cliques(candidates: list[Candidate], mtype: MarkerType, ctx: Decis
             continue
         last_hi = hi
         window = by_value[lo : hi + 1]
-        if len({_group(c) for c in window}) >= 2 and any(c.source not in _AUDIO_OR_SERVER for c in window):
+        if len({_group(c) for c in window}) >= 2 and any(c.source not in AUDIO_OR_SERVER for c in window):
             cliques.append(sorted(window, key=rank))
     return cliques
 
@@ -1868,7 +1868,7 @@ def _lone_answer_reason(mtype: MarkerType, sane: list[Candidate], best: Candidat
 
 def _only_audio_and_server_markers(sources: set[Source]) -> bool:
     """Whether the sources are season audio plus markers already on a server and nothing else."""
-    return bool(sources <= _AUDIO_OR_SERVER and sources & SERVER_SOURCES and sources - SERVER_SOURCES)
+    return bool(sources <= AUDIO_OR_SERVER and sources & SERVER_SOURCES and sources - SERVER_SOURCES)
 
 
 def timed_on_any_release(candidate: Candidate) -> bool:
