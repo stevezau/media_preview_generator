@@ -406,6 +406,8 @@ def test_a_file_whose_details_mediainfo_cant_read_gets_every_chapter_and_one_war
     # What pymediainfo raises for a tag MediaInfo writes into its XML as it is (U+FFFF in a title).
     parse = MagicMock(side_effect=ET.ParseError("not well-formed (invalid token): line 50, column 8"))
     monkeypatch.setattr(MediaInfo, "parse", parse)
+    read = MagicMock(wraps=chapters.read_media_info)
+    monkeypatch.setattr(chapters, "read_media_info", read)
     warnings: list[str] = []
     sink = logger.add(lambda m: warnings.append(m.record["message"]), level="WARNING")
     try:
@@ -418,6 +420,7 @@ def test_a_file_whose_details_mediainfo_cant_read_gets_every_chapter_and_one_war
     assert [call.kwargs["media_info"].video_tracks[0].hdr_format for call in run.call_args_list] == [None, None]
     assert len(warnings) == 1 and plan.canonical_path in warnings[0], warnings
     register.assert_called_once()
+    read.assert_called_once_with(plan.canonical_path, ffmpeg_path=config.ffmpeg_path)
 
 
 def test_a_chapter_frame_of_a_file_whose_details_mediainfo_cant_read_is_extracted(video_mediainfo_cant_read, tmp_path):

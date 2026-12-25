@@ -617,7 +617,8 @@ def _input_is_greyscale_h264(command: list[str]) -> bool:
     Parse speed 0 reads only the file's start, which ffmpeg has just read: 11 ms warm on a 1080p H.264 movie's mkv.
     """
     try:
-        return is_greyscale_h264(read_media_info(command[command.index("-i") + 1], parse_speed=0))
+        source = command[command.index("-i") + 1]
+        return is_greyscale_h264(read_media_info(source, ffmpeg_path=command[0], parse_speed=0))
     except (ValueError, IndexError, OSError, RuntimeError):
         return False
 

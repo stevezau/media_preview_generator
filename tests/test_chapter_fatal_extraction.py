@@ -35,7 +35,7 @@ def extraction(tmp_path, monkeypatch):
     track = SimpleNamespace(duration=10000, transfer_characteristics=None, hdr_format=None)
     media = SimpleNamespace(video_tracks=[track])
     monkeypatch.setattr(MediaInfo, "parse", lambda _path: media)
-    config = SimpleNamespace(tonemap_algorithm="hable", ffmpeg_threads=2, thumbnail_quality=2)
+    config = SimpleNamespace(ffmpeg_path=None, tonemap_algorithm="hable", ffmpeg_threads=2, thumbnail_quality=2)
     register = MagicMock()
     monkeypatch.setattr("media_preview_generator.servers.plex_chapters.register_chapters", register)
     return plan, config, media, register

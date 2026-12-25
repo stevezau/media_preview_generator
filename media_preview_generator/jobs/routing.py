@@ -169,7 +169,7 @@ def file_requirement(path: str, config: Any) -> Requirement | None:
     if not enabled:
         return None
     try:
-        media_info = read_media_info(path, parse_speed=0)
+        media_info = read_media_info(path, ffmpeg_path=config.ffmpeg_path, parse_speed=0)
     except Exception as exc:
         logger.debug("MediaInfo couldn't open {} for the routing rules ({}: {})", path, type(exc).__name__, exc)
         media_info = None

@@ -757,7 +757,7 @@ def extract_chapter_frame(
     """
     if cancel_check and cancel_check():
         raise CancellationError("Chapter extraction cancelled")
-    media_info = media_info or read_media_info(video_path)
+    media_info = media_info or read_media_info(video_path, ffmpeg_path=config.ffmpeg_path)
     if not media_info.video_tracks:
         raise UnsupportedChapterFormatError("No video stream for chapter thumbnails")
     track = media_info.video_tracks[0]
@@ -1008,7 +1008,7 @@ def publish_chapters(
             try:
                 if media_info is None:
                     try:
-                        media_info = read_media_info(plan.canonical_path)
+                        media_info = read_media_info(plan.canonical_path, ffmpeg_path=config.ffmpeg_path)
                     except (OSError, RuntimeError):
                         if seek_failure is None:
                             raise
