@@ -8285,6 +8285,19 @@ class TestPlexPinCheck:
         assert post.call_args.args[0] == "https://plex.tv/api/v2/pins"
         assert post.call_args.kwargs["headers"]["X-Plex-Client-Identifier"] == client_id
 
+    def test_plex_tv_is_told_the_apps_name_and_version(self, client):
+        from media_preview_generator import __version__
+
+        response = MagicMock()
+        response.json.return_value = {"id": 12345, "code": "ABCD"}
+
+        with patch("requests.post", return_value=response) as post:
+            data = client.post("/api/plex/auth/pin", headers=_api_headers()).get_json()
+
+        headers = post.call_args.kwargs["headers"]
+        assert (headers["X-Plex-Product"], headers["X-Plex-Version"]) == ("Media Preview Generator", __version__)
+        assert data["auth_url"].endswith("&context%5Bdevice%5D%5Bproduct%5D=Media%20Preview%20Generator")
+
     @pytest.mark.parametrize(
         ("method", "path", "plextv_call", "error"),
         [
