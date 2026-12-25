@@ -24,6 +24,7 @@ from media_preview_generator.servers import (
     ServerType,
     WebhookEvent,
 )
+from media_preview_generator.servers._embyish_health import LibrarySettingsError
 
 _DEFAULT_AUTH = {"method": "quick_connect", "access_token": "tok", "user_id": "u"}
 _SENTINEL = object()
@@ -1266,9 +1267,12 @@ class TestSettingsHealth:
         critical_flags = {i.flag for i in tv_issues if i.severity == "critical"}
         assert critical_flags == {"EnableTrickplayImageExtraction", "SaveTrickplayWithMedia"}
 
-    def test_empty_on_request_failure(self, jelly):
-        with patch.object(JellyfinServer, "_request", side_effect=RuntimeError("offline")):
-            assert jelly.check_settings_health() == []
+    def test_a_failed_read_raises_and_is_not_a_clean_bill(self, jelly):
+        with (
+            patch.object(JellyfinServer, "_request", side_effect=RuntimeError("offline")),
+            pytest.raises(LibrarySettingsError, match="Couldn't read library settings: offline"),
+        ):
+            jelly.check_settings_health()
 
 
 class TestApplyRecommendedSettings:

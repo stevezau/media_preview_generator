@@ -100,13 +100,14 @@ class EmbyishHealthClient(EmbyApiClient):
         """One issue per video library and option that isn't set as recommended.
 
         Returns:
-            The issues, in library order. Empty when every library is set as recommended, and when the settings couldn't
-            be read (logged as a warning).
+            The issues, in library order. Empty when every library is set as recommended.
+
+        Raises:
+            LibrarySettingsError: The settings couldn't be read.
         """
         libraries = self._read_libraries()
         if libraries.error is not None:
-            logger.warning("[{}] The settings check is empty: {}", self.name, libraries.error)
-            return []
+            raise libraries.error
 
         issues: list[HealthCheckIssue] = []
         recommended = self._recommended_settings()

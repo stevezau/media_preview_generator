@@ -625,6 +625,9 @@ class MediaServer(ABC):
 
         Default returns an empty list — concrete server clients
         override when they have settings worth checking.
+
+        Raises:
+            Exception: The settings couldn't be read. An empty list is never "couldn't check".
         """
         return []
 
