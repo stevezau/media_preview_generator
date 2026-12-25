@@ -142,23 +142,6 @@ def query_rows(
     }
 
 
-def read_rows(conn: sqlite3.Connection, section_ids: list[int], *, want_markers: bool, want_chapters: bool) -> dict:
-    """Run the queries for these sections, every row a list: the rows of a Plex database node's answer, which it
-    compresses as it reads them instead of holding them all as rows (``nodes.server.plex_db``).
-
-    Args:
-        conn: A read-only connection to Plex's database.
-        section_ids: Plex library section ids (whole numbers, bound as parameters).
-        want_markers: Also read the intro/credits marker rows.
-        want_chapters: Also read chapters and the items' durations.
-
-    Returns:
-        ``query_rows``' keys, each a list of row lists exactly as SQLite returned them.
-    """
-    queries = query_rows(conn, section_ids, want_markers=want_markers, want_chapters=want_chapters)
-    return {key: [list(row) for row in rows] for key, rows in queries.items()}
-
-
 def section_ids_from_json(raw: object) -> list[int]:
     """Validate a request's section ids.
 

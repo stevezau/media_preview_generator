@@ -1813,7 +1813,7 @@ class RemotePlexDb(PlexDatabase):
         needs: str,
         machine_identifier: str = "",
     ) -> dict:
-        """The Library Health queries' rows (``library_health.plex_rows.read_rows``), run on the node.
+        """The Library Health queries' rows (``library_health.plex_rows.query_rows``), run on the node.
 
         Args:
             section_ids: Plex library section ids to count.
@@ -1825,7 +1825,7 @@ class RemotePlexDb(PlexDatabase):
                 Plex ("" = unknown, allowed).
 
         Returns:
-            The rows, in ``read_rows``' shape.
+            ``query_rows``' keys, each a list of rows; a row arrives as a list.
 
         Raises:
             PublishError: The node refused (the original exception, rebuilt, also for a read that failed partway),

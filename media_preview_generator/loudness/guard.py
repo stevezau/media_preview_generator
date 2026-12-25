@@ -87,7 +87,7 @@ def ask_plex(server: Any, key: str, failed: Callable[[str], PublishError]) -> An
     from plexapi.exceptions import PlexApiException
 
     try:
-        answer = server._connect().query(key)
+        answer = server.connect().query(key)
     except (OSError, PlexApiException, ElementTree.ParseError) as exc:  # requests' errors are OSErrors
         logger.debug("Plex didn't answer {}: {}", key, type(exc).__name__)
         raise failed(f"Plex didn't answer ({type(exc).__name__})") from exc
@@ -180,7 +180,7 @@ class LoudnessPlexDb(LocalPlexDb):
         self._schema_proven_at = time.monotonic()
 
     @contextmanager
-    def _database(self, *, read_only: bool, deadline: float) -> Iterator[sqlite3.Connection]:
+    def database(self, *, read_only: bool, deadline: float) -> Iterator[sqlite3.Connection]:
         self._identity(trust_recent=read_only)
         if not read_only:
             report = self.file_checks(deadline=deadline)
@@ -189,7 +189,7 @@ class LoudnessPlexDb(LocalPlexDb):
                 # (RemoteLoudnessDb._write_in_slices) instead of giving up after the first one.
                 failure = DatabaseBusyError if report.details.get("db_busy") else PublishError
                 raise failure(report.message, state=report.state)
-        with super()._database(read_only=read_only, deadline=deadline) as conn:
+        with super().database(read_only=read_only, deadline=deadline) as conn:
             if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
                 raise PublishError(self.WAL_REFUSAL, state=Capability.NEEDS_LOCAL_DB)
             yield conn
@@ -209,7 +209,7 @@ class LoudnessPlexDb(LocalPlexDb):
             report = self.file_checks(deadline=deadline)
             if not report.ready:
                 return report
-            with self._database(read_only=True, deadline=deadline) as conn:
+            with self.database(read_only=True, deadline=deadline) as conn:
                 check_schema(conn)
         except PublishError as exc:
             return CapabilityReport(exc.state or Capability.UNREACHABLE, str(exc))

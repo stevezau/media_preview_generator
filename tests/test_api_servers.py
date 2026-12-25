@@ -443,7 +443,7 @@ class TestRefreshLibraries:
             plex_or_response.json.return_value = sections
             return plex_or_response
 
-        monkeypatch.setattr(PlexServer, "_connect", answer)
+        monkeypatch.setattr(PlexServer, "connect", answer)
         for cls in (EmbyServer, JellyfinServer):
             monkeypatch.setattr(cls, "_request", answer)
 

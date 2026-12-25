@@ -17,9 +17,10 @@ from loguru import logger
 from PIL import Image
 
 from ..bif_reader import BIF_MAGIC, read_bif_metadata
-from ..config import resolve_frame_interval
+from ..config import resolve_frame_interval, resolve_preview_width
 from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch, apply_path_mappings
+from ..utils import log_failure
 from .lookups import LOOKUP_TIMEOUT_S, Owner, ask_each, find_item_id
 
 _KINDS = {ServerType.PLEX: "bif", ServerType.EMBY: "bif", ServerType.JELLYFIN: "trickplay"}
@@ -72,7 +73,7 @@ def bif_facts(path: str) -> dict:
     try:
         meta = read_bif_metadata(path)
     except (OSError, ValueError, struct.error) as exc:
-        logger.debug("Inspector: couldn't read the BIF at {}: {}", path, type(exc).__name__)
+        log_failure("DEBUG", f"Inspector: couldn't read the BIF at {path}", exc)
         return {"error": "This preview file couldn't be read"}
     return {
         "frame_count": meta.frame_count,
@@ -318,7 +319,7 @@ def _emby_preview(cfg: ServerConfig, path: str) -> dict:
 
     output = cfg.output or {}
     row = _row(cfg, "bif")
-    width = int(output.get("width") or 320)
+    width = resolve_preview_width(output)
     row["path"] = str(EmbyBifAdapter.sidecar_path(path, width=width, frame_interval=resolve_frame_interval(output)))
     return row
 
@@ -333,7 +334,7 @@ def _jellyfin_preview(cfg: ServerConfig, server: Any, path: str, matches: list[O
 
     output = cfg.output or {}
     row = _row(cfg, "trickplay")
-    width = int(output.get("width") or 320)
+    width = resolve_preview_width(output)
     if _saved_with_media(cfg):
         row["path"] = str(JellyfinTrickplayAdapter.sheet_dir(path, width=width))
         return row
@@ -346,7 +347,7 @@ def _jellyfin_preview(cfg: ServerConfig, server: Any, path: str, matches: list[O
         row["note"] = NOT_LISTED_NOTE.format(name=cfg.name or "Jellyfin")
         return row
     adapter = JellyfinTrickplayAdapter(width=width, save_with_media=False, jellyfin_config_folder=folder)
-    row["path"] = str(adapter.offmedia_sheet_dir(item_id, width=width))
+    row["path"] = str(adapter.current_sheet_dir(path, server, item_id))
     return row
 
 

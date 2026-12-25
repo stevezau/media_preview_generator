@@ -44,7 +44,7 @@ import requests
 from loguru import logger
 
 from ..bif_reader import read_bif_metadata, unpack_bif_to_jpegs
-from ..config import resolve_frame_interval
+from ..config import resolve_frame_interval, resolve_preview_width
 from ..config.paths import expand_path_mapping_candidates
 from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
@@ -65,6 +65,7 @@ from ..output.journal import (
     write_meta,
 )
 from ..output.plex_hash import SourceFileChangedError, SourceFingerprint, get_source_fingerprint, same_source
+from ..rating_key import bare_rating_key
 from ..results_versions.registry import PREVIEWS_VERSION
 from ..servers.base import MediaServer, ServerConfig, ServerType
 from ..servers.ownership import find_library_matches, only_in_photo_libraries
@@ -225,11 +226,7 @@ def _emby_sidecar_sizes(registry: ServerRegistry) -> frozenset[tuple[int, int]]:
     for cfg in registry.configs():
         if _adapter_name(cfg) != "emby_sidecar":
             continue
-        output = cfg.output or {}
-        try:
-            sizes.add((int(output.get("width") or 320), resolve_frame_interval(output)))
-        except (TypeError, ValueError):
-            logger.debug("Emby server {!r} has an unreadable preview width {!r}", cfg.name, output.get("width"))
+        sizes.add((resolve_preview_width(cfg.output), resolve_frame_interval(cfg.output)))
     return frozenset(sizes)
 
 
@@ -249,7 +246,7 @@ def _adapter_for_server(
     """
     output = server_config.output or {}
     adapter_name = _adapter_name(server_config)
-    width = int(output.get("width") or 320)
+    width = resolve_preview_width(output)
     frame_interval = resolve_frame_interval(output)
 
     if adapter_name == "plex_bundle":
@@ -2676,7 +2673,8 @@ def process_canonical_path(
             if server.id not in enabled:
                 continue
             try:
-                bare_hint = int(str(hint).rsplit("/", 1)[-1]) if hint else None
+                bare = bare_rating_key(hint)
+                bare_hint = int(bare) if bare else None
                 plans[server.id] = each_item(server, path, bare_hint, partial(plan_item, server))
             except CancellationError:
                 raise

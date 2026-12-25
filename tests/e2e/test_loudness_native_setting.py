@@ -60,7 +60,7 @@ def native_server(served_app, signed_in_client, guarded, monkeypatch):
         return Element("MediaContainer")
 
     remote.query.side_effect = query
-    monkeypatch.setattr(PlexServer, "_connect", lambda self: remote)
+    monkeypatch.setattr(PlexServer, "connect", lambda self: remote)
 
     def get(url, **kwargs):
         prefs = {key: value for key, _, value, _, _ in PlexServer._PLEX_RECOMMENDED_PREFS}

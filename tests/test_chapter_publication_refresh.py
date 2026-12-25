@@ -40,7 +40,7 @@ def publication(backend, tmp_path, monkeypatch):
 
     api = MagicMock()
     api.query.side_effect = query
-    server = SimpleNamespace(_connect=lambda: api)
+    server = SimpleNamespace(connect=lambda: api)
     monkeypatch.setattr(plex_chapters, "_context", lambda _server, **_kw: (backend, MACHINE, VERSION, None))
     register = MagicMock(wraps=backend.register)
     monkeypatch.setattr(backend, "register", register)

@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-import re
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from typing import cast
 
 from loguru import logger
 
 from ..servers.base import ServerConfig, ServerType
+from ..servers.plex import PlexServer
 from ..servers.registry import ServerRegistry
 from . import embyish as embyish_counter
 from . import plex as plex_counter
@@ -36,6 +37,8 @@ RESTORE_EVERY = 200
 # feature, which belongs to the user's own scan or schedule, not to a job nobody asked for.
 CATCH_UP_MAX_FILES = 500
 CATCH_UP_SOURCE = "library_health"
+# The job config key that says which library a catch-up job is for.
+CATCH_UP_LIBRARY_KEY = "catch_up_library_id"
 
 _BUSY_MESSAGE = "A check or re-read is already running"
 _NO_REGISTRY_MESSAGE = "Could not read your media servers"
@@ -59,7 +62,7 @@ class HealthRunner:
         registry_factory: Callable[[], ServerRegistry | None],
         markers_db_path: Callable[[], str],
         sleep: Callable[[float], None] = time.sleep,
-        start_files_job: Callable[[ServerConfig, list[tuple[str, str]], str], None] | None = None,
+        start_files_job: Callable[..., None] | None = None,
     ) -> None:
         """Create a runner.
 
@@ -68,8 +71,8 @@ class HealthRunner:
             registry_factory: Builds the live server registry, or returns None when it can't be read.
             markers_db_path: Returns the path of the markers database.
             sleep: Pause function used between re-read calls (replaced in tests).
-            start_files_job: Starts preview jobs for ``(server, [(path, Plex item id)], title)``; used after a
-                re-read (to put back the chapter thumbnails Plex drops) and by the nightly catch-up. None skips both.
+            start_files_job: :func:`start_files_job`; used after a re-read (to put back the chapter thumbnails Plex
+                drops) and by the nightly catch-up. None skips both.
         """
         self._store = store
         self._registry_factory = registry_factory
@@ -273,11 +276,10 @@ class HealthRunner:
                 len(files),
             )
             return
-        title = f"Catch-up for {library.name}"
-        if catch_up_in_progress(cfg, title):
+        if catch_up_in_progress(cfg, library.library_id):
             return
         assert self._start_files_job is not None
-        self._start_files_job(cfg, list(files), title)
+        self._start_files_job(cfg, list(files), f"Catch-up for {library.name}", catch_up_library_id=library.library_id)
 
     def _check_servers(self, server_ids: list[str] | None, *, registry: ServerRegistry | None) -> None:
         """Count the given servers (all enabled ones when None) and save what succeeded."""
@@ -392,7 +394,9 @@ class HealthRunner:
         step = "Asking Plex to re-read"
         total = len(item_ids)
         self._report(step, 0, total)
-        plex = server._connect()  # type: ignore[attr-defined]
+        plex_server = cast(PlexServer, server)
+        # Connected here, so a Plex that can't be reached fails the job instead of counting one failure per item.
+        plex_server.connect()
         failures = 0
         sent: list[str] = []
         unrestored: list[str] = []
@@ -410,7 +414,7 @@ class HealthRunner:
                 failures += 1
             else:
                 try:
-                    plex.query(f"/library/metadata/{item_id}/analyze", method=plex._session.put)
+                    plex_server.analyze_item(item_id)
                     sent.append(item_id)
                     unrestored.append(item_id)
                 except Exception as exc:
@@ -489,12 +493,20 @@ def get_runner() -> HealthRunner:
         return _runner
 
 
-def start_files_job(cfg: ServerConfig, files: list[tuple[str, str]], title: str) -> None:
+def start_files_job(
+    cfg: ServerConfig, files: list[tuple[str, str]], title: str, *, catch_up_library_id: str | None = None
+) -> None:
     """Start preview jobs for these ``(path, Plex item id)`` pairs on this server.
 
     The item id goes with each path because a file holding several episodes is one Plex item per episode, and
     without it the chapter step can't tell which one is meant and skips the file. A job carries one item per
     path, so each further episode of a file goes into the next job; each job holds at most ``FILES_PER_JOB``.
+
+    Args:
+        cfg: The Plex server.
+        files: ``(path, Plex item id)`` pairs.
+        title: What the jobs are for; each job's name is this and its number of files.
+        catch_up_library_id: The library a catch-up is for, so :func:`catch_up_in_progress` finds its jobs.
     """
     from ..web.jobs import PRIORITY_LOW, get_job_manager
     from ..web.routes.job_runner import _start_job_async
@@ -512,28 +524,31 @@ def start_files_job(cfg: ServerConfig, files: list[tuple[str, str]], title: str)
             "webhook_item_id_hints": {path: {cfg.id: item_id} for path, item_id in job_files.items()},
             "force_generate": False,
             "source": CATCH_UP_SOURCE,
+            # Saved with the job, so one revived after a restart still publishes to this server only.
+            "server_id": cfg.id,
         }
+        if catch_up_library_id is not None:
+            config[CATCH_UP_LIBRARY_KEY] = catch_up_library_id
+        count = len(job_files)
         job = get_job_manager().create_job(
-            library_name=f"{title}: {len(job_files):,} files",
+            library_name=f"{title}: {count:,} {'file' if count == 1 else 'files'}",
             config=config,
             priority=PRIORITY_LOW,
             server_id=cfg.id,
             server_name=cfg.name,
             server_type=cfg.type.value,
         )
-        _start_job_async(job.id, {**config, "server_id": cfg.id})
+        _start_job_async(job.id, config)
 
 
-def catch_up_in_progress(cfg: ServerConfig, title: str) -> bool:
-    """Whether an earlier catch-up job (named by ``title``) for this server is still queued or running."""
+def catch_up_in_progress(cfg: ServerConfig, library_id: str) -> bool:
+    """Whether an earlier catch-up job for this server's library is still queued or running."""
     from ..web.jobs import JobStatus, get_job_manager
 
-    # The whole name as ``start_files_job`` writes it: "TV" must not match the job of a library called "TV: Kids".
-    job_name = re.compile(rf"{re.escape(title)}: [\d,]+ files")
     return any(
         job.server_id == cfg.id
         and job.status in (JobStatus.PENDING, JobStatus.RUNNING)
-        and job_name.fullmatch(job.library_name or "")
+        and (job.config or {}).get(CATCH_UP_LIBRARY_KEY) == library_id
         for job in get_job_manager().get_all_jobs()
     )
 

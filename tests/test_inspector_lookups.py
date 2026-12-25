@@ -85,6 +85,16 @@ class TestAskEach:
         broken.error = None
         assert _ask(("a", broken)) == [{"id": "a", "answered": True}]
 
+    def test_a_server_that_raises_is_logged_with_its_message_and_traceback_but_no_token(self, loguru_caplog):
+        broken = _Server()
+        broken.error = KeyError("token=SECRET-1234")
+
+        _ask(("Attic", broken))
+
+        assert "Inspector: test lookup on Attic failed: KeyError" in loguru_caplog.text
+        assert "Traceback" in loguru_caplog.text and "in ask" in loguru_caplog.text
+        assert "SECRET-1234" not in loguru_caplog.text
+
     def test_a_server_that_hangs_rests_for_as_long_as_its_lookup_runs(self, hung, pool, monkeypatch):
         monkeypatch.setattr(lookups, "REST_S", 0.0)
 
@@ -162,7 +172,7 @@ def _plex(files: list[str], *, rating_keys: tuple[str, ...] = ("42",), listed: s
             ET.SubElement(media, "Part", id=str(n), file=file)
     server = MagicMock()
     server.resolve_remote_path_to_item_id.return_value = listed
-    server._connect.return_value.query.return_value = root
+    server.connect.return_value.query.return_value = root
     return server
 
 
@@ -188,7 +198,7 @@ class TestPlexFile:
 
         assert self._find(server, item_id).item_id == "42"
         server.resolve_remote_path_to_item_id.assert_not_called()
-        server._connect.return_value.query.assert_called_once_with("/library/metadata/42")
+        server.connect.return_value.query.assert_called_once_with("/library/metadata/42")
 
     @pytest.mark.parametrize(
         ("server", "reason"),

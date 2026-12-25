@@ -635,14 +635,14 @@ def test_a_move_whose_write_fails_takes_the_old_copy_off_on_the_retry(plex_item)
 @contextlib.contextmanager
 def _plex_db_busy_for_writes():
     """Every write to Plex's database fails as busy; reads still work."""
-    real_database = plex_db.LocalPlexDb._database
+    real_database = plex_db.LocalPlexDb.database
 
     def busy(publisher, *, read_only, deadline):
         if not read_only:
             raise PublishError("Plex is busy", state=Capability.UNREACHABLE)
         return real_database(publisher, read_only=read_only, deadline=deadline)
 
-    with patch.object(plex_db.LocalPlexDb, "_database", busy):
+    with patch.object(plex_db.LocalPlexDb, "database", busy):
         yield
 
 
@@ -707,13 +707,13 @@ def test_an_item_recorded_without_its_versions_is_written_once_to_record_them(pl
         item.add_part("2160p")  # never decided
     writes = _spy(monkeypatch, "write")
     write_locks = []
-    real_database = plex_db.LocalPlexDb._database
+    real_database = plex_db.LocalPlexDb.database
 
     def database(publisher, *, read_only, deadline):
         write_locks.append(not read_only)
         return real_database(publisher, read_only=read_only, deadline=deadline)
 
-    monkeypatch.setattr(plex_db.LocalPlexDb, "_database", database)
+    monkeypatch.setattr(plex_db.LocalPlexDb, "database", database)
     first, second = item.run("1080p"), item.run("1080p")
     if version_added:
         assert _outcomes(first, second) == ["published", "up_to_date"]  # the new part gets the item's keys

@@ -88,7 +88,7 @@ class TestPlexSearchSuggestions:
         fake_plex = MagicMock()
         fake_plex.search.return_value = [show]
 
-        with patch.object(PlexServer, "_connect", return_value=fake_plex):
+        with patch.object(PlexServer, "connect", return_value=fake_plex):
             results = server.search_suggestions("Ben 10 Ultimate Alien", limit=10)
 
         assert len(results) == 1
@@ -114,7 +114,7 @@ class TestPlexSearchSuggestions:
         fake_plex = MagicMock()
         fake_plex.search.return_value = [movie]
 
-        with patch.object(PlexServer, "_connect", return_value=fake_plex):
+        with patch.object(PlexServer, "connect", return_value=fake_plex):
             results = server.search_suggestions("Inception", limit=10)
 
         assert len(results) == 1
@@ -141,7 +141,7 @@ class TestPlexSearchSuggestions:
         fake_plex = MagicMock()
         fake_plex.search.return_value = [show]
 
-        with patch.object(PlexServer, "_connect", return_value=fake_plex):
+        with patch.object(PlexServer, "connect", return_value=fake_plex):
             results = server.search_suggestions("The Office S02E01", limit=10)
 
         assert len(results) == 1
@@ -155,7 +155,7 @@ class TestPlexSearchSuggestions:
         fake_plex = MagicMock()
         fake_plex.search.side_effect = RuntimeError("search failed")
 
-        with patch.object(PlexServer, "_connect", return_value=fake_plex):
+        with patch.object(PlexServer, "connect", return_value=fake_plex):
             with pytest.raises(RuntimeError, match="search failed"):
                 _plex().search_suggestions("The Office", limit=10)
 
@@ -171,14 +171,14 @@ class TestPlexSearchSuggestions:
         fake_plex = MagicMock()
         fake_plex.search.return_value = [broken, healthy]
 
-        with patch.object(PlexServer, "_connect", return_value=fake_plex):
+        with patch.object(PlexServer, "connect", return_value=fake_plex):
             results = _plex().search_suggestions("The Office S02E01", limit=10)
 
         assert [r.remote_paths for r in results] == [("/data/TV/The Office UK/S02E01.mkv",)]
 
     def test_empty_query_returns_empty_without_connecting(self):
         server = _plex()
-        with patch.object(PlexServer, "_connect") as conn:
+        with patch.object(PlexServer, "connect") as conn:
             results = server.search_suggestions("", limit=10)
         assert results == []
         conn.assert_not_called()

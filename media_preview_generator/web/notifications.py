@@ -567,14 +567,22 @@ def _build_library_health_not_showing_notification() -> dict[str, Any] | None:
 
     total = sum(counts.values())
     href = f"/library-health?fix={quote(next(iter(counts)), safe='')}" if len(counts) == 1 else "/library-health"
-    body = (
-        "<p class='mb-0'>The preview files are on disk, but Plex hasn't re-read those videos since, so it doesn't "
-        "know about them. Review &amp; fix asks Plex to re-read them; nothing new is made.</p>"
-    )
+    if total == 1:
+        title = "1 preview is made but Plex isn't showing it"
+        body = (
+            "<p class='mb-0'>The preview file is on disk, but Plex hasn't re-read that video since, so it doesn't "
+            "know about it. Review &amp; fix asks Plex to re-read it; nothing new is made.</p>"
+        )
+    else:
+        title = f"{total:,} previews are made but Plex isn't showing them"
+        body = (
+            "<p class='mb-0'>The preview files are on disk, but Plex hasn't re-read those videos since, so it doesn't "
+            "know about them. Review &amp; fix asks Plex to re-read them; nothing new is made.</p>"
+        )
     return {
         "id": LIBRARY_HEALTH_NOT_SHOWING_ID,
         "severity": "warning",
-        "title": f"{total:,} previews are made but Plex isn't showing them",
+        "title": title,
         "body_html": body,
         "action": {"label": "Review & fix", "href": href},
         "dismissable": True,

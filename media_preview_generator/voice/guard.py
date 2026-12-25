@@ -102,7 +102,7 @@ class VoicePlexDb(LocalVoiceDb, LoudnessPlexDb):
             report = self.file_checks(deadline=deadline)
             if not report.ready:
                 return report
-            with self._database(read_only=True, deadline=deadline) as conn:
+            with self.database(read_only=True, deadline=deadline) as conn:
                 check_schema(conn)
             with self._blobs_database(deadline=deadline) as conn:
                 check_blobs_schema(conn)

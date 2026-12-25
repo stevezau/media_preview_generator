@@ -18,6 +18,7 @@ import urllib3
 from loguru import logger
 
 from ..config import resolve_frame_interval
+from ..rating_key import bare_rating_key
 from ..scan_filters import metadata_id, metadata_integer, parse_added_at
 from ..utils import redact_secrets
 from ._flag_targets import flag_refusal
@@ -39,10 +40,11 @@ from .base import (
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
 from .path_match import ends_in, folder_and_name, path_key
 from .plex_scheduled_jobs import MOVIE_TV_SECTION_TYPES, PLEX_JOBS_BY_KEY
-from .rating_key import bare_rating_key
 
 if TYPE_CHECKING:
     import xml.etree.ElementTree as ET
+
+    from plexapi.server import PlexServer as PlexApiServer
 
     from ..config import Config
     from ..search import SearchQuery
@@ -113,7 +115,7 @@ _SQL_PREVIEW_FLAG = (
 )
 
 
-def _pref_bool(value: Any) -> bool | None:
+def pref_bool(value: Any) -> bool | None:
     """A bool pref's value as plexapi casts it, or as Plex's raw ``1``/``0``/``true``/``false``; None otherwise."""
     if isinstance(value, bool):
         return value
@@ -333,7 +335,7 @@ class PlexServer(MediaServer):
                 name=name or "Plex",
             )
         self._plex: Any = None
-        # Double-checked-locking guard for ``_connect``. Without this,
+        # Double-checked-locking guard for ``connect``. Without this,
         # N parallel workers cold-hitting the same PlexServer instance
         # all see ``self._plex is None`` simultaneously, all open a
         # fresh ``plexapi.PlexServer`` (each with its own TLS
@@ -368,8 +370,8 @@ class PlexServer(MediaServer):
         """Expose the wrapped :class:`Config` for transitional callers."""
         return self._config
 
-    def _connect(self):
-        """Lazily create the underlying ``plexapi`` server connection.
+    def connect(self) -> PlexApiServer:
+        """The ``plexapi`` server connection, made on first use.
 
         Thread-safe via double-checked locking: the fast path (cache
         hit) skips the lock entirely, the slow path (cache miss)
@@ -390,6 +392,20 @@ class PlexServer(MediaServer):
     def server_config(self) -> ServerConfig | None:
         """The saved server config; None for a client built from the legacy single-server Config."""
         return self._server_config
+
+    def analyze_item(self, item_id: str) -> None:
+        """Ask Plex to analyze an item, which makes it read the item's files again.
+
+        Sent once: Plex answers only when the analyze is done, so sending it again would run it again.
+
+        Args:
+            item_id: The item's numeric ratingKey.
+
+        Raises:
+            Exception: Plex couldn't be reached, or refused.
+        """
+        plex = self.connect()
+        plex.query(f"/library/metadata/{item_id}/analyze", method=plex._session.put)
 
     def _has_credentials(self) -> bool:
         return bool((self._config.plex_url or "").strip() and self._config.plex_token)
@@ -448,7 +464,7 @@ class PlexServer(MediaServer):
         return None
 
     def _put_through_plexapi(self, path: str, prefs: dict[str, Any]) -> None:
-        plex = self._connect()
+        plex = self.connect()
         plex.query(f"{path}?{urlencode(prefs)}", method=plex._session.put)
 
     def _put_server_prefs(self, prefs: dict[str, Any], action: str) -> str | None:
@@ -536,7 +552,7 @@ class PlexServer(MediaServer):
         """
         from ..plex_client import retry_plex_call
 
-        sections = retry_plex_call(self._connect().library.sections)
+        sections = retry_plex_call(self.connect().library.sections)
 
         # Modern path: an explicit per-library snapshot exists on ServerConfig.
         # Honour it directly so unticking ALL libraries means "none enabled".
@@ -603,7 +619,7 @@ class PlexServer(MediaServer):
         from ..plex_client import retry_plex_call
 
         try:
-            sections = retry_plex_call(self._connect().library.sections)
+            sections = retry_plex_call(self.connect().library.sections)
         except Exception as exc:
             return {"_global": f"failed to list sections: {redact_secrets(str(exc))}"}
 
@@ -642,7 +658,7 @@ class PlexServer(MediaServer):
         """
         from ..plex_client import retry_plex_call
 
-        sections = retry_plex_call(self._connect().library.sections)
+        sections = retry_plex_call(self.connect().library.sections)
 
         extracting = stopped = unreadable = 0
         libraries: list[dict[str, Any]] = []
@@ -810,7 +826,7 @@ class PlexServer(MediaServer):
         issues: list[HealthCheckIssue] = []
         for pref in self._PLEX_RECOMMENDED_PREFS:
             current = current_by_id.get(pref.flag)
-            if _pref_bool(current) is pref.recommended:
+            if pref_bool(current) is pref.recommended:
                 continue
             issues.append(
                 HealthCheckIssue(
@@ -855,7 +871,7 @@ class PlexServer(MediaServer):
         for pref in self._PLEX_RECOMMENDED_PREFS:
             if target_flags is not None and pref.flag not in target_flags:
                 continue
-            if _pref_bool(current_by_id.get(pref.flag)) is pref.recommended:
+            if pref_bool(current_by_id.get(pref.flag)) is pref.recommended:
                 continue
             results[f":{pref.flag}"] = self._set_server_flag(pref.flag, "true" if pref.recommended else "false")
 
@@ -872,7 +888,7 @@ class PlexServer(MediaServer):
         """The ``actions`` blob for a preference row: turn it on, or off when it already is, each confirmed first."""
         name, value, body = (
             ("disable", False, pref.row.disable_body)
-            if _pref_bool(current) is True
+            if pref_bool(current) is True
             else ("enable", True, pref.row.enable_body)
         )
         return {
@@ -1029,7 +1045,7 @@ class PlexServer(MediaServer):
         else:
             for pref in self._PLEX_RECOMMENDED_PREFS:
                 current = prefs.get(pref.flag)
-                row_ok = _pref_bool(current) is pref.recommended
+                row_ok = pref_bool(current) is pref.recommended
                 checks.append(
                     {
                         "id": pref.row.check_id,
@@ -1361,6 +1377,32 @@ class PlexServer(MediaServer):
             "sections": sections,
         }
 
+    def listing_videos(self, key: str, *, cancel_check: Callable[[], bool] | None = None) -> Iterator[ET.Element]:
+        """The raw ``<Video>`` elements of a listing, asked for a page at a time.
+
+        Args:
+            key: The request path. It needs a sort that ends in a unique field, or pages can overlap.
+            cancel_check: Ends the wait for another try once it returns True.
+
+        Raises:
+            Exception: A page couldn't be read, on any try.
+        """
+        from ..plex_client import retry_plex_call
+
+        start = 0
+        while True:
+            page = retry_plex_call(
+                self.connect().query,
+                key,
+                headers={"X-Plex-Container-Start": str(start), "X-Plex-Container-Size": str(_LIST_ITEMS_PAGE_SIZE)},
+                cancel_check=cancel_check,
+            )
+            videos = page.findall("Video")
+            yield from videos
+            if len(videos) < _LIST_ITEMS_PAGE_SIZE:
+                return
+            start += len(videos)
+
     def list_items(self, library_id: str, *, sort_by: str | None = None) -> Iterator[MediaItem]:
         """Yield :class:`MediaItem` objects for a single library by id.
 
@@ -1372,7 +1414,7 @@ class PlexServer(MediaServer):
             retry_plex_call,
         )
 
-        plex = self._connect()
+        plex = self.connect()
         try:
             sections = retry_plex_call(plex.library.sections)
         except Exception as exc:
@@ -1474,7 +1516,7 @@ class PlexServer(MediaServer):
             return sq, []
 
         candidates: list[tuple[str, str, tuple[str, Any]]] = []
-        for hit in _search_hubs(self._connect(), sq, limit) or []:
+        for hit in _search_hubs(self.connect(), sq, limit) or []:
             try:
                 kind = str(getattr(hit, "type", "") or getattr(hit, "METADATA_TYPE", "")).lower()
                 title = _build_episode_title(hit) if kind == "episode" else (getattr(hit, "title", "") or "")
@@ -1628,7 +1670,7 @@ class PlexServer(MediaServer):
             logger.debug("Plex item id {!r} is not numeric", item_id)
             return []
         try:
-            plex = self._connect()
+            plex = self.connect()
             item = retry_plex_call(plex.fetchItem, int(bare))
         except Exception as exc:
             logger.debug("Plex fetchItem({}) failed: {}", item_id, exc)
@@ -1684,7 +1726,7 @@ class PlexServer(MediaServer):
         tail = folder_and_name(server_view_path)
 
         try:
-            plex = self._connect()
+            plex = self.connect()
             sections = retry_plex_call(plex.library.sections)
         except Exception as exc:
             logger.debug("Plex reverse-lookup: section enumeration failed: {}", exc)
@@ -1799,7 +1841,7 @@ class PlexServer(MediaServer):
         bare_id = bare_rating_key(item_id)
         if bare_id is None:
             raise ValueError("Plex preview notification requires a numeric item ID")
-        plex = self._connect()
+        plex = self.connect()
         targets = [bare_id]
         try:
             before = self._preview_flags_by_item(plex, bare_id, canonical_path)
@@ -1889,7 +1931,7 @@ class PlexServer(MediaServer):
                 dark = sorted((item for item, shown in items.items() if not shown), key=int)
                 return dark[0] if dark else None
         try:
-            plex = self._connect()
+            plex = self.connect()
             flagged = self._file_flag_reader(canonical_path)
             for item in [bare_id] if bare_id else [str(item) for item in self.items_holding_file(canonical_path)]:
                 video = plex.query(f"/library/metadata/{item}").find("Video")
@@ -1993,7 +2035,7 @@ class PlexServer(MediaServer):
 
         try:
             data = retry_plex_call(
-                self._connect().query, f"/library/metadata/{bare_id}/tree", max_retries=0 if quiet else 3
+                self.connect().query, f"/library/metadata/{bare_id}/tree", max_retries=0 if quiet else 3
             )
             if data is None:
                 raise ValueError("Plex sent an empty answer")
@@ -2082,7 +2124,7 @@ class PlexServer(MediaServer):
             return None
         database = LocalPlexDb(lambda: path, label=self.name)
         try:
-            with database._database(read_only=True, deadline=started + _BUNDLE_PARTS_READ_DEADLINE_S) as conn:
+            with database.database(read_only=True, deadline=started + _BUNDLE_PARTS_READ_DEADLINE_S) as conn:
                 rows = conn.execute(
                     "SELECT mi.metadata_item_id, mp.hash, mp.file, mp.size, "
                     f"{_SQL_PREVIEW_FLAG} FROM media_parts mp "
@@ -2120,7 +2162,7 @@ class PlexServer(MediaServer):
                 return self._show_ordering_defaults[section_id]
         value: str | None = None
         try:
-            root = retry_plex_call(self._connect().query, f"/library/sections/{section_id}/prefs")
+            root = retry_plex_call(self.connect().query, f"/library/sections/{section_id}/prefs")
         except Exception as exc:
             logger.debug("[{}] Can't read the library's episode order: {}", self.name, type(exc).__name__)
             return ORDER_UNKNOWN
@@ -2155,7 +2197,7 @@ class PlexServer(MediaServer):
             return None
 
         def _first_node(key: str) -> ET.Element | None:
-            root = retry_plex_call(self._connect().query, f"/library/metadata/{key}?includeGuids=1")
+            root = retry_plex_call(self.connect().query, f"/library/metadata/{key}?includeGuids=1")
             return next(iter(root), None) if root is not None else None
 
         try:
@@ -2234,7 +2276,7 @@ class PlexServer(MediaServer):
             ``{"plex_pass": bool, "version": str | None}``, or None when Plex can't be reached.
         """
         try:
-            root = self._connect().query("/")
+            root = self.connect().query("/")
         except Exception as exc:
             logger.debug("Plex status check failed for {}: {}", self.name, exc)
             return None
@@ -2274,7 +2316,7 @@ class PlexServer(MediaServer):
         try:
             # Readiness-only reads: no retries. A hung Plex would otherwise stall the whole Setup Health
             # probe by ~4x per library (retry_plex_call's default max_retries=3, one call per section).
-            sections = retry_plex_call(self._connect().library.sections, max_retries=0)
+            sections = retry_plex_call(self.connect().library.sections, max_retries=0)
         except Exception as exc:
             logger.debug("Plex library detection prefs unavailable for {}: {}", self.name, exc)
             return None
@@ -2294,7 +2336,7 @@ class PlexServer(MediaServer):
             by_id = {str(getattr(setting, "id", "")): setting for setting in settings}
             for kind, pref in LIBRARY_MARKER_DETECTION_PREFS.items():
                 if pref in by_id:
-                    entry[kind] = _pref_bool(getattr(by_id[pref], "value", None))
+                    entry[kind] = pref_bool(getattr(by_id[pref], "value", None))
         return out
 
     def turn_on_library_marker_detection(self, library_id: str, prefs: Collection[str]) -> str | None:
@@ -2319,7 +2361,7 @@ class PlexServer(MediaServer):
         if not names or any(name not in allowed for name in names):
             raise ValueError(f"prefs must be one or both of {sorted(allowed)}")
         try:
-            plex = self._connect()
+            plex = self.connect()
             sections = retry_plex_call(plex.library.sections)
         except Exception as exc:
             return f"couldn't list Plex's libraries: {redact_secrets(str(exc))}"
@@ -2413,7 +2455,7 @@ class PlexServer(MediaServer):
         from ..plex_client import retry_plex_call
 
         try:
-            plex = self._connect()
+            plex = self.connect()
             sections = retry_plex_call(plex.library.sections)
         except Exception as exc:
             return f"couldn't list Plex's libraries: {redact_secrets(str(exc))}"
@@ -2473,7 +2515,7 @@ class PlexServer(MediaServer):
         from ..plex_client import retry_plex_call
 
         try:
-            root = retry_plex_call(self._connect().query, f"/library/sections/{quote(library_id, safe='')}/prefs")
+            root = retry_plex_call(self.connect().query, f"/library/sections/{quote(library_id, safe='')}/prefs")
         except Exception as exc:
             logger.debug("Plex library {} settings unavailable on {}: {}", library_id, self.name, exc)
             return None
@@ -2481,7 +2523,7 @@ class PlexServer(MediaServer):
             return None
         values = {setting.get("id"): setting.get("value") for setting in root.iter("Setting")}
         return frozenset(
-            kind for kind, pref in LIBRARY_MARKER_DETECTION_PREFS.items() if _pref_bool(values.get(pref)) is False
+            kind for kind, pref in LIBRARY_MARKER_DETECTION_PREFS.items() if pref_bool(values.get(pref)) is False
         )
 
     def get_markers(
@@ -2511,7 +2553,7 @@ class PlexServer(MediaServer):
         if bare_id is None:
             return None
         try:
-            root = retry_plex_call(self._connect().query, f"/library/metadata/{bare_id}?includeMarkers=1")
+            root = retry_plex_call(self.connect().query, f"/library/metadata/{bare_id}?includeMarkers=1")
         except Exception as exc:
             logger.debug("Plex marker read failed for {}: {}", bare_id, exc)
             return None
@@ -2560,7 +2602,7 @@ class PlexServer(MediaServer):
         if bare_id is None:
             return None
         try:
-            root = retry_plex_call(self._connect().query, f"/library/metadata/{bare_id}")
+            root = retry_plex_call(self.connect().query, f"/library/metadata/{bare_id}")
         except Exception as exc:
             logger.debug("Plex part read failed for {}: {}", bare_id, exc)
             return None
@@ -2594,7 +2636,7 @@ class PlexServer(MediaServer):
         if bare_id is None:
             return None
         try:
-            root = retry_plex_call(self._connect().query, f"/library/metadata/{bare_id}")
+            root = retry_plex_call(self.connect().query, f"/library/metadata/{bare_id}")
         except Exception as exc:
             logger.debug("Plex version read failed for {}: {}", bare_id, exc)
             return None

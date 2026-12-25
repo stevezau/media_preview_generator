@@ -759,9 +759,9 @@ def test_images_are_decoded_before_plexs_write_lock_is_taken(backend, monkeypatc
     target = read(backend)
     _, revisions = images(backend)
     order = []
-    real_images, real_begin = backend._images, backend.database._begin_write
+    real_images, real_begin = backend._images, backend.database.begin_write
     monkeypatch.setattr(backend, "_images", lambda *a, **k: order.append("images") or real_images(*a, **k))
-    monkeypatch.setattr(backend.database, "_begin_write", lambda *a, **k: order.append("begin") or real_begin(*a, **k))
+    monkeypatch.setattr(backend.database, "begin_write", lambda *a, **k: order.append("begin") or real_begin(*a, **k))
 
     backend.register(target, revisions, VERSION, deadline=time.monotonic() + 3)
 
@@ -772,13 +772,13 @@ def test_an_image_replaced_after_validation_is_refused_inside_the_transaction(ba
     target = read(backend)
     folder, revisions = images(backend)
     before = rows(backend)
-    real_begin = backend.database._begin_write
+    real_begin = backend.database.begin_write
 
     def replaced_after_validation(*args, **kwargs):
         (folder / "chapter1.jpg").write_bytes((folder / "chapter1.jpg").read_bytes() + b"\0")
         return real_begin(*args, **kwargs)
 
-    monkeypatch.setattr(backend.database, "_begin_write", replaced_after_validation)
+    monkeypatch.setattr(backend.database, "begin_write", replaced_after_validation)
 
     with pytest.raises(ChapterError, match="Chapter 1 image"):
         backend.register(target, revisions, VERSION, deadline=time.monotonic() + 3)
@@ -873,7 +873,7 @@ def _plex_answering(observed):
     plex.query.side_effect = lambda path: (
         {"machineIdentifier": MACHINE} if path == "/identity" else ElementTree.fromstring(f"<R>{chapters}</R>")
     )
-    return SimpleNamespace(_connect=lambda: plex)
+    return SimpleNamespace(connect=lambda: plex)
 
 
 def test_verify_checks_only_the_revised_chapters(backend):
@@ -965,7 +965,7 @@ class TestThroughANodeTheAppsFolderMustBeThisPlexs:
         monkeypatch.setattr(plex_chapters, "load_server", lambda *_a: settings)
         monkeypatch.setattr(plex_chapters, "node_refusal", lambda *_a: None)
         server = MagicMock()
-        server._connect.return_value.query.return_value = {"machineIdentifier": MACHINE, "version": VERSION}
+        server.connect.return_value.query.return_value = {"machineIdentifier": MACHINE, "version": VERSION}
         config = SimpleNamespace(markers={}, output={"plex_config_folder": str(folder)})
         return plex_chapters._context(server, config)
 
@@ -1081,14 +1081,14 @@ def _plex_server(query):
     plex = MagicMock()
     plex.query.side_effect = query
     server = MagicMock()
-    server._connect.return_value = plex
+    server.connect.return_value = plex
     return server
 
 
 class TestAFailedCheckSaysWhy:
     def test_a_plex_that_cant_be_asked_is_named_by_the_error_type(self):
         server = MagicMock()
-        server._connect.side_effect = ConnectionError("http://plex:32400?X-Plex-Token=secret refused")
+        server.connect.side_effect = ConnectionError("http://plex:32400?X-Plex-Token=secret refused")
 
         with pytest.raises(ChapterError) as caught:
             plex_chapters._context(server, SimpleNamespace(id="p", name="Plex", markers={}, output={}))

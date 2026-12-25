@@ -12,6 +12,8 @@ from loguru import logger
 from media_preview_generator.library_health import embyish
 from media_preview_generator.library_health.embyish import count_embyish
 from media_preview_generator.library_health.models import CellState, CheckCancelled, Feature
+from media_preview_generator.servers import _embyish as client_module
+from media_preview_generator.servers._embyish import EmbyApiClient
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
 _MARKERS_ON = {"enabled": True, "library_ids": None}
@@ -31,7 +33,13 @@ class _Response:
 
 
 class _Server:
-    """Stands in for the Emby/Jellyfin client: pages of /Items and per-item segments."""
+    """Stands in for the Emby/Jellyfin client: pages of /Items and per-item segments.
+
+    The paging and retry are the real client's; only its HTTP request is answered here.
+    """
+
+    iter_items = EmbyApiClient.iter_items
+    vendor_name = "Jellyfin"
 
     def __init__(self, items, segments=None, fail_status=None, fail_first=0, fail_parent=None):
         self.items = items
@@ -388,7 +396,7 @@ def test_a_few_folders_that_cant_be_listed_are_logged_and_counted_to_do(tmp_path
 
 
 def test_an_error_from_the_server_is_shown_without_the_password_in_its_url(monkeypatch):
-    monkeypatch.setattr(embyish.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(client_module.time, "sleep", lambda _s: None)
 
     class _Refusing(_Server):
         def _request(self, method, path, params=None, **kwargs):
@@ -401,7 +409,7 @@ def test_an_error_from_the_server_is_shown_without_the_password_in_its_url(monke
 
 
 def test_paging_reads_all_pages(monkeypatch):
-    monkeypatch.setattr(embyish, "_LIST_ITEMS_PAGE_SIZE", 2)
+    monkeypatch.setattr(client_module, "_LIST_ITEMS_PAGE_SIZE", 2)
     server = _Server([_item(n, Trickplay={f"i{n}": {"1": {}}}) for n in range(5)])
     result = _run(_cfg(markers={"enabled": False}), server)
     assert [c["StartIndex"] for c in server.calls] == [0, 2, 4]
@@ -422,7 +430,7 @@ def test_episode_title():
 
 
 def test_listing_failure_gives_error_cells_for_that_library(monkeypatch):
-    monkeypatch.setattr(embyish.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(client_module.time, "sleep", lambda _s: None)
     result = _run(_cfg(), _Server([], fail_status=500))
     cells = _cells(result)
     assert cells[Feature.PREVIEWS].state == CellState.ERROR
@@ -436,17 +444,17 @@ def test_cancel_raises():
 
 def test_first_page_timeout_is_retried(monkeypatch):
     slept = []
-    monkeypatch.setattr(embyish.time, "sleep", slept.append)
+    monkeypatch.setattr(client_module.time, "sleep", slept.append)
     server = _Server([_item(1, Trickplay={"i1": {"1": {}}})], fail_first=1)
     result = _run(_cfg(markers={"enabled": False}), server)
     assert _cells(result)[Feature.PREVIEWS].state == CellState.COUNTED
     assert _cells(result)[Feature.PREVIEWS].total == 1
-    assert sum(slept) == embyish._LIST_ITEMS_RETRY_BASE_WAIT_S
-    assert server.timeouts == [embyish._LIST_ITEMS_TIMEOUT_S] * 2
+    assert sum(slept) == client_module._LIST_ITEMS_RETRY_BASE_WAIT_S
+    assert server.timeouts == [client_module._LIST_ITEMS_TIMEOUT_S] * 2
 
 
 def test_failing_library_does_not_hide_the_other(monkeypatch):
-    monkeypatch.setattr(embyish.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(client_module.time, "sleep", lambda _s: None)
     other = Library(id="L2", name="Other", remote_paths=(), enabled=True, kind="show")
     cfg = _cfg(markers={"enabled": False}, extra_libraries=[other])
     result = _run(cfg, _Server([_item(1, Trickplay={"i1": {"1": {}}})], fail_parent="L1"))
@@ -463,17 +471,17 @@ def test_cancel_during_backoff_stops_retrying(monkeypatch):
         slept.append(seconds)
         cancelled["on"] = True
 
-    monkeypatch.setattr(embyish.time, "sleep", sleep)
+    monkeypatch.setattr(client_module.time, "sleep", sleep)
     server = _Server([_item(1)], fail_status=500)
 
     with pytest.raises(CheckCancelled):
         _run(_cfg(markers={"enabled": False}), server, cancel=lambda: cancelled["on"])
     assert len(server.calls) == 1
-    assert slept == [embyish._BACKOFF_SLICE_S]
+    assert slept == [client_module._CANCEL_SLICE_S]
 
 
 def test_cancel_between_attempts_stops_before_next_request(monkeypatch):
-    monkeypatch.setattr(embyish.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(client_module.time, "sleep", lambda _s: None)
     server = _Server([_item(1)], fail_status=500)
     state = {"cancelled": False}
     real_request = server._request
@@ -514,3 +522,9 @@ def test_emby_does_not_fan_out_on_media_sources(tmp_path):
     )
     result = _run(_cfg(ServerType.EMBY, kind="movies", markers={"enabled": False}), _Server([raw]))
     assert _cells(result)[Feature.PREVIEWS].total == 1
+
+
+def test_one_unanswered_file_is_worded_as_one():
+    result = _run(_cfg(), _Server([_item(1)], segments={}))
+
+    assert _cells(result)[Feature.INTRO].reason == "Jellyfin didn't answer for 1 file"

@@ -10,7 +10,7 @@ import urllib3
 from flask import Response, jsonify, request
 from loguru import logger
 
-from ...config import resolve_frame_interval
+from ...config import resolve_frame_interval, resolve_preview_width
 from ...output.plex_bundle import PlexBundleAdapter
 from ...servers import ServerConfig, ServerRegistry, ServerType
 from ...utils import VIDEO_EXTENSIONS
@@ -685,7 +685,7 @@ def bif_servers_search(server_id: str):
                 break
             if _is_under_disabled_library(item):
                 continue
-            for row in _resolve_previews_for_item(item, server_cfg):
+            for row in _resolve_previews_for_item(item, server_cfg, server):
                 if len(results) >= _MAX_SEARCH_RESULTS:
                     break
                 results.append(row)
@@ -710,7 +710,7 @@ def bif_servers_search(server_id: str):
     )
 
 
-def _resolve_previews_for_item(item, server_cfg) -> list[dict]:
+def _resolve_previews_for_item(item, server_cfg, server=None) -> list[dict]:
     """Compute the on-disk preview rows for a media item.
 
     Returns a list because a single Plex item can have multiple MediaParts
@@ -733,7 +733,7 @@ def _resolve_previews_for_item(item, server_cfg) -> list[dict]:
     canonical_local = local_candidates[0] if local_candidates else (item.remote_path or "")
 
     output_cfg = server_cfg.output or {}
-    width = int(output_cfg.get("width") or 320)
+    width = resolve_preview_width(output_cfg)
     interval = resolve_frame_interval(output_cfg)
 
     # Episode-vs-movie classification: the MediaItem dataclass has no
@@ -843,15 +843,8 @@ def _resolve_previews_for_item(item, server_cfg) -> list[dict]:
                 save_with_media=False,
                 jellyfin_config_folder=(str(output_cfg.get("jellyfin_config_folder") or "") or None),
             )
-            # Use the adapter's built-in ``data/trickplay`` root — correct for
-            # every supported Jellyfin version (10.11+). The publisher follows
-            # the plugin-reported root for forward-compat, but that lives on the
-            # live server instance (warmed by a readiness probe); this viewer
-            # builds a fresh registry per request, so it isn't available here.
-            # If a future Jellyfin moves the data-folder root, the publisher
-            # tracks it automatically and this branch needs the same treatment.
             try:
-                sheet_dir = adapter.offmedia_sheet_dir(item.id, width=width)
+                sheet_dir = adapter.current_sheet_dir(canonical_local, server, item.id)
             except ValueError:
                 # No GUID or no config folder configured — nothing to show yet.
                 base.update(preview_kind="trickplay", preview_path="", preview_exists=False)

@@ -172,6 +172,21 @@ class TestLibraryHealthPage:
         expect(dialog.get_by_role("button", name="Start")).to_be_visible()
         expect(dialog.get_by_role("button", name="Cancel")).to_be_visible()
 
+    def test_a_count_of_one_is_worded_as_one(self, authed_page: Page, app_url: str, seeded_health) -> None:
+        result = _result()
+        cells = result.libraries[0].cells
+        cells[Feature.PREVIEWS] = Cell(CellState.COUNTED, total=10, done=9, not_showing=1)
+        cells[Feature.INTRO] = Cell(CellState.COUNTED, total=10, done=1)
+        result.todo = [TodoFile(Feature.PREVIEWS, "/media/Movies/Shown 1/Shown 1.mkv", "Shown 1", "1", True, "1")]
+        seeded_health.replace_server(result)
+
+        authed_page.goto(f"{app_url}/library-health")
+
+        expect(authed_page.locator(".lh-attn")).to_contain_text("1 preview is made but Plex isn't showing it")
+        expect(authed_page.locator(".lh-server")).to_contain_text("1 has an intro")
+        authed_page.get_by_role("button", name="Review & fix").click()
+        expect(authed_page.locator("#lhFixModal #lhFixTitle")).to_have_text("Ask Plex to show 1 preview")
+
     def test_intro_and_credits_off_together_show_one_notice(
         self, authed_page: Page, app_url: str, seeded_health: HealthStore
     ) -> None:

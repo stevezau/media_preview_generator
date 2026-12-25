@@ -266,7 +266,7 @@ class TestRefreshSaysWhatArrivedOff:
             response.json.return_value = folders
             return response
 
-        monkeypatch.setattr(PlexServer, "_connect", answer)
+        monkeypatch.setattr(PlexServer, "connect", answer)
         for cls in (EmbyServer, JellyfinServer):
             monkeypatch.setattr(cls, "_request", answer)
 
@@ -388,6 +388,17 @@ class TestJellyfinOutputStatus:
         status = self._ask(client, auth_headers, output, path="/m/Film.mkv", item_id=item_id)
 
         assert status["paths"] == [str(tmp_path / "data/trickplay/01" / self.DASHED / "320 - 10x10" / "0.jpg")]
+
+    def test_off_media_is_under_the_trickplay_folder_the_server_reports(
+        self, client, auth_headers, tmp_path, monkeypatch
+    ):
+        live = MagicMock(offmedia_trickplay_root="moved/trickplay")
+        monkeypatch.setattr(api_servers, "_instantiate_for_probe", lambda _cfg: live)
+        output = {"save_with_media": False, "jellyfin_config_folder": str(tmp_path)}
+
+        status = self._ask(client, auth_headers, output, path="/m/Film.mkv", item_id=self.ITEM)
+
+        assert status["paths"] == [str(tmp_path / "moved/trickplay/01" / self.DASHED / "320 - 10x10" / "0.jpg")]
 
     def test_off_media_without_a_config_folder_does_not_ask_for_an_id(self, client, auth_headers):
         status = self._ask(client, auth_headers, {"save_with_media": False}, path="/m/Film.mkv", item_id=self.ITEM)

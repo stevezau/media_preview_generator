@@ -18,8 +18,10 @@ from typing import Any
 
 from loguru import logger
 
+from ..rating_key import bare_rating_key
 from ..servers.base import ServerConfig
 from ..servers.ownership import OwnershipMatch, apply_path_mappings
+from ..utils import log_failure
 
 Owner = tuple[ServerConfig, Any, list[OwnershipMatch]]
 
@@ -131,7 +133,7 @@ def ask_each(
         try:
             row = lookup.result() if lookup is not None else ask(cfg, server, matches)
         except Exception as exc:
-            logger.debug("Inspector: {} lookup on {} failed: {}", what, cfg.name, type(exc).__name__)
+            log_failure("DEBUG", f"Inspector: {what} lookup on {cfg.name} failed", exc)
             rows.append(no_answer(cfg, NoAnswer.FAILED))
             continue
         if lookup is not None:
@@ -180,10 +182,10 @@ def plex_file(
         PlexFileError: Plex doesn't list the file, or no part of the item is exactly this file.
     """
     # Only a rating key can form the metadata URL, including when the lookup gave the item's API path.
-    key = str(item_id or find_item_id(server, path, matches)).rstrip("/").rsplit("/", 1)[-1]
-    if not (key.isascii() and key.isdigit()):
+    key = bare_rating_key(str(item_id or find_item_id(server, path, matches)).rstrip("/"))
+    if key is None:
         raise PlexFileError("Plex doesn't list this file yet.")
-    metadata = server._connect().query(f"/library/metadata/{key}")
+    metadata = server.connect().query(f"/library/metadata/{key}")
     items = [item for item in metadata.findall("Video") if item.get("ratingKey") == key]
     if len(items) != 1:
         raise PlexFileError("Plex returned no single item for this file.")

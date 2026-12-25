@@ -1039,7 +1039,7 @@ def _add_library_health_routes(bp: Blueprint, role: PlexDbRole) -> None:
             return _refused(PublishError(problem, state=Capability.NEEDS_LOCAL_DB))
         held = contextlib.ExitStack()
         try:
-            conn = held.enter_context(role.database._database(read_only=True, deadline=_deadline(body)))
+            conn = held.enter_context(role.database.database(read_only=True, deadline=_deadline(body)))
             queries = query_rows(conn, section_ids, want_markers=want_markers, want_chapters=want_chapters)
             # Opening the file reads nothing: a locked or damaged database shows first at the first row, read here
             # so it is refused as on every other route, not found after the answer's 200 went out.

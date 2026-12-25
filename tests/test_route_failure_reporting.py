@@ -8,8 +8,8 @@ import pytest
 
 from media_preview_generator.markers.models import MarkerType
 from media_preview_generator.markers.publishers import emby
+from media_preview_generator.utils import log_failure
 from media_preview_generator.web.routes import api_markers, api_nodes
-from media_preview_generator.web.routes._helpers import log_failure
 from media_preview_generator.web.settings_manager import get_settings_manager
 
 SHARED_FLASK_APP = "signed_in"

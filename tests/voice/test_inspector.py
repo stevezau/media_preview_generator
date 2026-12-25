@@ -48,7 +48,7 @@ def _server(has_voice="1", can_auto_sync="1"):
     ET.SubElement(part, "Stream", id="3", index="2", streamType="3", language="English")  # embedded: not listed
     server = MagicMock()
     server.resolve_remote_path_to_item_id.return_value = "/library/metadata/42"
-    server._connect.return_value.query.return_value = root
+    server.connect.return_value.query.return_value = root
     return server
 
 

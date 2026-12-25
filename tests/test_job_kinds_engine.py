@@ -520,6 +520,7 @@ def test_a_kinds_own_pickup_line_replaces_the_generic_one(pickup, loguru_caplog)
     generic = [r for r in loguru_caplog.records if r.levelno >= logging.INFO and r.getMessage() == wanted]
     assert picked == ([] if pickup == "none" else [("/m/t.mkv", "GPU Worker 1 (NVIDIA TITAN RTX)")])
     assert len(generic) == (0 if pickup == "own" else 1)
+    assert ("RuntimeError: no title\nTraceback" in loguru_caplog.text) is (pickup == "raises")
     assert w.completed == 1
 
 

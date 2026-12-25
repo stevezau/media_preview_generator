@@ -1309,11 +1309,6 @@ class TestRenderNodeFallback:
 class TestProbeVulkanDevice:
     """Unit tests for the libplacebo Vulkan device probe (DV5 green-bug detector)."""
 
-    def setup_method(self):
-        from media_preview_generator.gpu import _reset_vulkan_device_cache
-
-        _reset_vulkan_device_cache()
-
     @pytest.fixture(autouse=True)
     def _no_host_libglx_nvidia(self, monkeypatch):
         """Strategy 2d looks for libGLX_nvidia on disk; a test box with an NVIDIA driver must not change these tests."""
@@ -1957,7 +1952,7 @@ class TestProbeVulkanDevice:
         from media_preview_generator.gpu import get_vulkan_env_overrides
         from media_preview_generator.gpu.vulkan_probe import _VULKAN_DEVICE_PROBED
 
-        # Sanity: the setup_method reset made _VULKAN_DEVICE_PROBED False.
+        # Sanity: nothing has probed yet.
         assert _VULKAN_DEVICE_PROBED is False
 
         mock_find_egl.return_value = "/usr/share/glvnd/egl_vendor.d/10_nvidia.json"
@@ -2102,11 +2097,6 @@ class TestProbeVulkanDevice:
 class TestGetVulkanDeviceInfo:
     """Unit tests for get_vulkan_device_info() — the cached info builder."""
 
-    def setup_method(self):
-        from media_preview_generator.gpu import _reset_vulkan_device_cache
-
-        _reset_vulkan_device_cache()
-
     @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
     def test_intel_hardware_is_not_software(self, mock_probe):
         from media_preview_generator.gpu import get_vulkan_device_info
@@ -2157,10 +2147,8 @@ class TestGetVulkanInfoAPI:
     """Unit tests for _get_vulkan_info() in api_system (the HTML warning builder)."""
 
     def setup_method(self):
-        from media_preview_generator.gpu import _reset_vulkan_device_cache
         from media_preview_generator.web.routes._helpers import _gpu_cache
 
-        _reset_vulkan_device_cache()
         # Force-populate the shared GPU cache with an empty list so
         # _ensure_gpu_cache() inside _get_vulkan_info() skips real
         # hardware detection.  Individual tests override this via

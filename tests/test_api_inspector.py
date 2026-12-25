@@ -385,7 +385,9 @@ def test_show_bad_body_is_400(authed_client, servers):
     assert resp.get_json() == {"error": "At most 10 paths at a time"}
 
 
-def test_a_status_row_that_hangs_or_fails_leaves_the_others_answered(authed_client, servers, monkeypatch):
+def test_a_status_row_that_hangs_or_fails_leaves_the_others_answered(
+    authed_client, servers, monkeypatch, loguru_caplog
+):
     from media_preview_generator.web.routes import api_inspector
 
     release = threading.Event()
@@ -412,6 +414,7 @@ def test_a_status_row_that_hangs_or_fails_leaves_the_others_answered(authed_clie
         "/m/broken.mkv": {"in_library": True, "error": "Couldn't check this file"},
         "/m/fine.mkv": {"in_library": False},
     }
+    assert "Inspector status for a search row failed: RuntimeError: boom\nTraceback" in loguru_caplog.text
 
 
 # --------------------------------------------------------------------------- file

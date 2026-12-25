@@ -118,7 +118,7 @@ class TestPlexItemItDoesntKnow:
 
         assert path == adapter.bundle_bif_path(str(tmp_path), calculate_plex_hash(str(source)))
         # A lookup that never reached Plex ends in the same file hash, so prove the live server was asked.
-        assert server._connect().machineIdentifier == plex_credentials["PLEX_SERVER_ID"]
+        assert server.connect().machineIdentifier == plex_credentials["PLEX_SERVER_ID"]
 
 
 @pytest.mark.integration

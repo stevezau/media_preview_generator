@@ -382,7 +382,7 @@ def test_a_pull_request_whose_files_cannot_be_read_lists_no_reviewers_and_fails(
 def test_every_module_that_writes_plex_s_database_is_a_safety_path():
     module = review_paths_module()
     writers = [
-        file.relative_to(REPO).as_posix() for file in (REPO / PKG).rglob("*.py") if "_begin_write(" in file.read_text()
+        file.relative_to(REPO).as_posix() for file in (REPO / PKG).rglob("*.py") if "begin_write(" in file.read_text()
     ]
 
     assert writers

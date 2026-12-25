@@ -32,7 +32,7 @@ from ..output.plex_bundle import PlexBundleAdapter
 from ..processing import plex_held_rereads
 from ..processing.plex_refresh import queued_plex_refresh_paths
 from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig
-from ..servers.plex import photo_videos_key, preview_flag_shown
+from ..servers.plex import PlexServer, photo_videos_key, preview_flag_shown
 from ..voice.guard import create_voice_db
 from ..voice.plex_db import mark_done, mark_of
 from .disk import DiskLook, unseen_previews
@@ -305,7 +305,7 @@ def _read_rows(
             machine_identifier=machine_identifier,
         )
         return _rows_from(raw, skipped_count_by_part_hash(ffmpeg))
-    with db._database(read_only=True, deadline=deadline) as conn:
+    with db.database(read_only=True, deadline=deadline) as conn:
         queries = query_rows(conn, section_ids, want_markers=want_markers, want_chapters=want_chapters)
         return _rows_from(queries, skipped_count_by_part_hash(ffmpeg))
 
@@ -654,9 +654,10 @@ def _count_from_api(
                     key = photo_videos_key(scope.library_id, sort="addedAt:desc")
                 else:
                     item_type = _MOVIE if scope.is_movie_library else _EPISODE
-                    key = f"/library/sections/{scope.library_id}/all?type={item_type}"
-                root = cast(Any, server)._connect().query(key)
-                for video in root.findall("Video"):
+                    key = f"/library/sections/{scope.library_id}/all?type={item_type}&sort=addedAt:desc,id:asc"
+                for video in cast(PlexServer, server).listing_videos(key, cancel_check=cancel_check):
+                    if cancel_check():
+                        raise CheckCancelled()
                     title = (
                         _episode_title(
                             video.get("grandparentTitle"),
@@ -685,7 +686,12 @@ def _count_from_api(
                 total = cell.total
                 cells[Feature.PREVIEWS] = cell
                 todo.extend(library_todo)
+            except CheckCancelled:
+                raise
             except Exception as exc:  # noqa: BLE001 - one library failing must not hide the others
+                # A cancel while waiting to try a page again ends as that page's error.
+                if cancel_check():
+                    raise CheckCancelled() from exc
                 logger.warning("Library Health: could not count {} on {}: {}", scope.name, cfg.name, exc)
                 cells[Feature.PREVIEWS] = Cell(CellState.ERROR, reason=error_reason(exc))
         libraries.append(LibraryResult(scope.library_id, scope.name, scope.kind, total, cells))

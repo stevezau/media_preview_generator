@@ -112,7 +112,7 @@ def steady_state(tmp_path, mock_config, monkeypatch):
     mock_config.path_mappings = []
 
     counts = _Counts()
-    monkeypatch.setattr(PlexServer, "_connect", lambda self: _FakePlex(counts))
+    monkeypatch.setattr(PlexServer, "connect", lambda self: _FakePlex(counts))
     part = (bundle_hash, str(source), source.stat().st_size)
     monkeypatch.setattr(
         PlexServer, "get_bundle_parts", lambda self, item_id, quiet=False: counts.http.append("/tree") or [part]
@@ -244,7 +244,7 @@ def _plex_double(tmp_path, connect=None):
         get=lambda key, default=None: {"machineIdentifier": MACHINE, "version": VERSION}.get(key, default)
     )
     server = MagicMock()
-    server._connect = connect or (lambda: api)
+    server.connect = connect or (lambda: api)
     server._server_config = MagicMock(markers=None, output={"plex_config_folder": str(tmp_path)})
     return server, api
 
@@ -269,7 +269,7 @@ def test_a_write_after_a_cached_read_asks_plex_for_its_identity_again(tmp_path, 
 def test_a_failed_connection_is_reported_even_with_a_recent_identity(tmp_path):
     server, api = _plex_double(tmp_path)
     plex_chapters_module._context(server, reuse_recent=True)
-    server._connect = MagicMock(side_effect=OSError("connection refused"))
+    server.connect = MagicMock(side_effect=OSError("connection refused"))
 
     with pytest.raises(plex_chapters_module.ChapterError) as caught:
         plex_chapters_module._context(server, reuse_recent=True)
