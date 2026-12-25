@@ -88,7 +88,7 @@ def test_actual_backoff_wait_remains_ineligible_until_runner_finishes_preflight(
 def test_refresh_coalesces_waiters_and_reads_capacity_once_per_kind(monkeypatch, make_gate):
     capacity = Mock(return_value=1)
     gate = make_gate(5, capacity)
-    monkeypatch.setattr("media_preview_generator.web.job_gate.time.monotonic", lambda: 10.0)
+    monkeypatch.setattr("media_preview_generator.web.job_gate._monotonic", lambda: 10.0)
     for index in range(50):
         register(gate, str(index), kind="loudness")
     for _ in range(50):

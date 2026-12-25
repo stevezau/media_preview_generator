@@ -123,7 +123,7 @@ def test_read_settings_reads_prefs_and_library_switches_once_then_caches():
 def test_cache_expires_after_fifteen_minutes_and_invalidate_drops_it(monkeypatch):
     server = _plex_server({}, [])
     clock = [1000.0]
-    monkeypatch.setattr(jobs.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(jobs, "_monotonic", lambda: clock[0])
     jobs.read_settings(server)
     clock[0] += 899
     jobs.read_settings(server)

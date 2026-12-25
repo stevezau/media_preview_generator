@@ -59,6 +59,9 @@ from .plex_db import VoicePart, WrittenUnconfirmed, mark_done, mark_newer
 from .settings import load_server_voice, voice_libraries
 from .tracks import AudioTrack, choose_track, fallback_tracks
 
+# This module's clock, so a test can move it without moving every thread's.
+_monotonic = time.monotonic
+
 # Seconds of wall clock the worker's speed and time left are measured over, and the least that gives a speed (node
 # reports arrive in bursts, so two a few milliseconds apart would show a made-up speed).
 SPEED_WINDOW_S = 10.0
@@ -128,11 +131,11 @@ class VoiceContext(PlexAudioContext):
             lock = self._blob_locks.setdefault(cfg.id, threading.Lock())
         with lock:
             known = self._blob_ids.get(cfg.id)
-            if known is not None and time.monotonic() - known[1] < RECHECK_S:
+            if known is not None and _monotonic() - known[1] < RECHECK_S:
                 return known[0]
-            deadline = time.monotonic() + BUSY_TIMEOUT_S
+            deadline = _monotonic() + BUSY_TIMEOUT_S
             ids = read_blob_part_ids(db, deadline=deadline)
-            self._blob_ids[cfg.id] = (ids, time.monotonic())
+            self._blob_ids[cfg.id] = (ids, _monotonic())
             return ids
 
     def note_blob(self, cfg: ServerConfig, part_id: int) -> None:
@@ -230,7 +233,7 @@ def _lookup(ctx: VoiceContext, cfg: ServerConfig, path: str) -> tuple[dict | Non
             status = WAITING if ctx.state(cfg.id) is Capability.UNREACHABLE else FAILED
             return server_row(cfg, status, why), []
         plex_paths = apply_inverse_path_mappings(path, cfg.path_mappings or [])
-        deadline = time.monotonic() + BUSY_TIMEOUT_S
+        deadline = _monotonic() + BUSY_TIMEOUT_S
         parts, in_plex = read_voice_parts(db, plex_paths, deadline=deadline)
         if not in_plex:
             if is_extra(path):
@@ -401,7 +404,7 @@ class _FileRun:
 
         def report(processed_s: float) -> None:
             percent = max(0.0, min(100.0, processed_s / seconds * 100)) if seconds > 0 else 0.0
-            now = time.monotonic()
+            now = _monotonic()
             recent.append((now, processed_s))
             while len(recent) > 1 and now - recent[1][0] >= SPEED_WINDOW_S:
                 recent.popleft()
@@ -468,7 +471,7 @@ class _FileRun:
                             db,
                             part.part_id,
                             blob,
-                            deadline=time.monotonic() + BUSY_TIMEOUT_S,
+                            deadline=_monotonic() + BUSY_TIMEOUT_S,
                             expected=part,
                             source=source,
                             cancel_check=self.cancel_check,

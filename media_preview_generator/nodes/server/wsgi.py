@@ -40,6 +40,9 @@ from .app import (
 )
 from .identity import caller_key, caller_network
 
+# This module's clock, so a test can move it without moving every thread's.
+_monotonic = time.monotonic
+
 # Every interface: the app on another machine is the whole point.
 DEFAULT_HOST = "0.0.0.0"  # nosec B104
 DEFAULT_PORT = 9494
@@ -160,7 +163,7 @@ def _limited_channels(listen_map: dict) -> Any:
     warned_at: dict[str, float] = {}
 
     def warn(what: str, message: str, *args: Any) -> None:
-        now = time.monotonic()
+        now = _monotonic()
         if now - warned_at.get(what, -REFUSED_WARNING_S - 1) > REFUSED_WARNING_S:
             warned_at[what] = now
             logger.warning(message, *args)
@@ -220,7 +223,7 @@ def _limited_channels(listen_map: dict) -> Any:
                 budget_used[0] += added
                 caller_used[self._sender()] = caller_used.get(self._sender(), 0) + added
             if self.request is None:
-                self.reading_since = time.monotonic()
+                self.reading_since = _monotonic()
             done = super().received(data)
             if self.request is None:
                 self.reading_since = None
@@ -230,7 +233,7 @@ def _limited_channels(listen_map: dict) -> Any:
             # waitress asks every connection this on each pass of its loop (at least once a second).
             if self.held_bytes and self.request is None and not self.requests:
                 self._release()
-            if self.reading_since is not None and time.monotonic() - self.reading_since > REQUEST_READ_S:
+            if self.reading_since is not None and _monotonic() - self.reading_since > REQUEST_READ_S:
                 self.will_close = True
             return super().readable()
 
@@ -291,7 +294,7 @@ class QueueDepthWarnings(logging.Filter):
         depth = record.args[0] if isinstance(record.args, tuple) and record.args else 0
         with self._lock:
             self._deepest = max(self._deepest, depth if isinstance(depth, int) else 0)
-            now = time.monotonic()
+            now = _monotonic()
             if now - self._warned_at <= REFUSED_WARNING_S:
                 self._held_back += 1
                 return False

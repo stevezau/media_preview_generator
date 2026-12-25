@@ -48,6 +48,9 @@ from ..protocol import (
 )
 from . import access, nodelog
 
+# This module's clock, so a test can move it without moving every thread's.
+_monotonic = time.monotonic
+
 TASK_LOG_LINES = 2000
 TASK_DIR_PREFIX = "mpg-task-"
 REAP_INTERVAL_S = 5.0
@@ -270,7 +273,7 @@ class NodeTask:
         self.status = STATUS_RUNNING
         self.result: dict | None = None
         self.error: dict | None = None
-        self.started = time.monotonic()
+        self.started = _monotonic()
         self.finished: float | None = None
         self.last_contact = self.started
         self.discarded = False
@@ -357,13 +360,13 @@ class NodeTask:
     def finish(self, status: str, *, result: dict | None = None, error: dict | None = None) -> None:
         with self._lock:
             self.status, self.result, self.error = status, result, error
-            self.finished = time.monotonic()
+            self.finished = _monotonic()
 
     def to_json(self, log_from: int = 0) -> dict[str, Any]:
         """The protocol's TASK_STATE, with log lines whose ``seq`` is ``log_from`` or later."""
         with self._lock:
             lines = [dict(line) for line in self._log if line["seq"] >= log_from]
-            end = self.finished if self.finished is not None else time.monotonic()
+            end = self.finished if self.finished is not None else _monotonic()
             return {
                 "id": self.id,
                 "op": self.op,
@@ -628,7 +631,7 @@ class TaskTable:
                     with self._lock:
                         # A finished task's files (waiting for the app's DELETE) were there when this one started.
                         shared = any(other is not task and not other.is_finished for other in self._tasks.values())
-                        self._filled = (time.monotonic(), task.temp_free_at_start, shared)
+                        self._filled = (_monotonic(), task.temp_free_at_start, shared)
                 # The node's condition, not a bug: no traceback.
                 quiet.warning("Task {} ({}) failed: {}", task.id[:8], task.op, temp_problem)
                 task.finish(STATUS_FAILED, error={"kind": KIND_TEMP_FOLDER, "message": temp_problem})
@@ -658,7 +661,7 @@ class TaskTable:
         with self._lock:
             task = self._tasks.get(task_id)
             if task is not None:
-                task.last_contact = time.monotonic()
+                task.last_contact = _monotonic()
             return task
 
     def _answerable(self, task_id: str) -> NodeTask | None:
@@ -718,7 +721,7 @@ class TaskTable:
 
     def _refuse_deleted(self, task_id: str) -> None:
         # Under the lock. Ids past their time go first; the dict is in deletion order.
-        now = time.monotonic()
+        now = _monotonic()
         while self._deleted_unknown:
             oldest, deleted_at = next(iter(self._deleted_unknown.items()))
             if now - deleted_at < DELETED_ID_KEEP_S:
@@ -734,7 +737,7 @@ class TaskTable:
             task = self._tasks.pop(task_id, None)
             if task is None:
                 self._deleted_unknown.pop(task_id, None)
-                self._deleted_unknown[task_id] = time.monotonic()
+                self._deleted_unknown[task_id] = _monotonic()
                 while len(self._deleted_unknown) > DELETED_IDS_MAX:
                     self._deleted_unknown.popitem(last=False)
         if task is None:
@@ -763,7 +766,7 @@ class TaskTable:
 
     def reap(self) -> None:
         """One pass: drop running tasks nobody polls and finished tasks past their keep time."""
-        now = time.monotonic()
+        now = _monotonic()
         expired: list[tuple[NodeTask, str]] = []
         with self._lock:
             for task_id, task in list(self._tasks.items()):
@@ -800,9 +803,9 @@ class TaskTable:
                 task.stopped_by_node = True
         for task in tasks:
             self._discard(task)
-        deadline = time.monotonic() + wait_s
+        deadline = _monotonic() + wait_s
         for task in tasks:
-            remaining = deadline - time.monotonic()
+            remaining = deadline - _monotonic()
             if remaining <= 0:
                 break
             if task.thread is not None and task.thread is not threading.current_thread():
@@ -825,8 +828,8 @@ class TaskTable:
         Args:
             timeout_s: The most this waits.
         """
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
+        deadline = _monotonic() + timeout_s
+        while _monotonic() < deadline:
             with self._lock:
                 if not any(task.stopped_by_node and not task.told_stopping for task in self._tasks.values()):
                     return

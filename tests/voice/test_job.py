@@ -324,7 +324,7 @@ def test_process_reports_progress(env):
 def _progress_reports(monkeypatch, steps, seconds=3600):
     """The worker reports for analysis progress at (wall clock, audio seconds) steps."""
     clock = {"now": 1000.0}
-    monkeypatch.setattr(job.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(job, "_monotonic", lambda: clock["now"])
     reports = []
     run = job._FileRun(MagicMock(), "/m/film.mkv", None, None, lambda *args: reports.append(args))
     report = run._progress(seconds)

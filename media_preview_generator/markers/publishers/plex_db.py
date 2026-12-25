@@ -55,6 +55,9 @@ from .base import (
     wait_cancelled,
 )
 
+# This module's clock, so a test can move it without moving every thread's.
+_monotonic = time.monotonic
+
 # Windows has no fcntl: there the Plex database role asks ``nodes.server.winplatform`` instead (``_winplatform``).
 if sys.platform != "win32":
     import fcntl
@@ -308,7 +311,7 @@ class _DatabaseLock:
         Returns:
             When the busy stretch this wait belongs to began (``time.monotonic()``).
         """
-        now = time.monotonic()
+        now = _monotonic()
         if self.plex_busy_for(now) is None:
             self._busy_since = now
         self._waiting = True
@@ -318,7 +321,7 @@ class _DatabaseLock:
         """The holder's wait ended: it got the write lock (the stretch is over), or gave up on it."""
         self._waiting = False
         if gave_up:
-            self._gave_up_at = time.monotonic()
+            self._gave_up_at = _monotonic()
         else:
             self._busy_since = self._gave_up_at = None
 
@@ -572,9 +575,9 @@ def _holding_db_lock(db_path: str, deadline: float, *, shared: bool = False) -> 
     if not shared:
         lock.queue_exclusive()
     try:
-        while not lock.acquire(timeout=max(0.0, min(WAIT_SLICE_S, deadline - time.monotonic())), shared=shared):
-            if time.monotonic() >= deadline:
-                busy_for = lock.plex_busy_for(time.monotonic())
+        while not lock.acquire(timeout=max(0.0, min(WAIT_SLICE_S, deadline - _monotonic())), shared=shared):
+            if _monotonic() >= deadline:
+                busy_for = lock.plex_busy_for(_monotonic())
                 if busy_for is not None:
                     raise plex_busy_error(busy_for)
                 raise DatabaseBusyError(
@@ -615,7 +618,7 @@ def shm_lock_held_elsewhere(db_path: str, *, deadline: float | None = None) -> b
     """
     if _lock_key(db_path) in getattr(_thread_state, "open", set()):
         raise RuntimeError("Lock probe inside an open connection to the same database would drop its locks")
-    with _holding_db_lock(db_path, time.monotonic() + BUSY_TIMEOUT_S if deadline is None else deadline):
+    with _holding_db_lock(db_path, _monotonic() + BUSY_TIMEOUT_S if deadline is None else deadline):
         return _shm_dms_locked_elsewhere(db_path)
 
 
@@ -1608,7 +1611,7 @@ class LocalPlexDb(PlexDatabase):
         """:meth:`_check_schema` for a read, skipped while a read found the tested schema in the last
         ``LOCAL_CHECK_TRUST_S``. Writes and ``db_checks`` always check."""
         key = self.trust_key()
-        now = time.monotonic()
+        now = _monotonic()
         if key is not None:
             with _trust_guard:
                 checked_at = _schema_read_ok_at.get(key)
@@ -1642,7 +1645,7 @@ class LocalPlexDb(PlexDatabase):
         key = _lock_key(db)
         with _holding_db_lock(db, deadline, shared=read_only):
             # SQLite's own busy wait gets only what is left of the same deadline.
-            conn = self._connect(read_only=read_only, timeout=max(0.0, deadline - time.monotonic()))
+            conn = self._connect(read_only=read_only, timeout=max(0.0, deadline - _monotonic()))
             open_keys = _thread_state.__dict__.setdefault("open", set())
             open_keys.add(key)
             try:
@@ -2067,7 +2070,7 @@ class LocalPlexDb(PlexDatabase):
                 time.sleep(READ_BACK_PAUSE_S)  # the lock was just released: a waiting write takes it now
             opened = True
             try:
-                with self._database(read_only=True, deadline=time.monotonic() + timeout_s) as conn:
+                with self._database(read_only=True, deadline=_monotonic() + timeout_s) as conn:
                     if tag_id is None:
                         self._check_schema_for_read(conn)
                         tag_id = self._marker_tag_id(conn)
@@ -2295,11 +2298,11 @@ class LocalPlexDb(PlexDatabase):
             sqlite3.Error: Any other failure.
         """
         lock = getattr(_thread_state, "holding", None)
-        since = lock.start_waiting_for_plex() if lock is not None else time.monotonic()
+        since = lock.start_waiting_for_plex() if lock is not None else _monotonic()
         gave_up = True
         try:
             while True:
-                remaining = deadline - time.monotonic()
+                remaining = deadline - _monotonic()
                 conn.execute(f"PRAGMA busy_timeout = {int(max(0.0, min(WAIT_SLICE_S, remaining)) * 1000)}")
                 try:
                     conn.execute("BEGIN IMMEDIATE")
@@ -2308,12 +2311,12 @@ class LocalPlexDb(PlexDatabase):
                     if not isinstance(publish_error_from_sqlite(exc), DatabaseBusyError):
                         gave_up = False
                         raise
-                    if time.monotonic() >= deadline:
-                        raise plex_busy_error(time.monotonic() - since) from exc
+                    if _monotonic() >= deadline:
+                        raise plex_busy_error(_monotonic() - since) from exc
                     if wait_cancelled():
                         raise PublishError(WAIT_CANCELLED) from exc
             gave_up = False
-            conn.execute(f"PRAGMA busy_timeout = {int(max(0.0, deadline - time.monotonic()) * 1000)}")
+            conn.execute(f"PRAGMA busy_timeout = {int(max(0.0, deadline - _monotonic()) * 1000)}")
         finally:
             if lock is not None:
                 lock.stop_waiting_for_plex(gave_up=gave_up)
@@ -2471,7 +2474,7 @@ class PlexMarkerPublisher(MarkerPublisher):
 
     def _db_deadline(self) -> float:
         """When one check or write stops waiting for the database locks (``time.monotonic()``)."""
-        return time.monotonic() + self._db_timeout()
+        return _monotonic() + self._db_timeout()
 
     @staticmethod
     def db_path_for(config: ServerConfig) -> str | None:
@@ -2524,14 +2527,14 @@ class PlexMarkerPublisher(MarkerPublisher):
         key = self._db.trust_key()
         with _trust_guard:
             proven = _ready_file_checks.get(key) if key is not None else None
-        if trust_recent and proven is not None and time.monotonic() - proven[0] < LOCAL_CHECK_TRUST_S:
+        if trust_recent and proven is not None and _monotonic() - proven[0] < LOCAL_CHECK_TRUST_S:
             report = proven[1]
         else:
             report = self._db.file_checks(deadline=deadline)
             if key is not None:
                 with _trust_guard:
                     if report.ready:
-                        _ready_file_checks[key] = (time.monotonic(), report)
+                        _ready_file_checks[key] = (_monotonic(), report)
                     else:
                         _ready_file_checks.pop(key, None)
         return self._another_plexs_node(report) or report
@@ -2886,7 +2889,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         """
         try:
             rating_key = _rating_key(item_id)
-            deadline = time.monotonic() + min(STALE_READ_WAIT_S, self._db_timeout())
+            deadline = _monotonic() + min(STALE_READ_WAIT_S, self._db_timeout())
             if not self._local_checks(deadline=deadline, trust_recent=True).ready:
                 return None
             stale = self._db.read_item(rating_key, deadline=deadline).stale_types
