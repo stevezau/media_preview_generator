@@ -30,7 +30,8 @@ from ..web.jobs import (
 )
 from ..web.settings_manager import get_settings_manager
 from .audio.season import season_group, season_videos
-from .external_ids import ids_from_path, is_season_folder
+from .external_ids import ids_from_path, season_label
+from .job_log import show_name
 from .job_runner import (
     FILES_SEALED,
     FOLLOW_UP_LOCK,
@@ -842,14 +843,13 @@ def submit_publish_retry(path: str) -> str:
         )
 
 
-def _season_job_name(episode: str, folder: str) -> str:
+def _season_job_name(episode: str) -> str:
     """The job title: the show and the parsed season, so two seasons of one flat show folder read apart."""
-    show_folder = os.path.dirname(folder) if is_season_folder(os.path.basename(folder)) else folder
-    show = os.path.basename(show_folder)
+    show = show_name(episode)
     season = ids_from_path(episode).season
     if season is None:
         return f"Intro & Credits: {show}"
-    return f"Intro & Credits: {show} · {'Specials' if season == 0 else f'Season {season}'}"
+    return f"Intro & Credits: {show} · {season_label(season)}"
 
 
 def submit_season_publish(episode: str) -> str:
@@ -882,7 +882,7 @@ def submit_season_publish(episode: str) -> str:
             ),
             f"Publish for {os.path.basename(group.folder)}",
             lambda: create_intro_credits_job(
-                library_name=_season_job_name(episode, group.folder),
+                library_name=_season_job_name(episode),
                 priority=PRIORITY_NORMAL,
                 source=_SEASON_PUBLISH_SOURCE,
                 file_paths=episodes,

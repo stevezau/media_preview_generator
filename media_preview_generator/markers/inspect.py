@@ -23,7 +23,8 @@ from ..utils import log_swallowed
 from . import share
 from .audio.season import season_group, season_size, season_videos
 from .decide import CHAPTER_OVER_STORY_DETAIL, EOF_CLAMP_MS, DecisionStatus, shortened_by
-from .external_ids import ids_from_path, season_label, show_folder
+from .external_ids import ids_from_path, season_label
+from .job_log import show_name
 from .models import SERVER_SOURCES, Marker, MarkerType, Source
 from .outcomes import is_kept_own, kept_note, kept_own_reason, lock_overrides_note, with_kept_note, with_sentence
 from .ownership import allowed_matches, owning_servers
@@ -1228,12 +1229,11 @@ def _chips(rows: list[Any]) -> list[dict]:
 def _season_header(episode: str) -> tuple[str, str]:
     """The show and season the Season view names, as the Publish job names them (``triggers._season_job_name``).
 
-    The show is the season folder's parent, or the folder itself when episodes sit straight in the show folder; the
-    season comes from the episode's name ("Season 2" / "Specials"), so two seasons of one flat folder read apart.
+    The show is named as the job log names it (``job_log.show_name``); the season comes from the episode's name ("Season 2" / "Specials"), so two seasons of one flat folder read apart.
     """
     season = ids_from_path(episode).season
     label = os.path.basename(os.path.dirname(episode)) if season is None else season_label(season)
-    return os.path.basename(show_folder(episode)), label
+    return show_name(episode), label
 
 
 def _dot(cfg: ServerConfig, matches: list[OwnershipMatch], rec: FileRecord | None, store: MarkerStore) -> dict:
@@ -1259,7 +1259,7 @@ def season_payload(canonical_path: str, *, registry: Any, store: MarkerStore) ->
         store: The markers store.
 
     Returns:
-        ``folder``; ``show`` and ``season`` as the Publish job names them (the show folder's name; "Season N" or
+        ``folder``; ``show`` and ``season`` as the Publish job names them (the show folder's name without its ids and tags; "Season N" or
         "Specials"); ``servers`` (the enabled servers owning the asked file, in registry order, with
         ``markers_enabled``: Intro & Credits on there and its library selected); ``episodes`` (the season group's
         files from every disk of the library, sorted; each with ``path``, ``name``, ``episode`` "E01", ``known``,

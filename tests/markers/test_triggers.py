@@ -794,6 +794,11 @@ class TestSeasonPublish(_ReuseRules):
         (episode,) = self._files(show / folder if folder else show, name)
         assert jm.get_job(triggers.submit_season_publish(episode)).library_name == expected
 
+    def test_job_name_leaves_out_the_show_folders_ids(self, jm, tmp_path):
+        (episode,) = self._files(tmp_path / "tv" / "Show (2020) {tvdb-1}" / "Season 01", "Show - S01E01.mkv")
+        job = jm.get_job(triggers.submit_season_publish(episode))
+        assert job.library_name == "Intro & Credits: Show (2020) · Season 1"
+
     def test_a_finished_job_is_not_reused(self, jm, season):
         first = triggers.submit_season_publish(season[0])
         jm.start_job(first)

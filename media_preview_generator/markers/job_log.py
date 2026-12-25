@@ -57,7 +57,7 @@ from .decide import (
     story_chapter_ms,
     took_start_from_text,
 )
-from .external_ids import ids_from_path, is_season_folder
+from .external_ids import ids_from_path, show_folder
 from .models import SERVER_SOURCES, STALE_SERVER_MARKERS_DETAIL, Marker, MarkerType, Source
 from .outcomes import NOT_IN_LIBRARY, PLEX_PASS_UNKNOWN, FileOutcome, ServerStatus, is_kept_own
 from .sources.online import is_budget_exhausted
@@ -359,9 +359,8 @@ def show_name(canonical_path: str) -> str:
     Returns:
         E.g. ``Rick and Morty (2013)``.
     """
-    folder = os.path.dirname(canonical_path)
-    show_folder = os.path.dirname(folder) if is_season_folder(os.path.basename(folder)) else folder
-    return _clean(os.path.basename(show_folder)) or os.path.basename(show_folder)
+    name = os.path.basename(show_folder(canonical_path))
+    return _clean(name) or name
 
 
 def display_name(canonical_path: str) -> str:
