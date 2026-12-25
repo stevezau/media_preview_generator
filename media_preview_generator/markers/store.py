@@ -32,7 +32,6 @@ from .decide import (
     TypeDecision,
     story_chapter_ms,
 )
-from .fs import disk_identity
 from .models import (
     CREDITS_ROLL_DETAIL,
     NAME_SHOWN_DETAILS,
@@ -660,6 +659,15 @@ class DecisionRow:
     told_by_others: bool = False
 
 
+class KeptOwnFile(NamedTuple):
+    """A file whose last run left a type to the server's own marker without deciding it, and its identity then."""
+
+    type: MarkerType
+    path: str
+    size: int
+    mtime_ns: int
+
+
 @dataclass(frozen=True)
 class ItemPublishStateRow:
     """What this app last left on one server item (from any file)."""
@@ -674,9 +682,11 @@ class ItemPublishStateRow:
     kept_types: frozenset[MarkerType] = frozenset()
     # The item's version files when this app last wrote it (Plex); None when not recorded.
     item_files: tuple[str, ...] | None = None
-    # Types a file of the item left to the server's own marker without deciding them (the kept status,
-    # ``outcomes.is_kept_own``), read from those files' decisions. Filled by ``published_items`` only, so Check servers
-    # reads them back; kept apart from ``kept_types``, which ``published_to_item`` reads.
+    # The item's files that left a type to the server's own marker without deciding it (the kept status,
+    # ``outcomes.is_kept_own``), read from those files' decisions. Filled by ``published_items`` only.
+    kept_own: tuple[KeptOwnFile, ...] = ()
+    # Those types whose file is still the one that run saw. Filled by Check servers (``reconcile``), which reads them
+    # back; kept apart from ``kept_types``, which ``published_to_item`` reads.
     own_types: frozenset[MarkerType] = frozenset()
 
 
@@ -3336,7 +3346,8 @@ class MarkerStore:
 
     def published_items(self, server_id: str) -> list[ItemPublishStateRow]:
         """Server items where this app's last write succeeded and left markers of ours, kept the server's own, or
-        left a type to the server's own marker without deciding it (``ItemPublishStateRow.own_types``).
+        left a type to the server's own marker without deciding it (``ItemPublishStateRow.kept_own``, whose files the
+        caller checks on disk).
 
         Args:
             server_id: The server.
@@ -3365,18 +3376,16 @@ class MarkerStore:
                 )
                 if is_kept_own(DecisionStatus.DISABLED, r["reason"])
             ]
-        own: dict[str, set[MarkerType]] = {}
+        own: dict[str, list[KeptOwnFile]] = {}
         for r in kept_own_rows:
-            # A file gone or replaced since its run says nothing about the item now (a deleted version's kept status
-            # would list the item as missing on every run).
-            if disk_identity(r["canonical_path"]) == (r["size"], r["mtime_ns"]):
-                own.setdefault(r["item_id"], set()).add(MarkerType(r["type"]))
+            kept_own = KeptOwnFile(MarkerType(r["type"]), r["canonical_path"], r["size"], r["mtime_ns"])
+            own.setdefault(r["item_id"], []).append(kept_own)
         out = []
         for r in rows:
             markers = self._markers_from_json(r["markers_json"])
             kept_types = frozenset(kept.get(r["item_id"], ()))
-            own_types = frozenset(own.get(r["item_id"], ())) - {m.type for m in markers} - kept_types
-            if markers or kept_types or own_types:
+            kept_own = tuple(own.get(r["item_id"], ()))
+            if markers or kept_types or kept_own:
                 out.append(
                     ItemPublishStateRow(
                         r["server_id"],
@@ -3387,7 +3396,7 @@ class MarkerStore:
                         r["updated_at"],
                         kept_types,
                         files.get(r["item_id"]),
-                        own_types,
+                        kept_own=kept_own,
                     )
                 )
         return out

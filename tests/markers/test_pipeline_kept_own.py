@@ -220,11 +220,11 @@ class TestNotRead:
         assert (state.item_id, state.markers, state.status) == ("item-plex-1", (), "written")
         assert not store.published_to_item("plex-1", "item-plex-1")  # no evidence gating: nothing of ours there
         (item,) = store.published_items("plex-1")
-        assert (item.item_id, item.markers, item.kept_types, item.own_types) == (
+        assert (item.item_id, item.markers, item.kept_types, [(k.type, k.path) for k in item.kept_own]) == (
             "item-plex-1",
             (),
             frozenset(),
-            frozenset({T.CREDITS}),
+            [(T.CREDITS, movie)],
         )
 
     def test_every_later_run_asks_plex_again_and_still_doesnt_read(self, store, movie):

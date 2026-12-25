@@ -99,6 +99,7 @@ from .decide import (
     without_audio_openings,
 )
 from .external_ids import ServerIdentity, ids_from_path, is_extra, merge_ids, server_identity, show_folder
+from .fs import disk_identity
 from .job_log import (
     ALREADY_DECIDED,
     EPISODE_ONLY_SOURCES,
@@ -3061,11 +3062,7 @@ def identity_changed(rec: FileRecord) -> bool:
     Returns:
         True when the file was replaced or is gone, so nothing stored about it can be trusted.
     """
-    try:
-        st = os.stat(rec.canonical_path)
-    except OSError:
-        return True
-    return (st.st_size, st.st_mtime_ns) != (rec.size, rec.mtime_ns)
+    return disk_identity(rec.canonical_path) != (rec.size, rec.mtime_ns)
 
 
 def _one_version_shows_other_times(cfg: ServerConfig, item_row: ItemPublishStateRow, wanted: list[Marker]) -> bool:

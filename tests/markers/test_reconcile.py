@@ -111,6 +111,35 @@ class TestFindDrift:
         expected = {"both": [(shown, (recorded, replacement))], "recorded": [(shown, (recorded,))], "none": []}[listed]
         assert [(d.shown, d.files) for d in drifts] == expected and warnings == []
 
+    @pytest.mark.parametrize("change", ["", "file-replaced", "file-deleted"])
+    def test_a_type_left_to_the_server_is_read_back_only_while_its_file_is_the_one_that_run_saw(
+        self, store, media, change
+    ):
+        path = media("a.mkv")
+        stat = os.stat(path)
+        identity = FileIdentity(path, stat.st_size, stat.st_mtime_ns)
+        rec = store.upsert_file(identity, duration_ms=1, season_key=None, is_movie=True)
+        store.set_publish_state(rec.id, "jf-1", item_id="x", markers=[], status="written")
+        kept = TypeDecision(T.INTRO, DecisionStatus.DISABLED, (), None, "kept Jellyfin's own marker")
+        store.save_decisions(rec.id, {T.INTRO: kept}, settings_fingerprint="f")
+        store.set_item_publish_state("jf-1", "x", [], "written")
+        if change == "file-deleted":
+            os.remove(path)
+        elif change:
+            with open(path, "ab") as fh:
+                fh.write(b"another release")
+        pub = ready_publisher("jellyfin_bridge")
+        pub.shows_many.return_value = {"x": Shown.OURS}
+        with patch.object(reconcile, "publisher_for", return_value=pub):
+            reconcile.find_drift(
+                registry=_registry(server_config("jf-1", ServerType.JELLYFIN, root=media.root)), store=store
+            )
+        if change:
+            pub.shows_many.assert_not_called()
+        else:
+            ((batch,), _kwargs) = pub.shows_many.call_args
+            assert [(item_id, markers, types) for item_id, markers, types, _files in batch] == [("x", [], {T.INTRO})]
+
     def test_a_recorded_file_gone_with_its_replacement_on_disk_lists_the_replacement(self, store, media):
         cfg = server_config("plex-1", ServerType.PLEX, root=media.root)
         recorded, replacement = media("Show - S01E01 - 720p.mkv"), media("Show - S01E01 - 1080p.mkv")

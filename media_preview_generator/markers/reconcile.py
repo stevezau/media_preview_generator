@@ -19,7 +19,7 @@ import functools
 import os
 import threading
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -29,6 +29,7 @@ from ..job_kinds import JOB_KIND_INTRO_CREDITS
 from ..processing.types import ProcessableItem
 from ..servers.base import ServerConfig
 from ..web.jobs import PRIORITY_LOW, Job, get_job_manager, is_live_retry_chain
+from .fs import disk_identity
 from .models import MarkerType
 from .models import utcnow as _utcnow
 from .outcomes import NOT_IN_LIBRARY, ServerStatus
@@ -37,7 +38,7 @@ from .pipeline import RECHECK_AFTER, item_record_for, markers_for_path
 from .publishers.base import UNREADABLE_IN_A_ROW, CapabilityReport, MarkerPublisher, Shown, stopped_unreadable
 from .publishers.factory import publisher_for
 from .settings import load_server
-from .store import MarkerStore
+from .store import ItemPublishStateRow, MarkerStore
 
 RECONCILE_SOURCE = "reconcile"
 RECONCILE_JOB_NAME = "Intro & Credits · Check servers"
@@ -86,6 +87,21 @@ def _checked_servers(registry: Any) -> dict[str, ServerConfig]:
     }
 
 
+def _items_to_read_back(store: MarkerStore, server_id: str) -> list[ItemPublishStateRow]:
+    """The server's published items that still have something to read back, with their ``own_types``.
+
+    A file gone or replaced since its run says nothing about the item now: a deleted version's kept status would list
+    the item as missing on every run.
+    """
+    rows = []
+    for row in store.published_items(server_id):
+        own = frozenset(k.type for k in row.kept_own if disk_identity(k.path) == (k.size, k.mtime_ns))
+        own -= {m.type for m in row.markers} | row.kept_types
+        if row.markers or row.kept_types or own:
+            rows.append(replace(row, own_types=own))
+    return rows
+
+
 def find_drift(
     *,
     registry: Any,
@@ -116,7 +132,7 @@ def find_drift(
         if cancel_check and cancel_check():
             break
         settings = load_server(cfg.markers, cfg.type.value)
-        rows = store.published_items(cfg.id)
+        rows = _items_to_read_back(store, cfg.id)
         if not rows:
             continue
         name = cfg.name or cfg.id
