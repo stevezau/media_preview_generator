@@ -4,6 +4,7 @@ import os
 import sqlite3
 
 import pytest
+from loguru import logger
 
 from media_preview_generator.markers import store as store_mod
 from media_preview_generator.markers.store import (
@@ -150,3 +151,21 @@ def test_get_marker_store_opens_restored_db(tmp_path):
         assert opened.db_path == live
     finally:
         reset_marker_store()
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_the_restore_log_names_the_snapshot_only_when_one_was_made(db_path, live):
+    if live:
+        _make_db(db_path, "live")
+    _make_db(db_path + RESTORE_PENDING_SUFFIX, "restored")
+    lines: list[str] = []
+    sink = logger.add(lines.append, level="INFO", format="{message}")
+    try:
+        assert apply_pending_restore(db_path) is True
+    finally:
+        logger.remove(sink)
+
+    said = "".join(lines)
+    assert "Restored markers.db from a backup" in said
+    assert ("the previous one is kept as" in said) is live
+    assert ("markers.db.pre-restore.bak" in said) is live

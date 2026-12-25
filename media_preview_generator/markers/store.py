@@ -32,6 +32,7 @@ from .decide import (
     TypeDecision,
     story_chapter_ms,
 )
+from .fs import disk_identity
 from .models import (
     CREDITS_ROLL_DETAIL,
     NAME_SHOWN_DETAILS,
@@ -657,15 +658,6 @@ class DecisionRow:
     decided_at: str
     decided_by: tuple[str, ...] = ()
     told_by_others: bool = False
-
-
-def _same_identity_on_disk(path: str, size: int, mtime_ns: int) -> bool:
-    """Whether the file on disk is still the one a record describes (path + size + mtime)."""
-    try:
-        st = os.stat(path)
-    except OSError:
-        return False
-    return (st.st_size, st.st_mtime_ns) == (size, mtime_ns)
 
 
 @dataclass(frozen=True)
@@ -3360,7 +3352,10 @@ class MarkerStore:
             kept: dict[str, set[MarkerType]] = {}
             for r in conn.execute("SELECT item_id, type FROM item_kept_types WHERE server_id=?", (server_id,)):
                 kept.setdefault(r["item_id"], set()).add(MarkerType(r["type"]))
-            own: dict[str, set[MarkerType]] = {}
+            files = {
+                r["item_id"]: tuple(json.loads(r["files_json"]))
+                for r in conn.execute("SELECT item_id, files_json FROM item_versions WHERE server_id=?", (server_id,))
+            }
             kept_own_rows = [
                 r
                 for r in conn.execute(
@@ -3371,16 +3366,12 @@ class MarkerStore:
                 )
                 if is_kept_own(DecisionStatus.DISABLED, r["reason"])
             ]
+        own: dict[str, set[MarkerType]] = {}
         for r in kept_own_rows:
             # A file gone or replaced since its run says nothing about the item now (a deleted version's kept status
             # would list the item as missing on every run).
-            if _same_identity_on_disk(r["canonical_path"], r["size"], r["mtime_ns"]):
+            if disk_identity(r["canonical_path"]) == (r["size"], r["mtime_ns"]):
                 own.setdefault(r["item_id"], set()).add(MarkerType(r["type"]))
-        with self._reading() as conn:
-            files = {
-                r["item_id"]: tuple(json.loads(r["files_json"]))
-                for r in conn.execute("SELECT item_id, files_json FROM item_versions WHERE server_id=?", (server_id,))
-            }
         out = []
         for r in rows:
             markers = self._markers_from_json(r["markers_json"])
@@ -3870,9 +3861,11 @@ def apply_pending_restore(db_path: str) -> bool:
     pending = db_path + RESTORE_PENDING_SUFFIX
     if not os.path.exists(pending):
         return False
+    kept = ""
     try:
         if os.path.exists(db_path):
             backup_database(db_path, db_path + PRE_RESTORE_SUFFIX)
+            kept = f"; the previous one is kept as {os.path.basename(db_path + PRE_RESTORE_SUFFIX)}"
     except (OSError, sqlite3.Error) as exc:
         logger.error("Couldn't put the restored markers.db in place; the current one stays: {}", exc)
         return False
@@ -3891,7 +3884,7 @@ def apply_pending_restore(db_path: str) -> bool:
         return False
     for _source, target in aside:
         os.remove(target)
-    logger.info("Restored markers.db from a backup; the previous one is kept as {}", PRE_RESTORE_SUFFIX.lstrip("."))
+    logger.info("Restored markers.db from a backup{}", kept)
     return True
 
 

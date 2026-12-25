@@ -1,5 +1,5 @@
-"""Filesystem type of a path, for the "Plex DB must be on this host" rule (SQLite WAL needs a local filesystem), and
-whether a file is gone from disk."""
+"""Filesystem type of a path, for the "Plex DB must be on this host" rule (SQLite WAL needs a local filesystem),
+and what a file on disk is now: gone, or its size and mtime."""
 
 from __future__ import annotations
 
@@ -253,6 +253,15 @@ def is_network_filesystem(fs_type: str | None) -> bool:
 def is_local_filesystem(fs_type: str | None) -> bool:
     """Whether a filesystem type is known to be a local disk (unknown types are not)."""
     return bool(fs_type) and fs_type in LOCAL_FS_TYPES
+
+
+def disk_identity(path: str) -> tuple[int, int] | None:
+    """``(size, mtime_ns)`` of the file at ``path``, to compare with a stored record; None when it can't be stat'd."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime_ns
 
 
 def _holds_entries(folder: str) -> bool:

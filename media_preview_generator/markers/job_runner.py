@@ -54,6 +54,7 @@ from . import share
 from .audio.fingerprint import start_fingerprint_sweep
 from .audio.season import SeasonReadAhead
 from .credits import decode_check
+from .fs import disk_identity
 from .job_log import start_line
 from .job_results import CHAIN_BASELINE, NOT_DECIDED_OUTCOMES, ChainResults, CountedFile, job_verdict
 from .job_sources import RECENTLY_ADDED_SOURCE as RECENTLY_ADDED_SOURCE  # ``jobs.orchestrator`` reads it from here
@@ -901,13 +902,7 @@ _SETTLED_OUTCOMES = frozenset(
 
 def _unchanged_since_analysed(store, path: str) -> bool:
     record = store.get_file(path)
-    if record is None:
-        return False
-    try:
-        st = os.stat(path)
-    except OSError:
-        return False
-    return (st.st_size, st.st_mtime_ns) == (record.size, record.mtime_ns)
+    return record is not None and disk_identity(path) == (record.size, record.mtime_ns)
 
 
 def _skip_finished_before_restart(

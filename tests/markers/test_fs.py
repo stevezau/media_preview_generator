@@ -9,6 +9,7 @@ import pytest
 from media_preview_generator.markers.fs import (
     LOCAL_FS_TYPES,
     NETWORK_FS_TYPES,
+    disk_identity,
     filesystem_type,
     gone_from_disk,
     is_local_filesystem,
@@ -450,3 +451,13 @@ class TestGoneFromDiskAsAPlexVersion:
         path.parent.mkdir()
         os.symlink(tmp_path / "rclone" / "ep.mkv", path)
         assert gone_from_disk([str(path)], roots={str(path): (str(library),)}, trust_roots=True) is False
+
+
+def test_disk_identity_is_the_size_and_mtime_and_none_for_a_file_that_cannot_be_read(tmp_path):
+    video = tmp_path / "video.mkv"
+    video.write_bytes(b"12345")
+    os.utime(video, ns=(7, 1_234_000_000_000))
+
+    assert disk_identity(str(video)) == (5, 1_234_000_000_000)
+    assert disk_identity(str(tmp_path / "gone.mkv")) is None
+    assert disk_identity(str(video / "below a file")) is None
