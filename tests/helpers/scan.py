@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 from media_preview_generator.jobs.orchestrator import _run_full_scan_multi_server
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerConfig, ServerType
+from media_preview_generator.worker_groups import groups_from_legacy
 
 # What one server lists: its items, or a callable that returns them (or raises) when the server is listed.
 Listing = Iterable[ProcessableItem] | Callable[[], Iterable[ProcessableItem]]
@@ -45,7 +46,9 @@ def scan_config(**fields: object) -> SimpleNamespace:
         "webhook_deleted_paths": None,
         "routing_rules": {},
     }
-    return SimpleNamespace(**{**defaults, **fields})
+    config = {**defaults, **fields}
+    config.setdefault("worker_groups", groups_from_legacy({"cpu_threads": config["cpu_threads"]}))
+    return SimpleNamespace(**config)
 
 
 def fake_registry(configs: Iterable[ServerConfig]) -> MagicMock:

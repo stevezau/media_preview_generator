@@ -18,9 +18,10 @@ from media_preview_generator.jobs.checkpoints import (
     write_checkpoint,
 )
 from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
-from media_preview_generator.jobs.group_runtime import capacity_wait_message, initial_pool_sizes, refresh_worker_groups
+from media_preview_generator.jobs.group_runtime import capacity_wait_message, refresh_worker_groups
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.processing.types import ProcessableItem
+from tests.helpers.pools import counted_pool
 from tests.helpers.waiting import wait_for
 from tests.helpers.worker_groups import group, member
 
@@ -39,7 +40,7 @@ def item(name):
 
 
 def test_group_scale_down_never_retires_other_cpu_group():
-    pool = WorkerPool(0, 0, [])
+    pool = WorkerPool([])
     pool.reconcile_groups([one_device_group("a", 2), one_device_group("b")], [])
     a = [w for w in pool.workers if w.group_id == "a"]
     b = next(w for w in pool.workers if w.group_id == "b")
@@ -57,7 +58,7 @@ def test_group_scale_down_never_retires_other_cpu_group():
 
 @pytest.mark.parametrize("resource", ["cpu", "gpu"])
 def test_closed_group_draining_uses_replacement_resource_budget(resource):
-    pool = WorkerPool(0, 0, GPU)
+    pool = WorkerPool(GPU)
     pool.reconcile_groups([one_device_group("old", 2, resource=resource)], GPU)
     old = list(pool.workers)
     for worker in old:
@@ -74,7 +75,7 @@ def test_closed_group_draining_uses_replacement_resource_budget(resource):
 
 
 def test_changed_resource_keeps_busy_slot_ownership():
-    pool = WorkerPool(0, 0, GPU)
+    pool = WorkerPool(GPU)
     pool.reconcile_groups([one_device_group("work")], GPU)
     old = pool.workers[0]
     old.is_busy = True
@@ -86,7 +87,7 @@ def test_changed_resource_keeps_busy_slot_ownership():
 
 
 def test_gpu_only_never_assigns_loudness_and_skips_incompatible_head():
-    pool = WorkerPool(0, 0, GPU)
+    pool = WorkerPool(GPU)
     pool.reconcile_groups([one_device_group("video", resource="gpu")], GPU)
     dispatcher = JobDispatcher(pool)
     taken = []
@@ -119,7 +120,7 @@ def test_gpu_only_never_assigns_loudness_and_skips_incompatible_head():
 
 def test_a_parked_job_starts_no_new_check_when_a_group_for_it_is_open():
     """A group can open again while the parked job's running files drain; it must still hand over its queue."""
-    pool = WorkerPool(0, 0, [])
+    pool = WorkerPool([])
     pool.reconcile_groups([one_device_group("video", kinds=["previews"])], [])
     dispatcher = JobDispatcher(pool)
     tracker = JobTracker("job", [], SimpleNamespace(), None)
@@ -136,7 +137,7 @@ def test_a_parked_job_starts_no_new_check_when_a_group_for_it_is_open():
 
 
 def test_park_waits_for_check_callback_and_does_not_count_unfinished_as_failed(tmp_path):
-    pool = WorkerPool(0, 0, [])
+    pool = counted_pool(cpu_workers=1)
     dispatcher = JobDispatcher(pool)
     entered = threading.Event()
     release = threading.Event()
@@ -199,28 +200,16 @@ def test_restored_tracker_keeps_success_failure_counts_without_repeating_finishe
 
 def test_a_new_pool_is_numbered_from_the_groups_alone(monkeypatch):
     monkeypatch.setattr("media_preview_generator.web.settings_manager.peek_settings_manager", lambda: None)
-    config = SimpleNamespace(
-        gpu_threads=0, cpu_threads=2, worker_groups=[one_device_group("audio", count=2, kinds=["loudness"])]
-    )
+    config = SimpleNamespace(worker_groups=[one_device_group("audio", count=2, kinds=["loudness"])])
 
-    pool = WorkerPool(selected_gpus=[], **initial_pool_sizes(config, []))
+    pool = WorkerPool(selected_gpus=[])
     refresh_worker_groups(pool, config, [], force=True)
 
     assert [worker.display_name.split(" · ")[1] for worker in pool.workers] == ["1", "2"]
 
 
-@pytest.mark.parametrize(
-    ("selected", "gpu_workers"), [([], 0), ([("nvidia", "cuda:0", {"name": "RTX"})], 1)], ids=["no-gpu", "gpu"]
-)
-def test_a_new_pool_without_groups_is_sized_by_the_worker_counts(monkeypatch, selected, gpu_workers):
-    monkeypatch.setattr("media_preview_generator.web.settings_manager.peek_settings_manager", lambda: None)
-    config = SimpleNamespace(gpu_threads=1, cpu_threads=1, worker_groups=None)
-
-    assert initial_pool_sizes(config, selected) == {"gpu_workers": gpu_workers, "cpu_workers": 1}
-
-
 def test_a_lifted_park_is_picked_again():
-    pool = WorkerPool(0, 0, [])
+    pool = WorkerPool([])
     pool.reconcile_groups([one_device_group("audio", kinds=["loudness"])], [])
     dispatcher = JobDispatcher(pool)
     tracker = JobTracker("job", [item("a")], MagicMock(), MagicMock(), kind="loudness")
@@ -258,7 +247,7 @@ def test_checkpoint_rejects_foreign_reference(tmp_path):
 @pytest.mark.parametrize("kind", ["previews", "intro_credits", "loudness"])
 @pytest.mark.parametrize("resource", ["cpu", "gpu"])
 def test_capability_and_policy_matrix(kind, resource):
-    pool = WorkerPool(0, 0, GPU)
+    pool = WorkerPool(GPU)
     allowed = ["previews", "intro_credits", "loudness"]
     pool.reconcile_groups([one_device_group("one", resource=resource, kinds=allowed)], GPU)
     worker = pool._find_available_worker(kind=kind, claim=True)
@@ -270,7 +259,7 @@ def test_capability_and_policy_matrix(kind, resource):
 
 
 def test_no_eligible_groups_do_not_begin_checking():
-    pool = WorkerPool(0, 0, GPU)
+    pool = WorkerPool(GPU)
     pool.reconcile_groups([one_device_group("video", resource="gpu")], GPU)
     dispatcher = JobDispatcher(pool)
     tracker = JobTracker("audio", [item("a")], SimpleNamespace(), None, kind="loudness")
@@ -281,7 +270,7 @@ def test_no_eligible_groups_do_not_begin_checking():
 
 
 def test_resource_capacity_counts_draining_only_once():
-    pool = WorkerPool(0, 0, [])
+    pool = WorkerPool([])
     pool.reconcile_groups([one_device_group("old", 2)], [])
     for w in pool.workers:
         w.is_busy = True
@@ -301,7 +290,7 @@ def test_current_settings_override_stale_group_config(monkeypatch):
     settings.locked = nullcontext
     settings.worker_groups_revision = 0
     monkeypatch.setattr("media_preview_generator.web.settings_manager.peek_settings_manager", lambda: settings)
-    pool = WorkerPool(0, 0, [])
+    pool = WorkerPool([])
     stale = SimpleNamespace(worker_groups=[one_device_group("old", 4)])
     assert refresh_worker_groups(pool, stale, [], force=True)
     assert [w.group_id for w in pool.workers] == ["saved"]
@@ -329,7 +318,7 @@ def test_weekly_closure_retires_exact_slots_and_reopen_reuses_busy(monkeypatch):
     late = one_device_group("late")
     early["availability"] = {"mode": "scheduled", "windows": [{"days": [0], "start": "22:00", "end": "23:00"}]}
     late["availability"] = {"mode": "scheduled", "windows": [{"days": [0], "start": "23:00", "end": "07:00"}]}
-    pool = WorkerPool(0, 0, [])
+    pool = WorkerPool([])
     pool.reconcile_groups([early, late], [])
     before = pool._find_available_worker(kind="loudness", claim=True)
     assert before.group_id == "early"
@@ -348,7 +337,7 @@ def test_weekly_closure_retires_exact_slots_and_reopen_reuses_busy(monkeypatch):
 def test_checkpoint_write_failure_keeps_live_queues(tmp_path, monkeypatch):
     import media_preview_generator.jobs.checkpoints as checkpoints
 
-    pool = WorkerPool(0, 0, [])
+    pool = WorkerPool([])
     dispatcher = JobDispatcher(pool)
     tracker = JobTracker("job", [item("a")], SimpleNamespace(), None)
     dispatcher._trackers["job"] = tracker
@@ -384,7 +373,7 @@ def test_a_folder_that_refuses_to_sync_still_takes_a_checkpoint(tmp_path, monkey
 
 
 def test_park_drains_active_failure_then_restores_remaining_work(tmp_path):
-    pool = WorkerPool(0, 0, [])
+    pool = WorkerPool([])
     pool.reconcile_groups([one_device_group("audio", kinds=["loudness"])], [])
     dispatcher = JobDispatcher(pool)
     entered = threading.Event()
@@ -440,7 +429,7 @@ def test_invalid_checkpoint_counters_are_not_restored(tmp_path, bad):
 
 
 def test_stale_policy_revision_cannot_undo_newer_saved_count():
-    pool = WorkerPool(0, 0, [])
+    pool = WorkerPool([])
     pool.reconcile_groups([one_device_group("cpu", 3)], [], revision=5)
     current = list(pool.workers)
     pool.reconcile_groups([one_device_group("cpu")], [], revision=4)
@@ -451,7 +440,7 @@ def test_stale_policy_revision_cannot_undo_newer_saved_count():
 
 
 def test_periodic_policy_refresh_preserves_current_hardware_selection():
-    pool = WorkerPool(0, 0, [])
+    pool = WorkerPool([])
     groups = [one_device_group("gpu", resource="gpu")]
     pool.reconcile_groups(groups, [], revision=2)
     assert pool.capacity_for("previews")["reason"] == "hardware"
@@ -540,7 +529,7 @@ def test_preview_continuation_uses_only_unfinished_descriptors_and_exact_account
 
 
 def test_assignment_does_not_read_external_pause_state_under_pool_lock():
-    pool = WorkerPool(0, 0, [])
+    pool = WorkerPool([])
     pool.reconcile_groups([one_device_group("cpu")], [])
     dispatcher = JobDispatcher(pool)
     checks, processed = [], []
@@ -573,16 +562,6 @@ def test_assignment_does_not_read_external_pause_state_under_pool_lock():
     dispatcher._check_completions()
     assert checks and processed == ["/media/a"]
     assert tracker.successful == 1 and tracker.done_event.is_set()
-
-
-def test_grouped_pool_rejects_unpersisted_direct_scaling():
-    pool = WorkerPool(0, 0, [])
-    pool.reconcile_groups([one_device_group("cpu", 2)], [])
-    current = list(pool.workers)
-    for action in (pool.add_workers, pool.remove_workers):
-        with pytest.raises(ValueError, match="saved count"):
-            action("CPU", 1)
-        assert pool.workers == current
 
 
 @pytest.mark.parametrize("pin", [None, "plex-a", "plex-b"])
@@ -678,7 +657,7 @@ def member_group(gid="g", *, gpu=3, cpu=2, enabled=True, availability=None):
 
 
 def test_members_own_their_slots_and_job_types():
-    pool = WorkerPool(0, 0, GPU)
+    pool = WorkerPool(GPU)
     pool.reconcile_groups([member_group()], GPU)
     owners = {(w.group_id, w.member_id, w.policy_id, w.allowed_job_types) for w in pool.workers}
     assert owners == {
@@ -692,7 +671,7 @@ def test_members_own_their_slots_and_job_types():
 
 
 def test_member_reduction_retires_idle_and_keeps_busy_until_finished():
-    pool = WorkerPool(0, 0, GPU)
+    pool = WorkerPool(GPU)
     pool.reconcile_groups([member_group()], GPU)
     busy = next(w for w in pool.workers if w.member_id == "cpu1")
     busy.is_busy = True
@@ -705,7 +684,7 @@ def test_member_reduction_retires_idle_and_keeps_busy_until_finished():
 
 
 def test_removed_member_with_busy_worker_finishes_under_its_owner():
-    pool = WorkerPool(0, 0, GPU)
+    pool = WorkerPool(GPU)
     pool.reconcile_groups([member_group()], GPU)
     busy = next(w for w in pool.workers if w.member_id == "gpu1")
     busy.is_busy = True
@@ -719,7 +698,7 @@ def test_removed_member_with_busy_worker_finishes_under_its_owner():
 
 
 def test_unchanged_member_groups_retire_nothing():
-    pool = WorkerPool(0, 0, GPU)
+    pool = WorkerPool(GPU)
     pool.reconcile_groups([member_group()], GPU)
     before = list(pool.workers)
     summary = pool.reconcile_groups([member_group()], GPU)
@@ -728,7 +707,7 @@ def test_unchanged_member_groups_retire_nothing():
 
 
 def test_missing_gpu_zeroes_only_that_member_and_closed_group_zeroes_all():
-    pool = WorkerPool(0, 0, [])
+    pool = WorkerPool([])
     pool.reconcile_groups([member_group()], [])
     assert {w.member_id for w in pool.workers} == {"cpu1"}
     rows = {r["member_id"]: r for r in pool.member_snapshots()}
@@ -740,7 +719,7 @@ def test_missing_gpu_zeroes_only_that_member_and_closed_group_zeroes_all():
 
 
 def test_two_groups_share_one_gpu_budget_during_handover():
-    pool = WorkerPool(0, 0, GPU)
+    pool = WorkerPool(GPU)
     pool.reconcile_groups([member_group("a", gpu=2, cpu=0)], GPU)
     busy = list(pool.workers)
     for worker in busy:
@@ -757,7 +736,7 @@ def test_idle_gpu_worker_is_picked_before_idle_cpu_worker_whatever_the_group_ord
     legacy = {"cpu_threads": 2, "gpu_config": [{"device": "cuda:0", "name": "Test GPU", "enabled": True, "workers": 2}]}
     groups = groups_from_legacy(legacy)
     assert [g["members"][0]["resource"] for g in groups] == ["cpu", "gpu"]
-    pool = WorkerPool(0, 0, GPU)
+    pool = WorkerPool(GPU)
     pool.reconcile_groups(groups, GPU)
 
     picked = [pool._find_available_worker(kind="previews", claim=True).worker_type for _ in range(4)]
@@ -767,7 +746,7 @@ def test_idle_gpu_worker_is_picked_before_idle_cpu_worker_whatever_the_group_ord
 
 
 def test_gpu_groups_keep_their_order_and_cpu_only_kinds_still_get_the_cpu():
-    pool = WorkerPool(0, 0, GPU)
+    pool = WorkerPool(GPU)
     pool.reconcile_groups(
         [one_device_group("cpu"), one_device_group("gpu-a", resource="gpu"), one_device_group("gpu-b", resource="gpu")],
         GPU,

@@ -320,7 +320,7 @@ def get_jobs() -> Any:
         server_id: Originating or selected/path-associated server, not publication success.
         library_server_id, library_id: An exact server/library pair; both are required.
         include_retry_attempts: Set to ``1`` to include per-attempt retry
-            Jobs (``config.is_retry_attempt``) in the response. Default
+            Jobs (``config.is_retry``) in the response. Default
             is to hide them so the dashboard shows ONE row per file
             (the chain row); per-attempt drill-down is accessible from
             the chain row's modal via ``/jobs/<chain_id>/attempts``.
@@ -1734,9 +1734,7 @@ def _per_run_config_keys() -> tuple[str, ...]:
 
     return (
         *RETRY_STATE_CONFIG_KEYS,
-        # Retry chains from older versions, and this run's retry count.
-        "is_retry_attempt",
-        "parent_chain_id",
+        # This run's retry count.
         "chain_attempt",
         # What the old Check servers run listed: a Re-run lists it again.
         LISTING_CONFIG_KEY,

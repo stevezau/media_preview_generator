@@ -955,7 +955,7 @@ const _QUEUE_REASON_SHORT = [
     [/^waiting to start\b/i, 'Waiting to start'],
 ];
 function _queueReasonShort(text) {
-    const stripped = String(text || '').replace(/^\s*Queued\s*(?::|[—–-])\s*/i, '').trim(); // prose-ok: old jobs still carry the dash form
+    const stripped = String(text || '').replace(/^\s*Queued\s*:\s*/i, '').trim();
     const known = _QUEUE_REASON_SHORT.find(([pattern]) => pattern.test(stripped));
     return known ? known[1] : stripped;
 }
@@ -1607,7 +1607,7 @@ const JOB_KIND_VOICE = 'voice';
 // Match web.jobs.is_user_visible_job: retry attempts belong to their visible chain's lifecycle.
 function _isUserVisibleJob(job) {
     const cfg = job && job.config || {};
-    return !cfg.is_retry_attempt && !(cfg.is_retry && !cfg.is_retry_chain);
+    return !(cfg.is_retry && !cfg.is_retry_chain);
 }
 // Waiting rows whose server hasn't indexed the file yet (markers.outcomes.NOT_IN_LIBRARY); a "Retry: …" job follows.
 const MARKERS_NOT_IN_LIBRARY = 'not_in_library';

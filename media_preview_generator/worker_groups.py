@@ -568,7 +568,10 @@ def groups_from_legacy(settings: dict, detected: list[dict] | None = None) -> li
 
 
 def effective_worker_groups(settings: dict) -> list[dict]:
-    """Use groups when present, including [], and legacy counts only when absent."""
+    """The settings' worker groups ([] included), or the ones built from the old counts when they have none.
+
+    Every reader of the worker settings goes through here: it is the only place the old counts still size anything.
+    """
     if "worker_groups" in settings:
         return validate_worker_groups(settings["worker_groups"])
     return groups_from_legacy(copy.deepcopy(settings))

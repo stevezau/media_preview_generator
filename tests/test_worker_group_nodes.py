@@ -155,7 +155,7 @@ def by_member(pool):
 class TestReconcile:
     def test_ready_node_gets_workers_with_its_own_gpu_and_resource_keys(self, registry):
         registry.put("tower", name="Tower box")
-        pool = WorkerPool(0, 0, LOCAL_GPU)
+        pool = WorkerPool(LOCAL_GPU)
         pool.reconcile_groups(node_groups(), LOCAL_GPU)
         rows = by_member(pool)
         assert len(rows["ngpu"]) == 2 and len(rows["ncpu"]) == 1 and len(rows["lgpu"]) == 1
@@ -189,7 +189,7 @@ class TestReconcile:
                 group("node", member("ngpu", device="cuda:0", count=1, resource="gpu", node="tower")),
             ]
 
-        pool = WorkerPool(0, 0, gpus(2))
+        pool = WorkerPool(gpus(2))
         pool.reconcile_groups(groups(2), gpus(2))
         by_member(pool)["lgpu"][0].is_busy = True
 
@@ -202,7 +202,7 @@ class TestReconcile:
 
     def test_job_log_names_a_node_worker_by_its_node_and_device_and_a_local_one_by_number(self, registry):
         registry.put("tower", name="Tower box")
-        pool = WorkerPool(0, 0, LOCAL_GPU)
+        pool = WorkerPool(LOCAL_GPU)
         pool.reconcile_groups(node_groups(), LOCAL_GPU)
         rows = by_member(pool)
         gpu_group = rows["ngpu"][0].group_name
@@ -213,7 +213,7 @@ class TestReconcile:
 
     def test_node_gpu_with_the_same_device_string_does_not_share_the_local_budget(self, registry):
         registry.put("tower")
-        pool = WorkerPool(0, 0, LOCAL_GPU)
+        pool = WorkerPool(LOCAL_GPU)
         pool.reconcile_groups(node_groups(gpu_count=1), LOCAL_GPU)
         local = pool._find_available_worker(kind="previews", claim=True)
         remote = pool._find_available_worker(kind="previews", claim=True)
@@ -221,7 +221,7 @@ class TestReconcile:
 
     def test_offline_node_gives_zero_workers_with_its_reason(self, registry):
         registry.put("tower", state=STATE_OFFLINE, reason="node offline")
-        pool = WorkerPool(0, 0, LOCAL_GPU)
+        pool = WorkerPool(LOCAL_GPU)
         pool.reconcile_groups(node_groups(), LOCAL_GPU)
         assert set(by_member(pool)) == {"lgpu"}
         rows = {row["member_id"]: row for row in pool.member_snapshots()}
@@ -236,7 +236,7 @@ class TestReconcile:
 
     def test_gpu_lost_keeps_only_the_nodes_cpu_members(self, registry):
         registry.put("tower", state=STATE_GPU_LOST, reason="GPU lost")
-        pool = WorkerPool(0, 0, LOCAL_GPU)
+        pool = WorkerPool(LOCAL_GPU)
         pool.reconcile_groups(node_groups(), LOCAL_GPU)
         assert set(by_member(pool)) == {"ncpu", "lgpu"}
         rows = {row["member_id"]: row for row in pool.member_snapshots()}
@@ -245,7 +245,7 @@ class TestReconcile:
 
     def test_node_gpu_missing_from_the_nodes_list_gets_zero(self, registry):
         registry.put("tower", gpus=({**NODE_GPU, "device": "cuda:1"},))
-        pool = WorkerPool(0, 0, [])
+        pool = WorkerPool([])
         pool.reconcile_groups(node_groups(), [])
         rows = {row["member_id"]: row for row in pool.member_snapshots()}
         assert (rows["ngpu"]["state"], rows["ngpu"]["reason"]) == ("node_unavailable", "GPU not found on this node")
@@ -253,7 +253,7 @@ class TestReconcile:
 
     def test_failed_node_gpu_gets_zero(self, registry):
         registry.put("tower", gpus=({**NODE_GPU, "status": "failed"},))
-        pool = WorkerPool(0, 0, [])
+        pool = WorkerPool([])
         pool.reconcile_groups(node_groups(), [])
         assert "ngpu" not in by_member(pool)
         rows = {row["member_id"]: row for row in pool.member_snapshots()}
@@ -272,14 +272,14 @@ class TestReconcile:
         assert (lost.available, lost.reason) == (False, "GPU failed its test on this node")
 
     def test_removed_node_reads_as_node_removed(self, registry):
-        pool = WorkerPool(0, 0, [])
+        pool = WorkerPool([])
         pool.reconcile_groups(node_groups(), [])
         rows = {row["member_id"]: row for row in pool.member_snapshots()}
         assert (rows["ncpu"]["state"], rows["ncpu"]["reason"]) == ("node_unavailable", "node removed")
 
     def test_node_going_offline_retires_idle_slots_and_finishes_busy_ones(self, registry):
         registry.put("tower")
-        pool = WorkerPool(0, 0, [])
+        pool = WorkerPool([])
         groups = [group("g", member("ncpu", count=2, node="tower"))]
         pool.reconcile_groups(groups, [])
         busy, idle = pool.workers
@@ -296,14 +296,14 @@ class TestReconcile:
             raise RuntimeError("registry down")
 
         monkeypatch.setattr(registry, "capacity", broken)
-        pool = WorkerPool(0, 0, LOCAL_GPU)
+        pool = WorkerPool(LOCAL_GPU)
         pool.reconcile_groups(node_groups(), LOCAL_GPU)
         assert set(by_member(pool)) == {"lgpu"}
         rows = {row["member_id"]: row for row in pool.member_snapshots()}
         assert rows["ncpu"]["reason"] == "node status unavailable"
 
     def test_local_only_groups_never_read_the_registry(self, registry):
-        pool = WorkerPool(0, 0, LOCAL_GPU)
+        pool = WorkerPool(LOCAL_GPU)
         pool.reconcile_groups([group("g", member("a"), member("b", "gpu", "cuda:0"))], LOCAL_GPU)
         assert registry.reads == 0
         assert read_node_hardware(member_policies([group("g", member("a"))])).revision is None
@@ -321,7 +321,7 @@ class TestRevisionRefresh:
 
     def test_registry_revision_bump_reconciles_inside_the_one_second_throttle(self, registry, saved):
         registry.put("tower")
-        pool = WorkerPool(0, 0, [])
+        pool = WorkerPool([])
         assert refresh_worker_groups(pool, force=True)
         assert {"ngpu", "ncpu"} <= set(by_member(pool))
         registry.put("tower", state=STATE_OFFLINE, reason="node offline")
@@ -330,7 +330,7 @@ class TestRevisionRefresh:
 
     def test_unchanged_revision_stays_throttled(self, registry, saved, monkeypatch):
         registry.put("tower")
-        pool = WorkerPool(0, 0, [])
+        pool = WorkerPool([])
         refresh_worker_groups(pool, force=True)
         calls = []
         monkeypatch.setattr(pool, "reconcile_groups", lambda *a, **k: calls.append(1))
@@ -339,7 +339,7 @@ class TestRevisionRefresh:
 
     def test_revision_bump_is_ignored_when_no_member_uses_a_node(self, registry, saved, monkeypatch):
         saved["groups"] = [group("g", member("a"))]
-        pool = WorkerPool(0, 0, [])
+        pool = WorkerPool([])
         refresh_worker_groups(pool, force=True)
         calls = []
         monkeypatch.setattr(pool, "reconcile_groups", lambda *a, **k: calls.append(1))
@@ -354,7 +354,7 @@ class TestRevisionRefresh:
 
         set_registry(None)
         saved["groups"] = [group("g", member("a"))]
-        pool = WorkerPool(0, 0, [])
+        pool = WorkerPool([])
         refresh_worker_groups(pool, force=True)
         for _ in range(5):
             refresh_worker_groups(pool)
@@ -364,7 +364,7 @@ class TestRevisionRefresh:
 class TestCapacityAndParking:
     def test_all_capacity_on_an_offline_node_reads_node_unavailable(self, registry):
         registry.put("tower", state=STATE_OFFLINE, reason="node offline")
-        pool = WorkerPool(0, 0, [])
+        pool = WorkerPool([])
         pool.reconcile_groups([group("g", member("ncpu", count=3, node="tower"))], [])
         capacity = pool.capacity_for("previews")
         assert (capacity["configured"], capacity["open"], capacity["reason"]) == (3, 0, "node_unavailable")
@@ -375,7 +375,7 @@ class TestCapacityAndParking:
         """Its back-off kept a node that was back reading offline for minutes while the job waited."""
         registry.put("tower", state=STATE_OFFLINE, reason="node offline")
         registry.put("nuc", state=STATE_OFFLINE, reason="node offline")
-        pool = WorkerPool(0, 0, [])
+        pool = WorkerPool([])
         pool.reconcile_groups([group("g", member("a", node="tower"), member("b", node="nuc"))], [])
 
         assert pool.capacity_for("previews")["reason"] == "node_unavailable"
@@ -407,7 +407,7 @@ class TestCapacityAndParking:
 
     def test_mixed_local_and_offline_node_keeps_the_hardware_reason(self, registry):
         registry.put("tower", state=STATE_OFFLINE, reason="node offline")
-        pool = WorkerPool(0, 0, [])
+        pool = WorkerPool([])
         pool.reconcile_groups(node_groups(), [])
         capacity = pool.capacity_for("previews")
         assert (capacity["open"], capacity["reason"], capacity["detail"]) == (0, "hardware", "")
@@ -415,14 +415,14 @@ class TestCapacityAndParking:
 
     def test_ready_node_capacity_is_open(self, registry):
         registry.put("tower")
-        pool = WorkerPool(0, 0, [])
+        pool = WorkerPool([])
         pool.reconcile_groups([group("g", member("ncpu", count=3, node="tower"))], [])
         capacity = pool.capacity_for("loudness")
         assert (capacity["open"], capacity["available"], capacity["reason"]) == (3, 3, "ready")
 
     def test_job_parks_when_its_only_capacity_is_on_an_offline_node(self, registry, monkeypatch):
         registry.put("tower", state=STATE_OFFLINE, reason="node offline")
-        pool = WorkerPool(0, 0, [])
+        pool = WorkerPool([])
         pool.reconcile_groups([group("g", member("ncpu", count=2, node="tower"))], [])
         monkeypatch.setattr(parking, "refresh_worker_groups", lambda pool: True)
         dispatcher = MagicMock()
@@ -435,7 +435,7 @@ class TestCapacityAndParking:
 
     def test_job_keeps_running_when_the_node_is_ready(self, registry, monkeypatch):
         registry.put("tower")
-        pool = WorkerPool(0, 0, [])
+        pool = WorkerPool([])
         pool.reconcile_groups([group("g", member("ncpu", count=2, node="tower"))], [])
         monkeypatch.setattr(parking, "refresh_worker_groups", lambda pool: True)
         dispatcher = MagicMock()
@@ -490,7 +490,7 @@ class TestWaitingForAnAwayNode:
         registry.put("tower")
         registry.put("nuc", state=STATE_OFFLINE, reason="node offline")
         groups = _two_node_groups()
-        pool = WorkerPool(0, 0, [])
+        pool = WorkerPool([])
         pool.reconcile_groups(groups, [])
         seen: list[str] = []
 
@@ -540,7 +540,7 @@ class TestWaitingForAnAwayNode:
     def test_an_off_hours_member_is_waited_for_until_it_opens(self, registry):
         registry.put("tower")
         registry.put("nuc")
-        pool = WorkerPool(0, 0, [])
+        pool = WorkerPool([])
         pool.reconcile_groups(_two_node_groups(nuc_availability=_hours_from_now(2, 3)), [])
 
         wait = JobDispatcher(pool)._node_wait(self._tracker({"tower": "tower"}))
@@ -550,7 +550,7 @@ class TestWaitingForAnAwayNode:
     def test_no_wait_is_shown_while_any_file_or_worker_can_still_go(self, registry):
         registry.put("tower")
         registry.put("nuc", state=STATE_OFFLINE, reason="node offline")
-        pool = WorkerPool(0, 0, [])
+        pool = WorkerPool([])
         pool.reconcile_groups(_two_node_groups(), [])
         dispatcher = JobDispatcher(pool)
         assert dispatcher._node_wait(self._tracker({"tower": "tower"})) != ""
@@ -568,7 +568,7 @@ class TestWaitingForAnAwayNode:
 class TestWorkerStatuses:
     def test_node_workers_are_named_after_their_node_and_carry_a_node_field(self, registry):
         registry.put("tower", name="Tower box")
-        pool = WorkerPool(0, 0, LOCAL_GPU)
+        pool = WorkerPool(LOCAL_GPU)
         pool.reconcile_groups(node_groups(), LOCAL_GPU)
         statuses = {(s["member_id"], s["worker_name"]): s for s in JobDispatcher(pool).build_worker_statuses()}
         names = sorted(name for _, name in statuses)
@@ -587,7 +587,7 @@ class TestWorkerStatuses:
 
     def test_busy_worker_on_a_node_that_went_offline_reports_the_state(self, registry):
         registry.put("tower")
-        pool = WorkerPool(0, 0, [])
+        pool = WorkerPool([])
         groups = [group("g", member("ncpu", count=1, node="tower"))]
         pool.reconcile_groups(groups, [])
         pool.workers[0].is_busy = True
@@ -600,7 +600,7 @@ class TestWorkerStatuses:
     def test_a_worker_on_an_offline_node_carries_why_it_is_offline(self, registry, cause):
         """The dashboard card called a restarting node "offline": it only had the state to go by."""
         registry.put("tower")
-        pool = WorkerPool(0, 0, [])
+        pool = WorkerPool([])
         groups = [group("g", member("ncpu", count=1, node="tower"))]
         pool.reconcile_groups(groups, [])
         pool.workers[0].is_busy = True
@@ -612,7 +612,7 @@ class TestWorkerStatuses:
 
 def test_a_renamed_node_shows_its_new_name_on_workers_already_running(registry):
     registry.put("tower", name="Old name")
-    pool = WorkerPool(0, 0, LOCAL_GPU)
+    pool = WorkerPool(LOCAL_GPU)
     groups = [group("g", member("ncpu", count=1, node="tower"))]
     pool.reconcile_groups(groups, LOCAL_GPU)
 
@@ -626,7 +626,7 @@ def test_a_renamed_node_shows_its_new_name_on_workers_already_running(registry):
 def test_a_node_gpu_list_reordered_updates_the_running_workers_gpu_index(registry):
     other = {"type": "intel", "device": "/dev/dri/renderD128", "name": "UHD", "status": "ok"}
     registry.put("tower", gpus=(NODE_GPU, other))
-    pool = WorkerPool(0, 0, LOCAL_GPU)
+    pool = WorkerPool(LOCAL_GPU)
     groups = [group("g", member("ngpu", "gpu", "cuda:0", count=1, node="tower", job_types=["previews"]))]
     pool.reconcile_groups(groups, LOCAL_GPU)
 

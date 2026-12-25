@@ -153,7 +153,6 @@ def test_loudness_partial_completion_warning_is_amber_in_attempts_modal(dashboar
     "config,visible",
     [
         ({"is_retry": True, "parent_job_id": "parent"}, False),
-        ({"is_retry_attempt": True, "parent_chain_id": "parent"}, False),
         ({"is_retry": True, "is_retry_chain": True}, True),
         ({}, True),
     ],

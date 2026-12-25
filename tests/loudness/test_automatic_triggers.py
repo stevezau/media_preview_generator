@@ -113,7 +113,7 @@ def test_repeated_preview_dispatch_deduplicates_persisted_followups(automatic, m
     assert [entry.id for entry in _loudness(reloaded)] == [first.id]
 
 
-@pytest.mark.parametrize("config", [{"is_retry": True}, {"is_retry_attempt": True}, {"retry_attempt": 1}])
+@pytest.mark.parametrize("config", [{"is_retry": True}, {"retry_attempt": 1}])
 def test_preview_retries_do_not_spawn_independent_loudness_chains(automatic, config):
     manager, preview, _ = automatic
     manager.merge_job_config(preview.id, config)
@@ -177,7 +177,7 @@ def test_real_dispatch_queues_already_previewed_files_before_checking(automatic,
     manager, preview, cfg = automatic
     manager.merge_job_config(preview.id, {"source": "schedule"})
     dispatcher = MagicMock()
-    dispatcher.worker_pool._policies = None
+    dispatcher.worker_pool._policies = {}
     tracker = dispatcher.submit_items.return_value
     tracker.get_result.return_value = {"outcome": {"skipped_bif_exists": 1}}
     monkeypatch.setattr("media_preview_generator.jobs.dispatcher.get_or_create_dispatcher", lambda *args: dispatcher)

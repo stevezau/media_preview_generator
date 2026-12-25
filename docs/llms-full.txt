@@ -3977,7 +3977,7 @@ is refused. `plex_name` names that server when the same save creates it or chang
 
 | Setting | Settings page | Default | Description |
 |---------|---------------|---------|-------------|
-| `cpu_threads` | none | `1` | Total CPU workers, 0-64. With worker groups, a post changes the one CPU member; `400` when several groups use CPU workers or the member shares a group. |
+| `cpu_threads` | none | `1` | Total CPU workers, 0-64. A post changes the one CPU member of the worker groups; `400` when several groups use CPU workers or the member shares a group. |
 | `gpu_threads` | none | `1` | Total GPU workers. Integer. Same rules as `cpu_threads`. |
 | `incoming_job_priority` | Processing options → Job execution → Incoming job priority | `high` | Priority of jobs this app creates from webhooks and Recently added scans. `high`, `normal`, `low` (or `1`, `2`, `3`). |
 | `loudness_nice_level` | Processing options → Job execution → Loudness analysis priority | `10` | How far loudness analysis FFmpeg yields the CPU to previews and Intro & Credits detection. 0-19. `0` runs at the same priority. Applies to the next file analysed, on worker nodes too. |

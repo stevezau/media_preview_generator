@@ -337,7 +337,7 @@ class TestGetShape:
         from media_preview_generator.jobs.worker import WorkerPool
 
         gpu = [("nvidia", "cuda:0", {"name": "GPU cuda:0", "workers": 3, "ffmpeg_threads": 2})]
-        pool = WorkerPool(0, 0, gpu)
+        pool = WorkerPool(gpu)
         monkeypatch.setattr("media_preview_generator.web.routes.api_jobs.get_shared_worker_pool", lambda: pool)
         both = [group()]
         save(client, both)
@@ -539,7 +539,7 @@ class TestRestoringAnOlderBackup:
 
         from media_preview_generator.jobs.worker import WorkerPool
 
-        pool = WorkerPool(0, 0, [])
+        pool = WorkerPool([])
         monkeypatch.setattr("media_preview_generator.web.routes.api_jobs.get_shared_worker_pool", lambda: pool)
         settings = get_settings_manager()
         save(client, [cpu_group(count=2)])

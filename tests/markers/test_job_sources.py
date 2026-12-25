@@ -33,7 +33,7 @@ NOT_SENDERS = [
 # What a retry or a later check of a job without a source is saved with.
 STAND_INS = ["retry", "verify"]
 # No job is created with these any more; history can still hold them.
-RETIRED = ["scheduled", "theintrodb_recheck", "version_rerun"]
+RETIRED = ["theintrodb_recheck", "version_rerun"]
 
 
 def test_the_table_holds_every_source_the_app_creates_jobs_with():

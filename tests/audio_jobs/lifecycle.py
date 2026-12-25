@@ -14,13 +14,13 @@ import pytest
 
 from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.jobs.dispatcher import JobDispatcher
-from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.markers import job_runner as shared_runner
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.servers.registry import ServerRegistry
 from media_preview_generator.web import jobs
 from media_preview_generator.web.job_gate import JobGate
 from media_preview_generator.web.jobs import Job, JobManager
+from tests.helpers.pools import counted_pool
 
 
 @dataclass(kw_only=True)
@@ -67,7 +67,7 @@ def lifecycle_env(
     media = tmp_path / "media"
     media.mkdir()
     manager = JobManager(config_dir=str(tmp_path))
-    dispatcher = JobDispatcher(WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
+    dispatcher = JobDispatcher(counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
     try:
         yield env_type(manager=manager, dispatcher=dispatcher, media=media, **own_fields)
     finally:

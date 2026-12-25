@@ -51,8 +51,7 @@ JOB_SOURCES: dict[str, JobSource] = {
     "reconcile": JobSource("Check servers", "Check servers", False),
     "results_versions": JobSource("Redo older results", "redo of older results", False),
     "library_health": JobSource("Library Health", "Library Health", False),
-    # Retired: kept while job history can still hold them.
-    "scheduled": JobSource("Scheduled", "schedule", False),
+    # Nothing starts these any more; job history still holds them.
     "theintrodb_recheck": JobSource("TheIntroDB recheck", "TheIntroDB recheck", False),
     "version_rerun": JobSource("App update", "app update", False),
 }

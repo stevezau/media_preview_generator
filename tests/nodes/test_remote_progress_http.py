@@ -50,7 +50,7 @@ def media(tmp_path):
 
 
 def _worker_and_callback(worker_type: str = "GPU") -> tuple[Worker, partial]:
-    pool = WorkerPool(cpu_workers=0, gpu_workers=0, selected_gpus=[])
+    pool = WorkerPool(selected_gpus=[])
     worker = Worker(0, worker_type, node_id=NODE_ID, node_name="NAS")
     return worker, partial(pool._update_worker_progress, worker)
 

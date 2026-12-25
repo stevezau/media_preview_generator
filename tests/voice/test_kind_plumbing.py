@@ -12,7 +12,7 @@ GPU = [("cuda", "cuda:0", {"name": "Test GPU", "workers": 1, "ffmpeg_threads": 2
 
 @pytest.mark.parametrize("resource", ["cpu", "gpu"])
 def test_only_a_cpu_worker_takes_voice_even_when_a_gpu_group_lists_it(resource):
-    pool = WorkerPool(0, 0, GPU)
+    pool = WorkerPool(GPU)
     device_member = member("m1", resource, "cuda:0" if resource == "gpu" else None, 1, ["previews", "voice"])
     pool.reconcile_groups([group("g1", device_member)], GPU)
 

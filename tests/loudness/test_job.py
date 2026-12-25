@@ -14,12 +14,12 @@ import pytest
 from media_preview_generator.audio_jobs import kind as audio_kind
 from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.jobs.dispatcher import JobDispatcher
-from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.loudness import job
 from media_preview_generator.markers.publishers.base import CapabilityReport
 from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.results_versions import registry
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
+from tests.helpers.pools import counted_pool
 from tests.loudness.job_helpers import _add_audio_stream, _cfg, _item, _loudness_failures, _streams
 from tests.loudness.plex_fixture import FIELDS
 
@@ -395,7 +395,7 @@ def test_a_pinned_job_leaves_other_servers_alone():
 
 def test_runs_through_the_shared_dispatcher(ctx, db, media):
     config = MagicMock(cpu_threads=1, gpu_threads=0, scan_workers=1, regenerate_thumbnails=False, server_id_filter=None)
-    dispatcher = JobDispatcher(WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
+    dispatcher = JobDispatcher(counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
     try:
         with (
             _batch_gives(),
@@ -646,7 +646,7 @@ def test_dispatcher_preserves_pending_publisher_details_in_callback(ctx, media, 
         outcome_keys=job.OUTCOME_KEYS,
     )
     config = MagicMock(cpu_threads=1, gpu_threads=0, scan_workers=1, regenerate_thumbnails=False, server_id_filter=None)
-    dispatcher = JobDispatcher(WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
+    dispatcher = JobDispatcher(counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
     notify = MagicMock()
     set_file_result_callback(notify, job_id="mixed")
     try:

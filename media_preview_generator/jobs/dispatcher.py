@@ -2387,7 +2387,7 @@ class JobDispatcher:
             if not excluded_ids:
                 return ""
             capacity = self.worker_pool.capacity_outside(tracker.kind, excluded_ids)
-            if capacity is None or capacity["open"]:
+            if capacity["open"]:
                 return ""
             messages.append(capacity_wait_message(capacity))
         return "; ".join(dict.fromkeys(messages))
@@ -2604,35 +2604,27 @@ def get_dispatcher(worker_pool: WorkerPool | None = None) -> JobDispatcher | Non
 def get_or_create_dispatcher(config: Config, selected_gpus: list) -> JobDispatcher:
     """Return the shared dispatcher, creating its worker pool from the user's worker settings if needed.
 
-    A new pool is sized by ``initial_pool_sizes`` and then by the worker groups, as the preview scan path does; an
-    existing one is reconciled to the current GPU selection.
+    A new pool is sized by the worker groups; an existing one is brought in line with them and the current GPU
+    selection.
 
     Args:
-        config: The job's config (``gpu_threads``, ``cpu_threads``).
+        config: The job's config (``worker_groups``).
         selected_gpus: ``(gpu_type, device, info)`` tuples for the enabled GPUs.
 
     Returns:
         The process-wide :class:`JobDispatcher`.
     """
     global _dispatcher
-    from .group_runtime import initial_pool_sizes, refresh_worker_groups
+    from .group_runtime import refresh_worker_groups
 
     selected = list(selected_gpus or [])
     created = False
     with _dispatcher_lock:
         if _dispatcher is None:
-            pool = WorkerPool(selected_gpus=selected, **initial_pool_sizes(config, selected))
-            _dispatcher = JobDispatcher(pool)
+            _dispatcher = JobDispatcher(WorkerPool(selected_gpus=selected))
             created = True
         existing = _dispatcher
-    if not refresh_worker_groups(existing.worker_pool, config, selected, force=True) and selected:
-        try:
-            existing.worker_pool.reconcile_gpu_workers(selected)
-        except Exception as exc:
-            logger.opt(exception=True).warning(
-                "Could not match the workers to the GPU settings, so the job runs with the workers already there: {}",
-                exc,
-            )
+    refresh_worker_groups(existing.worker_pool, config, selected, force=True)
     if created:
         existing.worker_pool.log_created()
     else:

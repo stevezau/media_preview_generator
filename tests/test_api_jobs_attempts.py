@@ -3,8 +3,6 @@
 * ``GET /api/jobs`` hides retry children (``is_retry``) by default, so the dashboard shows one row per dispatch: the
   chain head. ``include_retry_attempts=1`` opts in.
 * ``GET /api/jobs/<chain_id>/attempts`` lists the head and its children by ``retry_attempt``.
-
-jobs.db can still hold children flagged ``is_retry_attempt`` + ``parent_chain_id``; both endpoints honour them.
 """
 
 from __future__ import annotations
@@ -135,7 +133,7 @@ class TestJobsListFilter:
 
 
 class TestAttemptsEndpoint:
-    def test_chapter_failure_retry_flags_match_attempt_badges_and_legacy_reconstruction(self, client):
+    def test_chapter_failure_retry_flags_match_attempt_badges(self, client):
         from media_preview_generator.jobs.orchestrator import fold_publisher_rows_into_aggregate
         from media_preview_generator.web.jobs import get_job_manager
 
@@ -168,7 +166,6 @@ class TestAttemptsEndpoint:
         assert child["pending_servers"] == [
             {"server_id": "plex", "server_name": "Plex", "server_type": "plex", "count": 1}
         ]
-        assert child["retry_reason"] == {"unresolved": 0, "stale_paths": 0, "pending_by_server": {"Plex": 1}}
 
     def test_returns_attempts_with_original_prepended(self, client):
         """The dispatch is attempt 0 (``is_originating``), followed by each retry in ascending order."""
@@ -370,46 +367,6 @@ class TestAttemptsEndpoint:
 
         assert attempts[0]["duration_sec"] == 42
 
-    def test_attempts_endpoint_surfaces_legacy_children(self, client):
-        """Children stored with ``is_retry_attempt`` + ``parent_chain_id`` are still listed."""
-        from media_preview_generator.web.jobs import get_job_manager
-
-        jm = get_job_manager()
-        original = jm.create_job(library_name="Legacy Foo", config={})
-        jm.complete_job(original.id)
-        jm.upsert_retry_chain_job(
-            basename="Legacy Foo",
-            attempt=2,
-            max_attempts=5,
-            next_run_at=None,
-            wait_seconds=30,
-            outcome="scheduled",
-            originating_job_id=original.id,
-        )
-        legacy_child_ids = []
-        for i in (1, 2):
-            child = jm.create_job(
-                library_name="Legacy Foo",
-                config={
-                    "is_retry_attempt": True,
-                    "parent_chain_id": original.id,
-                    "retry_attempt": i,
-                    "retry_max_attempts": 5,
-                },
-            )
-            jm.complete_job(child.id)
-            legacy_child_ids.append(child.id)
-
-        resp = client.get(f"/api/jobs/{original.id}/attempts", headers=_headers())
-        assert resp.status_code == 200, resp.get_data(as_text=True)
-        data = resp.get_json()
-        returned_ids = [a["id"] for a in data["attempts"]]
-        for cid in legacy_child_ids:
-            assert cid in returned_ids, (
-                f"Legacy child {cid} (is_retry_attempt + parent_chain_id) must surface in /attempts; "
-                f"got ids={returned_ids}"
-            )
-
 
 class TestRetryNowEndpoint:
     """``POST /api/jobs/<id>/retry-now`` fires a chain's waiting retry at once (the "Retry now" button)."""
@@ -560,82 +517,7 @@ class TestAttemptsRetryReason:
             f"got {by_id[attempt_ids[2]]['retry_reason']!r}"
         )
 
-    def test_reconstructs_retry_reason_from_chain_jsonl_for_legacy_first_attempt(self, client):
-        """A first retry stored without a reason gets one rebuilt from the chain head's file results: only the
-        rows for its own files, with files missing on disk counted as stale paths.
-        """
-        from media_preview_generator.web.jobs import get_job_manager
-
-        jm = get_job_manager()
-        chain_id, attempt_ids = _seed_chain_with_attempts(
-            jm,
-            basename="Nemesis (2026)",
-            num_attempts=1,
-        )
-        _set_config(
-            jm,
-            attempt_ids[0],
-            webhook_paths=[
-                "/data/Nemesis/S01E01.mkv",
-                "/data/Nemesis/S01E07.mkv",
-                "/data/Nemesis/S01E08.mkv",
-            ],
-        )
-
-        jm.record_file_result(chain_id, "/data/Nemesis/S01E08.mkv", "skipped_file_not_found")
-        # Not one of the retry's files, so its pending server must not count.
-        jm.record_file_result(
-            chain_id,
-            "/data/Nemesis/S02E01.mkv",
-            "generated",
-            servers=[{"server_id": "emby-1", "server_name": "Emby", "status": "skipped_not_in_library"}],
-        )
-        # ``record_file_result`` takes the full publisher keys and stores the slim ``{id,name,type,status}`` shape.
-        jm.record_file_result(
-            chain_id,
-            "/data/Nemesis/S01E07.mkv",
-            "generated",
-            "",
-            "[GPU 0]",
-            servers=[
-                {
-                    "server_id": "plex-1",
-                    "server_name": "Plex",
-                    "server_type": "plex",
-                    "status": "skipped_not_in_library",
-                    "message": "indexing delayed",
-                },
-            ],
-        )
-        jm.record_file_result(
-            chain_id,
-            "/data/Nemesis/S01E01.mkv",
-            "generated",
-            "",
-            "[GPU 0]",
-            servers=[
-                {
-                    "server_id": "jelly-1",
-                    "server_name": "JellyTest",
-                    "server_type": "jellyfin",
-                    "status": "published_pending_registration",
-                    "message": "indexing delayed",
-                },
-            ],
-        )
-
-        resp = client.get(f"/api/jobs/{chain_id}/attempts", headers=_headers())
-        assert resp.status_code == 200
-        attempts = resp.get_json()["attempts"]
-        first_child_resp = next(a for a in attempts if a["id"] == attempt_ids[0])
-        reason = first_child_resp["retry_reason"]
-        assert reason is not None, (
-            f"Reconstruction must populate retry_reason for legacy retry-1 children when JSONL has pending rows; "
-            f"got {first_child_resp!r}"
-        )
-        assert reason == {"unresolved": 0, "stale_paths": 1, "pending_by_server": {"Plex": 1, "JellyTest": 1}}
-
-    def test_mixed_legacy_and_persisted_children_both_surface_in_response(self, client):
+    def test_a_child_without_a_reason_keeps_its_pending_servers(self, client):
         """One child with a stored reason doesn't hide another's ``pending_servers``, which the page falls back to
         per child (``_renderRetryReasonSubtitle`` in ``job_modal.js``).
         """
@@ -668,12 +550,11 @@ class TestAttemptsRetryReason:
         assert resp.status_code == 200
         attempts = {a["id"]: a for a in resp.get_json()["attempts"]}
 
-        # No stored reason and no file results to rebuild one from.
-        legacy_resp = attempts[attempt_ids[0]]
-        assert legacy_resp.get("retry_reason") is None
-        assert legacy_resp["pending_servers"], (
-            f"Legacy child must surface its publisher pending state via pending_servers so the "
-            f"JS per-child fallback has something to consume; got {legacy_resp!r}"
+        bare = attempts[attempt_ids[0]]
+        assert bare.get("retry_reason") is None
+        assert bare["pending_servers"], (
+            f"A child with no reason must surface its publisher pending state via pending_servers so the "
+            f"JS per-child fallback has something to consume; got {bare!r}"
         )
 
         new_resp = attempts[attempt_ids[1]]
@@ -682,42 +563,6 @@ class TestAttemptsRetryReason:
             "stale_paths": 0,
             "pending_by_server": {"JellyTest": 1},
         }
-
-    def test_reconstruction_skipped_for_retry_attempt_above_one(self, client):
-        """Only retry 1's reason is rebuilt: telling which later run a row belongs to would take its timestamps."""
-        from media_preview_generator.web.jobs import get_job_manager
-
-        jm = get_job_manager()
-        chain_id, attempt_ids = _seed_chain_with_attempts(
-            jm,
-            basename="Foo",
-            num_attempts=2,
-        )
-        _set_config(jm, attempt_ids[1], webhook_paths=["/data/Foo.mkv"])
-        # Would be rebuilt for retry 1.
-        jm.record_file_result(
-            chain_id,
-            "/data/Foo.mkv",
-            "generated",
-            "",
-            "[GPU 0]",
-            servers=[
-                {
-                    "server_id": "jelly-1",
-                    "server_name": "JellyTest",
-                    "server_type": "jellyfin",
-                    "status": "published_pending_registration",
-                    "message": "indexing",
-                },
-            ],
-        )
-
-        resp = client.get(f"/api/jobs/{chain_id}/attempts", headers=_headers())
-        attempts = resp.get_json()["attempts"]
-        child2_resp = next(a for a in attempts if a["id"] == attempt_ids[1])
-        assert child2_resp["retry_reason"] is None, (
-            f"Reconstruction must SKIP retry_attempt>1; got {child2_resp['retry_reason']!r}"
-        )
 
 
 class TestRerunStartsFresh:

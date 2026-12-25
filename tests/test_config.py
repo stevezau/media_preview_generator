@@ -754,15 +754,12 @@ class TestLoadConfig:
     @pytest.mark.parametrize(
         ("changes", "message"),
         [
-            ({"cpu_threads": MAX_CPU_WORKERS + 1},
-             f"CPU workers must be between 0 and {MAX_CPU_WORKERS} (it is {MAX_CPU_WORKERS + 1})."),
-            ({"gpu_threads": 70}, f"GPU workers must be between 0 and {MAX_GPU_WORKERS} (it is 70)."),
             ({"gpu_config": [{"device": "cuda:0", "workers": 1, "ffmpeg_threads": 50}]}, "FFmpeg threads must be between 0 and 32 (it is 50)."),
             ({"thumbnail_interval": 100}, "The preview interval must be between 1 and 60 seconds (it is 100)."),
             ({"sort_by": "bogus"},
              "The processing order must be one of default, newest, oldest, random (it is bogus)."),
         ],
-        ids=["cpu-workers", "gpu-workers", "ffmpeg-threads", "interval", "sort-by"],
+        ids=["ffmpeg-threads", "interval", "sort-by"],
     )  # fmt: skip
     def test_load_config_names_the_one_value_out_of_range(self, plex_install, changes, message):
         assert _load_errors(plex_install, **changes) == [message]

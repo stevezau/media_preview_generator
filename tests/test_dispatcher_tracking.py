@@ -11,14 +11,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
-from media_preview_generator.jobs import dispatcher as dispatcher_mod
 from media_preview_generator.jobs import worker as worker_module
 from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker, StartWait
 from media_preview_generator.jobs.file_results import set_file_result_callback
-from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.processing.generator import failure_scope
 from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
 from media_preview_generator.processing.types import ProcessableItem
+from tests.helpers.pools import counted_pool
 from tests.helpers.waiting import wait_for
 
 KIND = "intro_credits"
@@ -29,7 +28,7 @@ JOB_MANAGER = "media_preview_generator.web.jobs.get_job_manager"
 
 @pytest.fixture
 def dispatcher():
-    instance = JobDispatcher(WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
+    instance = JobDispatcher(counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
     with patch(JOB_MANAGER):
         yield instance
         instance.shutdown()
@@ -286,7 +285,7 @@ def test_a_workers_progress_line_keeps_coming_after_the_clock_is_set_back(dispat
 
 
 def test_a_gpu_workers_row_names_its_vendor_not_the_word_gpu():
-    pool = WorkerPool(
+    pool = counted_pool(
         cpu_workers=0,
         gpu_workers=1,
         selected_gpus=[("INTEL", "/dev/dri/renderD128", {"name": "Intel Corporation GT1 [UHD Graphics 770] (rev 04)"})],
@@ -336,17 +335,6 @@ def test_server_totals_that_cannot_be_saved_are_a_warning(loguru_caplog):
         tracker.fold_publishers([row])
 
     assert any("Could not save the per-server results of job job: disk full" in w for w in _warnings(loguru_caplog))
-
-
-def test_workers_that_cannot_be_matched_to_the_settings_are_a_warning(loguru_caplog, monkeypatch):
-    existing = MagicMock()
-    existing.worker_pool.reconcile_gpu_workers.side_effect = ValueError("no such GPU")
-    monkeypatch.setattr(dispatcher_mod, "_dispatcher", existing)
-    monkeypatch.setattr("media_preview_generator.jobs.group_runtime.refresh_worker_groups", lambda *a, **k: False)
-
-    dispatcher_mod.get_or_create_dispatcher(_config(), [("INTEL", "/dev/dri/renderD128", {})])
-
-    assert any("Could not match the workers to the GPU settings" in line for line in _warnings(loguru_caplog))
 
 
 def test_a_scans_failing_dispatch_callbacks_are_warnings(loguru_caplog):

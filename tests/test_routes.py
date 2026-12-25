@@ -24,6 +24,7 @@ from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.conftest import tls_error
 from tests.helpers import worker_groups as shapes
 from tests.helpers.plex_server import save_plex_server
+from tests.helpers.pools import counted_pool
 from tests.helpers.sign_in import sign_in
 from tests.helpers.skips import posix_not_root
 
@@ -1313,7 +1314,6 @@ class TestJobsAPI:
         present in only one path flickers on/off across that boundary.
         """
         from media_preview_generator.jobs.dispatcher import JobDispatcher, reset_dispatcher
-        from media_preview_generator.jobs.worker import WorkerPool
         from media_preview_generator.web.routes.api_jobs import _build_idle_workers_from_config
 
         _save_test_worker_group()
@@ -1323,7 +1323,7 @@ class TestJobsAPI:
         synth_keys = set(synth[0].keys())
 
         reset_dispatcher()
-        pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+        pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
         dispatcher = JobDispatcher(pool)
         try:
             dispatch_idle = dispatcher.build_worker_statuses()
@@ -3045,7 +3045,6 @@ class TestSystemAPI:
         manager.create_job(kind=kind)
         head = manager.create_job(kind=kind, config={"is_retry": True, "is_retry_chain": True})
         manager.create_job(kind=kind, config={"is_retry": True, "parent_job_id": head.id})
-        manager.create_job(kind=kind, config={"is_retry_attempt": True, "parent_chain_id": head.id})
         running = manager.create_job(kind=kind, config={"is_retry": True, "parent_job_id": head.id})
         manager.start_job(running.id)
 
@@ -7424,7 +7423,9 @@ class TestQueueDiscoveryContracts:
             manager.create_job(library_name=f"Other library {index}")
         first = manager.create_job(library_name="Needle movies")
         second = manager.create_job(library_name="Needle episodes")
-        child = manager.create_job(library_name="Needle hidden attempt", config={"is_retry_attempt": True})
+        child = manager.create_job(
+            library_name="Needle hidden attempt", config={"is_retry": True, "parent_job_id": first.id}
+        )
         default = client.get("/api/jobs?per_page=2", headers=_api_headers()).get_json()
         assert first.id not in {job["id"] for job in default["jobs"]}
 
@@ -7443,7 +7444,6 @@ class TestQueueDiscoveryContracts:
             ("previews", "plex", "Plex Direct"),
             ("previews", "recently_added", "Recently Added"),
             ("previews", "scheduled_recently_added", "Scheduled scan"),
-            ("previews", "version_rerun", "App update"),
             ("previews", "inspector_season", "Inspector season"),
             ("intro_credits", "results_versions", "redo of older results"),
             ("intro_credits", "radarr", "Radarr import"),

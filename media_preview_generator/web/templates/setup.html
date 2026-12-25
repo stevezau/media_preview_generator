@@ -1317,8 +1317,6 @@ document.addEventListener('DOMContentLoaded', function() {
     document.getElementById('step4Next').addEventListener('click', function() {
         saveThenGo(this, 'save the options', async () => {
             await window.WorkerGroups.save();
-            // Per-GPU config matches the /settings shape so settings_manager
-            // doesn't need the legacy gpu_threads distribution shim.
             await settingsManager.save({
                 gpu_config: collectGpuConfig(),
                 thumbnail_interval: parseInt(document.getElementById('thumbnailInterval').value),

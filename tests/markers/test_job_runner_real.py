@@ -30,6 +30,9 @@ from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
 from media_preview_generator.web.jobs import JobManager, JobStatus, is_user_visible_job
+from media_preview_generator.web.routes import job_runner as preview_runner
+from media_preview_generator.web.settings_manager import get_settings_manager
+from media_preview_generator.worker_groups import groups_from_legacy
 from tests.helpers.waiting import wait_for
 from tests.markers.fakes import FakeRegistry, ready_publisher, ready_publisher_for, server_config
 from tests.markers.pipeline_helpers import EXTRA_SUFFIXES, EXTRAS_FOLDERS
@@ -874,11 +877,15 @@ class TestCreditTextOnTheWorkers:
         registry = FakeRegistry({"plex-1": server_config("plex-1", ServerType.PLEX, root=str(tmp_path / "tv"))})
         publisher = ready_publisher()
         # One GPU worker and no CPU worker: the CPU rerun can only be that same worker's.
+        groups = groups_from_legacy(
+            {"cpu_threads": 0, "gpu_config": [{"device": "cuda:0", "name": "Test GPU", "workers": 1}]}
+        )
+        get_settings_manager().set("worker_groups", groups)
         config = SimpleNamespace(cpu_threads=0, gpu_threads=1, scan_workers=4, ffmpeg_path="ffmpeg")
         monkeypatch.setattr(job_runner, "load_config", lambda: config)
-        monkeypatch.setattr(
-            job_runner, "build_selected_gpus", lambda s, **kw: [("NVIDIA", "cuda:0", {"name": "Test GPU"})]
-        )
+        selected = [("NVIDIA", "cuda:0", {"name": "Test GPU"})]
+        for module in (job_runner, preview_runner):  # the pool's GPUs, and the ones the capacity check counts
+            monkeypatch.setattr(module, "build_selected_gpus", lambda s, **kw: selected)
         monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: registry)
         monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
         monkeypatch.setattr(job_runner, "start_intro_credits_job_async", lambda job_id: None)
@@ -958,7 +965,7 @@ class TestCreditTextOnTheWorkers:
         # Counted once, as the CPU rerun ended.
         assert job.status is JobStatus.COMPLETED and _outcome(engine.jm, job.id) == {"markers_none": 1}
         [row] = engine.jm.get_file_results(job.id)
-        assert row["worker"] == "GPU Worker 1 (Test GPU)"
+        assert row["worker"] == "Test GPU · 1"
         assert self._released(engine)
 
     @pytest.mark.parametrize("rerun", [False, True], ids=["on-the-gpu", "cpu-rerun"])
@@ -979,11 +986,11 @@ class TestCreditTextOnTheWorkers:
         assert all(stamped), logs
         messages = [match.group(2) for match in stamped]
         episode = "Rick and Morty (2013) S01E01"
-        worker = "GPU Worker 1 (Test GPU)"
+        worker = "Test GPU · 1"
         # One start line replaces the runner's, the job manager's and the dispatcher's.
         assert messages[0] == f"Intro & Credits job {job.id[:8]} started: 1 file, manual run"
         assert not [m for m in messages if m.startswith(("Started job", "Dispatcher: submitted"))]
-        reading = [f"{episode} · Reading credit text on the GPU (Test GPU)…"]
+        reading = [f"{episode} · Reading credit text on the GPU…"]
         if rerun:
             reading.append(
                 f"{worker} couldn't process {setup.path} on the GPU and is retrying on CPU. "

@@ -31,7 +31,12 @@ from . import utils
 from .config import PREVIEW_WIDTH
 from .config.limits import SETTING_INT_RANGES, VALID_LOG_LEVELS
 from .config.paths import legacy_settings_to_path_mappings, path_mapping_counts_differ
-from .config.validation import VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
+from .config.validation import (
+    VALID_TONEMAP_ALGORITHMS,
+    get_setting,
+    usable_gpu_config,
+    validate_processing_thread_totals,
+)
 from .config.worker_split import split_workers
 from .servers.legacy import legacy_plex_to_media_server
 from .setting_values import UNREAD_OUTPUT_KEYS, WIZARD_SEED_KEYS, whole_number_setting
@@ -1735,13 +1740,28 @@ def _migrate_to_v16(sm) -> list:
     return ["v16: removed the Intro & Credits publish rule High; every file is decided at Medium's rules now"]
 
 
+def _had_workers_before_groups(settings: dict[str, Any]) -> bool:
+    """v19's "has workers" for a file without worker groups, counted as v19 has always counted it.
+
+    Unlike the groups built from such a file, an enabled GPU with no saved count reads as none.
+    """
+    if "worker_groups" in settings:
+        return validate_processing_thread_totals(settings)[0]
+    gpu_config = usable_gpu_config(settings)
+    if gpu_config:
+        gpu = sum(_int_setting(e.get("workers", 0), 0) for e in gpu_config if e.get("enabled", True))
+    else:
+        gpu = get_setting(settings, "gpu_threads", 1, int)
+    return bool(gpu) or bool(get_setting(settings, "cpu_threads", 1, int))
+
+
 def _migrate_to_v19(sm) -> list:
     """Remove a zero-workers auto-pause flag the settings no longer match.
 
     Earlier releases paused processing on a settings save that left no workers and flagged the pause. The flag means
     "paused and no workers": one that doesn't match (a ``settings.json.bak`` restored next to a pause of the user's, or
     to no pause at all) is removed, because v21 lifts a flagged pause and must leave the user's own. "No workers" is
-    ``validate_processing_thread_totals``.
+    ``_had_workers_before_groups``.
 
     A pause with no flag stays as it is: a flag inferred here would make v21 mistake the user's own pause for a proven
     auto-pause.
@@ -1753,8 +1773,7 @@ def _migrate_to_v19(sm) -> list:
 
     if sm.get(AUTO_PAUSED_KEY) is not True:
         return []
-    has_workers, _warning = validate_processing_thread_totals(sm.get_all())
-    if sm.processing_paused and not has_workers:
+    if sm.processing_paused and not _had_workers_before_groups(sm.get_all()):
         return []
     sm.apply_changes(deletes=[AUTO_PAUSED_KEY])
     return ["v19: removed a no-workers auto-pause flag the settings no longer match"]
@@ -2206,8 +2225,13 @@ def _migrate_to_v28(sm) -> list[str]:
     ``media_path``, ``plex_name`` (the server's own ``name`` holds it) and ``ffmpeg_threads`` (each GPU has its own
     in ``gpu_config``).
 
+    Saved jobs older versions wrote are converted to what this version reads (``_convert_old_job_rows``).
+
     Returns:
         A note for each change worth logging; a ``_CardNote`` is one the upgrade card shows.
+
+    Raises:
+        _StepUnfinished: The job database couldn't be changed.
     """
     notes: list[str] = []
     _delete_flat_plex_keys(sm, notes)
@@ -2217,7 +2241,108 @@ def _migrate_to_v28(sm) -> list[str]:
     if unread:
         sm.apply_changes(deletes=unread)
         notes.append(f"v28: removed unused settings ({', '.join(unread)})")
+    _convert_old_job_rows(sm, notes)
     return notes
+
+
+# Job sources that got another name.
+_RENAMED_JOB_SOURCES = {"scheduled": "schedule"}
+_CHAPTER_STATUS_BUCKETS = {"published_chapters_failed": "failed", "published_pending_chapters": "incomplete"}
+
+
+def _convert_old_job_rows(sm, notes: list[str]) -> None:
+    """Rewrite the saved jobs only older versions wrote, so nothing else has to read their shapes. No row is deleted.
+
+    * A retry attempt flagged ``is_retry_attempt`` + ``parent_chain_id`` becomes a retry (``is_retry`` +
+      ``parent_job_id``) of that job. One still pending or running is marked failed first: as a retry it would be
+      started again. One whose job is gone stays as an ordinary finished job.
+    * A paused job with no list of who paused it gets one.
+    * A renamed job source gets its new name.
+    * A server's chapter failures that were only counted by status get their ``chapter_counts``.
+
+    Raises:
+        _StepUnfinished: The database couldn't be read or written.
+    """
+    database = Path(sm.config_dir) / "jobs.db"
+    if not database.exists():
+        return
+    changed = 0
+    try:
+        # closing(): a connection's own "with" commits but leaves it open.
+        with closing(sqlite3.connect(str(database), timeout=30)) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT id, status, paused, error, completed_at, config_json, publishers_json FROM jobs"
+            ).fetchall()
+            known = {row["id"] for row in rows}
+            for row in rows:
+                updates = _converted_job_row(dict(row), known)
+                if updates:
+                    columns = ", ".join(f"{column} = ?" for column in updates)
+                    conn.execute(f"UPDATE jobs SET {columns} WHERE id = ?", (*updates.values(), row["id"]))
+                    changed += 1
+    except sqlite3.Error as exc:
+        logger.warning(
+            "Couldn't update the saved jobs in {} ({}: {}). Trying again at the next start.",
+            database,
+            type(exc).__name__,
+            exc,
+        )
+        raise _StepUnfinished(notes) from exc
+    if changed:
+        notes.append(f"v28: converted {changed} saved job(s) an older version wrote")
+
+
+def _json_or_none(blob: Any) -> Any:
+    try:
+        return json.loads(blob or "")
+    except (TypeError, ValueError):
+        return None
+
+
+def _converted_job_row(row: dict, known_ids: set[str]) -> dict:
+    """The columns of one ``jobs`` row to write; empty when the row is already current or can't be read."""
+    updates: dict[str, Any] = {}
+    status = row["status"]
+    config = _json_or_none(row["config_json"])
+    if isinstance(config, dict):
+        before = dict(config)
+        if "is_retry_attempt" in config or "parent_chain_id" in config:
+            was_attempt = config.pop("is_retry_attempt", False)
+            parent = config.pop("parent_chain_id", None)
+            if was_attempt:
+                if status in ("pending", "running"):
+                    status = updates["status"] = "failed"
+                    updates["error"] = "This retry was interrupted by a restart before the upgrade."
+                    updates["completed_at"] = datetime.now(UTC).isoformat()
+                    updates["paused"] = 0
+                if isinstance(parent, str) and parent in known_ids:
+                    config["is_retry"] = True
+                    config["parent_job_id"] = parent
+        if row["paused"] and status in ("pending", "running") and not isinstance(config.get("pause_reasons"), list):
+            config["pause_reasons"] = ["schedule" if config.get("paused_by_schedule") else "manual"]
+        source = config.get("source")
+        if isinstance(source, str) and source in _RENAMED_JOB_SOURCES:
+            config["source"] = _RENAMED_JOB_SOURCES[source]
+        if config != before:
+            updates["config_json"] = json.dumps(config)
+
+    publishers = _json_or_none(row["publishers_json"])
+    if isinstance(publishers, list):
+        counted = False
+        for publisher in publishers:
+            if not isinstance(publisher, dict) or publisher.get("chapter_counts"):
+                continue
+            counts = publisher.get("counts")
+            if not isinstance(counts, dict):
+                continue
+            buckets = {bucket: counts[key] for key, bucket in _CHAPTER_STATUS_BUCKETS.items() if counts.get(key)}
+            if buckets:
+                publisher["chapter_counts"] = buckets
+                counted = True
+        if counted:
+            updates["publishers_json"] = json.dumps(publishers)
+    return updates
 
 
 # The single-server settings the ``media_servers`` entries replace.

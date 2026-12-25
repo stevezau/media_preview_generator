@@ -15,6 +15,7 @@ from media_preview_generator.jobs.worker import Worker, WorkerPool, is_job_threa
 from media_preview_generator.nodes.registry import STATE_OFFLINE, STATE_READY, NodeRegistry, NodeView, set_registry
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.web.settings_manager import reset_settings_manager
+from tests.helpers.pools import join
 
 KEYS = ("markers_published", "failed")
 QUADRO = "/dev/nvidia0"
@@ -25,6 +26,8 @@ class FakeNodeRegistry(NodeRegistry):
     """Node views for the pool's suspect-node hold. ``fresh`` nodes answer every re-check at once (ready, just seen);
     the others keep their last view, and no check vouches for them since a drop, until :meth:`back` (or
     :meth:`down`)."""
+
+    revision = 0  # nothing here changes what a node can run
 
     def __init__(self, *, fresh: bool = True) -> None:
         self.fresh = fresh
@@ -92,14 +95,12 @@ def queued_items(*paths: str) -> list[ProcessableItem]:
 def add_worker(pool: WorkerPool, worker: Worker) -> Worker:
     """Put a hand-made worker in the pool, named ``Worker <n>`` by its place."""
     worker.display_name = f"Worker {len(pool.workers) + 1}"
-    worker._done_event = pool._worker_done_event
-    pool.workers.append(worker)
-    return worker
+    return join(pool, worker)
 
 
 def named_pool(*workers: str) -> WorkerPool:
     """A pool with one worker per entry, in order: "quadro", "intel" (GPU workers) or "cpu"."""
-    pool = WorkerPool(cpu_workers=0, gpu_workers=0, selected_gpus=[])
+    pool = WorkerPool(selected_gpus=[])
     for index, name in enumerate(workers):
         if name == "quadro":
             add_worker(pool, Worker(index, "GPU", "NVIDIA", QUADRO, 0, "Quadro M1200"))

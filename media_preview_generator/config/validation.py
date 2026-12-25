@@ -203,58 +203,32 @@ def usable_gpu_config(ui_settings: dict[str, Any]) -> list[dict[str, Any]]:
     return [entry for entry in gpu_config if isinstance(entry, dict) and entry.get("device")]
 
 
-def gpu_worker_total(gpu_config: list[dict[str, Any]]) -> int:
-    """Sum the workers of the enabled GPUs in ``gpu_config``; a count that isn't a number adds none."""
-    total = 0
-    for entry in gpu_config:
-        if entry.get("enabled", True):
-            try:
-                total += int(entry.get("workers", 0))
-            except (TypeError, ValueError, OverflowError):
-                logger.debug("Ignoring the workers of GPU {}: not a number", entry.get("device"))
-    return total
-
-
 def thread_totals_from_ui_settings(ui_settings: dict[str, Any]) -> tuple[int, int]:
-    """Compute ``gpu_threads`` and ``cpu_threads`` like ``load_config``.
-
-    Uses the same precedence as ``load_config`` (settings.json, then defaults).
+    """Compute ``gpu_threads`` and ``cpu_threads`` like ``load_config``: from the worker groups.
 
     Args:
         ui_settings: Settings dict (e.g. merged ``settings.json`` content).
 
     Returns:
-        Tuple of ``(gpu_threads, cpu_threads)``.
+        Tuple of ``(gpu_threads, cpu_threads)``: this app's workers at their weekly peak.
 
     """
-    if "worker_groups" in ui_settings:
-        from ..worker_groups import configured_group_totals, validate_worker_groups
+    from ..worker_groups import configured_group_totals, effective_worker_groups
 
-        return configured_group_totals(validate_worker_groups(ui_settings["worker_groups"]))
-
-    gpu_config = usable_gpu_config(ui_settings)
-    if gpu_config:
-        gpu_threads = gpu_worker_total(gpu_config)
-    else:
-        gpu_threads = get_setting(ui_settings, "gpu_threads", 1, int)
-
-    cpu_threads = get_setting(ui_settings, "cpu_threads", 1, int)
-    return gpu_threads, cpu_threads
+    return configured_group_totals(effective_worker_groups(ui_settings))
 
 
 def node_worker_total(ui_settings: dict[str, Any]) -> int:
-    """How many workers the saved worker groups put on nodes at their weekly peak (0 without worker groups).
+    """How many workers the saved worker groups put on nodes at their weekly peak.
 
     They aren't in ``thread_totals_from_ui_settings`` (that sizes this app's own pool), but they run jobs.
 
     Args:
         ui_settings: Settings dict (e.g. merged ``settings.json`` content).
     """
-    if "worker_groups" not in ui_settings:
-        return 0
-    from ..worker_groups import configured_node_totals, validate_worker_groups
+    from ..worker_groups import configured_node_totals, effective_worker_groups
 
-    totals = configured_node_totals(validate_worker_groups(ui_settings["worker_groups"]))
+    totals = configured_node_totals(effective_worker_groups(ui_settings))
     return sum(gpu + cpu for gpu, cpu in totals.values())
 
 

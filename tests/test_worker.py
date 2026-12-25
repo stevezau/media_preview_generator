@@ -14,6 +14,7 @@ import pytest
 from media_preview_generator.jobs.worker import Worker, WorkerPool
 from media_preview_generator.processing.generator import CancellationError, CodecNotSupportedError
 from tests.conftest import _ms, _pi
+from tests.helpers.pools import counted_groups, counted_pool
 
 
 class TestWorker:
@@ -220,7 +221,7 @@ class TestWorker:
     def test_shutdown_returns_only_after_the_running_task(self, mock_process):
         release = threading.Event()
         mock_process.side_effect = lambda **_kwargs: release.wait(timeout=5) and _ms("generated")
-        pool = WorkerPool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
+        pool = counted_pool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
         for n, worker in enumerate(pool.workers):
             worker.assign_task(_pi(f"k{n}", title=""), MagicMock(), MagicMock())
 
@@ -626,7 +627,7 @@ class TestWorkerPool:
             ("AMD", "/dev/dri/renderD128", {"name": "RX 6800 XT"}),
         ]
 
-        pool = WorkerPool(gpu_workers=4, cpu_workers=2, selected_gpus=selected_gpus)
+        pool = counted_pool(gpu_workers=4, cpu_workers=2, selected_gpus=selected_gpus)
 
         assert len(pool.workers) == 6
         # First 4 should be GPU workers
@@ -638,67 +639,34 @@ class TestWorkerPool:
         assert pool.workers[4].worker_type == "CPU"
         assert pool.workers[5].worker_type == "CPU"
 
-    def test_worker_pool_gpu_assignment(self):
-        """Test round-robin GPU assignment."""
+    def test_each_gpu_group_runs_on_its_own_gpu(self):
         selected_gpus = [
             ("NVIDIA", "cuda", {"name": "RTX 3080"}),
             ("AMD", "/dev/dri/renderD128", {"name": "RX 6800 XT"}),
         ]
 
-        pool = WorkerPool(gpu_workers=4, cpu_workers=0, selected_gpus=selected_gpus)
+        pool = counted_pool(gpu_workers=4, cpu_workers=0, selected_gpus=selected_gpus)
 
-        # Worker 0 and 2 should use GPU 0
-        assert pool.workers[0].gpu_index == 0
-        assert pool.workers[2].gpu_index == 0
-
-        # Worker 1 and 3 should use GPU 1
-        assert pool.workers[1].gpu_index == 1
-        assert pool.workers[3].gpu_index == 1
+        assert [(w.gpu_device, w.gpu_index) for w in pool.workers] == [
+            ("cuda", 0),
+            ("cuda", 0),
+            ("/dev/dri/renderD128", 1),
+            ("/dev/dri/renderD128", 1),
+        ]
 
     def test_worker_pool_has_busy_workers(self):
         """Test detection of busy workers."""
-        pool = WorkerPool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
+        pool = counted_pool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
 
         assert pool.has_busy_workers() is False
 
         pool.workers[0].is_busy = True
         assert pool.has_busy_workers() is True
 
-    def test_worker_pool_add_and_remove_workers(self):
-        """Test dynamic worker add/remove behavior."""
-        selected_gpus = [("NVIDIA", "cuda", {"name": "RTX 3080"})]
-        pool = WorkerPool(gpu_workers=1, cpu_workers=1, selected_gpus=selected_gpus)
-
-        added_cpu = pool.add_workers("CPU", 2)
-        assert added_cpu == 2
-        assert len(pool.workers) == 4
-
-        cpu_workers = [w for w in pool.workers if w.worker_type == "CPU"]
-        cpu_workers[0].is_busy = True
-        result = pool.remove_workers("CPU", 3)
-        assert result["removed"] == 2
-        assert result["scheduled"] == 1
-        assert result["unavailable"] == 0
-
-    def test_remove_workers_schedules_busy_and_retires_when_idle(self):
-        """Busy workers should be scheduled and retired after task completion."""
-        pool = WorkerPool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
-        cpu_workers = [w for w in pool.workers if w.worker_type == "CPU"]
-        cpu_workers[0].is_busy = True
-
-        result = pool.remove_workers("CPU", 2)
-        assert result == {"removed": 1, "scheduled": 1, "unavailable": 0}
-        assert len([w for w in pool.workers if w.worker_type == "CPU"]) == 1
-
-        cpu_workers[0].is_busy = False
-        retired = pool._apply_deferred_removals()
-        assert retired == 1
-        assert len([w for w in pool.workers if w.worker_type == "CPU"]) == 0
-
 
 class TestProgressLock:
     def test_a_progress_update_waits_for_the_progress_lock(self):
-        pool = WorkerPool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
+        pool = counted_pool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
         worker = pool.workers[0]
 
         def seen():
@@ -719,404 +687,134 @@ class TestProgressLock:
         assert seen() == (50, "2.0x")
 
 
-class TestReconcileGpuWorkers:
-    """Test that reconcile_gpu_workers defers busy worker removal."""
-
-    def test_reconcile_removes_idle_workers_immediately(self):
-        """Idle excess workers are removed from the pool at once."""
-        selected_gpus = [("NVIDIA", "/dev/dri/renderD128", {"name": "GPU0", "workers": 3})]
-        pool = WorkerPool(gpu_workers=3, cpu_workers=0, selected_gpus=selected_gpus)
-        assert len(pool.workers) == 3
-
-        new_gpus = [("NVIDIA", "/dev/dri/renderD128", {"name": "GPU0", "workers": 1})]
-        result = pool.reconcile_gpu_workers(new_gpus)
-
-        assert result["removed"] == 2
-        assert result["deferred"] == 0
-        assert len(pool.workers) == 1
-
-    def test_reconcile_defers_busy_workers(self):
-        """Busy workers stay in the pool with _pending_removal set."""
-        selected_gpus = [("NVIDIA", "/dev/dri/renderD128", {"name": "GPU0", "workers": 3})]
-        pool = WorkerPool(gpu_workers=3, cpu_workers=0, selected_gpus=selected_gpus)
-        for w in pool.workers:
-            w.is_busy = True
-
-        new_gpus = [("NVIDIA", "/dev/dri/renderD128", {"name": "GPU0", "workers": 1})]
-        result = pool.reconcile_gpu_workers(new_gpus)
-
-        assert result["removed"] == 0
-        assert result["deferred"] == 2
-        assert len(pool.workers) == 3
-
-        deferred = [w for w in pool.workers if w._pending_removal]
-        assert len(deferred) == 2
-
-    def test_reconcile_mixed_idle_and_busy(self):
-        """Idle workers removed first; only remaining busy workers deferred."""
-        selected_gpus = [("NVIDIA", "/dev/dri/renderD128", {"name": "GPU0", "workers": 4})]
-        pool = WorkerPool(gpu_workers=4, cpu_workers=0, selected_gpus=selected_gpus)
-        pool.workers[0].is_busy = True
-        pool.workers[1].is_busy = True
-
-        new_gpus = [("NVIDIA", "/dev/dri/renderD128", {"name": "GPU0", "workers": 1})]
-        result = pool.reconcile_gpu_workers(new_gpus)
-
-        assert result["removed"] == 2
-        assert result["deferred"] == 1
-        assert len(pool.workers) == 2
-        kept = [w for w in pool.workers if not w._pending_removal]
-        assert len(kept) == 1
-
-    def test_pending_removal_prevents_task_assignment(self):
-        """Workers flagged for removal are not considered available."""
-        selected_gpus = [("NVIDIA", "/dev/dri/renderD128", {"name": "GPU0", "workers": 3})]
-        pool = WorkerPool(gpu_workers=3, cpu_workers=0, selected_gpus=selected_gpus)
-        for w in pool.workers:
-            w.is_busy = True
-
-        new_gpus = [("NVIDIA", "/dev/dri/renderD128", {"name": "GPU0", "workers": 1})]
-        pool.reconcile_gpu_workers(new_gpus)
-
-        deferred = [w for w in pool.workers if w._pending_removal]
-        assert len(deferred) == 2
-        for w in deferred:
-            assert not w.is_available()
-
-        # After finishing, still not available (pending removal flag blocks it)
-        for w in deferred:
-            w.is_busy = False
-            assert not w.is_available()
-
-    def test_deferred_worker_retired_after_completion(self):
-        """Deferred workers are retired by _retire_idle_worker_if_scheduled."""
-        selected_gpus = [("NVIDIA", "/dev/dri/renderD128", {"name": "GPU0", "workers": 2})]
-        pool = WorkerPool(gpu_workers=2, cpu_workers=0, selected_gpus=selected_gpus)
-        for w in pool.workers:
-            w.is_busy = True
-
-        new_gpus = [("NVIDIA", "/dev/dri/renderD128", {"name": "GPU0", "workers": 1})]
-        pool.reconcile_gpu_workers(new_gpus)
-        assert len(pool.workers) == 2
-
-        deferred_worker = [w for w in pool.workers if w._pending_removal][0]
-        deferred_worker.is_busy = False
-
-        retired = pool._retire_idle_worker_if_scheduled(deferred_worker)
-        assert retired is True
-        assert len(pool.workers) == 1
-        assert deferred_worker not in pool.workers
-
-    def test_deferred_workers_cleaned_by_apply_deferred_removals(self):
-        """_apply_deferred_removals sweeps all idle deferred workers."""
-        selected_gpus = [("NVIDIA", "/dev/dri/renderD128", {"name": "GPU0", "workers": 3})]
-        pool = WorkerPool(gpu_workers=3, cpu_workers=0, selected_gpus=selected_gpus)
-        for w in pool.workers:
-            w.is_busy = True
-
-        new_gpus = [("NVIDIA", "/dev/dri/renderD128", {"name": "GPU0", "workers": 1})]
-        pool.reconcile_gpu_workers(new_gpus)
-
-        for w in pool.workers:
-            if w._pending_removal:
-                w.is_busy = False
-
-        retired = pool._apply_deferred_removals()
-        assert retired == 2
-        assert len(pool.workers) == 1
-
-    def test_reconcile_disabled_device_defers_busy(self):
-        """Disabling an entire device defers busy workers instead of dropping them."""
-        selected_gpus = [("NVIDIA", "/dev/dri/renderD128", {"name": "GPU0", "workers": 2})]
-        pool = WorkerPool(gpu_workers=2, cpu_workers=0, selected_gpus=selected_gpus)
-        pool.workers[0].is_busy = True
-
-        result = pool.reconcile_gpu_workers([])
-
-        assert result["removed"] == 1
-        assert result["deferred"] == 1
-        assert len(pool.workers) == 1
-        assert pool.workers[0]._pending_removal is True
+class TestResizeGpuWorkers:
+    """A saved GPU count reaches the running pool: idle workers go at once, busy ones after their file."""
 
     DEVICE = "/dev/dri/renderD128"
 
-    def _busy_gpu_pool(self, workers: int) -> "WorkerPool":
-        pool = WorkerPool(
-            gpu_workers=workers, cpu_workers=0, selected_gpus=[("NVIDIA", self.DEVICE, {"name": "GPU0", "workers": 1})]
-        )
+    def _gpus(self, **info) -> list:
+        return [("NVIDIA", self.DEVICE, {"name": "GPU0", **info})]
+
+    def _resize(self, pool, gpu_workers: int, **info) -> dict:
+        gpus = self._gpus(**info)
+        return pool.reconcile_groups(counted_groups(gpu_workers, 0, gpus), gpus)
+
+    def _busy_pool(self, workers: int) -> WorkerPool:
+        pool = counted_pool(gpu_workers=workers, selected_gpus=self._gpus())
         for w in pool.workers:
             w.is_busy = True
         return pool
 
-    def _gpus(self, workers: int) -> list:
-        return [("NVIDIA", self.DEVICE, {"name": "GPU0", "workers": workers})]
+    def test_idle_excess_workers_are_removed_at_once(self):
+        pool = counted_pool(gpu_workers=3, selected_gpus=self._gpus())
+
+        result = self._resize(pool, 1)
+
+        assert result == {"added": 0, "removed": 2, "retiring": 0}
+        assert len(pool.workers) == 1
+
+    def test_idle_workers_go_first_and_only_the_rest_of_the_excess_waits(self):
+        pool = counted_pool(gpu_workers=4, selected_gpus=self._gpus())
+        pool.workers[0].is_busy = True
+        pool.workers[1].is_busy = True
+
+        result = self._resize(pool, 1)
+
+        assert result == {"added": 0, "removed": 2, "retiring": 1}
+        assert len(pool.workers) == 2
+        assert all(w.is_busy for w in pool.workers)
+
+    def test_a_retiring_worker_takes_no_more_files_and_goes_once_idle(self):
+        pool = self._busy_pool(3)
+        self._resize(pool, 1)
+        retiring = [w for w in pool.workers if w._pending_removal]
+        assert len(retiring) == 2
+        for w in retiring:
+            w.is_busy = False
+            assert not w.is_available()
+
+        assert pool._retire_idle_worker_if_scheduled(retiring[0]) is True
+        assert pool._apply_deferred_removals() == 1
+        assert len(pool.workers) == 1
+
+    def test_switching_the_gpu_off_lets_the_busy_worker_finish(self):
+        pool = counted_pool(gpu_workers=2, selected_gpus=self._gpus())
+        pool.workers[0].is_busy = True
+
+        result = pool.reconcile_groups([], [])
+
+        assert result == {"added": 0, "removed": 1, "retiring": 1}
+        assert [w._pending_removal for w in pool.workers] == [True]
+
+    @pytest.mark.parametrize(("saved", "added"), [(3, 0), (4, 1)], ids=["same-as-busy", "more-than-busy"])
+    def test_raising_the_count_again_keeps_the_busy_workers_and_adds_the_rest(self, saved, added):
+        pool = self._busy_pool(3)
+        busy = list(pool.workers)
+        self._resize(pool, 1)
+
+        result = self._resize(pool, saved)
+
+        assert result == {"added": added, "removed": 0, "retiring": 0}
+        assert pool.workers[:3] == busy
+        assert len(pool.workers) == saved
+
+    def test_saving_the_same_count_again_changes_nothing(self):
+        pool = self._busy_pool(3)
+        self._resize(pool, 1)
+        flagged = [w for w in pool.workers if w._pending_removal]
+
+        assert self._resize(pool, 1) == {"added": 0, "removed": 0, "retiring": 2}
+        assert [w for w in pool.workers if w._pending_removal] == flagged
 
     def test_a_gpus_saved_ffmpeg_threads_reach_its_live_workers_and_new_ones(self):
         # Each GPU worker runs markers' ffmpeg with its own GPU's ffmpeg_threads: a value saved later applies to the
         # workers already running on that GPU and to the ones a raised count adds, not only after a restart.
-        pool = WorkerPool(gpu_workers=1, cpu_workers=0,
-                          selected_gpus=[("NVIDIA", self.DEVICE, {"name": "GPU0", "workers": 1, "ffmpeg_threads": 2})])  # fmt: skip
+        pool = counted_pool(gpu_workers=1, selected_gpus=self._gpus(ffmpeg_threads=2))
         assert [w.ffmpeg_threads for w in pool.workers] == [2]
         pool.workers[0].is_busy = True
-        pool.reconcile_gpu_workers([("NVIDIA", self.DEVICE, {"name": "GPU0", "workers": 3, "ffmpeg_threads": 5})])
+        self._resize(pool, 3, ffmpeg_threads=5)
         assert [w.ffmpeg_threads for w in pool.workers] == [5, 5, 5]
-        pool.reconcile_gpu_workers([("NVIDIA", self.DEVICE, {"name": "GPU0", "workers": 3, "ffmpeg_threads": 1})])
-        assert [w.ffmpeg_threads for w in pool.workers] == [1, 1, 1]
-        # An entry without the key (not one the settings build) leaves the workers' value as it was.
-        pool.reconcile_gpu_workers([("NVIDIA", self.DEVICE, {"name": "GPU0", "workers": 3})])
+        self._resize(pool, 3, ffmpeg_threads=1)
         assert [w.ffmpeg_threads for w in pool.workers] == [1, 1, 1]
 
-    def test_reconcile_raise_after_pending_shrink_cancels_removals_instead_of_adding(self):
-        pool = self._busy_gpu_pool(3)
-        busy = list(pool.workers)
-        pool.reconcile_gpu_workers(self._gpus(1))
-
-        result = pool.reconcile_gpu_workers(self._gpus(3))
-
-        assert result == {"added": 0, "removed": 0, "deferred": 0}
-        assert pool.workers == busy
-        assert not any(w._pending_removal for w in pool.workers)
-
-    def test_reconcile_raise_past_pending_cancels_then_adds_the_rest(self):
-        pool = self._busy_gpu_pool(3)
-        busy = list(pool.workers)
-        pool.reconcile_gpu_workers(self._gpus(1))
-
-        result = pool.reconcile_gpu_workers(self._gpus(4))
-
-        assert result == {"added": 1, "removed": 0, "deferred": 0}
-        assert pool.workers[:3] == busy
-        assert len(pool.workers) == 4
-        assert not any(w._pending_removal for w in pool.workers)
-
-    def test_reconcile_same_count_again_keeps_the_same_pending_removals(self):
-        pool = self._busy_gpu_pool(3)
-        pool.reconcile_gpu_workers(self._gpus(1))
-        flagged = [w for w in pool.workers if w._pending_removal]
-
-        result = pool.reconcile_gpu_workers(self._gpus(1))
-
-        assert result == {"added": 0, "removed": 0, "deferred": 0}
-        assert [w for w in pool.workers if w._pending_removal] == flagged
-        assert len(flagged) == 2
-
-    def test_reconcile_lower_again_counts_pending_removals(self):
-        pool = self._busy_gpu_pool(3)
-        pool.reconcile_gpu_workers(self._gpus(2))
-
-        result = pool.reconcile_gpu_workers(self._gpus(1))
-
-        assert result == {"added": 0, "removed": 0, "deferred": 1}
-        assert sum(w._pending_removal for w in pool.workers) == 2
-        assert len(pool.workers) == 3
-
-    @pytest.mark.parametrize(
-        ("reenabled_count", "added", "still_retiring"),
-        [(1, 0, 1), (2, 0, 0), (3, 1, 0)],
-        ids=["fewer-than-busy", "same-as-busy", "more-than-busy"],
-    )
-    def test_reconcile_reenable_while_busy_keeps_the_busy_workers(self, reenabled_count, added, still_retiring):
-        # Turning the GPU off flags both busy workers; turning it back on before they finish must keep them. Before
-        # the flagged workers counted as gone, re-enabling saw 2 workers, changed nothing, and the sweep left 0.
-        pool = self._busy_gpu_pool(2)
-        busy = list(pool.workers)
-        pool.reconcile_gpu_workers([])
-
-        result = pool.reconcile_gpu_workers(self._gpus(reenabled_count))
-        flagged = sum(w._pending_removal for w in pool.workers)
-        for w in busy:
-            w.is_busy = False
-        retired = pool._apply_deferred_removals()
-
-        assert result == {"added": added, "removed": 0, "deferred": 0}
-        assert flagged == still_retiring
-        assert retired == still_retiring
-        kept = min(reenabled_count, len(busy))
-        assert pool.workers[:kept] == busy[:kept]
-        assert len(pool.workers) == reenabled_count
-        assert all(w.gpu_device == self.DEVICE for w in pool.workers)
-        assert not any(w._pending_removal for w in pool.workers)
-
-    @pytest.mark.parametrize(
-        ("saved_count", "result", "retired"),
-        [
-            (2, {"added": 0, "removed": 0, "deferred": 1}, 1),
-            (3, {"added": 0, "removed": 0, "deferred": 0}, 0),
-            (4, {"added": 1, "removed": 0, "deferred": 0}, 0),
-        ],
-        ids=["saved-lower", "saved-same", "saved-higher"],
-    )
-    def test_reconcile_cancels_busy_gpu_removals_from_the_workers_api(self, saved_count, result, retired):
-        # The workers API removes a busy GPU worker through the type-level counter. The next reconcile must bring the
-        # GPU to its saved count; before, the counter outlived it and retired one more worker afterwards.
-        pool = self._busy_gpu_pool(3)
-        busy = list(pool.workers)
-        assert pool.remove_workers("GPU", 1) == {"removed": 0, "scheduled": 1, "unavailable": 0}
-
-        assert pool.reconcile_gpu_workers(self._gpus(saved_count)) == result
-        for w in busy:
-            w.is_busy = False
-
-        assert pool._apply_deferred_removals() == retired
-        assert pool._pending_removals["GPU"] == 0
-        assert len(pool.workers) == saved_count
-        assert all(w.gpu_device == self.DEVICE for w in pool.workers)
-
-    def test_reconcile_leaves_cpu_pending_removals_alone(self):
-        pool = WorkerPool(gpu_workers=1, cpu_workers=2, selected_gpus=self._gpus(1))
-        pool._pending_removals["CPU"] = 1
-
-        pool.reconcile_gpu_workers(self._gpus(1))
-
-        assert pool._pending_removals["CPU"] == 1
-        assert len([w for w in pool.workers if w.worker_type == "CPU"]) == 2
-
-    def test_reconcile_added_gpu_workers_wired_to_done_event(self):
-        """Workers the reconcile adds must wake the dispatch loop when they finish, like start-up workers."""
-        selected_gpus = [("NVIDIA", "/dev/dri/renderD128", {"name": "GPU0", "workers": 1})]
-        pool = WorkerPool(gpu_workers=1, cpu_workers=0, selected_gpus=selected_gpus)
+    def test_added_workers_wake_the_dispatch_loop_when_they_finish(self):
+        pool = counted_pool(gpu_workers=1, selected_gpus=self._gpus())
         pool._worker_done_event = threading.Event()
-        pool.workers[0]._done_event = pool._worker_done_event
 
-        new_gpus = [("NVIDIA", "/dev/dri/renderD128", {"name": "GPU0", "workers": 3})]
-        result = pool.reconcile_gpu_workers(new_gpus)
+        result = self._resize(pool, 3)
 
         assert result["added"] == 2
-        gpu_workers = [w for w in pool.workers if w.worker_type == "GPU"]
-        assert len(gpu_workers) == 3
-        assert all(w._done_event is pool._worker_done_event for w in gpu_workers)
+        assert [w._done_event for w in pool.workers[1:]] == [pool._worker_done_event] * 2
 
 
-class TestReconcileCpuWorkers:
-    """reconcile_cpu_workers brings the live CPU worker count to the saved setting."""
+class TestResizeCpuWorkers:
+    """A saved CPU count reaches the running pool."""
 
-    GPU = [("NVIDIA", "/dev/dri/renderD128", {"name": "GPU0", "workers": 1})]
+    def _resize(self, pool, cpu_workers: int) -> dict:
+        return pool.reconcile_groups(counted_groups(0, cpu_workers), [])
 
-    @staticmethod
-    def _cpu(pool):
-        return [w for w in pool.workers if w.worker_type == "CPU"]
+    def test_raising_adds_workers(self):
+        pool = counted_pool(cpu_workers=1)
 
-    def test_reconcile_adds_cpu_workers_when_count_raised(self):
-        pool = WorkerPool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
-        pool._worker_done_event = threading.Event()
+        assert self._resize(pool, 3) == {"added": 2, "removed": 0, "retiring": 0}
+        assert [w.worker_type for w in pool.workers] == ["CPU"] * 3
 
-        result = pool.reconcile_cpu_workers(3)
+    def test_idle_workers_go_before_busy_ones_wait(self):
+        pool = counted_pool(cpu_workers=3)
+        pool.workers[0].is_busy = True
 
-        assert result == {"added": 2, "removed": 0, "deferred": 0, "retiring": 0}
-        cpu = self._cpu(pool)
-        assert len(cpu) == 3
-        # New workers must wake the dispatch loop when they finish, like the ones built at start-up.
-        assert all(w._done_event is pool._worker_done_event for w in cpu[1:])
+        assert self._resize(pool, 0) == {"added": 0, "removed": 2, "retiring": 1}
+        pool.workers[0].is_busy = False
+        assert pool._apply_deferred_removals() == 1
+        assert pool.workers == []
 
-    def test_reconcile_removes_idle_cpu_workers_immediately(self):
-        pool = WorkerPool(gpu_workers=0, cpu_workers=4, selected_gpus=[])
-
-        result = pool.reconcile_cpu_workers(1)
-
-        assert result == {"added": 0, "removed": 3, "deferred": 0, "retiring": 0}
-        assert len(self._cpu(pool)) == 1
-        assert pool._pending_removals["CPU"] == 0
-
-    def test_reconcile_defers_busy_cpu_workers_until_task_done(self):
-        pool = WorkerPool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
-        first, second = self._cpu(pool)
-        first.is_busy = True
-        second.is_busy = True
-
-        result = pool.reconcile_cpu_workers(1)
-
-        assert result == {"added": 0, "removed": 0, "deferred": 1, "retiring": 1}
-        assert self._cpu(pool) == [first, second]
-        assert pool._pending_removals["CPU"] == 1
-
-        second.is_busy = False
-        assert pool._retire_idle_worker_if_scheduled(second) is True
-        assert self._cpu(pool) == [first]
-        first.is_busy = False
-        assert pool._retire_idle_worker_if_scheduled(first) is False
-
-    def test_reconcile_removes_idle_before_deferring_busy(self):
-        pool = WorkerPool(gpu_workers=0, cpu_workers=3, selected_gpus=[])
-        busy = self._cpu(pool)[1]
-        busy.is_busy = True
-
-        result = pool.reconcile_cpu_workers(1)
-
-        assert result == {"added": 0, "removed": 2, "deferred": 0, "retiring": 0}
-        assert self._cpu(pool) == [busy]
-        assert pool._pending_removals["CPU"] == 0
-
-    def test_reconcile_raise_cancels_pending_removal_before_adding(self):
-        pool = WorkerPool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
-        busy = self._cpu(pool)
-        for w in busy:
+    def test_raising_again_takes_back_a_busy_workers_removal(self):
+        pool = counted_pool(cpu_workers=2)
+        for w in pool.workers:
             w.is_busy = True
-        pool.reconcile_cpu_workers(1)
+        self._resize(pool, 1)
 
-        result = pool.reconcile_cpu_workers(3)
-
-        # One cancelled removal restores the second worker; only one new worker is needed for three.
-        assert result == {"added": 1, "removed": 0, "deferred": 0, "retiring": 0}
-        assert pool._pending_removals["CPU"] == 0
-        cpu = self._cpu(pool)
-        assert len(cpu) == 3
-        assert cpu[:2] == busy
-
-    def test_reconcile_same_count_again_keeps_one_pending_removal(self):
-        pool = WorkerPool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
-        busy = self._cpu(pool)
-        for w in busy:
-            w.is_busy = True
-        pool.reconcile_cpu_workers(1)
-
-        result = pool.reconcile_cpu_workers(1)
-
-        assert result == {"added": 0, "removed": 0, "deferred": 0, "retiring": 1}
-        assert self._cpu(pool) == busy
-        assert pool._pending_removals["CPU"] == 1
-
-    def test_reconcile_lower_again_counts_pending_removals(self):
-        pool = WorkerPool(gpu_workers=0, cpu_workers=3, selected_gpus=[])
-        busy = self._cpu(pool)
-        for w in busy:
-            w.is_busy = True
-        pool.reconcile_cpu_workers(2)
-
-        result = pool.reconcile_cpu_workers(1)
-
-        assert result == {"added": 0, "removed": 0, "deferred": 1, "retiring": 2}
-        assert self._cpu(pool) == busy
-        assert pool._pending_removals["CPU"] == 2
-
-    def test_reconcile_unchanged_count_is_noop(self):
-        pool = WorkerPool(gpu_workers=0, cpu_workers=3, selected_gpus=[])
-        before = self._cpu(pool)
-        before[0].is_busy = True
-
-        result = pool.reconcile_cpu_workers(3)
-
-        assert result == {"added": 0, "removed": 0, "deferred": 0, "retiring": 0}
-        assert self._cpu(pool) == before
-        assert pool._pending_removals["CPU"] == 0
-
-    def test_reconcile_to_zero_removes_all_cpu_workers(self):
-        pool = WorkerPool(gpu_workers=1, cpu_workers=2, selected_gpus=self.GPU)
-        gpu_before = [w for w in pool.workers if w.worker_type == "GPU"]
-
-        result = pool.reconcile_cpu_workers(0)
-
-        assert result == {"added": 0, "removed": 2, "deferred": 0, "retiring": 0}
-        assert self._cpu(pool) == []
-        assert [w for w in pool.workers if w.worker_type == "GPU"] == gpu_before
-
-    def test_reconcile_leaves_gpu_pending_removals_alone(self):
-        pool = WorkerPool(gpu_workers=2, cpu_workers=1, selected_gpus=self.GPU)
-        pool._pending_removals["GPU"] = 1
-
-        pool.reconcile_cpu_workers(2)
-
-        assert pool._pending_removals["GPU"] == 1
-        assert len([w for w in pool.workers if w.worker_type == "GPU"]) == 2
+        assert self._resize(pool, 3) == {"added": 1, "removed": 0, "retiring": 0}
 
 
 class TestWorkerCancellation:
@@ -1326,7 +1024,6 @@ class TestBuildSelectedGpus:
         gpu_type, device, info = result[0]
         assert gpu_type == "NVIDIA"
         assert device == "cuda:0"
-        assert info["workers"] == 3
         assert info["ffmpeg_threads"] == 4
 
     def test_disabled_gpu_is_skipped(self):
@@ -1436,10 +1133,10 @@ class TestCustomKindPhaseResetsTheRow:
         from loguru import logger
 
         from media_preview_generator.job_kinds import ItemOutcome
-        from media_preview_generator.jobs.worker import Worker, WorkerPool
+        from media_preview_generator.jobs.worker import Worker
         from media_preview_generator.processing.types import ProcessableItem
 
-        pool = WorkerPool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
+        pool = counted_pool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
         worker = Worker(0, "CPU")
 
         def progress(percent, done, total, speed, remaining):

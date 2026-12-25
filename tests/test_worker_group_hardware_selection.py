@@ -33,9 +33,8 @@ class TestBuildSelectedGpus:
         selected = build_selected_gpus(fake_settings(groups), detected=DETECTED)
 
         assert [device for _, device, _ in selected] == ["cuda:0"]
-        assert selected[0][2]["workers"] == 2
 
-    def test_workers_for_one_device_are_summed_across_groups(self):
+    def test_a_device_in_several_groups_is_listed_once(self):
         groups = [
             group("a", member("m1", "gpu", "cuda:0", 2, ["previews"])),
             group(
@@ -45,11 +44,9 @@ class TestBuildSelectedGpus:
             ),
         ]
 
-        selected = {
-            device: info["workers"] for _, device, info in build_selected_gpus(fake_settings(groups), detected=DETECTED)
-        }
+        selected = [device for _, device, _ in build_selected_gpus(fake_settings(groups), detected=DETECTED)]
 
-        assert selected == {"cuda:0": 5, "cuda:1": 1}
+        assert selected == ["cuda:0", "cuda:1"]
 
     def test_failed_gpu_is_excluded(self):
         groups = [group("a", member("m1", "gpu", "cuda:0", 2, ["previews"]))]

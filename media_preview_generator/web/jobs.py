@@ -72,12 +72,10 @@ JOB_PAUSE_REASONS = "pause_reasons"
 
 
 def job_pause_reasons(job: "Job") -> set[str]:
-    """Read explicit owners, falling back to a legacy paused job's recorded owner."""
+    """Who holds the job paused: its ``pause_reasons``."""
     raw = (job.config or {}).get(JOB_PAUSE_REASONS)
     if isinstance(raw, list):
         return {reason for reason in raw if isinstance(reason, str) and reason in {"manual", "schedule"}}
-    if job.paused:
-        return {"schedule" if (job.config or {}).get(PAUSED_BY_SCHEDULE) else "manual"}
     return set()
 
 
@@ -353,38 +351,20 @@ def is_user_visible_job(job: "Job") -> bool:
     ``routes/api_jobs.get_jobs`` and ``JobManager.get_stats`` both import it.
     """
     cfg = job.config or {}
-    if cfg.get("is_retry_attempt"):
-        return False
     if cfg.get("is_retry") and not cfg.get("is_retry_chain"):
         return False
     return True
 
 
 def _retry_parent_id_of(job: "Job") -> str | None:
-    """Chain head ID a retry child points at, or None for non-retry rows (either flag family)."""
+    """Chain head ID a retry child points at, or None for non-retry rows."""
     cfg = job.config or {}
-    if cfg.get("is_retry"):
-        return cfg.get("parent_job_id")
-    if cfg.get("is_retry_attempt"):
-        return cfg.get("parent_chain_id")
-    return None
+    return cfg.get("parent_job_id") if cfg.get("is_retry") else None
 
 
 def _retry_child_ids_of(parent_id: str, jobs: "dict[str, Job]") -> list[str]:
-    """IDs of every retry child belonging to ``parent_id``.
-
-    Walks both flag families, so rows an older version saved cascade too: retries carry ``is_retry=True`` +
-    ``parent_job_id``, older ones ``is_retry_attempt=True`` + ``parent_chain_id``. Caller must hold the
-    JobManager lock.
-    """
-    out: list[str] = []
-    for jid, j in jobs.items():
-        cfg = j.config or {}
-        if cfg.get("is_retry") and cfg.get("parent_job_id") == parent_id:
-            out.append(jid)
-        elif cfg.get("is_retry_attempt") and cfg.get("parent_chain_id") == parent_id:
-            out.append(jid)
-    return out
+    """IDs of every retry child belonging to ``parent_id``. Caller must hold the JobManager lock."""
+    return [jid for jid, j in jobs.items() if _retry_parent_id_of(j) == parent_id]
 
 
 @dataclass
@@ -989,7 +969,6 @@ class JobManager:
         self._unreadable_job_ids = set(self._storage.unreadable_ids)
 
         needs_resave: list[Job] = []
-        retry_interrupted_count = 0
         boot_time = _now()
         for job in stored_jobs:
             self._note_saved_activity(job)
@@ -1028,22 +1007,6 @@ class JobManager:
                 self._jobs[job.id] = job
                 continue
 
-            # Per-attempt rows (is_retry_attempt) that were RUNNING when
-            # the process died ARE dead work — a fresh attempt Job will
-            # be created when the chain's next firing executes, so this
-            # one's log/state should reflect that it was interrupted.
-            # Keep them visible in the modal Attempts dropdown for
-            # history but mark FAILED.
-            if job.config.get("is_retry_attempt") and job.status in (JobStatus.PENDING, JobStatus.RUNNING):
-                job.status = JobStatus.FAILED
-                job.error = (
-                    "Attempt interrupted by container restart: a fresh attempt will run from the chain's next firing."
-                )
-                job.completed_at = datetime.now(UTC).isoformat()
-                needs_resave.append(job)
-                retry_interrupted_count += 1
-                self._jobs[job.id] = job
-                continue
             # Mark any "running" jobs as failed on startup (interrupted by
             # restart/crash).
             if job.status == JobStatus.RUNNING:
@@ -1062,12 +1025,6 @@ class JobManager:
                 self._interrupted_jobs.append(job)
             self._jobs[job.id] = job
 
-        if retry_interrupted_count:
-            logger.info(
-                "Marked {} interrupted per-attempt Job(s) as failed (their worker thread "
-                "didn't survive restart; history kept for the modal Attempts dropdown).",
-                retry_interrupted_count,
-            )
         if self._interrupted_retry_chains:
             logger.info(
                 "Found {} retry-chain Job(s) interrupted by restart: keeping PENDING; "
@@ -2773,8 +2730,7 @@ class JobManager:
     def delete_job(self, job_id: str) -> bool:
         """Delete a job and any retry children that point at it.
 
-        Retry children (``is_retry`` + ``parent_job_id``, or legacy
-        ``is_retry_attempt`` + ``parent_chain_id``) are hidden from the queue
+        Retry children (``is_retry`` + ``parent_job_id``) are hidden from the queue
         UI but still counted by ``get_stats``. Without this cascade, deleting
         a chain head from the queue leaves orphan children that keep the
         Failed KPI inflated — see discussion #239.

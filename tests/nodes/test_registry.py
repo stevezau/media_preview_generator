@@ -28,6 +28,7 @@ from media_preview_generator.nodes.client import (
 from media_preview_generator.nodes.protocol import ROLE_PLEX_DB, ROLE_WORKER
 from media_preview_generator.web.app import _start_node_registry as real_start_node_registry
 from media_preview_generator.web.notifications import NODE_CARD_KINDS
+from tests.helpers.pools import join
 from tests.helpers.waiting import wait_for
 from tests.nodes.registry_harness import (
     APP_VERSION,
@@ -981,10 +982,10 @@ class TestGpuLost:
 
         self._gpu_detection_broken(h)
         reg.set_registry(h.registry)
-        pool = WorkerPool(cpu_workers=0, gpu_workers=0, selected_gpus=[])
+        pool = WorkerPool(selected_gpus=[])
         worker = Worker(0, "CPU", node_id="n1", node_name="nuc")
         worker._done_event = pool._worker_done_event
-        pool.workers.append(worker)
+        join(pool, worker)
         pool.mark_node_suspect("n1")
         self._drop(h)
         assert pool._find_available_worker(kind="intro_credits") is None

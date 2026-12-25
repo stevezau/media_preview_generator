@@ -17,6 +17,8 @@ from media_preview_generator.loudness import job
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web.app import socketio
 from media_preview_generator.web.jobs import JobStatus
+from media_preview_generator.web.settings_manager import get_settings_manager
+from tests.helpers.pools import counted_groups
 
 from ._helpers import serve_flask, sign_in
 
@@ -74,7 +76,9 @@ def test_real_worker_paths_drive_live_inspector(
     monkeypatch.setattr(api_inspector, "MEDIA_ROOT", str(env.media))
     monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(env.media))
     env.manager.set_socketio(socketio)
-    env.dispatcher.worker_pool.add_workers("CPU", 1)
+    two_cpus = counted_groups(cpu_workers=2)
+    get_settings_manager().set("worker_groups", two_cpus)
+    env.dispatcher.worker_pool.reconcile_groups(two_cpus, [])
     release = threading.Event()
     both_started = threading.Event()
     lock = threading.Lock()

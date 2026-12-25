@@ -1301,7 +1301,7 @@ def _queue_audio_follow_up(
         if preview is None or preview.kind != JOB_KIND_PREVIEWS:
             return []
         cfg = preview.config or {}
-        if cfg.get("is_retry") or cfg.get("is_retry_attempt") or cfg.get("retry_attempt"):
+        if cfg.get("is_retry") or cfg.get("retry_attempt"):
             return []
         ticked = cfg.get("follow_up_kinds")
         if ticked is not None and kind not in ticked:

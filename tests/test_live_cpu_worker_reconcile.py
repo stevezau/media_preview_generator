@@ -14,12 +14,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.jobs import group_runtime
 from media_preview_generator.jobs.dispatcher import get_dispatcher
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.web.settings_manager import (
     SettingsManager,
     get_settings_manager,
 )
+from tests.helpers.pools import counted_pool
 
 TOKEN = "test-token-12345678"
 GPU_DEVICE = "cuda:0"
@@ -105,7 +107,7 @@ def _live_pool(app, *, cpu: int, gpu: int = 0) -> WorkerPool:
         get_settings_manager().update(
             {"worker_groups": _groups(cpu, gpu), "gpu_config": _gpu_config(gpu) if gpu else []}
         )
-    pool = WorkerPool(gpu_workers=0, cpu_workers=0, selected_gpus=selected)
+    pool = WorkerPool(selected_gpus=selected)
     pool.reconcile_groups(_groups(cpu, gpu), selected)
     if gpu:
         from media_preview_generator.web.routes import _helpers
@@ -382,7 +384,7 @@ class TestJobStartReconcilesCpuWorkers:
         assert get_dispatcher() is None
         callback = self._capture_pool_callback(app, tmp_path, cpu_threads=2)
 
-        pool = WorkerPool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
+        pool = counted_pool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
         callback(pool)
 
         assert len(_cpu_workers(pool)) == 4
@@ -390,17 +392,17 @@ class TestJobStartReconcilesCpuWorkers:
     def test_save_landing_during_job_start_leaves_pool_at_saved_count(self, app, tmp_path):
         _save(app, {"cpu_threads": 2})
         callback = self._capture_pool_callback(app, tmp_path, cpu_threads=2)
-        pool = WorkerPool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
+        pool = counted_pool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
         job_start_read = threading.Event()
         save_done = threading.Event()
         job_start: dict = {}
-        real_get = SettingsManager.get
+        real_read = group_runtime.current_group_policy
 
-        def get_then_let_the_save_run(self, key, default=None):
+        def read_then_let_the_save_run(config=None):
             # Job start reads the saved 2, then waits while a save stores and applies 5. Without the lock job start
             # then applies its stale 2. With it, the save can't store 5 until job start has finished applying 2.
-            value = real_get(self, key, default)
-            if key == "worker_groups" and threading.get_ident() == job_start.get("thread"):
+            value = real_read(config)
+            if threading.get_ident() == job_start.get("thread"):
                 job_start_read.set()
                 save_done.wait(timeout=0.3)
             return value
@@ -409,7 +411,7 @@ class TestJobStartReconcilesCpuWorkers:
             job_start["thread"] = threading.get_ident()
             callback(pool)
 
-        with patch.object(SettingsManager, "get", get_then_let_the_save_run):
+        with patch.object(group_runtime, "current_group_policy", read_then_let_the_save_run):
             starter = threading.Thread(target=start_job)
             starter.start()
             assert job_start_read.wait(timeout=5)
@@ -425,7 +427,7 @@ class TestJobStartReconcilesCpuWorkers:
         with _fake_detected_gpu():
             _save(app, {"gpu_config": _gpu_config(1)})
             callback = self._capture_pool_callback(app, tmp_path, cpu_threads=1)
-            pool = WorkerPool(gpu_workers=1, cpu_workers=0, selected_gpus=[("nvidia", GPU_DEVICE, dict(GPU_INFO))])
+            pool = counted_pool(gpu_workers=1, cpu_workers=0, selected_gpus=[("nvidia", GPU_DEVICE, dict(GPU_INFO))])
             job_start_read = threading.Event()
             save_done = threading.Event()
             job_start: dict = {}
@@ -725,18 +727,14 @@ class TestConcurrentSettingsSaves:
         first_read_its_count = threading.Event()
         second_save_done = threading.Event()
         first_save: dict = {}
-        real_get = SettingsManager.get
+        real_read = group_runtime.current_group_policy
 
-        def get_then_let_the_second_save_run(self, key, default=None):
+        def read_then_let_the_second_save_run(config=None):
             # The first save's hook reads its own count (3), then waits while the second save stores and applies 4.
             # Without the lock the first hook then applies its stale 3. With it, the second save can't store 4
             # until the first hook has finished applying 3.
-            value = real_get(self, key, default)
-            if (
-                key == "worker_groups"
-                and _group_count(value) == 3
-                and threading.get_ident() == first_save.get("thread")
-            ):
+            value = real_read(config)
+            if _group_count(value[0]) == 3 and threading.get_ident() == first_save.get("thread"):
                 first_read_its_count.set()
                 second_save_done.wait(timeout=0.3)
             return value
@@ -745,7 +743,7 @@ class TestConcurrentSettingsSaves:
             first_save["thread"] = threading.get_ident()
             first_save["status"] = _save(app, {"cpu_threads": 3}).status_code
 
-        with patch.object(SettingsManager, "get", get_then_let_the_second_save_run):
+        with patch.object(group_runtime, "current_group_policy", read_then_let_the_second_save_run):
             first = threading.Thread(target=save_three)
             first.start()
             assert first_read_its_count.wait(timeout=5)
@@ -762,15 +760,14 @@ class TestConcurrentSettingsSaves:
         first_read_its_config = threading.Event()
         second_save_done = threading.Event()
         first_save: dict = {}
-        real_get = SettingsManager.get
+        real_read = group_runtime.current_group_policy
 
-        def get_then_let_the_second_save_run(self, key, default=None):
+        def read_then_let_the_second_save_run(config=None):
             # The first save's GPU hook reads its own config (3 workers), then waits while the second save stores
             # and applies 4. Without the lock the first hook then applies its stale 3.
-            value = real_get(self, key, default)
+            value = real_read(config)
             if (
-                key == "worker_groups"
-                and _group_count(value, "gpu") == 3
+                _group_count(value[0], "gpu") == 3
                 and threading.get_ident() == first_save.get("thread")
                 and not first_read_its_config.is_set()
             ):
@@ -782,7 +779,10 @@ class TestConcurrentSettingsSaves:
             first_save["thread"] = threading.get_ident()
             first_save["status"] = _save(app, {"gpu_config": _gpu_config(3)}).status_code
 
-        with _fake_detected_gpu(), patch.object(SettingsManager, "get", get_then_let_the_second_save_run):
+        with (
+            _fake_detected_gpu(),
+            patch.object(group_runtime, "current_group_policy", read_then_let_the_second_save_run),
+        ):
             first = threading.Thread(target=save_three)
             first.start()
             assert first_read_its_config.wait(timeout=5)
@@ -846,7 +846,7 @@ class TestGpuDetection:
 
         _save(app, {"gpu_config": _gpu_config(2)})
         callback = TestJobStartReconcilesCpuWorkers._capture_pool_callback(app, tmp_path, cpu_threads=1)
-        pool = WorkerPool(gpu_workers=1, cpu_workers=0, selected_gpus=[("nvidia", GPU_DEVICE, dict(GPU_INFO))])
+        pool = counted_pool(gpu_workers=1, cpu_workers=0, selected_gpus=[("nvidia", GPU_DEVICE, dict(GPU_INFO))])
         # Starting the job cached the empty list its patched detection returned; start this check from a cold cache
         # so the job-start warm-up detects the fake GPU.
         _helpers.clear_gpu_cache()
