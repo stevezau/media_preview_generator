@@ -2605,6 +2605,34 @@ class TestSchedulesAPI:
         listed = client.get("/api/schedules", headers=_api_headers()).get_json()["schedules"]
         assert [(s["id"], s["server_id"]) for s in listed] == [(created["id"], None)]
 
+    @pytest.mark.parametrize("server_id", ["emby-1", "jf-1"])
+    @pytest.mark.parametrize("job_type", ["full_library", "recently_added"])
+    def test_a_schedule_for_an_emby_or_jellyfin_server_is_created_and_keeps_it(self, client, job_type, server_id):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        get_settings_manager().set(
+            "media_servers",
+            [
+                {"id": "emby-1", "type": "emby", "name": "Emby", "enabled": True, "url": "http://e", "auth": {}},
+                {"id": "jf-1", "type": "jellyfin", "name": "Jellyfin", "enabled": True, "url": "http://j", "auth": {}},
+            ],
+        )
+
+        created = client.post(
+            "/api/schedules",
+            headers=_api_headers(),
+            json={
+                "name": "One server",
+                "cron_expression": "0 3 * * *",
+                "server_id": server_id,
+                "config": {"job_type": job_type},
+            },
+        )
+
+        assert created.status_code == 201, created.get_json()
+        listed = client.get("/api/schedules", headers=_api_headers()).get_json()["schedules"]
+        assert [(s["server_id"], s["config"]["job_type"]) for s in listed] == [(server_id, job_type)]
+
     def test_get_schedules_empty(self, client):
         resp = client.get("/api/schedules", headers=_api_headers())
         assert resp.status_code == 200
@@ -4770,16 +4798,20 @@ class TestGetVersionInfo:
         """GIT_BRANCH=main routes through dev_docker, same as other non-version branches."""
         monkeypatch.setenv("GIT_BRANCH", "main")
         monkeypatch.setenv("GIT_SHA", "4078c5d")
-        monkeypatch.setattr(
-            "media_preview_generator.version_check.get_branch_head_sha",
-            lambda _branch: "ed07876fedcba",
-        )
+        asked: list[str] = []
+
+        def _branch_head(branch: str) -> str:
+            asked.append(branch)
+            return "ed07876fedcba"
+
+        monkeypatch.setattr("media_preview_generator.version_check.get_branch_head_sha", _branch_head)
 
         from media_preview_generator.web.routes.api_system import _get_version_info
 
         result = _get_version_info()
 
         assert result["install_type"] == "dev_docker"
+        assert asked == ["main"]
         assert result["current_version"] == "main@4078c5d"
         assert result["latest_version"] == "main@ed07876"
         assert result["update_available"] is True
