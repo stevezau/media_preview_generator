@@ -216,10 +216,8 @@ def get_plex_libraries():
 
     Credentials come from the JSON body (POST, keeps the token out of URLs and access logs) or the query string (GET).
     """
-    import requests
-
     from ..settings_manager import get_settings_manager
-    from .api_libraries import _fetch_libraries_via_http
+    from .api_libraries import plex_libraries_or_error
 
     settings = get_settings_manager()
 
@@ -230,86 +228,10 @@ def get_plex_libraries():
     if not plex_url or not plex_token:
         return jsonify({"error": "Enter the Plex URL and token.", "libraries": []}), 400
 
-    try:
-        libraries = _fetch_libraries_via_http(
-            plex_url,
-            plex_token,
-            verify_ssl=verify_ssl,
-        )
-        return jsonify({"libraries": libraries})
-    except requests.exceptions.SSLError as e:
-        # SSLError is a subclass of ConnectionError, so this branch
-        # MUST come first — otherwise self-signed certs (the default
-        # for direct-IP Plex URLs) get reported as a generic
-        # "could not connect" error and the user has no way to
-        # recover. Mirrors the test_plex_connection branch above.
-        logger.error(
-            "Plex libraries: SSL certificate verification failed for {} ({}: {}). "
-            "Likely a self-signed certificate, which is common with raw-IP Plex URLs. "
-            "Turn off 'Verify SSL certificate' in the wizard or in Edit server, Connection tab, to proceed.",
-            plex_url,
-            type(e).__name__,
-            e,
-        )
-        return jsonify(
-            {
-                "error": ssl_failed_message(e),
-                "libraries": [],
-            }
-        ), 502
-    except requests.ConnectionError as e:
-        logger.error(
-            "Plex libraries: could not connect to Plex at {} (network unreachable / refused). "
-            "The Settings page library picker will fail until this is fixed. "
-            "Verify the Plex URL is correct and that Plex is reachable from this app's container.",
-            plex_url,
-        )
-        return jsonify(
-            {
-                "error": unreachable_message("Plex", plex_url, e),
-                "libraries": [],
-            }
-        ), 502
-    except requests.Timeout:
-        logger.error(
-            "Plex libraries: connection to Plex at {} timed out after the request limit. "
-            "The Settings page library picker will fail until Plex responds. "
-            "Plex may be overloaded, restarting, or unreachable from this app: try again in a minute.",
-            plex_url,
-        )
-        return jsonify(
-            {
-                "error": timed_out_message("Plex", plex_url),
-                "libraries": [],
-            }
-        ), 504
-    except requests.HTTPError as e:
-        status = e.response.status_code if e.response is not None else "unknown"
-        if status == 401:
-            detail = "Plex rejected the authentication token"
-            hint = "Re-authenticate with Plex or check your token."
-        elif status == 403:
-            detail = "Access denied by Plex server"
-            hint = "Ensure your account has access to this server."
-        else:
-            detail = f"Plex returned HTTP {status}"
-            hint = "Check Plex server logs for details."
-        logger.error(
-            "Plex libraries: Plex returned HTTP {}: {}. The library picker will fail until this is resolved. {}",
-            status,
-            detail,
-            hint,
-        )
-        return jsonify({"error": f"{detail}. {hint}", "libraries": []}), 502
-    except requests.RequestException as e:
-        logger.error(
-            "Plex libraries: request to Plex failed ({}: {}). "
-            "The Settings page library picker will fail until this is fixed. "
-            "Verify the Plex URL/token in Edit server, Connection tab, and that Plex is reachable from this app.",
-            type(e).__name__,
-            e,
-        )
-        return jsonify({"error": f"Couldn't load libraries: {e}", "libraries": []}), 500
+    libraries, err, status = plex_libraries_or_error(plex_url, plex_token, verify_ssl=verify_ssl)
+    if err:
+        return jsonify({"error": err, "libraries": []}), status
+    return jsonify({"libraries": libraries})
 
 
 @api.route("/plex/test", methods=["POST"])
@@ -319,6 +241,7 @@ def test_plex_connection():
     import requests
 
     from ..settings_manager import get_settings_manager
+    from .api_libraries import NOT_PLEX_DATA, NotPlexDataError, plex_media_container
 
     settings = get_settings_manager()
     data = read_json_object()
@@ -339,9 +262,8 @@ def test_plex_connection():
             verify=verify_ssl,
         )
         response.raise_for_status()
-        data = response.json()
 
-        server_name = data.get("MediaContainer", {}).get("friendlyName", "Unknown Server")
+        server_name = plex_media_container(response).get("friendlyName", "Unknown Server")
 
         return jsonify(
             {
@@ -422,6 +344,16 @@ def test_plex_connection():
                 "error": f"Invalid URL '{plex_url}'. Include the scheme, e.g. http://plex:32400.",
             }
         )
+    except NotPlexDataError as e:
+        logger.error(
+            "Plex connection test: {} responded but didn't return valid Plex data ({}). "
+            "The Test connection button will report failure. "
+            "The URL may not be pointing at a Plex server: check the URL ends at the Plex root, "
+            "e.g. http://plex:32400 (no trailing path).",
+            plex_url,
+            e,
+        )
+        return jsonify({"success": False, "server_name": None, "error": NOT_PLEX_DATA})
     except requests.exceptions.InvalidURL as e:
         return jsonify(
             {
@@ -447,21 +379,5 @@ def test_plex_connection():
             }
         )
     except ValueError as e:
-        logger.error(
-            "Plex connection test: {} responded but didn't return valid Plex data ({}: {}). "
-            "The Test connection button will report failure. "
-            "The URL may not be pointing at a Plex server: check the URL ends at the Plex root, "
-            "e.g. http://plex:32400 (no trailing path).",
-            plex_url,
-            type(e).__name__,
-            e,
-        )
-        return jsonify(
-            {
-                "success": False,
-                "server_name": None,
-                "error": (
-                    "Server responded but did not return valid Plex data. The URL may not be pointing at a Plex server."
-                ),
-            }
-        )
+        # urllib3 refuses some mistyped hosts (nas..lan) with an error that isn't a requests one.
+        return jsonify({"success": False, "server_name": None, "error": f"Invalid URL '{plex_url}': {e}"})
