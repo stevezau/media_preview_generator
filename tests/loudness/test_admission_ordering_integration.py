@@ -24,6 +24,8 @@ def _wait_until(predicate, timeout: float = 3) -> None:
     assert predicate(), "expected lifecycle boundary was not reached"
 
 
+# Looks up the live runner thread by name and waits for it at the gate, so it can't run inline.
+@pytest.mark.real_job_async
 @pytest.mark.parametrize(("initial_priority", "admitted_priority"), [(3, 1), (1, 3)])
 def test_priority_api_updates_waiting_runner_start_up_order(
     lifecycle: Lifecycle,

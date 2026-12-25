@@ -29,10 +29,6 @@ from unittest.mock import patch
 
 import pytest
 
-# tests/test_preview_retry_deadline.py imports ``app`` and ``_reset_singletons`` from this file. It sits outside this
-# folder, so neither may depend on a fixture of the journeys conftest.
-from .conftest import build_journey_app, make_plex_config_folder
-from .conftest import reset_web_singletons as _reset_singletons  # noqa: F401
 from .waiting import wait_for
 
 pytestmark = pytest.mark.journey
@@ -54,27 +50,8 @@ def _job_gate():
 
 
 @pytest.fixture()
-def app(tmp_path, monkeypatch):
-    return build_journey_app(
-        tmp_path,
-        monkeypatch,
-        {
-            "setup_complete": True,
-            "webhook_enabled": True,
-            "media_servers": [
-                {
-                    "id": "plex-1",
-                    "type": "plex",
-                    "name": "Plex Main",
-                    "enabled": True,
-                    "url": "http://plex:32400",
-                    "auth": {"token": "tok"},
-                    "libraries": [{"id": "1", "name": "Movies", "enabled": True}],
-                    "output": {"adapter": "plex_bundle", "plex_config_folder": make_plex_config_folder(tmp_path)},
-                }
-            ],
-        },
-    )
+def app(job_runner_app):
+    return job_runner_app
 
 
 def _job_threads() -> list[threading.Thread]:

@@ -94,7 +94,6 @@ def test_terminal_check_outcome_never_uses_a_worker():
     assert args[0] == "/m/a.mkv" and args[1].value == "markers_published" and args[2] == "ok"
     assert args[3] == "Lookup" and kwargs["servers"] == [_row()]
     assert tracker.publishers_aggregate["s1"]["counts"] == {"markers_written": 1}
-    dispatcher.shutdown()
 
 
 def test_none_from_check_routes_item_to_worker_with_kwargs():
@@ -170,7 +169,6 @@ def test_none_from_check_routes_item_to_worker_with_kwargs():
     assert kwargs["progress_callback"].args == (worker,)
     assert seen["phase_on_worker"] == "Detecting intro"
     assert tracker.outcome_counts["markers_none"] == 1
-    dispatcher.shutdown()
 
 
 def test_check_exception_routes_to_worker():
@@ -199,7 +197,6 @@ def test_check_exception_routes_to_worker():
     assert process.call_args.args[0].canonical_path == "/m/c.mkv"
     assert tracker.outcome_counts == {"markers_published": 1, "markers_none": 0, "failed": 0}
     assert tracker.failed == 0 and tracker.successful == 1
-    dispatcher.shutdown()
 
 
 @pytest.mark.parametrize("bad", [object(), ItemOutcome("not_a_known_key", "?")])
@@ -220,7 +217,6 @@ def test_malformed_check_outcome_counts_as_failed_and_job_completes(bad):
     assert tracker.outcome_counts == {"markers_published": 0, "markers_none": 0, "failed": 1}
     assert tracker.failed == 1 and tracker.successful == 0
     assert notify.call_args.args[1].value == "failed"
-    dispatcher.shutdown()
 
 
 def test_recording_error_still_completes_the_item():
@@ -242,7 +238,6 @@ def test_recording_error_still_completes_the_item():
         assert tracker.wait(timeout=10)
     assert tracker.completed == 1 and tracker.successful == 1
     assert sum(tracker.outcome_counts.values()) == 1
-    dispatcher.shutdown()
 
 
 @pytest.mark.parametrize(
@@ -266,7 +261,6 @@ def test_worker_stage_bad_publisher_rows_still_complete_the_item(rows):
         assert tracker.wait(timeout=10)
     assert tracker.completed == 1 and tracker.successful == 1
     assert tracker.outcome_counts == {"markers_published": 1, "markers_none": 0, "failed": 0}
-    dispatcher.shutdown()
 
 
 def test_merge_error_still_completes_the_worker_item():
@@ -283,7 +277,6 @@ def test_merge_error_still_completes_the_worker_item():
         )
         assert tracker.wait(timeout=10)
     assert tracker.completed == 1 and tracker.successful == 1
-    dispatcher.shutdown()
 
 
 def test_worker_outcome_with_unknown_key_counts_as_failed():
@@ -684,7 +677,6 @@ def test_paused_kind_tracker_does_not_block_other_tracker():
         paused["value"] = False
         assert t_paused.wait(timeout=10)
     assert ran == ["/m/l.mkv", "/m/p.mkv"]
-    dispatcher.shutdown()
 
 
 @pytest.mark.parametrize("kind", ["previews", "intro_credits"])
@@ -707,7 +699,6 @@ def test_check_thread_raising_still_releases_global_and_kind_slots(kind):
         dispatcher._run_check_and_release(tracker, tracker.check_queue[0])
     assert dispatcher._checks_in_flight == 0
     assert dispatcher._checks_by_kind == {kind: 0}
-    dispatcher.shutdown()
 
 
 def test_failed_check_thread_start_releases_slots_keeps_the_item_and_backs_off(loguru_caplog):
@@ -751,7 +742,6 @@ def test_failed_check_thread_start_releases_slots_keeps_the_item_and_backs_off(l
         dispatcher._submit_checks()
         assert tracker.wait(timeout=10)
     assert tracker.outcome_counts["markers_published"] == 2
-    dispatcher.shutdown()
 
 
 def test_no_file_is_handed_to_a_worker_while_check_threads_cannot_start():
@@ -839,7 +829,6 @@ def test_counts_carried_from_before_a_restart_show_in_live_progress_and_the_resu
         "cancelled": False,
         "outcome": expected_outcome,
     }
-    dispatcher.shutdown()
 
 
 def test_kind_check_share_caps_in_flight_checks_and_leaves_room_for_previews():
@@ -985,7 +974,6 @@ def test_previews_tracker_without_handlers_still_calls_process_canonical_path_wi
     assert tracker.kind == "previews" and tracker.handlers is None
     assert calls[0]["check_only"] is True and calls[0]["canonical_path"] == "/m/x.mkv"
     assert calls[0]["server_id_filter"] is None and calls[0]["gpu"] is None
-    dispatcher.shutdown()
 
 
 @pytest.mark.parametrize(
@@ -1027,4 +1015,3 @@ def test_the_periodic_banner_says_what_each_completion_says(handlers, checking):
         tracker._last_progress_update = 0.0
         dispatcher._emit_progress_updates()
     assert messages == ["Waiting for a free worker", checking, checking, "1/3 completed"]
-    dispatcher.shutdown()
