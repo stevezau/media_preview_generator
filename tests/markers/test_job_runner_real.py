@@ -1086,9 +1086,9 @@ class TestCreditTextOnTheWorkers:
             )
             reading.append(f"{episode} · Reading credit text on the CPU…")
         start = messages.index(f"{episode}: checking credits")
-        assert messages[start : start + 3 + len(reading)] == [
+        # Chapters is off here, so the file's lines go from its start straight to the worker.
+        assert messages[start : start + 2 + len(reading)] == [
             f"{episode}: checking credits",
-            f"{episode} · Checking chapters… none (asked now)",
             f"{worker} picked up: {episode}, checking credits",
             *reading,
         ]
