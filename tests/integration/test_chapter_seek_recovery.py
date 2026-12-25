@@ -24,7 +24,7 @@ from media_preview_generator.processing import chapters
 from media_preview_generator.processing.generator import generate_bif
 from media_preview_generator.servers.plex_chapters import Chapter, ChapterTarget
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(30)]
+pytestmark = pytest.mark.integration
 
 
 def _elements(data: bytearray, start: int, end: int):

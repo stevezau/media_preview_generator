@@ -3,11 +3,9 @@
 Verifies the multi-server stack against a real Plex (started by
 ``docker-compose.test.yml``):
 
-* :class:`PlexServer` connects, lists libraries, lists items.
-* The bundle-hash lookup against ``/library/metadata/{id}/tree`` works
-  for a real Plex item.
 * :class:`PlexBundleAdapter` writes a real, structurally valid BIF at
-  the per-item bundle path.
+  the per-item bundle path (connect and listing are in
+  ``test_e2e_vendor_connection.py``).
 * The Plex native multipart webhook payload routes through the
   universal endpoint correctly.
 * Identity matching via the captured ``server_identity`` works against
@@ -30,7 +28,15 @@ from media_preview_generator.processing.multi_server import (
     PublisherStatus,
     process_canonical_path,
 )
-from tests.integration.conftest import assert_webhook_queued, decode_bif
+from tests.integration.conftest import (
+    decode_bif,
+    movie_path,
+    plex_server,
+)
+from tests.journeys.webhook_client import (
+    WEBHOOK_SECRET,
+    assert_webhook_queued,
+)
 
 
 @pytest.mark.integration
@@ -40,10 +46,8 @@ class TestLivePlexBundleBif:
     """Real FFmpeg → real Plex bundle BIF at the hash-keyed bundle path."""
 
     def test_bundle_bif_lands_at_per_item_bundle_path(self, plex_registry, plex_legacy_config, media_root):
-        canonical = str(media_root / "Movies" / "Test Movie H264 (2024)" / "Test Movie H264 (2024).mkv")
-
         result = process_canonical_path(
-            canonical_path=canonical,
+            canonical_path=str(movie_path(media_root)),
             registry=plex_registry,
             config=plex_legacy_config,
             gpu=None,
@@ -60,14 +64,9 @@ class TestLivePlexBundleBif:
         assert "Indexes" in str(bif_path)
         assert ".bundle" in str(bif_path)
         # And the bytes are a real BIF.
-        try:
-            decoded = decode_bif(bif_path)
-            assert decoded["interval_ms"] == 5000
-            assert decoded["image_count"] >= 4
-        finally:
-            # Clean up so re-runs start fresh.
-            if bif_path.exists():
-                bif_path.unlink()
+        decoded = decode_bif(bif_path)
+        assert decoded["interval_ms"] == 5000
+        assert decoded["image_count"] >= 4
 
 
 @pytest.mark.integration
@@ -83,57 +82,12 @@ class TestPlexNativeMultipartWebhook:
         self,
         plex_credentials,
         media_root,
-        tmp_path,
         monkeypatch,
         plex_legacy_config,
+        make_webhook_app,
     ):
         """A real Plex-shape multipart webhook resolves to the file and is queued as a Job."""
-        from media_preview_generator.web.app import create_app
-        from media_preview_generator.web.settings_manager import (
-            get_settings_manager,
-            reset_settings_manager,
-        )
-
-        config_dir = tmp_path / "config"
-        config_dir.mkdir()
-        reset_settings_manager()
-        monkeypatch.setenv("CONFIG_DIR", str(config_dir))
-        monkeypatch.setenv("WEB_AUTH_TOKEN", "integration-test-token")
-
-        app = create_app(config_dir=str(config_dir))
-        app.config["TESTING"] = True
-
-        settings = get_settings_manager()
-        settings.set("webhook_secret", "integration-secret")
-        settings.set(
-            "media_servers",
-            [
-                {
-                    "id": "plex-int-1",
-                    "type": "plex",
-                    "name": "Test Plex",
-                    "enabled": True,
-                    "url": plex_credentials["PLEX_URL"],
-                    "auth": {"method": "token", "token": plex_credentials["PLEX_ACCESS_TOKEN"]},
-                    "server_identity": plex_credentials["PLEX_SERVER_ID"],
-                    "libraries": [
-                        {
-                            "id": "1",
-                            "name": "Movies",
-                            "remote_paths": ["/media/Movies"],
-                            "enabled": True,
-                        }
-                    ],
-                    "path_mappings": [{"remote_prefix": "/media", "local_prefix": str(media_root)}],
-                    "output": {
-                        "adapter": "plex_bundle",
-                        "plex_config_folder": str(plex_legacy_config.plex_config_folder),
-                        "frame_interval": 5,
-                    },
-                }
-            ],
-        )
-        settings.complete_setup()
+        app = make_webhook_app(plex_server(plex_credentials, media_root, plex_legacy_config.plex_config_folder))
 
         # Patch load_config (used by _get_registry to build the legacy Plex
         # client) to point at our test Plex container, otherwise .env
@@ -177,13 +131,9 @@ class TestPlexNativeMultipartWebhook:
         # The Plex webhook is multipart/form-data with a "payload" field.
         response = client.post(
             "/api/webhooks/incoming",
-            headers={"X-Auth-Token": "integration-secret"},
+            headers={"X-Auth-Token": WEBHOOK_SECRET},
             data={"payload": json.dumps(plex_payload)},
             content_type="multipart/form-data",
         )
 
-        assert_webhook_queued(
-            response,
-            "plex",
-            str(media_root / "Movies" / "Test Movie H264 (2024)" / "Test Movie H264 (2024).mkv"),
-        )
+        assert_webhook_queued(response, "plex", str(movie_path(media_root)))

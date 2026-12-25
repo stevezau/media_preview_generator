@@ -22,101 +22,38 @@ Pinned regressions:
 
 from __future__ import annotations
 
-import json
 import threading
 import time
 from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.web.app import create_app
-from media_preview_generator.web.settings_manager import reset_settings_manager
+from .waiting import wait_for
 
 pytestmark = pytest.mark.journey
 
 
-@pytest.fixture(autouse=True)
-def _reset_singletons():
-    reset_settings_manager()
-    import media_preview_generator.web.jobs as jobs_mod
-    import media_preview_generator.web.scheduler as sched_mod
-    import media_preview_generator.web.webhooks as wh_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    with sched_mod._schedule_lock:
-        sched_mod._schedule_manager = None
-    wh_mod._recent_dispatches.clear()
-    wh_mod._pending_batches.clear()
-    for t in list(wh_mod._pending_timers.values()):
-        try:
-            t.cancel()
-        except Exception:
-            pass
-    wh_mod._pending_timers.clear()
-    yield
-    reset_settings_manager()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    with sched_mod._schedule_lock:
-        if sched_mod._schedule_manager is not None:
-            try:
-                sched_mod._schedule_manager.stop()
-            except Exception:
-                pass
-            sched_mod._schedule_manager = None
-    wh_mod._recent_dispatches.clear()
-    wh_mod._pending_batches.clear()
-    for t in list(wh_mod._pending_timers.values()):
-        try:
-            t.cancel()
-        except Exception:
-            pass
-    wh_mod._pending_timers.clear()
-
-
 @pytest.fixture()
-def app(tmp_path, monkeypatch):
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
-    # _validate_plex_config requires plex_config_folder to exist + contain Media/.
-    # Without this the journey's _start_job_async → load_config raises
-    # ConfigValidationError("PLEX_CONFIG_FOLDER is required") and bails before
-    # invoking run_processing — passing locally only because the dev .env
-    # file provides PLEX_CONFIG_FOLDER, failing in CI where no .env exists.
-    plex_cfg = tmp_path / "plex_cfg"
-    (plex_cfg / "Media" / "localhost").mkdir(parents=True, exist_ok=True)
-    settings_path = config_dir / "settings.json"
-    settings_path.write_text(
-        json.dumps(
-            {
-                "setup_complete": True,
-                "webhook_enabled": True,
-                "webhook_delay": 0,
-                "media_servers": [
-                    {
-                        "id": "plex-1",
-                        "type": "plex",
-                        "name": "Plex Main",
-                        "enabled": True,
-                        "url": "http://plex:32400",
-                        "auth": {"token": "tok"},
-                        "libraries": [{"id": "1", "name": "Movies", "enabled": True}],
-                        "output": {"adapter": "plex_bundle", "plex_config_folder": str(plex_cfg)},
-                    }
-                ],
-            }
-        )
+def app(make_journey_app, plex_config_folder):
+    return make_journey_app(
+        {
+            "setup_complete": True,
+            "webhook_enabled": True,
+            "webhook_delay": 0,
+            "media_servers": [
+                {
+                    "id": "plex-1",
+                    "type": "plex",
+                    "name": "Plex Main",
+                    "enabled": True,
+                    "url": "http://plex:32400",
+                    "auth": {"token": "tok"},
+                    "libraries": [{"id": "1", "name": "Movies", "enabled": True}],
+                    "output": {"adapter": "plex_bundle", "plex_config_folder": plex_config_folder},
+                }
+            ],
+        }
     )
-    auth_path = config_dir / "auth.json"
-    auth_path.write_text(json.dumps({"token": "test-token-12345678"}))
-    # CONFIG_DIR is pointed at this folder only once its settings.json exists: a thread still finishing the
-    # previous test can create the settings singleton at any moment, and one created for an empty folder
-    # would be kept by create_app (same config dir) with none of these settings.
-    monkeypatch.setenv("CONFIG_DIR", str(config_dir))
-    reset_settings_manager()
-    return create_app(config_dir=str(config_dir))
 
 
 def _auth_headers():
@@ -126,15 +63,6 @@ def _auth_headers():
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _wait_until(predicate, timeout=3.0, interval=0.02):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if predicate():
-            return True
-        time.sleep(interval)
-    return False
 
 
 # ---------------------------------------------------------------------------
@@ -223,10 +151,10 @@ class TestCancelRunningJob:
             )
 
             # Give the daemon run_job thread time to drain after cancel.
-            assert _wait_until(
+            wait_for(
                 lambda: get_job_manager().get_job(job.id).status.value == "cancelled",
-                timeout=5.0,
-            ), "Job did not transition to CANCELLED within 5s of cancel API call"
+                what="the job to be CANCELLED after the cancel API call",
+            )
 
         # Final job state: CANCELLED, not FAILED. The dashboard renders
         # these very differently (yellow vs red) and a user-cancelled job
@@ -251,13 +179,12 @@ class TestCancelRunningJob:
         # is cleared in run_job's finally block, which runs after our cancel
         # propagation observed True — give the daemon a brief moment to
         # finish that cleanup.
-        assert _wait_until(
+        wait_for(
             lambda: not get_job_manager().is_cancellation_requested(job.id),
-            timeout=3.0,
-        ), (
-            "After cancel completes, is_cancellation_requested must clear so any "
-            "subsequent retry for this job id doesn't immediately self-cancel. "
-            "Production: run_job's finally block calls clear_cancellation_flag."
+            what=(
+                "is_cancellation_requested to clear (run_job's finally block calls clear_cancellation_flag), "
+                "so a retry of this job id doesn't immediately self-cancel"
+            ),
         )
 
     @pytest.mark.real_job_async
@@ -308,10 +235,10 @@ class TestCancelRunningJob:
             cancel_posted.set()
             assert cancel_response.status_code == 200
 
-            assert _wait_until(
+            wait_for(
                 lambda: get_job_manager().get_job(job.id).status in (JobStatus.CANCELLED, JobStatus.FAILED),
-                timeout=5.0,
-            ), "Job never reached terminal state within 5s"
+                what="the job to reach a terminal state",
+            )
 
         final_job = get_job_manager().get_job(job.id)
         assert final_job is not None

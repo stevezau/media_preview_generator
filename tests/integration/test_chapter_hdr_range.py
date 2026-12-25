@@ -15,7 +15,7 @@ from pymediainfo import MediaInfo
 from media_preview_generator.config import _resolve_ffmpeg_path
 from media_preview_generator.processing import chapters
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(30)]
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture

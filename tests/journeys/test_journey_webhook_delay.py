@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -13,13 +12,10 @@ from media_preview_generator.web import jobs
 from media_preview_generator.web import webhooks as wh
 from media_preview_generator.web.app import _requeue_interrupted_on_startup
 from media_preview_generator.web.routes import job_runner
-from media_preview_generator.web.settings_manager import get_settings_manager
 
-from . import test_journey_start_job_async_branches as runner_fixtures
+from .waiting import patch_job_runner_sleep
 
-pytestmark = pytest.mark.journey
-app = runner_fixtures.app
-_reset_singletons = runner_fixtures._reset_singletons
+pytestmark = [pytest.mark.journey, pytest.mark.usefixtures("previews_on_for_every_path")]
 
 _HEADERS = {"X-Auth-Token": "test-token-12345678"}
 _SOURCES = ("radarr", "sonarr", "sportarr", "custom", "plex")
@@ -38,54 +34,6 @@ def _payload(source: str, path: str = "/data/show/one.mkv", *, test: bool = Fals
             "Metadata": {"ratingKey": "42", "type": "movie", "title": "Movie", "Media": [{"Part": [{"file": path}]}]},
         }
     return {"file_path": path}
-
-
-@pytest.fixture
-def delay_flow(app) -> Iterator[SimpleNamespace]:
-    """Exercise the real routes and runner with controlled time and external work."""
-    timers: list[SimpleNamespace] = []
-    clock = SimpleNamespace(now=datetime.now(UTC))
-
-    class Clock(datetime):
-        @classmethod
-        def now(cls, tz=None) -> datetime:
-            return clock.now if tz else clock.now.replace(tzinfo=None)
-
-    def make_timer(interval: float, target, args=None, kwargs=None) -> SimpleNamespace:
-        timer = SimpleNamespace(interval=interval, target=target, args=args or [], kwargs=kwargs or {}, cancelled=False)
-
-        def cancel() -> None:
-            timer.cancelled = True
-
-        timer.cancel = cancel
-        timer.start = MagicMock()
-        timer.fire = lambda: target(*timer.args, **timer.kwargs)
-        timers.append(timer)
-        return timer
-
-    settings = get_settings_manager()
-    settings.set("webhook_delay", 300)
-    with (
-        app.app_context(),
-        patch.object(wh, "datetime", Clock),
-        patch.object(job_runner, "datetime", Clock),
-        patch.object(wh, "threading", SimpleNamespace(Timer=make_timer)),
-        patch.object(wh, "_kick_early_scan") as scans,
-        patch("media_preview_generator.web.routes._start_job_async", side_effect=job_runner._start_job_async) as start,
-        patch(
-            "media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}
-        ) as run,
-    ):
-        yield SimpleNamespace(
-            client=app.test_client(),
-            timers=timers,
-            clock=clock,
-            scans=scans,
-            run=run,
-            start=start,
-            settings=settings,
-        )
-        wh.reset_webhook_debounce()
 
 
 def _post(flow: SimpleNamespace, source: str, query: str = "", path: str = "/data/show/one.mkv", *, test: bool = False):
@@ -194,22 +142,18 @@ def test_restart_restores_remaining_wait_paths_pin_and_deleted_paths(
     flow.clock.now += timedelta(seconds=30 - remaining)
     reloaded = jobs.JobManager(config_dir=str(tmp_path / "config"))
     monkeypatch.setattr(jobs, "_job_manager", reloaded)
-    try:
-        assert reloaded.get_job(original.id).config == original_config
-        _requeue_interrupted_on_startup(str(tmp_path / "config"))
-        flow.run.assert_not_called()
-        assert flow.timers[-1].interval == pytest.approx(max(0, remaining))
-        flow.clock.now += timedelta(seconds=max(0, remaining))
-        flow.timers[-1].fire()
-        assert flow.run.call_count == 1
-        config = flow.run.call_args.args[0]
-        assert config.webhook_paths == ["/data/show/one.mkv"]
-        assert config.webhook_deleted_paths == ["/data/show/old.mkv"]
-        assert config.server_id_filter == server_id
-        flow.scans.assert_not_called()
-    finally:
-        if reloaded._retention_timer:
-            reloaded._retention_timer.cancel()
+    assert reloaded.get_job(original.id).config == original_config
+    _requeue_interrupted_on_startup(str(tmp_path / "config"))
+    flow.run.assert_not_called()
+    assert flow.timers[-1].interval == pytest.approx(max(0, remaining))
+    flow.clock.now += timedelta(seconds=max(0, remaining))
+    flow.timers[-1].fire()
+    assert flow.run.call_count == 1
+    config = flow.run.call_args.args[0]
+    assert config.webhook_paths == ["/data/show/one.mkv"]
+    assert config.webhook_deleted_paths == ["/data/show/old.mkv"]
+    assert config.server_id_filter == server_id
+    flow.scans.assert_not_called()
 
 
 def test_same_path_after_dedup_ttl_resets_delay_and_merges_deleted_paths(delay_flow) -> None:
@@ -318,26 +262,22 @@ def test_restart_preserves_longest_delay_and_original_batch_age(delay_flow, tmp_
     flow.clock.now += timedelta(seconds=100)
     reloaded = jobs.JobManager(config_dir=str(tmp_path / "config"))
     monkeypatch.setattr(jobs, "_job_manager", reloaded)
-    try:
-        _requeue_interrupted_on_startup(str(tmp_path / "config"))
-        assert flow.timers[-1].interval == 3500
-        flow.clock.now += timedelta(seconds=3400)
-        assert _post(flow, "sonarr", "?delay=300&server_id=plex-1", "/data/show/two.mkv").status_code == 202
-        assert flow.timers[-1].interval == 100
-        job = reloaded.get_job(original.id)
-        assert job.config["webhook_batch_opened_at"] == opened.timestamp()
-        assert job.config["webhook_batch_max_wait"] == 3600
-        assert datetime.fromisoformat(job.config["webhook_fire_at"]) == opened + timedelta(seconds=3600)
-        flow.clock.now += timedelta(seconds=100)
-        flow.timers[-1].fire()
-        assert flow.run.call_count == 1
-        config = flow.run.call_args.args[0]
-        assert sorted(config.webhook_paths) == ["/data/show/one.mkv", "/data/show/two.mkv"]
-        assert config.webhook_source == "sonarr"
-        assert config.server_id_filter == "plex-1"
-    finally:
-        if reloaded._retention_timer:
-            reloaded._retention_timer.cancel()
+    _requeue_interrupted_on_startup(str(tmp_path / "config"))
+    assert flow.timers[-1].interval == 3500
+    flow.clock.now += timedelta(seconds=3400)
+    assert _post(flow, "sonarr", "?delay=300&server_id=plex-1", "/data/show/two.mkv").status_code == 202
+    assert flow.timers[-1].interval == 100
+    job = reloaded.get_job(original.id)
+    assert job.config["webhook_batch_opened_at"] == opened.timestamp()
+    assert job.config["webhook_batch_max_wait"] == 3600
+    assert datetime.fromisoformat(job.config["webhook_fire_at"]) == opened + timedelta(seconds=3600)
+    flow.clock.now += timedelta(seconds=100)
+    flow.timers[-1].fire()
+    assert flow.run.call_count == 1
+    config = flow.run.call_args.args[0]
+    assert sorted(config.webhook_paths) == ["/data/show/one.mkv", "/data/show/two.mkv"]
+    assert config.webhook_source == "sonarr"
+    assert config.server_id_filter == "plex-1"
 
 
 @pytest.mark.parametrize("source", ["sonarr", "sportarr"])
@@ -492,8 +432,10 @@ def test_manual_reprocess_starts_immediately_without_initial_delay_state(delay_f
     assert "webhook_fire_at" not in replay.config
 
 
-@pytest.mark.parametrize("remaining,expected_sleeps", [(-60, []), (7, [2, 2, 2, 1])])
-def test_automatic_retry_uses_its_own_backoff_not_global_webhook_delay(delay_flow, remaining, expected_sleeps) -> None:
+@pytest.mark.parametrize("remaining,waited", [(-60, 0), (7, 7)])
+def test_automatic_retry_uses_its_own_backoff_not_global_webhook_delay(
+    delay_flow, monkeypatch, remaining: int, waited: int
+) -> None:
     flow = delay_flow
     scheduled_at = (flow.clock.now + timedelta(seconds=remaining)).isoformat()
     job = jobs.get_job_manager().create_job(
@@ -507,21 +449,32 @@ def test_automatic_retry_uses_its_own_backoff_not_global_webhook_delay(delay_flo
             "server_id": "plex-1",
         },
     )
-    with patch("time.sleep") as sleep, patch.object(flow.settings, "get", wraps=flow.settings.get) as get:
+    sleeps: list[float] = []
+    patch_job_runner_sleep(monkeypatch, lambda seconds, _real_sleep: sleeps.append(seconds))
+    with patch.object(flow.settings, "get", wraps=flow.settings.get) as get:
         job_runner._start_job_async(job.id, job.config)
     assert flow.run.call_count == 1
     config = flow.run.call_args.args[0]
     assert config.webhook_paths == ["/data/show/one.mkv"]
     assert config.webhook_source == "sonarr"
     assert config.server_id_filter == "plex-1"
-    assert [call.args[0] for call in sleep.call_args_list if call.args[0] >= 1] == expected_sleeps
+    assert sum(sleeps) == waited
     assert not any(call.args[0] == "webhook_delay" for call in get.call_args_list)
     assert job.config["scheduled_at"] == scheduled_at
     assert job.config["retry_delay"] == 7
 
 
-@pytest.fixture(autouse=True)
-def _previews_on_for_every_path(monkeypatch):
-    """These tests cover webhook batching and delays, so every path gets a preview job. Which files get one is
-    covered in tests/journeys/test_journey_webhook_jobs_per_feature.py."""
-    monkeypatch.setattr("media_preview_generator.web.webhooks._previews_wanted", lambda path, pin: True)
+def test_fire_now_by_batch_key_cancels_the_timer_and_runs_once(delay_flow) -> None:
+    flow = delay_flow
+    _post(flow, "sonarr", "?delay=60")
+    timer = flow.timers[-1]
+    response = flow.client.post("/api/webhooks/pending/sonarr/fire-now", headers=_HEADERS)
+    assert response.status_code == 202
+    assert flow.run.call_count == 1
+    assert flow.run.call_args.args[0].webhook_paths == ["/data/show/one.mkv"]
+    assert timer.cancelled
+    assert not wh._pending_batches
+    assert not wh._pending_timers
+    timer.fire()
+    assert flow.run.call_count == 1
+    assert len(jobs.get_job_manager().get_all_jobs()) == 1

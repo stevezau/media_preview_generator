@@ -13,8 +13,8 @@ publish). Expected outcome:
 Why this matters: a regression that aborts the whole dispatch on the
 first publisher exception would silently strand the user — they'd see
 "FAILED" on a run where 2 out of 3 servers actually got their previews.
-This test pins the per-publisher try/except contract at
-``processing/multi_server.py:554-618`` (each publisher's
+This test pins the per-publisher try/except contract of
+``processing/multi_server.py`` ``_publish_one`` (each publisher's
 compute_output_paths and publish are wrapped independently).
 """
 
@@ -26,7 +26,6 @@ from unittest.mock import patch
 import pytest
 import requests
 
-from media_preview_generator.processing.frame_cache import reset_frame_cache
 from media_preview_generator.processing.multi_server import (
     MultiServerStatus,
     PublisherStatus,
@@ -35,13 +34,6 @@ from media_preview_generator.processing.multi_server import (
 from media_preview_generator.servers import Library, ServerRegistry, ServerType
 
 pytestmark = pytest.mark.journey
-
-
-@pytest.fixture(autouse=True)
-def _reset_frame_cache_singleton():
-    reset_frame_cache()
-    yield
-    reset_frame_cache()
 
 
 def _server_dict(
@@ -177,21 +169,10 @@ def test_one_publisher_unreachable_others_succeed_aggregate_is_published(mock_co
         f"Emby must report FAILED (ConnectionError); got {statuses['emby-down']}"
     )
 
-    # The Emby row's message must mention the connection error so an op
-    # diagnosing "why didn't Emby get the preview?" can find the cause.
-    # A bare ``assert emby_row.message`` (truthy) would pass even for
-    # useless content like "OK" or "all good" — strengthen so the message
-    # carries diagnostic context.
+    # The Emby row must carry the cause, so a user reading its pill can tell why that server got nothing.
     emby_row = next(p for p in result.publishers if p.server_id == "emby-down")
-    assert emby_row.message, "FAILED publisher must include a message"
-    msg_lower = emby_row.message.lower()
-    # Production wraps the publish exception via _publish_one's catch
-    # block at multi_server.py:602 with "Could not write preview file:".
-    assert "could not write" in msg_lower or "preview file" in msg_lower, (
-        f"FAILED message should explain WHAT went wrong (write failure context); "
-        f"got {emby_row.message!r}. A user reading the per-server pill needs to "
-        f"know it's a write/network problem, not a generic 'failed'."
-    )
+    assert "Connection refused" in emby_row.message, emby_row.message
+    assert result.message == "Published to 2 of 3 servers"
 
 
 def test_all_publishers_fail_aggregate_is_failed(mock_config, tmp_path):

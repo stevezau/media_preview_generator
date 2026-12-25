@@ -23,6 +23,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.journey
+
 
 @pytest.fixture
 def fresh_config_dir(tmp_path):
@@ -130,26 +132,7 @@ class TestSettingsPersistsAcrossRestart:
         app2, settings2 = _build_app(fresh_config_dir)
         reloaded = settings2.get("media_servers")
 
-        # Identity-by-id and field-by-field comparison.
-        assert isinstance(reloaded, list)
-        assert len(reloaded) == 3, [s.get("id") for s in reloaded]
-
-        by_id = {s["id"]: s for s in reloaded}
-        for original in seed_servers:
-            roundtrip = by_id.get(original["id"])
-            assert roundtrip is not None, f"server {original['id']} lost across restart"
-            assert roundtrip["type"] == original["type"]
-            assert roundtrip["name"] == original["name"]
-            assert roundtrip["url"] == original["url"]
-            assert roundtrip["auth"] == original["auth"], (
-                f"auth lost or mutated for {original['id']}: {roundtrip['auth']!r} vs {original['auth']!r}"
-            )
-            assert roundtrip["server_identity"] == original["server_identity"]
-            assert roundtrip["libraries"] == original["libraries"]
-            assert roundtrip["path_mappings"] == original["path_mappings"]
-            # Output dict shape preserved.
-            for key, value in original["output"].items():
-                assert roundtrip["output"].get(key) == value, f"output[{key}] lost for {original['id']}"
+        assert reloaded == seed_servers
 
         # And the webhook secret survived too.
         assert settings2.get("webhook_secret") == "shared-secret"
@@ -184,39 +167,3 @@ class TestSettingsPersistsAcrossRestart:
         servers = settings2.get("media_servers")
         assert len(servers) == 1
         assert servers[0]["enabled"] is False, "disabled flag lost across restart"
-
-    def test_per_library_toggles_preserved(self, fresh_config_dir, monkeypatch):
-        """Each library's ``enabled`` toggle survives restart — important
-        because the dispatcher uses it for ownership routing."""
-        monkeypatch.setenv("CONFIG_DIR", str(fresh_config_dir))
-        monkeypatch.setenv("WEB_AUTH_TOKEN", "integration-test-token")
-
-        app1, settings1 = _build_app(fresh_config_dir)
-        settings1.set(
-            "media_servers",
-            [
-                {
-                    "id": "uuid-lib-toggle",
-                    "type": "plex",
-                    "name": "Plex with mixed libs",
-                    "enabled": True,
-                    "url": "http://plex:32400",
-                    "auth": {"method": "token", "token": "t"},
-                    "libraries": [
-                        {"id": "1", "name": "Movies", "remote_paths": ["/m/movies"], "enabled": True},
-                        {"id": "2", "name": "TV", "remote_paths": ["/m/tv"], "enabled": False},
-                        {"id": "3", "name": "4K", "remote_paths": ["/m/4k"], "enabled": True},
-                    ],
-                    "path_mappings": [],
-                    "output": {"adapter": "plex_bundle"},
-                }
-            ],
-        )
-        settings1.complete_setup()
-        del app1
-        del settings1
-
-        _, settings2 = _build_app(fresh_config_dir)
-        libs = settings2.get("media_servers")[0]["libraries"]
-        toggles = {lib["id"]: lib["enabled"] for lib in libs}
-        assert toggles == {"1": True, "2": False, "3": True}

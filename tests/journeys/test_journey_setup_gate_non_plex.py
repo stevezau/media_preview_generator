@@ -7,7 +7,11 @@ accepts any well-formed enabled entry in ``media_servers[]``. The single-vendor 
 
 from __future__ import annotations
 
+import pytest
+
 from media_preview_generator.web.settings_manager import SettingsManager
+
+pytestmark = pytest.mark.journey
 
 
 def _jellyfin_entry() -> dict:
