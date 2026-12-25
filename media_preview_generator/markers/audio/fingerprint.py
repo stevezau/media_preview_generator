@@ -87,7 +87,6 @@ LOCK_WAIT_S = FINGERPRINT_TIMEOUT_S + KILL_WAIT_S + 10.0
 _POLL_S = 0.5
 # ffmpeg's wording when a file has no audio stream to fingerprint: a stored empty answer, not a retryable failure.
 _NO_AUDIO_HINTS = ("does not contain any stream", "matches no streams", "Output file is empty")
-_NO_DECODER_HINTS = NO_DECODER_HINTS
 # The ffprobe that lists a file's audio streams reads only its headers.
 PROBE_TIMEOUT_S = 60.0
 _FILE_LOCKS = KeyedLocks()
@@ -474,7 +473,7 @@ def _run_fingerprint(
         text = (err or b"").decode("utf-8", errors="replace")
         if any(hint in text for hint in _NO_AUDIO_HINTS):
             return np.zeros(0, dtype="<u4")
-        if any(hint in text for hint in _NO_DECODER_HINTS):
+        if any(hint in text for hint in NO_DECODER_HINTS):
             raise _NoDecoderError(f"ffmpeg exited {proc.returncode} fingerprinting {name}: {text.strip()[-200:]}")
         raise FingerprintError(f"ffmpeg exited {proc.returncode} fingerprinting {name}: {text.strip()[-200:]}")
     usable = len(out) - len(out) % 4
