@@ -502,6 +502,7 @@ class TestRestart:
         from media_preview_generator.web import app as app_mod
 
         with jobs_mod._job_lock:
+            jobs_mod._job_manager.close()  # the process that restarts takes its open jobs.db with it
             jobs_mod._job_manager = None
         after = jobs_mod.get_job_manager(app.config_dir)
         stamp = (datetime.now(UTC) - timedelta(hours=age_hours)).isoformat()
