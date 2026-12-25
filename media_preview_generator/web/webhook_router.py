@@ -575,8 +575,9 @@ def webhook_incoming():
 
     Single URL accepts payloads from Plex, Emby, Jellyfin, Sonarr,
     Radarr, and any custom integration that posts ``{"path": "..."}``.
-    The router resolves the payload to local paths and creates a job, which
-    fans out to every owning server.
+    The router resolves the payload to local paths and hands them to the job
+    core, which decides whether a job is made. A job fans out to every
+    owning server.
 
     Auth: same shared-secret token semantics as the existing
     Sonarr/Radarr webhooks (token in ``Authorization`` header or

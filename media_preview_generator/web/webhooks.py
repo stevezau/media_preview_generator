@@ -552,8 +552,9 @@ def create_vendor_webhook_job(
 ) -> str | None:
     """Create a Job for a webhook that arrived on the universal or per-server URL.
 
-    Every webhook lands as a Job in the UI so users can see what fired,
-    when, and what publisher outcomes resulted. The Job runner picks up
+    This decides whether a delivery becomes a Job; when it does, the Job
+    shows in the UI what fired, when, and what publisher outcomes resulted.
+    The Job runner picks up
     the work and routes through the same orchestrator path Sonarr/Radarr
     webhooks use, but with a hint-aware short-circuit that skips Plex
     resolution (the vendor payload already named the item).
