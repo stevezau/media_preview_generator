@@ -157,6 +157,26 @@ def _readiness(vendor: str) -> dict:
     return {"vendor": vendor, "overall_ok": vendor == "emby", "sections": [section]}
 
 
+def _row(cid: str, severity: str = "recommended", **overrides) -> dict:
+    """One failing Setup health check with a fix, labelled by its id."""
+    row = _check(cid, cid, severity, False, True, "why")
+    row.update(overrides)
+    return row
+
+
+def _readiness_of(*checks: dict, section: str = "library_settings") -> dict:
+    return {
+        "vendor": "emby",
+        "sections": [
+            {"id": section, "title": "Checks", "ok": False, "severity": "recommended", "checks": list(checks)}
+        ],
+    }
+
+
+def _answer_readiness(page: Page, body: dict) -> None:
+    page.route("**/api/servers/*/previews-readiness", lambda route: _fulfill_json(route, body))
+
+
 def _marker_status(server: dict) -> dict:
     vendor = server["type"]
     details = (
@@ -750,6 +770,72 @@ class TestEditModalBehaviour:
 # ---------------------------------------------------------------------------
 
 
+class TestEditModalShowsWhatIsTrue:
+    def test_a_failed_readiness_check_is_unavailable_and_nothing_says_healthy(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        _answer_readiness(authed_page, {"ok": False, "error": "Emby refused the request"})
+        _open_edit(authed_page, app_url, "emby-1")
+        _tab(authed_page, "health")
+
+        expect(authed_page.locator("#editReadinessBadge")).to_have_text("Unavailable")
+        expect(authed_page.locator("#editReadinessBody")).to_contain_text("Emby refused the request")
+        expect(authed_page.locator("#editServerStatusPill")).to_be_hidden()
+        expect(authed_page.locator("#serverSummaryStatus")).to_contain_text("Couldn't check setup health")
+        expect(authed_page.locator("#server-health-note-emby-1")).to_have_text("")
+
+    def test_the_header_says_unreachable_when_the_reachable_check_fails(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        _answer_readiness(authed_page, _readiness_of(_row("reachable", "critical", actions={}), section="connection"))
+        _open_edit(authed_page, app_url, "emby-1")
+
+        expect(authed_page.locator("#editServerStatusPill")).to_contain_text("Unreachable")
+
+    def test_fix_all_leaves_out_dismissed_checks_but_keeps_a_dismissed_critical_one(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        _answer_readiness(authed_page, _readiness_of(_row("skipme", dismissed=True)))
+        _open_edit(authed_page, app_url, "emby-1")
+        _tab(authed_page, "health")
+        expect(authed_page.locator("#editReadinessBadge")).to_have_text("Ready")
+        expect(authed_page.locator("#editReadinessFixControls")).to_be_hidden()
+
+        _answer_readiness(
+            authed_page,
+            _readiness_of(_row("skipme", dismissed=True), _row("takeme"), _row("urgent", "critical", dismissed=True)),
+        )
+        authed_page.locator("#editReadinessRecheckBtn").click()
+        authed_page.locator("#editReadinessFixAllBtn").click()
+
+        plan = authed_page.locator("#readinessFixPlanList")
+        expect(plan.locator("li")).to_have_count(2)
+        expect(plan).to_contain_text("takeme")
+        expect(plan).to_contain_text("urgent")
+        expect(plan).not_to_contain_text("skipme")
+
+    def test_each_plex_server_shows_its_own_webhook_address(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("plex", "plex-a"), _server("plex", "plex-b", name="Second Plex")])
+
+        def status(route: Route) -> None:
+            server_id = route.request.url.split("server_id=")[-1]
+            _fulfill_json(route, {"registered_in_plex": server_id == "plex-a", "public_url": f"http://{server_id}"})
+
+        authed_page.route("**/api/settings/plex_webhook/status*", status)
+        _open_edit(authed_page, app_url, "plex-a")
+        expect(authed_page.locator("#plexWebhookPublicUrl")).to_have_value("http://plex-a")
+        authed_page.locator("#editServerModal .btn-close").first.click()
+        expect(authed_page.locator("#editServerModal")).to_be_hidden()
+
+        watch_modal_shown(authed_page, "editServerModal")
+        authed_page.locator(".edit-server-btn[data-id='plex-b']").click()
+        expect_modal_shown(authed_page, "editServerModal")
+
+        expect(authed_page.locator("#plexWebhookPublicUrl")).to_have_value("http://plex-b")
+        expect(authed_page.locator("#plexWebhookStatusBadge")).to_have_text("Not registered")
+
+
 class TestAddFlow:
     def test_plex_add_sends_the_test_and_create_payloads_when_a_manual_token_is_used(
         self, authed_page: Page, app_url: str
@@ -1013,6 +1099,126 @@ class TestAddFlow:
         code.locator(".sm-qc-cancel").click()
         expect(code).to_be_hidden()
         expect(authed_page.locator("#quickConnectStart")).to_be_visible()
+
+    @staticmethod
+    def _start_add(page: Page, app_url: str, vendor: str) -> None:
+        open_add_server(page, app_url)
+        page.locator(f'.server-type-btn[data-type="{vendor}"]').click()
+        page.locator("#serverUrl").fill("http://x.lan:8096")
+        page.locator("#serverName").fill("Home")
+
+    def _to_the_result_step(self, page: Page, app_url: str) -> None:
+        self._start_add(page, app_url, "emby")
+        page.locator('label[for="auth-key"]').click()
+        page.locator("#authApiKey").fill("key")
+        page.locator("#step-connect-test").click()
+        expect(page.locator("#step-result-save")).to_be_visible()
+
+    def test_a_missing_token_or_api_key_is_shown_where_it_is(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        self._start_add(authed_page, app_url, "plex")
+
+        authed_page.locator("#step-connect-test").click()
+
+        # The token field sits in a folded section, which the message has to open.
+        expect(authed_page.locator("#plexToken")).to_be_visible()
+        expect(authed_page.locator("#plexToken")).to_be_focused()
+        authed_page.locator("#step-connect-back").click()
+        authed_page.locator('.server-type-btn[data-type="emby"]').click()
+        authed_page.locator("#serverUrl").fill("http://x.lan:8096")
+        authed_page.locator("#serverName").fill("Home")
+        authed_page.locator('label[for="auth-key"]').click()
+        authed_page.locator("#step-connect-test").click()
+        expect(authed_page.locator("#auth-fields-api-key .invalid-feedback")).to_be_visible()
+
+    @pytest.mark.parametrize("dialog", ["add", "edit"])
+    def test_a_quick_connect_approval_that_arrives_after_cancel_is_not_used(
+        self, authed_page: Page, app_url: str, dialog: str
+    ) -> None:
+        _mock_api(authed_page, [_server("jellyfin")])
+        polls: list[Route] = []
+        exchanges: list[dict] = []
+        base = "**/api/servers/auth/jellyfin/quick-connect"
+        authed_page.route(f"{base}/initiate", lambda r: _fulfill_json(r, {"ok": True, "secret": "s", "code": "482913"}))
+        authed_page.route(f"{base}/poll", lambda r: polls.append(r))
+        authed_page.route(f"{base}/exchange", lambda r: exchanges.append(r.request.post_data_json))
+        authed_page.add_init_script("window.open = () => null;")
+        if dialog == "add":
+            self._start_add(authed_page, app_url, "jellyfin")
+            authed_page.locator("#quickConnectStart").click()
+            card = authed_page.locator("#quickConnectCode")
+        else:
+            _open_edit(authed_page, app_url, "jellyfin-1")
+            authed_page.locator("#editCredToggle").click()
+            authed_page.locator("#editReauthJfQcStart").click()
+            card = authed_page.locator("#editReauthJfQcStatus")
+        expect(card).to_contain_text("482913")
+        for _ in range(100):
+            if polls:
+                break
+            authed_page.wait_for_timeout(100)
+
+        card.locator(".sm-qc-cancel").click()
+        _fulfill_json(polls[0], {"ok": True, "authenticated": True})
+        authed_page.wait_for_timeout(600)
+
+        assert exchanges == []
+        expect(card).to_be_hidden()
+
+    def test_the_token_entered_last_is_the_one_tested(self, authed_page: Page, app_url: str) -> None:
+        captured = _mock_api(authed_page, [_server("emby")])
+        # Sign in with Plex without plex.tv: the PIN flow answers at once with a token.
+        authed_page.add_init_script(
+            "window.addEventListener('DOMContentLoaded', () => Object.assign(PlexAuth.prototype, {"
+            " requestPin: async () => ({id: 1, auth_url: 'about:blank'}), openAuthWindow: () => ({closed: false, location: {}, close() {}}),"
+            " pollForToken: async () => 'signed-in-token' }));"
+        )
+        authed_page.route("**/api/plex/servers", lambda r: _fulfill_json(r, {"servers": []}))
+        self._start_add(authed_page, app_url, "plex")
+        authed_page.locator("#auth-fields-token-plex summary").click()
+        authed_page.locator("#plexToken").fill("older-token")
+
+        authed_page.locator("#plexOAuthStart").click()
+
+        expect(authed_page.locator("#plexDiscoveredList")).to_be_visible()
+        expect(authed_page.locator("#plexToken")).to_have_value("")
+        authed_page.locator("#plexToken").fill("pasted-token")
+        authed_page.locator("#step-connect-test").click()
+        expect(authed_page.locator("#connectResult")).to_contain_text("Connected to")
+        assert captured["tests"][-1]["auth"]["token"] == "pasted-token"
+
+    def test_a_double_click_on_save_server_sends_one_create(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        creates: list[Route] = []
+        authed_page.route(
+            "**/api/servers",
+            lambda r: creates.append(r) if r.request.method == "POST" else r.fallback(),
+        )
+        self._to_the_result_step(authed_page, app_url)
+
+        authed_page.locator("#step-result-save").dblclick()
+        authed_page.wait_for_timeout(500)
+
+        assert len(creates) == 1
+        _fulfill_json(creates[0], {"id": "new-1"}, status=201)
+        expect(authed_page.locator("#addServerModal")).to_be_hidden()
+
+    def test_a_rejected_save_shows_its_reason_on_the_last_step(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        authed_page.route(
+            "**/api/servers",
+            lambda r: (
+                _fulfill_json(r, {"error": "Plex config folder is missing"}, status=400)
+                if r.request.method == "POST"
+                else r.fallback()
+            ),
+        )
+        self._to_the_result_step(authed_page, app_url)
+
+        authed_page.locator("#step-result-save").click()
+
+        expect(authed_page.locator("#step-result [role=alert]")).to_contain_text("Plex config folder is missing")
+        expect(authed_page.locator("#addServerModal")).to_be_visible()
 
     def test_failed_test_connection_explains_the_problem_when_the_server_is_unreachable(
         self, authed_page: Page, app_url: str
