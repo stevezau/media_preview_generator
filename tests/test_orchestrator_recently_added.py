@@ -62,7 +62,16 @@ def scan(monkeypatch):
 def _run(**kwargs):
     params = {"selected_gpus": [], "lookback_hours": 1.0, "job_id": "ra-1"}
     params.update(kwargs)
-    return orchestrator._run_recently_added_multi_server(SimpleNamespace(server_id_filter=None), **params)
+    config = SimpleNamespace(
+        server_id_filter=None,
+        library_ids_by_server=None,
+        regenerate_thumbnails=False,
+        regenerated_paths=None,
+        webhook_source=None,
+        webhook_deleted_paths=None,
+        routing_rules={},
+    )
+    return orchestrator._run_recently_added_multi_server(config, **params)
 
 
 @pytest.mark.parametrize("pin", [None, "emby-1"])

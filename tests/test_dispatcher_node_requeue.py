@@ -42,6 +42,11 @@ from tests.dispatcher_helpers import (
 from tests.nodes.test_registry import Harness
 
 
+def _outcome(row) -> str:
+    """The outcome of a ``_notify_file_result`` call: a custom kind passes its key, the rest a ProcessingResult."""
+    return getattr(row.args[1], "value", row.args[1])
+
+
 @pytest.fixture(autouse=True)
 def _reset():
     with fresh_dispatch_state():
@@ -173,7 +178,7 @@ class TestNodeDrops:
         tracker, rows = run_dispatch(_pool(*nodes, gpu_on=frozenset({"n1"})), process, *paths)
         assert (tracker.successful, tracker.failed) == (8, 0)
         assert sorted(path for path, _ in done) == paths
-        assert all(r.args[1].value != "failed" for r in rows)
+        assert all(_outcome(r) != "failed" for r in rows)
         # The node is held back after its first refusal: only the files already handed to its two workers hit it.
         assert 1 <= state["refused"] <= 2
         assert tracker.active_processing == 0
@@ -190,7 +195,7 @@ class TestNodeDrops:
         assert (tracker.successful, tracker.failed) == (0, 1)
         assert tracker.outcome_counts == {"markers_published": 0, "failed": 1}
         (row,) = rows
-        assert row.args[0] == "/m/a.mkv" and row.args[1].value == "failed"
+        assert row.args[0] == "/m/a.mkv" and _outcome(row) == "failed"
         assert row.args[2] == "node NAS unavailable (it dropped the file 2 times)"
         # A webhook job reads these to word the file as the node's failure, never as one no server found.
         assert tracker.get_result()["failed_paths"] == ["/m/a.mkv"]
@@ -222,7 +227,7 @@ class TestNodeDrops:
         tracker, rows = run_dispatch(_pool((other, other_name), ("a", "A")), process, "/m/long.mkv", "/m/x.mkv")
 
         assert [node for path, node in calls if path == "/m/x.mkv"] == ["a", other]
-        assert [r.args[1].value for r in rows if r.args[1].value == "failed"] == []
+        assert [_outcome(r) for r in rows if _outcome(r) == "failed"] == []
         assert (tracker.successful, tracker.failed) == (2, 0)
         assert tracker.active_processing == 0
 

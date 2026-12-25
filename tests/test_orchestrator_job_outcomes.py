@@ -41,6 +41,11 @@ def _config(**overrides) -> SimpleNamespace:
         "gpu_threads": 0,
         "cpu_threads": 1,
         "working_tmp_folder": "/nonexistent/work",
+        "library_ids_by_server": None,
+        "regenerate_thumbnails": False,
+        "regenerated_paths": None,
+        "webhook_deleted_paths": None,
+        "routing_rules": {},
     }
     values.update(overrides)
     return SimpleNamespace(**values)

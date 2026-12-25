@@ -29,6 +29,12 @@ def _make_config(tmp_path, **overrides):
         "plex_url": "http://plex:32400",
         "plex_token": "tok",
         "server_id_filter": None,
+        "library_ids_by_server": None,
+        "regenerate_thumbnails": False,
+        "regenerated_paths": None,
+        "webhook_source": None,
+        "webhook_deleted_paths": None,
+        "routing_rules": {},
     }
     defaults.update(overrides)
     return SimpleNamespace(**defaults)

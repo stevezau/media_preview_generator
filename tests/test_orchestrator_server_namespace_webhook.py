@@ -131,7 +131,15 @@ class TestOneFileUnderTwoLocalMounts:
         registry.configs.return_value = configs
         registry.get_config.side_effect = lambda sid: next((c for c in configs if c.id == sid), None)
         config = SimpleNamespace(
-            webhook_paths=["/data/Movies/X.mkv"], webhook_item_id_hints=hints, server_id_filter=pin
+            webhook_paths=["/data/Movies/X.mkv"],
+            webhook_item_id_hints=hints,
+            server_id_filter=pin,
+            library_ids_by_server=None,
+            regenerate_thumbnails=False,
+            regenerated_paths=None,
+            webhook_source=None,
+            webhook_deleted_paths=None,
+            routing_rules={},
         )
         dispatched: list = []
         with (

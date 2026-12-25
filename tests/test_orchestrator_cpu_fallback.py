@@ -35,6 +35,11 @@ def _config(cpu_threads: int = 1, gpu_threads: int = 1):
         webhook_paths=None,
         server_id_filter=None,
         regenerate_thumbnails=False,
+        library_ids_by_server=None,
+        regenerated_paths=None,
+        webhook_source=None,
+        webhook_deleted_paths=None,
+        routing_rules={},
     )
 
 
