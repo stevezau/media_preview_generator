@@ -286,22 +286,14 @@ class TestVendorExtractionToggle:
             headers=auth_headers,
         )
         assert r3.status_code == 400
-        # Empty library_ids list — REJECTED. The server-side method
-        # treats an empty list as "every library" (truthiness check),
-        # so passing `[]` would silently mass-toggle every section
-        # when the obvious reading is "no libraries". This is the
-        # exact scope-blow-up the validator's empty-list guard exists
-        # to prevent — pin it so a future "let's accept []" loosening
-        # would fail this test.
+        # Empty library_ids list: rejected. A request that selects nothing is a
+        # mistake worth reporting rather than a silent no-op.
         r4 = client.post(
             "/api/servers/jelly-1/vendor-extraction",
             json={"scan_extraction": False, "library_ids": []},
             headers=auth_headers,
         )
-        assert r4.status_code == 400, (
-            f"Empty library_ids must 400 (would otherwise apply server-wide). Got {r4.status_code} "
-            f"with body {r4.get_json()!r}"
-        )
+        assert r4.status_code == 400, f"Empty library_ids must 400. Got {r4.status_code} with body {r4.get_json()!r}"
         body = r4.get_json() or {}
         assert "non-empty" in (body.get("error") or ""), body
 
