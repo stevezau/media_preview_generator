@@ -6,7 +6,9 @@ import json
 import logging
 import os
 import sys
+from datetime import datetime
 from io import StringIO
+from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -70,6 +72,19 @@ def _reset_logging_state():
                 # round-trip cleanly. The next call to setup_logging() in
                 # production code will re-establish the production sinks anyway.
                 pass
+
+
+def _record(level, message, *, name="mod", function="f", line=1, time="2026-03-22 09:10:18.123000") -> dict:
+    """The parts of a loguru record the app's sinks read."""
+    return {
+        "level": SimpleNamespace(name=level),
+        "time": datetime.fromisoformat(time),
+        "message": message,
+        "name": name,
+        "function": function,
+        "line": line,
+        "extra": {},
+    }
 
 
 def _added(mock_logger) -> list:
@@ -355,10 +370,11 @@ class TestStdlibLogging:
         assert self._app_log_line(app_log, "fetch failed")["level"] == "ERROR"
 
     def test_a_level_loguru_doesnt_know_keeps_its_number(self, start, stdlib_logger):
-        logging.addLevelName(35, "NOTICE")  # a library's own level name
-        read = start()
-        stdlib_logger("custom").log(35, "a notice")
-        _console, app_log, _live = read()
+        with patch.dict(logging._levelToName), patch.dict(logging._nameToLevel):  # noqa: SLF001
+            logging.addLevelName(35, "NOTICE")  # a library's own level name
+            read = start()
+            stdlib_logger("custom").log(35, "a notice")
+            _console, app_log, _live = read()
         assert self._app_log_line(app_log, "a notice")["level"] == "Level 35"
 
     @pytest.mark.parametrize("logger_before_setup", [False, True], ids=["logger-made-after", "logger-made-before"])
@@ -784,19 +800,9 @@ class TestSocketIOLogBroadcaster:
         mock_sio = MagicMock()
         broadcaster = SocketIOLogBroadcaster(mock_sio)
 
-        record = MagicMock()
-        record.record = {
-            "level": MagicMock(name="WARNING"),
-            "time": MagicMock(),
-            "message": "test warning",
-            "name": "media_preview_generator.worker",
-            "function": "run",
-            "line": 42,
-        }
-        record.record["level"].name = "WARNING"
-        record.record["time"].strftime.return_value = "2026-03-22 09:10:18.123"
+        record = _record("WARNING", "test warning", name="media_preview_generator.worker", function="run", line=42)
 
-        broadcaster.sink(record)
+        broadcaster.sink(SimpleNamespace(record=record))
 
         mock_sio.emit.assert_called_once()
         call_kwargs = mock_sio.emit.call_args
@@ -816,18 +822,7 @@ class TestSocketIOLogBroadcaster:
         mock_sio = MagicMock()
         broadcaster = SocketIOLogBroadcaster(mock_sio)
 
-        record = MagicMock()
-        record.record = {
-            "level": MagicMock(name="TRACE"),
-            "time": MagicMock(),
-            "message": "trace msg",
-            "name": "x",
-            "function": "f",
-            "line": 1,
-        }
-        record.record["level"].name = "TRACE"
-
-        broadcaster.sink(record)
+        broadcaster.sink(SimpleNamespace(record=_record("TRACE", "trace msg")))
         mock_sio.emit.assert_not_called()
 
     def test_sink_swallows_emit_errors(self):
@@ -838,19 +833,7 @@ class TestSocketIOLogBroadcaster:
         mock_sio.emit.side_effect = RuntimeError("boom")
         broadcaster = SocketIOLogBroadcaster(mock_sio)
 
-        record = MagicMock()
-        record.record = {
-            "level": MagicMock(name="INFO"),
-            "time": MagicMock(),
-            "message": "test",
-            "name": "mod",
-            "function": "fn",
-            "line": 1,
-        }
-        record.record["level"].name = "INFO"
-        record.record["time"].strftime.return_value = "2026-03-22 09:10:18.123"
-
-        broadcaster.sink(record)  # should not raise
+        broadcaster.sink(SimpleNamespace(record=_record("INFO", "test")))  # should not raise
 
     @patch("media_preview_generator.logging_config.os.makedirs")
     @patch("media_preview_generator.logging_config.logger")
@@ -861,12 +844,13 @@ class TestSocketIOLogBroadcaster:
             set_log_broadcaster,
         )
 
-        mock_sio = MagicMock()
-        set_log_broadcaster(SocketIOLogBroadcaster(mock_sio))
+        broadcaster = SocketIOLogBroadcaster(MagicMock())
+        set_log_broadcaster(broadcaster)
 
         setup_logging()
 
         _stderr_call, _app_log_call, broadcaster_call = _added(mock_logger)
+        assert broadcaster_call.args[0] == broadcaster.sink
         assert broadcaster_call.kwargs.get("level") == "INFO"
 
 
@@ -880,17 +864,7 @@ class TestJsonlRecordPatcher:
 
     def test_patcher_stores_jsonl_in_extra(self):
         """_jsonl_record_patcher should store a valid JSON string in extra._jsonl."""
-        record = {
-            "time": MagicMock(),
-            "level": MagicMock(),
-            "message": "hello world",
-            "name": "media_preview_generator.worker",
-            "function": "run",
-            "line": 42,
-            "extra": {},
-        }
-        record["time"].strftime.return_value = "2026-03-22 09:10:18.123000"
-        record["level"].name = "INFO"
+        record = _record("INFO", "hello world", name="media_preview_generator.worker", function="run", line=42)
 
         result = _jsonl_record_patcher(record)
 
@@ -906,17 +880,7 @@ class TestJsonlRecordPatcher:
 
     def test_patcher_handles_empty_name(self):
         """When record name is empty, mod should be empty."""
-        record = {
-            "time": MagicMock(),
-            "level": MagicMock(),
-            "message": "test",
-            "name": "",
-            "function": None,
-            "line": 1,
-            "extra": {},
-        }
-        record["time"].strftime.return_value = "2026-01-01 00:00:00.000000"
-        record["level"].name = "DEBUG"
+        record = _record("DEBUG", "test", name="", function=None)
 
         _jsonl_record_patcher(record)
         parsed = json.loads(record["extra"]["_jsonl"])
@@ -925,17 +889,7 @@ class TestJsonlRecordPatcher:
 
     def test_patcher_escapes_json_in_message(self):
         """Messages with quotes/backslashes must produce valid JSON."""
-        record = {
-            "time": MagicMock(),
-            "level": MagicMock(),
-            "message": 'path "C:\\Users\\test"',
-            "name": "mod",
-            "function": "f",
-            "line": 1,
-            "extra": {},
-        }
-        record["time"].strftime.return_value = "2026-01-01 00:00:00.000000"
-        record["level"].name = "WARNING"
+        record = _record("WARNING", 'path "C:\\Users\\test"')
 
         _jsonl_record_patcher(record)
         parsed = json.loads(record["extra"]["_jsonl"])
@@ -966,10 +920,7 @@ class TestJsonlRecordPatcher:
         app_log = tmp_path / "logs" / "app.log"
         assert app_log.exists(), "app.log should have been created"
         lines = [ln for ln in app_log.read_text().strip().splitlines() if ln.strip()]
-        assert len(lines) >= 1
-
-        for line in lines:
-            record = json.loads(line)
-            assert "ts" in record
-            assert "level" in record
-            assert "msg" in record
+        records = [json.loads(line) for line in lines]
+        assert all("ts" in record for record in records)
+        [logged] = [record for record in records if record["msg"] == "integration test message"]
+        assert logged["level"] == "INFO"
