@@ -28,6 +28,17 @@ def vaapi_node() -> tuple[str, str] | None:
     return None
 
 
+def decode_arguments(**overrides) -> dict:
+    """What every decode of a file is handed (``detector``'s ``decode`` dict): the CPU with nothing to pause, cancel or
+    report, unless ``overrides`` says otherwise."""
+    arguments = {
+        "ffmpeg": "/ff", "gpu": None, "gpu_device_path": None, "detect_boxes": None, "cancel_check": None,
+        "start_time_s": 0.0, "download_format": None, "pause_check": None, "ffmpeg_threads": None,
+        "progress_callback": None,
+    }  # fmt: skip
+    return {**arguments, **overrides}
+
+
 def cards(boxes: int) -> tuple[rule_j.Box, ...]:
     """Text boxes stacked down the frame, one per box, centred: where a row with this many boxes might hold them.
 

@@ -2,7 +2,6 @@
 
 import subprocess
 import threading
-import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -26,6 +25,25 @@ from media_preview_generator.markers.credits import devices
 )
 def test_normalise_pci_bus_id(value, expected):
     assert devices.normalise_pci_bus_id(value) == expected
+
+
+class _CountingLock:
+    """A read lock that sets ``all_arrived`` once ``callers`` have reached it, one of them or none holding it."""
+
+    def __init__(self, callers: int, all_arrived: threading.Event) -> None:
+        self._lock = threading.Lock()
+        self._callers = callers
+        self._arrived: list[None] = []
+        self._all_arrived = all_arrived
+
+    def __enter__(self) -> None:
+        self._arrived.append(None)
+        if len(self._arrived) >= self._callers:
+            self._all_arrived.set()
+        self._lock.acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        self._lock.release()
 
 
 class TestWorkerPci:
@@ -100,9 +118,10 @@ class TestWorkerPci:
             assert devices.worker_pci_bus_id("NVIDIA", "cuda:0") == "0000:02:00.0"
         assert run.call_count == 1  # a good answer is kept
 
-    def test_workers_asking_at_once_share_one_read(self):
+    def test_workers_asking_at_once_share_one_read(self, monkeypatch):
         answered = threading.Event()
         calls = []
+        monkeypatch.setattr(devices, "_nvidia_ids_lock", _CountingLock(3, answered))
 
         def slow_smi(*args, **kwargs):
             calls.append(args)
@@ -117,16 +136,15 @@ class TestWorkerPci:
             ]
             for thread in threads:
                 thread.start()
-            time.sleep(0.1)  # every thread is inside the read, or waiting for it
-            answered.set()
             for thread in threads:
                 thread.join(5)
         assert results == ["0000:02:00.0"] * 3
         assert len(calls) == 1
 
-    def test_workers_waiting_on_a_failed_read_share_it_instead_of_each_reading_again(self):
+    def test_workers_waiting_on_a_failed_read_share_it_instead_of_each_reading_again(self, monkeypatch):
         answered = threading.Event()
         calls = []
+        monkeypatch.setattr(devices, "_nvidia_ids_lock", _CountingLock(3, answered))
 
         def slow_failure(*args, **kwargs):
             calls.append(args)
@@ -141,8 +159,6 @@ class TestWorkerPci:
             ]
             for thread in threads:
                 thread.start()
-            time.sleep(0.1)  # one thread is inside the read, the others wait for it
-            answered.set()
             for thread in threads:
                 thread.join(5)
         assert results == [None] * 3

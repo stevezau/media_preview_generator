@@ -20,20 +20,20 @@ def _kinds(window: list[list[str]]) -> list[CardKind]:
 
 class TestWindows:
     def test_every_credit_window_has_a_credit_card(self) -> None:
-        missed = [wid for wid, cards in WINDOWS["credits"].items() if CardKind.CREDIT not in _kinds(cards)]
+        missed = [wid for wid, window in WINDOWS["credits"].items() if CardKind.CREDIT not in _kinds(window)]
 
         assert missed == []
 
     def test_no_story_window_has_a_credit_card(self) -> None:
-        wrong = [wid for wid, cards in WINDOWS["story"].items() if CardKind.CREDIT in _kinds(cards)]
+        wrong = [wid for wid, window in WINDOWS["story"].items() if CardKind.CREDIT in _kinds(window)]
 
         assert wrong == []
 
     def test_the_misread_spanish_card_needs_the_fuzzy_match(self) -> None:
-        cards = [lines for lines in sum(WINDOWS["credits"].values(), []) if "DIREGCIÓN" in lines]
-        assert cards
+        card_lines = [lines for lines in sum(WINDOWS["credits"].values(), []) if "DIREGCIÓN" in lines]
+        assert card_lines
 
-        assert credit_words.has_role(cards[0])
+        assert credit_words.has_role(card_lines[0])
 
 
 class TestRoles:

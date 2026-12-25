@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import re
 import shutil
-import time
 
 import pytest
 
@@ -39,22 +38,19 @@ def test_the_cpu_decodes_every_frame_of_each_clip_and_no_two_alike(ffmpeg, clip,
 
 
 def _check(gpu, device, ffmpeg, loguru_caplog, decode=decode_check.decode_clip):
-    started = time.monotonic()
     answer = decode_check.DecodeChecks(decode=decode).check_device(gpu, device, ffmpeg=ffmpeg)
-    elapsed_ms = (time.monotonic() - started) * 1000
     lines = [m for m in loguru_caplog.messages if m.startswith("Credits decoding on")]
-    return answer, lines, elapsed_ms
+    return answer, lines
 
 
 @pytest.mark.gpu
 def test_this_hosts_nvidia_gpu_passes_the_check(ffmpeg, loguru_caplog):
     if shutil.which("nvidia-smi") is None:
         pytest.skip("no NVIDIA GPU")
-    answer, lines, elapsed_ms = _check("NVIDIA", "cuda:0", ffmpeg, loguru_caplog)
+    answer, lines = _check("NVIDIA", "cuda:0", ffmpeg, loguru_caplog)
     assert answer is True, lines
     (line,) = lines
     assert re.fullmatch(r"Credits decoding on cuda:0 matches the reference decode \(.+; checked in \d+ ms\)", line)
-    print(f"\n{line} [wall {elapsed_ms:.0f} ms]")
 
 
 @pytest.mark.gpu
@@ -63,7 +59,7 @@ def test_this_hosts_vaapi_gpu_passes_the_check(ffmpeg, loguru_caplog):
     if node is None:
         pytest.skip("no Intel or AMD render node here (an NVIDIA-only host skips this)")
     device, vendor = node
-    answer, lines, _ = _check(vendor, device, ffmpeg, loguru_caplog)
+    answer, lines = _check(vendor, device, ffmpeg, loguru_caplog)
     assert answer is True, lines
 
 
@@ -93,7 +89,7 @@ def test_a_gpu_path_whose_pixels_differ_is_caught_on_real_frames(ffmpeg, loguru_
                                  timeout_s=timeout_s, scale=scale)  # fmt: skip
         return tuple((row[0], found) for row, found in zip(rows, digests, strict=True))
 
-    answer, lines, _ = _check("NVIDIA", "cuda:0", ffmpeg, loguru_caplog, decode=blurred)
+    answer, lines = _check("NVIDIA", "cuda:0", ffmpeg, loguru_caplog, decode=blurred)
     assert answer is False
     (line,) = lines
     assert line.startswith("Credits decoding on cuda:0 doesn't match the reference decode: h264-8bit.mkv at 320x180: ")
