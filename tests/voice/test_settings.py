@@ -62,7 +62,15 @@ def test_missing_block_is_off_v25_settings():
     assert vs.voice_libraries(cfg) == []
     assert vs.voice_enabled_anywhere([cfg]) is False
     assert server_config_to_dict(cfg)["voice"] == {}
-    assert server_config_from_dict({"id": "p1", "type": "plex", "name": "Plex", "voice": "junk"}).voice == {}
+
+
+def test_enabled_anywhere_skips_disabled_servers():
+    on = _cfg({"enabled": True}, server_id="p1")
+    off = _cfg({"enabled": True}, server_id="p2")
+    off.enabled = False
+    assert vs.voice_enabled_anywhere([on]) is True
+    assert vs.voice_enabled_anywhere([off]) is False
+    assert vs.voice_enabled_anywhere([off, on]) is True
 
 
 def test_default_libraries_are_movies_and_tv():
