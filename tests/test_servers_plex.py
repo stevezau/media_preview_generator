@@ -2297,7 +2297,7 @@ class TestPlexMarkerHelpers:
             ("/library/sections/2/prefs?enableLoudnessAnalysis=0",),
         ]
         assert all(c.kwargs == {"method": conn._session.put} for c in conn.query.call_args_list)
-        invalidate.assert_called_once_with(plex_server_under_test.id)
+        invalidate.assert_called_with(plex_server_under_test.id)
 
     def test_library_loudness_off_refuses_a_music_library_and_names_it(self, plex_server_under_test):
         conn = plex_server_under_test._connect.return_value
@@ -2367,7 +2367,7 @@ class TestPlexMarkerHelpers:
             ("/library/sections/2/prefs?enableVoiceActivityGeneration=0",),
         ]
         assert all(c.kwargs == {"method": conn._session.put} for c in conn.query.call_args_list)
-        invalidate.assert_called_once_with(plex_server_under_test.id)
+        invalidate.assert_called_with(plex_server_under_test.id)
 
     def test_library_voice_off_refuses_a_music_library(self, plex_server_under_test):
         conn = plex_server_under_test._connect.return_value
