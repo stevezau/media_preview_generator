@@ -1096,7 +1096,7 @@ def test_an_evidence_row_shows_what_the_last_check_recorded(store, factory):
     rec = _known_file(store)
     recorded = {"source": "chapters", "origin": "Opening", "start_ms": 11_000, "end_ms": 37_000}
     recorded |= {"kind": "set_aside", "why": "a reason from the check"}
-    store.save_answers(rec.id, {T.INTRO: [recorded]})
+    store.save_answers(rec.id, {T.INTRO: [recorded]}, stored=store.get_decisions(rec.id))
 
     rows = inspect.item_payload(PATH, registry=_registry(), store=store)["evidence"]
 
@@ -1105,7 +1105,7 @@ def test_an_evidence_row_shows_what_the_last_check_recorded(store, factory):
 
 def test_a_recorded_outcome_goes_with_the_decision_it_was_recorded_for(store, factory):
     rec = _known_file(store)
-    store.save_answers(rec.id, {T.INTRO: [{"source": "chapters"}]})
+    store.save_answers(rec.id, {T.INTRO: [{"source": "chapters"}]}, stored=store.get_decisions(rec.id))
 
     store.save_decisions(rec.id, {T.INTRO: _decided(INTRO)}, settings_fingerprint="g")
 

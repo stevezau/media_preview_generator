@@ -362,10 +362,12 @@ class TestUserMarkers:
 
         rec = store.upsert_file(_ident(), duration_ms=1_320_000, season_key=None, is_movie=False)
         store.save_user_markers(rec.id, [Marker(T.INTRO, 1_000, 30_000, ("user",))], settings_fingerprint="fp")
-        assert not _decisions_changed(store, rec.id, {T.INTRO: _locked_decision()}, "fp")  # a run changes nothing
+        assert not _decisions_changed(
+            store, rec.id, store.get_decisions(rec.id), {T.INTRO: _locked_decision()}, "fp"
+        )  # a run changes nothing
         store.unlock_markers(rec.id, [T.INTRO])
         same = {T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, store_mod.UNLOCKED_PENDING)}
-        assert _decisions_changed(store, rec.id, same, "fp")
+        assert _decisions_changed(store, rec.id, store.get_decisions(rec.id), same, "fp")
 
     def test_unlock_leaves_an_unlocked_marker_and_its_decision_alone(self, store):
         """A mutant dropping ``AND locked=1`` from the DELETE would wipe a detected marker."""

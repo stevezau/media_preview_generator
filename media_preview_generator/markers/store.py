@@ -2101,10 +2101,19 @@ class MarkerStore:
             for r in rows
         }
 
-    def save_answers(self, file_id: int, answers: Mapping[MarkerType, list[dict]]) -> None:
-        """Store what each type's decision made of the file's answers. The decision and its time stay as they are."""
-        stored = {mtype: list(row.answers) for mtype, row in self.get_decisions(file_id).items()}
-        changed = [(json.dumps(a), file_id, mtype.value) for mtype, a in answers.items() if stored.get(mtype, a) != a]
+    def save_answers(
+        self, file_id: int, answers: Mapping[MarkerType, list[dict]], *, stored: Mapping[MarkerType, DecisionRow]
+    ) -> None:
+        """Store what each type's decision made of the file's answers. The decision and its time stay as they are.
+
+        Args:
+            file_id: The file.
+            answers: One type's answers each.
+            stored: The file's decision rows as they are now, so an unchanged check costs no write and no second read;
+                empty after :meth:`save_decisions`, which clears every type's answers.
+        """
+        held = {mtype: list(row.answers) for mtype, row in stored.items()}
+        changed = [(json.dumps(a), file_id, mtype.value) for mtype, a in answers.items() if held.get(mtype, []) != a]
         if not changed:
             return
         with self._tx(season_reads_unchanged=True) as conn:
