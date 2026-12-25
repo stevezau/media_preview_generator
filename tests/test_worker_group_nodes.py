@@ -20,10 +20,6 @@ from media_preview_generator.nodes.executor import FileNotVisibleError, current_
 from media_preview_generator.nodes.registry import (
     STATE_GPU_LOST,
     STATE_OFFLINE,
-    STATE_READY,
-    NodeCapacity,
-    NodeRegistry,
-    NodeView,
     set_registry,
 )
 from media_preview_generator.processing.types import ProcessableItem
@@ -35,103 +31,12 @@ from media_preview_generator.worker_groups import (
     member_policies,
     validate_worker_groups,
 )
+from tests.helpers import worker_groups as shapes
+from tests.helpers.worker_groups import NODE_GPU, group, member
 
 LOCAL_GPU = [("nvidia", "cuda:0", {"name": "Local RTX", "ffmpeg_threads": 3})]
-NODE_GPU = {"type": "nvidia", "device": "cuda:0", "name": "Quadro P5000", "status": "ok"}
 NODES = {"tower": "tower", "nuc": "nuc"}
-
-
-class FakeRegistry(NodeRegistry):
-    """In-memory registry: each node has a view and a capacity; ``revision`` bumps on every change."""
-
-    # A plain class attribute shadows NodeRegistry's read-only property so the fake can bump it directly.
-    revision = 0
-
-    def __init__(self) -> None:
-        self.revision = 0
-        self._views: dict[str, NodeView] = {}
-        self._capacity: dict[str, NodeCapacity] = {}
-        self.reads = 0
-        self.waiting: list[list[str]] = []
-
-    def put(
-        self,
-        node_id: str,
-        *,
-        state: str = STATE_READY,
-        gpus: tuple = (NODE_GPU,),
-        reason: str = "",
-        name=None,
-        roles: tuple = ("worker",),
-        cause: str = "",
-    ) -> None:
-        self._views[node_id] = NodeView(
-            id=node_id,
-            name=name or node_id,
-            url=f"http://{node_id}:9494",
-            enabled=True,
-            state=state,
-            reason=reason,
-            version="1",
-            roles=tuple(roles),
-            gpus=tuple(gpus),
-            cpu_cores=24,
-            legacy=False,
-            last_seen=None,
-            cause=cause,
-        )
-        ready = state == STATE_READY
-        self._capacity[node_id] = NodeCapacity(cpu=ready or state == STATE_GPU_LOST, gpu=ready, reason=reason)
-        self.revision += 1
-
-    def remove(self, node_id: str) -> None:
-        self._views.pop(node_id, None)
-        self._capacity.pop(node_id, None)
-        self.revision += 1
-
-    def views(self) -> list[NodeView]:
-        return list(self._views.values())
-
-    def view(self, node_id: str) -> NodeView | None:
-        self.reads += 1
-        return self._views.get(node_id)
-
-    def capacity(self, node_id: str) -> NodeCapacity:
-        return self._capacity.get(node_id, NodeCapacity(False, False, "node removed"))
-
-    def work_waiting(self, node_ids) -> None:
-        self.waiting.append(sorted(node_ids))
-
-
-@pytest.fixture
-def registry():
-    fake = FakeRegistry()
-    set_registry(fake)
-    yield fake
-    set_registry(None)
-
-
-def member(mid, resource="cpu", device=None, count=1, kinds=None, node=None):
-    raw = {
-        "id": mid,
-        "resource": resource,
-        "device": device,
-        "count": count,
-        "job_types": kinds or (["previews", "intro_credits"] if resource == "gpu" else ["previews", "loudness"]),
-    }
-    if node is not None:
-        raw["node"] = node
-    return raw
-
-
-def group(gid, *members, enabled=True):
-    return {
-        "id": gid,
-        "name": gid,
-        "enabled": enabled,
-        "availability": {"mode": "always", "windows": []},
-        "members": list(members),
-    }
+registry = shapes.registry
 
 
 class TestSchema:
@@ -167,9 +72,9 @@ class TestSchema:
     def test_loudness_on_a_node_gpu_is_refused_and_on_a_node_cpu_is_allowed(self):
         with pytest.raises(ValueError, match=r"tower · cuda:0\): loudness analysis on Plex needs CPU"):
             validate_worker_groups(
-                [group("g", member("a", "gpu", "cuda:0", kinds=["loudness"], node="tower"))], nodes=NODES
+                [group("g", member("a", "gpu", "cuda:0", job_types=["loudness"], node="tower"))], nodes=NODES
             )
-        clean = validate_worker_groups([group("g", member("a", kinds=["loudness"], node="tower"))], nodes=NODES)
+        clean = validate_worker_groups([group("g", member("a", job_types=["loudness"], node="tower"))], nodes=NODES)
         assert clean[0]["members"][0]["job_types"] == ["loudness"]
 
     def test_duplicates_are_keyed_per_node(self):
@@ -234,7 +139,7 @@ def node_groups(*, gpu_count=2, cpu_count=1, node="tower"):
         group(
             "night",
             member("ngpu", "gpu", "cuda:0", count=gpu_count, node=node),
-            member("ncpu", count=cpu_count, kinds=["previews", "loudness"], node=node),
+            member("ncpu", count=cpu_count, job_types=["previews", "loudness"], node=node),
             member("lgpu", "gpu", "cuda:0", count=1),
         )
     ]
@@ -529,10 +434,10 @@ class TestCapacityAndParking:
 
 def _two_node_groups(*, nuc_availability: dict | None = None) -> list[dict]:
     """Intro & Credits on one CPU of tower and one of nuc, each in its own group."""
-    nuc = group("night", member("b", node="nuc", kinds=["intro_credits"]))
+    nuc = group("night", member("b", node="nuc", job_types=["intro_credits"]))
     if nuc_availability is not None:
         nuc["availability"] = nuc_availability
-    return [group("day", member("a", node="tower", kinds=["intro_credits"])), nuc]
+    return [group("day", member("a", node="tower", job_types=["intro_credits"])), nuc]
 
 
 def _hours_from_now(start: int, end: int) -> dict:
@@ -721,7 +626,7 @@ def test_a_node_gpu_list_reordered_updates_the_running_workers_gpu_index(registr
     other = {"type": "intel", "device": "/dev/dri/renderD128", "name": "UHD", "status": "ok"}
     registry.put("tower", gpus=(NODE_GPU, other))
     pool = WorkerPool(0, 0, LOCAL_GPU)
-    groups = [group("g", member("ngpu", "gpu", "cuda:0", count=1, node="tower", kinds=["previews"]))]
+    groups = [group("g", member("ngpu", "gpu", "cuda:0", count=1, node="tower", job_types=["previews"]))]
     pool.reconcile_groups(groups, LOCAL_GPU)
 
     registry.put("tower", gpus=(other, NODE_GPU))

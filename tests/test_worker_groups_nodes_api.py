@@ -4,37 +4,27 @@ from __future__ import annotations
 
 import pytest
 
-from media_preview_generator.nodes.registry import STATE_OFFLINE, set_registry
+from media_preview_generator.nodes.registry import STATE_OFFLINE
 from media_preview_generator.web.settings_manager import get_settings_manager
-from tests.helpers.worker_groups import group, member
+from tests.helpers import worker_groups as shapes
+from tests.helpers.worker_groups import NODE_GPU, group, member
 
-from .test_settings_save_keeps_pause import (  # noqa: F401
-    MODULE_APP_ENV,
-    SHARED_FLASK_APP,
-    TOKEN,
-    _reset_singletons,
-    app,
-)
-from .test_worker_group_nodes import NODE_GPU, FakeRegistry
+SHARED_FLASK_APP = True
+TOKEN = "test-token-12345678"
+MODULE_APP_ENV = {"CONFIG_DIR": "{config_dir}", "WEB_AUTH_TOKEN": TOKEN}
 
 LOCAL_GPU = {"device": "cuda:0", "name": "NVIDIA RTX 4090", "type": "nvidia", "status": "ok"}
 
-
-@pytest.fixture
-def registry():
-    fake = FakeRegistry()
-    set_registry(fake)
-    yield fake
-    set_registry(None)
+registry = shapes.registry
 
 
 @pytest.fixture
-def client(app, monkeypatch):  # noqa: F811 — pytest injects the imported shared fixture.
+def client(two_cpu_worker_app, monkeypatch):
     monkeypatch.setattr("media_preview_generator.web.routes._helpers._ensure_gpu_cache", lambda: [LOCAL_GPU])
     monkeypatch.setattr("media_preview_generator.web.routes.api_jobs._ensure_gpu_cache", lambda: [LOCAL_GPU])
-    with app.app_context():
+    with two_cpu_worker_app.app_context():
         get_settings_manager().set("nodes", [{"id": "tower", "name": "tower"}])
-    client = app.test_client()
+    client = two_cpu_worker_app.test_client()
     client.environ_base["HTTP_X_AUTH_TOKEN"] = TOKEN
     return client
 
@@ -186,12 +176,12 @@ class TestPayload:
 
 
 class TestIdleWorkers:
-    def test_idle_list_names_node_workers_after_their_node(self, client, registry, app):  # noqa: F811
+    def test_idle_list_names_node_workers_after_their_node(self, client, registry, two_cpu_worker_app):
         registry.put("tower", name="Tower box")
         assert put(client, [mixed_group()]).status_code == 200
         from media_preview_generator.web.routes.api_jobs import _build_idle_workers_from_config
 
-        with app.app_context():
+        with two_cpu_worker_app.app_context():
             rows = _build_idle_workers_from_config()
         names = [(row["member_id"], row["worker_name"], row["node"], row["node_state"]) for row in rows]
         assert names == [
@@ -204,12 +194,12 @@ class TestIdleWorkers:
         # The same keys as the dispatcher's rows: a ready node has no offline cause, this app's worker no node.
         assert [row["node_cause"] for row in rows] == ["", "", "", None]
 
-    def test_idle_list_leaves_out_members_on_an_offline_node(self, client, registry, app):  # noqa: F811
+    def test_idle_list_leaves_out_members_on_an_offline_node(self, client, registry, two_cpu_worker_app):
         registry.put("tower")
         assert put(client, [mixed_group()]).status_code == 200
         registry.put("tower", state=STATE_OFFLINE, reason="node offline")
         from media_preview_generator.web.routes.api_jobs import _build_idle_workers_from_config
 
-        with app.app_context():
+        with two_cpu_worker_app.app_context():
             rows = _build_idle_workers_from_config()
         assert [row["member_id"] for row in rows] == ["lgpu"]

@@ -6,34 +6,20 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.jobs.dispatcher import reset_dispatcher
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
 
 TOKEN = "test-token-12345678"
 DRAIN = "media_preview_generator.web.routes.job_runner.resume_running_and_drain_pending"
-NO_GPU = [{"device": "cuda:0", "name": "GPU", "enabled": False, "workers": 0, "ffmpeg_threads": 2}]
 
 
 SHARED_FLASK_APP = True
 MODULE_APP_ENV = {"CONFIG_DIR": "{config_dir}", "WEB_AUTH_TOKEN": TOKEN}
 
 
-@pytest.fixture(autouse=True)
-def _reset_singletons():
-    reset_dispatcher()
-    yield
-    reset_dispatcher()
-
-
-@pytest.fixture()
-def app(shared_flask_app):
-    """The module's app, with one disabled GPU and two CPU workers. Modules that import this fixture share an app too."""
-    with shared_flask_app.app_context():
-        sm = get_settings_manager()
-        sm.update({"gpu_config": NO_GPU, "cpu_threads": 2})
-        sm.processing_paused = False
-    return shared_flask_app
+@pytest.fixture
+def app(two_cpu_worker_app):
+    return two_cpu_worker_app
 
 
 def _post(app, url: str, body: dict | None = None):

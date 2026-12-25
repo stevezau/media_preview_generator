@@ -460,6 +460,20 @@ def auth_headers():
 
 
 @pytest.fixture
+def two_cpu_worker_app(request):
+    """The module's app (``SHARED_FLASK_APP``), with one disabled GPU and two CPU workers and nothing paused."""
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    app = request.getfixturevalue("shared_flask_app")
+    disabled_gpu = {"device": "cuda:0", "name": "GPU", "enabled": False, "workers": 0, "ffmpeg_threads": 2}
+    with app.app_context():
+        settings = get_settings_manager()
+        settings.update({"gpu_config": [disabled_gpu], "cpu_threads": 2})
+        settings.processing_paused = False
+    return app
+
+
+@pytest.fixture
 def loguru_caplog(caplog):
     """Forward loguru records (DEBUG and up) into pytest's ``caplog``."""
     import logging

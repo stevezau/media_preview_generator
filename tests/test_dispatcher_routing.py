@@ -38,6 +38,7 @@ from tests.dispatcher_helpers import (
     named_pool,
     queued_items,
 )
+from tests.helpers import worker_groups as shapes
 
 MEDIAINFO = "media_preview_generator.processing.generator.MediaInfo"
 PROCESS = "media_preview_generator.processing.multi_server.process_canonical_path"
@@ -298,18 +299,10 @@ class TestGroups:
 
     @staticmethod
     def _groups(*, gpu_enabled: bool = True, gpu_job_types: tuple[str, ...] = ("previews",)) -> list[dict]:
-        def group(group_id: str, member: dict, enabled: bool = True) -> dict:
-            return {
-                "id": group_id,
-                "name": group_id.upper(),
-                "enabled": enabled,
-                "availability": {"mode": "always", "windows": []},
-                "members": [{"id": "m1", "count": 1, **member}],
-            }
-
+        gpu = shapes.member("m1", "gpu", QUADRO, 1, gpu_job_types)
         return [
-            group("gpu", {"resource": "gpu", "device": QUADRO, "job_types": list(gpu_job_types)}, gpu_enabled),
-            group("cpu", {"resource": "cpu", "device": None, "job_types": ["previews"]}),
+            shapes.group("gpu", gpu, name="GPU", enabled=gpu_enabled),
+            shapes.group("cpu", shapes.member("m1", job_types=["previews"]), name="CPU"),
         ]
 
     @pytest.mark.parametrize(

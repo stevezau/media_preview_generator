@@ -18,24 +18,8 @@ from media_preview_generator.worker_groups import (
     supports_job,
     validate_worker_groups,
 )
-
-
-def cpu_group(**changes):
-    return {
-        "id": "cpu-a",
-        "name": "Loudness",
-        "enabled": True,
-        "resource": "cpu",
-        "device": None,
-        "count": 2,
-        "job_types": ["loudness"],
-        "availability": {"mode": "always", "windows": []},
-        **changes,
-    }
-
-
-def window(days, start="23:00", end="07:00"):
-    return {"mode": "scheduled", "windows": [{"days": days, "start": start, "end": end}]}
+from tests.helpers import worker_groups as shapes
+from tests.helpers.worker_groups import cpu_group, window
 
 
 @pytest.mark.parametrize(
@@ -275,18 +259,13 @@ def test_unreadable_localtime_falls_back_to_utc(monkeypatch, failure):
 
 
 def member(member_id="m1", resource="cpu", device=None, count=2, job_types=("loudness",)):
-    return {"id": member_id, "resource": resource, "device": device, "count": count, "job_types": list(job_types)}
+    """A member of this file's off-hours group: two loudness workers unless a test says otherwise."""
+    return shapes.member(member_id, resource, device, count, job_types)
 
 
 def new_group(group_id="g1", members=None, **changes):
-    return {
-        "id": group_id,
-        "name": "Off-hours",
-        "enabled": True,
-        "availability": {"mode": "always", "windows": []},
-        "members": [member()] if members is None else members,
-        **changes,
-    }
+    members = [member()] if members is None else members
+    return {**shapes.group(group_id, *members, name="Off-hours"), **changes}
 
 
 def test_member_shape_is_accepted_and_normalized_in_fixed_key_order():

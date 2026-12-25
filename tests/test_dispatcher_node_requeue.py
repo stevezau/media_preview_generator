@@ -39,6 +39,7 @@ from tests.dispatcher_helpers import (
     queued_items,
     run_dispatch,
 )
+from tests.helpers import worker_groups as shapes
 from tests.nodes.test_registry import Harness
 
 
@@ -485,8 +486,7 @@ class TestNodeDrops:
             b_member = {"resource": "gpu", "device": "cuda:0", "node": "b"}
 
         def group(gid: str, member: dict) -> dict:
-            return {"id": gid, "name": gid, "enabled": True, "availability": {"mode": "always", "windows": []},
-                    "members": [{"id": "m", "count": 1, "job_types": ["intro_credits"], **member}]}  # fmt: skip
+            return shapes.group(gid, shapes.member("m", job_types=["intro_credits"], **member))
 
         pool = WorkerPool(cpu_workers=0, gpu_workers=0, selected_gpus=[])
         pool.reconcile_groups([group("a", {"resource": "cpu", "device": None, "node": "a"}), group("b", b_member)], [])
@@ -779,8 +779,7 @@ class TestNotVisible:
         set_registry(Registry())
 
         def group(gid: str, member: dict) -> dict:
-            return {"id": gid, "name": gid, "enabled": True, "availability": {"mode": "always", "windows": []},
-                    "members": [{"id": "m", "count": 1, "job_types": ["intro_credits"], **member}]}  # fmt: skip
+            return shapes.group(gid, shapes.member("m", job_types=["intro_credits"], **member))
 
         pool = WorkerPool(cpu_workers=0, gpu_workers=0, selected_gpus=[])
         pool.reconcile_groups(
