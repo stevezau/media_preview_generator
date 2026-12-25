@@ -27,10 +27,15 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from loguru import logger
 
+from ..quiet_hours import DAYS
 from .builtin_jobs import CHECK_SERVERS_ID, LIBRARY_HEALTH_ID, load_builtin_jobs, parse_time
 
 
-def _parse_hhmm(value: str | None) -> tuple[int, int] | None:
+class ScheduleSaveError(RuntimeError):
+    """``schedules.json`` couldn't be written, or must not be because it wasn't read. The message says what to do."""
+
+
+def _parse_hhmm(value: str | None, *, field: str = "time") -> tuple[int, int] | None:
     """Parse an "HH:MM" string into ``(hour, minute)``.
 
     Returns ``None`` when ``value`` is empty / None (caller treats this
@@ -45,14 +50,14 @@ def _parse_hhmm(value: str | None) -> tuple[int, int] | None:
         return None
     parts = raw.split(":")
     if len(parts) != 2:
-        raise ValueError(f"stop_time must be HH:MM, got {value!r}")
+        raise ValueError(f"{field} must be HH:MM, got {value!r}")
     try:
         hour = int(parts[0])
         minute = int(parts[1])
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"stop_time must be HH:MM, got {value!r}") from exc
+        raise ValueError(f"{field} must be HH:MM, got {value!r}") from exc
     if not (0 <= hour < 24 and 0 <= minute < 60):
-        raise ValueError(f"stop_time out of range, got {value!r}")
+        raise ValueError(f"{field} out of range, got {value!r}")
     return hour, minute
 
 
@@ -67,10 +72,8 @@ _LIBRARY_HEALTH_NIGHTLY = "__library_health_nightly"
 _MARKERS_CHECK_SERVERS_DAILY = "__markers_check_servers_daily"
 _PLEX_HELD_REREADS = "__plex_held_rereads"
 
-# APScheduler day_of_week names (Mon-first). Order matters for cron
-# strings — keep these literal so a typo in the JS payload can't slip
-# through to a silent no-op.
-_QUIET_HOURS_DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+# The name the Pause schedule routes import.
+_QUIET_HOURS_DAYS = DAYS
 
 
 def _saved_stop_hm(schedule: dict) -> tuple[int, int] | None:
@@ -144,6 +147,12 @@ def _quiet_hours_resume() -> None:
     _quiet_hours_recompute_and_apply()
 
 
+def _asks_to_regenerate(config: dict | None) -> bool:
+    """Whether a previews job config rebuilds existing previews (``regenerate_thumbnails`` is the other name)."""
+    cfg = config or {}
+    return bool(cfg.get("force_generate") or cfg.get("regenerate_thumbnails"))
+
+
 def normalize_schedule_config(config: dict | None) -> dict:
     """A schedule config in the current shape: ``job_kinds`` (which jobs) and ``job_type`` (which files).
 
@@ -164,6 +173,10 @@ def normalize_schedule_config(config: dict | None) -> dict:
 
     result = dict(config or {})
     result.pop("reconcile", None)
+    if "regenerate_thumbnails" in result:
+        regenerate = _asks_to_regenerate(result)
+        del result["regenerate_thumbnails"]
+        result["force_generate"] = regenerate
     job_type = str(result.get("job_type") or "full_library")
     if "job_kinds" in result:
         requested = result["job_kinds"]
@@ -261,8 +274,9 @@ def execute_schedule_stop(schedule_id: str) -> None:
         )
 
 
-# Serialises a Find markers tick's "unfinished job?" check with its job's creation (Run now beside a start tick).
-_FIND_MARKERS_TICK_LOCK = threading.Lock()
+# Serialises an Intro & Credits, loudness or voice activity tick's "unfinished job?" check with its job's creation (Run
+# now beside a start tick).
+_KIND_JOB_TICK_LOCK = threading.Lock()
 _FULL_LIBRARY_TICK_LOCK = threading.Lock()
 
 
@@ -309,7 +323,8 @@ def _warn_stop_paused_jobs_left_behind(schedule_id: str, name: str, config: dict
         )
         if job.parent_schedule_id != schedule_id or (job.kind in kinds and same_mode):
             continue
-        if not (job.paused and job.status is JobStatus.RUNNING and (job.config or {}).get(PAUSED_BY_SCHEDULE)):
+        unfinished = job.status in (JobStatus.PENDING, JobStatus.RUNNING)
+        if not (job.paused and unfinished and (job.config or {}).get(PAUSED_BY_SCHEDULE)):
             continue
         logger.warning(
             "Schedule {!r} ({}) no longer runs the kind of job its stop time paused: job {} ({}) stays paused, and no "
@@ -338,7 +353,8 @@ def _warn_paused_jobs_of_deleted_schedule(schedule_id: str, name: str) -> None:
         logger.exception("Schedule {} was deleted, but its paused jobs couldn't be listed", schedule_id)
         return
     for job in jobs:
-        if job.parent_schedule_id == schedule_id and job.paused and job.status is JobStatus.RUNNING:
+        unfinished = job.status in (JobStatus.PENDING, JobStatus.RUNNING)
+        if job.parent_schedule_id == schedule_id and job.paused and unfinished:
             logger.warning(
                 "Schedule {!r} ({}) was deleted while its job {} ({}) is paused; no later start tick of this schedule "
                 "will resume it. Resume or cancel it on the dashboard.",
@@ -364,8 +380,8 @@ def _has_scan_filters(cfg: dict) -> bool:
 def _scan_scope(job: Any) -> tuple[str | None, frozenset[str] | None] | None:
     """The libraries a whole-library scan job covers, or None when the job is not one.
 
-    Filtered scans (added-in-last-N-days and the like), webhook, retry, Recently Added and Check servers jobs, and
-    Intro & Credits jobs for explicit files, cover only part of a library and so return None. A job spanning several
+    Filtered scans (added-in-last-N-days and the like), webhook, retry, Recently Added and Check servers jobs, jobs
+    for explicit files and jobs that only redo older results cover only part of a library and so return None. A job spanning several
     servers' libraries also returns None: a schedule tick scans one server's libraries, or the same picks as one unpinned job.
 
     Args:
@@ -375,7 +391,7 @@ def _scan_scope(job: Any) -> tuple[str | None, frozenset[str] | None] | None:
         ``(server_id, library_ids)``: the server the job is pinned to (None = every server) and the library ids it
         scans (None = every library), or None when it does not scan whole libraries.
     """
-    from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS
+    from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, JOB_KIND_VOICE
 
     cfg = job.config or {}
     if cfg.get("is_retry") or cfg.get("is_retry_chain") or cfg.get("webhook_paths"):
@@ -392,8 +408,9 @@ def _scan_scope(job: Any) -> tuple[str | None, frozenset[str] | None] | None:
         if job.library_id:
             library_ids.add(str(job.library_id))
         return (job.server_id or cfg.get("server_id") or None, frozenset(library_ids) if library_ids else None)
-    if job.kind == JOB_KIND_INTRO_CREDITS:
-        if cfg.get("file_paths") or cfg.get("reconcile") or cfg.get("verify") or cfg.get("follows_job_id"):
+    if job.kind in (JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE):
+        part_only = ("file_paths", "file_paths_ref", "reconcile", "verify", "follows_job_id", "redo_older")
+        if any(cfg.get(key) for key in part_only):
             return None
         if _has_scan_filters(cfg):
             return None
@@ -438,7 +455,7 @@ def _find_covering_scan(
         if job.parent_schedule_id == schedule_id or "schedule" in job_pause_reasons(job):
             continue
         cfg = job.config or {}
-        if force and not (cfg.get("force") or cfg.get("force_generate")):
+        if force and not _asks_to_regenerate(cfg):
             continue
         scope = _scan_scope(job)
         if scope is None:
@@ -454,7 +471,7 @@ def _find_covering_scan(
 
 
 def _skip_if_already_scanned(
-    manager: "ScheduleManager",
+    manager: "ScheduleManager | None",
     schedule_id: str,
     kind: str,
     server_id: str | None,
@@ -468,7 +485,7 @@ def _skip_if_already_scanned(
     Logs one line and stamps the schedule's last run as a normal tick does.
 
     Args:
-        manager: The schedule manager.
+        manager: The schedule manager; None = the running one.
         schedule_id: Schedule that fired.
         kind: Job kind the schedule starts.
         server_id: Server the schedule scans.
@@ -482,6 +499,7 @@ def _skip_if_already_scanned(
     covering = _find_covering_scan(kind, server_id, library_ids, schedule_id=schedule_id, force=force)
     if covering is None:
         return False
+    manager = manager or get_schedule_manager()
     schedule = manager.get_schedule(schedule_id) or {}
     plural = len(library_ids) > 1 or not library_ids
     logger.info(
@@ -566,7 +584,7 @@ def _start_scheduled_intro_credits_job(
     Returns:
         True when a job was created.
     """
-    with _FIND_MARKERS_TICK_LOCK:
+    with _KIND_JOB_TICK_LOCK:
         try:
             from ..job_kinds import JOB_KIND_INTRO_CREDITS
             from ..markers.ownership import marker_libraries
@@ -671,7 +689,8 @@ def _start_scheduled_audio_job(
 ) -> bool:
     """Create the audio job (loudness or voice activity) for a schedule tick (LOW unless the schedule sets a priority).
 
-    Nothing is created while a job of this kind and schedule is still pending or running. Libraries the feature isn't
+    Nothing is created while a job of this kind and schedule is still pending or running, and a tick whose libraries a
+    running whole-library scan of this kind already covers is skipped. Libraries the feature isn't
     on for are left out by the job itself when it lists its files. ``pairs`` (exact picks on several servers) go to the
     job as they are, as in Start new job.
 
@@ -684,7 +703,7 @@ def _start_scheduled_audio_job(
     Returns:
         True when a job was created.
     """
-    with _FIND_MARKERS_TICK_LOCK:
+    with _KIND_JOB_TICK_LOCK:
         try:
             from .jobs import PRIORITY_LOW, parse_priority
 
@@ -713,6 +732,8 @@ def _start_scheduled_audio_job(
                 return True
             server_id = _pin_server_for_libraries(schedule_id, pin_key, library_ids, server_id)
             if library_ids and not server_id:
+                return False
+            if _skip_if_already_scanned(None, schedule_id, spec.kind, server_id, library_ids, library_name):
                 return False
             libraries = [{"server_id": server_id, "library_id": str(lid)} for lid in library_ids] if server_id else []
             create(
@@ -962,55 +983,54 @@ def execute_scheduled_job(
     # Match kind and scan mode; clear only this schedule's hold so manual
     # pauses remain independent.
     schedule_kinds = _resumed_kinds(cfg)
-    if schedule_kinds:
-        try:
-            from .jobs import PAUSED_BY_SCHEDULE, JobStatus, get_job_manager
-            from .routes.job_runner import RECENTLY_ADDED_JOB_SOURCE
+    try:
+        from .jobs import PAUSED_BY_SCHEDULE, JobStatus, get_job_manager
+        from .routes.job_runner import RECENTLY_ADDED_JOB_SOURCE
 
-            # A schedule switched to other job kinds must not resume a kind it no longer runs (the switch logs a
-            # WARNING naming the job).
-            job_manager = get_job_manager()
-            resumed = []
-            for job in job_manager.get_all_jobs():
-                if job.parent_schedule_id != schedule_id or job.kind not in schedule_kinds:
-                    continue
-                if ((job.config or {}).get("source") == RECENTLY_ADDED_JOB_SOURCE) != (job_type == "recently_added"):
-                    continue
-                if not job.paused or job.status not in (JobStatus.PENDING, JobStatus.RUNNING):
-                    continue
-                if not (job.config or {}).get(PAUSED_BY_SCHEDULE):
-                    continue
-                # Checked again under the job manager's lock: a pause by hand since this listing stays paused.
-                if job_manager.request_resume(job.id, only_paused_by_schedule=True):
-                    job_manager.add_log(
-                        job.id,
-                        (
-                            f"INFO - Schedule {schedule_id!r} pause cleared; manual pause remains"
-                            if job.paused
-                            else f"INFO - Resumed by schedule {schedule_id!r} start tick"
-                        ),
-                    )
-                    resumed.append(job.id[:8])
-                    if job.status is JobStatus.PENDING and not job.paused:
-                        from .routes.job_runner import _start_job_async
-
-                        _start_job_async(job.id, job.config or {})
-            if resumed:
-                # Nothing else is queued on this tick, whatever the schedule's mode now: a new job would compete with
-                # the resumed ones for a slot and could run past the stop time. It queues on a later tick.
-                logger.info(
-                    "Schedule {}: resumed paused job(s) {} instead of spawning a new one",
-                    schedule_id,
-                    ", ".join(resumed),
+        # A schedule switched to other job kinds must not resume a kind it no longer runs (the switch logs a
+        # WARNING naming the job).
+        job_manager = get_job_manager()
+        resumed = []
+        for job in job_manager.get_all_jobs():
+            if job.parent_schedule_id != schedule_id or job.kind not in schedule_kinds:
+                continue
+            if ((job.config or {}).get("source") == RECENTLY_ADDED_JOB_SOURCE) != (job_type == "recently_added"):
+                continue
+            if not job.paused or job.status not in (JobStatus.PENDING, JobStatus.RUNNING):
+                continue
+            if not (job.config or {}).get(PAUSED_BY_SCHEDULE):
+                continue
+            # Checked again under the job manager's lock: a pause by hand since this listing stays paused.
+            if job_manager.request_resume(job.id, only_paused_by_schedule=True):
+                job_manager.add_log(
+                    job.id,
+                    (
+                        f"INFO - Schedule {schedule_id!r} pause cleared; manual pause remains"
+                        if job.paused
+                        else f"INFO - Resumed by schedule {schedule_id!r} start tick"
+                    ),
                 )
-                manager._update_last_run(schedule_id)
-                return
-        except Exception:
-            logger.exception(
-                "Could not check for resumable paused jobs for schedule {}: falling back "
-                "to spawning a new job (the previous paused one will need a manual resume).",
+                resumed.append(job.id[:8])
+                if job.status is JobStatus.PENDING and not job.paused:
+                    from .routes.job_runner import _start_job_async
+
+                    _start_job_async(job.id, job.config or {})
+        if resumed:
+            # Nothing else is queued on this tick, whatever the schedule's mode now: a new job would compete with
+            # the resumed ones for a slot and could run past the stop time. It queues on a later tick.
+            logger.info(
+                "Schedule {}: resumed paused job(s) {} instead of spawning a new one",
                 schedule_id,
+                ", ".join(resumed),
             )
+            manager._update_last_run(schedule_id)
+            return
+    except Exception:
+        logger.exception(
+            "Could not check for resumable paused jobs for schedule {}: falling back "
+            "to spawning a new job (the previous paused one will need a manual resume).",
+            schedule_id,
+        )
 
     if job_type == "recently_added":
         try:
@@ -1080,7 +1100,7 @@ def execute_scheduled_job(
                     preview_cfg,
                     priority,
                     server_id,
-                    force=bool((config or {}).get("force") or (config or {}).get("force_generate")),
+                    force=_asks_to_regenerate(cfg) or bool(cfg.get("force")),
                 )
             elif kind == JOB_KIND_INTRO_CREDITS:
                 queued |= _start_scheduled_intro_credits_job(
@@ -1160,8 +1180,6 @@ def _start_scheduled_previews_job(
     }
     if priority is not None:
         kwargs["priority"] = priority
-    if server_id:
-        kwargs["server_id"] = server_id
     # One unfinished scan owns this exact scheduled scope, including its pauses, parked checkpoints and retries. A
     # later tick must not restart the same library beside it or clear a manual pause.
     signature = json.dumps(
@@ -1172,11 +1190,16 @@ def _start_scheduled_previews_job(
     cfg["schedule_scope"] = signature
     from .jobs import JobStatus, get_job_manager
 
+    # Library ids without a server belong to the one server that has them all, as in Start new job; the job is pinned
+    # there so it publishes nowhere else. The scope above keeps the schedule's own server, so a job queued earlier
+    # still matches it.
     pinned_server_id = server_id
     if not pinned_server_id and library_ids and "libraries" not in cfg:
         from .routes.api_jobs import _infer_server_from_library_ids
 
         pinned_server_id = _infer_server_from_library_ids(library_ids)[0]
+    if pinned_server_id:
+        kwargs["server_id"] = pinned_server_id
 
     with _FULL_LIBRARY_TICK_LOCK:
         existing = next(
