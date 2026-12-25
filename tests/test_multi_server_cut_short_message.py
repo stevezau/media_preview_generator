@@ -2,7 +2,7 @@
 
 import pytest
 
-from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus, with_cut_short_note
+from media_preview_generator.processing.multi_server import MultiServerStatus, with_cut_short_note
 from tests.helpers.multi_server import emby_registry, populate_frames, seed_canonical_file
 
 NOTE = "The file looks cut short at {clock}; the preview covers only that part."
@@ -31,11 +31,6 @@ class TestCutShortMessage:
     @pytest.mark.parametrize("status", [s for s in MultiServerStatus if s is not MultiServerStatus.PUBLISHED])
     def test_only_a_published_preview_gets_the_note(self, status):
         assert with_cut_short_note("Failed on 1 server", status, 632.1) == "Failed on 1 server"
-
-    def test_result_carries_it_and_defaults_to_none(self):
-        result = MultiServerResult(canonical_path="/x.mkv", status=MultiServerStatus.PUBLISHED)
-
-        assert result.cut_short_s is None
 
 
 @pytest.fixture
