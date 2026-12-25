@@ -31,8 +31,6 @@ class TestProcessingResultEnum:
             "skipped_not_indexed",
             "skipped_file_not_found",
             "skipped_source_gone",
-            "skipped_excluded",
-            "skipped_invalid_hash",
             "failed",
             "no_media_parts",
         }

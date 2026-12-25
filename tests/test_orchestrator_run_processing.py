@@ -1226,16 +1226,14 @@ class TestJobDispatcherPath:
 
 
 class TestSummaryBranches:
-    """Cover uncovered summary-building branches for excluded, invalid_hash, no_parts."""
+    """Summary-building branches the other classes don't reach."""
 
-    def test_excluded_and_invalid_hash_in_outcome(self, tmp_path):
-        """excluded and invalid_hash outcomes appear in result."""
+    def test_no_media_parts_in_outcome(self, tmp_path):
+        """A no-media-parts outcome appears in the result."""
         config = _make_config(tmp_path)
         items = [("k1", "M1", "movie")]
 
         outcome = {r.value: 0 for r in ProcessingResult}
-        outcome["skipped_excluded"] = 4
-        outcome["skipped_invalid_hash"] = 2
         outcome["no_media_parts"] = 1
 
         with (
@@ -1248,8 +1246,6 @@ class TestSummaryBranches:
             MockPool.return_value.dispatch_items.return_value = _pool_result(completed=0, failed=0, outcome=outcome)
             result = run_processing(config, selected_gpus=[])
 
-        assert result["outcome"]["skipped_excluded"] == 4
-        assert result["outcome"]["skipped_invalid_hash"] == 2
         assert result["outcome"]["no_media_parts"] == 1
 
 

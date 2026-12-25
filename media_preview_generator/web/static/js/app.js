@@ -1518,8 +1518,6 @@ const STATUS_META = {
     // Legacy / pipeline-specific outcomes.
     skipped_file_not_found: { footnote: true, label: 'Not found',     cls: 'bg-warning text-dark', tip: 'The file isn\'t on disk.' },
     skipped_source_gone:    { footnote: true, label: 'Gone from disk', cls: 'bg-secondary', tip: 'Deleted or replaced before this job reached it. Any replacement is processed by its own job.' },
-    skipped_excluded:       { footnote: true, label: 'Excluded',      cls: 'bg-secondary', tip: 'The path matches an exclude rule.' },
-    skipped_invalid_hash:   { footnote: true, label: 'Couldn\'t read file',  cls: 'bg-warning text-dark', tip: 'The app couldn\'t read this file to identify it.' },
     unresolved_plex:        { label: 'Not found in Plex',   cls: 'bg-danger', tip: 'Plex doesn\'t list this file.' },
 
     // Intro & Credits — file outcomes (markers.outcomes.FileOutcome) and per-server row statuses (ServerStatus).

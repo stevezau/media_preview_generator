@@ -192,9 +192,6 @@ class ProcessingResult(Enum):
     SKIPPED_FILE_NOT_FOUND = "skipped_file_not_found"
     # The webhook's file was replaced by a newer file in its folder: a finished skip, never retried.
     SKIPPED_SOURCE_GONE = "skipped_source_gone"
-    # Not produced by the unified pipeline (commit b4c3739); kept so legacy serialised job state still parses.
-    SKIPPED_EXCLUDED = "skipped_excluded"
-    SKIPPED_INVALID_HASH = "skipped_invalid_hash"
     FAILED = "failed"
     NO_MEDIA_PARTS = "no_media_parts"
 
