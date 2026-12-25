@@ -199,7 +199,7 @@
             const ok = data.ok === true;
             updateServerStatusPill(serverId, {
                 ok,
-                message: data.message || (ok ? 'Connected' : 'Connection failed'),
+                message: reasonOf(r) || (ok ? 'Connected' : 'Connection failed'),
             });
             return ok;
         } catch (e) {
@@ -601,8 +601,7 @@
         // The display name last filled in from a discovered server, so a typed name is left alone.
         autoName: null,
         plexConfigFolder: null,
-        quickConnectSecret: null,
-        quickConnectPoll: null,
+        quickConnect: null,
     };
 
     function showStep(stepId) {
@@ -653,11 +652,8 @@
     }
 
     function resetQuickConnectCard() {
-        if (wizard.quickConnectPoll) {
-            clearInterval(wizard.quickConnectPoll);
-            wizard.quickConnectPoll = null;
-        }
-        wizard.quickConnectSecret = null;
+        if (wizard.quickConnect) wizard.quickConnect.cancel();
+        wizard.quickConnect = null;
         wizard.accessToken = null;
         wizard.userId = null;
         const code = document.getElementById('quickConnectCode');
@@ -671,6 +667,9 @@
     }
 
     function resetWizard() {
+        // Cancels a running Quick Connect before its handle is cleared below.
+        resetQuickConnectCard();
+        $('#step-result-save').disabled = false;
         Object.keys(wizard).forEach((k) => { wizard[k] = null; });
         wizard.url = '';
         wizard.name = '';
@@ -691,7 +690,6 @@
         $('#authApiKey').value = '';
         $('#plexToken').value = '';
         $('#plexConfigFolder').value = '';
-        resetQuickConnectCard();
         clearFieldErrors();
         clearFormError();
         clearFormError('#saveFormError');
@@ -770,7 +768,7 @@
             const btn = cancel || retry;
             if (!btn) return;
             if (btn.dataset.qcTarget === 'edit') {
-                if (_editReauthQcPoll) { clearInterval(_editReauthQcPoll); _editReauthQcPoll = null; }
+                cancelEditQuickConnect();
                 const status = document.getElementById('editReauthJfQcStatus');
                 if (cancel && status) { status.className = 'sm-status d-none'; status.innerHTML = ''; }
                 if (retry) _editReauthStartQuickConnect();
@@ -821,7 +819,7 @@
             });
         }
         $('#serverUrl').addEventListener('input', syncVerifySslRow);
-        $('#step-connect-test').addEventListener('click', testConnection);
+        $('#step-connect-test').addEventListener('click', (ev) => whileBusy(ev.currentTarget, testConnection));
         $('#step-result-back').addEventListener('click', () => showStep('step-connect'));
         $('#step-result-save').addEventListener('click', saveServer);
         $('#quickConnectStart').addEventListener('click', startQuickConnect);
@@ -1034,67 +1032,23 @@
         if (!https) $('#serverVerifySsl').checked = true;
     }
 
-    async function startQuickConnect() {
+    function startQuickConnect() {
         const url = $('#serverUrl').value.trim();
         if (!url) { markFieldInvalid($('#serverUrl'), 'Enter the server URL first.'); return; }
-        const card = $('#quickConnectCode');
-        const verifySsl = $('#serverVerifySsl').checked;
-        const r = await api('POST', '/api/servers/auth/jellyfin/quick-connect/initiate', { url, verify_ssl: verifySsl });
-        if (!r.ok || !r.data || !r.data.ok) {
-            card.className = 'sm-status bad';
-            card.textContent = (r.data && r.data.message) || "Couldn't start Quick Connect.";
-            return;
-        }
-        wizard.quickConnectSecret = r.data.secret;
-        // Auto-open the Jellyfin Quick Connect entry page in a
-        // new tab so the user doesn't have to navigate manually. Best-
-        // effort: popup blockers may refuse, in which case the inline
-        // instruction below still tells them where to go. Strip any
-        // trailing slash on the base URL so we don't end up with
-        // /web//#/quickconnect.
-        const baseUrl = url.replace(/\/+$/, '');
-        const qcUrl = baseUrl + '/web/#/quickconnect';
-        try { window.open(qcUrl, '_blank', 'noopener,noreferrer'); } catch (_) { /* blocked */ }
-        const idle = document.getElementById('quickConnectIdle');
-        if (idle) idle.classList.add('d-none');
-        card.className = 'sm-qc';
-        renderQuickConnect(card, 'waiting', { code: r.data.code, url: qcUrl, target: 'add' });
-
-        // Poll every 2 seconds.
-        if (wizard.quickConnectPoll) clearInterval(wizard.quickConnectPoll);
-        const startedAt = Date.now();
-        let polling = false;
-        wizard.quickConnectPoll = setInterval(async () => {
-            if (polling) return;
-            polling = true;
-            try {
-                const p = await api('POST', '/api/servers/auth/jellyfin/quick-connect/poll',
-                    { url, secret: wizard.quickConnectSecret, verify_ssl: verifySsl });
-                if (p.ok && p.data && p.data.authenticated) {
-                    clearInterval(wizard.quickConnectPoll);
-                    wizard.quickConnectPoll = null;
-                    const e = await api('POST', '/api/servers/auth/jellyfin/quick-connect/exchange',
-                        { url, secret: wizard.quickConnectSecret, verify_ssl: verifySsl });
-                    if (e.ok && e.data && e.data.ok) {
-                        wizard.accessToken = e.data.access_token;
-                        wizard.userId = e.data.user_id;
-                        renderQuickConnect(card, 'approved', {
-                            code: r.data.code, url: qcUrl, target: 'add',
-                            who: e.data.server_name || 'Jellyfin user', after: 'Click Test connection.',
-                        });
-                    } else {
-                        card.className = 'sm-status bad';
-                        card.textContent = (e.data && e.data.message) || "Couldn't finish Quick Connect.";
-                    }
-                } else if (quickConnectExpired(p, startedAt)) {
-                    clearInterval(wizard.quickConnectPoll);
-                    wizard.quickConnectPoll = null;
-                    renderQuickConnect(card, 'expired', { code: r.data.code, url: qcUrl, target: 'add' });
-                }
-            } finally {
-                polling = false;
-            }
-        }, 2000);
+        if (wizard.quickConnect) wizard.quickConnect.cancel();
+        wizard.quickConnect = runQuickConnect({
+            url,
+            verifySsl: $('#serverVerifySsl').checked,
+            card: $('#quickConnectCode'),
+            target: 'add',
+            after: 'Click Test connection.',
+            onStarted: () => $('#quickConnectIdle').classList.add('d-none'),
+            onApproved: ({ access_token, user_id }) => {
+                wizard.accessToken = access_token;
+                wizard.userId = user_id;
+            },
+        });
+        whileBusy($('#quickConnectStart'), () => wizard.quickConnect.started);
     }
 
     async function testConnection() {
@@ -1144,9 +1098,10 @@
             // every flag — so we drop the misleading wizard surfacing.
         } else {
             result.className = 'sm-res';
-            result.innerHTML = connectResultFailureHtml(payload, (r.data && r.data.message) || 'Connection failed');
+            result.innerHTML = connectResultFailureHtml(payload, reasonOf(r) || 'Connection failed');
         }
         wizard._lastTestPayload = payload;
+        $('#step-result-save').disabled = false;
         clearFormError('#saveFormError');
         showStep('step-result');
         updateAddHeader('step-result', { failed: !connected });
@@ -1205,26 +1160,14 @@
             const u = $('#authUsername').value.trim();
             const p = $('#authPassword').value;
             if (!u) { markFieldInvalid($('#authUsername')); return null; }
-            const endpoint = wizard.type === 'jellyfin'
-                ? '/api/servers/auth/jellyfin/password'
-                : '/api/servers/auth/emby/password';
-            const r = await api('POST', endpoint, {
-                url: wizard.url, username: u, password: p, verify_ssl: $('#serverVerifySsl').checked,
+            const signedIn = await signInWithPassword(wizard.type, {
+                url: wizard.url, username: u, password: p, verifySsl: $('#serverVerifySsl').checked,
             });
-            if (!r.ok || !r.data || !r.data.ok) {
-                // Common cause: wrong URL (or URL unreachable from this
-                // container — e.g. user typed `http://localhost:8096` but
-                // Jellyfin is on a docker bridge). The backend message is
-                // usually specific enough; pass it through verbatim.
-                const msg = (r.data && r.data.message) || SIGN_IN_FAILED;
-                showFormError(msg);
+            if (signedIn.error) {
+                showFormError(signedIn.error);
                 return null;
             }
-            return {
-                method: 'password',
-                access_token: r.data.access_token,
-                user_id: r.data.user_id,
-            };
+            return { method: 'password', ...signedIn };
         }
         if (wizard.authMethod === 'quick_connect') {
             if (!wizard.accessToken) {
@@ -1250,8 +1193,11 @@
         // Modal only exists on /servers; /setup inlines the form.
         const addModalEl = document.getElementById('addServerModal');
         const opening = modalOpening(addModalEl);
-        const r = await api('POST', '/api/servers', payload);
+        const saveBtn = $('#step-result-save');
+        const r = await whileBusy(saveBtn, () => api('POST', '/api/servers', payload));
         if (r.ok) {
+            // Saved: stays disabled while the dialog fades out, until the next test or reset.
+            saveBtn.disabled = true;
             hideModalSafely(addModalEl, opening);
             // Notify any listening page (the setup wizard subscribes to this
             // so it can advance from step 1 → GPU/security after an
@@ -1275,11 +1221,8 @@
     // other configured server (one click instead of N).
 
     let _editState = null;  // { server, allServers }
-    // Quick Connect poll handle for the Edit-modal flow. Distinct
-    // from the wizard's `wizard.quickConnectPoll` so opening Edit while
-    // the Add wizard is mid-flight doesn't stomp the wizard's poll.
-    let _editReauthQcPoll = null;
-    let _editReauthQcSecret = null;
+    // The Edit dialog's Quick Connect attempt, separate from the Add wizard's.
+    let _editQuickConnect = null;
 
     // Render the Emby/Jellyfin webhook info card on the per-server Edit
     // modal's "Webhook & Scanner" tab. Pre-fix the tab was Plex-only;
@@ -1448,11 +1391,7 @@
                 el.className = 'sm-status d-none mt-2';
             }
         });
-        if (_editReauthQcPoll) {
-            clearInterval(_editReauthQcPoll);
-            _editReauthQcPoll = null;
-        }
-        _editReauthQcSecret = null;
+        cancelEditQuickConnect();
         // Reset method radios to defaults.
         const jfDefault = document.getElementById('editReauthJfQc');
         if (jfDefault) jfDefault.checked = true;
@@ -1520,27 +1459,22 @@
         const p = (document.getElementById(idPrefix + 'Password') || {}).value;
         const status = document.getElementById(idPrefix + 'PwStatus');
         if (!u) { showToast('Enter the username first', '', 'warning'); return; }
-        const endpoint = vendor === 'jellyfin'
-            ? '/api/servers/auth/jellyfin/password'
-            : '/api/servers/auth/emby/password';
         if (status) {
             status.className = 'sm-status mt-2';
             status.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Verifying…';
         }
-        const verifySsl = $('#editServerVerifySsl').checked;
-        const r = await api('POST', endpoint, { url, username: u, password: p, verify_ssl: verifySsl });
-        if (!r.ok || !r.data || !r.data.ok) {
+        const button = document.getElementById(idPrefix + 'PwSubmit');
+        const signedIn = await whileBusy(button, () => signInWithPassword(vendor, {
+            url, username: u, password: p, verifySsl: $('#editServerVerifySsl').checked,
+        }));
+        if (signedIn.error) {
             if (status) {
                 status.className = 'sm-status bad mt-2';
-                status.textContent = (r.data && r.data.message) || SIGN_IN_FAILED;
+                status.textContent = signedIn.error;
             }
             return;
         }
-        const payload = {
-            method: 'password',
-            access_token: r.data.access_token,
-            user_id: r.data.user_id,
-        };
+        const payload = { method: 'password', ...signedIn };
         document.getElementById('editReauthPending').value = JSON.stringify(payload);
         setEditDirty(true);
         if (status) {
@@ -1549,62 +1483,114 @@
         }
     }
 
-    async function _editReauthStartQuickConnect() {
+    function _editReauthStartQuickConnect() {
         const url = ($('#editServerUrl').value || '').trim();
         if (!url) { showToast('Enter the server URL first', '', 'warning'); return; }
-        const status = document.getElementById('editReauthJfQcStatus');
-        const verifySsl = $('#editServerVerifySsl').checked;
-        const r = await api('POST', '/api/servers/auth/jellyfin/quick-connect/initiate', { url, verify_ssl: verifySsl });
-        if (!r.ok || !r.data || !r.data.ok) {
-            status.className = 'sm-status bad';
-            status.textContent = (r.data && r.data.message) || "Couldn't start Quick Connect.";
-            return;
-        }
-        _editReauthQcSecret = r.data.secret;
-        const baseUrl = url.replace(/\/+$/, '');
-        const qcUrl = baseUrl + '/web/#/quickconnect';
-        try { window.open(qcUrl, '_blank', 'noopener,noreferrer'); } catch (_) { /* blocked */ }
-        status.className = 'sm-qc sm-qc-edit';
-        renderQuickConnect(status, 'waiting', { code: r.data.code, url: qcUrl, target: 'edit' });
+        cancelEditQuickConnect();
+        _editQuickConnect = runQuickConnect({
+            url,
+            verifySsl: $('#editServerVerifySsl').checked,
+            card: document.getElementById('editReauthJfQcStatus'),
+            target: 'edit',
+            after: 'Click Save changes to use it.',
+            onApproved: (tokens) => {
+                document.getElementById('editReauthPending').value = JSON.stringify({ method: 'quick_connect', ...tokens });
+                setEditDirty(true);
+            },
+        });
+        const start = document.getElementById('editReauthJfQcStart');
+        if (start) whileBusy(start, () => _editQuickConnect.started);
+    }
 
-        if (_editReauthQcPoll) clearInterval(_editReauthQcPoll);
-        const startedAt = Date.now();
-        let polling = false;
-        _editReauthQcPoll = setInterval(async () => {
-            if (polling) return;
-            polling = true;
-            try {
-                const p = await api('POST', '/api/servers/auth/jellyfin/quick-connect/poll',
-                    { url, secret: _editReauthQcSecret, verify_ssl: verifySsl });
-                if (p.ok && p.data && p.data.authenticated) {
-                    clearInterval(_editReauthQcPoll);
-                    _editReauthQcPoll = null;
-                    const e = await api('POST', '/api/servers/auth/jellyfin/quick-connect/exchange',
-                        { url, secret: _editReauthQcSecret, verify_ssl: verifySsl });
-                    if (e.ok && e.data && e.data.ok) {
-                        document.getElementById('editReauthPending').value = JSON.stringify({
-                            method: 'quick_connect',
-                            access_token: e.data.access_token,
-                            user_id: e.data.user_id,
-                        });
-                        setEditDirty(true);
-                        renderQuickConnect(status, 'approved', {
-                            code: r.data.code, url: qcUrl, target: 'edit',
-                            who: e.data.server_name || 'Jellyfin user', after: 'Click Save changes to use it.',
-                        });
-                    } else {
-                        status.className = 'sm-status bad';
-                        status.textContent = (e.data && e.data.message) || "Couldn't finish Quick Connect.";
-                    }
-                } else if (quickConnectExpired(p, startedAt)) {
-                    clearInterval(_editReauthQcPoll);
-                    _editReauthQcPoll = null;
-                    renderQuickConnect(status, 'expired', { code: r.data.code, url: qcUrl, target: 'edit' });
-                }
-            } finally {
-                polling = false;
+    function cancelEditQuickConnect() {
+        if (_editQuickConnect) _editQuickConnect.cancel();
+        _editQuickConnect = null;
+    }
+
+    // ---------- Sign-in (the Add flow and Edit → Re-authenticate share it) --------------------------------------
+
+    // {access_token, user_id} for a username and password, or {error} with the reason.
+    async function signInWithPassword(vendor, { url, username, password, verifySsl }) {
+        const r = await api('POST', `/api/servers/auth/${vendor}/password`, {
+            url, username, password, verify_ssl: verifySsl,
+        });
+        if (!r.ok || !r.data || !r.data.ok) return { error: reasonOf(r) || SIGN_IN_FAILED };
+        return { access_token: r.data.access_token, user_id: r.data.user_id };
+    }
+
+    // One Quick Connect attempt, drawn into `card`: get a code, poll until it is approved, exchange it.
+    // cancel() ends it: an answer that arrives afterwards changes nothing. `started` settles once the code shows.
+    function runQuickConnect({ url, verifySsl, card, target, after, onStarted, onApproved }) {
+        let cancelled = false;
+        let timer = null;
+        const cancel = () => {
+            cancelled = true;
+            clearInterval(timer);
+        };
+        const call = (step, body) => api('POST', `/api/servers/auth/jellyfin/quick-connect/${step}`,
+            { url, verify_ssl: verifySsl, ...body });
+        const fail = (message) => {
+            card.className = 'sm-status bad';
+            card.textContent = message;
+        };
+
+        const start = async () => {
+            const r = await call('initiate', {});
+            if (cancelled) return;
+            if (!r.ok || !r.data || !r.data.ok) {
+                fail(reasonOf(r) || "Couldn't start Quick Connect.");
+                return;
             }
-        }, 2000);
+            const { secret, code } = r.data;
+            // Open Jellyfin's Quick Connect page. A popup blocker may refuse; the card links to it too.
+            const qcUrl = url.replace(/\/+$/, '') + '/web/#/quickconnect';
+            try { window.open(qcUrl, '_blank', 'noopener,noreferrer'); } catch (_) { /* blocked */ }
+            if (onStarted) onStarted();
+            card.className = 'sm-qc';
+            const show = (state, extra) => renderQuickConnect(card, state, { code, url: qcUrl, target, ...extra });
+            show('waiting');
+
+            const startedAt = Date.now();
+            let polling = false;
+            timer = setInterval(async () => {
+                if (polling) return;
+                polling = true;
+                try {
+                    const p = await call('poll', { secret });
+                    if (cancelled) return;
+                    if (p.ok && p.data && p.data.authenticated) {
+                        clearInterval(timer);
+                        const e = await call('exchange', { secret });
+                        if (cancelled) return;
+                        if (!e.ok || !e.data || !e.data.ok) {
+                            fail(reasonOf(e) || "Couldn't finish Quick Connect.");
+                            return;
+                        }
+                        onApproved({ access_token: e.data.access_token, user_id: e.data.user_id });
+                        show('approved', { who: e.data.server_name || 'Jellyfin user', after });
+                    } else if (quickConnectExpired(p, startedAt)) {
+                        clearInterval(timer);
+                        show('expired');
+                    }
+                } finally {
+                    polling = false;
+                }
+            }, 2000);
+        };
+        return { cancel, started: start() };
+    }
+
+    // Disables `btn` behind a spinner while `work` runs, so a second click can't send the request again.
+    async function whileBusy(btn, work) {
+        const html = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span>${html}`;
+        try {
+            return await work();
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = html;
+        }
     }
 
     // ---------- Quick Connect card (Add flow and Edit → Re-authenticate share it) ------------------------------
@@ -2378,7 +2364,7 @@
                 setEditStatusPill('ok', 'Connected');
             } else {
                 result.className = 'sm-tres warn';
-                result.innerHTML = `<i class="bi bi-exclamation-triangle-fill"></i>${escapeHtml(data.message || 'Connection failed')}`;
+                result.innerHTML = `<i class="bi bi-exclamation-triangle-fill"></i>${escapeHtml(reasonOf(r) || 'Connection failed')}`;
                 setEditStatusPill('bad', 'Unreachable');
                 // A refused credential is the one case the credentials card is for: open it.
                 if (/\b401\b|unauthori[sz]ed|forbidden|invalid (token|api key|credential)|credentials?\b/i.test(String(data.message || ''))) {
@@ -3417,7 +3403,7 @@
             if (event.target !== modalEl) return;
             _editDirty = false;
             _editDiscardOk = false;
-            if (_editReauthQcPoll) { clearInterval(_editReauthQcPoll); _editReauthQcPoll = null; }
+            cancelEditQuickConnect();
         });
         const keepBtn = document.getElementById('editServerKeepEditing');
         if (keepBtn) keepBtn.addEventListener('click', () => document.getElementById('editServerDiscardBar').classList.add('d-none'));
