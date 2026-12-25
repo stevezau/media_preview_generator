@@ -272,7 +272,7 @@
                 <div class="set">
                     <div class="l">
                         <label class="lbl" for="webhookEnabled">Enable webhook processing</label>
-                        <p class="help">Turn off to pause every incoming webhook without losing their settings.</p>
+                        <p class="help">Turn off to ignore incoming webhooks. Files imported meanwhile need a schedule or a manual job.</p>
                     </div>
                     <div class="r">
                         <div class="form-check form-switch m-0 p-0">
@@ -442,7 +442,7 @@ function _syncWebhookHeaderPill() {
     pill.className = 'pill header-pill ' + (on ? 'ok' : 'warn');
     pill.innerHTML = on
         ? '<i class="bi bi-check-circle-fill"></i> Webhooks on'
-        : '<i class="bi bi-pause-circle-fill"></i> Webhooks paused';
+        : '<i class="bi bi-slash-circle-fill"></i> Webhooks off';
 }
 
 async function loadWebhookSettings() {
