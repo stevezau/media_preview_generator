@@ -3385,7 +3385,7 @@ class _EndPictures:
         self._ctx, self._target, self._records, self._decode = ctx, target, records, decode
         self._phase = phase or (lambda _text: None)
         self._reader = end_picture.Reader(
-            ffmpeg=getattr(ctx.config, "ffmpeg_path", None) or "ffmpeg",
+            ffmpeg=ctx.config.ffmpeg_path,
             gpu=gpu,
             gpu_device_path=gpu_device_path,
             cancel_check=cancel_check,
@@ -4385,7 +4385,7 @@ def detect_season_audio(
         try:
             return title_text.look_for_name(
                 rec.canonical_path, end_s, start_s=start_s, other_shows=functools.partial(_show_names, ctx),
-                ffmpeg=getattr(ctx.config, "ffmpeg_path", None) or "ffmpeg", original_title=rec.original_title,
+                ffmpeg=ctx.config.ffmpeg_path, original_title=rec.original_title,
                 gpu=gpu, gpu_device_path=gpu_device_path, gpu_worker=gpu_worker or gpu is not None,
                 cancel_check=cancel_check, pause_check=pause_check, ffmpeg_threads=ffmpeg_threads,
                 fallback_callback=fallback_callback, progress_callback=progress_callback,
