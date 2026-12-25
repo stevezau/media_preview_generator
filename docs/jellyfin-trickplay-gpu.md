@@ -67,7 +67,7 @@ The plugin tells Jellyfin about trickplay that something else wrote ([plugin REA
 Previews next to the media (the default): the plugin is optional.
 
 - With the plugin, new trickplay appears as soon as it is written. Turn scan-time extraction off.
-- Without it, keep **Extract trickplay images during the library scan** on. Jellyfin then picks the previews up on its next library scan, or at the latest with its daily trickplay task (3 AM by default).
+- Without it, keep **Extract trickplay images during the library scan** on. A library scan then picks up the previews of a new or changed video. All other previews wait for Jellyfin's daily trickplay task (3 AM by default), so give that task a schedule.
 
 Previews off the media drive: the plugin is required. The app then writes into Jellyfin's config folder instead of next to the video. It needs the **Jellyfin config folder** set to where that folder is mounted read-write in this container, and **Save trickplay images next to media** off in Jellyfin. The media itself can stay read-only. See [off-media mode](guides/previews-readiness.md#jellyfin-config-folder).
 

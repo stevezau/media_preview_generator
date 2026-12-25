@@ -78,9 +78,15 @@ See [Plex voice activity](../plex-subtitle-auto-sync.md).
 ## Media Preview Bridge plugin  <a id="plugin"></a>
 *Jellyfin only.*
 
-The row shows when something needs the plugin: a library with scan-time extraction off, [off-media mode](#jellyfin-config-folder), or Intro & Credits. It reads **Plugin required: not installed** until you install it. With Intro & Credits on, an installed plugin reads **Instant activation**. With the plugin, new previews appear in Jellyfin at once. Without it, they appear after the next library scan or Jellyfin's daily 3 AM task.
+The row shows when something needs the plugin: a library with scan-time extraction off, [off-media mode](#jellyfin-config-folder), or Intro & Credits. It reads **Plugin required: not installed** until you install it. With Intro & Credits on, an installed plugin reads **Instant activation**. With the plugin, new previews appear in Jellyfin at once. Without it, see [how Jellyfin finds previews without the plugin](#jellyfin-without-plugin).
 
-**Apply recommended** adds the plugin repository to Jellyfin, installs the plugin and restarts Jellyfin. It takes about 30 seconds. **Disable (override)** asks for confirmation, removes the plugin and restarts Jellyfin. Previews already written stay on disk, and Jellyfin finds them again on its next library scan.
+**Apply recommended** adds the plugin repository to Jellyfin, installs the plugin and restarts Jellyfin. It takes about 30 seconds. **Disable (override)** asks for confirmation, removes the plugin and restarts Jellyfin. Previews already written stay on disk. Jellyfin finds them again with its daily **Generate Trickplay Images** task.
+
+### How Jellyfin finds previews without the plugin  <a id="jellyfin-without-plugin"></a>
+
+- With scan-time extraction on, a library scan picks up the previews of a new or changed video.
+- All other previews wait for Jellyfin's daily **Generate Trickplay Images** task (3 AM by default). That includes previews made after Jellyfin had already scanned the video.
+- If that task has no schedule, those previews never appear.
 
 ---
 
@@ -128,7 +134,7 @@ The check reports **writable** (good), **missing** (the path isn't mounted in th
 This is the server's own preview generation during a library scan. Jellyfin calls the setting **Extract trickplay images during the library scan**. The right value depends on the server:
 
 - **Jellyfin with the plugin:** turn it **off**. The plugin registers previews itself, so scanning again wastes CPU.
-- **Jellyfin without the plugin:** keep it **on**. It is how Jellyfin finds this app's previews on its next scan. With it off and no plugin, new previews wait for Jellyfin's daily 3 AM task.
+- **Jellyfin without the plugin:** keep it **on**, so a library scan picks up the previews of a new or changed video. See [how Jellyfin finds previews without the plugin](#jellyfin-without-plugin).
 - **Emby:** turn it **off**. Emby would repeat this app's work.
 
 Turning it off without the plugin on Jellyfin asks you to confirm.
@@ -184,7 +190,7 @@ Both servers have a daily **Generate Trickplay Images** task (3 AM by default) t
 
 - **Emby:** keep it enabled. It is the only way Emby finds the BIF files this app writes. With no triggers, previews never appear in the player. **Apply recommended** restores the default daily trigger.
 - **Jellyfin with the plugin:** the task only repeats the plugin's work, so disabling it is recommended. You can still run it by hand in Jellyfin's **Dashboard → Scheduled Tasks**.
-- **Jellyfin without the plugin:** keep it enabled. It is how Jellyfin finds the previews.
+- **Jellyfin without the plugin:** keep it enabled, with a schedule. See [how Jellyfin finds previews without the plugin](#jellyfin-without-plugin).
 
 ---
 
