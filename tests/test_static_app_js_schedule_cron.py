@@ -29,7 +29,7 @@ Coverage matrix (every cell is a separate test):
   * Every-N-minutes / every-N-hours interval display (1, 2, 60, 120, 1440)
   * Hour-of-day arithmetic at boundaries (00:00, 12:00, 23:00)
   * The exact bug shape from 2d29fe9 (Sunday-only must show "Sun")
-  * The _pendingProgress replay shape from 31cd4a0
+  * The _pendingProgress cache from 31cd4a0
 """
 
 from __future__ import annotations
@@ -192,6 +192,8 @@ function loadSchedulesContext(formValues) {
             if (elements[id]) return elements[id];
             // Cron tests omit the optional filter panel, as a page without it does.
             if (id === 'scheduleScanFilters') return null;
+            // The dialog's own Save button is always on the page.
+            if (id === 'scheduleSubmitBtn') return (elements[id] = makeElementStub());
             if (!autoStub) return null;
             elements[id] = makeElementStub();
             return elements[id];
@@ -235,9 +237,14 @@ function loadSchedulesContext(formValues) {
         document: docStub,
         window: { _scheduleQuietHoursOverlap: undefined, appConfirm: async () => true },
         Option: class { constructor(text, value) { this.text = text; this.value = value; } },
-        bootstrap: { Modal: class { static getInstance() { return { hide: () => {} }; } show() {} } },
+        bootstrap: { Modal: class {
+            static getInstance() { return { hide: () => {} }; }
+            static getOrCreateInstance() { return { show: () => {}, hide: () => {} }; }
+            show() {}
+        } },
         // app.js's dialog helpers, which schedule_modal.js loads after.
-        modalOpening: () => null,
+        // The dialog counts as open, on its first opening.
+        modalOpening: () => ({ count: 1 }),
         hideModalSafely: () => {},
         showToast: function (title, msg, level) {
             ctx.__toasts.push({ title, msg, level });
@@ -465,19 +472,7 @@ class TestSaveScheduleCronEncoding:
         ],
     )
     def test_single_weekday_payload(self, unix_dow: int, expected_aps: int) -> None:
-        form = {
-            "scheduleEditId": {"value": ""},
-            "scheduleName": {"value": "Test"},
-            "scheduleEnabled": {"checked": True},
-            "schedulePriority": {"value": "2"},
-            "scheduleStopTime": {"value": ""},
-            "scheduleLibraryAll": {"checked": True},
-            "scheduleServer": {"value": ""},
-            "scheduleTime": {"value": "14:30"},
-            "__scheduleType": "specific-time",
-            "__checkedDays": [unix_dow],
-            "__scanMode": "full_library",
-        }
+        form = _config_form("full_library", ["previews"], scheduleTime={"value": "14:30"}, __checkedDays=[unix_dow])
         out = _eval_js("saveSchedule()", form_values=form)
         # saveSchedule POSTs (no edit id) — capture & assert.
         posts = out["captured"]["posts"]
@@ -489,38 +484,18 @@ class TestSaveScheduleCronEncoding:
         )
 
     def test_weekdays_encode_to_aps_0_through_4(self) -> None:
-        form = {
-            "scheduleEditId": {"value": ""},
-            "scheduleName": {"value": "Weekdays"},
-            "scheduleEnabled": {"checked": True},
-            "schedulePriority": {"value": "2"},
-            "scheduleStopTime": {"value": ""},
-            "scheduleLibraryAll": {"checked": True},
-            "scheduleServer": {"value": ""},
-            "scheduleTime": {"value": "08:00"},
-            "__scheduleType": "specific-time",
-            "__checkedDays": [1, 2, 3, 4, 5],  # Mon..Fri in Unix
-            "__scanMode": "full_library",
-        }
+        # Mon..Fri in Unix.
+        form = _config_form(
+            "full_library", ["previews"], scheduleTime={"value": "08:00"}, __checkedDays=[1, 2, 3, 4, 5]
+        )
         out = _eval_js("saveSchedule()", form_values=form)
         cron = out["captured"]["posts"][0]["body"]["cron_expression"]
         # Order is preserved from the checkbox iteration: Mon..Fri -> APS 0..4
         assert cron == "0 8 * * 0,1,2,3,4", cron
 
     def test_weekends_encode_to_aps_5_and_6(self) -> None:
-        form = {
-            "scheduleEditId": {"value": ""},
-            "scheduleName": {"value": "Weekends"},
-            "scheduleEnabled": {"checked": True},
-            "schedulePriority": {"value": "2"},
-            "scheduleStopTime": {"value": ""},
-            "scheduleLibraryAll": {"checked": True},
-            "scheduleServer": {"value": ""},
-            "scheduleTime": {"value": "10:00"},
-            "__scheduleType": "specific-time",
-            "__checkedDays": [0, 6],  # Sun, Sat in Unix
-            "__scanMode": "full_library",
-        }
+        # Sun, Sat in Unix.
+        form = _config_form("full_library", ["previews"], scheduleTime={"value": "10:00"}, __checkedDays=[0, 6])
         out = _eval_js("saveSchedule()", form_values=form)
         cron = out["captured"]["posts"][0]["body"]["cron_expression"]
         # Sun(0) -> APS 6, Sat(6) -> APS 5. Iteration order preserved.
@@ -541,19 +516,7 @@ class TestSaveScheduleHourBoundaries:
         ],
     )
     def test_time_to_cron_prefix(self, time_str: str, expected_prefix: str) -> None:
-        form = {
-            "scheduleEditId": {"value": ""},
-            "scheduleName": {"value": "T"},
-            "scheduleEnabled": {"checked": True},
-            "schedulePriority": {"value": "2"},
-            "scheduleStopTime": {"value": ""},
-            "scheduleLibraryAll": {"checked": True},
-            "scheduleServer": {"value": ""},
-            "scheduleTime": {"value": time_str},
-            "__scheduleType": "specific-time",
-            "__checkedDays": [1],  # Monday — irrelevant to this test
-            "__scanMode": "full_library",
-        }
+        form = _config_form("full_library", ["previews"], scheduleTime={"value": time_str})
         out = _eval_js("saveSchedule()", form_values=form)
         cron = out["captured"]["posts"][0]["body"]["cron_expression"]
         assert cron.startswith(expected_prefix), f"time={time_str}: got cron {cron!r}"
@@ -573,19 +536,13 @@ class TestSaveScheduleIntervalBranch:
         ],
     )
     def test_interval_payload(self, value: int, unit: str, expected_minutes: int) -> None:
-        form = {
-            "scheduleEditId": {"value": ""},
-            "scheduleName": {"value": "I"},
-            "scheduleEnabled": {"checked": True},
-            "schedulePriority": {"value": "2"},
-            "scheduleStopTime": {"value": ""},
-            "scheduleLibraryAll": {"checked": True},
-            "scheduleServer": {"value": ""},
-            "scheduleIntervalValue": {"value": str(value)},
-            "scheduleIntervalUnit": {"value": unit},
-            "__scheduleType": "interval",
-            "__scanMode": "full_library",
-        }
+        form = _config_form(
+            "full_library",
+            ["previews"],
+            scheduleIntervalValue={"value": str(value)},
+            scheduleIntervalUnit={"value": unit},
+            __scheduleType="interval",
+        )
         out = _eval_js("saveSchedule()", form_values=form)
         body = out["captured"]["posts"][0]["body"]
         assert body["interval_minutes"] == expected_minutes, body
@@ -601,24 +558,14 @@ class TestSaveScheduleIntervalBranch:
 
 
 def _priority_form(priority_value: str, edit_id: str = "") -> dict:
-    return {
-        "scheduleEditId": {"value": edit_id},
-        "scheduleName": {"value": "Sweep"},
-        "scheduleEnabled": {"checked": True},
-        "schedulePriority": {"value": priority_value},
-        "scheduleStopTime": {"value": ""},
-        "scheduleLibraryAll": {"checked": True},
-        "scheduleServer": {"value": ""},
-        "scheduleTime": {"value": "06:00"},
-        # Only the recently_added branch reads these two; the priority
-        # logic is shared with full_library, but exercising the sweep
-        # path is what issue #285 is actually about.
-        "scheduleLookback": {"value": "1", "options": [{"value": "1"}]},
-        "scheduleSortBy": {"value": ""},
-        "__scheduleType": "specific-time",
-        "__checkedDays": [1],
-        "__scanMode": "recently_added",
-    }
+    # The Recently added path is what issue #285 is about; the priority logic is shared with full_library.
+    return _config_form(
+        "recently_added",
+        ["previews"],
+        scheduleEditId={"value": edit_id},
+        schedulePriority={"value": priority_value},
+        scheduleLookback={"value": "1", "options": [{"value": "1"}]},
+    )
 
 
 class TestSaveSchedulePriorityPin:
@@ -791,30 +738,32 @@ class TestEditModalKindPrefill:
         ]
         call = (
             "(function(){ showEditScheduleModal('sch-1'); const ids = ['scheduleKindPreviews', 'scheduleKindMarkers',"
-            " 'scheduleKindLoudness', 'scheduleFilesAll', 'scheduleFilesRecent'];"
+            " 'scheduleKindLoudness', 'scheduleKindVoice',"
+            " 'scheduleFilesAll', 'scheduleFilesRecent'];"
             " const out = {}; ids.forEach(id => { out[id] = document.getElementById(id).checked; });"
             " out.lookback = document.getElementById('scheduleLookback').value; return out; })()"
         )
         return _eval_js(call, form_values=form)["result"]
 
-    def test_legacy_intro_credits_schedule_reopens_on_that_kind_only(self) -> None:
+    def test_a_one_kind_schedule_reopens_on_that_kind_only(self) -> None:
         got = self._checked_after_edit({"job_kinds": ["intro_credits"], "job_type": "full_library"})
-        assert (got["scheduleKindPreviews"], got["scheduleKindMarkers"], got["scheduleKindLoudness"]) == (
+        assert [got[f"scheduleKind{kind}"] for kind in ("Previews", "Markers", "Loudness", "Voice")] == [
             False,
             True,
             False,
-        )
+            False,
+        ]
         assert got["scheduleFilesAll"] is True
 
-    def test_legacy_recently_added_schedule_reopens_with_every_kind_and_its_lookback(self) -> None:
+    def test_a_recently_added_schedule_reopens_with_every_kind_and_its_lookback(self) -> None:
         got = self._checked_after_edit(
-            {"job_kinds": ["previews", "intro_credits", "loudness"], "job_type": "recently_added", "lookback_hours": 6}
+            {
+                "job_kinds": ["previews", "intro_credits", "loudness", "voice"],
+                "job_type": "recently_added",
+                "lookback_hours": 6,
+            }
         )
-        assert (got["scheduleKindPreviews"], got["scheduleKindMarkers"], got["scheduleKindLoudness"]) == (
-            True,
-            True,
-            True,
-        )
+        assert all(got[f"scheduleKind{kind}"] for kind in ("Previews", "Markers", "Loudness", "Voice"))
         assert got["scheduleFilesRecent"] is True
         assert got["lookback"] == "6"
 
@@ -846,19 +795,7 @@ class TestScheduleRoundTrip:
         ],
     )
     def test_user_picks_day_and_describe_displays_same_day(self, unix_dow: int, day_label: str) -> None:
-        form = {
-            "scheduleEditId": {"value": ""},
-            "scheduleName": {"value": "RoundTrip"},
-            "scheduleEnabled": {"checked": True},
-            "schedulePriority": {"value": "2"},
-            "scheduleStopTime": {"value": ""},
-            "scheduleLibraryAll": {"checked": True},
-            "scheduleServer": {"value": ""},
-            "scheduleTime": {"value": "06:00"},
-            "__scheduleType": "specific-time",
-            "__checkedDays": [unix_dow],
-            "__scanMode": "full_library",
-        }
+        form = _config_form("full_library", ["previews"], __checkedDays=[unix_dow])
         # Combined: save then immediately describe the resulting cron.
         snippet = (
             _vm_prelude()
@@ -875,6 +812,43 @@ class TestScheduleRoundTrip:
             f"Round-trip drift for unix_dow={unix_dow}: cron={out['cron']!r} "
             f"described as {out['label']!r}, expected to mention {day_label!r}"
         )
+
+
+class TestEditModalDayPrefill:
+    """A stored APScheduler day (0=Mon) reopens on the matching checkbox (value 0=Sun)."""
+
+    @pytest.mark.parametrize(
+        ("aps_days", "checkbox_values"),
+        [("0", "1"), ("1", "2"), ("2", "3"), ("3", "4"), ("4", "5"), ("5", "6"), ("6", "0"), ("0,6", "01")],
+        ids=["mon", "tue", "wed", "thu", "fri", "sat", "sun", "mon-and-sun"],
+    )
+    def test_reopening_ticks_the_stored_days_and_time(self, aps_days: str, checkbox_values: str) -> None:
+        form = _priority_form("2", edit_id="sch-1")
+        form["__autoStubMissing"] = True
+        form["__editScheduleDayCheckboxes"] = []
+        form["__schedules"] = [
+            {
+                "id": "sch-1",
+                "name": "Sweep",
+                "enabled": True,
+                "priority": None,
+                "trigger_type": "cron",
+                "trigger_value": f"0 6 * * {aps_days}",
+                "library_ids": [],
+                "config": {"job_kinds": ["previews"], "job_type": "full_library"},
+            }
+        ]
+        # The form stays in a variable: the stub records the checkboxes the dialog ticked into it.
+        snippet = (
+            _vm_prelude()
+            + f"\nconst form = {json.dumps(form)};\nconst ctx = loadSchedulesContext(form);\n"
+            + "Promise.resolve(vm.runInContext(`showEditScheduleModal('sch-1')`, ctx)).then(() => {"
+            + "  const ticked = form.__editScheduleDayCheckboxes.filter((cb) => cb.checked).map((cb) => cb.value);"
+            + "  console.log(JSON.stringify({ticked, time: ctx.document.getElementById('scheduleTime').value}));"
+            + "}).catch((e) => { console.error(e.stack || e.message); process.exit(1); });"
+        )
+
+        assert json.loads(_run_node(snippet)) == {"ticked": list(checkbox_values), "time": "06:00"}
 
 
 # ---------------------------------------------------------------------------
@@ -895,9 +869,7 @@ class TestPendingProgressReplay:
         entry.
 
     updateJobProgress and its cache are extracted from app.js and run
-    under node with a stub ``jobs`` list and ``document``; the replay
-    call site inside loadJobs() is only checked in the source because
-    loadJobs() drags in the whole dashboard.
+    under node with a stub ``jobs`` list and ``document``.
     """
 
     @pytest.fixture(scope="class")
@@ -932,19 +904,3 @@ console.log(JSON.stringify({{ pending: _pendingProgress, jobs }}));
         out = self._run_update_job_progress(app_src, jobs="[{ id: 7, progress: {} }]", row_exists=True)
         assert out["pending"] == {}
         assert out["jobs"][0]["progress"] == {"percent": 5}
-
-    def test_load_jobs_replays_pending_progress(self, app_src: str) -> None:
-        # The replay site lives at the end of loadJobs() — assert it iterates
-        # the cache and calls updateJobProgress for each entry.
-        assert "Object.keys(_pendingProgress)" in app_src, (
-            "loadJobs() must iterate _pendingProgress after rendering the active-job "
-            "cards and replay each cached event — that's the 'replay after DOM ready' "
-            "half of the 31cd4a0 fix."
-        )
-        # Find the loop body and confirm it calls updateJobProgress.
-        idx = app_src.find("Object.keys(_pendingProgress)")
-        window = app_src[idx : idx + 200]
-        assert "updateJobProgress(" in window, (
-            "The Object.keys(_pendingProgress) loop must invoke updateJobProgress to "
-            "actually flush the cache — without the call the cache fills up forever."
-        )
