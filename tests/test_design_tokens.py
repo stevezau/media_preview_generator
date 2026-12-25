@@ -215,6 +215,12 @@ class TestPills:
         assert contrast(light[f"--{name}"], fill) >= 4.5, f"{name} on its pill over {surface}"
 
 
+class TestTintedBadges:
+    def test_no_rule_overrides_the_text_colour_of_a_tinted_badge(self) -> None:
+        # "badge bg-warning text-dark" takes the badge rule's amber text; a .text-dark override here replaces it.
+        assert not re.findall(r"\.badge\.text-dark\s*\{", STYLE)
+
+
 class TestLogPalette:
     """Both log panes are a dark terminal in either theme, drawn with one set of --log-* colours."""
 

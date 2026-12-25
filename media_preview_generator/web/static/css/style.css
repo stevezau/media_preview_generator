@@ -324,12 +324,6 @@ html[data-bs-theme="light"] .alert-danger {
     border-color: transparent;
 }
 
-/* `.text-dark` modifier (used by older callsites like `.bg-warning text-dark`)
-   becomes a no-op in light mode — the tinted bg + emphasis text already
-   gives us a dark-on-tint pill, so the .text-dark override would force
-   pure-black text and lose the emphasis-colour nuance. */
-html[data-bs-theme="light"] .badge.text-dark { color: inherit !important; }
-
 /* Progress bar fills — the table's "Workers" column shows a 100% bar
  * coloured by status (.bg-success / .bg-warning). Inside .progress-bar
  * we want the SOLID colour (Bootstrap blue → tinted is too washed for
