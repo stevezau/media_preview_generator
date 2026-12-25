@@ -10,7 +10,6 @@ import json
 import os
 import sqlite3
 import time
-import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -36,9 +35,9 @@ from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig
 from ..servers.plex import photo_videos_key, preview_flag_shown
 from ..voice.guard import create_voice_db, read_blob_part_ids
 from ..voice.plex_db import mark_done, mark_of
+from .disk import DiskLook, unseen_previews
 from .markers_db import path_key
 from .models import (
-    REASON_MAX_CHARS,
     Cell,
     CellState,
     CheckCancelled,
@@ -46,8 +45,9 @@ from .models import (
     LibraryResult,
     ServerResult,
     TodoFile,
+    error_reason,
 )
-from .plex_rows import PHOTO_LIBRARY_CAPABILITY, query_rows
+from .plex_rows import PHOTO_LIBRARY_CAPABILITY, PartRow, query_rows
 from .scope import LibraryScope, excluded, library_scopes
 
 ACCESS_DIRECT = "Reads Plex's database directly"
@@ -79,6 +79,7 @@ class _Part:
     extra_data: str
     media_id: int = 0
     bif_ok: bool = False
+    bif_unseen: str = ""  # why the BIF couldn't be looked for; empty when bif_ok is an answer
 
 
 @dataclass
@@ -95,7 +96,7 @@ class _Chapters:
 class _PlexRows:
     """Everything the database queries returned, so the connection can close before any file is touched."""
 
-    parts: list[tuple[Any, ...]]
+    parts: list[PartRow]
     audio_counts: dict[int, int]
     loudness_streams: dict[int, list[str | None]]
     undecodable: dict[str, int] = field(default_factory=dict)
@@ -126,7 +127,7 @@ def _node_refusal(db: RemotePlexDb) -> str:
     try:
         db.require_library_health(needs=LIBRARY_HEALTH_AGENT_VERSION)
     except PublishError as exc:
-        return str(exc)
+        return error_reason(exc)
     return ""
 
 
@@ -218,11 +219,12 @@ def _episode_title(show: str | None, season_index: int | None, index: int | None
     return f"{show} S{season_index or 0:02d}E{index or 0:02d}: {title}"
 
 
-def _bif_exists(plex_config_folder: str, bundle_hash: str) -> bool:
+def _find_bif(plex_config_folder: str, bundle_hash: str, look: DiskLook) -> tuple[bool, str]:
+    """``(the BIF is there, why it couldn't be looked for)``."""
     try:
-        return os.stat(PlexBundleAdapter.bundle_bif_path(plex_config_folder, bundle_hash)).st_size > 0
-    except OSError:
-        return False
+        return os.stat(PlexBundleAdapter.bundle_bif_path(plex_config_folder, bundle_hash)).st_size > 0, ""
+    except OSError as exc:
+        return False, look.why_unseen(os.path.join(plex_config_folder, "Media", "localhost"), exc)
 
 
 def _section_ids(scopes: list[LibraryScope]) -> list[int]:
@@ -256,7 +258,7 @@ def _rows_from(raw: Mapping[str, Iterable[Sequence[Any]]], undecodable: dict[str
         for part_id, extra in raw["loudness_streams"]:
             loudness_streams[part_id].append(extra)
         rows = _PlexRows(
-            [tuple(row) for row in raw["parts"]],
+            [PartRow._make(row) for row in raw["parts"]],
             {part_id: count for part_id, count in raw["audio_counts"]},
             loudness_streams,
             undecodable,
@@ -274,7 +276,7 @@ def _rows_from(raw: Mapping[str, Iterable[Sequence[Any]]], undecodable: dict[str
                     int(media_id) for media_id in (shown_from or "").split(",") if media_id.isdigit()
                 }
         for part_row in rows.parts:
-            rows.media_by_item.setdefault(part_row[1], set()).add(part_row[-1])
+            rows.media_by_item.setdefault(part_row.item_id, set()).add(part_row.media_id)
         rows.durations = {item_id: duration for item_id, duration in raw["durations"] if duration}
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"Library Health rows in an unexpected shape: {exc}") from exc
@@ -328,7 +330,7 @@ def _read_voice_blobs(cfg: ServerConfig, server: MediaServer) -> tuple[frozenset
         return read_blob_part_ids(db, deadline=time.monotonic() + _DB_WAIT_S), ""
     except (PublishError, sqlite3.Error, ValueError) as exc:
         logger.warning("Library Health: could not read Plex's voice activity on {}: {}", cfg.name, exc)
-        return frozenset(), str(exc)[:REASON_MAX_CHARS] or "Can't read Plex's voice activity"
+        return frozenset(), error_reason(exc) or "Can't read Plex's voice activity"
 
 
 def _voice_done(part: _Part, blobs: frozenset[int]) -> bool:
@@ -396,30 +398,27 @@ def _build_parts(cfg: ServerConfig, rows: _PlexRows, scopes: list[LibraryScope])
     is_excluded = excluded(cfg)
     known = {scope.library_id for scope in scopes}
     by_library: dict[str, list[_Part]] = defaultdict(list)
-    for (
-        section,
-        item_id,
-        kind,
-        part_id,
-        file,
-        bundle_hash,
-        extra,
-        title,
-        _season,
-        show,
-        index,
-        season_index,
-        media_id,
-    ) in rows.parts:
-        library_id = str(section)
+    for row in rows.parts:
+        library_id = str(row.section_id)
         if library_id not in known:
             continue
-        path = path_to_canonical_local(file or "", cfg.path_mappings)
+        path = path_to_canonical_local(row.file or "", cfg.path_mappings)
         if is_excluded(path):
             continue
-        full_title = _episode_title(show, season_index, index, title) if kind == _EPISODE else title or ""
+        title = row.title or ""
+        if row.metadata_type == _EPISODE:
+            title = _episode_title(row.show, row.season_index, row.episode_number, row.title)
         by_library[library_id].append(
-            _Part(library_id, item_id, part_id, path, full_title, bundle_hash or "", extra or "", media_id)
+            _Part(
+                library_id,
+                row.item_id,
+                row.part_id,
+                path,
+                title,
+                row.bundle_hash or "",
+                row.extra_data or "",
+                row.media_id,
+            )
         )
     return by_library
 
@@ -431,7 +430,8 @@ def _stat_bifs(
     cancel_check: Callable[[], bool],
     progress: Callable[[str, int, int], None],
 ) -> None:
-    """Set ``bif_ok`` on each part; the BIFs are on local disk so a small thread pool is enough."""
+    """Set ``bif_ok`` and ``bif_unseen`` on each part; BIFs are on local disk so a small thread pool is enough."""
+    look = DiskLook()
     total = len(wanted)
     with ThreadPoolExecutor(_BIF_THREADS) as pool:
         for start in range(0, total, _BIF_CHUNK):
@@ -439,8 +439,9 @@ def _stat_bifs(
                 raise CheckCancelled()
             progress("Checking previews", start, total)
             chunk = wanted[start : start + _BIF_CHUNK]
-            for part, ok in zip(chunk, pool.map(lambda p: _bif_exists(folder, p.bundle_hash), chunk), strict=True):
-                part.bif_ok = ok
+            found = pool.map(lambda p: _find_bif(folder, p.bundle_hash, look), chunk)
+            for part, (ok, unseen) in zip(chunk, found, strict=True):
+                part.bif_ok, part.bif_unseen = ok, unseen
     progress("Checking previews", total, total)
 
 
@@ -456,6 +457,7 @@ def _tally_library(
     unreadable: Mapping[Feature, frozenset[str]] | None = None,
     voice_blobs: frozenset[int] = frozenset(),
     voice_unavailable: str = "",
+    server_name: str = "",
 ) -> tuple[LibraryResult, list[TodoFile]]:
     unreadable = unreadable or {}
     cells = scope.cells(Cell(CellState.COUNTED))
@@ -463,6 +465,12 @@ def _tally_library(
     if voice_unavailable and Feature.VOICE in counted:
         counted.discard(Feature.VOICE)
         cells[Feature.VOICE] = Cell(CellState.UNAVAILABLE, reason=voice_unavailable)
+    if Feature.PREVIEWS in counted:
+        unseen = [part.bif_unseen for part in parts if part.bif_unseen]
+        failed = unseen_previews(unseen, len(parts), library=scope.name, server=server_name)
+        if failed is not None:
+            counted.discard(Feature.PREVIEWS)
+            cells[Feature.PREVIEWS] = failed
     todo: list[TodoFile] = []
 
     def add_todo(feature: Feature, part: _Part, *, not_showing: bool = False) -> None:
@@ -475,7 +483,7 @@ def _tally_library(
             if part.bif_ok:
                 cell.done += 1
                 if not preview_flag_shown(part.extra_data):
-                    if unicodedata.normalize("NFC", part.path) in waiting_paths:
+                    if path_key(part.path) in waiting_paths:
                         cell.waiting += 1
                     else:
                         cell.not_showing += 1
@@ -577,14 +585,14 @@ def _count_from_db(
         if part.bundle_hash
     ]
     _stat_bifs(folder, wanted, cancel_check=cancel_check, progress=progress)
-    parts_per_media = Counter(row[-1] for row in rows.parts)
+    parts_per_media = Counter(row.media_id for row in rows.parts)
     voice_blobs, voice_unavailable = (
         _read_voice_blobs(cfg, server)
         if any(scope.features.get(Feature.VOICE) is None for scope in scopes)
         else (frozenset(), "")
     )
     asked = plex_held_rereads.held_paths(cfg.id) | queued_plex_refresh_paths(cfg.id)
-    waiting_paths = frozenset(unicodedata.normalize("NFC", path) for path in asked)
+    waiting_paths = frozenset(path_key(path) for path in asked)
 
     # Asked after the rows: their answer lists what the node can do.
     photo_needs_newer_node = isinstance(db, RemotePlexDb) and not db.can(PHOTO_LIBRARY_CAPABILITY)
@@ -607,6 +615,7 @@ def _count_from_db(
                 unreadable=unreadable,
                 voice_blobs=voice_blobs,
                 voice_unavailable=voice_unavailable,
+                server_name=cfg.name,
             )
         except Exception as exc:  # noqa: BLE001 - one library failing must not hide the others
             logger.warning("Library Health: could not count {} on {}: {}", scope.name, cfg.name, exc)
@@ -635,7 +644,7 @@ def _count_from_api(
         if cancel_check():
             raise CheckCancelled()
         progress("Checking previews", number, len(scopes))
-        cells = scope.cells(Cell(CellState.UNAVAILABLE, reason=unavailable[:REASON_MAX_CHARS]))
+        cells = scope.cells(Cell(CellState.UNAVAILABLE, reason=error_reason(unavailable)))
         total = 0
         if scope.features.get(Feature.PREVIEWS) is None:
             cell = Cell(CellState.COUNTED)
@@ -678,7 +687,7 @@ def _count_from_api(
                 todo.extend(library_todo)
             except Exception as exc:  # noqa: BLE001 - one library failing must not hide the others
                 logger.warning("Library Health: could not count {} on {}: {}", scope.name, cfg.name, exc)
-                cells[Feature.PREVIEWS] = Cell(CellState.ERROR, reason=str(exc)[:REASON_MAX_CHARS])
+                cells[Feature.PREVIEWS] = Cell(CellState.ERROR, reason=error_reason(exc))
         libraries.append(LibraryResult(scope.library_id, scope.name, scope.kind, total, cells))
     return libraries, todo
 

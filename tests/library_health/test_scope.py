@@ -98,11 +98,12 @@ def test_tvshows_kind_is_not_a_movie_library():
     assert scope.is_movie_library is False
 
 
-def test_intro_and_credits_off_cells_are_separate_objects():
+def test_intro_and_credits_are_both_off_with_a_reason():
     cfg = _cfg(libraries=[_lib(kind="show")], markers={"enabled": False})
     scope = library_scopes(cfg)[0]
-    assert scope.features[Feature.INTRO].state == CellState.OFF
-    assert scope.features[Feature.INTRO] is not scope.features[Feature.CREDITS]
+    for feature in (Feature.INTRO, Feature.CREDITS):
+        cell = scope.features[feature]
+        assert (cell.state, cell.reason) == (CellState.OFF, "Intro & Credits is off for this library")
 
 
 def test_cells_are_copies_the_counters_can_change():

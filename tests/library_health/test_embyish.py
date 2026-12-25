@@ -165,8 +165,12 @@ def test_jellyfin_answering_for_every_file_logs_nothing(warnings):
     ],
     ids=["emby", "jellyfin"],
 )
-def test_a_file_a_job_could_not_read_counts_as_cant_not_todo(server_type, server):
-    broken = frozenset({"/media/f1.mkv"})
+def test_a_file_a_job_could_not_read_counts_as_cant_not_todo(tmp_path, server_type, server):
+    videos = [str(tmp_path / f"f{n}.mkv") for n in (1, 2)]
+    for video, item in zip(videos, server.items, strict=True):
+        Path(video).write_bytes(b"v")
+        item["Path"] = video
+    broken = frozenset({videos[0]})
     unreadable = {Feature.PREVIEWS: broken, Feature.INTRO: broken}
 
     result = _run(_cfg(server_type), server, unreadable=unreadable)
@@ -198,8 +202,10 @@ def test_what_an_unreadable_file_already_has_still_counts_as_done():
 
 
 @pytest.mark.parametrize("server_type", [ServerType.EMBY, ServerType.JELLYFIN])
-def test_unreadable_marker_results_are_an_error_not_work_to_do(server_type):
-    server = _Server([_item(1, Trickplay={"i1": {"320": {}}})], segments={"i1": []})
+def test_unreadable_marker_results_are_an_error_not_work_to_do(tmp_path, server_type):
+    video = tmp_path / "f1.mkv"
+    video.write_bytes(b"v")
+    server = _Server([_item(1, str(video), Trickplay={"i1": {"320": {}}})], segments={"i1": []})
 
     result = _run(_cfg(server_type), server, markers_error="Couldn't read markers.db")
 
@@ -311,11 +317,87 @@ def test_emby_scans_each_folder_once(tmp_path, monkeypatch):
     assert scanned == [str(tmp_path)]
 
 
-def test_unreadable_folder_counts_todo(tmp_path):
-    items = [_item(1, str(tmp_path / "missing" / "a.mkv")), _item(2, str(tmp_path / "missing" / "b.mkv"))]
-    result = _run(_cfg(ServerType.EMBY, kind="movies", markers={"enabled": False}), _Server(items))
-    cell = _cells(result)[Feature.PREVIEWS]
-    assert (cell.state, cell.total, cell.done, cell.todo) == (CellState.COUNTED, 2, 0, 2)
+def _emby_cfg_rooted_at(root) -> ServerConfig:
+    library = Library(id="L1", name="Lib", remote_paths=(str(root),), enabled=True, kind="movies")
+    return replace(_cfg(ServerType.EMBY, markers={"enabled": False}), libraries=[library])
+
+
+def _previews(root, *videos):
+    result = _run(_emby_cfg_rooted_at(root), _Server([_item(n, str(path)) for n, path in enumerate(videos)]))
+    return _cells(result)[Feature.PREVIEWS], result.todo
+
+
+@pytest.mark.parametrize("mounted", [False, True], ids=["unmounted-folder-left-empty", "folder-gone"])
+@pytest.mark.parametrize("parts", [("Film", "a.mkv"), ("a.mkv",)], ids=["video-in-a-folder", "video-in-the-root"])
+def test_videos_under_a_media_folder_that_isnt_there_are_an_error_not_work_to_do(tmp_path, mounted, parts):
+    root = tmp_path / "media"
+    if not mounted:
+        root.mkdir()
+
+    cell, todo = _previews(root, root.joinpath(*parts))
+
+    assert cell.state == CellState.ERROR
+    assert cell.reason.startswith("Couldn't look for the previews of 1 of 1 files: ")
+    assert todo == []
+
+
+def test_videos_whose_own_folder_has_gone_from_a_mounted_library_are_to_do(tmp_path):
+    (tmp_path / "Other film").mkdir()
+
+    cell, todo = _previews(tmp_path, tmp_path / "Film" / "a.mkv")
+
+    assert (cell.state, cell.todo, len(todo)) == (CellState.COUNTED, 1, 1)
+
+
+def test_a_folder_this_app_may_not_list_is_an_error(tmp_path, monkeypatch, warnings):
+    def scandir(path):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(embyish.os, "scandir", scandir)
+
+    cell, todo = _previews(tmp_path, tmp_path / "a.mkv")
+
+    assert cell.state == CellState.ERROR
+    assert "Permission denied" in cell.reason
+    assert todo == []
+    assert len(warnings) == 1
+    assert "1 of 1 files in Lib on Server" in warnings[0]
+
+
+def test_a_few_folders_that_cant_be_listed_are_logged_and_counted_to_do(tmp_path, monkeypatch, warnings):
+    videos = []
+    for n in range(20):
+        folder = tmp_path / f"v{n}"
+        folder.mkdir()
+        (folder / "a.mkv").write_bytes(b"v")
+        videos.append(folder / "a.mkv")
+    real = os.scandir
+
+    def scandir(path):
+        if str(path) == str(tmp_path / "v0"):
+            raise OSError(116, "Stale file handle", str(path))
+        return real(path)
+
+    monkeypatch.setattr(embyish.os, "scandir", scandir)
+
+    cell, _todo = _previews(tmp_path, *videos)
+
+    assert (cell.state, cell.todo) == (CellState.COUNTED, 20)
+    assert len(warnings) == 1
+    assert "1 of 20 files" in warnings[0]
+
+
+def test_an_error_from_the_server_is_shown_without_the_password_in_its_url(monkeypatch):
+    monkeypatch.setattr(embyish.time, "sleep", lambda _s: None)
+
+    class _Refusing(_Server):
+        def _request(self, method, path, params=None, **kwargs):
+            raise requests.HTTPError("500 Server Error for url: http://user:hunter2@host:8096/Items")
+
+    result = _run(_cfg(markers={"enabled": False}), _Refusing([]))
+
+    reason = _cells(result)[Feature.PREVIEWS].reason
+    assert "****@host" in reason and "hunter2" not in reason
 
 
 def test_paging_reads_all_pages(monkeypatch):
@@ -375,18 +457,19 @@ def test_failing_library_does_not_hide_the_other(monkeypatch):
 
 def test_cancel_during_backoff_stops_retrying(monkeypatch):
     slept = []
-    monkeypatch.setattr(embyish.time, "sleep", slept.append)
-    server = _Server([_item(1)], fail_status=500)
-    polls = {"n": 0}
+    cancelled = {"on": False}
 
-    def cancel():
-        polls["n"] += 1
-        return polls["n"] > 3  # passes the library check, the first attempt, then trips inside the backoff
+    def sleep(seconds):
+        slept.append(seconds)
+        cancelled["on"] = True
+
+    monkeypatch.setattr(embyish.time, "sleep", sleep)
+    server = _Server([_item(1)], fail_status=500)
 
     with pytest.raises(CheckCancelled):
-        _run(_cfg(markers={"enabled": False}), server, cancel=cancel)
+        _run(_cfg(markers={"enabled": False}), server, cancel=lambda: cancelled["on"])
     assert len(server.calls) == 1
-    assert sum(slept) < embyish._LIST_ITEMS_RETRY_BASE_WAIT_S
+    assert slept == [embyish._BACKOFF_SLICE_S]
 
 
 def test_cancel_between_attempts_stops_before_next_request(monkeypatch):
@@ -423,6 +506,7 @@ def test_jellyfin_versions_counted_once_per_source_path():
 
 
 def test_emby_does_not_fan_out_on_media_sources(tmp_path):
+    (tmp_path / "a.mkv").write_bytes(b"v")
     raw = _item(
         1,
         str(tmp_path / "a.mkv"),

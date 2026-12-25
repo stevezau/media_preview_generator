@@ -28,6 +28,7 @@ from ..servers._embyish import (
     _NO_BOXSET_COLLAPSE,
 )
 from ..servers.base import MediaServer, ServerConfig, ServerType
+from .disk import UNANSWERED_LIMIT, DiskLook, unseen_previews
 from .markers_db import path_key
 from .models import Cell, CellState, CheckCancelled, Feature, LibraryResult, ServerResult, TodoFile
 from .scope import LibraryScope, excluded, library_scopes
@@ -36,10 +37,6 @@ ACCESS_API = "Reads the server's library over its web API"
 
 _SEGMENT_THREADS = 4
 _CANCEL_EVERY = 50
-# A few files without an answer only make the to-do list that much longer, and the next check puts them right. With more
-# than this share missing, the count would say more about the server than the library: the cells become errors instead,
-# which keeps the last good numbers on the page.
-_SEGMENT_FAILURE_LIMIT = 0.10
 _DEFAULT_WIDTH = 320
 _EMBY_FIELDS = "Path,Chapters"
 _JELLYFIN_FIELDS = "Path,Trickplay,MediaSources"
@@ -58,6 +55,7 @@ class _Item:
     raw: dict[str, Any]
     markers: set[Feature] | None = None  # None: the server did not answer
     previews_ok: bool = False
+    previews_unseen: str = ""  # why its .bif couldn't be looked for; empty when previews_ok is an answer
 
 
 def count_embyish(
@@ -262,8 +260,23 @@ def _read_chapters(items: list[_Item]) -> None:
         }
 
 
+def _library_folders(cfg: ServerConfig, library_id: str) -> list[str]:
+    """The library's media folders as this app sees them."""
+    library = next((lib for lib in cfg.libraries if lib.id == library_id), None)
+    remote_paths = library.remote_paths if library is not None else ()
+    return [path_to_canonical_local(path, cfg.path_mappings).rstrip("/") for path in remote_paths if path]
+
+
+def _root_of(path: str, roots: list[str]) -> str:
+    """The deepest of ``roots`` holding ``path``, or ""."""
+    key = path_key(path)
+    holding = [root for root in roots if key.startswith(path_key(root) + "/")]
+    return max(holding, key=len, default="")
+
+
 def _check_sidecars(
     cfg: ServerConfig,
+    library_id: str,
     items: list[_Item],
     *,
     cancel_check: Callable[[], bool],
@@ -276,25 +289,33 @@ def _check_sidecars(
     for item in items:
         sidecar = EmbyBifAdapter.sidecar_path(item.path, width=width, frame_interval=interval)
         by_folder[str(sidecar.parent)].append((item, sidecar.name))
+    roots = _library_folders(cfg, library_id)
+    look = DiskLook()
     total = len(by_folder)
     for number, (folder, entries) in enumerate(by_folder.items()):
         if cancel_check():
             raise CheckCancelled()
         progress("Checking previews", number, total)
+        root = _root_of(entries[0][0].path, roots)
         try:
             with os.scandir(folder) as listing:
                 present = {entry.name: entry for entry in listing}
         except OSError as exc:
-            logger.debug("Library Health: could not list {}: {}", folder, exc)
+            unseen = look.why_unseen(root, exc)
+            for item, _name in entries:
+                item.previews_unseen = unseen
             continue
         for item, name in entries:
             entry = present.get(name)
             if entry is None:
+                # A folder that lists files is there. An empty one should hold the video: ask the library's folder.
+                if not present:
+                    item.previews_unseen = look.why_unseen(root, folder=folder)
                 continue
             try:
                 item.previews_ok = entry.stat().st_size > 0
-            except OSError:
-                item.previews_ok = False
+            except OSError as exc:
+                item.previews_unseen = look.why_unseen(root, exc)
     progress("Checking previews", total, total)
 
 
@@ -321,7 +342,7 @@ def _count_library(
     if marker_features:
         if is_jellyfin:
             unanswered = _read_segments(server, items, cancel_check=cancel_check, progress=progress)
-            markers_unreadable = unanswered > len(items) * _SEGMENT_FAILURE_LIMIT
+            markers_unreadable = unanswered > len(items) * UNANSWERED_LIMIT
             if unanswered:
                 logger.warning(
                     "Library Health: Jellyfin didn't answer about intro and credits for {} of {} files in {} on {}; {}",
@@ -337,7 +358,12 @@ def _count_library(
         else:
             _read_chapters(items)
     if Feature.PREVIEWS in counted and not is_jellyfin:
-        _check_sidecars(cfg, items, cancel_check=cancel_check, progress=progress)
+        _check_sidecars(cfg, scope.library_id, items, cancel_check=cancel_check, progress=progress)
+        unseen = [item.previews_unseen for item in items if item.previews_unseen]
+        failed = unseen_previews(unseen, len(items), library=scope.name, server=cfg.name)
+        if failed is not None:
+            counted.discard(Feature.PREVIEWS)
+            cells[Feature.PREVIEWS] = failed
 
     def add_todo(feature: Feature, item: _Item) -> None:
         todo.append(TodoFile(feature, item.path, item.title, item.item_id, False, scope.library_id))

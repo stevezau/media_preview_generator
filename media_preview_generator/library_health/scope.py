@@ -11,7 +11,7 @@ from ..markers.settings import library_allowed, load_server
 from ..processing.multi_server import MOVIE_LIBRARY_KINDS
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
 from ..voice.settings import load_server_voice
-from .models import REASON_MAX_CHARS, Cell, CellState, Feature, LibraryResult
+from .models import Cell, CellState, Feature, LibraryResult, error_reason
 
 
 @dataclass(frozen=True)
@@ -38,7 +38,7 @@ class LibraryScope:
 
     def uncounted(self, state: CellState, reason: str) -> LibraryResult:
         """The result of a library that couldn't be counted: every feature to be counted gets ``state``."""
-        cells = self.cells(Cell(state, reason=reason[:REASON_MAX_CHARS]))
+        cells = self.cells(Cell(state, reason=error_reason(reason)))
         return LibraryResult(self.library_id, self.name, self.kind, 0, cells)
 
 
@@ -103,7 +103,7 @@ def library_scopes(cfg: ServerConfig, *, markers_error: str = "") -> list[Librar
         if markers_error:
             for feature in (Feature.INTRO, Feature.CREDITS):
                 if features[feature] is None:
-                    features[feature] = Cell(CellState.ERROR, reason=markers_error[:REASON_MAX_CHARS])
+                    features[feature] = Cell(CellState.ERROR, reason=error_reason(markers_error))
 
         scopes.append(LibraryScope(lib.id, lib.name, lib.kind, is_movie, features))
     return scopes
