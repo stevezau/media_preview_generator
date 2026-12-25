@@ -14,6 +14,7 @@ import pytest
 from media_preview_generator import shutdown
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, ItemOutcome, KindHandlers
 from media_preview_generator.jobs.dispatcher import reset_dispatcher
+from media_preview_generator.jobs.worker import is_job_thread_for
 from media_preview_generator.markers import job_runner, pipeline, triggers
 from media_preview_generator.markers.pipeline import PipelineContext
 from media_preview_generator.markers.probe import Chapter, MediaProbe
@@ -241,6 +242,7 @@ class TestRetryThroughThePipeline(_JobsThroughThePipeline):
             def __init__(self, ctx, paths, **kwargs):
                 super().__init__(ctx, paths, **kwargs)
                 self.paths, self.closed, self.ctx = list(paths), False, ctx
+                self.scope = kwargs["scope"]
                 made.append(self)
 
             def close(self):
@@ -257,6 +259,10 @@ class TestRetryThroughThePipeline(_JobsThroughThePipeline):
         assert engine.jm.get_job(job).status is JobStatus.COMPLETED
         assert [(a.paths, a.closed, a.ctx.season_read_ahead is a) for a in made] == [([setup.path], True, True)]
         assert made[0]._threads == []  # one season: nothing after it to list
+        # What a listing is done in ties its thread to this job's log, for that time only.
+        with made[0].scope():
+            assert is_job_thread_for(threading.get_ident(), job)
+        assert not is_job_thread_for(threading.get_ident(), job)
 
     def test_a_file_the_first_run_couldnt_find_counts_in_decided_by_once_the_retry_decides_it(
         self, engine, setup, monkeypatch
