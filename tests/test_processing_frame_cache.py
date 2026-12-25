@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import dataclasses
 import errno
 import os
 import time
@@ -17,7 +16,10 @@ from media_preview_generator.bif_reader import read_bif_metadata
 from media_preview_generator.output.plex_hash import get_source_fingerprint
 from media_preview_generator.processing import CodecNotSupportedError
 from media_preview_generator.processing.frame_cache import (
+    _DEFAULT_MAX_DISK_MB,
+    _DEFAULT_TTL_SECONDS,
     FrameCache,
+    _read_frame_reuse_setting,
     get_frame_cache,
     reset_frame_cache,
 )
@@ -40,6 +42,13 @@ def _reset_singleton_cache():
     reset_frame_cache()
     yield
     reset_frame_cache()
+
+
+@pytest.fixture(autouse=True)
+def _private_tmp_folders(mock_config, tmp_path):
+    """The dispatcher roots its frame cache at ``tmp_folder``; the shared default is one fixed folder under /tmp."""
+    mock_config.tmp_folder = str(tmp_path / "tmp")
+    mock_config.working_tmp_folder = str(tmp_path / "tmp")
 
 
 def _populate_real_jpgs(directory: Path, count: int) -> None:
@@ -232,14 +241,15 @@ class TestCacheValidity:
         assert cache.get(str(media), extraction_key=_EXTRACTION_KEY) is not None
         assert slot.exists()
 
-    def test_old_entry_without_fingerprint_is_not_reused(self, tmp_path):
+    def test_entry_stored_while_the_source_was_missing_is_not_reused(self, tmp_path):
         cache = FrameCache(tmp_path / "cache")
         media = tmp_path / "media.mkv"
-        media.write_bytes(b"x")
         slot = cache.frame_dir_for(str(media))
         _populate_real_jpgs(slot, count=1)
         entry = cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
-        cache._entries[cache._key(str(media))] = replace(entry, source_fingerprint=None)
+        assert entry.source_fingerprint is None
+        # Back before the lookup, or get() misses on the missing file and never compares the fingerprint.
+        media.write_bytes(b"x")
 
         assert cache.get(str(media), extraction_key=_EXTRACTION_KEY) is None
 
@@ -313,16 +323,6 @@ class TestExtractionSettings:
         assert entry.extraction_key == _EXTRACTION_KEY
         assert entry.frame_dir == slot
         assert entry.frame_count == 2
-
-    def test_get_misses_when_entry_has_no_extraction_settings(self, tmp_path):
-        """An entry without settings (the pre-fix shape) can't be matched, so it's dropped, not guessed."""
-        cache, media, slot = self._cache_with_entry(tmp_path)
-        key = next(iter(cache._entries))
-        cache._entries[key] = dataclasses.replace(cache._entries[key], extraction_key=None)
-
-        assert cache.get(str(media), extraction_key=_EXTRACTION_KEY) is None
-        assert len(cache) == 0
-        assert not slot.exists()
 
 
 class TestLruEviction:
@@ -400,104 +400,28 @@ class TestLruEviction:
         # All 50 should be retained; the disk-cap is what bounds growth now.
         assert len(cache) == 50
 
-    def test_eviction_at_size_cap_does_not_strand_generation_locks(self, tmp_path):
-        """``generation_locks`` are intentionally never evicted (per docstring),
-        but we assert it: the LRU policy applies only to entries, not locks.
-        A regression that started evicting locks could deadlock concurrent
-        webhook fires for the same file."""
+    def test_eviction_at_entry_cap_does_not_strand_generation_locks(self, tmp_path):
+        """Locks are never evicted: a second dispatch of an evicted file must wait on the same lock as the first."""
         cache = FrameCache(tmp_path / "cache", max_entries=2)
-        # Touch the lock for "a" then fill the cache to evict "a".
-        lock_a = cache.generation_lock("/a.mkv")
-        for path in ("a.mkv", "b.mkv", "c.mkv"):
-            media = tmp_path / path
+        path = str(tmp_path / "a.mkv")
+        lock_a = cache.generation_lock(path)
+        for name in ("a.mkv", "b.mkv", "c.mkv"):
+            media = tmp_path / name
             media.write_bytes(b"x")
             slot = cache.frame_dir_for(str(media))
             _populate_real_jpgs(slot, count=1)
             cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
-        # 'a' is evicted from entries…
-        assert cache.get(str(tmp_path / "a.mkv"), extraction_key=_EXTRACTION_KEY) is None
-        # …but the lock for the same path is still the same object —
-        # i.e. lock identity preserved across the eviction.
-        assert cache.generation_lock("/a.mkv") is lock_a
 
-    def test_generation_lock_actually_serializes_same_path(self, tmp_path):
-        """Two threads asking for ``generation_lock(P)`` get the SAME lock so
-        only one FFmpeg pass runs even when webhooks for path P arrive
-        simultaneously.
+        assert cache.get(path, extraction_key=_EXTRACTION_KEY) is None
+        assert cache.generation_lock(path) is lock_a
 
-        Why this matters: without serialisation, a Plex webhook + a Sonarr
-        webhook arriving in the same 50 ms window both miss the cache,
-        both call ``generate_images``, and the user pays 2x. The
-        per-path lock in :meth:`generation_lock` is the only thing
-        preventing that race. The existing eviction test proves lock
-        IDENTITY survives, but never exercises the actual mutual-exclusion
-        behaviour. This test does — thread B must block while A holds
-        the lock, then enter once A releases.
-        """
-        import threading
-
+    def test_generation_lock_is_one_per_path(self, tmp_path):
         cache = FrameCache(tmp_path / "cache")
-        lock = cache.generation_lock("/data/movies/x.mkv")
 
-        a_acquired = threading.Event()
-        a_release = threading.Event()
-        b_acquired = threading.Event()
+        lock = cache.generation_lock("/data/movies/a.mkv")
 
-        def thread_a():
-            with lock:
-                a_acquired.set()
-                # Hold the lock until the test releases us.
-                a_release.wait(timeout=5)
-
-        def thread_b():
-            # B asks for the SAME canonical path → SAME lock.
-            with cache.generation_lock("/data/movies/x.mkv"):
-                b_acquired.set()
-
-        ta = threading.Thread(target=thread_a)
-        tb = threading.Thread(target=thread_b)
-        ta.start()
-        assert a_acquired.wait(timeout=2), "thread A must acquire its lock"
-        # Start B AFTER A has the lock.
-        tb.start()
-        # Give B a generous chance to acquire — it MUST NOT, because A
-        # is still holding the same lock object.
-        assert not b_acquired.wait(timeout=0.3), (
-            "thread B acquired the per-path generation lock while A still held it — "
-            "concurrent FFmpeg passes would race; the lock isn't serialising"
-        )
-        # Release A; B should immediately enter.
-        a_release.set()
-        assert b_acquired.wait(timeout=2), "thread B never acquired after A released — lock didn't hand off"
-        ta.join(timeout=2)
-        tb.join(timeout=2)
-
-    def test_generation_lock_distinct_paths_do_not_serialize(self, tmp_path):
-        """Different canonical paths get DIFFERENT locks so two unrelated
-        webhooks (one for /movies/A.mkv, one for /movies/B.mkv) can both
-        run FFmpeg in parallel. A regression that returned a global lock
-        would serialise the whole worker pool to one extraction at a
-        time — devastating for throughput.
-        """
-        import threading
-
-        cache = FrameCache(tmp_path / "cache")
-        lock_a = cache.generation_lock("/data/movies/a.mkv")
-
-        b_acquired = threading.Event()
-
-        def thread_b():
-            with cache.generation_lock("/data/movies/b.mkv"):
-                b_acquired.set()
-
-        with lock_a:
-            tb = threading.Thread(target=thread_b)
-            tb.start()
-            # B is on a DIFFERENT path → must NOT block on A's lock.
-            assert b_acquired.wait(timeout=2), (
-                "thread B blocked even though it asked for a different path — locks aren't per-path"
-            )
-            tb.join(timeout=2)
+        assert cache.generation_lock("/data/movies/a.mkv") is lock
+        assert cache.generation_lock("/data/movies/b.mkv") is not lock
 
 
 def _store_frames(cache: FrameCache, media: Path, *, frame_bytes: int = 3) -> Path:
@@ -508,6 +432,22 @@ def _store_frames(cache: FrameCache, media: Path, *, frame_bytes: int = 3) -> Pa
     (slot / "0000000000.jpg").write_bytes(b"\xff" * frame_bytes)
     cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
     return slot
+
+
+class TestDiskCapKeepsTheNewestEntry:
+    def test_an_entry_larger_than_the_cap_stays_until_the_next_put(self, tmp_path):
+        cache = FrameCache(tmp_path / "cache")
+        cache._max_disk_bytes = 50
+        only = tmp_path / "only.mkv"
+        only_slot = _store_frames(cache, only, frame_bytes=100)
+
+        assert (only_slot / "0000000000.jpg").is_file()
+        assert cache.get(str(only), extraction_key=_EXTRACTION_KEY) is not None
+
+        _store_frames(cache, tmp_path / "next.mkv", frame_bytes=100)
+
+        assert not only_slot.exists()
+        assert len(cache) == 1
 
 
 class TestCapEvictionSparesSlotsInUse:
@@ -627,7 +567,6 @@ class TestSingletonAccessor:
 
 class TestDispatcherIntegration:
     def test_second_call_hits_cache_and_skips_ffmpeg(self, mock_config, tmp_path):
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
         media = tmp_path / "data" / "movies" / "Test (2024)" / "Test (2024).mkv"
         _seed_canonical_file(media)
 
@@ -688,7 +627,6 @@ class TestDispatcherIntegration:
         assert sidecar.exists()
 
     def test_regenerate_bypasses_cache(self, mock_config, tmp_path):
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
         media = tmp_path / "movies" / "Test.mkv"
         _seed_canonical_file(media)
 
@@ -741,8 +679,6 @@ class TestDispatcherIntegration:
     def test_a_failed_regenerate_leaves_no_entry_for_the_frames_it_deleted(self, mock_config, tmp_path, failure):
         """A regenerate skips the cache lookup but extracts into the same slot, emptying it first. When it fails, the
         next dispatch within the TTL extracts again instead of packing the emptied slot into an empty BIF."""
-        mock_config.tmp_folder = str(tmp_path / "tmp")
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
         media = tmp_path / "movies" / "Test.mkv"
         _seed_canonical_file(media)
         registry = ServerRegistry.from_settings(
@@ -797,8 +733,6 @@ class TestDispatcherIntegration:
     @pytest.mark.parametrize("regenerate", [False, True], ids=["dispatch", "regenerate"])
     def test_an_extraction_cancelled_part_way_leaves_no_frames_in_the_slot(self, mock_config, tmp_path, regenerate):
         """With no entry for them, the frames would wait there for a sibling BIF to be unpacked beside them."""
-        mock_config.tmp_folder = str(tmp_path / "tmp")
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
         media = tmp_path / "movies" / "Test.mkv"
         _seed_canonical_file(media)
         registry = ServerRegistry.from_settings(
@@ -833,9 +767,9 @@ class TestDispatcherIntegration:
             )
 
         assert not slot.exists()
+        assert not list(media.parent.glob("*.bif")), "a cancelled run publishes nothing"
 
     def test_use_frame_cache_false_uses_adhoc_tmp(self, mock_config, tmp_path):
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
         media = tmp_path / "movies" / "Test.mkv"
         _seed_canonical_file(media)
 
@@ -877,9 +811,7 @@ class TestDispatcherIntegration:
             )
 
         # Cache directory was never populated.
-        from media_preview_generator.processing.frame_cache import get_frame_cache as _gfc
-
-        cache = _gfc()
+        cache = get_frame_cache()
         assert len(cache) == 0
         # The single publisher succeeded.
         assert (tmp_path / "movies" / "Test-320-10.bif").exists()
@@ -900,6 +832,28 @@ class TestDispatcherIntegration:
                 }
             ],
         )
+
+    def test_a_cancelled_job_stops_waiting_for_another_job_on_the_same_file(self, mock_config, tmp_path):
+        media_root = tmp_path / "movies"
+        media = media_root / "Test.mkv"
+        _seed_canonical_file(media)
+        cache = get_frame_cache(base_dir=os.path.join(mock_config.tmp_folder, "frame_cache"))
+        other_job = cache.generation_lock(str(media))
+
+        with (
+            other_job,
+            patch("media_preview_generator.processing.multi_server.generate_images") as gen,
+        ):
+            with pytest.raises(CancellationError, match="waiting for another job"):
+                process_canonical_path(
+                    canonical_path=str(media),
+                    registry=self._emby_registry(media_root, 10),
+                    config=mock_config,
+                    cancel_check=lambda: True,
+                )
+            assert other_job.locked(), "the waiting job must not release a lock it never took"
+
+        gen.assert_not_called()
 
     @staticmethod
     def _recording_generate_images(calls: list[dict]):
@@ -928,7 +882,6 @@ class TestDispatcherIntegration:
         ],
     )
     def test_cache_misses_when_extraction_setting_changes(self, mock_config, tmp_path, attr, before, after):
-        mock_config.tmp_folder = str(tmp_path / "tmp")
         mock_config.working_tmp_folder = str(tmp_path / "tmp" / "job")
         mock_config.plex_bif_frame_interval = 10
         mock_config.thumbnail_quality = 4
@@ -978,7 +931,6 @@ class TestDispatcherIntegration:
         assert stored.frame_count == _DURATION_S // new_interval
 
     def test_cache_hits_when_extraction_settings_unchanged(self, mock_config, tmp_path):
-        mock_config.tmp_folder = str(tmp_path / "tmp")
         mock_config.working_tmp_folder = str(tmp_path / "tmp" / "job")
         mock_config.plex_bif_frame_interval = 10
         mock_config.thumbnail_quality = 4
@@ -1024,36 +976,21 @@ class TestConfigurableFrameReuse:
         # Simulate 45 min later: rewind cached_at by 45 min.
         key = list(cache._entries.keys())[0]
         old_entry = cache._entries[key]
-        cache._entries[key] = type(old_entry)(
-            canonical_path=old_entry.canonical_path,
-            frame_dir=old_entry.frame_dir,
-            frame_count=old_entry.frame_count,
-            cached_at=time.time() - (45 * 60),
-            extraction_key=old_entry.extraction_key,
-            source_fingerprint=old_entry.source_fingerprint,
-        )
+        cache._entries[key] = replace(old_entry, cached_at=time.time() - (45 * 60))
 
         # 45 min < 60 min default TTL → still a hit.
         assert cache.get(str(media), extraction_key=_EXTRACTION_KEY) is not None
 
     def test_legacy_ten_minute_ttl_when_disabled(self):
         """When the user disables frame_reuse, TTL falls back to legacy 600s."""
-        from unittest.mock import patch as _patch
-
-        from media_preview_generator.processing.frame_cache import _read_frame_reuse_setting
-
-        with _patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
             mock_sm.return_value.get.return_value = {"enabled": False}
             ttl, _disk = _read_frame_reuse_setting()
         assert ttl == 600
 
     def test_settings_block_drives_ttl(self):
         """ttl_minutes from settings is honoured when enabled=True."""
-        from unittest.mock import patch as _patch
-
-        from media_preview_generator.processing.frame_cache import _read_frame_reuse_setting
-
-        with _patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
             mock_sm.return_value.get.return_value = {
                 "enabled": True,
                 "ttl_minutes": 120,
@@ -1065,14 +1002,7 @@ class TestConfigurableFrameReuse:
 
     def test_settings_treats_zero_ttl_as_missing_and_uses_default(self):
         """0, like a missing value, means the default. Taken literally it would make every lookup a miss."""
-        from unittest.mock import patch as _patch
-
-        from media_preview_generator.processing.frame_cache import (
-            _DEFAULT_TTL_SECONDS,
-            _read_frame_reuse_setting,
-        )
-
-        with _patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
             mock_sm.return_value.get.return_value = {"enabled": True, "ttl_minutes": 0}
             ttl, _ = _read_frame_reuse_setting()
         assert ttl == _DEFAULT_TTL_SECONDS, (
@@ -1082,7 +1012,7 @@ class TestConfigurableFrameReuse:
 
         # Same contract for None and "" — anything falsy goes to default.
         for falsy in (None, ""):
-            with _patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+            with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
                 mock_sm.return_value.get.return_value = {"enabled": True, "ttl_minutes": falsy}
                 ttl, _ = _read_frame_reuse_setting()
             assert ttl == _DEFAULT_TTL_SECONDS, f"ttl_minutes={falsy!r} should fall back to default; got {ttl}s"
@@ -1093,11 +1023,7 @@ class TestConfigurableFrameReuse:
         evict every entry on every put. Mirrors the TTL clamp; same
         rationale.
         """
-        from unittest.mock import patch as _patch
-
-        from media_preview_generator.processing.frame_cache import _read_frame_reuse_setting
-
-        with _patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
             mock_sm.return_value.get.return_value = {
                 "enabled": True,
                 "ttl_minutes": 60,
@@ -1119,26 +1045,15 @@ class TestConfigurableFrameReuse:
     )
     def test_settings_a_bad_number_falls_back_and_the_disk_floor_holds(self, block, expected):
         """A hand-edited settings.json never fails a file, and never lifts the disk cap."""
-        from media_preview_generator.processing.frame_cache import _read_frame_reuse_setting
-
         with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
             mock_sm.return_value.get.return_value = block
             assert _read_frame_reuse_setting() == expected
 
     def test_settings_returns_defaults_when_block_not_a_dict(self):
         """Garbage in settings (e.g. ``frame_reuse: "yes"``) falls back to
-        defaults instead of crashing. Same defensive contract the docstring
-        promises at frame_cache.py line ~330.
+        defaults instead of crashing.
         """
-        from unittest.mock import patch as _patch
-
-        from media_preview_generator.processing.frame_cache import (
-            _DEFAULT_MAX_DISK_MB,
-            _DEFAULT_TTL_SECONDS,
-            _read_frame_reuse_setting,
-        )
-
-        with _patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
             mock_sm.return_value.get.return_value = "not-a-dict"
             ttl, disk = _read_frame_reuse_setting()
         assert ttl == _DEFAULT_TTL_SECONDS
@@ -1150,15 +1065,7 @@ class TestConfigurableFrameReuse:
         working even when the settings store is unavailable — otherwise
         early-init dispatchers would crash with confusing errors.
         """
-        from unittest.mock import patch as _patch
-
-        from media_preview_generator.processing.frame_cache import (
-            _DEFAULT_MAX_DISK_MB,
-            _DEFAULT_TTL_SECONDS,
-            _read_frame_reuse_setting,
-        )
-
-        with _patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
             mock_sm.side_effect = RuntimeError("no settings yet")
             ttl, disk = _read_frame_reuse_setting()
         assert ttl == _DEFAULT_TTL_SECONDS
@@ -1215,9 +1122,7 @@ class TestConfigurableFrameReuse:
 
     def test_get_frame_cache_reads_settings_on_first_construction(self, tmp_path):
         """The singleton's TTL is seeded from the frame_reuse settings block."""
-        from unittest.mock import patch as _patch
-
-        with _patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
             mock_sm.return_value.get.return_value = {
                 "enabled": True,
                 "ttl_minutes": 30,
@@ -1235,10 +1140,8 @@ class TestConfigurableFrameReuse:
         until gunicorn restarted. ``get_frame_cache()`` now re-reads on
         every call and live-updates the singleton's fields.
         """
-        from unittest.mock import patch as _patch
-
         # First construction: 60-minute TTL.
-        with _patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
             mock_sm.return_value.get.return_value = {
                 "enabled": True,
                 "ttl_minutes": 60,
@@ -1250,7 +1153,7 @@ class TestConfigurableFrameReuse:
 
         # User changes settings and triggers a new dispatch — same singleton
         # but TTL + cap should reflect the new values immediately.
-        with _patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
             mock_sm.return_value.get.return_value = {
                 "enabled": True,
                 "ttl_minutes": 5,

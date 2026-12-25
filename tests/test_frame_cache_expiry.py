@@ -8,6 +8,7 @@ reading (it holds that path's generation lock).
 
 from __future__ import annotations
 
+import itertools
 import os
 import time
 from contextlib import contextmanager
@@ -79,7 +80,7 @@ class TestPutEvictsExpiredEntries:
         slot.mkdir(parents=True)
         (slot / "0000000000.jpg").write_bytes(b"\xff\xd8\xff")
 
-        with patch("media_preview_generator.processing.frame_cache.time.time", side_effect=[1000.0, 1001.0, 1002.0]):
+        with patch("media_preview_generator.processing.frame_cache.time.time", side_effect=itertools.count(1000.0)):
             cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
 
         assert slot.is_dir()
