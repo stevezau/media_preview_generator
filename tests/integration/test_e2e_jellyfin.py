@@ -20,7 +20,15 @@ from media_preview_generator.processing.multi_server import (
     PublisherStatus,
     process_canonical_path,
 )
-from tests.integration.conftest import assert_webhook_queued, find_movie, jellyfin_server, movie_path, post_webhook
+from tests.integration.conftest import (
+    find_movie,
+    jellyfin_server,
+    movie_path,
+)
+from tests.journeys.webhook_client import (
+    assert_webhook_queued,
+    post_webhook,
+)
 
 
 @pytest.mark.integration

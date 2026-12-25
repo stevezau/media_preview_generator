@@ -30,13 +30,15 @@ from media_preview_generator.processing.multi_server import (
     process_canonical_path,
 )
 from tests.integration.conftest import (
-    assert_webhook_queued,
     decode_bif,
     emby_server,
     find_movie,
     jellyfin_server,
     movie_path,
     plex_server,
+)
+from tests.journeys.webhook_client import (
+    assert_webhook_queued,
     post_webhook,
 )
 

@@ -3,7 +3,7 @@
 Fires representative payloads from each source through the universal
 ``/api/webhooks/incoming`` endpoint and verifies each one is classified
 and queued as a Job for the right file. The Job itself is not run here
-(``test_e2e_full_pipeline.py`` follows a webhook to the published file).
+(``tests/integration/test_e2e_full_pipeline.py`` follows a webhook to the published file).
 
 Sources covered:
 * Sonarr ``Download`` event (episodeFile.path nested in series envelope)
@@ -20,9 +20,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from tests.integration.conftest import WEBHOOK_SECRET, assert_webhook_queued, emby_server, post_webhook
+from tests.journeys.webhook_client import WEBHOOK_SECRET, assert_webhook_queued, post_webhook
 
-_EMBY_URL = "http://emby.invalid:8096"
+pytestmark = pytest.mark.journey
 
 
 @pytest.fixture
@@ -34,15 +34,28 @@ def media_root(tmp_path):
 
 
 @pytest.fixture
-def webhook_app(media_root, make_webhook_app):
+def webhook_app(media_root, make_journey_app):
     """The app with one configured Emby server. Nothing contacts the server."""
-    credentials = {
-        "EMBY_URL": _EMBY_URL,
-        "EMBY_SERVER_ID": "emby-test-server",
-        "EMBY_ACCESS_TOKEN": "emby-test-token",
-        "EMBY_USER_ID": "emby-test-user",
+    emby = {
+        "id": "emby-1",
+        "type": "emby",
+        "name": "Test Emby",
+        "enabled": True,
+        "url": "http://emby.invalid:8096",
+        "auth": {"method": "password", "access_token": "emby-test-token", "user_id": "emby-test-user"},
+        "server_identity": "emby-test-server",
+        "libraries": [
+            {
+                "id": "movies",
+                "name": "Movies",
+                "remote_paths": ["/em-media/Movies", "/em-media/TV Shows"],
+                "enabled": True,
+            }
+        ],
+        "path_mappings": [{"remote_prefix": "/em-media", "local_prefix": str(media_root)}],
+        "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 5},
     }
-    return make_webhook_app(emby_server(credentials, media_root, folders=("Movies", "TV Shows")))
+    return make_journey_app({"setup_complete": True, "webhook_secret": WEBHOOK_SECRET, "media_servers": [emby]})
 
 
 def _post_plex(app, plex_payload: dict):

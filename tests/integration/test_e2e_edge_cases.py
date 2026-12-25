@@ -21,7 +21,14 @@ from media_preview_generator.processing.multi_server import (
     process_canonical_path,
 )
 from media_preview_generator.servers import ServerRegistry
-from tests.integration.conftest import emby_server, find_movie, movie_path, post_webhook
+from tests.integration.conftest import (
+    emby_server,
+    find_movie,
+    movie_path,
+)
+from tests.journeys.webhook_client import (
+    post_webhook,
+)
 
 
 @pytest.mark.integration

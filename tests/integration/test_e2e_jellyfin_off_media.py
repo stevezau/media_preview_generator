@@ -35,7 +35,7 @@ from loguru import logger
 
 from media_preview_generator.processing.multi_server import process_canonical_path
 from media_preview_generator.servers import ServerRegistry
-from tests.integration.conftest import jellyfin_server
+from tests.integration.conftest import jellyfin_server, set_library_options
 
 _JF_REMOTE_PREFIX = "/jf-media"
 _MEDIA_REL = ("Movies", "Test Movie H264 (2024)", "Test Movie H264 (2024).mkv")
@@ -111,15 +111,6 @@ def _dispatch(registry: ServerRegistry, canonical: Path, config) -> tuple[str, l
     return result.publishers[0].status.value, [line.rstrip("\n") for line in lines]
 
 
-def _set_library_options(jf_url: str, token: str, lib_id: str, options: dict) -> None:
-    requests.post(
-        f"{jf_url}/Library/VirtualFolders/LibraryOptions",
-        headers={**_jf_headers(token), "Content-Type": "application/json"},
-        json={"Id": lib_id, "LibraryOptions": options},
-        timeout=15,
-    ).raise_for_status()
-
-
 @pytest.mark.integration
 @pytest.mark.slow
 class TestJellyfinOffMediaEndToEnd:
@@ -149,7 +140,7 @@ class TestJellyfinOffMediaEndToEnd:
 
         try:
             # 1. Off-media library option must be false for Jellyfin to read the data folder.
-            _set_library_options(
+            set_library_options(
                 jf_url,
                 token,
                 lib_id,
@@ -218,7 +209,7 @@ class TestJellyfinOffMediaEndToEnd:
             )
         finally:
             shutil.rmtree(sheet_dir.parent, ignore_errors=True)
-            _set_library_options(jf_url, token, lib_id, original_opts)
+            set_library_options(jf_url, token, lib_id, original_opts)
 
     def test_log_names_why_a_jellyfin_preview_is_made_again(
         self, jellyfin_credentials, jellyfin_config_dir, media_root, live_config
@@ -255,7 +246,7 @@ class TestJellyfinOffMediaEndToEnd:
             return [f"Needs a new preview: {local_media}. Off-media Jellyfin {reason}"]
 
         try:
-            _set_library_options(
+            set_library_options(
                 jf_url,
                 token,
                 lib_id,
@@ -270,7 +261,7 @@ class TestJellyfinOffMediaEndToEnd:
             assert dispatch() == ("skipped_output_exists", [])
 
             # Jellyfin prunes the tiles on its next refresh of the item when trickplay image extraction is off.
-            _set_library_options(
+            set_library_options(
                 jf_url,
                 token,
                 lib_id,
@@ -292,7 +283,7 @@ class TestJellyfinOffMediaEndToEnd:
                     break
                 time.sleep(1)
             assert not sheet_dir.exists(), "Jellyfin didn't remove the trickplay folder on refresh"
-            _set_library_options(
+            set_library_options(
                 jf_url,
                 token,
                 lib_id,
@@ -321,7 +312,7 @@ class TestJellyfinOffMediaEndToEnd:
             ), why
         finally:
             shutil.rmtree(sheet_dir.parent, ignore_errors=True)
-            _set_library_options(jf_url, token, lib_id, original_opts)
+            set_library_options(jf_url, token, lib_id, original_opts)
 
     def test_preview_for_a_changed_file_survives_jellyfins_next_refresh(
         self, jellyfin_credentials, jellyfin_config_dir, media_root, live_config
@@ -360,7 +351,7 @@ class TestJellyfinOffMediaEndToEnd:
             return resp.json()["refreshed"]
 
         try:
-            _set_library_options(
+            set_library_options(
                 jf_url,
                 token,
                 lib_id,
@@ -397,4 +388,4 @@ class TestJellyfinOffMediaEndToEnd:
             os.utime(local_media, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
             refresh_if_changed()
             shutil.rmtree(sheet_dir.parent, ignore_errors=True)
-            _set_library_options(jf_url, token, lib_id, original_opts)
+            set_library_options(jf_url, token, lib_id, original_opts)

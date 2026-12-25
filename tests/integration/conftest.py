@@ -16,18 +16,16 @@ brought up by ``docker-compose.test.yml``. They are NOT mocked. They:
 * Take 5–60s each (real FFmpeg on real video, real HTTP to containers).
 
 To keep the default ``pytest`` run fast with no Docker dependency, every
-test file here is decorated with
-``@pytest.mark.integration`` (file-level ``pytestmark`` or per-class).
-The default ``pyproject.toml`` ``addopts`` includes
-``-m "not gpu and not e2e and not integration"`` which deselects the
-whole directory when nothing was asked for.
+live-server test is marked ``integration`` (file-level ``pytestmark`` or
+per class), which the default ``-m`` expression in ``pyproject.toml``
+deselects. The two ``tooling`` files here need no server.
 
 Explicit invocations:
 
 * ``pytest -m integration --no-cov tests/integration/`` — full suite
   against the live containers (boot the stack first).
 * ``pytest --no-cov tests/integration/`` — collects the whole directory but
-  selects 0 (default ``-m`` filter still applies).  Confirms no ImportError.
+  selects no live-server test (default ``-m`` filter still applies).  Confirms no ImportError.
 
 A test skips when a server, its credentials or the media isn't there. Set
 ``REQUIRE_LIVE_SERVERS=1`` to make that a failure instead, so a green run
@@ -41,7 +39,6 @@ documents the ``integration`` marker explicitly.
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import struct
@@ -54,6 +51,7 @@ import requests
 
 from media_preview_generator.processing import multi_server
 from media_preview_generator.servers import ServerRegistry
+from tests.journeys.webhook_client import WEBHOOK_SECRET
 
 HERE = Path(__file__).resolve().parent
 SERVERS_ENV = HERE / "servers.env"
@@ -61,26 +59,6 @@ SERVERS_ENV = HERE / "servers.env"
 BIF_MAGIC = bytes([0x89, 0x42, 0x49, 0x46, 0x0D, 0x0A, 0x1A, 0x0A])
 JPEG_SOI = bytes([0xFF, 0xD8, 0xFF])
 
-
-def assert_webhook_queued(response, kind: str, canonical: str) -> None:
-    """Assert a webhook was accepted, classified as ``kind`` and queued as one Job for ``canonical``.
-
-    Webhooks only queue a Job (run later by the job runner), so the response
-    cannot say anything about published output.
-    """
-    from media_preview_generator.web.jobs import get_job_manager
-
-    assert response.status_code == 202, response.get_data(as_text=True)
-    body = response.get_json()
-    assert body["status"] == "queued", body
-    assert body["kind"] == kind, body
-    assert body["canonical_path"] == canonical, body
-    job = get_job_manager().get_job(body["job_id"])
-    assert job is not None, body
-    assert job.config["webhook_paths"] == [canonical], job.config
-
-
-WEBHOOK_SECRET = "integration-secret"
 
 # Where docker-compose.test.yml mounts ./media in each container.
 _MOUNTS = {"emby": "/em-media", "jellyfin": "/jf-media", "plex": "/media"}
@@ -206,13 +184,14 @@ def find_movie(url: str, token: str, title: str) -> dict:
     return next(item for item in response.json()["Items"] if title in (item.get("Path") or ""))
 
 
-def post_webhook(app, payload: dict, url: str = "/api/webhooks/incoming"):
-    """Post a JSON webhook with the app's secret."""
-    return app.test_client().post(
-        url,
-        headers={"X-Auth-Token": WEBHOOK_SECRET, "Content-Type": "application/json"},
-        data=json.dumps(payload),
-    )
+def set_library_options(jf_url: str, token: str, lib_id: str, options: dict) -> None:
+    """Replace a live Jellyfin library's ``LibraryOptions``, failing when Jellyfin refuses."""
+    requests.post(
+        f"{jf_url}/Library/VirtualFolders/LibraryOptions",
+        headers={"X-Emby-Token": token},
+        json={"Id": lib_id, "LibraryOptions": options},
+        timeout=15,
+    ).raise_for_status()
 
 
 def decode_bif_count(path: Path) -> int:

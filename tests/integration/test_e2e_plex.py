@@ -29,11 +29,13 @@ from media_preview_generator.processing.multi_server import (
     process_canonical_path,
 )
 from tests.integration.conftest import (
-    WEBHOOK_SECRET,
-    assert_webhook_queued,
     decode_bif,
     movie_path,
     plex_server,
+)
+from tests.journeys.webhook_client import (
+    WEBHOOK_SECRET,
+    assert_webhook_queued,
 )
 
 
