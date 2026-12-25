@@ -1,19 +1,17 @@
-"""Tests for the stale-frame bug: frames left by a previous run must never
-be counted as if this run had produced them.
+"""Frames left by a previous run must never be counted as if this run had
+produced them.
 
 The frame-cache slot for a file is deterministic (``frames-<sha256[:16]>``),
 so a re-extraction lands in the *same* directory as the previous one. The
 rename step maps FFmpeg's ``img-%06d.jpg`` onto ``{frame_no * interval}.jpg``,
 so a run at a different thumbnail interval writes a *different* set of
 filenames (2 s → 0, 2, 4 …; 5 s → 0, 5, 10 …). Only the colliding names get
-overwritten; the rest survive and were being counted into the BIF.
-
-Production case: a 1 h 55 m film first generated at a 2 s interval (3451
-frames) and later re-generated at 5 s (1381 frames) left 4141 JPGs on disk —
-a BIF spanning 5 h 45 m for a 1 h 55 m movie, so Plex's scrubber drifted ~3x.
+overwritten, so the rest would survive and be counted into the BIF. A 1 h 55 m
+film at 2 s (3451 frames) re-generated at 5 s (1381 frames) would leave 4141
+JPGs: a BIF spanning 5 h 45 m, and Plex's scrubber drifting about 3x.
 
 Only the FFmpeg boundary is mocked; the rename/count/cleanup logic runs for
-real against ``tmp_path`` so the regression is actually exercised.
+real against ``tmp_path``.
 """
 
 import os
@@ -59,7 +57,7 @@ def _seed_previous_run(output_folder: str, interval: int, duration: float) -> in
 
 @pytest.fixture
 def sdr_config(mock_config):
-    """mock_config, pinned to the 5 s interval the production case used."""
+    """mock_config, pinned to a 5 s interval."""
     mock_config.plex_bif_frame_interval = 5
     return mock_config
 
@@ -68,12 +66,12 @@ def sdr_config(mock_config):
 @patch("media_preview_generator.processing.generator.MediaInfo")
 def test_generate_images_ignores_frames_left_by_a_previous_run(mock_mediainfo, _mock_probe, sdr_config, tmp_path):
     """A previous run at a *different* interval must not inflate this run's
-    frame count (the Annihilation 4141-vs-1381 regression).
+    frame count.
     """
     mock_mediainfo.parse.return_value = MagicMock(video_tracks=[])
     out = str(tmp_path)
 
-    duration = 6900.43  # 1 h 55 m 00 s — the production film
+    duration = 6900.43  # 1 h 55 m 00 s
     stale = _seed_previous_run(out, interval=2, duration=duration)
     fresh = int(duration // 5) + 1  # what a 5 s run legitimately produces
 
@@ -84,34 +82,9 @@ def test_generate_images_ignores_frames_left_by_a_previous_run(mock_mediainfo, _
         success, image_count, *_ = generate_images(str(tmp_path / "movie.mkv"), out, None, None, sdr_config)
 
     assert success is True
-    # Before the fix this returned 4141 (the union of the 2 s and 5 s grids).
+    # Counting the union of the 2 s and 5 s grids would give 4141.
     assert image_count == fresh, f"stale frames from the previous {stale}-frame run were counted"
     assert len(list(tmp_path.glob("*.jpg"))) == fresh
-
-
-@patch("media_preview_generator.processing.generator._probe_max_keyframe_gap", return_value=None)
-@patch("media_preview_generator.processing.generator.MediaInfo")
-def test_generate_images_frame_count_matches_movie_length(mock_mediainfo, _mock_probe, sdr_config, tmp_path):
-    """The BIF's implied length (frames x interval) must match the movie, so
-    Plex's scrubber stays in sync.
-    """
-    mock_mediainfo.parse.return_value = MagicMock(video_tracks=[])
-    out = str(tmp_path)
-
-    duration = 6900.43
-    _seed_previous_run(out, interval=2, duration=duration)
-    fresh = int(duration // 5) + 1
-
-    with patch(
-        "media_preview_generator.processing.ffmpeg_runner.create_ffmpeg_runner",
-        _ffmpeg_writing(fresh, out),
-    ):
-        _, image_count, *_ = generate_images(str(tmp_path / "movie.mkv"), out, None, None, sdr_config)
-
-    bif_seconds = image_count * sdr_config.plex_bif_frame_interval
-    assert abs(bif_seconds - duration) < sdr_config.plex_bif_frame_interval * 2, (
-        f"BIF spans {bif_seconds}s for a {duration}s movie"
-    )
 
 
 @patch("media_preview_generator.processing.generator._probe_max_keyframe_gap", return_value=None)

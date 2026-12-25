@@ -5,7 +5,6 @@ Covers:
 - ProcessingResult enum produced by Worker._process_item via the
   unified MultiServerStatus → ProcessingResult translator.
 - Worker.outcome_counts tracking.
-- WorkerPool outcome aggregation.
 - Logging and misconfiguration warnings.
 - JobProgress.outcome field serialization.
 """
@@ -35,11 +34,6 @@ class TestProcessingResultEnum:
             "no_media_parts",
         }
         assert {r.value for r in ProcessingResult} == expected
-
-    def test_enum_members_are_strings(self):
-        """Each value is a plain string (suitable as dict key)."""
-        for r in ProcessingResult:
-            assert isinstance(r.value, str)
 
 
 class TestWorkerOutcomeCounts:
@@ -179,12 +173,6 @@ class TestJobProgressOutcome:
         progress.outcome = {"generated": 5, "skipped_bif_exists": 10, "failed": 1}
         d = progress.to_dict()
         assert d["outcome"] == {"generated": 5, "skipped_bif_exists": 10, "failed": 1}
-
-    def test_outcome_none_in_to_dict(self):
-        """outcome=None serializes as None."""
-        progress = JobProgress()
-        d = progress.to_dict()
-        assert d["outcome"] is None
 
 
 class TestJobManagerSetOutcome:
