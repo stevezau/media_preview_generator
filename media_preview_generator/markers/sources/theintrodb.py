@@ -1,10 +1,10 @@
 """TheIntroDB v4 client. The user key is optional; failures must degrade gracefully.
 
 ``GET /v4/media?tmdb_id|tvdb_id|imdb_id&season&episode&duration_ms``: answers are keyed by ``tvdb_id`` (no ``tmdb_id``
-in the body); each segment type is an array (several entries are normal); ``start_ms: null`` means the start of the file and ``end_ms: null`` the end of the file. The API returns
-its closest stored version for ``duration_ms`` and never rejects a different cut (measured: the same body
-for 1444574 ms and 2400000 ms), so its answers only count as agreement, never alone. A lookup
-without the file's duration is still never sent.
+in the body); each segment type is an array (several entries are normal); ``start_ms: null`` means the start of the file
+and ``end_ms: null`` the end of the file. The API returns its closest stored version for ``duration_ms`` and never
+rejects a different cut (measured: the same body for 1444574 ms and 2400000 ms), so its answers only count as agreement,
+never alone. A lookup without the file's duration is still never sent.
 """
 
 from __future__ import annotations
@@ -153,11 +153,11 @@ class TheIntroDbClient:
             details: Ask for the full segment records (``details=true``).
             mapping: The episode order the season and episode numbers follow; sent only for an episode asked by its
                 tvdb id.
-            tvdb_episode_id: TheTVDB's id for the episode; TheIntroDB then judges that exact episode, whatever the
-                numbers say. The answer's own numbers
-                then decide: only its type, series id and episode id are compared with the request's.
             reject_bad_requests: Answer a 400 or 422 as ``not_applicable`` with TheIntroDB's error text, so the
                 caller can treat it as permanent.
+            tvdb_episode_id: TheTVDB's id for the episode; TheIntroDB then judges that exact episode, whatever the
+                numbers say. The answer's own numbers then decide: only its type, series id and episode id are
+                compared with the request's.
 
         Returns:
             The lookup outcome; ``not_applicable`` without a usable id, season/episode or duration.
@@ -193,7 +193,7 @@ class TheIntroDbClient:
             if body.detail.startswith(auth_refused):
                 self._warn_key(body.detail)
             return body
-        if _is_episode_list(body):
+        if _is_episode_list(body) and body.get("type") is not None:
             if not _answer_matches(body, ids, params, numbered=False):
                 return LookupResult("unavailable", detail=_DIFFERENT_ITEM)
             return LookupResult("no_data")
@@ -351,9 +351,9 @@ def _candidates(body: dict[str, Any]) -> list[Candidate]:
         for seg in segments:
             if not isinstance(seg, dict):
                 continue
+            if _is_no_segment(seg, mtype):
+                continue
             raw_start, raw_end = seg.get("start_ms"), seg.get("end_ms")
-            if raw_start is None and raw_end is None:
-                continue  # "the whole file" is never a skip marker
             start = 0 if raw_start is None else ms_value(raw_start)
             end = None if raw_end is None else ms_value(raw_end)
             if start is None or (raw_end is not None and end is None):
@@ -367,12 +367,14 @@ def _candidates(body: dict[str, Any]) -> list[Candidate]:
 
 
 def _is_no_segment(segment: Any, mtype: MarkerType) -> bool:
-    """A row that is TheIntroDB's "no segment" verdict: 0/0, both null, or credits/preview starting at 0."""
+    """A row that is TheIntroDB's "no segment" verdict: 0/0, both null (the whole file is never a skip marker), or
+    credits/preview starting at 0. A null start with an end is the start of the file, so it reads as 0."""
     if not isinstance(segment, dict):
         return False
     start, end = segment.get("start_ms"), segment.get("end_ms")
     if start is None and end is None:
         return True
+    start = 0 if start is None else start
     if start == 0 and end == 0:
         return True
     return mtype in _START_ZERO_IS_NONE and start == 0 and not isinstance(start, bool)

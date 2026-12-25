@@ -212,8 +212,8 @@ from .source_counts import DecidedByTally, decided_groups
 from .sources import introdb, skipdb, theintrodb
 from .sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from .sources.introdb import IntroDbClient
-from .sources.online import LookupResult, is_budget_exhausted
-from .sources.ratelimit import PRIORITY_LOW, after_reset, capped_waits, get_limiter
+from .sources.online import DAILY_LIMIT_CODE, LookupResult, is_budget_exhausted
+from .sources.ratelimit import PRIORITY_LOW, Acquire, after_reset, capped_waits, get_limiter
 from .sources.server_markers import (
     PLEX_CHECKED_SINCE,
     READER_VERSION,
@@ -2477,6 +2477,10 @@ def _lookup(
             rec.id, source, list(result.candidates), detail=result.detail, version=PARSER_VERSIONS[source]
         )
         return result
+    if result.status == "unavailable" and result.code == DAILY_LIMIT_CODE:
+        # The source says so before its limiter does: this file is counted with the ones refused after it.
+        get_limiter(source.value).mark_exhausted()
+        result = replace(result, detail=f"{_ONLINE_LABELS[source]} {Acquire.BUDGET_EXHAUSTED.value}")
     # unavailable / not_applicable: nothing is stored, so the next run asks again. A refused TheIntroDB key is logged
     # by its client, once per client (a job builds its own clients).
     if is_budget_exhausted(result.detail):
@@ -4606,11 +4610,19 @@ _UNUSED_SERVER_MARKERS = {
 }
 
 
+# A limiter refusal's ``detail`` ends in its ``Acquire`` value; the job log says it in words.
+_LIMITER_REFUSAL_WORDS = {
+    Acquire.BLOCKED.value: "no request allowed yet",
+    Acquire.CANCELLED.value: "the job was cancelled",
+}
+
+
 def _unstored_lookup(source: Source, result: LookupResult | None) -> str:
     """What the job log says about an online lookup whose answer wasn't stored (the next run asks again)."""
     if result is None:
         return "lookup failed"
     detail = result.detail.removeprefix(f"{_ONLINE_LABELS[source]} ")
+    detail = _LIMITER_REFUSAL_WORDS.get(detail, detail)
     if result.status == "not_applicable":
         return f"not asked ({detail})" if detail else "not asked"
     return f"unavailable ({detail})" if detail else "unavailable"
