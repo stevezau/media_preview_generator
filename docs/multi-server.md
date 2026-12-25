@@ -136,7 +136,7 @@ A file is not processed twice, in two ways.
 **Existing previews.** On a later job the app skips extraction when the preview already exists and the source file has not changed.
 
 - Plex needs no companion file. It stores each preview under a name made from the video's content, so a preview that exists was made from that content. A replaced file gets its own new preview and the old one stays. If Plex isn't showing the preview yet, the app asks Plex to analyse the file.
-- Emby and Jellyfin outputs get a small `<file>.bif.meta` file that records the source file's size and last-modified time. If every output exists and the source is unchanged, extraction is skipped. Outputs without this file are treated as new on the next webhook.
+- Emby and Jellyfin outputs get a small `<file>.bif.meta` file that records the source file's size and last-modified time. If every output exists and the source is unchanged, extraction is skipped. A preview without this file counts as current.
 
 When the source file changes, for example a Sonarr quality upgrade, FFmpeg runs again on its own. To force it, choose **Regenerate all** when you start a job.
 
