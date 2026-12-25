@@ -143,6 +143,7 @@ def _full_scan(
             cancel_check=None,
             totals=counts,
             aggregate_outcome={},
+            work_context={},
         )
         items = dispatch.call_args.args[0] if dispatch.called else []
     else:
