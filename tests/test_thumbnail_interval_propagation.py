@@ -27,6 +27,8 @@ This file pins:
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 
 from media_preview_generator.web.app import create_app
@@ -192,14 +194,11 @@ class TestThumbnailIntervalPropagation:
                 }
             )
 
-            before = sm.get("media_servers")
-            _apply_post_save_hooks(sm, {"thumbnail_interval": 10}, {"thumbnail_interval"})
-            after = sm.get("media_servers")
+            with patch.object(sm, "update", wraps=sm.update) as update:
+                _apply_post_save_hooks(sm, {"thumbnail_interval": 10}, {"thumbnail_interval"})
 
-            # The exact dict values should be byte-identical; the hook's
-            # ``if changed`` guard from PR #240 must hold or it would re-persist
-            # the same list every save.
-            assert before == after, "no-op save should not mutate media_servers when already aligned"
+            # An equal list written again would still compare equal, but costs a write and a backup every save.
+            update.assert_not_called()
 
     def test_does_not_fire_when_thumbnail_interval_absent_from_updates(self, app):
         """Saving an unrelated field (cpu_threads) must NOT touch per-server intervals."""

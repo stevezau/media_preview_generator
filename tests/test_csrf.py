@@ -350,13 +350,10 @@ class TestLogout:
 
 
 class TestLoginForm:
-    def _form_token(self, client) -> str:
-        return _form_token(client)
-
     def test_signs_in_with_the_form_token(self, app):
         client = app.test_client()
 
-        resp = client.post("/login", data={"token": API_TOKEN, "csrf_token": self._form_token(client)})
+        resp = client.post("/login", data={"token": API_TOKEN, "csrf_token": _form_token(client)})
 
         assert resp.status_code == 302
         with client.session_transaction() as sess:

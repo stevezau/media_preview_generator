@@ -9,6 +9,9 @@ was mounted).
 
 from __future__ import annotations
 
+import pytest
+from loguru import logger
+
 from media_preview_generator.config.paths import detect_unhealthy_media_mounts
 
 
@@ -62,44 +65,52 @@ class TestDetectUnhealthyMediaMounts:
         assert issues == []
 
 
+@pytest.fixture
+def warnings():
+    """The messages logged at WARNING or above while the test runs."""
+    captured: list[str] = []
+    sink = logger.add(lambda m: captured.append(m.record["message"]), level="WARNING")
+    yield captured
+    logger.remove(sink)
+
+
 class TestStartupMediaMountWarning:
     """The startup glue: aggregate across every server's path_mappings and
     log a WARNING per issue so a stale mount is screaming in the log the
     moment the container boots — not discovered job-by-job hours later."""
 
-    def test_logs_warning_per_unhealthy_mount_across_servers(self, tmp_path):
-        from loguru import logger as _loguru_logger
-
+    @pytest.mark.parametrize(
+        ("exists", "wording"),
+        [(True, "exists but is EMPTY"), (False, "does not exist inside this container")],
+        ids=["empty", "missing"],
+    )
+    def test_logs_one_warning_per_unhealthy_mount_across_servers(self, tmp_path, warnings, exists, wording):
         from media_preview_generator.web.app import _warn_unhealthy_media_mounts
 
-        empty = tmp_path / "disk3"
-        empty.mkdir()
+        bad = tmp_path / "disk3"
+        if exists:
+            bad.mkdir()
         good = tmp_path / "disk"
         good.mkdir()
         (good / "x").write_text("hi")
 
         media_servers = [
-            {"name": "Plex", "path_mappings": [_mapping(str(good)), _mapping(str(empty))]},
-            {"name": "Emby", "path_mappings": [_mapping(str(empty))]},  # same empty disk
+            {"name": "Plex", "path_mappings": [_mapping(str(good)), _mapping(str(bad))]},
+            {"name": "Emby", "path_mappings": [_mapping(str(bad))]},  # same disk
         ]
 
-        captured: list[str] = []
-        sink = _loguru_logger.add(lambda m: captured.append(m.record["message"]), level="WARNING")
-        try:
-            issues = _warn_unhealthy_media_mounts(media_servers)
-        finally:
-            _loguru_logger.remove(sink)
+        issues = _warn_unhealthy_media_mounts(media_servers)
 
-        # Deduped across servers → the empty disk reported once.
-        assert [i["path"] for i in issues] == [str(empty)]
-        logged = " ".join(captured)
-        assert str(empty) in logged
-        assert "mounted" in logged.lower()
+        assert [i["path"] for i in issues] == [str(bad)]
+        (message,) = warnings
+        assert str(bad) in message
+        assert wording in message
 
-    def test_no_warning_when_all_mounts_healthy(self, tmp_path):
+    def test_no_warning_when_all_mounts_healthy(self, tmp_path, warnings):
         from media_preview_generator.web.app import _warn_unhealthy_media_mounts
 
         good = tmp_path / "disk"
         good.mkdir()
         (good / "TV Shows").mkdir()
         assert _warn_unhealthy_media_mounts([{"path_mappings": [_mapping(str(good))]}]) == []
+        assert warnings == []
