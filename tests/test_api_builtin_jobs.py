@@ -87,7 +87,7 @@ def test_put_check_servers_time_moves_its_cron(client, auth_headers, scheduler):
     response = client.put("/api/schedules/builtin/check_servers", headers=auth_headers, json={"time": "05:10"})
 
     assert response.status_code == 200
-    assert "hour='5'" in str(scheduler.scheduler.get_job("__markers_check_servers_daily").trigger)
+    assert "T05:10:00" in response.get_json()["next_run"]
 
 
 def test_put_catch_up_switch_persists(client, auth_headers, scheduler):
@@ -130,9 +130,20 @@ def test_put_unknown_job_is_404(client, auth_headers, scheduler):
 
 
 def test_the_generic_settings_route_cannot_write_builtin_jobs(client, auth_headers, scheduler):
-    client.post("/api/settings", headers=auth_headers, json={"builtin_jobs": {"library_health": {"time": "bad"}}})
+    from media_preview_generator.web.settings_manager import get_settings_manager
 
-    assert client.get("/api/schedules/builtin", headers=auth_headers).get_json()["jobs"][0]["time"] == "03:00"
+    stored = get_settings_manager().get("builtin_jobs")
+
+    response = client.post(
+        "/api/settings",
+        headers=auth_headers,
+        json={"builtin_jobs": {"library_health": {"time": "01:11", "enabled": False}}},
+    )
+
+    assert response.status_code == 200
+    health = client.get("/api/schedules/builtin", headers=auth_headers).get_json()["jobs"][0]
+    assert (health["time"], health["enabled"]) == ("03:00", True)
+    assert get_settings_manager().get("builtin_jobs") == stored
 
 
 def test_run_library_health_starts_a_nightly_check(client, auth_headers, runner):
