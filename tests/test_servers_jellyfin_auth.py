@@ -113,9 +113,12 @@ class TestInitiateQuickConnect:
 
             initiation, message = initiate_quick_connect(base_url="http://jellyfin:8096/")
 
+        sent = post.call_args.kwargs["headers"]["Authorization"]
+        device_id = re.search(r'DeviceId="([^"]*)"', sent).group(1)
+        assert device_id != _AUTH_DEVICE_ID
         post.assert_called_once_with(
             "http://jellyfin:8096/QuickConnect/Initiate",
-            headers=_headers(_AUTH_DEVICE_ID),
+            headers=_headers(device_id),
             timeout=30,
             verify=True,
         )
@@ -123,6 +126,17 @@ class TestInitiateQuickConnect:
         assert initiation.code == "ABC123"
         assert initiation.secret == "abc-secret"
         assert message
+
+    def test_each_handshake_signs_in_under_a_new_device_id(self):
+        """Jellyfin drops the tokens it holds for a user and DeviceId when that pair signs in again."""
+        with patch("media_preview_generator.servers.jellyfin_auth.requests.post") as post:
+            post.return_value = MagicMock(status_code=200, json=MagicMock(return_value={"Code": "A", "Secret": "s"}))
+
+            initiate_quick_connect(base_url="http://jellyfin:8096")
+            initiate_quick_connect(base_url="http://jellyfin:8096")
+
+        first, second = (c.kwargs["headers"]["Authorization"] for c in post.call_args_list)
+        assert first != second
 
     def test_refused_certificate_says_how_to_fix_it_when_verify_is_on(self):
         from tests.conftest import tls_error

@@ -30,6 +30,7 @@ from ._mediabrowser_auth import (
     MediaBrowserAuthResult,
     authenticate_with_password,
     mediabrowser_authorization_header,
+    new_sign_in_device_id,
 )
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
 
@@ -79,6 +80,7 @@ def _quick_connect_request(
     verify_ssl: bool,
     timeout: int,
     refusals: dict[int, str],
+    device_id: str = _AUTH_DEVICE_ID,
     **request_args: Any,
 ) -> tuple[dict[str, Any] | None, str]:
     """Send one Quick Connect request.
@@ -90,6 +92,7 @@ def _quick_connect_request(
         verify_ssl: Whether to check the server's certificate.
         timeout: Seconds to wait for an answer.
         refusals: What an error status means at this step, for the statuses that mean something particular.
+        device_id: The DeviceId to send.
         **request_args: Passed to ``send`` (``params``, ``json``).
 
     Returns:
@@ -99,7 +102,7 @@ def _quick_connect_request(
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
     headers = {
-        "Authorization": mediabrowser_authorization_header(device_id=_AUTH_DEVICE_ID),
+        "Authorization": mediabrowser_authorization_header(device_id=device_id),
         "Accept": "application/json",
     }
     try:
@@ -162,6 +165,8 @@ def initiate_quick_connect(
         verify_ssl=verify_ssl,
         timeout=timeout,
         refusals={401: "Jellyfin rejected the request (401): Quick Connect may not be enabled by the admin"},
+        # The token is issued under the DeviceId that started the handshake, so this is the request that signs in.
+        device_id=new_sign_in_device_id(),
     )
     if data is None:
         return None, problem
@@ -218,9 +223,9 @@ def exchange_quick_connect(
 ) -> JellyfinAuthResult:
     """After approval, exchange the secret for a real ``AccessToken``.
 
-    Wraps ``POST /Users/AuthenticateWithQuickConnect`` with the same
-    ``Authorization`` header used during initiation; the server checks
-    that the same device id is exchanging the secret it issued.
+    Wraps ``POST /Users/AuthenticateWithQuickConnect``. The secret is all the
+    server needs: the token it returns was issued under the DeviceId that
+    :func:`initiate_quick_connect` sent.
     """
     if not base_url or not secret:
         return JellyfinAuthResult(ok=False, message="URL and secret are required")
