@@ -104,7 +104,7 @@ class TestCheckOnlyTerminalOutcomes:
                 return_value=True,
             ),
             patch(
-                "media_preview_generator.processing.multi_server._server_needs_item_registration",
+                "media_preview_generator.servers.emby.EmbyServer.looks_up_item_id",
                 return_value=True,
             ),
             patch("media_preview_generator.processing.multi_server.generate_images") as mock_gen,

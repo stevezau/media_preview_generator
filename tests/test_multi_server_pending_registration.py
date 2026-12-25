@@ -19,7 +19,6 @@ from media_preview_generator.processing import multi_server as ms
 from media_preview_generator.processing.multi_server import (
     PublisherStatus,
     _publish_one,
-    _server_needs_item_registration,
 )
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.servers.emby import EmbyServer
@@ -96,28 +95,26 @@ def _plex():
 
 
 # ---------------------------------------------------------------------------
-# _server_needs_item_registration discriminator
+# Which servers register published output under an item id
 # ---------------------------------------------------------------------------
 
 
-class TestServerNeedsItemRegistration:
-    """Discriminator must mirror the resolver's no-lookup policy in
-    ``_make_item_id_resolver`` — a server that the resolver hard-codes
-    to ``None`` MUST NOT be classified as needing item-registration,
-    otherwise its retry chain has no way to terminate.
+class TestServerLooksUpItemId:
+    """A server that isn't asked for an item id MUST NOT be left waiting for a registration, otherwise its retry
+    chain has no way to terminate.
     """
 
     def test_jellyfin_with_plugin_needs_item_registration(self):
-        with patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=True):
-            assert _server_needs_item_registration(_jelly()) is True
+        with patch.object(JellyfinServer, "plugin_installed", return_value=True):
+            assert _jelly().looks_up_item_id() is True
 
     def test_jellyfin_without_plugin_does_not_need_item_registration(self):
         """Without the Media Preview Bridge plugin the resolver returns
         ``None`` to avoid the 30s Pass-2 enumeration cost — so the chain
         could never resolve an id and would exhaust at attempt 5.
         """
-        with patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=False):
-            assert _server_needs_item_registration(_jelly()) is False
+        with patch.object(JellyfinServer, "plugin_installed", return_value=False):
+            assert _jelly().looks_up_item_id() is False
 
     def test_emby_does_not_need_item_registration(self):
         """Emby's resolver hard-codes ``None`` (Sonarr/Radarr never
@@ -128,11 +125,11 @@ class TestServerNeedsItemRegistration:
         partial scan IS the registration mechanism for Emby and it
         ran successfully during publish.
         """
-        assert _server_needs_item_registration(_emby()) is False
+        assert _emby().looks_up_item_id() is False
 
     def test_plex_does_not_need_item_registration(self):
         # Plex inherits the base no-op _trigger_item_refresh.
-        assert _server_needs_item_registration(_plex()) is False
+        assert _plex().looks_up_item_id() is False
 
 
 # ---------------------------------------------------------------------------
@@ -152,7 +149,7 @@ class TestPublishSuccessReturnsPending:
         adapter = _adapter()
 
         with (
-            patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=True),
+            patch.object(JellyfinServer, "plugin_installed", return_value=True),
             patch.object(JellyfinServer, "trigger_refresh") as refresh,
         ):
             outcome = _publish_one(
@@ -271,7 +268,7 @@ class TestSkipIfExistsBranchPromotesPending:
                 "media_preview_generator.processing.multi_server.outputs_fresh_for_source",
                 return_value=True,
             ),
-            patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=True),
+            patch.object(JellyfinServer, "plugin_installed", return_value=True),
             patch.object(JellyfinServer, "trigger_refresh") as refresh,
         ):
             outcome = _publish_one(
@@ -341,7 +338,7 @@ class TestSkipIfExistsBranchPromotesPending:
         out.write_bytes(b"BIF")
 
         with (
-            patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=plugin),
+            patch.object(JellyfinServer, "plugin_installed", return_value=plugin),
             patch.object(type(client), "trigger_refresh") as refresh,
         ):
             row = ms._already_current_result(client, _adapter(), "42", [out], str(tmp_path / "Movie.mkv"), deleted)
@@ -366,7 +363,7 @@ class TestSkipIfExistsBranchPromotesPending:
                 "media_preview_generator.processing.multi_server.outputs_fresh_for_source",
                 return_value=True,
             ),
-            patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=True),
+            patch.object(JellyfinServer, "plugin_installed", return_value=True),
             patch.object(JellyfinServer, "trigger_refresh") as refresh,
         ):
             outcome = _publish_one(
@@ -469,7 +466,7 @@ class TestAllFreshFastPathRegistrationRetry:
             # Plugin-installed Jellyfin is the only Jellyfin tier where the
             # resolver attempts a lookup → it's the only tier where the
             # discriminator returns True → PENDING is satisfiable here.
-            _patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=True),
+            _patch.object(JellyfinServer, "plugin_installed", return_value=True),
         ):
             mock_config.working_tmp_folder = str(tmp_path / "tmp")
             result = process_canonical_path(
@@ -554,7 +551,7 @@ class TestAllFreshFastPathRegistrationRetry:
             # vendor-branching short-circuit returns None for Jellyfin
             # without plugin — see _make_item_id_resolver).
             _patch(
-                "media_preview_generator.processing.multi_server._jellyfin_plugin_cached_installed",
+                "media_preview_generator.servers.jellyfin.JellyfinServer.plugin_installed",
                 return_value=True,
             ),
         ):
@@ -622,7 +619,7 @@ class TestRefreshIfFileChangedBeforePublish:
 
     def test_jellyfin_without_item_id_is_not_asked(self, tmp_path):
         with (
-            patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=True),
+            patch.object(JellyfinServer, "plugin_installed", return_value=True),
             patch.object(JellyfinServer, "refresh_if_file_changed") as catch_up,
             patch.object(JellyfinServer, "trigger_refresh"),
         ):

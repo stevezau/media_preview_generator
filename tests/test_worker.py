@@ -76,9 +76,7 @@ class TestWorker:
         assert worker.is_busy is True
         assert worker.current_task == "/data/test_key.mkv"
         assert worker.media_title == "Test Movie"
-        # title_kind is a display-only heuristic derived from the title
-        # ("episode" if " - S" in title else "video") — drives card
-        # truncation only, not any processing decision.
+        # Display only: drives how the worker card shortens the title.
         assert worker.title_kind == "video"
 
         # Wait for thread to complete

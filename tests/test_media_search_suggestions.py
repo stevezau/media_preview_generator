@@ -17,6 +17,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.servers.emby import EmbyServer
@@ -303,7 +304,7 @@ class TestEmbyishSearchSuggestions:
             "searchTerm": {"Id": "m1", "Type": "Movie", "Name": "Ben 10", "Path": "/data/Movies/Ben 10.mkv"},
         }
 
-        def request(_method, _path, params):
+        def request(_method, _path, params, **_kwargs):
             asked = "NameStartsWith" if "NameStartsWith" in params else "searchTerm"
             if asked == failing:
                 raise RuntimeError("request failed")
@@ -316,6 +317,36 @@ class TestEmbyishSearchSuggestions:
             results = server.search_suggestions("ben 10", limit=10)
 
         assert [r.remote_paths for r in results] == [(expected,)]
+
+    @pytest.mark.parametrize("search", ["search_items", "search_suggestions"])
+    @pytest.mark.parametrize("failing", [("NameStartsWith", "searchTerm"), ("NameStartsWith",), ("searchTerm",)])
+    def test_a_failed_request_with_nothing_found_raises(self, server_factory, search, failing):
+        """ "No matches" would be a guess: the request that failed may have held them."""
+
+        def request(_method, _path, params, **_kwargs):
+            if any(key in params for key in failing):
+                raise requests.ConnectionError("refused")
+            response = MagicMock()
+            response.json.return_value = {"Items": []}
+            return response
+
+        server = server_factory()
+        with patch.object(type(server), "_request", side_effect=request), pytest.raises(requests.ConnectionError):
+            getattr(server, search)("ben 10", limit=10)
+
+    def test_a_show_whose_episodes_cannot_be_read_raises_when_nothing_else_matched(self, server_factory):
+        show = {"Id": "s1", "Type": "Series", "Name": "Ben 10", "Path": "/data/TV/Ben 10"}
+
+        def request(_method, path, params, **_kwargs):
+            if path.startswith("/Shows/"):
+                raise requests.ConnectionError("refused")
+            response = MagicMock()
+            response.json.return_value = {"Items": [show] if "NameStartsWith" in params else []}
+            return response
+
+        server = server_factory()
+        with patch.object(type(server), "_request", side_effect=request), pytest.raises(requests.ConnectionError):
+            server.search_items("ben 10", limit=10)
 
     def test_empty_query_returns_empty(self, server_factory):
         server = server_factory()

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from .base import NATIVE_MODES, PHOTO_LIBRARY_KIND, Library, ServerConfig
+from .base import NATIVE_MODES, PHOTO_LIBRARY_KIND, Library, ServerConfig, chapter_thumbnails_on
 
 if TYPE_CHECKING:
     from .plex import PlexServer
@@ -222,11 +222,6 @@ def window_open(settings: PlexJobSettings, now: datetime) -> bool:
     if start < end:
         return start <= now.hour < end
     return now.hour >= start or now.hour < end
-
-
-def chapter_thumbnails_on(config: ServerConfig | None) -> bool:
-    """Whether this app makes chapter thumbnails for the server."""
-    return config is not None and config.output.get("chapter_thumbnails") is True
 
 
 def should_hold(server: PlexServer, library_id: str | None, now: datetime | None = None) -> bool:

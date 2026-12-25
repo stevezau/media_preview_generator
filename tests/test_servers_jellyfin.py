@@ -9,7 +9,6 @@ webhook payload, ``/Items/{id}/Refresh`` instead of
 from __future__ import annotations
 
 import copy
-import json
 import os
 from unittest.mock import MagicMock, patch
 
@@ -1137,22 +1136,10 @@ class TestParseWebhook:
             "dispatcher will pay for an extra reverse-lookup roundtrip"
         )
 
-    def test_library_new_emby_template(self, jelly):
-        payload = {"Event": "library.new", "ItemId": "99"}
-        ev = jelly.parse_webhook(payload, headers={})
-        assert ev is not None
-        assert ev.item_id == "99"
-
     def test_irrelevant_events_return_none(self, jelly):
         for event in ["PlaybackStart", "PlaybackStop", "UserCreated"]:
             payload = {"NotificationType": event, "ItemId": "1"}
             assert jelly.parse_webhook(payload, headers={}) is None
-
-    def test_accepts_raw_bytes(self, jelly):
-        body = json.dumps({"NotificationType": "ItemAdded", "ItemId": "7"}).encode("utf-8")
-        ev = jelly.parse_webhook(body, headers={})
-        assert ev is not None
-        assert ev.item_id == "7"
 
 
 class TestSettingsHealth:
@@ -2475,7 +2462,15 @@ class TestPathMappedItemResolution:
         )
 
         assert item_id == "found"
-        assert queried == ["/mnt/media/Movies/Foo.mkv", "/jf-media/Movies/Foo.mkv"]
+        assert queried == ["/jf-media/Movies/Foo.mkv"]
+
+    def test_a_file_jellyfin_does_not_have_yet_is_asked_for_once_per_path(self):
+        mappings = [{"remote_prefix": "/data/media", "local_prefix": "/data"}]
+
+        item_id, queried = self._lookup(mappings, "/data/movies/x.mkv", "not indexed", libraries=["/data/media"])
+
+        assert item_id is None
+        assert queried == ["/data/media/movies/x.mkv", "/data/movies/x.mkv"]
 
     def test_chained_mappings_never_reach_another_files_path(self):
         mappings = [

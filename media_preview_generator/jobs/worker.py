@@ -60,6 +60,8 @@ _job_thread_ids_lock = threading.Lock()
 # Loguru ``extra`` key: a record bound with it stays out of a job's own log (the app log still has it) — a traceback,
 # say, that belongs in the log file but would bury the job's Logs panel. Honoured by both kinds' job logs.
 JOB_LOG_SKIP = "job_log_skip"
+# A title ending in SxxExx. Two digits each, because format_display_title keeps the last six characters of an episode.
+_TITLE_ENDING_IN_EPISODE_RE = re.compile(r"S\d\dE\d\d$")
 
 
 def register_job_thread(job_id: str = "") -> None:
@@ -546,10 +548,8 @@ class Worker:
         self.current_item = item
         self.current_job_id = job_id
         self.media_title = item.title or item.canonical_path
-        # Display-only heuristic: " - S" in the title means episode-style
-        # truncation (preserve trailing S01E01); everything else gets
-        # movie-style truncation. Has no bearing on processing logic.
-        self.title_kind = "episode" if " - S" in self.media_title else "video"
+        # Display only: an episode title is shortened so that its ending SxxExx stays visible.
+        self.title_kind = "episode" if _TITLE_ENDING_IN_EPISODE_RE.search(self.media_title) else "video"
         self.media_file = item.canonical_path
         self.library_name = library_name
         self.title_max_width = title_max_width

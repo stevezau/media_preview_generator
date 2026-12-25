@@ -37,6 +37,7 @@ class _Server:
 
     vendor_name = "Jellyfin"
     iter_items = EmbyApiClient.iter_items
+    _get_json_object = EmbyApiClient._get_json_object
 
     def __init__(self, items, segments=None, fail_status=None, fail_first=0, fail_parent=None):
         self.items = items

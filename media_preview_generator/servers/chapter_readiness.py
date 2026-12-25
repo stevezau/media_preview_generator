@@ -6,9 +6,11 @@ from typing import Any, cast
 
 from loguru import logger
 
-from .base import NATIVE_MODES, MediaServer, ServerConfig
+from ..utils import redact_secrets
+from .base import NATIVE_MODES, MediaServer, ServerConfig, chapter_thumbnails_on
+from .plex_scheduled_jobs import PLEX_JOBS_BY_KEY
 
-CHAPTER_PREF = "GenerateChapterThumbBehavior"
+CHAPTER_PREF = PLEX_JOBS_BY_KEY["chapter_thumbs"].server_pref
 
 
 def chapter_readiness_section(
@@ -24,7 +26,7 @@ def chapter_readiness_section(
     Returns:
         A readiness section, or None when chapter generation is disabled.
     """
-    if server_config is None or server_config.output.get("chapter_thumbnails") is not True:
+    if not chapter_thumbnails_on(server_config):
         return None
 
     from ..markers.publishers.base import Capability
@@ -38,7 +40,12 @@ def chapter_readiness_section(
         reason = capability.message
         offer_database_choice = capability.state in database_choice_fixes
     except Exception as exc:
-        logger.debug("Chapter readiness probe failed for {} ({})", server.id, type(exc).__name__)
+        logger.warning(
+            "Couldn't check chapter thumbnails for server {!r} ({}: {})",
+            server.name,
+            type(exc).__name__,
+            redact_secrets(str(exc)),
+        )
         ready = False
         reason = "Couldn't check chapter thumbnails. Check the Plex connection, then check Setup Health again."
         offer_database_choice = False

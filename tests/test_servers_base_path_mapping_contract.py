@@ -124,37 +124,22 @@ class TestResolveBaseClassContract:
     """
 
     def test_walks_every_mapped_candidate_when_first_misses(self):
-        """canonical /data/x.mkv with mapping /data → /mnt → both
-        candidates are tried. First call (`/data/x.mkv`) returns None;
-        second call (`/mnt/x.mkv`) returns the id. Result: the id from
-        the second candidate; both candidates were visited.
-        """
+        """A file the server holds under the untranslated path is still found, after the server's own form."""
         srv = _StubServer(
             path_mappings=[{"plex_prefix": "/mnt", "local_prefix": "/data"}],
-            resolve_returns={"/mnt/x.mkv": "found-via-mnt"},
+            resolve_returns={"/data/x.mkv": "found-via-data"},
         )
-        result = srv.resolve_remote_path_to_item_id("/data/x.mkv")
-        assert result == "found-via-mnt"
-        # Both candidates, in order: a server that stores the mapped path would otherwise read as not having the file.
-        assert srv.resolve_calls == ["/data/x.mkv", "/mnt/x.mkv"], (
-            f"Expected both candidates to be tried; got {srv.resolve_calls!r}"
-        )
+        assert srv.resolve_remote_path_to_item_id("/data/x.mkv") == "found-via-data"
+        assert srv.resolve_calls == ["/mnt/x.mkv", "/data/x.mkv"]
 
-    def test_short_circuits_on_first_hit(self):
-        """Subclass returns id on the FIRST candidate → second
-        candidate is NOT called. Saves a network round-trip when the
-        canonical path matches the server's stored path (the dominant
-        case for Docker setups where host mount = container mount).
-        """
+    def test_a_hit_on_the_servers_own_form_takes_one_request(self):
+        """The usual case on a mapped server: it stores the translated path."""
         srv = _StubServer(
             path_mappings=[{"plex_prefix": "/mnt", "local_prefix": "/data"}],
-            resolve_returns={"/data/x.mkv": "found-immediately"},
+            resolve_returns={"/mnt/x.mkv": "found"},
         )
-        result = srv.resolve_remote_path_to_item_id("/data/x.mkv")
-        assert result == "found-immediately"
-        assert srv.resolve_calls == ["/data/x.mkv"], (
-            f"Resolver should short-circuit on first hit; got {srv.resolve_calls!r}"
-        )
+        assert srv.resolve_remote_path_to_item_id("/data/x.mkv") == "found"
+        assert srv.resolve_calls == ["/mnt/x.mkv"]
 
     def test_with_no_mappings_calls_once_with_canonical(self):
         """No path_mappings configured → exactly one call with the raw
@@ -170,7 +155,7 @@ class TestResolveBaseClassContract:
             resolve_returns={},  # nobody knows this path
         )
         assert srv.resolve_remote_path_to_item_id("/data/x.mkv") is None
-        assert srv.resolve_calls == ["/data/x.mkv", "/mnt/x.mkv"]
+        assert srv.resolve_calls == ["/mnt/x.mkv", "/data/x.mkv"]
 
     def test_empty_remote_path_returns_none_without_calling_hook(self):
         srv = _StubServer()
@@ -181,7 +166,7 @@ class TestResolveBaseClassContract:
     def test_library_scope_reaches_every_candidate(self, library_ids):
         srv = _StubServer(path_mappings=[{"plex_prefix": "/mnt", "local_prefix": "/data"}])
         assert srv.resolve_remote_path_to_item_id("/data/x.mkv", library_ids=library_ids) is None
-        assert srv.resolve_calls == ["/data/x.mkv", "/mnt/x.mkv"]
+        assert srv.resolve_calls == ["/mnt/x.mkv", "/data/x.mkv"]
         assert srv.resolve_scopes == [library_ids, library_ids]
 
     @pytest.mark.parametrize(
@@ -199,7 +184,7 @@ class TestResolveBaseClassContract:
         """The documented ``remote_prefix`` key maps paths for item lookup, like legacy ``plex_prefix``."""
         srv = _StubServer(path_mappings=[row], resolve_returns={"/mnt/x.mkv": "item-1"})
         assert srv.resolve_remote_path_to_item_id("/data/x.mkv") == "item-1"
-        assert srv.resolve_calls == ["/data/x.mkv", "/mnt/x.mkv"]
+        assert srv.resolve_calls == ["/mnt/x.mkv"]
 
 
 # ---------------------------------------------------------------------------
@@ -347,7 +332,7 @@ class TestSubclassesInheritBaseContract:
 
         monkeypatch.setattr(server_cls, "_resolve_one_path", fake_resolve_one_path)
         assert srv.resolve_remote_path_to_item_id("/data/x.mkv") is None
-        assert calls == ["/data/x.mkv", "/mnt/x.mkv"]
+        assert calls == ["/mnt/x.mkv", "/data/x.mkv"]
 
     def test_trigger_refresh_fires_per_candidate(self, server_cls, server_type, auth, monkeypatch):
         srv = self._make_server(server_cls, server_type, auth)

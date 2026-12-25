@@ -9,7 +9,6 @@ Plex-format-compatible webhook plugin payload shape.
 
 from __future__ import annotations
 
-import json
 import time
 import urllib.parse
 from typing import Any
@@ -771,7 +770,7 @@ class EmbyServer(EmbyishHealthClient):
 
     def parse_webhook(
         self,
-        payload: dict[str, Any] | bytes,
+        payload: dict[str, Any],
         headers: dict[str, str],
     ) -> WebhookEvent | None:
         """Normalise an Emby Webhooks plugin payload to a :class:`WebhookEvent`.
@@ -781,18 +780,9 @@ class EmbyServer(EmbyishHealthClient):
         We only act on ``library.new`` (or the equivalent ``ItemAdded``
         event some plugin builds emit); playback events are ignored.
         """
-        if isinstance(payload, bytes | bytearray):
-            try:
-                data = json.loads(payload.decode("utf-8", errors="replace"))
-            except (json.JSONDecodeError, ValueError):
-                return None
-        elif isinstance(payload, dict):
-            data = payload
-        else:
+        if not isinstance(payload, dict):
             return None
-
-        if not isinstance(data, dict):
-            return None
+        data = payload
 
         event_type = str(data.get("Event") or data.get("event") or data.get("NotificationType") or "")
         if event_type.lower() not in {"library.new", "itemadded"}:

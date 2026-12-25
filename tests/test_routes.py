@@ -2859,8 +2859,16 @@ class TestSystemAPI:
         assert body["cached"] is True
         assert body["servers"][0]["id"] == "p1"
 
-    def test_media_servers_status_classifies_401_as_unauthorised(self, client):
-        """The reason is in ``ConnectionResult.message``; a rejected token must not read as "unreachable"."""
+    @pytest.mark.parametrize(
+        ("auth_rejected", "message", "status"),
+        [
+            (True, "Emby rejected the access token", "unauthorised"),
+            # The port and the host hold "401" and "403": only the failure kind says the sign-in was refused.
+            (False, "Couldn't connect to Emby at http://nas403:4010: refused", "unreachable"),
+        ],
+        ids=["token-refused", "offline-on-port-4010"],
+    )
+    def test_media_servers_status_reads_the_failure_kind(self, client, auth_rejected, message, status):
         from media_preview_generator.servers import ConnectionResult
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -2871,21 +2879,21 @@ class TestSystemAPI:
                     "id": "e1",
                     "name": "Emby",
                     "type": "emby",
-                    "url": "http://emby:8096",
+                    "url": "http://nas403:4010",
                     "enabled": True,
                     "auth": {"method": "api_key", "api_key": "bad"},
                 }
             ],
         )
         live = MagicMock()
-        live.test_connection.return_value = ConnectionResult(ok=False, message="HTTP 401 Unauthorized — token rejected")
+        live.test_connection.return_value = ConnectionResult(ok=False, message=message, auth_rejected=auth_rejected)
 
         with patch("media_preview_generator.web.routes.api_servers._instantiate_for_probe", return_value=live):
             resp = client.get("/api/system/media-servers", headers=_api_headers())
 
         row = resp.get_json()["servers"][0]
-        assert row["status"] == "unauthorised", row
-        assert "401" in row["error"]
+        assert row["status"] == status, row
+        assert row["error"] == message
 
 
 # ---------------------------------------------------------------------------

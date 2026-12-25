@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from unittest.mock import MagicMock, call, patch
 
@@ -345,6 +344,17 @@ class TestTestConnection:
         assert req.call_count == 1, "401 path must hit _request once"
         assert re.search(r"\b401\b", result.message), f"expected '401' as a standalone token in {result.message!r}"
         assert "rejected" in result.message.lower(), f"401 must say the token was rejected, got {result.message!r}"
+        assert result.auth_rejected is True
+
+    @pytest.mark.parametrize("body", [["not", "an", "object"], "<html>"])
+    def test_an_answer_that_is_not_an_object_is_reported_not_raised(self, family, body):
+        """Another service on the server's address answers 200 with something else."""
+        with patch.object(family.cls, "_request", return_value=MagicMock(json=MagicMock(return_value=body))):
+            result = family().test_connection()
+
+        assert not result.ok
+        assert "isn't an object" in result.message
+        assert result.auth_rejected is False
 
     def test_timeout(self, family):
         with patch.object(family.cls, "_request") as req:
@@ -1292,14 +1302,8 @@ class TestParseWebhook:
             payload = {"Event": event, "Item": {"Id": "1"}}
             assert emby.parse_webhook(payload, headers={}) is None
 
-    def test_accepts_raw_bytes(self, emby):
-        body = json.dumps({"Event": "library.new", "Item": {"Id": "7"}}).encode("utf-8")
-        ev = emby.parse_webhook(body, headers={})
-        assert ev is not None
-        assert ev.item_id == "7"
-
-    def test_invalid_json_returns_none(self, family):
-        assert family().parse_webhook(b"not-json{", headers={}) is None
+    def test_a_payload_that_is_not_an_object_returns_none(self, family):
+        assert family().parse_webhook([{"Event": "library.new"}], headers={}) is None
 
     def test_missing_item_id_yields_none_item_id(self, emby):
         ev = emby.parse_webhook({"Event": "library.new", "Item": {}}, headers={})

@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 
 from loguru import logger
 
-from ..servers.base import ServerConfig, ServerType
+from ..servers.base import ServerConfig, ServerType, chapter_thumbnails_on
 from ..servers.registry import ServerRegistry
 from . import embyish as embyish_counter
 from . import plex as plex_counter
@@ -254,7 +254,7 @@ class HealthRunner:
     def _catch_up_library(self, cfg: ServerConfig, library: LibraryResult) -> None:
         """Previews (including "not showing") and chapter thumbnails a library still lacks, as one job."""
         features = [Feature.PREVIEWS]
-        if cfg.output.get("chapter_thumbnails") is True:
+        if chapter_thumbnails_on(cfg):
             features.append(Feature.CHAPTERS)
         files: dict[tuple[str, str], None] = {}
         for feature in features:
@@ -429,7 +429,7 @@ class HealthRunner:
 
         The previews already exist, so the job skips them and only redoes chapter thumbnails.
         """
-        if self._start_files_job is None or cfg.output.get("chapter_thumbnails") is not True:
+        if self._start_files_job is None or not chapter_thumbnails_on(cfg):
             return
         files = list(dict.fromkeys((path, item_id) for item_id in item_ids for path in paths.get(item_id, ())))
         if not files:

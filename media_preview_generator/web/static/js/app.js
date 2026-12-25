@@ -1497,9 +1497,8 @@ const STATUS_META = {
     skipped_output_exists:  { label: 'Already existed', cls: 'bg-info text-dark', tip: 'The preview was already there and the video hasn\'t changed.' },
     skipped:                { label: 'Already existed', cls: 'bg-info text-dark', tip: 'The preview was already there and the video hasn\'t changed.' },
 
-    // Media server knows the file exists but hasn't completed its analysis
-    // pass yet (the bundle hash we need to write the BIF doesn't exist yet).
-    // Retry queue will try again on slow backoff.
+    // The server doesn't list the file yet, so there is no item to show the
+    // preview on. The retry queue tries again on a slow backoff.
     skipped_not_indexed:    { footnote: true, label: 'Not scanned yet', cls: 'bg-warning text-dark', tip: 'The server hasn\'t scanned this file yet. The app will retry.' },
     not_indexed:            { label: 'Not scanned yet', cls: 'bg-warning text-dark', tip: 'The server hasn\'t scanned this file yet. The app will retry.' },
     // Media server doesn't know about this file at all (path isn't in any

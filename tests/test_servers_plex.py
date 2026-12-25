@@ -191,6 +191,7 @@ class TestTestConnection:
         assert get.call_count == 1, "401 path must have hit the network"
         assert re.search(r"\b401\b", result.message), f"expected '401' as a standalone token in {result.message!r}"
         assert "rejected" in result.message.lower(), f"401 must say the token was rejected, got {result.message!r}"
+        assert result.auth_rejected is True
 
     def test_ssl_error_returns_specific_message(self, plex_wrapper):
         with patch("media_preview_generator.servers.plex.requests.get") as get:
@@ -226,6 +227,7 @@ class TestListLibraries:
         section_tv.title = "TV Shows"
         section_tv.locations = ["/media/tv"]
         section_tv.METADATA_TYPE = "episode"
+        section_tv.agent = "com.example.agents.sportarr"
 
         plex = MagicMock()
         plex.library.sections.return_value = [section_movies, section_tv]
@@ -235,6 +237,7 @@ class TestListLibraries:
 
         assert len(libs) == 2
         by_name = {lib.name: lib for lib in libs}
+        assert by_name["TV Shows"].agent == "com.example.agents.sportarr"
         assert by_name["Movies"].enabled is True
         assert by_name["TV Shows"].enabled is False
         assert by_name["Movies"].remote_paths == ("/media/movies",)

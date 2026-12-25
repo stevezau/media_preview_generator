@@ -57,9 +57,10 @@ def _is_enabled(key: str) -> bool:
         if key == "previews":
             return any(entry.get("enabled", True) for entry in _server_entries())
         if key == "chapter_thumbnails":
+            from ..servers.base import chapter_thumbnails_on
+
             return any(
-                cfg.enabled and cfg.type.value == "plex" and cfg.output.get("chapter_thumbnails") is True
-                for cfg in _server_configs()
+                cfg.enabled and cfg.type.value == "plex" and chapter_thumbnails_on(cfg) for cfg in _server_configs()
             )
         if key == "intro_credits":
             from ..markers.triggers import markers_enabled_anywhere

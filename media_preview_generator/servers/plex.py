@@ -34,6 +34,7 @@ from .base import (
     ServerConfig,
     ServerType,
     WebhookEvent,
+    chapter_thumbnails_on,
     different_title,
 )
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
@@ -487,7 +488,12 @@ class PlexServer(MediaServer):
         try:
             container = self._plex_http("get", "/").json().get("MediaContainer", {})
         except (ValueError, requests.RequestException) as exc:
-            return ConnectionResult(ok=False, message=redact_secrets(self._connection_failure(exc)))
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            return ConnectionResult(
+                ok=False,
+                message=redact_secrets(self._connection_failure(exc)),
+                auth_rejected=status in (401, 403),
+            )
         return ConnectionResult(
             ok=True,
             server_id=container.get("machineIdentifier") or None,
@@ -577,6 +583,7 @@ class PlexServer(MediaServer):
                     remote_paths=locations,
                     enabled=enabled,
                     kind=kind,
+                    agent=str(getattr(section, "agent", "") or ""),
                 )
             )
         return libraries
@@ -921,7 +928,7 @@ class PlexServer(MediaServer):
         config = self._server_config
         from . import plex_scheduled_jobs
 
-        if config is None or not prefs or plex_scheduled_jobs.chapter_thumbnails_on(config):
+        if config is None or not prefs or chapter_thumbnails_on(config):
             return None
 
         try:

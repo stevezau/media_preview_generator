@@ -19,7 +19,7 @@ from loguru import logger
 from ..config import resolve_frame_interval
 from ..config.paths import path_to_canonical_local
 from ..output.emby_sidecar import EmbyBifAdapter
-from ..servers._embyish import _NO_BOXSET_COLLAPSE, EmbyApiClient, _format_emby_title
+from ..servers._embyish import _NO_BOXSET_COLLAPSE, EmbyApiClient, format_emby_title
 from ..servers.base import MediaServer, ServerConfig, ServerType
 from .disk import UNANSWERED_LIMIT, DiskLook, unseen_previews
 from .markers_db import path_key
@@ -156,7 +156,7 @@ def _list_items(
     }
     items: list[_Item] = []
     for raw in cast(EmbyApiClient, server).iter_items(params, cancel_check=cancel_check):
-        title = _format_emby_title(raw, episode_name=True)
+        title = format_emby_title(raw, episode_name=True)
         for item_id, source_path in _version_paths(raw, cfg.type == ServerType.JELLYFIN):
             path = path_to_canonical_local(source_path, cfg.path_mappings)
             if not is_excluded(path):

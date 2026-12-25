@@ -20,7 +20,6 @@ during normal operation.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import threading
@@ -501,6 +500,10 @@ class JellyfinServer(EmbyishHealthClient):
             return self._media_preview_bridge_installed
         probe = self.check_plugin_installed()
         return None if probe.get("unknown") else bool(probe.get("installed"))
+
+    def looks_up_item_id(self) -> bool:
+        """Only with the Media Preview Bridge plugin: without it the lookup is slow and registers nothing."""
+        return bool(self.plugin_installed())
 
     def check_plugin_installed(self) -> dict[str, Any]:
         """Probe the plugin's anonymous Ping endpoint.
@@ -2250,32 +2253,21 @@ class JellyfinServer(EmbyishHealthClient):
 
     def parse_webhook(
         self,
-        payload: dict[str, Any] | bytes,
+        payload: dict[str, Any],
         headers: dict[str, str],
     ) -> WebhookEvent | None:
         """Normalise a jellyfin-plugin-webhook payload to a :class:`WebhookEvent`.
 
         The plugin's stock ``ItemAdded`` template emits:
         ``{"NotificationType": "ItemAdded", "ItemId": "...", "ItemType": "Episode", ...}``.
-        We only act on ``ItemAdded`` (and Emby-flavoured ``library.new``
-        if a user has copied an Emby template); anything else returns
-        ``None``.
+        We only act on ``ItemAdded``; anything else returns ``None``.
         """
-        if isinstance(payload, bytes | bytearray):
-            try:
-                data = json.loads(payload.decode("utf-8", errors="replace"))
-            except (json.JSONDecodeError, ValueError):
-                return None
-        elif isinstance(payload, dict):
-            data = payload
-        else:
+        if not isinstance(payload, dict):
             return None
+        data = payload
 
-        if not isinstance(data, dict):
-            return None
-
-        event_type = str(data.get("NotificationType") or data.get("Event") or "")
-        if event_type.lower() not in {"itemadded", "library.new"}:
+        event_type = str(data.get("NotificationType") or "")
+        if event_type.lower() != "itemadded":
             return None
 
         item_id = str(data.get("ItemId") or data.get("Id") or "")

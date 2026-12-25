@@ -61,6 +61,7 @@ def check(tmp_path, monkeypatch, video, store):
         server = MagicMock()
         server._request.return_value = response
         server.iter_items = partial(EmbyApiClient.iter_items, server)
+        server._get_json_object = partial(EmbyApiClient._get_json_object, server)
         server.get_media_segments.return_value = []
         registry = MagicMock()
         registry.configs.return_value = [cfg]

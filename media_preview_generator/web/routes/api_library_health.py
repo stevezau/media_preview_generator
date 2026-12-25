@@ -7,7 +7,7 @@ from flask import jsonify, request
 from ...library_health.models import Feature, ServerResult
 from ...library_health.runner import get_runner
 from ...library_health.store import default_store
-from ...servers.base import ServerType
+from ...servers.base import ServerType, chapter_thumbnails_on
 from ..auth import api_token_required
 from ..builtin_jobs import LIBRARY_HEALTH_ID, load_builtin_jobs
 from ..scheduler import _LIBRARY_HEALTH_NIGHTLY, job_next_run
@@ -162,7 +162,7 @@ def start_chapters_job():
     cfg = next((c for c in registry.configs() if c.id == server_id), None) if registry else None
     if cfg is None:
         return jsonify({"error": SERVER_NOT_FOUND}), 404
-    if cfg.type is not ServerType.PLEX or cfg.output.get("chapter_thumbnails") is not True:
+    if cfg.type is not ServerType.PLEX or not chapter_thumbnails_on(cfg):
         return jsonify({"error": "Chapter thumbnails are off for this server"}), 400
     files = [(f.path, f.item_id) for f in default_store().todo_for(server_id, library_id, Feature.CHAPTERS)]
     if not files:

@@ -8,17 +8,18 @@ from loguru import logger
 
 from ..markers.credits.textdet import ModelError, verify_pinned
 from .base import NATIVE_MODES, MediaServer, ServerConfig
-from .plex_native_job_row import PlexNativeJob, plex_native_job_row
+from .plex_native_job_row import PlexNativeJob, configured_workers, plex_native_job_row
+from .plex_scheduled_jobs import PLEX_JOBS_BY_KEY
 
 DOCS_ANCHOR = "plex-voice-activity"
 _WORKERS_URL = "/settings#section-workers"
 # Plex's own server-wide "Generate voice activity data" and its per-library switch.
-PLEX_VOICE_PREF = "GenerateVADBehavior"
+PLEX_VOICE_PREF = PLEX_JOBS_BY_KEY["voice"].server_pref
 _PLEX_VOICE_JOB = PlexNativeJob(
     check_id="voice_plex_detection",
     docs_anchor=DOCS_ANCHOR,
     pref=PLEX_VOICE_PREF,
-    library_pref="enableVoiceActivityGeneration",
+    library_pref=PLEX_JOBS_BY_KEY["voice"].library_pref,
     music_counts=False,
     never_action="set_plex_voice_never",
     library_action="set_plex_voice_library_off",
@@ -129,12 +130,7 @@ def voice_readiness_section(
         ready = False
         reason = "Couldn't check voice activity. Check the Plex connection, then check Setup Health again."
 
-    from ..web.settings_manager import peek_settings_manager
-    from ..worker_groups import effective_worker_groups, future_capacity
-
-    settings = peek_settings_manager()
-    saved = settings.get_all() if settings is not None else {}
-    workers = future_capacity(effective_worker_groups(saved), saved.get("quiet_hours"), "voice")
+    workers = configured_workers("voice")
     libraries = voice_libraries(server_config)
     model_problem = _model_problem()
 

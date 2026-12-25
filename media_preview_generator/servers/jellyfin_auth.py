@@ -244,7 +244,9 @@ def exchange_quick_connect(
         return JellyfinAuthResult(ok=False, message=problem)
 
     access_token = str(data.get("AccessToken") or "")
-    user = data.get("User") or {}
+    user = data.get("User")
+    if not isinstance(user, dict):
+        user = {}
 
     if not access_token:
         return JellyfinAuthResult(ok=False, message="Quick Connect exchange response missing AccessToken")

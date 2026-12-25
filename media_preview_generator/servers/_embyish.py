@@ -62,6 +62,9 @@ _LIST_ITEMS_RETRY_BASE_WAIT_S = 2.0
 # 60 s: a cold ``/Items`` walk of a very large library takes 10 to 30 s before the first row.
 _LIST_ITEMS_TIMEOUT_S = 60
 
+# Plugin and access probes: a page or a save waits on them, and a server that is up answers at once.
+_PROBE_TIMEOUT_S = 10
+
 # Jellyfin/Emby fold the movies of a collection into its BoxSet on any
 # movies-library ``/Items`` query that doesn't opt out, so a walk lists
 # "Die Hard Collection" (whose ``Path`` is in the server's own config
@@ -258,6 +261,30 @@ class EmbyApiClient(MediaServer):
             verify=verify,
         )
 
+    def _get_json_object(
+        self, path: str, params: dict[str, Any] | None = None, *, timeout: int | float | None = None
+    ) -> dict[str, Any]:
+        """``GET path`` and return the answer, which has to be a JSON object.
+
+        Raises:
+            requests.RequestException: The request failed, or the server answered with an error status.
+            ValueError: The answer isn't a JSON object (another service on that address).
+        """
+        response = self._request("GET", path, params=params, timeout=timeout)
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict):
+            raise ValueError("the answer isn't an object")
+        return data
+
+    def _probe(self, path: str) -> requests.Response:
+        """``GET`` for a short yes/no probe: never waits longer than the server's own timeout.
+
+        Raises:
+            requests.RequestException: The request failed.
+        """
+        return self._request("GET", path, timeout=min(_PROBE_TIMEOUT_S, int(self._config.timeout or 30)))
+
     # ------------------------------------------------ Scheduled tasks
     # Jellyfin's ``RefreshTrickplayImages`` task (Emby has an equivalent
     # under the same Key on newer versions) runs daily by default. It
@@ -380,26 +407,13 @@ class EmbyApiClient(MediaServer):
     def query_items(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         """Run one ``GET /Items`` query for a search and return its ``Items``.
 
-        Listing a library goes through :meth:`iter_items`, which raises; a search shows no matches instead.
+        Listing a whole library goes through :meth:`iter_items`.
 
-        Returns:
-            The rows, or an empty list when the request failed (logged as a warning).
+        Raises:
+            requests.RequestException: The request failed, or the server answered with an error status.
+            ValueError: The answer isn't a JSON object.
         """
-        try:
-            response = self._request("GET", "/Items", params=params)
-            response.raise_for_status()
-            payload = response.json()
-        except Exception as exc:  # noqa: BLE001 — protocol contract is "empty list on failure"
-            logger.warning(
-                "Could not query /Items on {} server {!r} ({}: {}). "
-                "Returning empty list: verify the server is reachable and the token is valid.",
-                self.vendor_name,
-                self._config.name or self._config.id,
-                type(exc).__name__,
-                exc,
-            )
-            return []
-        items = payload.get("Items") if isinstance(payload, dict) else None
+        items = self._get_json_object("/Items", params).get("Items")
         return items if isinstance(items, list) else []
 
     # ------------------------------------------------------------ MediaServer
@@ -411,9 +425,7 @@ class EmbyApiClient(MediaServer):
             return ConnectionResult(ok=False, message=f"{self.vendor_name} access token / API key is required")
 
         try:
-            response = self._request("GET", "/System/Info")
-            response.raise_for_status()
-            data = response.json()
+            data = self._get_json_object("/System/Info")
             return ConnectionResult(
                 ok=True,
                 server_id=str(data.get("Id") or "") or None,
@@ -441,7 +453,7 @@ class EmbyApiClient(MediaServer):
                 msg = f"Access denied by {self.vendor_name} server (403)"
             else:
                 msg = f"{self.vendor_name} returned HTTP {status}"
-            return ConnectionResult(ok=False, message=msg)
+            return ConnectionResult(ok=False, message=msg, auth_rejected=status in (401, 403))
         except (ValueError, requests.RequestException) as exc:
             return ConnectionResult(ok=False, message=redact_secrets(f"Couldn't test the connection: {exc}"))
 
@@ -471,9 +483,7 @@ class EmbyApiClient(MediaServer):
             reason the probe failed (and ``version`` is empty).
         """
         try:
-            response = self._request("GET", "/System/Info")
-            response.raise_for_status()
-            data = response.json() or {}
+            data = self._get_json_object("/System/Info")
             return str(data.get("Version") or ""), ""
         except Exception as exc:
             logger.debug("Version probe failed for {!r}: {}", self.name, exc)
@@ -613,11 +623,7 @@ class EmbyApiClient(MediaServer):
         if user_id:
             params["UserId"] = user_id
         try:
-            response = self._request("GET", "/Items", params=params)
-            response.raise_for_status()
-            data = response.json()
-            if not isinstance(data, dict):
-                raise ValueError("the answer isn't an object")
+            data = self._get_json_object("/Items", params)
         except Exception as exc:  # noqa: BLE001 — degrade to primary-only on any error
             logger.warning(
                 "Could not read the versions of {} item {} on server {!r} ({}: {}). "
@@ -755,7 +761,7 @@ class EmbyApiClient(MediaServer):
             The names in the server's order, or None when the list couldn't be read.
         """
         try:
-            resp = self._request("GET", "/Plugins", timeout=10)
+            resp = self._probe("/Plugins")
         except requests.RequestException as exc:
             logger.debug("{} plugin list failed on {}: {}", self.vendor_name, self.name, type(exc).__name__)
             return None
@@ -781,7 +787,7 @@ class EmbyApiClient(MediaServer):
         """
         not_installed: dict[str, Any] = {"installed": False, "version": None, "features": []}
         try:
-            resp = self._request("GET", "/MediaPreviewBridge/Ping", timeout=10)
+            resp = self._probe("/MediaPreviewBridge/Ping")
         except requests.RequestException as exc:
             logger.debug("Bridge ping failed on {}: {}", self.name, type(exc).__name__)
             return None
@@ -813,7 +819,7 @@ class EmbyApiClient(MediaServer):
             None when it couldn't be told (unreachable, no route, other status).
         """
         try:
-            resp = self._request("GET", f"/MediaPreviewBridge/Markers/{self._BRIDGE_ACCESS_PROBE_ID}", timeout=10)
+            resp = self._probe(f"/MediaPreviewBridge/Markers/{self._BRIDGE_ACCESS_PROBE_ID}")
         except requests.RequestException as exc:
             logger.debug("Bridge markers access probe failed on {}: {}", self.name, type(exc).__name__)
             return None
@@ -958,11 +964,7 @@ class EmbyApiClient(MediaServer):
                 if cancel_check is not None and cancel_check():
                     return
                 try:
-                    response = self._request("GET", "/Items", params=page_params, timeout=_LIST_ITEMS_TIMEOUT_S)
-                    response.raise_for_status()
-                    payload = response.json()
-                    if not isinstance(payload, dict):
-                        raise ValueError("the answer isn't an object")
+                    payload = self._get_json_object("/Items", page_params, timeout=_LIST_ITEMS_TIMEOUT_S)
                     break
                 except Exception as exc:
                     if attempt >= _LIST_ITEMS_MAX_ATTEMPTS or not _can_pass(exc):
@@ -1044,7 +1046,7 @@ class EmbyApiClient(MediaServer):
         for raw in self.iter_items(params, cancel_check=cancel_check):
             if not isinstance(raw, dict):
                 continue
-            title = _format_emby_title(raw)
+            title = format_emby_title(raw)
             # A single library item can hold several
             # versions (alternate/merged versions), each a distinct file.
             # Emit one MediaItem per version so every version gets a
@@ -1082,17 +1084,30 @@ class EmbyApiClient(MediaServer):
 
         The second request is only sent if the caller reads that far. With an ``S##E##`` query, only that episode
         (and whole shows, for the caller to look into) comes back.
+
+        Raises:
+            Exception: A request failed and no row was found, so "nothing matched" can't be told. Rows the other
+                request found are kept.
         """
         seen: set[str] = set()
         common = {"Recursive": "true", **self._user_scope()}
+        failures: list[Exception] = []
+
+        def ask(params: dict[str, Any]) -> list[dict[str, Any]]:
+            try:
+                return self.query_items({**params, **common})
+            except Exception as exc:
+                logger.debug("[{}] Search request failed: {}: {}", self.name, type(exc).__name__, exc)
+                failures.append(exc)
+                return []
+
         if series_fields is not None:
-            shows = self.query_items(
+            shows = ask(
                 {
                     "NameStartsWith": sq.title,
                     "IncludeItemTypes": "Series",
                     "Fields": series_fields,
                     "Limit": "10",
-                    **common,
                 }
             )
             for row in shows:
@@ -1101,18 +1116,17 @@ class EmbyApiClient(MediaServer):
                     seen.add(str(row.get("Id") or ""))
                     yield row
 
-        rows = self.query_items(
+        rows = ask(
             {
                 "searchTerm": sq.title,
                 "IncludeItemTypes": "Series,Movie,Episode",
                 "Fields": fields,
                 # More than asked for, so the ranking has something to choose from.
                 "Limit": str(min(int(limit) * 4, 200)),
-                **common,
             }
         )
         candidates = [
-            (_format_emby_title(row), str(row.get("Type") or "").lower(), row) for row in rows if isinstance(row, dict)
+            (format_emby_title(row), str(row.get("Type") or "").lower(), row) for row in rows if isinstance(row, dict)
         ]
         for row in filter_and_rank(sq, candidates, limit=limit * 2):
             if sq.has_episode and row.get("Type") != "Series":
@@ -1124,8 +1138,16 @@ class EmbyApiClient(MediaServer):
                 seen.add(item_id)
                 yield row
 
+        if failures and not seen:
+            raise failures[0]
+
     def _series_episodes(self, series_id: str, sq: SearchQuery) -> list[dict[str, Any]]:
-        """A show's episodes, or the one an ``S##E##`` query asks for. Empty when they can't be read."""
+        """A show's episodes, or the one an ``S##E##`` query asks for.
+
+        Raises:
+            requests.RequestException: The request failed, or the server answered with an error status.
+            ValueError: The answer isn't a JSON object.
+        """
         params = {
             "Fields": "Path,IndexNumber,ParentIndexNumber",
             "Limit": str(self._EPISODE_LIMIT),
@@ -1133,13 +1155,7 @@ class EmbyApiClient(MediaServer):
         }
         if sq.has_episode:
             params["Season"] = str(sq.season)
-        try:
-            response = self._request("GET", f"/Shows/{series_id}/Episodes", params=params)
-            response.raise_for_status()
-            rows = response.json().get("Items") or []
-        except Exception as exc:
-            logger.debug("[{}] Episodes lookup for series {} failed: {}", self.name, series_id, exc)
-            return []
+        rows = self._get_json_object(f"/Shows/{series_id}/Episodes", params).get("Items") or []
         return [
             row
             for row in rows
@@ -1150,12 +1166,16 @@ class EmbyApiClient(MediaServer):
         """Return up to ``limit`` files whose title matches ``query``, best match first; a show counts as its episodes.
 
         See :meth:`_search_rows` for how the matches are found. An empty query returns an empty list.
+
+        Raises:
+            Exception: A request failed and nothing was found, so an empty list always means nothing matched.
         """
         sq = SearchQuery.parse(query)
         if sq.is_empty:
             return []
 
         results: list[MediaItem] = []
+        unread_show: Exception | None = None
         listed: set[str] = set()
         matches = self._search_rows(
             sq, limit, fields="Path,IndexNumber,ParentIndexNumber,SeriesId", series_fields="Path"
@@ -1163,7 +1183,11 @@ class EmbyApiClient(MediaServer):
         for match in matches:
             if match.get("Type") == "Series":
                 series_id = str(match.get("Id") or "")
-                files = [(row, series_id) for row in self._series_episodes(series_id, sq)] if series_id else []
+                try:
+                    files = [(row, series_id) for row in self._series_episodes(series_id, sq)] if series_id else []
+                except Exception as exc:
+                    logger.debug("[{}] Episodes of series {} failed: {}", self.name, series_id, exc)
+                    unread_show, files = exc, []
             else:
                 files = [(match, "")]
             for row, series_id in files:
@@ -1176,7 +1200,7 @@ class EmbyApiClient(MediaServer):
                     MediaItem(
                         id=item_id,
                         library_id=str(row.get("ParentId") or series_id),
-                        title=_format_emby_title(row),
+                        title=format_emby_title(row),
                         remote_path=path,
                     )
                 )
@@ -1184,6 +1208,8 @@ class EmbyApiClient(MediaServer):
                     return results
 
         if not results:
+            if unread_show is not None:
+                raise unread_show
             # At INFO so "why doesn't search work" can be answered without debug logging.
             logger.info(
                 "[{}] Search returned no results for {!r} (parsed title={!r}, S{}E{})",
@@ -1200,6 +1226,9 @@ class EmbyApiClient(MediaServer):
 
         Unlike :meth:`search_items`, a show stays one ``show`` suggestion carrying its folder ``Path`` (the
         dispatcher expands it into episodes). A query naming an episode leaves shows out.
+
+        Raises:
+            Exception: A request failed and nothing was found, so an empty list always means nothing matched.
         """
         sq = SearchQuery.parse(query)
         if sq.is_empty:
@@ -1224,7 +1253,7 @@ class EmbyApiClient(MediaServer):
                 child_count = next((count for count in counts if isinstance(count, int)), None)
             else:
                 kind = "episode" if row.get("Type") == "Episode" else "movie"
-                title = _format_emby_title(row)
+                title = format_emby_title(row)
             year = row.get("ProductionYear")
             suggestions.append(
                 MediaSuggestion(
@@ -1601,7 +1630,7 @@ class EmbyApiClient(MediaServer):
         return None
 
 
-def _format_emby_title(item: dict[str, Any], *, episode_name: bool = False) -> str:
+def format_emby_title(item: dict[str, Any], *, episode_name: bool = False) -> str:
     """Build a human-readable title for an Emby/Jellyfin item.
 
     For episodes, returns ``"<Series> S01E02"``; for movies and other

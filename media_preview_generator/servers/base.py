@@ -46,17 +46,6 @@ class ServerType(str, Enum):
     JELLYFIN = "jellyfin"
 
 
-class LibraryNotYetIndexedError(Exception):
-    """Raised when a server has not yet ingested an item the publisher needs.
-
-    The dispatcher catches this exception and routes the affected
-    (server, file) pair into the slow-backoff retry queue. Distinguished from
-    transport errors (5xx, timeouts) so the two are retried on different
-    cadences: this one waits minutes for the server to catch up; transport
-    failures retry within seconds.
-    """
-
-
 class ServerNoAnswerError(Exception):
     """A path lookup got no HTTP answer, so any further request would only wait out another timeout.
 
@@ -134,9 +123,11 @@ class Library:
             the server's ``path_mappings`` these resolve to canonical local paths.
         enabled: Whether the user has opted to process this library with the tool.
             Disabled libraries are skipped during ownership resolution; see
-            ``should_publish`` in the dispatcher.
+            ``server_owns_path`` in ``ownership.py``.
         kind: Optional server-specific media type marker (e.g. ``"movie"``,
             ``"show"``). Treated as opaque metadata.
+        agent: Plex's metadata agent for the library, which tells a sports or home video library apart. Read
+            live from Plex, never saved; empty for Emby and Jellyfin.
     """
 
     id: str
@@ -144,6 +135,7 @@ class Library:
     remote_paths: tuple[str, ...]
     enabled: bool = True
     kind: str | None = None
+    agent: str = ""
 
     def enabled_as(self, kind: str | None) -> bool:
         """This saved library's switch, now that the server says what kind it is.
@@ -156,6 +148,11 @@ class Library:
             kind: The library's kind as the server gives it now.
         """
         return self.enabled and (kind != PHOTO_LIBRARY_KIND or self.kind == kind)
+
+
+def chapter_thumbnails_on(config: "ServerConfig | None") -> bool:
+    """Whether this app makes chapter thumbnails for the server."""
+    return config is not None and config.output.get("chapter_thumbnails") is True
 
 
 def different_title(original: object, title: str) -> str | None:
@@ -171,7 +168,7 @@ class MediaItem:
     Attributes:
         id: Server-side item identifier.
         library_id: Identifier of the owning :class:`Library`.
-        title: Display title (e.g. movie title or ``"Show - S01E01"``).
+        title: Display title (e.g. movie title or ``"Show S01E01"``).
         remote_path: Absolute path to the underlying media file from the server's
             perspective. Apply server path mappings to obtain a canonical local
             path before reading from disk.
@@ -214,7 +211,7 @@ class MediaSuggestion:
 
     Attributes:
         kind: One of ``"show"``, ``"movie"``, ``"episode"`` or ``"clip"`` (a video in a Plex Photo library).
-        title: Display title (show/movie name, or ``"Show - S01E02"`` for episodes).
+        title: Display title (show/movie name, or ``"Show S01E02"`` for episodes).
         year: Release year when the server exposes one, else ``None``.
         remote_paths: Server-side paths. A show carries its folder(s) (Plex spreads
             one show across multiple disks), a movie/episode carries its file. Apply
@@ -264,6 +261,7 @@ class ConnectionResult:
         server_name: Server-reported friendly name.
         version: Server software version string.
         message: Human-readable status (success summary or error text).
+        auth_rejected: The server answered that the credentials aren't accepted (HTTP 401 or 403).
     """
 
     ok: bool
@@ -271,6 +269,7 @@ class ConnectionResult:
     server_name: str | None = None
     version: str | None = None
     message: str = ""
+    auth_rejected: bool = False
 
 
 class MediaServer(ABC):
@@ -351,6 +350,9 @@ class MediaServer(ABC):
 
         A show counts as its episodes. Uses the server's own search: walking every library takes seconds on a large
         server, and a person is waiting for the answer.
+
+        Raises:
+            Exception: The server couldn't be asked. An empty list means nothing matched.
         """
 
     @abstractmethod
@@ -359,6 +361,9 @@ class MediaServer(ABC):
 
         Unlike :meth:`search_items`, a show stays one row with its folder path, and each row has a ``kind`` the
         picker groups by.
+
+        Raises:
+            Exception: The server couldn't be asked. An empty list means nothing matched.
         """
 
     @abstractmethod
@@ -398,22 +403,29 @@ class MediaServer(ABC):
         cfg = getattr(self, "_config", None)
         return getattr(cfg, "path_mappings", None) or []
 
+    def looks_up_item_id(self) -> bool:
+        """Whether publishing asks this server for an item id by path, and so has to register the output under it.
+
+        False by default: Plex and Emby publish without one. Only a server that answers True can be left waiting for
+        a registration; for the others the id never comes, so the retry could not end.
+        """
+        return False
+
     def resolve_remote_path_to_item_id(
         self, remote_path: str, *, library_ids: Collection[str] | None = None
     ) -> str | None:
         """Inverse of :meth:`resolve_item_to_remote_path`.
 
-        Given a canonical absolute path, walk every server-view
-        candidate produced by ``expand_path_mapping_candidates`` (which
-        bidirectionally expands the path through the server's
-        ``path_mappings``) and return the first non-None hit from
-        :meth:`_resolve_one_path`. Returns ``None`` when no candidate
-        resolves — the dispatcher then skips publishers that need an
-        item id.
+        Given a canonical absolute path, ask :meth:`_resolve_one_path`
+        about each spelling of it, once each, and return the first hit:
+        the server's own forms (``apply_inverse_path_mappings``) first,
+        since that is where a mapped server stores the file, then the rest
+        of ``expand_path_mapping_candidates``. Returns ``None`` when no
+        spelling resolves — the dispatcher then skips publishers that need
+        an item id.
 
         This loop is the single source of truth for path-mapping
-        translation during reverse lookup; subclasses implement only
-        the per-path API call in :meth:`_resolve_one_path`.
+        translation during reverse lookup.
 
         Args:
             remote_path: Canonical absolute path of the file.
@@ -426,7 +438,15 @@ class MediaServer(ABC):
         """
         if not remote_path:
             return None
-        for candidate in expand_path_mapping_candidates(remote_path, self.path_mappings):
+        from .ownership import apply_inverse_path_mappings
+
+        candidates = dict.fromkeys(
+            [
+                *apply_inverse_path_mappings(remote_path, self.path_mappings),
+                *expand_path_mapping_candidates(remote_path, self.path_mappings),
+            ]
+        )
+        for candidate in candidates:
             try:
                 item_id = self._resolve_one_path(candidate, library_ids=library_ids)
             except ServerNoAnswerError as exc:
@@ -444,13 +464,14 @@ class MediaServer(ABC):
     def _resolve_one_path(self, server_view_path: str, *, library_ids: Collection[str] | None = None) -> str | None:
         """Subclass hook: server-view path → item id, or ``None`` on miss.
 
-        Default returns ``None``. Subclasses override with their
-        vendor-specific per-path lookup (Plex section walk by
-        basename, Emby ``Path=<exact>`` filter, Jellyfin
-        ``MediaPreviewBridge/ResolvePath``) — the base class loops
-        candidates so each subclass only has to handle a single
-        already-translated path. ``library_ids`` is the caller's
-        library scope (see :meth:`resolve_remote_path_to_item_id`).
+        Default returns ``None``. Plex overrides it with its ``type=`` and
+        ``file=`` query. Emby and Jellyfin share a caching override and
+        replace the lookup under it,
+        ``_uncached_resolve_remote_path_to_item_id`` (Emby's
+        ``Path=<exact>`` filter, Jellyfin's
+        ``MediaPreviewBridge/ResolvePath``). Each gets one already-translated
+        path. ``library_ids`` is the caller's library scope (see
+        :meth:`resolve_remote_path_to_item_id`).
         """
         del server_view_path, library_ids
         return None
@@ -615,7 +636,7 @@ class MediaServer(ABC):
         del item_id, canonical_path
 
     @abstractmethod
-    def parse_webhook(self, payload: dict[str, Any] | bytes, headers: dict[str, str]) -> WebhookEvent | None:
+    def parse_webhook(self, payload: dict[str, Any], headers: dict[str, str]) -> WebhookEvent | None:
         """Normalise a vendor-specific webhook payload to a :class:`WebhookEvent`.
 
         Returns ``None`` when the payload is not relevant to this tool
@@ -768,6 +789,15 @@ class MediaServer(ABC):
                       },
                       "reason": str | None,
                       "meta": dict,
+                      # Optional:
+                      "explanation": str,  # HTML behind the ⓘ
+                      "fix_action": str,   # the ``actions`` key that fixes the row
+                      "fix_label": str,    # the fix button's text
+                      "fix_where": str,    # fixed elsewhere: "app", "agent" or "node"
+                      "bulk": bool,        # False leaves it out of "fix all"
+                      "help_url": str,     # a page in this app
+                      "help_label": str,
+                      "note": dict,        # {text, tooltip, button, action}
                     },
                     ...
                   ]

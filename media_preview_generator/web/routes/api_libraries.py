@@ -213,7 +213,7 @@ def _enabled_libraries(registry: ServerRegistry, entry: dict) -> tuple[list[dict
                     "name": lib.name,
                     "type": lib.kind or "",
                     "agent": "",
-                    "display_type": _DISPLAY_TYPES.get(kind, kind) or "library",
+                    "display_type": classify_library_type(_DISPLAY_TYPES.get(kind, kind), lib.agent) or "library",
                     "server_id": server_id,
                     "server_name": entry.get("name") or "",
                     "server_type": (entry.get("type") or "").lower(),

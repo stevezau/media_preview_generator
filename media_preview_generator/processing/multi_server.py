@@ -49,7 +49,7 @@ from ..config.paths import expand_path_mapping_candidates
 from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
 from ..logging_config import per_file_logger
-from ..markers.external_ids import ids_from_path, is_extra
+from ..markers.external_ids import EPISODE_CODE_RE, ids_from_path, is_extra
 from ..markers.fs import gone_from_disk
 from ..markers.job_log import clock
 from ..markers.missing import disk_roots, library_folders
@@ -67,11 +67,10 @@ from ..output.journal import (
 from ..output.plex_hash import SourceFileChangedError, SourceFingerprint, get_source_fingerprint, same_source
 from ..plex_client import VIDEO_EXTENSIONS
 from ..results_versions.registry import PREVIEWS_VERSION
-from ..servers.base import MediaServer, ServerConfig, ServerType
+from ..servers.base import MediaServer, ServerConfig, ServerType, chapter_thumbnails_on
 from ..servers.ownership import find_library_matches, only_in_photo_libraries
 from ..servers.plex_scheduled_jobs import (
     cached_settings,
-    chapter_thumbnails_on,
     held_jobs,
     job_names,
     window_open,
@@ -714,50 +713,6 @@ def _resolve_item_id_for(server: MediaServer, canonical_path: str, hint: str | N
     return result
 
 
-def _jellyfin_plugin_cached_installed(server: MediaServer) -> bool:
-    """Return True when the Media Preview Bridge plugin is installed on ``server``.
-
-    Cached on the :class:`JellyfinServer` instance under
-    ``_media_preview_bridge_installed``. If the cache is cold (``None``),
-    probe once with the plugin's Ping endpoint — that's a ~200 ms HTTP
-    round-trip, orders of magnitude cheaper than the 30 s Pass-2
-    lookup we're deciding whether to skip. A job builds its own clients,
-    so its first file finds the cache cold; without this probe that file
-    would skip the lookup even when the plugin IS installed.
-
-    Probe failures (server unreachable, plugin not installed) populate
-    the cache with ``False`` so subsequent dispatches for the same
-    server instance short-circuit immediately.
-    """
-    cached = getattr(server, "_media_preview_bridge_installed", None)
-    if cached is not None:
-        return bool(cached)
-    # Cold cache — probe now. ``check_plugin_installed`` writes the
-    # result to the cache field as a side effect.
-    if hasattr(server, "check_plugin_installed"):
-        try:
-            probe = server.check_plugin_installed()
-            return bool(probe.get("installed"))
-        except Exception as exc:
-            logger.debug(
-                "Plugin probe failed for {!r} during dispatch: {}. Assuming no plugin for this dispatch.",
-                getattr(server, "name", "?"),
-                exc,
-            )
-    return False
-
-
-def _looks_up_item_id(server: MediaServer) -> bool:
-    """Whether ``server`` is asked for an item id by path.
-
-    Plex and Emby publish without one. Jellyfin is asked only with the Media Preview Bridge plugin installed: without
-    it the lookup is slow and registers nothing.
-    """
-    if server.type in (ServerType.PLEX, ServerType.EMBY):
-        return False
-    return server.type is not ServerType.JELLYFIN or _jellyfin_plugin_cached_installed(server)
-
-
 def _make_item_id_resolver(canonical_path: str, phase_callback=None):
     """Per-dispatch memoising resolver with per-vendor lookup policy.
 
@@ -803,7 +758,7 @@ def _make_item_id_resolver(canonical_path: str, phase_callback=None):
             return hint
 
         # Per-vendor lookup policy. See docstring.
-        if not _looks_up_item_id(server):
+        if not server.looks_up_item_id():
             cache[server.id] = None
             return None
 
@@ -1152,16 +1107,13 @@ def _episode_search_folders(folder: str, library_roots: Collection[str]) -> list
     return folders
 
 
-_EPISODE_TOKEN_RE = re.compile(r"(?<![a-z0-9])s\d{1,4}e\d{1,4}(?![0-9])", re.IGNORECASE)
-
-
 def _show_title_key(file_name: str) -> str:
     """The letters and digits of the title before the SxxEyy token or, in a dated name, the air date, case folded.
 
     ``""`` when the name has neither.
     """
     stem = os.path.splitext(file_name)[0]
-    marker = _EPISODE_TOKEN_RE.search(stem) or _AIR_DATE_RE.search(stem)
+    marker = EPISODE_CODE_RE.search(stem) or _AIR_DATE_RE.search(stem)
     head = stem[: marker.start()] if marker else ""
     return re.sub(r"[\W_]+", "", _name_key(head))
 
@@ -1387,18 +1339,6 @@ def _summarise_results(results: list[PublisherResult], status: MultiServerStatus
     return ""
 
 
-def _server_needs_item_registration(server: MediaServer) -> bool:
-    """Return True when ``server`` MUST resolve an item id to fully publish.
-
-    The server needs a per-item refresh endpoint, and the resolver has to look an id up for it
-    (:func:`_looks_up_item_id`). Where the resolver always answers None, ``PUBLISHED_PENDING_REGISTRATION`` would be a
-    retry that can never be satisfied.
-    """
-    if type(server)._trigger_item_refresh is MediaServer._trigger_item_refresh:
-        return False
-    return _looks_up_item_id(server)
-
-
 def _plex_library_id(server: PlexServer, canonical_path: str) -> str | None:
     """The Plex library holding this file, from the saved library folders; None when none is known."""
     config = server.server_config
@@ -1530,7 +1470,7 @@ def _already_current_result(
         ``PUBLISHED_PENDING_REGISTRATION`` when the server still has to index the file (so it is retried), else
         ``SKIPPED_OUTPUT_EXISTS``.
     """
-    needs_registration = _server_needs_item_registration(server)
+    needs_registration = server.looks_up_item_id()
     refresh_requested = False
     if server.type is ServerType.PLEX or needs_registration or deleted_paths:
         refresh_requested = _refresh_after_publish(server, item_id, canonical_path, deleted_paths)
@@ -1699,7 +1639,7 @@ def _publish_one(
     # the server's library DB doesn't know about them yet. Mark as
     # PENDING_REGISTRATION so the dispatcher schedules a retry that
     # picks the freshly-indexed item id and fires the registration.
-    if item_id is None and _server_needs_item_registration(server):
+    if item_id is None and server.looks_up_item_id():
         return PublisherResult(
             server_id=server.id,
             server_name=server.name,
@@ -2619,7 +2559,7 @@ def process_canonical_path(
         for cfg in registry.configs()
         if cfg.enabled
         and cfg.type is ServerType.PLEX
-        and cfg.output.get("chapter_thumbnails") is True
+        and chapter_thumbnails_on(cfg)
         and _pin_includes(server_id_filter, cfg.id)
         and not only_in_photo_libraries(find_library_matches(canonical_path, [cfg]), [cfg])
     }
