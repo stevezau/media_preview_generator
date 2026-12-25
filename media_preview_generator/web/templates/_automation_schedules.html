@@ -164,9 +164,7 @@
                     <section class="ov-sec" id="scheduleOptionsGroup">
                         <div class="ov-sec-h"><span class="ov-n" aria-hidden="true"></span>Options</div>
                         <div class="ov-fld" id="scheduleFilesGroup">
-                            <div class="ov-lbl" id="scheduleFilesLabel">Files
-                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About Whole library and Recently added" data-explain-title="Files" data-explain-template="infoScheduleFilesTpl" aria-label="About Whole library and Recently added"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
-                            </div>
+                            <div class="ov-lbl" id="scheduleFilesLabel">Files</div>
                             <div class="ov-seg" role="radiogroup" aria-labelledby="scheduleFilesLabel">
                                 <span class="ov-seg-opt"><input type="radio" name="scheduleFiles" id="scheduleFilesAll" value="full_library" checked onchange="onScheduleFilesChange()"><label for="scheduleFilesAll"><i class="bi bi-collection" aria-hidden="true"></i>Whole library</label></span>
                                 <span class="ov-seg-opt"><input type="radio" name="scheduleFiles" id="scheduleFilesRecent" value="recently_added" onchange="onScheduleFilesChange()"><label for="scheduleFilesRecent"><i class="bi bi-lightning-charge" aria-hidden="true"></i>Recently added</label></span>
@@ -240,11 +238,9 @@
                             </div>
                         </div>
                         <div class="ov-fld ov-narrow" id="scheduleStopTimeGroup">
-                            <label for="scheduleStopTime" class="ov-lbl">Stop time (optional)
-                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About stop time" data-explain-title="Stop time" data-explain-template="infoScheduleStopTimeTpl" aria-label="About stop time"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
-                            </label>
+                            <label for="scheduleStopTime" class="ov-lbl">Stop time (optional)</label>
                             <input type="time" class="form-control" id="scheduleStopTime" value="">
-                            <div class="ov-hint">Pauses the running job at this time of day.</div>
+                            <div class="ov-hint">Pauses the running job at this time of day, in the app timezone. The next start resumes it.</div>
                         </div>
                         <div class="ov-when-sum" id="scheduleWhenSummary" aria-live="polite"><i class="bi bi-calendar-check" aria-hidden="true"></i><span></span></div>
                     </section>
@@ -275,10 +271,6 @@ document.addEventListener('DOMContentLoaded', function() {
 </script>
 
 <!-- ⓘ details: each opens in #globalInfoModal from the ⓘ whose data-explain-template names it. -->
-<template id="infoScheduleFilesTpl">
-    <p><strong>Whole library</strong> checks every file in the chosen libraries each time the schedule runs. Files that are already done are skipped.</p>
-    <p><strong>Recently added</strong> only looks at files each server added within the look back time, so it is quick enough to run every few minutes. It runs the ticked jobs on just those files. If Previews is not ticked, no previews are made.</p>
-</template>
 <template id="infoScheduleLookbackTpl">
     <p>How far back to look for newly added items. Items that are already done are skipped, so a long look back is safe.</p>
 </template>
@@ -286,7 +278,4 @@ document.addEventListener('DOMContentLoaded', function() {
     <p>Format: <code>minute hour day-of-month month day-of-week</code></p>
     <p>Examples: <code>0 */2 * * *</code> (every 2 hours), <code>0,30 * * * *</code> (every 30 min), <code>0 3 * * sun</code> (Sunday at 03:00)</p>
     <p>Use day names (<code>mon</code>, <code>sun</code>, <code>mon-fri</code>) for the day of week. Numbers are not standard cron here: <code>0</code> is Monday and <code>6</code> is Sunday.</p>
-</template>
-<template id="infoScheduleStopTimeTpl">
-    <p>Pauses any running job from this schedule at this time of day. The next start resumes from where it stopped. Uses the app timezone. Leave blank for no stop time.</p>
 </template>
