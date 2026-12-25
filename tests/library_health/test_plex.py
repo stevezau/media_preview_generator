@@ -25,6 +25,7 @@ from media_preview_generator.output.plex_bundle import PlexBundleAdapter
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.voice.guard import RemoteVoiceDb
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only, change_source
+from tests.helpers.plex_rows import read_rows
 
 from .plex_fixture import SD_FLAG, FakeLocalDb, build_plex_db, write_bif
 
@@ -967,8 +968,6 @@ def test_a_photo_library_counts_its_videos_but_not_photos_or_movie_extras(monkey
 
 
 def test_the_chapter_queries_read_clips_of_photo_libraries_only(tmp_path):
-    from media_preview_generator.library_health import plex_rows
-
     def clip(title, section):
         item = _with_chapters(_photo_item(12, title, f"/{title}.mp4", section=section), [(0, "")])
         item["more_versions"] = [[{"file": f"/{title}2.mp4", "hash": None, "extra_data": None, "audio": []}]]
@@ -976,7 +975,7 @@ def test_the_chapter_queries_read_clips_of_photo_libraries_only(tmp_path):
 
     build_plex_db(tmp_path / "plex.db", [clip("phone", 9), clip("extra", 1)])
     with FakeLocalDb(tmp_path / "plex.db")._database(read_only=True, deadline=0) as conn:
-        rows = plex_rows.read_rows(conn, [1, 9], want_markers=False, want_chapters=True)
+        rows = read_rows(conn, [1, 9], want_markers=False, want_chapters=True)
 
     assert [row[0] for row in rows["chapters"]] == [1]
     assert [row[0] for row in rows["chapter_versions"]] == [1]

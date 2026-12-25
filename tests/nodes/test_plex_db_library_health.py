@@ -32,6 +32,7 @@ from media_preview_generator.markers.publishers.plex_chapters import CHAPTER_CAP
 from media_preview_generator.markers.publishers.plex_db import LocalPlexDb, plex_db_path
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
+from tests.helpers.plex_rows import read_rows
 from tests.library_health.plex_fixture import SD_FLAG, build_plex_db, write_bif
 from tests.library_health.test_plex import (
     _FULL_LOUDNESS,
@@ -116,7 +117,7 @@ class TestTheCountsAreTheLocalCounts:
         assert result["capability"] == plex_rows.LIBRARY_HEALTH_CAPABILITY
         conn = sqlite3.connect(plex_db_path(str(node_folder)))
         try:
-            expected = plex_rows.read_rows(conn, [1], want_markers=False, want_chapters=False)
+            expected = read_rows(conn, [1], want_markers=False, want_chapters=False)
         finally:
             conn.close()
         assert result["rows"] == expected
@@ -410,7 +411,7 @@ class TestABigLibraryIsKeptCompressedUntilSent:
         result = node.post("/v1/library-health/rows", json=self.BODY, headers=AUTH).get_json()["result"]
         conn = sqlite3.connect(plex_db_path(str(big_folder)))
         try:
-            expected = plex_rows.read_rows(conn, [1], want_markers=True, want_chapters=True)
+            expected = read_rows(conn, [1], want_markers=True, want_chapters=True)
         finally:
             conn.close()
         assert result == {"rows": expected, "capability": plex_rows.LIBRARY_HEALTH_CAPABILITY}
@@ -499,7 +500,7 @@ class TestABigLibraryIsKeptCompressedUntilSent:
         rows = self._rows(big_folder, tmp_path)
         conn = sqlite3.connect(plex_db_path(str(big_folder)))
         try:
-            assert rows == plex_rows.read_rows(conn, [1], want_markers=True, want_chapters=True)
+            assert rows == read_rows(conn, [1], want_markers=True, want_chapters=True)
         finally:
             conn.close()
 

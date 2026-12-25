@@ -158,13 +158,6 @@ def read_records(path: str | None = None) -> dict[Key, tuple[int, str | None]] |
     return {(s, h, i, c): (v, f) for s, h, i, c, v, f in rows}
 
 
-def read_versions(path: str | None = None) -> dict[Key, int] | None:
-    """The recorded version of every ``(server_id, part_hash, stream_index, codec)``, or None when the store can't be
-    read."""
-    records = read_records(path)
-    return None if records is None else {key: version for key, (version, _) in records.items()}
-
-
 def forget(server_id: str, keys: Iterable[StreamKey], path: str | None = None) -> None:
     """Drop one server's records of streams that are no longer the app's to redo (Plex measured them again, or no
     decoder can). Other servers' records, and the unattributed legacy ones, stay."""
