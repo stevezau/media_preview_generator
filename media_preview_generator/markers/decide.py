@@ -1378,7 +1378,8 @@ def _decide_from_chapters(
 
     An intro chapter longer than the season's limit (``ctx.intro_chapter_limit_ms``) needs one agreeing group instead
     of none, and not markers already on a server (a chapter they alone confirm still counts as chapters alone, rule
-    7); the agreeing candidates then shorten the skip the same way and are always credited.
+    7); the agreeing candidates then shorten the skip the same way and are always credited. Without one, the other
+    answers decide on their own where they can (:func:`_decide_type`).
 
     Agreeing clusters that contradict the chapter leave the type undecided, unless the detector that reads this file
     settles it (:func:`_reads_that_agree`: credit text, season audio for an intro). Agreeing with the chapter, it keeps
@@ -2103,6 +2104,12 @@ def _decide_type(
         # chapter that SkipDB agrees with); only the chosen chapter itself is left out.
         chosen = _chosen_chapter(chapters, ctx.duration_ms)
         guard_pool = [c for c in sane if c is not chosen]
+        if decision.reason == LONG_INTRO_CHAPTER_REASON:
+            # A chapter the season says is too long blocks nothing that decides without it, as a credits chapter over
+            # story doesn't.
+            without = _decide_type(mtype, of_type, guard_pool, ctx)
+            if without.status is DecisionStatus.DECIDED:
+                return without
     elif cliques := _agreeing_cliques(sane, mtype, ctx):
         decision = _decide_from_cliques(mtype, cliques, ctx)
     else:

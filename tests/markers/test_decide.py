@@ -3127,6 +3127,9 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
         limit = x.intro_chapter_limit_ms
         suspect = mtype is T.INTRO and limit is not None and result.end_ms - result.start_ms > limit
         if suspect and not [c for c in backing if c.source not in _REF_SERVER]:
+            without = _ref_decide_sane(mtype, of_type, [c for c in sane if c is not chosen], x)
+            if without.status is DecisionStatus.DECIDED:
+                return without
             return no_evidence(result, _REF_LONG_INTRO_CHAPTER)
         if not overruled and len({_ref_group(c) for c in backing}) >= (1 if suspect else 2):
             chapter = result
@@ -4142,6 +4145,22 @@ class TestSeasonIntroChapterLimit:
             self.REASON,
         )
         assert d[T.INTRO].proposed == Marker(T.INTRO, 30_000, 30_000 + length, ("chapters",))
+
+    @pytest.mark.parametrize(
+        ("others", "span"),
+        [
+            ([intro(S.SEASON_AUDIO, 60_000, 100_000, "8/9")], (60_000, 100_000)),
+            ([intro(S.SEASON_AUDIO, 60_000, 100_000, "8/9"), intro(S.INTRODB, 62_000, 110_000)], (62_000, 100_000)),
+            ([intro(S.SKIPDB, 60_000, 100_000)], None),  # one database never decides alone
+        ],
+        ids=["season-audio", "season-audio-and-a-database", "a-database-alone"],
+    )
+    def test_a_flagged_chapter_doesnt_block_what_decides_without_it(self, others, span):
+        d = decide([intro(S.CHAPTERS, 0, 126_000), *others], _limited(40_000), {})[T.INTRO]
+        if span is None:
+            assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
+        else:
+            assert (the_marker(d).start_ms, the_marker(d).end_ms) == span
 
     def test_a_chapter_exactly_at_the_limit_is_not_flagged(self):
         d = decide([intro(S.CHAPTERS, 30_000, 74_000)], _limited(44_000), {})[T.INTRO]
