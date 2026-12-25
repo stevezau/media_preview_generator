@@ -19,7 +19,7 @@ from media_preview_generator.markers.publishers.plex_remote import AGENT_UNREACH
 from media_preview_generator.voice import guard as voice_guard
 from media_preview_generator.voice.guard import RemoteVoiceDb, create_voice_db, voice_capability
 from media_preview_generator.voice.plex_db import VoicePart
-from tests.nodes.test_plex_db_node_refusal import (
+from tests.nodes.plex_db_refusal_harness import (
     CELLS,
     MARKERS,
     MESSAGES,

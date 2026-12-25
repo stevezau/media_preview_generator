@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -40,6 +41,27 @@ def _watched(path: str, filters: list[str]) -> bool:
         if _glob_regex(pattern.lstrip("!")).match(path):
             watched = not negated
     return watched
+
+
+def _imported_test_modules(files: list[str]) -> set[str]:
+    """``files`` and every module under tests/ they import, directly or through one another."""
+    seen: set[str] = set()
+    todo = list(files)
+    while todo:
+        path = todo.pop()
+        if path in seen or not (REPO_ROOT / path).is_file():
+            continue
+        seen.add(path)
+        for node in ast.walk(ast.parse((REPO_ROOT / path).read_text(encoding="utf-8"))):
+            modules: list[str] = []
+            if isinstance(node, ast.ImportFrom):
+                package = path.split("/")[: -node.level] if node.level else []
+                base = ".".join([*package, *([node.module] if node.module else [])])
+                modules = [base, *(f"{base}.{alias.name}" for alias in node.names)]
+            elif isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            todo += [f"{m.replace('.', '/')}.py" for m in modules if m.startswith("tests.")]
+    return seen
 
 
 def _test_files_run(workflow: dict) -> list[str]:
@@ -86,6 +108,14 @@ class TestNodeWorkflows:
         assert [f for f in files if not _watched(f, filters)] == []
         for f in files:
             assert (REPO_ROOT / f).is_file(), f"{name} lists {f}, which doesn't exist"
+
+    @pytest.mark.parametrize("name", ["macos-node.yml", "windows-node.yml"])
+    def test_a_change_to_a_helper_its_tests_import_starts_it(self, name: str) -> None:
+        workflow = _load(name)
+        helpers = _imported_test_modules(_test_files_run(workflow))
+        assert "tests/markers/plex_db_fixture.py" in helpers
+        filters = _triggers(workflow)["pull_request"]["paths"]
+        assert sorted(f for f in helpers if not _watched(f, filters)) == []
 
     def test_every_installer_script_test_runs_on_a_mac_and_their_helper_starts_it(self) -> None:
         # run_bash picks macOS's bash 3.2 only on a Mac; anywhere else a bash 4 feature in a script passes.

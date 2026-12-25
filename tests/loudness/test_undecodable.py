@@ -13,8 +13,8 @@ import pytest
 from media_preview_generator.loudness import analyze, job, plex_db, undecodable
 
 from .fake_ffmpeg import fake_ffmpeg
+from .plex_fixture import FIELDS, FILE, db  # noqa: F401 - the fixture
 from .test_job import _add_audio_stream, _item, _streams, ctx, media  # noqa: F401 - fixtures
-from .test_plex_db import FIELDS, FILE, db  # noqa: F401 - the fixture
 
 _REAL_IDENTITY = undecodable.ffmpeg_identity
 FF = "/usr/bin/ffmpeg ffmpeg version 7.1"

@@ -21,7 +21,7 @@ from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
-from .test_plex_db import FIELDS, db  # noqa: F401 - the fixture
+from .plex_fixture import FIELDS, db  # noqa: F401 - the fixture
 
 FILE = "/data/kids/Puffin Rock S01E34.mp4"
 # The fixture file's two audio streams, by absolute index, as one batch measures them and as it is asked for them.

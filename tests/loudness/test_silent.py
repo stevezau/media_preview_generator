@@ -9,8 +9,8 @@ import pytest
 
 from media_preview_generator.loudness import analyze, job, plex_db, silent, undecodable
 
+from .plex_fixture import FIELDS, FILE, SILENT, db  # noqa: F401 - the fixture
 from .test_job import _streams, ctx, media  # noqa: F401 - fixtures
-from .test_plex_db import FIELDS, FILE, SILENT, db  # noqa: F401 - the fixture
 from .test_undecodable import FF, _fixed_identity, _part_hash, _run_with  # noqa: F401 - fixtures
 
 MEASURED = {**FIELDS, "ln:loudness": "-21.75"}

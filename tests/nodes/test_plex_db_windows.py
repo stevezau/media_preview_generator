@@ -27,11 +27,9 @@ from media_preview_generator.markers.publishers.plex_chapters import ChapterErro
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from media_preview_generator.nodes.server import winplatform
 from media_preview_generator.servers.ownership import apply_inverse_path_mappings
-from tests.loudness.test_plex_db import BEFORE, FIELDS, FIX, PLEX_ANALYSED, PLEX_ITEM_TRIGGERS
-from tests.markers.test_plex_db_publisher import _mountinfo
-from tests.nodes.plex_db_harness import AUTH, FlaskSession, node_app
-from tests.nodes.test_plex_db_loudness import _extra, _remote
-from tests.nodes.test_plex_db_role import _publisher_through
+from tests.loudness.plex_fixture import BEFORE, FIELDS, FIX, PLEX_ANALYSED, PLEX_ITEM_TRIGGERS
+from tests.markers.plex_db_fixture import _mountinfo
+from tests.nodes.plex_db_harness import AUTH, FlaskSession, _extra, _publisher_through, _remote, node_app
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MACHINE = "plex-a"

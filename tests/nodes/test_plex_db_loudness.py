@@ -25,12 +25,25 @@ from media_preview_generator.markers.publishers.base import Capability, PublishE
 from media_preview_generator.markers.publishers.plex_chapters import CHAPTER_CAPABILITY
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
-from tests.loudness.test_plex_db import BEFORE, FIELDS, FILE, FIX, PLEX_ANALYSED, PLEX_ITEM_TRIGGERS
-from tests.markers.test_plex_db_publisher import _mountinfo, linux_mount_table
-from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app
+from tests.loudness.plex_fixture import BEFORE, FIELDS, FILE, PLEX_ANALYSED
+from tests.markers.plex_db_fixture import _mountinfo, linux_mount_table
+from tests.nodes import plex_db_harness
+from tests.nodes.plex_db_harness import (
+    AUTH,
+    MACHINE,
+    NODE_URL,
+    TOKEN,
+    VERSION,
+    FlaskSession,
+    _extra,
+    _plex,
+    _remote,
+    node_app,
+)
 
-MACHINE = "plex-a"
-VERSION = "1.43.4.12345-abc123"
+folder = plex_db_harness.folder
+node = plex_db_harness.node
+
 # Taken before the autouse fixture below stands in for it.
 _REAL_LOCK_PROBE = plex_db.shm_lock_held_elsewhere
 
@@ -43,59 +56,6 @@ def _deadline() -> float:
 def plex_holds_the_database(monkeypatch):
     """Stand in for Plex having its database open through this very path (the role's lock proof)."""
     monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
-
-
-@pytest.fixture
-def folder(tmp_path, monkeypatch):
-    """The node's view of Plex's config folder: a 1.43 WAL database with one episode, and Plex's Preferences.xml."""
-    folder = tmp_path / "node" / "Plex Media Server"
-    path = Path(plex_db.plex_db_path(str(folder)))
-    path.parent.mkdir(parents=True)
-    conn = sqlite3.connect(path)
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.executescript("BEGIN;\n" + (FIX / "plex_schema_1_43.sql").read_text() + PLEX_ITEM_TRIGGERS + "\nCOMMIT;")
-    conn.execute("INSERT INTO metadata_items (id, metadata_type, title) VALUES (1, 4, 'Ep')")
-    conn.execute("INSERT INTO media_items (id, metadata_item_id, duration) VALUES (1, 1, 424000)")
-    conn.execute("INSERT INTO media_parts (id, media_item_id, file) VALUES (1, 1, ?)", (FILE,))
-    conn.executemany(
-        'INSERT INTO media_streams (id, stream_type_id, "index", codec, extra_data, media_part_id, media_item_id) '
-        "VALUES (?, ?, ?, ?, ?, 1, 1)",
-        [(10, 1, 0, "h264", None), (11, 2, 1, "aac", BEFORE), (12, 2, 2, "aac", None)],
-    )
-    conn.commit()
-    conn.close()
-    (folder / "Preferences.xml").write_text(f'<Preferences ProcessedMachineIdentifier="{MACHINE}"/>')
-    # The node's own CONFIG_DIR: where it keeps the undo record.
-    node_config = tmp_path / "node-config"
-    node_config.mkdir()
-    monkeypatch.setenv("CONFIG_DIR", str(node_config))
-    return folder
-
-
-@pytest.fixture
-def node(folder, tmp_path):
-    return node_app(str(folder), mountinfo_path=_mountinfo(tmp_path)).test_client()
-
-
-def _plex(machine: str = MACHINE, version: str = VERSION) -> MagicMock:
-    server = MagicMock()
-    server._connect.return_value.query.return_value = Element(
-        "MediaContainer", machineIdentifier=machine, version=version
-    )
-    return server
-
-
-def _remote(node, server=None) -> tuple[RemoteLoudnessDb, FlaskSession]:
-    session = FlaskSession(node)
-    return RemoteLoudnessDb(server or _plex(), RemotePlexDb(NODE_URL, TOKEN, session=session)), session
-
-
-def _extra(folder: Path, table: str, row_id: int) -> str | None:
-    conn = sqlite3.connect(plex_db.plex_db_path(str(folder)))
-    try:
-        return conn.execute(f"SELECT extra_data FROM {table} WHERE id = ?", (row_id,)).fetchone()[0]  # noqa: S608
-    finally:
-        conn.close()
 
 
 def _local(folder: Path, tmp_path: Path) -> LoudnessPlexDb:

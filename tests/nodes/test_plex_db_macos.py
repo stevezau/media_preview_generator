@@ -239,7 +239,7 @@ class TestALinuxPlexSharedIntoTheMac:
 
     @pytest.fixture
     def folder(self, tmp_path, monkeypatch) -> Path:
-        from tests.markers.test_plex_db_publisher import _make_db
+        from tests.markers.plex_db_fixture import _make_db
 
         monkeypatch.setattr(plex_db, "_PLEX_PREFS_IN_PLIST", True)
         folder = tmp_path / "Plex Media Server"
@@ -247,7 +247,7 @@ class TestALinuxPlexSharedIntoTheMac:
         return folder
 
     def _checks(self, tmp_path, folder):
-        from tests.markers.test_plex_db_publisher import _mountinfo
+        from tests.markers.plex_db_fixture import _mountinfo
 
         database = plex_db.LocalPlexDb(lambda: plex_db.plex_db_path(str(folder)), mountinfo_path=_mountinfo(tmp_path))
         return database.file_checks(deadline=time.monotonic() + 5)

@@ -11,7 +11,7 @@ from media_preview_generator.loudness import plex_db
 from media_preview_generator.markers.publishers.base import PublishError
 from media_preview_generator.markers.publishers.plex_db import encode_extra_data
 
-from .test_plex_db import BEFORE, FIELDS, FILE, db  # noqa: F401 - the fixture
+from .plex_fixture import BEFORE, FIELDS, FILE, db  # noqa: F401 - the fixture
 
 
 def _sql(path, statement, *args):

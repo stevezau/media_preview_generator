@@ -17,7 +17,7 @@ from media_preview_generator.nodes.client import (
 from media_preview_generator.web import notifications as notif
 from tests.bell import silence_bell_sources
 from tests.markers.fakes import wait_for
-from tests.nodes.test_registry import GPU_BAD, GPU_OK, Harness, _info, _record
+from tests.nodes.registry_harness import GPU_BAD, GPU_OK, Harness, _info, _record
 
 
 def _view(state, *, node_id="abc123", name="old-laptop", reason="It went quiet."):

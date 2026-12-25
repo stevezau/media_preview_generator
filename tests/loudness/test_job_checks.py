@@ -13,8 +13,8 @@ from media_preview_generator.markers.publishers.base import Capability, PublishE
 from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.results_versions import registry
 
+from .plex_fixture import FIELDS, db  # noqa: F401 - the fixture
 from .test_job import _item, _loudness_failures, _streams, ctx, health_store, media  # noqa: F401 - fixtures
-from .test_plex_db import FIELDS, db  # noqa: F401 - the fixture
 
 MEASURED = {**FIELDS, "ln:loudness": "-21.75"}
 

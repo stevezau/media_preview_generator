@@ -23,44 +23,13 @@ from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.servers.base import ServerType
 from tests.markers import pipeline_helpers
 from tests.markers.fakes import ready_publisher, server_config
-from tests.markers.pipeline_helpers import DUR, _clients, _ctx, _probe, _registry, _run
+from tests.markers.pipeline_helpers import DUR, START_S, _clients, _ctx, _probe, _registry, _run, settings
 from tests.markers.pipeline_helpers import _rows as _rows_by_server
+
+find = pipeline_helpers.find
 
 media = pipeline_helpers.media
 T = MarkerType
-START_S = 1_290.25
-
-
-def settings(credits_window=None, **sources):
-    enabled = {"chapters": True, "theintrodb": False, "introdb": False, "skipdb": False, "season_audio": False,
-               "credits_text": True, "server_markers": False, **sources}  # fmt: skip
-    block = {"detect": {"intro": False, "credits": True},
-             "sources": [{"id": k, "enabled": v} for k, v in enabled.items()]}  # fmt: skip
-    if credits_window is not None:
-        block["credits_window"] = credits_window
-    return block
-
-
-@pytest.fixture
-def find(monkeypatch):
-    """The detector's decode + rule J, answering START_S with no end; tests change ``find.answer`` (a start, a
-    ``(start, end)`` pair, None or an exception)."""
-    calls: list[dict] = []
-
-    def fake(path, **kwargs):
-        calls.append({"path": path, **kwargs})
-        if isinstance(fake.answer, BaseException):
-            raise fake.answer
-        if isinstance(fake.answer, detector.CreditsTextResult):
-            return fake.answer
-        start, end = fake.answer if isinstance(fake.answer, tuple) else (fake.answer, None)
-        return detector.CreditsTextResult(start, end, (), (), ())
-
-    fake.answer = START_S
-    fake.calls = calls
-    monkeypatch.setattr(detector, "find_credits", fake)
-    monkeypatch.setattr(detector, "get_textdet_pool", MagicMock)
-    return fake
 
 
 def ctx_for(store, media, *, force=False, redo_older=False, clients=None, credits_window=None, **sources):
@@ -112,7 +81,7 @@ class TestWorkerHandOff:
     def test_emby_gets_the_credits_start_and_skips_to_the_end_of_the_file(self, store, media, find, tmp_path):
         # Emby has no credits end, so it gets the start and the row says so.
         from media_preview_generator.markers.publishers.emby import CREDITS_BEFORE_END_NOTE
-        from tests.markers.test_emby_publisher import FakeEmby, _publisher, _write
+        from tests.markers.emby_fake import FakeEmby, _publisher, _write
 
         find.answer = (1_200.0, 1_260.0)
         plex = ready_publisher()

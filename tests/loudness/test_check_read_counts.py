@@ -28,8 +28,8 @@ from media_preview_generator.output import plex_hash
 from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.processing.types import ProcessableItem
 
+from .plex_fixture import FIELDS, FIX, PLEX_ITEM_TRIGGERS
 from .test_job import _cfg
-from .test_plex_db import FIELDS, FIX, PLEX_ITEM_TRIGGERS
 
 FILES = 10
 PLEX_DIR = "/data/kids"

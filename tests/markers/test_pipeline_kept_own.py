@@ -1247,7 +1247,7 @@ class TestRealPlexDatabase:
         from media_preview_generator.markers.probe import Chapter
         from media_preview_generator.markers.publishers import plex_db
         from media_preview_generator.markers.store import MarkerStore
-        from tests.markers.test_plex_db_publisher import (
+        from tests.markers.plex_db_fixture import (
             CREDITS_ROW_EXTRA,
             NATIVE_CREDITS,
             _insert_taggings,

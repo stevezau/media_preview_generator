@@ -5882,7 +5882,7 @@ class TestRealPlexPublisher:
     @pytest.fixture
     def real_plex(self, media, tmp_path, monkeypatch, plex_holds_the_database):
         """A ready Plex over a 1.43 database file holding ``media`` as item 7."""
-        from tests.markers.test_plex_db_publisher import PLEX_VERSION, _make_db
+        from tests.markers.plex_db_fixture import PLEX_VERSION, _make_db
 
         folder = tmp_path / "Plex Media Server"
         db = str(_make_db(folder, parts=((media, None),)))
@@ -5898,7 +5898,7 @@ class TestRealPlexPublisher:
     def test_a_job_writes_without_asking_plex_for_its_own_detection_settings(self, store, media, real_plex):
         # The real factory and PlexMarkerPublisher against a Plex 1.43 database file: Plex's detection settings are
         # for the Edit dialog, and each job's capability check would otherwise ask Plex for them too.
-        from tests.markers.test_plex_db_publisher import _served
+        from tests.markers.plex_db_fixture import _served
 
         reg, server, db = real_plex.registry, real_plex.server, real_plex.db
         with patch.object(pipeline, "probe_media", return_value=_probe(CHAPTERS_BOTH)):
@@ -5913,7 +5913,7 @@ class TestRealPlexPublisher:
         self, store, media, real_plex, left_by
     ):
         # One file, two episode items (each with its own copy of the part); the item id the job carries is the first.
-        from tests.markers.test_plex_db_publisher import _add_item, _exec, _served
+        from tests.markers.plex_db_fixture import _add_item, _exec, _served
 
         reg, db = real_plex.registry, real_plex.db
         _exec(db, "UPDATE metadata_items SET library_section_id=1 WHERE id=7")
@@ -5943,7 +5943,7 @@ class TestRealPlexPublisher:
         self, store, media, real_plex, release
     ):
         from media_preview_generator.markers.publishers.plex_db import encode_extra_data
-        from tests.markers.test_plex_db_publisher import (
+        from tests.markers.plex_db_fixture import (
             INTRO_ROW_EXTRA,
             NATIVE_INTROS,
             _add_item,

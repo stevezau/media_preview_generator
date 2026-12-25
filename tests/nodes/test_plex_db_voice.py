@@ -22,7 +22,7 @@ from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from media_preview_generator.voice import plex_db as voice_db
 from media_preview_generator.voice.guard import RemoteVoiceDb, VoicePlexDb
-from tests.markers.test_plex_db_publisher import _mountinfo
+from tests.markers.plex_db_fixture import _mountinfo
 from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app
 from tests.voice.conftest import FILE, FIXTURES, _build, make_blob, query
 

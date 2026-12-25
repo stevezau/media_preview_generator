@@ -26,7 +26,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from media_preview_generator.markers.models import Marker, MarkerType
+from media_preview_generator.markers.models import Marker
 from media_preview_generator.markers.publishers import plex_db, plex_remote
 from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError, PublishError, Shown
 from media_preview_generator.markers.publishers.plex_db import PlexMarkerPublisher
@@ -37,15 +37,28 @@ from media_preview_generator.nodes.server import app as app_module
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from media_preview_generator.nodes.server import winplatform
 from media_preview_generator.servers.base import ServerConfig, ServerType
-from tests.markers.test_plex_db_publisher import _make_db, _mountinfo, linux_mount_table, windows_only
-from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app
+from tests.markers.plex_db_fixture import _make_db, _mountinfo, linux_mount_table, windows_only
+from tests.nodes import plex_db_harness
+from tests.nodes.plex_db_harness import (
+    AUTH,
+    DUR,
+    INTRO,
+    NODE_URL,
+    TOKEN,
+    FlaskSession,
+    T,
+    _db_file,
+    _publisher_through,
+    _served,
+    _write_body,
+    node_app,
+)
+
+plex_config = plex_db_harness.plex_config
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AGENT_DIR = REPO_ROOT / "nodes" / "plex-db"
 
-T = MarkerType
-DUR = 1_320_000
-INTRO = Marker(T.INTRO, 11_000, 37_000, ("chapters",))
 LOCKED_INTRO = Marker(T.INTRO, 20_000, 44_000, ("user",), locked=True)
 CREDITS = Marker(T.CREDITS, 1_299_000, DUR, ("chapters",))
 
@@ -87,34 +100,9 @@ def plex_holds_the_database(monkeypatch):
 
 
 @pytest.fixture
-def plex_config(tmp_path):
-    """A Plex config folder with a 1.43 database in it, as the agent's container would see it."""
-    folder = tmp_path / "Plex Media Server"
-    _make_db(folder, journal_mode="wal")
-    return folder
-
-
-@pytest.fixture
 def agent(plex_config, tmp_path):
     """The role, pointed at that folder, with everything on a local disk."""
     return node_app(str(plex_config), mountinfo_path=_mountinfo(tmp_path)).test_client()
-
-
-def _db_file(plex_config: Path) -> Path:
-    return Path(plex_db.plex_db_path(str(plex_config)))
-
-
-def _served(plex_config: Path, item: int = 7) -> list[tuple]:
-    """What Plex would serve for the item: its marker rows, in stored times."""
-    conn = sqlite3.connect(_db_file(plex_config))
-    try:
-        return conn.execute(
-            "SELECT t.text, t.time_offset, t.end_time_offset FROM taggings t JOIN tags g ON g.id = t.tag_id "
-            "WHERE t.metadata_item_id=? AND g.tag_type=12 AND g.tag='' ORDER BY t.text, t.time_offset",
-            (item,),
-        ).fetchall()
-    finally:
-        conn.close()
 
 
 def _keep_request_slots(monkeypatch: pytest.MonkeyPatch) -> list:
@@ -442,23 +430,6 @@ class TestItOwnsThePath:
         assert agent.get("/v1/ping", headers=AUTH).get_json()["result"]["db_present"] is False
 
 
-def _write_body(*, rating_key: int, wanted: list[Marker], prior=(), keep_plex=False, kept_types=()) -> dict:
-    from media_preview_generator.markers.publishers.plex_db import Part, WriteRequest
-
-    request = WriteRequest(
-        rating_key=rating_key,
-        parts=[Part(1, 1, "/data/tv/S01E01.mkv", None, None)],
-        wanted=list(wanted),
-        prior=list(prior),
-        duration_ms=DUR,
-        own_prior=[],
-        calling_part_ids=(1,),
-        kept_types=frozenset(kept_types),
-        keep_plex=keep_plex,
-    )
-    return {"deadline_s": 5.0, "write": plex_remote.write_request_to_json(request)}
-
-
 class TestItRefusesWhatTheInProcessWriterRefuses:
     """The same guards, because it is the same code — never a second implementation."""
 
@@ -511,41 +482,6 @@ class TestItRefusesWhatTheInProcessWriterRefuses:
     def test_an_item_this_plex_doesnt_have_is_an_item_not_found(self, agent):
         response = agent.post("/v1/item/read", json={"rating_key": 999}, headers=AUTH)
         assert response.status_code == 200 and response.get_json()["result"]["item"]["exists"] is False
-
-
-def _publisher_through(session, *, keep_plex=False, identity=None, item_record=None) -> PlexMarkerPublisher:
-    """The app's Plex publisher with no access to the database at all — only the agent."""
-    config = ServerConfig(
-        id="plex-1",
-        type=ServerType.PLEX,
-        name="Plex",
-        enabled=True,
-        url="http://plex:32400",
-        auth={},
-        # Deliberately a folder that doesn't exist here: this app cannot see Plex's database.
-        output={"plex_config_folder": "/nowhere/plex"},
-        path_mappings=[],
-        server_identity=identity,
-    )
-    settings = ServerMarkersSettings(
-        True,
-        None,
-        "2026-09-13T00:00:00+00:00",
-        "keep_plex" if keep_plex else "restore",
-        agent_enabled=True,
-        agent_url="http://plex-host.lan:9494",
-        agent_token=TOKEN,
-    )
-    server = MagicMock()
-    server.get_server_status.return_value = {"plex_pass": True, "version": "1.43.4"}
-    server.get_marker_detection_prefs.return_value = {"intro": "never", "credits": "never"}
-    return PlexMarkerPublisher(
-        server,
-        config,
-        settings,
-        db=RemotePlexDb(settings.agent_url, settings.agent_token, session=session),
-        item_record=item_record,
-    )
 
 
 class TestTheAppWritesPlexThroughTheAgent:
@@ -1168,7 +1104,7 @@ class TestADatabaseTheNodeDoesntFindIsSaidToBeOnTheNode:
     @staticmethod
     def _loudness_setup_health(db: RemotePlexDb):
         from media_preview_generator.loudness.guard import RemoteLoudnessDb
-        from tests.nodes.test_plex_db_loudness import _plex
+        from tests.nodes.plex_db_harness import _plex
 
         return RemoteLoudnessDb(_plex(), db, server_name="Plex").capability(deadline=time.monotonic() + 5)
 

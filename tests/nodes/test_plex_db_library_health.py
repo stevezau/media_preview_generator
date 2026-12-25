@@ -32,10 +32,10 @@ from media_preview_generator.markers.publishers.plex_chapters import CHAPTER_CAP
 from media_preview_generator.markers.publishers.plex_db import LocalPlexDb, plex_db_path
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
-from tests.library_health.plex_fixture import SD_FLAG, build_plex_db, write_bif
-from tests.library_health.test_plex import (
+from tests.library_health.plex_fixture import (
     _FULL_LOUDNESS,
     _THUMB,
+    SD_FLAG,
     _cell,
     _cfg,
     _episode,
@@ -43,8 +43,10 @@ from tests.library_health.test_plex import (
     _movie,
     _photo_item,
     _with_chapters,
+    build_plex_db,
+    write_bif,
 )
-from tests.markers.test_plex_db_publisher import _mountinfo, linux_mount_table
+from tests.markers.plex_db_fixture import _mountinfo, linux_mount_table
 from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app
 
 ITEMS = [

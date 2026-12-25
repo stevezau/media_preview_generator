@@ -13,8 +13,8 @@ import pytest
 from media_preview_generator.loudness import analyze, job, measured, plex_db
 from media_preview_generator.results_versions import registry
 
+from .plex_fixture import FIELDS, FILE, db  # noqa: F401 - the fixture
 from .test_job import _streams, ctx, media  # noqa: F401 - fixtures
-from .test_plex_db import FIELDS, FILE, db  # noqa: F401 - the fixture
 from .test_results_versions import _fingerprint_of_row, _plex_analysed_item
 from .test_silent import _needed
 from .test_undecodable import (  # noqa: F401 - fixtures

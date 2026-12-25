@@ -39,7 +39,7 @@ from tests.dispatcher_helpers import (
     queued_items,
     run_dispatch,
 )
-from tests.nodes.test_registry import Harness
+from tests.nodes.registry_harness import Harness
 
 
 @pytest.fixture(autouse=True)

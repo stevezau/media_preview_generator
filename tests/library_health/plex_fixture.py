@@ -8,7 +8,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from media_preview_generator.loudness.analyze import ANALYSIS_VERSION, ln_fields
+from media_preview_generator.loudness.plex_db import VERSION_FIELD
+from media_preview_generator.markers.publishers.plex_db import encode_extra_data
 from media_preview_generator.output.plex_bundle import PlexBundleAdapter
+from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
 _SCHEMA = """
 CREATE TABLE library_sections (id INTEGER PRIMARY KEY, section_type INTEGER);
@@ -130,3 +134,72 @@ class FakeLocalDb:
             yield conn
         finally:
             conn.close()
+
+
+_REPORT = {
+    "input_i": "-23.00",
+    "input_tp": "-5.00",
+    "input_lra": "7.00",
+    "input_thresh": "-33.00",
+    "target_offset": "0.00",
+}
+
+
+_FULL_LOUDNESS = encode_extra_data({**ln_fields(_REPORT), VERSION_FIELD: ANALYSIS_VERSION})
+
+
+_MARKERS_ON = {"enabled": True, "library_ids": None, "plex": {"db_write_confirmed_at": "2026-01-01"}}
+
+
+def _cfg(tmp_path, libraries, **kwargs) -> ServerConfig:
+    return ServerConfig(
+        id="s1",
+        type=ServerType.PLEX,
+        name="Plex",
+        enabled=True,
+        url="http://x",
+        auth={},
+        libraries=libraries,
+        output={"plex_config_folder": str(tmp_path / "plex")},
+        markers=_MARKERS_ON,
+        loudness={"enabled": True, "library_ids": None},
+        **kwargs,
+    )
+
+
+def _lib(lib_id="1", name="Movies", kind="movie") -> Library:
+    return Library(id=lib_id, name=name, remote_paths=(), enabled=True, kind=kind)
+
+
+def _movie(title, file, bundle_hash=None, extra=None, audio=(), tags=(), section=1, parts=None):
+    part = {"file": file, "hash": bundle_hash, "extra_data": extra, "audio": list(audio)}
+    return {"section": section, "type": 1, "title": title, "parts": parts or [part], "tags": list(tags)}
+
+
+def _episode(title, file, section=2, tags=(), bundle_hash=None):
+    return {
+        "section": section,
+        "type": 4,
+        "title": title,
+        "show": "Show",
+        "season_index": 1,
+        "index": 3,
+        "parts": [{"file": file, "hash": bundle_hash, "extra_data": None, "audio": []}],
+        "tags": list(tags),
+    }
+
+
+def _cell(result, library_id, feature):
+    return next(lib for lib in result.libraries if lib.library_id == library_id).cells[feature]
+
+
+_THUMB = "/library/media/1/chapterImages/1?mpgChapter=abc"
+
+
+def _with_chapters(item, chapters, duration=600_000):
+    return {**item, "chapters": chapters, "duration": duration}
+
+
+def _photo_item(item_type, title, file, section=9):
+    part = {"file": file, "hash": None, "extra_data": None, "audio": [None]}
+    return {"section": section, "type": item_type, "title": title, "parts": [part]}

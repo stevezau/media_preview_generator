@@ -15,7 +15,7 @@ from media_preview_generator.loudness.undo import restored
 from media_preview_generator.markers.publishers.base import PublishError
 from media_preview_generator.markers.publishers.plex_db import decode_extra_data, encode_extra_data
 
-from .test_plex_db import BEFORE, FIELDS, PLEX_ANALYSED, db  # noqa: F401 - the fixture
+from .plex_fixture import BEFORE, FIELDS, PLEX_ANALYSED, db  # noqa: F401 - the fixture
 
 
 def _extra(path, stream_id):

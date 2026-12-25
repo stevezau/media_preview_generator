@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.markers import pipeline
+from media_preview_generator.markers.credits import detector
 from media_preview_generator.markers.decide import FileLimits
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.pipeline import PipelineContext, check_item, process_item
@@ -183,3 +184,38 @@ def _rows(out):
 EPISODE_IDS = {"kind": "episode", "tmdb": None, "imdb": "tt7654321", "tvdb": "999", "season": 1, "episode": 3}
 MOVIE_IDS = {"kind": "movie", "tmdb": "9999", "imdb": "tt0114709", "tvdb": None, "season": None, "episode": None}
 UNKNOWN_IDS = {"kind": "unknown", "tmdb": None, "imdb": None, "tvdb": None, "season": None, "episode": None}
+
+
+START_S = 1_290.25
+
+
+def settings(credits_window=None, **sources):
+    enabled = {"chapters": True, "theintrodb": False, "introdb": False, "skipdb": False, "season_audio": False,
+               "credits_text": True, "server_markers": False, **sources}  # fmt: skip
+    block = {"detect": {"intro": False, "credits": True},
+             "sources": [{"id": k, "enabled": v} for k, v in enabled.items()]}  # fmt: skip
+    if credits_window is not None:
+        block["credits_window"] = credits_window
+    return block
+
+
+@pytest.fixture
+def find(monkeypatch):
+    """The detector's decode + rule J, answering START_S with no end; tests change ``find.answer`` (a start, a
+    ``(start, end)`` pair, None or an exception)."""
+    calls: list[dict] = []
+
+    def fake(path, **kwargs):
+        calls.append({"path": path, **kwargs})
+        if isinstance(fake.answer, BaseException):
+            raise fake.answer
+        if isinstance(fake.answer, detector.CreditsTextResult):
+            return fake.answer
+        start, end = fake.answer if isinstance(fake.answer, tuple) else (fake.answer, None)
+        return detector.CreditsTextResult(start, end, (), (), ())
+
+    fake.answer = START_S
+    fake.calls = calls
+    monkeypatch.setattr(detector, "find_credits", fake)
+    monkeypatch.setattr(detector, "get_textdet_pool", MagicMock)
+    return fake
