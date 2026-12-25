@@ -13,7 +13,7 @@ from collections.abc import Callable
 from loguru import logger
 
 from ..markers.freeze import Freeze
-from ..markers.probe import NO_DECODER_HINTS, kill_and_collect
+from ..markers.probe import NO_DECODER_HINTS, kill_and_collect, stuck_processes
 from ..utils import dies_with_caller, niced
 
 MIN_TIMEOUT_S = 600.0
@@ -21,6 +21,8 @@ MAX_TIMEOUT_S = 4 * 3600.0
 _POLL_S = 0.5
 KILL_WAIT_S = 5.0
 REAPER = "voice-reaper"
+# Killed helpers still stuck reading (a stalled mount) before no new one is started, as for ffprobe.
+MAX_STUCK_HELPERS = 2
 _ERROR_TAIL = 300
 # What ffmpeg says when no decoder opens the chosen track. The filter graph binds the track before any audio decodes,
 # so a track with no decoder (AV3A) fails there with the binding error as well as, on some builds, the no-decoder line.
@@ -40,7 +42,7 @@ class VoiceCancelled(VoiceError):
 
 
 class VoiceTimeout(VoiceError):
-    """The helper ran past its time limit."""
+    """The helper ran past its time limit, or wasn't started because earlier ones are still stuck."""
 
 
 def timeout_for(duration_ms: int | None) -> float:
@@ -113,7 +115,7 @@ def run(
 
     Raises:
         VoiceCancelled: The job was cancelled.
-        VoiceTimeout: The helper exceeded ``timeout_s``.
+        VoiceTimeout: The helper exceeded ``timeout_s``, or ``MAX_STUCK_HELPERS`` earlier ones are still stuck.
         VoiceError: The helper couldn't start, ffmpeg failed, the model is unusable, or the output was unreadable.
     """
     name = os.path.basename(path)
@@ -137,6 +139,10 @@ def _run_helper(
     freeze.hold(cancel_check=cancel_check, name=name)
     if cancel_check and cancel_check():
         raise VoiceCancelled(f"Voice activity analysis of {name} cancelled")
+    stuck = stuck_processes(REAPER)
+    if stuck >= MAX_STUCK_HELPERS:
+        # A timeout, so it isn't recorded against the file, and a node relays it as the same error.
+        raise VoiceTimeout(f"Not analyzing {name}: {stuck} earlier helpers are still stuck reading their files")
     run_args, preexec = dies_with_caller(niced(command, nice_level))
     # The result goes to a file, so only stderr needs a reader thread.
     out = tempfile.TemporaryFile()

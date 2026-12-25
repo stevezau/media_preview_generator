@@ -14,7 +14,7 @@ from collections.abc import Callable
 from loguru import logger
 
 from ..markers.freeze import Freeze
-from ..markers.probe import _count_stuck, kill_and_collect
+from ..markers.probe import NO_DECODER_HINTS, _count_stuck, kill_and_collect, stuck_processes
 from ..markers.progress import read_progress
 from ..utils import dies_with_caller, niced
 
@@ -40,6 +40,8 @@ MAX_TIMEOUT_S = 4 * 3600.0
 _POLL_S = 0.5
 KILL_WAIT_S = 5.0
 REAPER = "loudness-reaper"
+# Killed ffmpegs still stuck reading (a stalled mount) before no new one is started, as for ffprobe.
+MAX_STUCK_FFMPEGS = 2
 # Built with the CPU loudness patch; video previews keep the GPU-capable FFmpeg.
 _BUNDLED_FFMPEG = "/opt/ffmpeg-loudness/bin/ffmpeg"
 
@@ -55,8 +57,6 @@ def resolve_ffmpeg(fallback: str) -> str:
     return fallback
 
 
-# ffmpeg's wording when it has no decoder for the audio stream it read (ffmpeg 7+, then older builds).
-_NO_DECODER_HINTS = ("no decoder found for", "not found for input stream")
 # Under -reinit_filter 0, ffmpeg's wording when the decoded audio format changes mid-stream.
 _FORMAT_CHANGED_HINT = "Changing audio frame properties on the fly is not supported"
 _DROPPED_FRAMES = re.compile(r"Total changed input frames dropped : (\d+)")
@@ -91,7 +91,7 @@ class LoudnessCancelled(LoudnessError):
 
 
 class LoudnessTimeout(LoudnessError):
-    """ffmpeg exceeded its unpaused analysis time limit."""
+    """ffmpeg exceeded its unpaused analysis time limit, or wasn't started because earlier ones are still stuck."""
 
 
 def command(ffmpeg: str, path: str, index: int, codec: str = "", *, drop_changed: bool = False) -> list[str]:
@@ -334,7 +334,7 @@ def _run_command(
 
     Raises:
         LoudnessCancelled: The job was cancelled.
-        LoudnessTimeout: ffmpeg exceeded ``timeout_s``.
+        LoudnessTimeout: ffmpeg exceeded ``timeout_s``, or ``MAX_STUCK_FFMPEGS`` earlier ones are still stuck.
         LoudnessNoDecoder: ffmpeg has no decoder for the stream.
         LoudnessFormatChanged: the audio format changed mid-stream, which ``-reinit_filter 0`` refuses.
         LoudnessError: ffmpeg could not start, kept its output open, or exited non-zero (behind ``nice``, a missing
@@ -347,6 +347,10 @@ def _run_command(
     freeze.hold(cancel_check=cancel_check, name=name)
     if cancel_check and cancel_check():
         raise LoudnessCancelled(f"Loudness analysis of {name} cancelled")
+    stuck = stuck_processes(REAPER)
+    if stuck >= MAX_STUCK_FFMPEGS:
+        # A timeout, so it isn't recorded against the file, and a node relays it as the same error.
+        raise LoudnessTimeout(f"Not analyzing {name}: {stuck} earlier ffmpegs are still stuck reading their files")
     # Its own session, so a pause stops ffmpeg's whole group and never the app's. Niced at the saved level (none at
     # 0); it dies with this process.
     run_args, preexec = dies_with_caller(niced(args, nice_level))
@@ -405,7 +409,7 @@ def _run_command(
 
         error = _extract_ffmpeg_error_summary(text.splitlines()) or text.strip()[-200:]
         message = f"ffmpeg exited {proc.returncode} analyzing {name} {description}: {error}"
-        if any(hint in text for hint in _NO_DECODER_HINTS):
+        if any(hint in text for hint in NO_DECODER_HINTS):
             raise LoudnessNoDecoder(message)
         if _FORMAT_CHANGED_HINT in text:
             raise LoudnessFormatChanged(message)
