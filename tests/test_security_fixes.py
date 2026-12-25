@@ -4,86 +4,51 @@ Tests for CodeQL security fixes.
 Validates path sanitization and information exposure prevention.
 """
 
-import json
 from unittest.mock import patch
 
 import pytest
 
 
 class TestPathTraversalPrevention:
-    """Tests for path traversal prevention in validate_paths endpoint."""
+    """Tests for path traversal prevention in the Plex config folder check."""
 
-    def test_validate_paths_unauthenticated_rejects_null_byte(self, flask_app, client):
-        """Without auth (e.g. during setup), path with null byte is still rejected.
+    URL = "/api/settings/validate-plex-config-folder"
 
-        The fixture leaves setup_complete unset, so @setup_or_auth_required
-        lets the unauthenticated POST through. The endpoint must still
-        reject null-byte paths via the validation layer (this is the
-        load-bearing security check). Wrapping the assertion in
-        ``if status_code == 200`` let a regression returning 401 silently
-        pass — collapse to the actual expected 200.
-        """
+    def test_unauthenticated_rejects_null_byte(self, flask_app, client):
+        """``setup_complete`` is unset, so the request needs no sign-in; the null byte is still refused."""
         flask_app.config["WTF_CSRF_ENABLED"] = False  # no token here; CSRF has its own tests: tests/test_csrf.py
-        response = client.post(
-            "/api/setup/validate-paths",
-            headers={"Content-Type": "application/json"},
-            data=json.dumps({"plex_config_folder": "/plex\x00evil"}),
-        )
-        assert response.status_code == 200
-        data = json.loads(response.data)
-        assert data["valid"] is False
-        assert any("Invalid Plex config folder" in e for e in data["errors"]), data["errors"]
+        response = client.post(self.URL, json={"path": "/plex\x00evil"})
 
-    def test_validate_paths_traversal_resolved(self, client, auth_headers, tmp_path, monkeypatch):
+        assert response.status_code == 200
+        data = response.get_json()
+        assert data["exists"] is False
+        assert data["error"].startswith("Invalid path")
+
+    def test_traversal_resolved(self, client, auth_headers, tmp_path, monkeypatch):
         """Paths with .. components are resolved via realpath."""
         plex_dir = tmp_path / "plex"
-        plex_dir.mkdir()
-        media_dir = plex_dir / "Media"
-        media_dir.mkdir()
-        localhost_dir = media_dir / "localhost"
-        localhost_dir.mkdir()
+        (plex_dir / "Media" / "localhost").mkdir(parents=True)
+        monkeypatch.setattr("media_preview_generator.web.routes.api_settings.PLEX_DATA_ROOT", str(tmp_path))
 
-        # Set PLEX_DATA_ROOT to tmp_path so the path is allowed
-        monkeypatch.setattr(
-            "media_preview_generator.web.routes.api_settings.PLEX_DATA_ROOT",
-            str(tmp_path),
-        )
+        response = client.post(self.URL, headers=auth_headers, json={"path": str(plex_dir) + "/../plex"})
 
-        # Path with traversal components should be resolved
-        traversal_path = str(plex_dir) + "/../plex"
+        data = response.get_json()
+        assert data["valid_plex_structure"] is True
+        assert data["error"] is None
 
-        response = client.post(
-            "/api/setup/validate-paths",
-            headers={**auth_headers, "Content-Type": "application/json"},
-            data=json.dumps({"plex_config_folder": traversal_path}),
-        )
-        assert response.status_code == 200
-        data = json.loads(response.data)
-        # Should resolve to the real path without errors about traversal
-        assert data["valid"] is True, data["errors"]
-        assert data["errors"] == []
-
-    def test_validate_paths_outside_root_rejected(self, client, auth_headers, tmp_path, monkeypatch):
+    def test_outside_root_rejected(self, client, auth_headers, tmp_path, monkeypatch):
         """Paths outside the configured PLEX_DATA_ROOT are rejected."""
         allowed_root = tmp_path / "allowed"
         allowed_root.mkdir()
         outside = tmp_path / "outside"
         outside.mkdir()
+        monkeypatch.setattr("media_preview_generator.web.routes.api_settings.PLEX_DATA_ROOT", str(allowed_root))
 
-        monkeypatch.setattr(
-            "media_preview_generator.web.routes.api_settings.PLEX_DATA_ROOT",
-            str(allowed_root),
-        )
+        response = client.post(self.URL, headers=auth_headers, json={"path": str(outside)})
 
-        response = client.post(
-            "/api/setup/validate-paths",
-            headers={**auth_headers, "Content-Type": "application/json"},
-            data=json.dumps({"plex_config_folder": str(outside)}),
-        )
-        assert response.status_code == 200
-        data = json.loads(response.data)
-        assert data["valid"] is False
-        assert any("must be inside" in e for e in data["errors"])
+        data = response.get_json()
+        assert data["valid_plex_structure"] is False
+        assert str(allowed_root) in data["error"]
 
 
 class TestInformationExposurePrevention:

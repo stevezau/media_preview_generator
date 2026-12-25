@@ -1,12 +1,10 @@
 """Backend-real E2E: a Sonarr webhook becomes a job.
 
-The real endpoint queues the file in a debounce batch; the batch fires, by its timer or by ``fire-now``, and the job
+The real endpoint queues the file in a debounce batch; the batch fires, by its timer or by **Start now**, and the job
 it makes is read back through ``/api/jobs``.
 """
 
 from __future__ import annotations
-
-from urllib.parse import quote
 
 import pytest
 
@@ -65,10 +63,9 @@ class TestWebhookCreatesJob:
         assert pending[0]["file_count"] == 1, pending
         assert pending[0]["source"] == "sonarr", pending
 
-        fired = api("POST", app_url, f"/api/webhooks/pending/{quote(pending[0]['key'], safe='')}/fire-now")
-        assert fired.status_code in (200, 202), fired.text
-
         job_id = _job_id_for(app_url, webhook_path, timeout=15)
+        fired = api("POST", app_url, f"/api/jobs/{job_id}/fire-webhook-now")
+        assert fired.status_code == 202, fired.text
 
         # The file isn't on disk, so the job ends or arms a retry on the same row, which goes back to pending: waiting
         # for an end status alone can miss it.

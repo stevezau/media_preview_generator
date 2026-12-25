@@ -1,7 +1,6 @@
 """Tests for the per-server feature endpoints.
 
 * Vendor extraction toggle (POST /api/servers/{id}/vendor-extraction)
-* Vendor extraction status (GET /api/servers/{id}/vendor-extraction/status)
 * Server health check (GET /api/servers/{id}/health-check)
 * Server health check apply (POST /api/servers/{id}/health-check/apply)
 * Scheduled trickplay task toggle (POST /api/servers/{id}/scheduled-trickplay)
@@ -330,57 +329,6 @@ class TestScheduledTrickplayToggle:
         assert response.status_code == 404
 
 
-class TestVendorExtractionStatus:
-    """Per-library count of "extracting/stopped/skipped" so the Edit Server
-    modal can render a single state-appropriate CTA (commit 2c925db).
-    """
-
-    def test_status_returns_counts(self, client, auth_headers):
-        _seed_jellyfin_server()
-        from media_preview_generator.servers.jellyfin import JellyfinServer
-
-        with patch.object(
-            JellyfinServer,
-            "get_vendor_extraction_status",
-            return_value={
-                "extracting_count": 1,
-                "stopped_count": 1,
-                "skipped_count": 0,
-                "total": 2,
-            },
-        ):
-            response = client.get(
-                "/api/servers/jelly-1/vendor-extraction/status",
-                headers=auth_headers,
-            )
-
-        assert response.status_code == 200
-        body = response.get_json()
-        assert body["extracting_count"] == 1
-        assert body["stopped_count"] == 1
-        assert body["total"] == 2
-        # Vendor identifier must appear so the UI knows which CTA copy to render.
-        assert body["vendor"] == "jellyfin"
-
-    def test_status_probe_failure_returns_502(self, client, auth_headers):
-        _seed_jellyfin_server()
-        from media_preview_generator.servers.jellyfin import JellyfinServer
-
-        with patch.object(
-            JellyfinServer,
-            "get_vendor_extraction_status",
-            side_effect=RuntimeError("Jellyfin unreachable"),
-        ):
-            response = client.get(
-                "/api/servers/jelly-1/vendor-extraction/status",
-                headers=auth_headers,
-            )
-
-        # 502 (bad gateway) — backend probe failed, not our fault.
-        assert response.status_code == 502
-        assert "unreachable" in response.get_json().get("error", "").lower()
-
-
 class TestServerHealthCheck:
     """Per-server settings audit. Returns per-library issues that the user
     can one-click apply via /apply.
@@ -467,19 +415,17 @@ class TestUnreadableServerSettings:
     """A server whose settings can't be read answers 502, never "all good" or zero libraries (the request fails at
     the HTTP boundary, so the client's own handling is part of what's tested)."""
 
-    @pytest.mark.parametrize("route", ["health-check", "vendor-extraction/status"])
-    def test_jellyfin_answers_502(self, client, auth_headers, route):
+    def test_jellyfin_answers_502(self, client, auth_headers):
         from media_preview_generator.servers.jellyfin import JellyfinServer
 
         _seed_jellyfin_server()
         with patch.object(JellyfinServer, "_request", side_effect=requests.ConnectionError("refused")):
-            response = client.get(f"/api/servers/jelly-1/{route}", headers=auth_headers)
+            response = client.get("/api/servers/jelly-1/health-check", headers=auth_headers)
 
         assert response.status_code == 502, response.get_json()
         assert "Couldn't read library settings" in response.get_json()["error"]
 
-    @pytest.mark.parametrize("route", ["health-check", "vendor-extraction/status"])
-    def test_plex_answers_502(self, client, auth_headers, route):
+    def test_plex_answers_502(self, client, auth_headers):
         from media_preview_generator.servers.plex import PlexServer
 
         _seed_plex_server()
@@ -491,7 +437,7 @@ class TestUnreadableServerSettings:
             patch("media_preview_generator.servers.plex.requests.get", side_effect=refused),
             patch("time.sleep"),
         ):
-            response = client.get(f"/api/servers/plex-1/{route}", headers=auth_headers)
+            response = client.get("/api/servers/plex-1/health-check", headers=auth_headers)
 
         assert response.status_code == 502, response.get_json()
         assert "refused" in response.get_json()["error"]

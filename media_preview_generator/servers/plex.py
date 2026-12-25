@@ -1541,74 +1541,10 @@ class PlexServer(MediaServer):
 
         return sq, filter_and_rank(sq, candidates, limit=limit * 2)
 
-    def search_items(self, query: str, limit: int = 50) -> list[MediaItem]:
-        """Search Plex for playable files (the Preview Inspector): a show is expanded into its episodes.
-
-        When the query carries ``S##E##`` a show is drilled straight to that episode. An empty query gives an empty
-        list; a hit that can't be read is skipped.
-
-        Raises:
-            Exception: Plex couldn't be reached, or refused.
-        """
-        from ..plex_client import build_episode_title, retry_plex_call
-
-        sq, ranked = self._ranked_hits(query, limit)
-        items: list[MediaItem] = []
-
-        def _project_to_media_item(plex_obj: Any, kind: str) -> MediaItem | None:
-            """A MediaItem for ``plex_obj``; None for one with no file of its own, or that can't be read."""
-            try:
-                locations = _hit_locations(plex_obj)
-                if not locations:
-                    return None
-                title = build_episode_title(plex_obj) if kind == "episode" else (getattr(plex_obj, "title", "") or "")
-                return MediaItem(
-                    id=_plex_item_id(plex_obj),
-                    title=title,
-                    remote_path=locations[0],
-                    library_id=str(getattr(plex_obj, "librarySectionID", "") or ""),
-                )
-            except Exception as exc:
-                logger.debug("Skipping Plex search hit due to projection error: {}", exc)
-                return None
-
-        for kind, hit in ranked:
-            if len(items) >= limit:
-                break
-            if kind != "show":
-                playable = [(hit, kind)]
-            else:
-                try:
-                    if sq.has_episode:
-                        episodes = [retry_plex_call(hit.episode, season=sq.season, episode=sq.episode)]
-                    else:
-                        episodes = retry_plex_call(hit.episodes) or []
-                    playable = [(episode, "episode") for episode in episodes]
-                except Exception as exc:
-                    logger.debug("Plex episode lookup on a show hit for {!r} failed: {}", sq.raw, exc)
-                    continue
-            for plex_obj, obj_kind in playable:
-                if len(items) >= limit:
-                    break
-                projected = _project_to_media_item(plex_obj, obj_kind)
-                if projected is not None:
-                    items.append(projected)
-
-        if not items:
-            logger.info(
-                "[{}] Search returned no results for {!r} (parsed title={!r}, S{}E{})",
-                self.name,
-                sq.raw,
-                sq.title,
-                sq.season,
-                sq.episode,
-            )
-        return items
-
     def search_suggestions(self, query: str, limit: int = 20) -> list[MediaSuggestion]:
         """Container-level hits for the Manual Generation picker.
 
-        Unlike :meth:`search_items`, shows stay whole: a show hit becomes one suggestion carrying its folder
+        Shows stay whole: a show hit becomes one suggestion carrying its folder
         ``locations`` (Plex spreads a show across disks, so every one is kept). Movies and episode hits become leaf
         suggestions. When the query carries ``S##E##`` a show is drilled straight to that one episode. A hit that
         can't be read is skipped.

@@ -247,18 +247,6 @@ class TestEarlyRefresh:
 
 
 class TestStartFailure:
-    def test_a_batch_whose_job_cannot_start_is_failed_and_fire_now_says_so(self, client, follow_ups, started):
-        started.side_effect = RuntimeError("can't start new thread")
-        client.post("/api/webhooks/sonarr", json=_sonarr(), headers=AUTH)
-
-        resp = client.post("/api/webhooks/pending/sonarr/fire-now", headers=AUTH)
-
-        assert resp.status_code == 500
-        (job,) = _jobs()
-        assert job.status == JobStatus.FAILED
-        assert "can't start new thread" in job.error
-        assert _history("error")[0]["job_id"] == job.id
-
     def test_start_now_on_the_job_row_says_the_job_could_not_be_started(self, client, follow_ups, started):
         started.side_effect = RuntimeError("can't start new thread")
         client.post("/api/webhooks/sonarr", json=_sonarr(), headers=AUTH)
@@ -268,6 +256,10 @@ class TestStartFailure:
 
         assert resp.status_code == 500
         assert resp.get_json()["error"] == "Couldn't start the job. Its log on the Dashboard says why."
+        (job,) = _jobs()
+        assert job.status == JobStatus.FAILED
+        assert "can't start new thread" in job.error
+        assert _history("error")[0]["job_id"] == job.id
         assert not any("started by you" in line for line in get_job_manager().get_logs(job.id))
 
     def test_start_now_on_the_job_row_says_so_in_the_job_log(self, client, follow_ups, started):

@@ -1,9 +1,9 @@
 """Container-level ``search_suggestions`` for the Manual Generation picker.
 
-Distinct from ``search_items`` (which the Preview Inspector uses and which
-expands every show into its episodes), ``search_suggestions`` keeps shows
-whole: a show hit carries its folder(s) so the dispatcher can expand the
-folder into episodes, while movies and standalone episodes stay leaf hits.
+It keeps shows whole: a show hit carries its folder(s) so the dispatcher can
+expand the folder into episodes, while movies and standalone episodes stay leaf
+hits. The servers' own search matches substrings without ranking ("the boys"
+also brings back "Wonder Boys"), so hits are ranked here.
 
 Matrix coverage per .claude/rules/testing.md:
   * vendor: Plex (own hub search), Emby + Jellyfin (shared _embyish path)
@@ -67,6 +67,19 @@ class TestPlexSearchSuggestions:
         assert s.library_id == "3"
         # The defining contract: a show is kept whole, not expanded.
         show.episodes.assert_not_called()
+
+    def test_an_episode_query_drops_movies_that_share_a_word(self):
+        movie = MagicMock()
+        movie.type = "movie"
+        movie.title = "Wonder Boys"
+        movie.locations = ["/disk/Movies/Wonder Boys.mkv"]
+        fake_plex = MagicMock()
+        fake_plex.search.return_value = [movie]
+
+        with patch.object(PlexServer, "connect", return_value=fake_plex):
+            results = _plex().search_suggestions("the boys s02e03", limit=10)
+
+        assert results == []
 
     def test_movie_query_returns_movie_file(self):
         server = _plex()
@@ -282,9 +295,8 @@ class TestEmbyishSearchSuggestions:
 
         assert [r.remote_paths for r in results] == [(expected,)]
 
-    @pytest.mark.parametrize("search", ["search_items", "search_suggestions"])
     @pytest.mark.parametrize("failing", [("NameStartsWith", "searchTerm"), ("NameStartsWith",), ("searchTerm",)])
-    def test_a_failed_request_with_nothing_found_raises(self, server_factory, search, failing):
+    def test_a_failed_request_with_nothing_found_raises(self, server_factory, failing):
         """ "No matches" would be a guess: the request that failed may have held them."""
 
         def request(_method, _path, params, **_kwargs):
@@ -296,21 +308,44 @@ class TestEmbyishSearchSuggestions:
 
         server = server_factory()
         with patch.object(type(server), "_request", side_effect=request), pytest.raises(requests.ConnectionError):
-            getattr(server, search)("ben 10", limit=10)
+            server.search_suggestions("ben 10", limit=10)
 
-    def test_a_show_whose_episodes_cannot_be_read_raises_when_nothing_else_matched(self, server_factory):
-        show = {"Id": "s1", "Type": "Series", "Name": "Ben 10", "Path": "/data/TV/Ben 10"}
+    def test_the_exact_title_comes_first_and_titles_sharing_one_word_are_dropped(self, server_factory):
+        rows = [
+            {"Id": "reunion", "Type": "Movie", "Name": "Wonder Boys Reunion", "Path": "/m/Wonder Boys Reunion.mkv"},
+            {"Id": "wonder-boys", "Type": "Movie", "Name": "Wonder Boys", "Path": "/m/Wonder Boys.mkv"},
+            {"Id": "boys-state", "Type": "Movie", "Name": "Boys State", "Path": "/m/Boys State.mkv"},
+        ]
+        server = server_factory()
+        with patch.object(type(server), "query_items", return_value=rows):
+            results = server.search_suggestions("wonder boys", limit=10)
 
-        def request(_method, path, params, **_kwargs):
-            if path.startswith("/Shows/"):
-                raise requests.ConnectionError("refused")
-            response = MagicMock()
-            response.json.return_value = {"Items": [show] if "NameStartsWith" in params else []}
-            return response
+        assert [r.title for r in results] == ["Wonder Boys", "Wonder Boys Reunion"]
+
+    def test_an_episode_query_drops_the_same_episode_number_of_another_season(self, server_factory):
+        episode = {"Type": "Episode", "Name": "Ep", "SeriesName": "Ben 10", "IndexNumber": 2}
+        rows = [
+            {**episode, "Id": "s1", "ParentIndexNumber": 1, "Path": "/tv/Ben 10/S01E02.mkv"},
+            {**episode, "Id": "s3", "ParentIndexNumber": 3, "Path": "/tv/Ben 10/S03E02.mkv"},
+        ]
+        server = server_factory()
+        with patch.object(type(server), "query_items", return_value=rows):
+            results = server.search_suggestions("ben 10 s03e02", limit=10)
+
+        assert [r.remote_paths for r in results] == [("/tv/Ben 10/S03E02.mkv",)]
+
+    def test_a_show_only_the_term_search_finds_is_listed(self, server_factory):
+        """Jellyfin's ``NameStartsWith`` misses titles that start with "The"."""
+        show = {"Id": "s1", "Type": "Series", "Name": "The Boys", "Path": "/data/TV/The Boys"}
+
+        def router(params):
+            return [show] if params.get("searchTerm") == "the boys" else []
 
         server = server_factory()
-        with patch.object(type(server), "_request", side_effect=request), pytest.raises(requests.ConnectionError):
-            server.search_items("ben 10", limit=10)
+        with patch.object(type(server), "query_items", side_effect=router):
+            results = server.search_suggestions("the boys", limit=10)
+
+        assert [(r.kind, r.remote_paths) for r in results] == [("show", ("/data/TV/The Boys",))]
 
     def test_empty_query_returns_empty(self, server_factory):
         server = server_factory()
@@ -318,3 +353,25 @@ class TestEmbyishSearchSuggestions:
             results = server.search_suggestions("", limit=10)
         assert results == []
         qi.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("server_factory", "auth", "expected_user_id"),
+    [
+        pytest.param(_jelly, {"method": "password", "access_token": "tok", "user_id": "u1"}, "u1", id="jellyfin-user"),
+        pytest.param(_jelly, {"method": "api_key", "api_key": "k"}, None, id="jellyfin-api-key"),
+        pytest.param(_emby, {"method": "api_key", "api_key": "k", "user_id": "u2"}, "u2", id="emby-user"),
+        pytest.param(_emby, {"method": "api_key", "api_key": "k"}, None, id="emby-api-key"),
+    ],
+)
+def test_the_search_is_scoped_to_the_signed_in_user_when_there_is_one(server_factory, auth, expected_user_id):
+    """Jellyfin lists nothing outside the public catalogue without ``UserId``, and reads an empty one as present."""
+    server = server_factory(auth=auth)
+    with patch.object(type(server), "query_items", return_value=[]) as query_items:
+        server.search_suggestions("show", limit=10)
+
+    sent = [c.args[0] for c in query_items.call_args_list]
+    assert sent
+    for params in sent:
+        assert params.get("UserId") == expected_user_id
+        assert ("UserId" in params) is (expected_user_id is not None)

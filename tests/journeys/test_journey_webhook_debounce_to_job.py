@@ -10,7 +10,7 @@ Everything in between (HTTP route → ``authenticate_webhook`` →
 runs unmocked.
 
 Cases: one POST makes one job; repeated POSTs for the same path still make one (``_check_and_record_dedup``);
-a disabled webhook makes none; the fire-now routes answer 404 when no batch is waiting. Delays, batch merging and
+a disabled webhook makes none; the fire-now route answers 404 when no batch is waiting. Delays, batch merging and
 fire-now itself are covered with a controlled clock in test_journey_webhook_delay.py.
 """
 
@@ -236,13 +236,7 @@ class TestDisabledWebhookQueuesNothing:
 
 
 class TestFireNowWithoutABatch:
-    """The dashboard refreshes its row on 404: by batch key, by job id, and for a job whose batch already fired."""
-
-    def test_fire_now_unknown_key_returns_404(self, app_debounced):
-        client = app_debounced.test_client()
-        with app_debounced.app_context():
-            r = client.post("/api/webhooks/pending/no-such-key/fire-now", headers=_auth_headers())
-        assert r.status_code == 404, r.get_data(as_text=True)
+    """The dashboard refreshes its row on 404: an unknown job id, and a job whose batch already fired."""
 
     def test_unknown_job_id_returns_404(self, app_debounced):
         client = app_debounced.test_client()

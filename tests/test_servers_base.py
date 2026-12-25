@@ -45,9 +45,6 @@ class _FakeServer(MediaServer):
     def list_items(self, library_id: str) -> Iterator[MediaItem]:
         yield MediaItem(id="42", library_id=library_id, title="Foo", remote_path="/m/foo.mkv")
 
-    def search_items(self, query: str, limit: int = 50) -> list[MediaItem]:
-        return []
-
     def search_suggestions(self, query: str, limit: int = 20) -> list[MediaSuggestion]:
         return []
 

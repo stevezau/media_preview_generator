@@ -1166,7 +1166,6 @@ Whether setup is complete. No token needed.
 | POST | `/api/setup/state` | Save wizard progress. Body `{"step": 2, "data": {...}}`. |
 | POST | `/api/setup/complete` | Mark setup complete. Returns `{"success": true, "redirect": "/"}`. |
 | POST | `/api/setup/skip` | Skip the wizard. Saves `setup_complete=true` with minimal state. |
-| POST | `/api/setup/validate-paths` | Check the wizard's path fields in bulk. |
 
 #### POST /api/setup/preview-file-path
 
@@ -1713,8 +1712,6 @@ Per-server details are in [Multi-server](multi-server.md).
 | DELETE | `/api/servers/{id}` | Remove a server. |
 | POST | `/api/servers/test-connection` | Test a candidate config without saving. |
 | POST | `/api/servers/{id}/refresh-libraries` | Fetch the server's library list again. |
-| GET | `/api/servers/owners?path=...` | Which servers own a path. |
-| GET | `/api/servers/{id}/output-status?path=...&item_id=...` | Whether publisher output files exist for a path on this server. Plex works out its bundle destination from the readable local source file, so it needs neither `item_id` nor a live connection. Emby also derives its path locally. Jellyfin off-media output needs `item_id`. |
 | POST | `/api/servers/auth/emby/password` | Exchange a user name and password for an Emby token. |
 | POST | `/api/servers/auth/jellyfin/password` | Exchange a user name and password for a Jellyfin token. |
 | POST | `/api/servers/auth/jellyfin/quick-connect/initiate` | Begin Quick Connect. |
@@ -1733,8 +1730,6 @@ Per-server details are in [Multi-server](multi-server.md).
 | POST | `/api/servers/{id}/plex-voice-library-activity` | Plex only. The **Turn off in this app's libraries** fix on the same row. Body `{"library_ids": ["1"]}`, each one of this app's voice activity libraries. Same checks and statuses as `plex-voice-activity`; `400` also for ids outside this app's libraries. |
 | POST | `/api/servers/{id}/plex-loudness-library-analysis` | Plex only. Setup Health's **Turn off in this app's libraries** fix, offered when Plex has libraries this app doesn't measure. Body `{library_ids: [...]}`, each one of this app's selected loudness libraries. Same requirements and status codes as the row above, plus `400` when `library_ids` is empty or names a library outside the selection. Music and other libraries keep Plex's own analysis. |
 | POST | `/api/servers/{id}/previews-readiness/dismiss` and `/undismiss` | Hide or show again one recommended Setup Health check. Body `{"check_id": "..."}`. Stored in the server's `health_dismissals`. |
-| GET | `/api/bif/servers/{id}/search?q=<query>` | One server's preview search. Returns up to 15 results, each `{title, type, year, media_file, preview_path, preview_kind, preview_exists}`. `preview_kind` is `bif` (Plex, Emby) or `trickplay` (Jellyfin). Limited to 10 per minute. The Inspector searches every server through `GET /api/media/search`. |
-| GET | `/api/bif/trickplay/info?server_id=...&path=...` | Sheet metadata for a Jellyfin trickplay folder. `path` is the folder of sheets, the `preview_path` a server search returns: `<video name>.trickplay/<width> - <columns>x<rows>` next to the video, or the item's folder in Jellyfin's config folder. |
 | GET | `/api/bif/trickplay/frame?server_id=...&sheets_dir=...&index=N&tile_width=10&tile_height=10` | One thumbnail JPEG sliced from a trickplay tile sheet. |
 
 Sign-in flows for scripts. Emby: `POST /api/servers/auth/emby/password` with `{"url","username","password"}` returns `{"access_token","user_id","server_id"}`. Put those into the `auth` block of `POST /api/servers` with `method` `password`, or skip the call and use `{"method": "api_key", "api_key": "..."}`. Jellyfin password works the same way at `/api/servers/auth/jellyfin/password`. Jellyfin Quick Connect (an admin must turn it on): `initiate` with `{"url"}` returns `{"code","secret"}`. Show the code to the user. `poll` with `{"url","secret"}` returns `{"authenticated": false}` until approved, then `true`. `exchange` with `{"url","secret"}` returns `{"access_token","user_id",...}`. Save with `auth.method` `quick_connect`.
@@ -2254,7 +2249,6 @@ What an upgrade can redo ([After an upgrade, will files be redone?](faq.md#after
 | PATCH | `/api/servers/{id}/enabled` | Turn a server on or off without deleting it. Body `{"enabled": true\|false}`. Returns `{"server_id", "enabled"}`. |
 | POST | `/api/servers/{id}/vendor-extraction` | Turn the server's own preview generation during its scans off or on. Body `{"scan_extraction": true\|false}`. |
 | POST | `/api/servers/{id}/scheduled-trickplay` | Jellyfin only. Turn the scheduled trickplay task off or on. Body `{"enabled": true\|false}`. |
-| GET | `/api/servers/{id}/vendor-extraction/status` | Current aggregate state, for example "stopped on 3/5 libraries". Answers 502 `{error}` when the libraries can't be read. |
 | POST | `/api/servers/{id}/trickplay-options` | Jellyfin only. Set the server-wide tile width, tile height and interval to the ones this app writes, and add its width to the resolution widths. No library setting changes. Returns `{ok, error, before, after}`. |
 | POST | `/api/servers/{id}/trickplay-fix-all` | Jellyfin only. Apply all recommended trickplay settings. No body. It doesn't install the plugin (`/install-plugin` does). Returns `{ok, steps, error}`. |
 
@@ -2262,7 +2256,6 @@ What an upgrade can redo ([After an upgrade, will files be redone?](faq.md#after
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/bif/search?q=` | Search Plex for media and report which items have a BIF. At least 2 characters. Limited to 10 per minute. |
 | GET | `/api/bif/info?path=` | Header data of a `.bif` file (frame count, interval). |
 | GET | `/api/bif/frame?path=&index=` | One JPEG frame (zero-based `index`) from a `.bif` file. |
 
@@ -2274,7 +2267,6 @@ What an upgrade can redo ([After an upgrade, will files be redone?](faq.md#after
 |---|---|---|
 | POST | `/api/webhooks/sportarr` | Sonarr-compatible feed for [Sportarr](https://github.com/Sportarr/Sportarr). Falls back to a flat `filePath`. |
 | GET | `/api/webhooks/pending` | Pending webhook waits: batch or job key, countdown and queued paths. |
-| POST | `/api/webhooks/pending/{debounce_key}/fire-now` | Skip the initial timer and dispatch the pending webhook job now. |
 
 ### System & diagnostics
 
@@ -2315,7 +2307,6 @@ These endpoints are also limited on every call, per client address:
 | `POST /api/inspector/show` | 60 per minute |
 | `POST /api/inspector/delete-preview` | 30 per minute |
 | `GET /api/media/search` | 20 per minute |
-| `GET /api/bif/search`, `GET /api/bif/servers/{id}/search` | 10 per minute |
 
 Dashboard polling endpoints have no limit. A request over the limit gets `429`.
 

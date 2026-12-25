@@ -329,7 +329,6 @@ class TestSecretsAreMasked:
             ("emby", "post", "test-connection", "test_connection"),
             ("emby", "get", "health-check", "check_settings_health"),
             ("emby", "get", "previews-readiness", "previews_readiness"),
-            ("emby", "get", "vendor-extraction/status", "get_vendor_extraction_status"),
             ("jellyfin", "post", "install-plugin", "install_plugin"),
             ("jellyfin", "post", "uninstall-plugin", "uninstall_plugin"),
             ("jellyfin", "post", "trickplay-fix-all", "trickplay_fix_all"),
@@ -394,59 +393,3 @@ class TestPlexOnlyRoutes:
 
         assert response.status_code == 400
         assert response.get_json()["error"] == f"This server isn't Plex. {message}"
-
-
-class TestJellyfinOutputStatus:
-    ITEM = "0123456789abcdef0123456789abcdef"
-    DASHED = "01234567-89ab-cdef-0123-456789abcdef"
-
-    def _ask(self, client, auth_headers, output: dict, **query) -> dict:
-        _seed(_entry("jellyfin", output={"width": 320, **output}))
-        response = client.get("/api/servers/s1/output-status", headers=auth_headers, query_string=query)
-        assert response.status_code == 200, response.get_json()
-        return response.get_json()
-
-    @pytest.mark.parametrize("present", [True, False])
-    def test_beside_the_video_the_first_sheet_answers(self, client, auth_headers, tmp_path, present):
-        sheet = tmp_path / "Film.trickplay" / "320 - 10x10" / "0.jpg"
-        if present:
-            sheet.parent.mkdir(parents=True)
-            sheet.write_bytes(b"\xff\xd8\xff")
-
-        status = self._ask(client, auth_headers, {}, path=str(tmp_path / "Film.mkv"))
-
-        assert status["paths"] == [str(sheet)]
-        assert status["exists"] is present
-        assert status["missing_paths"] == ([] if present else [str(sheet)])
-
-    def test_off_media_without_an_item_id_asks_for_one(self, client, auth_headers, tmp_path):
-        output = {"save_with_media": False, "jellyfin_config_folder": str(tmp_path)}
-
-        status = self._ask(client, auth_headers, output, path="/m/Film.mkv")
-
-        assert status["needs_item_id"] is True
-
-    @pytest.mark.parametrize("item_id", [ITEM, DASHED])
-    def test_off_media_with_an_item_id_gives_its_folder(self, client, auth_headers, tmp_path, item_id):
-        output = {"save_with_media": False, "jellyfin_config_folder": str(tmp_path)}
-
-        status = self._ask(client, auth_headers, output, path="/m/Film.mkv", item_id=item_id)
-
-        assert status["paths"] == [str(tmp_path / "data/trickplay/01" / self.DASHED / "320 - 10x10" / "0.jpg")]
-
-    def test_off_media_is_under_the_trickplay_folder_the_server_reports(
-        self, client, auth_headers, tmp_path, monkeypatch
-    ):
-        live = MagicMock(offmedia_trickplay_root="moved/trickplay")
-        monkeypatch.setattr(ServerRegistry, "build_server", staticmethod(lambda _cfg: live))
-        output = {"save_with_media": False, "jellyfin_config_folder": str(tmp_path)}
-
-        status = self._ask(client, auth_headers, output, path="/m/Film.mkv", item_id=self.ITEM)
-
-        assert status["paths"] == [str(tmp_path / "moved/trickplay/01" / self.DASHED / "320 - 10x10" / "0.jpg")]
-
-    def test_off_media_without_a_config_folder_does_not_ask_for_an_id(self, client, auth_headers):
-        status = self._ask(client, auth_headers, {"save_with_media": False}, path="/m/Film.mkv", item_id=self.ITEM)
-
-        assert status["needs_item_id"] is False
-        assert "jellyfin_config_folder" in status["message"]

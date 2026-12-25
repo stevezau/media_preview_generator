@@ -27,7 +27,6 @@ from ._paths import clean_absolute_path
 # One wording per failure, reused by every route that can hit it.
 SERVER_NOT_FOUND = "Server not found. Check the Servers page."
 SERVER_CLIENT_FAILED = "Couldn't connect to the server. Check its URL and credentials in Edit server, Connection tab."
-PLEX_NOT_CONFIGURED = "Plex isn't set up yet. Add its URL and token on the Servers page."
 PATH_OUTSIDE_MEDIA_ROOT = "That path is outside the media folder."
 PATH_NOT_IN_LIBRARY = "That path isn't a file in any server library."
 

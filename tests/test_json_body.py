@@ -30,7 +30,6 @@ BODY_REQUIRED = [
     ("POST", "/api/settings/backups/restore"),
     ("POST", "/api/setup/state"),
     ("POST", "/api/setup/set-token"),
-    ("POST", "/api/setup/validate-paths"),
 ]
 BODY_OPTIONAL = [
     ("POST", "/api/settings/plex_webhook/register"),
