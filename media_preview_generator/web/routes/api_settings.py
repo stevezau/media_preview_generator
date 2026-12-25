@@ -68,69 +68,6 @@ def _loopback_in_docker_warning(url: str) -> str | None:
     return None
 
 
-def _reconcile_live_gpu_workers(settings) -> None:
-    """Sync the live WorkerPool with the current gpu_config.
-
-    After gpu_config is persisted, rebuild the selected-GPU list and
-    reconcile the running pool so that disabled GPUs are removed and
-    newly enabled GPUs are added without requiring a restart.
-    """
-    try:
-        from ._helpers import _ensure_gpu_cache
-        from .api_jobs import _get_shared_worker_pool
-        from .job_runner import _build_selected_gpus
-
-        pool = _get_shared_worker_pool()
-        if pool is None:
-            return
-        # Detect GPUs (slow the first time) before taking the lock, and use that list under it: detection never
-        # runs while the lock is held. Then read gpu_config and resize under the lock, the same way the CPU count
-        # is handled, so a concurrent save can't be undone by this one's stale config.
-        detected_gpus = _ensure_gpu_cache()
-        with settings.locked():
-            pool.reconcile_gpu_workers(_build_selected_gpus(settings, detected=detected_gpus))
-    except Exception:
-        logger.warning(
-            "Could not reconcile the live worker pool with the new GPU settings. "
-            "The settings were saved, but you may need to restart the app for the GPU changes to fully "
-            "take effect. Currently-running jobs are unaffected. "
-            "See the traceback below for the underlying cause.",
-            exc_info=True,
-        )
-
-
-def _reconcile_live_cpu_workers(settings) -> int:
-    """Sync the live WorkerPool's CPU workers with the current cpu_threads.
-
-    After cpu_threads is persisted, resize the running pool so the new
-    count applies without a restart. Busy workers finish their current
-    task before they retire.
-
-    Returns:
-        How many busy CPU workers are still due to retire; 0 when there is no pool yet or the resize failed.
-    """
-    try:
-        from .api_jobs import _get_shared_worker_pool
-
-        pool = _get_shared_worker_pool()
-        if pool is None:
-            return 0
-        # Read the saved count and resize under the settings lock, which every save takes: no save can land between
-        # the read and the resize, so the last hook to run leaves the pool at the last saved count. Only the pool's
-        # own lock is taken inside it; nothing holding that lock reads settings.
-        with settings.locked():
-            return pool.reconcile_cpu_workers(settings.cpu_threads)["retiring"]
-    except Exception:
-        logger.warning(
-            "Could not resize the live worker pool to the new CPU worker count. "
-            "The setting was saved, but you may need to restart the app for it to take effect. "
-            "Currently-running jobs are unaffected. "
-            "See the traceback below for the underlying cause.",
-            exc_info=True,
-        )
-        return 0
-
-
 def _resize_text_detection_cpu_helpers() -> None:
     """Resize credit text detection's CPU helpers (one per CPU worker) to the saved CPU worker count.
 
@@ -147,20 +84,6 @@ def _resize_text_detection_cpu_helpers() -> None:
             "See the traceback below for the underlying cause.",
             exc_info=True,
         )
-
-
-def _auto_pause_if_needed(settings) -> None:
-    """Pause processing when all worker counts drop to zero."""
-    if settings.processing_paused:
-        return
-    settings.pause_for_no_workers()
-    logger.info("Processing auto-paused: no workers configured")
-    try:
-        from ..jobs import get_job_manager
-
-        get_job_manager().emit_processing_paused_changed(True)
-    except Exception:
-        logger.debug("Could not emit pause event", exc_info=True)
 
 
 _PER_SERVER_FIELDS = frozenset(
@@ -312,32 +235,6 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
 
     media_servers[plex_index] = plex_entry
     return new_updates, media_servers
-
-
-def _auto_resume_if_needed(settings) -> None:
-    """Undo the zero-workers auto-pause once workers are available again.
-
-    Any other pause (Pause all, quiet hours) is the user's and a settings save leaves it in place.
-    """
-    if not settings.processing_auto_paused:
-        return
-    from ..scheduler import is_now_in_any_quiet_window
-
-    if is_now_in_any_quiet_window(settings.get("quiet_hours")):
-        # Quiet hours take the pause over; the window's end resumes processing.
-        settings.processing_paused = True
-        logger.info("Workers available again, but the Pause schedule is active: processing stays paused until it ends")
-        return
-    settings.processing_paused = False
-    logger.info("Processing auto-resumed: workers available")
-    try:
-        from ..jobs import get_job_manager
-        from .job_runner import resume_running_and_drain_pending
-
-        get_job_manager().emit_processing_paused_changed(False)
-        resume_running_and_drain_pending()
-    except Exception:
-        logger.debug("Could not emit resume event", exc_info=True)
 
 
 # ============================================================================
@@ -791,14 +688,12 @@ def _apply_post_save_hooks(settings, updates: dict, incoming_field_keys: set[str
 
     Hooks (in apply order):
 
-    1. **Worker reconciliation** — if ``gpu_config`` or ``cpu_threads``
-       changed, scale the live worker pool to match. A ``cpu_threads`` save
-       reports how many busy CPU workers will stop after their current file,
-       and resizes credit text detection's CPU helpers (one per CPU worker).
-    2. **Worker-count gate** — if total processing threads dropped to zero,
-       auto-pause; if they rose above zero while that auto-pause holds,
-       auto-resume. Any other pause is left alone. Reports the warning for
-       the response.
+    1. **Worker reconciliation** — if the worker groups or ``gpu_config``
+       changed (a ``cpu_threads`` or ``gpu_threads`` save changes the groups),
+       scale the live worker pool to match. A ``cpu_threads`` save reports how
+       many busy CPU workers will stop after their current file.
+    2. **No workers** — warn when none are enabled. Jobs then wait; the pause
+       state is left alone.
     3. **Library cache bust** — if any Plex connection field changed (URL,
        token, verify_ssl), invalidate the cached library list. Uses
        ``incoming_field_keys`` rather than ``updates`` so the hook still
@@ -816,18 +711,18 @@ def _apply_post_save_hooks(settings, updates: dict, incoming_field_keys: set[str
 
     Returns:
         Extra fields for the JSON response: ``warning`` when no workers are
-        configured, ``cpu_workers_retiring`` when ``cpu_threads`` was saved,
+        configured or the live pool couldn't be refreshed, ``cpu_workers_retiring`` when ``cpu_threads`` was saved,
         and ``plex_webhooks_reregistered`` (server names) after a secret rotation.
     """
     response_fields: dict = {}
-    grouped = isinstance(settings.get("worker_groups"), list)
-    if grouped and {"worker_groups", "gpu_config"} & updates.keys():
+    warnings: list[str] = []
+    if {"worker_groups", "gpu_config"} & updates.keys():
         from .api_worker_groups import reconcile_group_settings
 
         error = reconcile_group_settings(settings)
         if error:
-            response_fields["warning"] = error
-    if grouped and "cpu_threads" in incoming_field_keys:
+            warnings.append(error)
+    if "cpu_threads" in incoming_field_keys:
         from .api_jobs import _get_shared_worker_pool
         from .api_worker_groups import live_member_rows
 
@@ -835,25 +730,10 @@ def _apply_post_save_hooks(settings, updates: dict, incoming_field_keys: set[str
         response_fields["cpu_workers_retiring"] = sum(
             row.get("finishing", 0) for row in live_member_rows(pool).values() if row.get("resource") == "cpu"
         )
-    if not grouped and "gpu_config" in updates:
-        _reconcile_live_gpu_workers(settings)
-    if not grouped and "cpu_threads" in updates:
-        response_fields["cpu_workers_retiring"] = _reconcile_live_cpu_workers(settings)
-        _resize_text_detection_cpu_helpers()
 
-    ok, thread_warning = validate_processing_thread_totals(settings.get_all())
-    if grouped and not ok:
-        thread_warning = "No workers are enabled. Jobs will wait until you enable a worker group."
-    if not ok and not grouped:
-        logger.warning(
-            "Worker count check: {}. "
-            "Processing has been auto-paused so no new jobs run until you increase a worker count. "
-            "Open Settings → Workers and set GPU and/or CPU workers > 0, then save.",
-            thread_warning,
-        )
-        _auto_pause_if_needed(settings)
-    elif not grouped and settings.processing_paused:
-        _auto_resume_if_needed(settings)
+    ok, _ = validate_processing_thread_totals(settings.get_all())
+    if not ok:
+        warnings.append("No workers are enabled. Jobs will wait until you enable a worker group.")
 
     # Invalidate the Plex library cache when connection details change so
     # the next libraries request fetches fresh data. Use the pre-routing
@@ -901,8 +781,8 @@ def _apply_post_save_hooks(settings, updates: dict, incoming_field_keys: set[str
                 settings.update({"media_servers": updated_servers})
                 logger.debug("Propagated thumbnail_interval={} to all server output configs", new_interval)
 
-    if thread_warning:
-        response_fields["warning"] = thread_warning
+    if warnings:
+        response_fields["warning"] = " ".join(warnings)
     return response_fields
 
 
@@ -916,8 +796,6 @@ def _translate_legacy_worker_updates(settings, updates: dict) -> dict:
     from ...job_kinds import CPU_ONLY_KINDS, JOB_KINDS
     from ...worker_groups import validate_worker_groups
 
-    if not isinstance(settings.get("worker_groups"), list):
-        return updates
     updates = dict(updates)
     groups = settings.worker_groups
     changed = False
@@ -1938,8 +1816,6 @@ def _settings_replaced(settings: Any) -> str | None:
     get_registry().settings_replaced()
     # A server's cached check names only its Plex database node: the restored file can give that node another address.
     clear_capability_cache()
-    if not isinstance(settings.get("worker_groups"), list):
-        return None
     from .api_worker_groups import reconcile_group_settings
 
     return reconcile_group_settings(settings)
