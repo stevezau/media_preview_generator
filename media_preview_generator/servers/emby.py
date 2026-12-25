@@ -652,12 +652,14 @@ class EmbyServer(EmbyishHealthClient):
             },
         }
         state = self._vendor_extraction_state(libraries)
+        # The page hides "info" rows, so a read that failed has to be more than that.
+        severity = "info" if state["ok"] else "recommended"
         return {
             "id": "vendor_extraction",
             "title": "Emby's own preview generation",
             "docs_anchor": "vendor-extraction",
             "ok": state["ok"],
-            "severity": "info",
+            "severity": severity,
             "checks": [
                 {
                     "id": "vendor_extraction_state",
@@ -670,7 +672,7 @@ class EmbyServer(EmbyishHealthClient):
                         "<p>Turn it off. This app makes the previews, so Emby's copy is duplicate CPU work.</p>"
                     ),
                     **state,
-                    "severity": "info",
+                    "severity": severity,
                     "recommended": "stopped",
                     "actions": actions if state["ok"] else {},
                 }
