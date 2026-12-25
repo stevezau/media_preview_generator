@@ -88,6 +88,7 @@ readonly ffmpeg_dir="$ffmpeg_root/$ffmpeg_version"
 # it has the VideoToolbox Dolby Vision Profile 5 path. This installer replaces the conda FFmpeg, libplacebo and
 # MoltenVK that 5.5.0 and older use for Profile 5, so those apps would lose it.
 readonly min_version="5.6.0"
+readonly min_macos=15
 
 # version_at_least <X.Y.Z> <minimum X.Y.Z>
 version_at_least() {
@@ -119,6 +120,10 @@ require_mac "This installs the macOS worker node. For Linux, use the Docker imag
     "Run this as the macOS user who will run the node, without sudo."
 [[ -n "$HOME" && "$HOME" != "/" ]] || fail "HOME isn't set to your home folder."
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "--version must be the app's version, like X.Y.Z."
+# opencv-python-headless in uv.lock has no build for older macOS, so pip would compile it from source and fail late.
+macos="$(sw_vers -productVersion)"
+(( ${macos%%.*} >= min_macos )) \
+    || fail "The macOS worker node needs macOS $min_macos or later (this Mac has $macos)."
 version_at_least "$version" "$min_version" \
     || fail "This installer supports app version $min_version and later. For an older app, update the app first."
 require_port "$port"

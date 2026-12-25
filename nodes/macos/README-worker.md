@@ -6,7 +6,7 @@ runs anywhere. It keeps the Mac awake while it runs.
 
 ## What you need
 
-- A Mac with Apple silicon, signed in as the user who will run the node.
+- A Mac with Apple silicon and macOS 15 or later, signed in as the user who will run the node.
 - The app's version, `X.Y.Z`: the node must run the same version as the app. The installer supports 5.6.0 and later.
 - Your media mounted on this Mac (Finder or SMB). The installer mounts nothing.
 - After the first install, macOS asks at the Mac's screen to let python reach network volumes. It asks again only
