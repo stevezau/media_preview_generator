@@ -239,7 +239,8 @@ class TestIntroCreditsSettings:
         assert _is_one_line(note)
         # The cost detail moved behind the info icon's dialog, not away.
         assert _template_text(authed_page, "infoCreditTextTpl") == (
-            "Uses the GPU when that is faster, otherwise the CPU. Slower on 4K without a GPU."
+            "A GPU worker uses its GPU when a check shows it reads the same text as the CPU. "
+            "Otherwise the CPU reads it. Slower on 4K without a GPU."
         )
         expect(row.locator(".info-icon")).to_have_attribute("data-explain-template", "infoCreditTextTpl")
         tooltip = _tooltip(row.locator(".info-icon"))

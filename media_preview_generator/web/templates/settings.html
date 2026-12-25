@@ -940,7 +940,7 @@
     <p>Finds intros by matching the theme tune across a season's episodes, even for shows no database has. Uses the CPU.</p>
 </template>
 <template id="infoCreditTextTpl">
-    <p>Uses the GPU when that is faster, otherwise the CPU. Slower on 4K without a GPU.</p>
+    <p>A GPU worker uses its GPU when a check shows it reads the same text as the CPU. Otherwise the CPU reads it. Slower on 4K without a GPU.</p>
 </template>
 <template id="infoRequeueMaxAgeTpl">
     <p>Time the app was stopped doesn't count. A job that isn't restarted is marked failed, and you can run it again from the Dashboard.</p>
