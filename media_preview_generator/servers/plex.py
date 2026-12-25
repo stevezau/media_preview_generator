@@ -18,7 +18,11 @@ import urllib3
 from loguru import logger
 
 from ..config import resolve_frame_interval
+from ..config.paths import expand_path_mapping_candidates
+from ..markers.external_ids import ORDER_UNKNOWN
 from ..scan_filters import metadata_id, metadata_integer, parse_added_at
+from ..search import SearchQuery
+from ..search.rank import filter_and_rank
 from ..utils import redact_secrets
 from ._flag_targets import flag_refusal
 from ._readiness import has_no_critical_failure
@@ -48,7 +52,6 @@ if TYPE_CHECKING:
     import xml.etree.ElementTree as ET
 
     from ..config import Config
-    from ..search import SearchQuery
 
 # Each library's own "Intro markers" / "Credits markers" setting (Edit library → Advanced). Plex detects in a library
 # only when this is on AND the server-wide ``Generate…MarkerBehavior`` pref isn't ``never``. While it is off, Plex also
@@ -617,7 +620,7 @@ class PlexServer(MediaServer):
         value = 1 if scan_extraction else 0
         for section in sections:
             # The setting is video-only, and the API accepts library_ids=None, so refuse music and photo libraries
-            # here (#237).
+            # here.
             section_type = str(getattr(section, "type", "") or "")
             if section_type not in MOVIE_TV_SECTION_TYPES:
                 continue
@@ -652,7 +655,7 @@ class PlexServer(MediaServer):
         libraries: list[dict[str, Any]] = []
         for section in sections:
             # ``section.type``, not ``METADATA_TYPE``, which is "episode" for a TV library. Music and photo libraries
-            # have no preview setting (#237).
+            # have no preview setting.
             if str(getattr(section, "type", "") or "") not in MOVIE_TV_SECTION_TYPES:
                 continue
             section_key = str(getattr(section, "key", "") or "")
@@ -1442,7 +1445,7 @@ class PlexServer(MediaServer):
                 locations = _extract_item_locations(m)
                 if not locations:
                     continue
-                # One MediaItem per version (#268). A Plex item can have
+                # One MediaItem per version. A Plex item can have
                 # several versions (1080p + 4K), each a distinct file in
                 # ``locations``. Emitting one item per file gives every
                 # version its own BIF; the shared ``bundle_metadata`` holds
@@ -1486,8 +1489,6 @@ class PlexServer(MediaServer):
             Exception: Plex couldn't be reached, or refused.
         """
         from ..plex_client import _build_episode_title
-        from ..search import SearchQuery
-        from ..search.rank import filter_and_rank
 
         sq = SearchQuery.parse(query)
         if sq.is_empty:
@@ -1693,7 +1694,6 @@ class PlexServer(MediaServer):
             ItemLookupError: Nothing was found, and Plex couldn't be asked about at least one library.
             ServerNoAnswerError: The same, when Plex gave no HTTP answer; no further library was asked.
         """
-        from ..config.paths import expand_path_mapping_candidates
         from ..plex_client import retry_plex_call
 
         if not server_view_path:
@@ -1871,7 +1871,6 @@ class PlexServer(MediaServer):
 
         The reader gives None when this file can't be told apart among the item's parts.
         """
-        from ..config.paths import expand_path_mapping_candidates
 
         exact = {path_key(path) for path in expand_path_mapping_candidates(canonical_path, self.path_mappings)}
         tail = "/".join(canonical_path.replace("\\", "/").rstrip("/").split("/")[-2:])
@@ -1905,7 +1904,6 @@ class PlexServer(MediaServer):
             The bare item id when its part for this file has no preview flag; None when Plex shows the previews or it
             can't be told.
         """
-        from ..config.paths import expand_path_mapping_candidates
 
         bare_id = bare_rating_key(item_id)
         _parts, flags = self._database_read()
@@ -1944,7 +1942,6 @@ class PlexServer(MediaServer):
         Returns:
             The item ids in ascending order; empty when Plex can't be asked or hasn't indexed the file.
         """
-        from ..config.paths import expand_path_mapping_candidates
 
         _parts, flags = self._database_read()
         if flags is not None:
@@ -2157,7 +2154,6 @@ class PlexServer(MediaServer):
             The order; None when the library has no such setting; ``ORDER_UNKNOWN`` when Plex can't be read. Only a
             successful read is kept for this client, so a failed one is asked again.
         """
-        from ..markers.external_ids import ORDER_UNKNOWN
         from ..plex_client import retry_plex_call
 
         with self._show_ordering_lock:
@@ -2236,7 +2232,6 @@ class PlexServer(MediaServer):
                 if scheme == "tvdb" and value:
                     out["episode_tvdb"] = value
             out["episode_order"] = None
-            from ..markers.external_ids import ORDER_UNKNOWN
 
             # A show that can't be read leaves the order unknown, never the default.
             grandparent_key = node.get("grandparentRatingKey")

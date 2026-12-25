@@ -26,7 +26,6 @@ import requests
 import urllib3
 
 from ._mediabrowser_auth import (
-    _AUTH_DEVICE_ID,
     MediaBrowserAuthResult,
     authenticate_with_password,
     mediabrowser_authorization_header,
@@ -57,7 +56,6 @@ def authenticate_jellyfin_with_password(
     password: str,
     verify_ssl: bool = True,
     timeout: int = 30,
-    device_id_override: str | None = None,
 ) -> JellyfinAuthResult:
     """Exchange username+password for a Jellyfin ``AccessToken``."""
     return authenticate_with_password(
@@ -67,7 +65,6 @@ def authenticate_jellyfin_with_password(
         password=password,
         verify_ssl=verify_ssl,
         timeout=timeout,
-        device_id_override=device_id_override,
     )
 
 
@@ -99,7 +96,7 @@ def _quick_connect_request(
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
     headers = {
-        "Authorization": mediabrowser_authorization_header(device_id=_AUTH_DEVICE_ID),
+        "Authorization": mediabrowser_authorization_header(),
         "Accept": "application/json",
     }
     try:

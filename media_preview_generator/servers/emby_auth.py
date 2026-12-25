@@ -22,7 +22,6 @@ def authenticate_emby_with_password(
     password: str,
     verify_ssl: bool = True,
     timeout: int = 30,
-    device_id_override: str | None = None,
 ) -> EmbyAuthResult:
     """Exchange username+password for an Emby ``AccessToken``."""
     return authenticate_with_password(
@@ -32,5 +31,4 @@ def authenticate_emby_with_password(
         password=password,
         verify_ssl=verify_ssl,
         timeout=timeout,
-        device_id_override=device_id_override,
     )

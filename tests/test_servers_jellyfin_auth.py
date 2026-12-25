@@ -38,7 +38,6 @@ class TestPasswordAuth:
                 base_url="http://jellyfin:8096",
                 username="admin",
                 password="hunter2",
-                device_id_override="dev-1",
             )
 
         assert result.ok is True
@@ -46,7 +45,6 @@ class TestPasswordAuth:
         assert result.user_id == "user-jf"
         assert result.server_name == "Family Jellyfin"
         assert post.call_args.kwargs["json"] == {"Username": "admin", "Pw": "hunter2"}
-        assert 'DeviceId="dev-1"' in post.call_args.kwargs["headers"]["Authorization"]
 
     def test_uses_authenticatebyname_endpoint(self):
         with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:

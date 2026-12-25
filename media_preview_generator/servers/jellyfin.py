@@ -6,8 +6,7 @@ with the Jellyfin-only bits:
 
 * :class:`ServerType` enum value.
 * :meth:`trigger_refresh` — prefers Jellyfin's path-based
-  ``/Library/Media/Updated`` (same shape as Emby's; the inherited
-  Emby docstring used to claim Jellyfin lacked this — it doesn't),
+  ``/Library/Media/Updated`` (same shape as Emby's),
   falls back to ``/Items/{id}/Refresh`` and finally the rate-limited
   full ``/Library/Refresh``.
 * :meth:`parse_webhook` — jellyfin-plugin-webhook payload shape
@@ -147,7 +146,7 @@ class JellyfinServer(EmbyishHealthClient):
             modern ``Authorization: MediaBrowser Token="..."`` header
             (required by Jellyfin 10.11+, the only scheme accepted on
             12.0) and the legacy ``X-Emby-Token`` header (Emby + older
-            Jellyfin). See #282.
+            Jellyfin).
     """
 
     vendor_name = "Jellyfin"
