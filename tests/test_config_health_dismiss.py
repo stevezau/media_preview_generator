@@ -44,8 +44,8 @@ def _headers():
 class TestUnraidAdvisory:
     def test_shfs_warns_as_an_unraid_share_not_a_network_share(self, tmp_path):
         with patch(
-            "media_preview_generator.web.config_health._mount_for_path",
-            return_value=("fuse.shfs", {"rw"}),
+            "media_preview_generator.web.config_health.mount_type_and_read_only",
+            return_value=("fuse.shfs", False),
         ):
             health = probe_config_health(str(tmp_path))
 
@@ -56,8 +56,8 @@ class TestUnraidAdvisory:
 
     def test_the_unraid_message_names_the_actual_fix(self, tmp_path):
         with patch(
-            "media_preview_generator.web.config_health._mount_for_path",
-            return_value=("fuse.shfs", {"rw"}),
+            "media_preview_generator.web.config_health.mount_type_and_read_only",
+            return_value=("fuse.shfs", False),
         ):
             health = probe_config_health(str(tmp_path))
         msg = next(w["message"] for w in health["warnings"] if w["kind"] == "unraid_share")
@@ -66,8 +66,8 @@ class TestUnraidAdvisory:
 
     def test_mergerfs_raises_no_advisory_at_all(self, tmp_path):
         with patch(
-            "media_preview_generator.web.config_health._mount_for_path",
-            return_value=("fuse.mergerfs", {"rw"}),
+            "media_preview_generator.web.config_health.mount_type_and_read_only",
+            return_value=("fuse.mergerfs", False),
         ):
             health = probe_config_health(str(tmp_path))
         assert health["warnings"] == []
@@ -94,8 +94,8 @@ class TestFilterDismissedWarnings:
 class TestDismissEndpoint:
     def test_dismissing_a_kind_hides_it_from_the_banner(self, client):
         with patch(
-            "media_preview_generator.web.config_health._mount_for_path",
-            return_value=("fuse.shfs", {"rw"}),
+            "media_preview_generator.web.config_health.mount_type_and_read_only",
+            return_value=("fuse.shfs", False),
         ):
             before = client.get("/api/system/config-health", headers=_headers()).get_json()
             assert any(w["kind"] == "unraid_share" for w in before["config"]["warnings"])

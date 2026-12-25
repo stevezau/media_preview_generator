@@ -20,6 +20,8 @@ import uuid
 
 from loguru import logger
 
+from ..markers.fs import is_network_filesystem, mount_type_and_read_only
+
 # Warn when free space on the config filesystem drops below this. SQLite
 # needs headroom for the WAL + rollback journal; under a few MB, writes
 # start failing with "database or disk is full" — a different error with
@@ -29,56 +31,11 @@ _LOW_SPACE_THRESHOLD_BYTES = 50 * 1024 * 1024  # 50 MB
 # One filesystem block, so a full disk has to allocate (and refuses): creating an empty file succeeds there.
 _PROBE_BYTES = 4096
 
-# Filesystem types where SQLite's POSIX file-locking / WAL is unreliable.
-# Pointing /config at an NFS/SMB share is a common NAS setup that produces
-# intermittent "database is locked" errors — we warn, never block, because
-# it often works well enough that a hard failure would be wrong.
-_NETWORK_FS_TYPES = {
-    "nfs",
-    "nfs4",
-    "cifs",
-    "smbfs",
-    "smb3",
-    "ncpfs",
-    "9p",
-    # Kernel-side network/cluster filesystems — no ``fuse.`` prefix.
-    "ceph",
-    "lustre",
-    "beegfs",
-    "afs",
-}
-
-# Network- and cloud-backed FUSE drivers, matched on the ``<name>`` in
-# ``fuse.<name>``. The locking risk is the same as NFS/SMB, so they get the
-# same warning. Kept as an allowlist rather than "any FUSE is remote": that
-# assumption is what produced the false alarm on Unraid and mergerfs.
-_NETWORK_FUSE_TYPES = {
-    "sshfs",
-    "rclone",
-    "glusterfs",
-    "s3fs",
-    "davfs",
-    "davfs2",
-    "ftpfs",
-    "curlftpfs",
-    "smbnetfs",
-    "juicefs",
-    "gcsfuse",
-    "blobfuse",
-    "moosefs",
-    "mfs",
-    "seaweedfs",
-    "ossfs",
-    "ceph",
-    "ceph-fuse",
-}
-
-# Unraid's user-share layer. This is a FUSE union over LOCAL disks — calling it
-# a network share is simply wrong, and it's what most Unraid users see. But
-# running the app's SQLite databases on /mnt/user is still discouraged on
-# Unraid (the standard advice is /mnt/cache/appdata or a specific disk), so it
-# earns its own advisory with wording that names the actual fix.
-_UNRAID_SHARE_FUSE_TYPE = "shfs"
+# Unraid's user-share layer. This is a FUSE union over LOCAL disks, but running
+# the app's SQLite databases on /mnt/user is still discouraged on Unraid (the
+# standard advice is /mnt/cache/appdata or a specific disk), so it earns its own
+# advisory with wording that names the actual fix.
+_UNRAID_SHARE_FS_TYPE = "fuse.shfs"
 
 # Advisories the user may permanently dismiss. These are opinions about the
 # setup, not failures — the app works. Note the absence of the writability
@@ -90,27 +47,18 @@ DISMISSIBLE_WARNING_KINDS = frozenset({"network_fs", "unraid_share", "low_space"
 DISMISSED_WARNINGS_SETTING = "dismissed_config_warnings"
 
 
-def _classify_fs(fstype: str) -> str | None:
+def _classify_fs(fstype: str | None) -> str | None:
     """Classify a filesystem for the SQLite-reliability advisory.
 
-    Returns ``"network"`` (POSIX locking genuinely unreliable),
-    ``"unraid_share"`` (local, but running a DB there is discouraged), or
-    ``None`` for anything we shouldn't nag about.
-
-    Local union FUSE — ``fuse.mergerfs`` and, deliberately, any FUSE driver we
-    don't recognise — classifies as ``None``. Defaulting an unknown FUSE mount
-    to "network share" is what produced the false alarm this function exists to
-    prevent: a warning that's wrong on the user's actual setup teaches them to
-    ignore the warnings that aren't.
+    Returns ``"network"`` (POSIX locking unreliable), ``"unraid_share"`` (local,
+    but running a DB there is discouraged), or ``None`` for anything we
+    shouldn't nag about, any unlisted FUSE driver included: a warning that's
+    wrong on the user's setup teaches them to ignore the ones that aren't.
     """
-    if fstype in _NETWORK_FS_TYPES:
+    if is_network_filesystem(fstype):
         return "network"
-    if fstype.startswith("fuse"):
-        driver = fstype.partition(".")[2]
-        if driver in _NETWORK_FUSE_TYPES:
-            return "network"
-        if driver == _UNRAID_SHARE_FUSE_TYPE:
-            return "unraid_share"
+    if fstype == _UNRAID_SHARE_FS_TYPE:
+        return "unraid_share"
     return None
 
 
@@ -125,51 +73,6 @@ def filter_dismissed_warnings(warnings: list[dict], dismissed: object) -> list[d
         return list(warnings)
     dropped = {d for d in dismissed if isinstance(d, str)}
     return [w for w in warnings if w.get("kind") not in dropped]
-
-
-def _proc_mounts() -> list[tuple[str, str, set[str]]]:
-    """Parse ``/proc/mounts`` into ``(mountpoint, fstype, options)`` tuples.
-
-    Returns an empty list on any platform without ``/proc/mounts`` (macOS,
-    Windows) so callers degrade to "no mount info" rather than raising.
-    """
-    entries: list[tuple[str, str, set[str]]] = []
-    try:
-        with open("/proc/mounts", encoding="utf-8") as fh:
-            for line in fh:
-                parts = line.split()
-                if len(parts) < 4:
-                    continue
-                # /proc/mounts octal-escapes spaces in the mountpoint.
-                mountpoint = parts[1].replace("\\040", " ")
-                entries.append((mountpoint, parts[2], set(parts[3].split(","))))
-    except OSError:
-        return []
-    return entries
-
-
-def _mount_for_path(path: str) -> tuple[str, set[str]] | None:
-    """Return ``(fstype, options)`` of the mount that contains ``path``.
-
-    Picks the longest matching mountpoint (most specific) so a bind-mount
-    at ``/config`` wins over the root filesystem mounted at ``/``; of two
-    mounts on one point the later one covers the earlier. Returns ``None``
-    when no mount info is available.
-
-    Only ``path`` is resolved. The kernel's mount points are already real
-    paths, and resolving one stats it, which blocks on a stalled network
-    share anywhere in the table.
-    """
-    real = os.path.realpath(path)
-    best: tuple[int, str, set[str]] | None = None
-    for mountpoint, fstype, options in _proc_mounts():
-        if real == mountpoint or real.startswith(mountpoint.rstrip("/") + "/"):
-            score = len(mountpoint)
-            if best is None or score >= best[0]:
-                best = (score, fstype, options)
-    if best is None:
-        return None
-    return best[1], best[2]
 
 
 def _write_probe(path: str) -> None:
@@ -255,13 +158,12 @@ def probe_config_health(config_dir: str) -> dict:
     except OSError:
         pass
 
-    mount = _mount_for_path(config_dir)
+    # Only this path is resolved: the kernel's mount points are already real paths, and resolving one stats it,
+    # which blocks on a stalled network share anywhere in the table.
+    mount = mount_type_and_read_only(os.path.realpath(config_dir))
     if mount is not None:
-        fstype, options = mount
-        result["fs_type"] = fstype
-        result["fs_advisory"] = _classify_fs(fstype)
-        if "ro" in options:
-            result["read_only_mount"] = True
+        result["fs_type"], result["read_only_mount"] = mount
+        result["fs_advisory"] = _classify_fs(result["fs_type"])
 
     try:
         stv = os.statvfs(config_dir)
@@ -318,8 +220,9 @@ def probe_config_health(config_dir: str) -> dict:
                     "kind": "network_fs",
                     "message": (
                         f"Config folder {config_dir} is on a network filesystem ('{result['fs_type']}'). "
-                        "Use a local disk or volume for it. SQLite's file locking is unreliable over network "
-                        "shares and causes 'database is locked' errors."
+                        "Use a local disk or a Docker volume for it. SQLite's file locking is unreliable over "
+                        "network shares, including folders Docker Desktop shares from the computer, and causes "
+                        "'database is locked' errors."
                     ),
                 }
             )

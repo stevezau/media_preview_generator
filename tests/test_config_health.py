@@ -92,8 +92,8 @@ class TestProbeConfigHealth:
 
     def test_network_fs_warning(self, tmp_path):
         with patch(
-            "media_preview_generator.web.config_health._mount_for_path",
-            return_value=("nfs4", {"rw"}),
+            "media_preview_generator.web.config_health.mount_type_and_read_only",
+            return_value=("nfs4", False),
         ):
             health = probe_config_health(str(tmp_path))
         assert health["fs_type"] == "nfs4"
@@ -103,7 +103,7 @@ class TestProbeConfigHealth:
     def test_readonly_mount_gives_ro_specific_hint(self, tmp_path):
         with (
             _refused_open(),
-            patch("media_preview_generator.web.config_health._mount_for_path", return_value=("ext4", {"ro"})),
+            patch("media_preview_generator.web.config_health.mount_type_and_read_only", return_value=("ext4", True)),
         ):
             health = probe_config_health(str(tmp_path))
         assert health["writable"] is False
