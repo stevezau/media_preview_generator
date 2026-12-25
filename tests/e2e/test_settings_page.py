@@ -57,6 +57,17 @@ class TestSettingsLayout:
         expect(button).to_be_enabled()
         assert called == [True]
 
+    def test_a_failed_gpu_check_is_not_reported_as_no_gpu(self, authed_page: Page, app_url: str) -> None:
+        mock_settings_get(authed_page)
+        mock_worker_groups(authed_page)
+        mock_setup_status(authed_page, complete=True, plex_authenticated=True)
+        authed_page.route("**/api/system/status", lambda r: r.fulfill(status=500, json={"error": "driver crashed"}))
+        authed_page.goto(f"{app_url}/settings")
+
+        gpus = authed_page.locator("#gpuConfigList")
+        expect(gpus).to_contain_text("Couldn't detect GPUs: driver crashed")
+        expect(gpus).not_to_contain_text("No GPU detected")
+
     def test_gpu_tuning_does_not_edit_worker_allocation(self, settings_page: Page) -> None:
         expect(settings_page.locator("#gpuDetecting")).to_be_hidden(timeout=3000)
         expect(settings_page.locator(".gpu-workers, .gpu-enable-toggle")).to_have_count(0)

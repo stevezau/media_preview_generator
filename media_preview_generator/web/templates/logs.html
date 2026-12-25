@@ -179,7 +179,7 @@
     let newWhileAway = 0;   // live messages that arrived while not following
     let regexMode = false;
     let currentLevel = 'INFO';
-    let serverLevel = 'INFO';
+    let serverLevel = null;   // the app's log level; null while the settings can't be read
     let socket = null;
     let oldestTs = '';
     let hasMore = false;
@@ -227,8 +227,8 @@
                 }
             }
         } catch {}
-        applyServerLevel('INFO');
-        return 'INFO';
+        serverLevelBadge.innerHTML = '<i class="bi bi-sliders"></i>App log level: unknown';
+        return null;
     }
 
     // --- Smart level default ---
@@ -247,15 +247,15 @@
     }
 
     async function resolveDefaultLevel() {
-        const serverLevel = await fetchServerLevel();
+        const level = await fetchServerLevel();
         const stored = storageGet(LS_KEY);
-        const storedFor = storageGet(LS_KEY + '_server');
-        if (stored && storedFor === serverLevel && ['DEBUG','INFO','WARNING','ERROR'].includes(stored)) {
-            return stored;
-        }
+        const usable = ['DEBUG','INFO','WARNING','ERROR'].includes(stored);
+        // Without the app's level there is nothing to compare the choice against, so it is kept as it is.
+        if (!level) return usable ? stored : 'INFO';
+        if (usable && storageGet(LS_KEY + '_server') === level) return stored;
         storageRemove(LS_KEY);
         storageRemove(LS_KEY + '_server');
-        return serverLevel;
+        return level;
     }
 
     function setLevelUI(level) {
@@ -493,8 +493,7 @@
             suppressScroll = Date.now() + 300;
             container.scrollTop += container.scrollHeight - scrollBefore;
         }
-        // An answer without lines has nothing further to give, whatever it says about more.
-        if (!data.error) hasMore = data.lines.length > 0 && data.has_more;
+        if (!data.error) hasMore = data.has_more;
 
         loadOlderBtn.style.display = hasMore ? 'block' : 'none';
         oldestNote.hidden = hasMore || !!data.error;
@@ -615,7 +614,7 @@
             const level = btn.dataset.level;
             setLevelUI(level);
             storageSet(LS_KEY, level);
-            storageSet(LS_KEY + '_server', serverLevel);
+            if (serverLevel) storageSet(LS_KEY + '_server', serverLevel);
             if (socket && socket.connected) {
                 socket.emit('set_level', { level: level });
             }
@@ -669,20 +668,7 @@
         const text = visibleLogText();
 
         const wrapped = '```\n' + text + '\n```';
-        try {
-            await navigator.clipboard.writeText(wrapped);
-            markCopied();
-        } catch {
-            const ta = document.createElement('textarea');
-            ta.value = wrapped;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            ta.remove();
-            markCopied();
-        }
+        if (await copyToClipboard(wrapped, 'Logs copied to clipboard.')) markCopied();
     });
 
     // --- Boot ---
