@@ -17,6 +17,8 @@ from playwright.sync_api import Locator, Page, Request, Route, expect
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from werkzeug.serving import make_server
 
+from media_preview_generator.web.job_sources import source_label
+
 from ._mocks import (
     _fulfill_json,
     capture_settings_save,
@@ -232,6 +234,8 @@ def _job(job_id: str, **overrides) -> dict:
             job["progress"].update(value)
         else:
             job[key] = value
+    source = (job["config"] or {}).get("source") or ("schedule" if job["parent_schedule_id"] else "")
+    job.setdefault("source_label", source_label(source))
     return job
 
 

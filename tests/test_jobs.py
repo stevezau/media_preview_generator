@@ -794,6 +794,23 @@ class TestPublishersAttribution:
 
         assert jm.get_job(job.id).to_dict()["waiting_server_types"] == waiting
 
+    @pytest.mark.parametrize(
+        ("config", "schedule_id", "label"),
+        [
+            ({"source": "results_versions"}, "", "Redo older results"),
+            ({}, "sched-1", "Scheduled"),
+            ({"source": "sonarr"}, "sched-1", "Sonarr"),
+            ({"source": "something_new"}, "", ""),
+            ({}, "", ""),
+        ],
+    )
+    def test_a_job_names_what_started_it(self, config_dir, config, schedule_id, label):
+        os.makedirs(config_dir, exist_ok=True)
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="X", config=config, parent_schedule_id=schedule_id)
+
+        assert job.to_dict()["source_label"] == label
+
     def test_set_publishers_replaces_existing_rows(self, config_dir):
         """set_publishers overwrites (replace), not appends. The
         dispatcher rebuilds a per-server aggregate every task and

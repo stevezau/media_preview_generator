@@ -30,6 +30,7 @@ from ..shutdown import is_shutting_down
 from ..sqlite_maintenance import ensure_incremental_autovacuum, reclaim_space
 from ..utils import redact_secrets
 from .job_gate import format_wait_message
+from .job_sources import source_label
 
 # This module's clock, so a test can freeze it without freezing every other thread's.
 _monotonic = time.monotonic
@@ -531,6 +532,10 @@ class Job:
             "server_type": self.server_type,
             "publishers": list(self.publishers or []),
             "waiting_server_types": _waiting_server_types(self.publishers or []),
+            # A schedule's Previews job saves no source (the scheduler reads one as "not a whole-library scan").
+            "source_label": source_label(
+                (self.config or {}).get("source") or ("schedule" if self.parent_schedule_id else "")
+            ),
             "progress": chain_waiting_progress(self) or self.progress.to_dict(),
             "error": self.error,
             "config": self.config,

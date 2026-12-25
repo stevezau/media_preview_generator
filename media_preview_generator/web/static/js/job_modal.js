@@ -99,8 +99,8 @@ function _renderModalHeader(job) {
     if (typeof _jobKindBadgeHtml === 'function') {
         chips.push(_jobKindBadgeHtml(job));
     }
-    if (cfg.source) {
-        const source = _triggerSource(cfg.source);
+    const source = _triggerSource(job);
+    if (source) {
         chips.push('<span class="ov-tag" title="' + escapeHtml(source.title) + '">'
             + '<i class="bi bi-' + source.icon + '" aria-hidden="true"></i>' + escapeHtml(source.label) + '</span>');
     }

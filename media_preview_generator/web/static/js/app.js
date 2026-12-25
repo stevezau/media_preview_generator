@@ -1442,43 +1442,44 @@ function _serverBadge(item) {
         return ` <span class="badge ${cls} ms-1" title="${escapeHtml(tooltip)}">${logo}${escapeHtml(label)}</span>`;
     }
     // Jobs not pinned to a server show what started them instead.
-    const src = String(item?.config?.source || '').trim().toLowerCase();
-    if (!src) return '';
-    const t = _triggerSource(src);
+    const t = _triggerSource(item);
+    if (!t) return '';
     return ` <span class="badge ${t.cls} ms-1" title="${escapeHtml(t.title)}">${escapeHtml(t.label)}</span>`;
 }
 
-// Every ``config.source`` a job can carry (and the retired ones old history rows still have), for the queue's badge
-// and the job dialog's chip. The job search's labels (api_jobs.py) name the same sources.
+// The colour and icon of each ``config.source`` (and of the retired ones old history rows still have). Its name is
+// the job's ``source_label`` (web/job_sources.py).
 const TRIGGER_SOURCES = {
-    radarr:      { cls: 'bg-warning text-dark', icon: 'film', label: 'Radarr' },
-    sonarr:      { cls: 'bg-info text-dark', icon: 'tv', label: 'Sonarr' },
-    sportarr:    { cls: 'bg-info text-dark', icon: 'tv', label: 'Sportarr' },
-    tdarr:       { cls: 'bg-secondary', icon: 'plug', label: 'Tdarr' },
-    plex:        { cls: 'bg-warning text-dark', icon: 'play-circle', label: 'Plex Direct' },
-    emby:        { cls: 'bg-success', icon: 'plug', label: 'Emby webhook' },
-    jellyfin:    { cls: 'bg-info text-dark', icon: 'plug', label: 'Jellyfin webhook' },
-    custom:      { cls: 'bg-secondary', icon: 'plug', label: 'Custom webhook' },
-    scheduled:   { cls: 'bg-secondary', icon: 'calendar-event', label: 'Scheduled' },
-    schedule:    { cls: 'bg-secondary', icon: 'calendar-event', label: 'Scheduled' },
-    recently_added: { cls: 'bg-secondary', icon: 'clock-history', label: 'Recently added' },
-    scheduled_recently_added: { cls: 'bg-secondary', icon: 'calendar-event', label: 'Scheduled scan' },
-    manual:      { cls: 'bg-secondary', icon: 'person', label: 'Manual' },
-    inspector:   { cls: 'bg-secondary', icon: 'search', label: 'Inspector' },
-    inspector_season: { cls: 'bg-secondary', icon: 'search', label: 'Inspector season' },
-    reconcile:   { cls: 'bg-secondary', icon: 'arrow-repeat', label: 'Check servers' },
-    results_versions: { cls: 'bg-secondary', icon: 'arrow-up-circle', label: 'Redo older results' },
-    theintrodb_recheck: { cls: 'bg-secondary', icon: 'arrow-repeat', label: 'TheIntroDB recheck' },
-    version_rerun: { cls: 'bg-secondary', icon: 'arrow-up-circle', label: 'App update' },
-    library_health: { cls: 'bg-secondary', icon: 'heart-pulse', label: 'Library Health', title: 'Started by the Library Health check' },
+    radarr:      { cls: 'bg-warning text-dark', icon: 'film' },
+    sonarr:      { cls: 'bg-info text-dark', icon: 'tv' },
+    sportarr:    { cls: 'bg-info text-dark', icon: 'tv' },
+    tdarr:       { cls: 'bg-secondary', icon: 'plug' },
+    plex:        { cls: 'bg-warning text-dark', icon: 'play-circle' },
+    emby:        { cls: 'bg-success', icon: 'plug' },
+    jellyfin:    { cls: 'bg-info text-dark', icon: 'plug' },
+    custom:      { cls: 'bg-secondary', icon: 'plug' },
+    scheduled:   { cls: 'bg-secondary', icon: 'calendar-event' },
+    schedule:    { cls: 'bg-secondary', icon: 'calendar-event' },
+    recently_added: { cls: 'bg-secondary', icon: 'clock-history' },
+    scheduled_recently_added: { cls: 'bg-secondary', icon: 'calendar-event' },
+    manual:      { cls: 'bg-secondary', icon: 'person' },
+    inspector:   { cls: 'bg-secondary', icon: 'search' },
+    inspector_season: { cls: 'bg-secondary', icon: 'search' },
+    reconcile:   { cls: 'bg-secondary', icon: 'arrow-repeat' },
+    results_versions: { cls: 'bg-secondary', icon: 'arrow-up-circle' },
+    theintrodb_recheck: { cls: 'bg-secondary', icon: 'arrow-repeat' },
+    version_rerun: { cls: 'bg-secondary', icon: 'arrow-up-circle' },
+    library_health: { cls: 'bg-secondary', icon: 'heart-pulse', title: 'Started by the Library Health check' },
 };
 
-// Badge class, icon, label and tooltip for a source. One this page doesn't know is shown as stored.
-function _triggerSource(source) {
-    const key = String(source || '').trim().toLowerCase();
-    const known = TRIGGER_SOURCES[key];
-    if (known) return { title: 'Triggered by ' + known.label, ...known };
-    return { cls: 'bg-secondary', icon: 'globe2', label: key, title: 'Trigger: ' + key };
+// What started a job: badge class, icon, name and tooltip; null when nothing says. A source without a name is shown
+// as stored.
+function _triggerSource(job) {
+    const key = String(job?.config?.source || (job?.parent_schedule_id ? 'schedule' : '')).trim().toLowerCase();
+    if (!key) return null;
+    const label = job.source_label || key;
+    const title = job.source_label ? `Triggered by ${label}` : `Trigger: ${key}`;
+    return { cls: 'bg-secondary', icon: 'globe2', title, ...TRIGGER_SOURCES[key], label };
 }
 
 // Single source of truth for status chip label + color, shared
@@ -1642,10 +1643,10 @@ function _queueMetadataHtml(job, title) {
     if (associated.length === 1) owners = `<span class="queue-additional-owner" title="Associated library server">${primary ? '+ ' : ''}${ownerBadge(associated[0])}</span>`;
     else if (associated.length > 1) owners = `<details class="queue-owner-details"><summary aria-label="Show associated library servers">${primary ? '+' : ''}${associated.length} servers</summary><div class="queue-owner-list">${associated.map(pair => `<div>${ownerBadge(pair)}</div>`).join('')}</div></details>`;
     const servers = primary || owners ? `<span class="queue-server-group">${primary}${owners}</span>` : '';
-    // A schedule's Previews job carries no config.source (the scheduler reads one as "not a whole-library scan"), only
-    // its schedule id; without this it showed no "Scheduled" tag beside its Intro & Credits job (#444).
-    const trigger = job.config?.source || (job.parent_schedule_id ? 'schedule' : '');
-    const source = trigger ? `<span class="queue-trigger-context">${_serverBadge({config: {source: trigger}})}</span>` : '';
+    const trigger = _serverBadge({
+        config: job.config, parent_schedule_id: job.parent_schedule_id, source_label: job.source_label,
+    });
+    const source = trigger ? `<span class="queue-trigger-context">${trigger}</span>` : '';
     const failedFiles = job.status === 'failed' ? Number(job.progress?.outcome?.failed) || 0 : 0;
     const failure = failedFiles > 0
         ? `<span class="queue-fail-note">${countNoun(failedFiles, 'file')} failed</span>` : '';
