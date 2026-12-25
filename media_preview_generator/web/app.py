@@ -13,7 +13,7 @@ import threading
 import time
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import Flask, abort, jsonify, redirect, render_template, request, url_for
@@ -40,6 +40,9 @@ from .auth import log_token_on_startup, validate_proxy_auth_config
 from .job_models import JobStatus
 from .jobs import get_job_manager
 from .scheduler import get_schedule_manager
+
+if TYPE_CHECKING:
+    from .settings_manager import SettingsManager
 
 # Global SocketIO instance
 socketio = SocketIO()
@@ -718,36 +721,8 @@ def _install_setup_redirect(app: Flask) -> None:
         return redirect(url_for("main.setup_wizard"))
 
 
-def create_app(config_dir: str | None = None) -> Flask:
-    """Create and configure the Flask application.
-
-    Args:
-        config_dir: Configuration directory path (default: /config or CONFIG_DIR env)
-
-    Returns:
-        Configured Flask application
-
-    """
-    _log_build_provenance()
-    validate_proxy_auth_config()
-    validate_timezone_setting()
-
-    if config_dir is None:
-        config_dir = get_config_dir()
-
-    # Preflight the config directory FIRST so a read-only / wrong-owner
-    # /config surfaces as one clear log line at boot (issue #278) instead of
-    # a flood of per-item "attempt to write a readonly database" failures.
-    # The dashboard reads the same probe via /api/system/config-health to
-    # render a banner; scan + schedule creation refuse to start when it fails.
-    from .config_health import log_config_health
-
-    log_config_health(config_dir)
-
-    # Create Flask app
-    app = Flask(__name__, template_folder="templates", static_folder="static")
-
-    # Configuration with persistent secret key
+def _configure_app(app: Flask, config_dir: str) -> None:
+    """The session, CSRF, request size and reverse-proxy settings."""
     app.config["SECRET_KEY"] = get_or_create_flask_secret(config_dir)
     app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
     # SESSION_COOKIE_SECURE marks the cookie with the Secure flag so the
@@ -780,7 +755,9 @@ def create_app(config_dir: str | None = None) -> Flask:
     # so request.scheme and request.remote_addr are correct behind nginx/traefik/etc.
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)  # type: ignore[method-assign]  # Werkzeug-documented WSGI wrapping idiom
 
-    # Get CORS configuration
+
+def _init_extensions(app: Flask) -> None:
+    """CORS, CSRF and SocketIO for the origins ``CORS_ORIGINS`` names."""
     cors_origins, cors_is_default_wildcard = get_cors_origins()
     if cors_is_default_wildcard:
         logger.warning(
@@ -818,12 +795,13 @@ def create_app(config_dir: str | None = None) -> Flask:
         allow_upgrades=False,
     )
 
-    # Initialize settings manager with the config_dir FIRST
+
+def _load_settings(config_dir: str) -> "SettingsManager":
+    """The settings manager for ``config_dir``, migrated to this version."""
     from .settings_manager import get_settings_manager
 
     sm = get_settings_manager(config_dir)
 
-    # Run all pending settings migrations (env vars, schema upgrades)
     from ..upgrade import run_migrations
 
     run_migrations(sm)
@@ -839,7 +817,11 @@ def create_app(config_dir: str | None = None) -> Flask:
         sync_versions()
     except Exception as exc:
         logger.warning("Couldn't record the results versions: {}", exc)
+    return sm
 
+
+def _start_logging(sm: "SettingsManager") -> None:
+    """Log as the settings ask, with the lines also sent to the Logs page."""
     # Create the SocketIO log broadcaster so the live /logs page can stream
     # log messages in real time.  Must be registered before setup_logging().
     from ..logging_config import (
@@ -863,26 +845,9 @@ def create_app(config_dir: str | None = None) -> Flask:
     # logs the first one at ERROR. The tab simply reconnects, so it's dropped here; other engine.io errors still log.
     logging.getLogger("engineio.server").addFilter(lambda record: not record.getMessage().startswith("Invalid session"))
 
-    # Initialize job manager with SocketIO
-    job_manager = get_job_manager(config_dir=config_dir, socketio=socketio)
-    on_shutdown(job_manager.write_liveness, name="job manager liveness")
 
-    # Initialize schedule manager
-    schedule_manager = get_schedule_manager(config_dir=config_dir)
-
-    # Set up scheduled job callback (uses module-level function for pickling)
-    schedule_manager.set_run_job_callback(run_scheduled_job)
-
-    # Apply the Pause schedule at startup: it registers the recheck job that keeps processing paused during its
-    # windows, and pauses at once when the restart lands inside one rather than at the next recheck.
-    try:
-        # Applying settings recomputes only quiet-hours ownership, preserving
-        # an independent manual hold and correcting missed boundaries.
-        schedule_manager.apply_quiet_hours(sm.get("quiet_hours") or {}, drain=False)
-    except Exception:
-        logger.exception("Could not apply the Pause schedule on startup")
-
-    # Register blueprints
+def _register_routes(app: Flask) -> None:
+    """The pages, the API, the webhooks and everything that runs around a request."""
     # Importing webhook_router registers its routes onto webhooks_bp.
     # Side-effect import is intentional and matches the pattern routes/__init__.py
     # uses for its sub-modules.
@@ -915,12 +880,10 @@ def create_app(config_dir: str | None = None) -> Flask:
 
     _install_csrf_protection(app)
 
-    # Initialize rate limiter with app
     limiter.init_app(app)
 
     _install_error_answers(app)
 
-    # Register SocketIO handlers
     register_socketio_handlers(socketio)
 
     _install_setup_redirect(app)
@@ -933,6 +896,63 @@ def create_app(config_dir: str | None = None) -> Flask:
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault(APP_INSTANCE_HEADER, app.config["APP_INSTANCE_ID"])
         return response
+
+
+def create_app(config_dir: str | None = None) -> Flask:
+    """Create and configure the Flask application.
+
+    Args:
+        config_dir: Configuration directory path (default: /config or CONFIG_DIR env)
+
+    Returns:
+        Configured Flask application
+
+    """
+    _log_build_provenance()
+    validate_proxy_auth_config()
+    validate_timezone_setting()
+
+    if config_dir is None:
+        config_dir = get_config_dir()
+
+    # Preflight the config directory FIRST so a read-only / wrong-owner
+    # /config surfaces as one clear log line at boot (issue #278) instead of
+    # a flood of per-item "attempt to write a readonly database" failures.
+    # The dashboard reads the same probe via /api/system/config-health to
+    # render a banner; scan + schedule creation refuse to start when it fails.
+    from .config_health import log_config_health
+
+    log_config_health(config_dir)
+
+    # Create Flask app
+    app = Flask(__name__, template_folder="templates", static_folder="static")
+
+    _configure_app(app, config_dir)
+    _init_extensions(app)
+
+    sm = _load_settings(config_dir)
+    _start_logging(sm)
+
+    # Initialize job manager with SocketIO
+    job_manager = get_job_manager(config_dir=config_dir, socketio=socketio)
+    on_shutdown(job_manager.write_liveness, name="job manager liveness")
+
+    # Initialize schedule manager
+    schedule_manager = get_schedule_manager(config_dir=config_dir)
+
+    # Set up scheduled job callback (uses module-level function for pickling)
+    schedule_manager.set_run_job_callback(run_scheduled_job)
+
+    # Apply the Pause schedule at startup: it registers the recheck job that keeps processing paused during its
+    # windows, and pauses at once when the restart lands inside one rather than at the next recheck.
+    try:
+        # Applying settings recomputes only quiet-hours ownership, preserving
+        # an independent manual hold and correcting missed boundaries.
+        schedule_manager.apply_quiet_hours(sm.get("quiet_hours") or {}, drain=False)
+    except Exception:
+        logger.exception("Could not apply the Pause schedule on startup")
+
+    _register_routes(app)
 
     # Auto-requeue jobs that were interrupted by the server restart. Kept ahead of schedule ticks; leftover Intro &
     # Credits jobs that aren't revived are settled by fail_unrevived_interrupted_jobs, so no tick skips on them.

@@ -761,76 +761,22 @@ def run_markers_check_servers_daily() -> None:
         logger.exception("Daily Check servers could not start. It will try again tomorrow.")
 
 
-# Module-level function for APScheduler to call
-# Must be at module level to be picklable
-def execute_scheduled_job(
-    schedule_id: str,
-    library_ids_or_id=None,
-    library_name: str = "",
-    config: dict | None = None,
-    priority: int | None = None,
-    server_id: str | None = None,
-    *,
-    library_id: str | None = None,
-    ignore_pause: bool = False,
-) -> None:
-    """Execute a scheduled job — module-level function for APScheduler pickling.
-
-    This function must be at module level (not a class method) because
-    APScheduler's SQLAlchemy jobstore needs to pickle it.
-
-    ``config["job_kinds"]`` says which jobs to run and ``config["job_type"]`` which files:
-
-    * ``"recently_added"`` — one Recently Added scan over the schedule's
-      libraries (or all libraries when none specified), using
-      ``config["lookback_hours"]`` (default 1). It generates previews only
-      when Previews is ticked, then queues the ticked follow-up kinds for the
-      new files.
-    * ``"full_library"`` (or missing) — one job per ticked kind, all queued on
-      this tick: previews via ``manager.run_job_callback``, Intro & Credits
-      and loudness via their own job creators. One kind failing doesn't stop
-      the others.
-
-    Legacy configs are normalised first (``normalize_schedule_config``).
-
-    Args:
-        schedule_id: The ID of the schedule triggering this job
-        library_ids_or_id: Library section IDs to process. Accepts either a
-            list of strings (the canonical shape) or a single string
-            (back-compat with persisted schedules from earlier versions).
-            Pass ``None`` or ``[]`` to process all libraries.
-        library_name: Human-readable library name(s) for display
-        config: Job configuration dict — may include ``job_type`` and
-            ``lookback_hours``
-        priority: Dispatch priority (1=high, 2=normal, 3=low)
-        server_id: Configured-server id this schedule targets (optional).
-            Pinned through to the created job so per-server attribution
-            works in the Jobs UI and the dispatcher routes only to that
-            server.
-
-    """
-    # Normalise to list[str]; tolerate legacy callers that still pass
-    # ``library_id=`` (single string) instead of the new positional list.
+def _schedule_library_ids(library_ids_or_id: Any, library_id: str | None) -> list[str]:
+    """The tick's library ids, however the caller passed them; empty means all libraries."""
+    # Schedules persisted by earlier versions pass one string, or ``library_id=``.
     if library_ids_or_id is None and library_id is not None:
         library_ids_or_id = library_id
     if isinstance(library_ids_or_id, str):
-        library_ids = [library_ids_or_id] if library_ids_or_id else []
-    elif isinstance(library_ids_or_id, list):
-        library_ids = [str(x) for x in library_ids_or_id if str(x).strip()]
-    else:
-        library_ids = []
+        return [library_ids_or_id] if library_ids_or_id else []
+    if isinstance(library_ids_or_id, list):
+        return [str(x) for x in library_ids_or_id if str(x).strip()]
+    return []
 
-    from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, JOB_KIND_VOICE
-    from ..scan_filters import pick_filter_config
 
-    if is_retired_check_servers_config(config):
-        logger.info("Schedule {} is a retired Check servers schedule; ignoring its tick", schedule_id)
-        return
-    try:
-        cfg = normalize_schedule_config(config)
-    except ValueError as exc:
-        logger.error("Schedule {} has an invalid config ({}); fix it on the Schedules page", schedule_id, exc)
-        return
+def _schedule_target(
+    cfg: dict, library_ids: list[str], server_id: str | None
+) -> tuple[list[str], str | None, list[dict[str, str]]]:
+    """``(library_ids, server_id, pairs)`` of a tick: exact picks on several servers stay ``pairs``."""
     pairs = cfg.get("libraries") or []
     pair_servers = {pair["server_id"] for pair in pairs}
     if len(pair_servers) == 1:
@@ -841,42 +787,42 @@ def execute_scheduled_job(
     elif pairs:
         server_id = None
         library_ids = [pair["library_id"] for pair in pairs]
-    if server_id and "server_id" not in cfg:
-        cfg["server_id"] = server_id
-    job_type = cfg["job_type"]
-    job_kinds = cfg["job_kinds"]
-    manager = get_schedule_manager()
+    return library_ids, server_id, pairs
 
-    # Global processing-paused gate. When the queue is paused
-    # (manual Pause All button OR quiet hours window), we DO NOT spawn
-    # a new Job from this scheduled tick — that would pile up redundant
-    # work (e.g. a "every 15 min recently_added" schedule firing all
-    # day during quiet hours would balloon the queue). The schedule
-    # re-fires on its next normal tick; the first one to land outside
-    # the paused window will spawn the Job. Manual jobs and webhook
-    # triggers still queue up — those go through different code paths
-    # and are what the user explicitly wanted "to pile up".
+
+def _skipped_as_paused(schedule_id: str) -> bool:
+    """Whether processing is paused, so this tick starts nothing.
+
+    A paused queue (Pause all, or quiet hours) takes no new job from a schedule: a "every 15 min recently added" one
+    would pile them up all day. The first tick outside the pause starts it. Manual jobs and webhooks still queue: the
+    user wants those to pile up.
+    """
     try:
         from .settings_manager import get_settings_manager
 
-        if not ignore_pause and get_settings_manager().processing_paused:
+        if get_settings_manager().processing_paused:
             logger.info(
                 "Schedule {} skipped: processing is currently paused (Pause schedule or Pause all). "
                 "It will fire again on its next normal tick.",
                 schedule_id,
             )
-            return
+            return True
     except Exception:
         logger.opt(exception=True).debug(
             "Could not check processing_paused gate for schedule {}; allowing dispatch",
             schedule_id,
         )
+    return False
 
-    # Auto-resume the jobs this schedule's stop time paused
-    # instead of spawning a fresh one. Lets a multi-night library scan
-    # span across stop_time pauses with the same Job ID and progress.
-    # Match kind and scan mode; clear only this schedule's hold so manual
-    # pauses remain independent.
+
+def _resume_held_jobs(manager: "ScheduleManager", schedule_id: str, cfg: dict) -> bool:
+    """Resume the jobs this schedule's stop time paused, so a long scan carries on with its Job ID and progress.
+
+    Kind and scan mode must match, and only this schedule's hold is cleared: a manual pause stays.
+
+    Returns:
+        True when the schedule's own job was resumed, so the tick queues nothing else.
+    """
     try:
         from .job_models import PAUSED_BY_SCHEDULE, JobStatus, holdable_schedule_jobs
         from .jobs import get_job_manager
@@ -913,57 +859,86 @@ def execute_scheduled_job(
             # the resumed ones for a slot and could run past the stop time. It queues on a later tick. Resumed
             # retries alone don't stand for the scan that is due.
             manager._update_last_run(schedule_id)
-            return
+            return True
     except Exception:
         logger.exception(
             "Could not check for resumable paused jobs for schedule {}: falling back "
             "to spawning a new job (the previous paused one will need a manual resume).",
             schedule_id,
         )
+    return False
 
-    if job_type == "recently_added":
-        try:
-            lookback = float(cfg.get("lookback_hours", 1) or 1)
-        except (TypeError, ValueError):
-            lookback = 1.0
-        # One hour is the scan's own minimum (run_recently_added_scan); 720 h is 30 days.
-        lookback = max(1.0, min(720.0, lookback))
-        logger.info(
-            "Executing scheduled recently-added scan: {} (library={}, lookback={:.2g}h, server={})",
-            schedule_id,
-            library_name or "all libraries",
-            lookback,
-            server_id or "(all)",
+
+def _start_scheduled_recently_added_scan(
+    manager: "ScheduleManager",
+    schedule_id: str,
+    library_ids: list[str],
+    library_name: str,
+    cfg: dict,
+    priority: int | None,
+    server_id: str | None,
+) -> None:
+    """Start the Recently Added scan of a tick, over the schedule's libraries or all of them."""
+    from ..job_kinds import JOB_KIND_PREVIEWS
+
+    job_kinds = cfg["job_kinds"]
+    try:
+        lookback = float(cfg.get("lookback_hours", 1) or 1)
+    except (TypeError, ValueError):
+        lookback = 1.0
+    # One hour is the scan's own minimum (run_recently_added_scan); 720 h is 30 days.
+    lookback = max(1.0, min(720.0, lookback))
+    logger.info(
+        "Executing scheduled recently-added scan: {} (library={}, lookback={:.2g}h, server={})",
+        schedule_id,
+        library_name or "all libraries",
+        lookback,
+        server_id or "(all)",
+    )
+    try:
+        # Works for Plex, Emby and Jellyfin: every processor
+        # implements scan_recently_added against its server's API.
+        #
+        # The scan runs as a job on its own thread, not on the
+        # APScheduler worker thread: it shows on the Dashboard and
+        # waits for a start-up slot (JobGate) like any other.
+        from .routes.job_runner import start_recently_added_job_async
+
+        display_label = library_name or "all libraries"
+        start_recently_added_job_async(
+            schedule_id=schedule_id,
+            server_id=server_id,
+            library_ids=library_ids or None,
+            lookback_hours=lookback,
+            library_name=f"Recently added: {display_label}",
+            priority=priority,
+            follow_up_kinds=[kind for kind in job_kinds if kind != JOB_KIND_PREVIEWS],
+            make_previews=JOB_KIND_PREVIEWS in job_kinds,
         )
-        try:
-            # Works for Plex, Emby and Jellyfin: every processor
-            # implements scan_recently_added against its server's API.
-            #
-            # The scan runs as a job on its own thread, not on the
-            # APScheduler worker thread: it shows on the Dashboard and
-            # waits for a start-up slot (JobGate) like any other.
-            from .routes.job_runner import start_recently_added_job_async
+        manager._update_last_run(schedule_id)
+    except Exception:
+        logger.exception(
+            "Scheduled 'recently added' scan {} could not run. "
+            "It will retry on its next scheduled tick: verify the target server is reachable and credentials are valid.",
+            schedule_id,
+        )
 
-            display_label = library_name or "all libraries"
-            start_recently_added_job_async(
-                schedule_id=schedule_id,
-                server_id=server_id,
-                library_ids=library_ids or None,
-                lookback_hours=lookback,
-                library_name=f"Recently added: {display_label}",
-                priority=priority,
-                follow_up_kinds=[kind for kind in job_kinds if kind != JOB_KIND_PREVIEWS],
-                make_previews=JOB_KIND_PREVIEWS in job_kinds,
-            )
-            manager._update_last_run(schedule_id)
-        except Exception:
-            logger.exception(
-                "Scheduled 'recently added' scan {} could not run. "
-                "It will retry on its next scheduled tick: verify the target server is reachable and credentials are valid.",
-                schedule_id,
-            )
-        return
 
+def _start_scheduled_jobs_per_kind(
+    manager: "ScheduleManager",
+    schedule_id: str,
+    library_ids: list[str],
+    library_name: str,
+    cfg: dict,
+    priority: int | None,
+    server_id: str | None,
+    pairs: list[dict[str, str]],
+) -> None:
+    """Queue one job per ticked kind; one that can't start doesn't stop the others."""
+    from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, JOB_KIND_VOICE
+    from ..scan_filters import pick_filter_config
+
+    job_kinds = cfg["job_kinds"]
     logger.info("Executing scheduled job: {} for library: {} (kinds: {})", schedule_id, library_name, job_kinds)
     scan_filters = pick_filter_config(cfg)
     queued = False
@@ -1013,6 +988,79 @@ def execute_scheduled_job(
             )
     if queued:
         manager._update_last_run(schedule_id)
+
+
+# Module-level function for APScheduler to call
+# Must be at module level to be picklable
+def execute_scheduled_job(
+    schedule_id: str,
+    library_ids_or_id=None,
+    library_name: str = "",
+    config: dict | None = None,
+    priority: int | None = None,
+    server_id: str | None = None,
+    *,
+    library_id: str | None = None,
+    ignore_pause: bool = False,
+) -> None:
+    """Execute a scheduled job — module-level function for APScheduler pickling.
+
+    This function must be at module level (not a class method) because
+    APScheduler's SQLAlchemy jobstore needs to pickle it.
+
+    ``config["job_kinds"]`` says which jobs to run and ``config["job_type"]`` which files:
+
+    * ``"recently_added"`` — one Recently Added scan over the schedule's
+      libraries (or all libraries when none specified), using
+      ``config["lookback_hours"]`` (default 1). It generates previews only
+      when Previews is ticked, then queues the ticked follow-up kinds for the
+      new files.
+    * ``"full_library"`` (or missing) — one job per ticked kind, all queued on
+      this tick: previews via ``manager.run_job_callback``, Intro & Credits
+      and loudness via their own job creators. One kind failing doesn't stop
+      the others.
+
+    Legacy configs are normalised first (``normalize_schedule_config``).
+
+    Args:
+        schedule_id: The ID of the schedule triggering this job
+        library_ids_or_id: Library section IDs to process. Accepts either a
+            list of strings (the canonical shape) or a single string
+            (back-compat with persisted schedules from earlier versions).
+            Pass ``None`` or ``[]`` to process all libraries.
+        library_name: Human-readable library name(s) for display
+        config: Job configuration dict — may include ``job_type`` and
+            ``lookback_hours``
+        priority: Dispatch priority (1=high, 2=normal, 3=low)
+        server_id: Configured-server id this schedule targets (optional).
+            Pinned through to the created job so per-server attribution
+            works in the Jobs UI and the dispatcher routes only to that
+            server.
+
+    """
+    library_ids = _schedule_library_ids(library_ids_or_id, library_id)
+
+    if is_retired_check_servers_config(config):
+        logger.info("Schedule {} is a retired Check servers schedule; ignoring its tick", schedule_id)
+        return
+    try:
+        cfg = normalize_schedule_config(config)
+    except ValueError as exc:
+        logger.error("Schedule {} has an invalid config ({}); fix it on the Schedules page", schedule_id, exc)
+        return
+    library_ids, server_id, pairs = _schedule_target(cfg, library_ids, server_id)
+    if server_id and "server_id" not in cfg:
+        cfg["server_id"] = server_id
+    manager = get_schedule_manager()
+
+    if not ignore_pause and _skipped_as_paused(schedule_id):
+        return
+    if _resume_held_jobs(manager, schedule_id, cfg):
+        return
+    if cfg["job_type"] == "recently_added":
+        _start_scheduled_recently_added_scan(manager, schedule_id, library_ids, library_name, cfg, priority, server_id)
+        return
+    _start_scheduled_jobs_per_kind(manager, schedule_id, library_ids, library_name, cfg, priority, server_id, pairs)
 
 
 def _start_scheduled_previews_job(
