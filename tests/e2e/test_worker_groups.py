@@ -44,10 +44,11 @@ def test_settings_draft_apply_payload_and_no_legacy_counts(authed_page: Page, ap
     assert payload["groups"][0]["availability"]["windows"][0] == {"days": [0, 1], "start": "23:00", "end": "07:00"}
     expect(page.locator("#workerGroupEditor")).to_be_hidden()
     expect(page.locator("#gpuConfigList .gpu-tuning-threads")).to_have_count(2)
-    posted_before = len(saved_settings)
-    page.evaluate("saveAllSettings()")
-    # Worker counts belong to the groups: Save all settings sends device tuning only.
-    assert len(saved_settings) == posted_before + 1
+    threads = page.locator("#gpuConfigList .gpu-tuning-threads").first
+    with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/settings")):
+        threads.fill("3")
+        threads.blur()
+    # Worker counts belong to the groups: saving the settings sends device tuning only.
     saved = saved_settings[-1]
     assert "cpu_threads" not in saved
     assert saved["gpu_config"], saved
