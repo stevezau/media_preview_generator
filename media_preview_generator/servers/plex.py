@@ -250,6 +250,28 @@ def _extract_plex_bundle_metadata(m: Any) -> tuple[tuple[str, str], ...]:
     return tuple(pairs)
 
 
+class ListingRow(NamedTuple):
+    """What a scan lists for one Plex item."""
+
+    item_id: str
+    title: str
+    original_title: str | None
+    locations: list[str]
+
+
+def listing_row(item: Any, kind: str) -> ListingRow:
+    """The listing row of a plexapi item found in a library of ``kind`` (its ``METADATA_TYPE``).
+
+    ``locations`` has one entry per file: an item can hold several versions (1080p + 4K) or parts, and each gets its
+    own preview.
+    """
+    from ..plex_client import _build_episode_title, _extract_item_locations
+
+    title = _build_episode_title(item) if kind == "episode" else str(getattr(item, "title", "") or "")
+    original_title = different_title(_listed_original_title(item), title) if kind == "movie" else None
+    return ListingRow(_plex_item_id(item), title, original_title, _extract_item_locations(item))
+
+
 def _part_files(item: Any) -> list[str]:
     """The files of a plexapi item's own versions (``media[*].parts[*].file``)."""
     return [
@@ -1370,25 +1392,14 @@ class PlexServer(MediaServer):
         """Yield :class:`MediaItem` objects for a single library by id.
 
         Scans one section, so the publisher-list dispatcher can request items per server.
+
+        Raises:
+            Exception: Plex couldn't be reached, or stopped answering part way: part of a library is never passed off
+                as the whole of it.
         """
-        from ..plex_client import (
-            _build_episode_title,
-            _extract_item_locations,
-            retry_plex_call,
-        )
+        from ..plex_client import retry_plex_call
 
-        plex = self._connect()
-        try:
-            sections = retry_plex_call(plex.library.sections)
-        except Exception as exc:
-            logger.warning(
-                "Could not list Plex libraries while looking up items for library {}: {}. "
-                "Verify Plex is reachable and the access token is valid.",
-                library_id,
-                exc,
-            )
-            return
-
+        sections = retry_plex_call(self._connect().library.sections)
         target = _section_by_key(sections, library_id)
         if target is None:
             logger.warning(
@@ -1421,45 +1432,29 @@ class PlexServer(MediaServer):
             _LIST_ITEMS_PAGE_SIZE,
         )
         listed = 0
-        try:
-            for m in _search_in_pages(target, retry_plex_call, search_kwargs):
-                listed += 1
-                locations = _extract_item_locations(m)
-                if not locations:
-                    continue
-                # One MediaItem per version. A Plex item can have
-                # several versions (1080p + 4K), each a distinct file in
-                # ``locations``. Emitting one item per file gives every
-                # version its own BIF; the shared ``bundle_metadata`` holds
-                # all (hash, file) pairs and PlexBundleAdapter selects each
-                # version's bundle hash by matching the per-item path.
-                bundle_md = _extract_plex_bundle_metadata(m)
-                item_id = _plex_item_id(m)
-                title = _build_episode_title(m) if kind == "episode" else str(getattr(m, "title", "") or "")
-                original_title = different_title(_listed_original_title(m), title) if kind == "movie" else None
-                for location in locations:
-                    yield MediaItem(
-                        id=item_id,
-                        library_id=str(target.key),
-                        title=title,
-                        remote_path=str(location),
-                        bundle_metadata=bundle_md,
-                        added_at=parse_added_at(getattr(m, "addedAt", None), naive_is_utc=False),
-                        media_type=kind,
-                        series_id=metadata_id(getattr(m, "grandparentRatingKey", None)),
-                        season_number=metadata_integer(getattr(m, "parentIndex", None)),
-                        year=metadata_integer(getattr(m, "year", None), minimum=1),
-                        original_title=original_title,
-                    )
-            logger.info("Plex library {!r}: received {} {}(s) from the server.", target.title, listed, kind)
-        except Exception as exc:
-            logger.warning(
-                "Could not list items in Plex library {!r}: {}. "
-                "The library may be empty, still scanning, or the Plex server may be busy. "
-                "Try again in a few minutes.",
-                target.title,
-                exc,
-            )
+        for m in _search_in_pages(target, retry_plex_call, search_kwargs):
+            listed += 1
+            row = listing_row(m, kind)
+            if not row.locations:
+                continue
+            # The shared ``bundle_metadata`` holds every version's (hash, file) pair; PlexBundleAdapter picks each
+            # version's bundle hash by matching the per-item path.
+            bundle_md = _extract_plex_bundle_metadata(m)
+            for location in row.locations:
+                yield MediaItem(
+                    id=row.item_id,
+                    library_id=str(target.key),
+                    title=row.title,
+                    remote_path=location,
+                    bundle_metadata=bundle_md,
+                    added_at=parse_added_at(getattr(m, "addedAt", None), naive_is_utc=False),
+                    media_type=kind,
+                    series_id=metadata_id(getattr(m, "grandparentRatingKey", None)),
+                    season_number=metadata_integer(getattr(m, "parentIndex", None)),
+                    year=metadata_integer(getattr(m, "year", None), minimum=1),
+                    original_title=row.original_title,
+                )
+        logger.info("Plex library {!r}: received {} {}(s) from the server.", target.title, listed, kind)
 
     def _ranked_hits(self, query: str, limit: int) -> tuple[SearchQuery, list[tuple[str, Any]]]:
         """Plex's own search for ``query``, ranked: the parsed query and ``(kind, plexapi object)`` pairs.

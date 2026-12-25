@@ -15,12 +15,14 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from typing import Any
 
 from loguru import logger
 
-from ..plex_client import _build_episode_title, _extract_item_locations, retry_plex_call
-from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig, ServerType, different_title
-from ..servers.plex import PlexServer, _listed_original_title, _plex_item_id, photo_videos_key
+from ..plex_client import retry_plex_call
+from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig, ServerType
+from ..servers.plex import PlexServer, listing_row, photo_videos_key
+from ..utils import to_utc_naive
 from ._shared import _MediaServerProcessor, previews_library_ids
 from .registry import register_processor
 from .types import ProcessableItem
@@ -49,26 +51,8 @@ class PlexProcessor(_MediaServerProcessor):
         combinations reject it for certain section types). A photo library's videos
         come from :func:`photo_videos_key`, which filters and sorts by itself.
         """
-        client = PlexServer(server_config)
-        try:
-            plex = client._connect()  # noqa: SLF001 — sibling-module access by design
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "Could not connect to Plex server {!r} for recently-added scan: {}. This job finds no items.",
-                server_config.name or server_config.id,
-                exc,
-            )
-            return
-
-        try:
-            sections = retry_plex_call(plex.library.sections)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "Could not list Plex sections on server {!r}: {}.",
-                server_config.name or server_config.id,
-                exc,
-            )
-            return
+        plex = PlexServer(server_config)._connect()  # noqa: SLF001 — sibling-module access by design
+        sections = retry_plex_call(plex.library.sections)
 
         wanted = previews_library_ids(server_config, library_ids)
         if wanted == []:
@@ -76,87 +60,77 @@ class PlexProcessor(_MediaServerProcessor):
         wanted_ids: set[str] | None = set(wanted) if wanted is not None else None
         saved = {str(lib.id): lib for lib in server_config.libraries}
         cutoff = datetime.now(UTC) - timedelta(hours=lookback_hours)
-        cutoff_naive = cutoff.replace(tzinfo=None)
 
-        for section in sections:
+        def is_scanned(section: Any) -> bool:
             section_id = str(getattr(section, "key", "") or "")
             if wanted_ids is not None and section_id not in wanted_ids:
-                continue
-
+                return False
             metadata_type = getattr(section, "METADATA_TYPE", "")
-            if metadata_type not in {"movie", "episode", PHOTO_LIBRARY_KIND}:
-                continue
-            if metadata_type == PHOTO_LIBRARY_KIND and not (
-                section_id in saved and saved[section_id].enabled_as(metadata_type)
-            ):
-                continue  # nobody has switched it on
+            if metadata_type == PHOTO_LIBRARY_KIND:  # scanned only once somebody has switched it on
+                return section_id in saved and saved[section_id].enabled_as(metadata_type)
+            return metadata_type in {"movie", "episode"}
+
+        yield from self._walk_libraries(
+            server_config,
+            (
+                (str(getattr(section, "title", "?")), self._recent_items(plex, section, cutoff, server_config))
+                for section in sections
+                if is_scanned(section)
+            ),
+        )
+
+    def _recent_items(
+        self, plex: Any, section: Any, cutoff: datetime, server_config: ServerConfig
+    ) -> Iterator[ProcessableItem]:
+        """Yield one ProcessableItem per file of each item of ``section`` added after ``cutoff``.
+
+        Raises:
+            Exception: Plex couldn't list the library's newest items.
+        """
+        section_id = str(getattr(section, "key", "") or "")
+        metadata_type = section.METADATA_TYPE
+        if metadata_type == PHOTO_LIBRARY_KIND:
+            # One request already filters and sorts, so the fallback below only repeats it.
+            key = photo_videos_key(section_id, sort="addedAt:desc", added_since=int(cutoff.timestamp()))
+            by_date = newest_first = partial(plex.fetchItems, key)
+        else:
             libtype = "movie" if metadata_type == "movie" else "episode"
-            if metadata_type == PHOTO_LIBRARY_KIND:
-                # One request already filters and sorts, so the fallback below only repeats it.
-                key = photo_videos_key(section_id, sort="addedAt:desc", added_since=int(cutoff.timestamp()))
-                by_date = newest_first = partial(plex.fetchItems, key)
-            else:
-                by_date = partial(section.search, libtype=libtype, filters={"addedAt>>": cutoff})
-                newest_first = partial(section.search, libtype=libtype, sort="addedAt:desc")
+            by_date = partial(section.search, libtype=libtype, filters={"addedAt>>": cutoff})
+            newest_first = partial(section.search, libtype=libtype, sort="addedAt:desc")
 
-            try:
-                results = retry_plex_call(by_date)
-            except Exception as exc:  # noqa: BLE001
-                logger.debug(
-                    "Plex addedAt filter failed on {!r} ({}); falling back to sort-by-addedAt scan",
-                    getattr(section, "title", "?"),
-                    exc,
-                )
-                try:
-                    results = retry_plex_call(newest_first)
-                except Exception as exc2:  # noqa: BLE001
-                    logger.warning(
-                        "Recently-added scan: could not search Plex library {!r} ({}: {}). "
-                        "Skipping this library for this run.",
-                        getattr(section, "title", "?"),
-                        type(exc2).__name__,
-                        exc2,
+        try:
+            results = retry_plex_call(by_date)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "Plex addedAt filter failed on {!r} ({}); falling back to sort-by-addedAt scan",
+                getattr(section, "title", "?"),
+                exc,
+            )
+            results = retry_plex_call(newest_first)
+
+        # A naive UTC cutoff compared with a naive local added_at drops every item on hosts behind UTC
+        # (see utils.to_utc_naive).
+        cutoff_naive = cutoff.replace(tzinfo=None)
+        for item in results or []:
+            added_at = getattr(item, "addedAt", None)
+            if isinstance(added_at, datetime) and to_utc_naive(added_at) < cutoff_naive:
+                # Newest-first iteration; below the window means stop.
+                break
+            row = listing_row(item, metadata_type)
+            if not row.locations:
+                continue
+            # item_id is the bare ratingKey, not item.key: PlexAPI's key is "/library/metadata/<id>", which downstream
+            # would double into a URL that 404s and marks the item not indexed.
+            for location in row.locations:
+                for canonical in self._canonical_paths_for(location, server_config):
+                    yield ProcessableItem(
+                        canonical_path=canonical,
+                        server_id=server_config.id,
+                        item_id_by_server={server_config.id: row.item_id} if row.item_id else {},
+                        title=row.title,
+                        library_id=section_id or None,
+                        original_title=row.original_title,
                     )
-                    continue
-
-            # GitHub #226 — see utils.to_utc_naive docstring; comparing
-            # a naive UTC cutoff to a naive *local* added_at silently
-            # dropped every item on UTC-behind hosts.
-            from ..utils import to_utc_naive
-
-            for item in results or []:
-                added_at = getattr(item, "addedAt", None)
-                if isinstance(added_at, datetime):
-                    added_naive = to_utc_naive(added_at)
-                    if added_naive < cutoff_naive:
-                        # Newest-first iteration; below the window means stop.
-                        break
-                locations = _extract_item_locations(item)
-                if not locations:
-                    continue
-                title = (
-                    _build_episode_title(item) if metadata_type == "episode" else str(getattr(item, "title", "") or "")
-                )
-                # Use the bare ratingKey, not item.key. PlexAPI's m.key is the
-                # URL "/library/metadata/<id>"; passing that downstream would
-                # double the prefix when PlexBundleAdapter builds
-                # /library/metadata/{item_id}/tree, which silently 404s and
-                # marks every recently-added item as SKIPPED_NOT_INDEXED.
-                # See servers/plex.py::_plex_item_id for the same gotcha on
-                # the full-library scan path.
-                item_id = _plex_item_id(item)
-                original_title = different_title(_listed_original_title(item), title) if libtype == "movie" else None
-                # One item per file, as a full scan lists them: an item can hold several versions or parts.
-                for location in locations:
-                    for canonical in self._canonical_paths_for(location, server_config):
-                        yield ProcessableItem(
-                            canonical_path=canonical,
-                            server_id=server_config.id,
-                            item_id_by_server={server_config.id: item_id} if item_id else {},
-                            title=title,
-                            library_id=section_id or None,
-                            original_title=original_title,
-                        )
 
 
 register_processor(ServerType.PLEX, PlexProcessor())

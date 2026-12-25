@@ -2601,7 +2601,7 @@ class TestListItemsPaging:
         assert first.remote_path == "/data/a.mkv"
         assert section.search.call_count == 1
 
-    def test_keeps_items_already_listed_when_a_later_page_fails(self, mock_config, monkeypatch):
+    def test_a_later_page_that_fails_is_raised_after_the_items_already_listed(self, mock_config, monkeypatch):
         monkeypatch.setattr("media_preview_generator.servers.plex._LIST_ITEMS_PAGE_SIZE", 2)
         monkeypatch.setattr("media_preview_generator.plex_client.time.sleep", lambda *_: None)
         wrapper, section = self._wrapper_with_section(mock_config, "episode", ["a", "b", "c"])
@@ -2613,10 +2613,11 @@ class TestListItemsPaging:
             return first_page(**kwargs)
 
         section.search.side_effect = search
+        items = wrapper.list_items("2")
 
-        items = list(wrapper.list_items("2"))
-
-        assert [i.remote_path for i in items] == ["/data/a.mkv", "/data/b.mkv"]
+        assert [next(items).remote_path, next(items).remote_path] == ["/data/a.mkv", "/data/b.mkv"]
+        with pytest.raises(requests.exceptions.ConnectionError, match="Plex went away"):
+            next(items)
 
 
 class TestEpisodeIdentity:
@@ -3190,3 +3191,11 @@ class TestSearchSkipsOnlyTheHitItCantRead:
 
         with pytest.raises(RuntimeError, match="refused"):
             getattr(plex_server_under_test, method)("heat")
+
+
+class TestListItemsWhenPlexCannotBeAsked:
+    def test_a_library_list_that_cannot_be_read_is_raised_not_listed_as_empty(self, plex_server_under_test):
+        plex_server_under_test._connect.return_value.library.sections.side_effect = RuntimeError("busy")
+
+        with pytest.raises(RuntimeError, match="busy"):
+            list(plex_server_under_test.list_items("2"))

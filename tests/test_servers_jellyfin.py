@@ -324,17 +324,14 @@ class TestListItems:
         params = req.call_args.kwargs.get("params", {})
         assert params.get("Limit") == _LIST_ITEMS_PAGE_SIZE
 
-    def test_first_page_failure_swallowed_and_library_skipped(self, jelly):
-        """An exception on the FIRST request is a whole-library outage:
-        log a warning, yield nothing, return cleanly. Matches the
-        pre-pagination behaviour ``_shared.py:list_canonical_paths``
-        already handles by ``continue``-ing to the next library."""
+    def test_first_page_failure_raises(self, jelly):
+        """A library that can't be read isn't an empty library: the scan warns about it and goes on to the next."""
         with (
             patch.object(JellyfinServer, "_request", side_effect=RuntimeError("server down")) as req,
             patch("media_preview_generator.servers._embyish.time.sleep") as mock_sleep,
         ):
-            items = list(jelly.list_items("lib-1"))
-        assert items == []
+            with pytest.raises(RuntimeError, match="server down"):
+                list(jelly.list_items("lib-1"))
         assert req.call_count == mock_sleep.call_count + 1  # every attempt but the last backs off first
 
     def test_list_items_keeps_extended_timeout_on_retries(self, jelly):
@@ -435,18 +432,7 @@ class TestListItems:
         )
 
     def test_first_page_gives_up_after_max_retries(self, jelly):
-        """If every attempt fails, the existing first-page contract still
-        applies — log a warning, yield no items, return cleanly. The
-        caller in ``_shared.py:list_canonical_paths`` treats this as a
-        whole-library outage and skips to the next library; the
-        job-status propagation fix surfaces it as an amber warning
-        badge at the job level.
-
-        Pins the retry budget EXACTLY (not ``>= 3``) so a future
-        ``_LIST_ITEMS_MAX_ATTEMPTS = 50`` change has to update this
-        test explicitly. Bug-blind would let a silent budget
-        inflation ship.
-        """
+        """After the whole retry budget, exactly, the failure is raised."""
         import requests as _requests
 
         from media_preview_generator.servers._embyish import _LIST_ITEMS_MAX_ATTEMPTS
@@ -461,9 +447,9 @@ class TestListItems:
             patch.object(JellyfinServer, "_request", side_effect=_always_fails),
             patch("media_preview_generator.servers._embyish.time.sleep"),
         ):
-            items = list(jelly.list_items("lib-1"))
+            with pytest.raises(_requests.exceptions.ReadTimeout):
+                list(jelly.list_items("lib-1"))
 
-        assert items == []
         assert len(attempts) == _LIST_ITEMS_MAX_ATTEMPTS, (
             f"Expected exactly _LIST_ITEMS_MAX_ATTEMPTS={_LIST_ITEMS_MAX_ATTEMPTS} attempts; "
             f"got {len(attempts)}. Pin the budget exactly so a silent inflation can't ship."
