@@ -1836,7 +1836,6 @@ class TestPreviewsReadinessRoute:
                 {
                     "id": "connection",
                     "title": "Connection",
-                    "docs_anchor": "connection",
                     "ok": True,
                     "severity": "critical",
                     "checks": [],
@@ -2056,7 +2055,6 @@ class TestPreviewsReadinessDismissal:
                 {
                     "id": "library_settings",
                     "title": "Library settings",
-                    "docs_anchor": "library-settings",
                     "ok": False,
                     "severity": "recommended",
                     "checks": [
@@ -2110,7 +2108,6 @@ class TestPreviewsReadinessDismissal:
                 {
                     "id": "library_settings",
                     "title": "Library settings",
-                    "docs_anchor": "library-settings",
                     "ok": True,
                     "severity": "info",
                     "checks": [{"id": "x", "label": "X", "ok": True, "severity": "info"}],

@@ -310,7 +310,6 @@ def mock_server_previews_readiness(
             {
                 "id": "library_settings",
                 "title": "Library settings",
-                "docs_anchor": "library-settings",
                 "ok": overall_ok,
                 "severity": worst_severity,
                 "checks": checks,

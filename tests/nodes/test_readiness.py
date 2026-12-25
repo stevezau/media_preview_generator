@@ -60,7 +60,7 @@ def test_a_ready_worker_that_is_untested_and_unused_has_only_recommendations():
     assert envelope["overall_ok"] is True
     assert [s["id"] for s in envelope["sections"]] == ["node_connection", "node_media_access", "node_workers"]
     for section in envelope["sections"]:
-        assert set(section) == {"id", "title", "docs_anchor", "ok", "severity", "checks"}
+        assert set(section) == {"id", "title", "ok", "severity", "checks"}
     assert _section(envelope, "node_connection")["ok"] is True
     untested = _check(envelope, "node_access_untested")
     assert (untested["ok"], untested["severity"], untested["label"]) == (False, "recommended", "Run Test access")

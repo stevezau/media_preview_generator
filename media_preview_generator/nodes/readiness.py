@@ -1,6 +1,6 @@
 """Setup Health for one node: the same envelope and buckets as a server's Setup Health card.
 
-``{"overall_ok", "sections": [{"id", "title", "docs_anchor", "ok", "severity", "checks": [row...]}]}``. A row is
+``{"overall_ok", "sections": [{"id", "title", "ok", "severity", "checks": [row...]}]}``. A row is
 "must fix" (``critical``) when it stops the node doing work, "recommended" otherwise.
 
 A failing row says where its fix is: ``fix_tab`` (``media`` / ``settings`` / ``overview``, the node dialog tab, with
@@ -52,7 +52,6 @@ from .registry import (
     no_id_reason,
 )
 
-DOCS_ANCHOR = "nodes"
 PLEX_DB_CHECK_S = 10.0
 FIX_ON_NODE = "node"
 TAB_MEDIA = "media"
@@ -95,7 +94,6 @@ def _row(
         ok=ok,
         tooltip=tooltip or explanation,
         explanation=explanation,
-        docs_anchor=DOCS_ANCHOR,
         **extra,
     )
     # A passing row has nothing to fix, so it carries no fix pointer.
@@ -124,7 +122,6 @@ def _section(section_id: str, title: str, checks: list[dict[str, Any]]) -> dict[
     return {
         "id": section_id,
         "title": title,
-        "docs_anchor": DOCS_ANCHOR,
         "ok": all(c["ok"] for c in checks),
         "severity": CRITICAL if failing_critical else RECOMMENDED,
         "checks": checks,

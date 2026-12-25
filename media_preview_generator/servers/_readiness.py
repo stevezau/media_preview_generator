@@ -31,7 +31,6 @@ def unread_scheduled_task_section(vendor: str, reason: str, severity: str) -> di
     check = {
         "id": "scheduled_trickplay_read",
         "label": f"{vendor}'s daily 'Generate Trickplay Images' task",
-        "docs_anchor": "scheduled-trickplay",
         "tooltip": f"This app couldn't read {vendor}'s scheduled tasks",
         "explanation": (
             f"<p>This app reads {vendor}'s scheduled tasks to check that the daily trickplay task is set right. "
@@ -48,7 +47,6 @@ def unread_scheduled_task_section(vendor: str, reason: str, severity: str) -> di
     return {
         "id": "scheduled_trickplay",
         "title": "Scheduled trickplay task",
-        "docs_anchor": "scheduled-trickplay",
         "ok": False,
         "severity": severity,
         "checks": [check],

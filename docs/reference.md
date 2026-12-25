@@ -1731,7 +1731,7 @@ Per-server details are in [Multi-server](multi-server.md).
 Sign-in flows for scripts. Emby: `POST /api/servers/auth/emby/password` with `{"url","username","password"}` returns `{"access_token","user_id","server_id"}`. Put those into the `auth` block of `POST /api/servers` with `method` `password`, or skip the call and use `{"method": "api_key", "api_key": "..."}`. Jellyfin password works the same way at `/api/servers/auth/jellyfin/password`. Jellyfin Quick Connect (an admin must turn it on): `initiate` with `{"url"}` returns `{"code","secret"}`. Show the code to the user. `poll` with `{"url","secret"}` returns `{"authenticated": false}` until approved, then `true`. `exchange` with `{"url","secret"}` returns `{"access_token","user_id",...}`. Save with `auth.method` `quick_connect`.
 
 `GET /api/servers/{id}/previews-readiness` returns
-`{vendor, overall_ok, sections: [{id, title, docs_anchor, ok, severity, checks: [{id, label, docs_anchor, tooltip, ok, severity, current, recommended, actions: {enable?, disable?}, reason, meta}]}]}`.
+`{vendor, overall_ok, sections: [{id, title, ok, severity, checks: [{id, label, tooltip, ok, severity, current, recommended, actions: {enable?, disable?}, reason, meta}]}]}`.
 A check can be marked `informational: true`. It stays visible when its severity is `info` without becoming a
 recommendation or making its section unhealthy. A check can carry an `optional_action` (the name of an entry in `actions`)
 and an `optional_label` for its button.

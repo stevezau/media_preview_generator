@@ -729,14 +729,12 @@ class MediaServer(ABC):
                 {
                   "id": str,            # e.g. "connection", "library_settings"
                   "title": str,
-                  "docs_anchor": str,   # fragment for the docs link
                   "ok": bool,
                   "severity": "critical" | "recommended" | "info",
                   "checks": [
                     {
                       "id": str,           # stable; drives toggle args + anchor
                       "label": str,
-                      "docs_anchor": str,
                       "tooltip": str,      # one-liner for the ⓘ hover
                       "ok": bool,
                       "severity": str,

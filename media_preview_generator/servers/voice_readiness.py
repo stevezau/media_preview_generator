@@ -16,12 +16,10 @@ from .plex_native_job_row import (
     plex_native_job_row,
 )
 
-DOCS_ANCHOR = "plex-voice-activity"
 # Plex's own server-wide "Generate voice activity data" and its per-library switch.
 PLEX_VOICE_PREF = "GenerateVADBehavior"
 _PLEX_VOICE_JOB = PlexNativeJob(
     check_id="voice_plex_detection",
-    docs_anchor=DOCS_ANCHOR,
     pref=PLEX_VOICE_PREF,
     library_pref="enableVoiceActivityGeneration",
     music_counts=False,
@@ -113,7 +111,6 @@ def voice_readiness_section(
     model_problem = _model_problem()
 
     model_row = app_check(
-        DOCS_ANCHOR,
         "voice_model",
         "The voice activity model is in place" if model_problem is None else "The voice activity model is missing",
         "The speech model the Docker image includes.",
@@ -126,7 +123,6 @@ def voice_readiness_section(
     model_row["fix_where"] = "app"
     checks = [
         app_check(
-            DOCS_ANCHOR,
             "voice_registration",
             "Voice activity can be stored" if ready else "Voice activity cannot be stored",
             "Checks Plex's databases and server identity without changing them.",
@@ -138,7 +134,6 @@ def voice_readiness_section(
             reason,
         ),
         *library_and_worker_rows(
-            DOCS_ANCHOR,
             "voice",
             libraries=libraries,
             workers=workers,
@@ -157,7 +152,6 @@ def voice_readiness_section(
     return {
         "id": "plex_voice",
         "title": "Plex voice activity",
-        "docs_anchor": DOCS_ANCHOR,
         "ok": all(check["ok"] for check in checks),
         "severity": "critical" if any(not c["ok"] and c["severity"] == "critical" for c in checks) else "recommended",
         "checks": checks,

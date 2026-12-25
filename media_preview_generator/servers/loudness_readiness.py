@@ -20,7 +20,6 @@ from .plex_scheduled_jobs import PLEX_JOBS_BY_KEY
 PLEX_LOUDNESS_PREF = PLEX_JOBS_BY_KEY["loudness"].server_pref
 _PLEX_LOUDNESS_JOB = PlexNativeJob(
     check_id="loudness_plex_analysis",
-    docs_anchor="plex-loudness",
     pref=PLEX_LOUDNESS_PREF,
     library_pref=PLEX_JOBS_BY_KEY["loudness"].library_pref,
     music_counts=True,
@@ -105,7 +104,6 @@ def loudness_readiness_section(
         reason = "Couldn't check loudness analysis. Check the Plex connection, then check Setup Health again."
     checks = [
         app_check(
-            "plex-loudness",
             "loudness_registration",
             "Loudness measurements can be stored" if ready else "Loudness measurements cannot be stored",
             "Checks Plex's database and server identity without changing them.",
@@ -124,7 +122,6 @@ def loudness_readiness_section(
     if isinstance(mode, str) and mode in NATIVE_MODES:
         checks.append(plex_native_job_row(_PLEX_LOUDNESS_JOB, server, mode, ready, selected, bool(workers)))
     library_row, worker_row = library_and_worker_rows(
-        "plex-loudness",
         "loudness",
         libraries=selected,
         workers=workers,
@@ -140,7 +137,6 @@ def loudness_readiness_section(
     return {
         "id": "plex_loudness",
         "title": "Plex loudness",
-        "docs_anchor": "plex-loudness",
         "ok": all(check["ok"] for check in checks),
         "severity": "critical" if any(not c["ok"] and c["severity"] == "critical" for c in checks) else "recommended",
         "checks": checks,

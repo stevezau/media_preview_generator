@@ -20,7 +20,6 @@ class PlexNativeJob:
     """
 
     check_id: str
-    docs_anchor: str
     pref: str
     library_pref: str
     music_counts: bool
@@ -41,7 +40,6 @@ class PlexNativeJob:
 
 
 def app_check(
-    docs_anchor: str,
     check_id: str,
     label: str,
     tooltip: str,
@@ -54,7 +52,6 @@ def app_check(
     return {
         "id": check_id,
         "label": label,
-        "docs_anchor": docs_anchor,
         "tooltip": tooltip,
         "explanation": explanation,
         "ok": ok,
@@ -76,7 +73,6 @@ def configured_workers(job_type: str) -> int:
 
 
 def library_and_worker_rows(
-    docs_anchor: str,
     check_prefix: str,
     *,
     libraries: list[Library],
@@ -89,7 +85,6 @@ def library_and_worker_rows(
     """The two rows for what a CPU job needs from this app: a chosen library and a worker.
 
     Args:
-        docs_anchor: The section's anchor on the Setup Health docs page.
         check_prefix: Start of the row ids (``loudness``).
         libraries: The libraries this app uses for the job.
         workers: Workers that take the job (:func:`configured_workers`).
@@ -102,7 +97,6 @@ def library_and_worker_rows(
         The libraries row then the workers row, both badged as fixed in this app.
     """
     library_row = app_check(
-        docs_anchor,
         f"{check_prefix}_libraries",
         "Libraries are chosen" if libraries else "No libraries are chosen",
         libraries_tooltip,
@@ -112,7 +106,6 @@ def library_and_worker_rows(
         f"Choose at least one movie or TV library for {noun}.",
     )
     worker_row = app_check(
-        docs_anchor,
         f"{check_prefix}_workers",
         "CPU workers are available" if workers else f"No CPU workers for {noun}",
         f"{noun.capitalize()} runs on CPU workers, outside the Pause schedule.",
@@ -200,7 +193,6 @@ def plex_native_job_row(
     return {
         "id": job.check_id,
         "label": label,
-        "docs_anchor": job.docs_anchor,
         "tooltip": job.tooltip,
         "explanation": job.explanation,
         "ok": row_ok,
