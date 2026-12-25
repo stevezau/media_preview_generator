@@ -48,7 +48,7 @@ from media_preview_generator.servers import (
 )
 from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.utils import VIDEO_EXTENSIONS
-from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
+from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source, write_bif
 from tests.helpers.generate_images import generate_images_result
 from tests.helpers.multi_server import populate_frames as _populate_frames
 from tests.helpers.multi_server import seed_canonical_file as _seed_canonical_file
@@ -1270,7 +1270,7 @@ class TestOwnersAfterASiblingMountRebind:
         emby_bif = media_file.parent / "Movie-320-10.bif"
         frame = io.BytesIO()
         Image.new("RGB", (320, 180), (10, 20, 30)).save(frame, "JPEG")
-        TestCrossServerBifReuse._write_real_bif(emby_bif, [frame.getvalue()] * 3, interval_ms=10_000)
+        write_bif(emby_bif, jpegs=[frame.getvalue()] * 3)
         write_meta([emby_bif], str(media_file), publisher="emby_sidecar")
         mock_config.plex_bif_frame_interval = 10
 
@@ -1313,7 +1313,7 @@ class TestOwnersAfterASiblingMountRebind:
         emby_bif = media_file.parent / "Movie-320-10.bif"
         frame = io.BytesIO()
         Image.new("RGB", (320, 180), (10, 20, 30)).save(frame, "JPEG")
-        TestCrossServerBifReuse._write_real_bif(emby_bif, [frame.getvalue()] * 3, interval_ms=10_000)
+        write_bif(emby_bif, jpegs=[frame.getvalue()] * 3)
         write_meta([emby_bif], str(media_file), publisher="emby_sidecar")
         mock_config.plex_bif_frame_interval = 10
 
@@ -1394,35 +1394,6 @@ class TestCrossServerBifReuse:
     def _five_second_interval(self, set_frame_interval):
         set_frame_interval(5)
 
-    @staticmethod
-    def _write_real_bif(path: Path, frames: list[bytes], *, interval_ms: int, timestamp_step: int = 1) -> None:
-        """Write a minimally valid BIF that round-trips through unpack_bif_to_jpegs.
-
-        ``timestamp_step`` 1 numbers the index 0, 1, 2… as this app does; another writer leaves ``interval_ms`` at 0
-        and counts seconds (``timestamp_step`` 5 for a frame every 5 s).
-        """
-        import array
-        import struct
-
-        magic = [0x89, 0x42, 0x49, 0x46, 0x0D, 0x0A, 0x1A, 0x0A]
-        count = len(frames)
-        with open(path, "wb") as f:
-            array.array("B", magic).tofile(f)
-            f.write(struct.pack("<I", 0))  # version
-            f.write(struct.pack("<I", count))
-            f.write(struct.pack("<I", interval_ms))
-            array.array("B", [0x00] * 44).tofile(f)
-            table_size = 8 + (8 * count)
-            image_offset = 64 + table_size
-            for i, frame in enumerate(frames):
-                f.write(struct.pack("<I", i * timestamp_step))
-                f.write(struct.pack("<I", image_offset))
-                image_offset += len(frame)
-            f.write(struct.pack("<I", 0xFFFFFFFF))
-            f.write(struct.pack("<I", image_offset))
-            for frame in frames:
-                f.write(frame)
-
     def test_emby_existing_bif_feeds_jellyfin_without_running_ffmpeg(self, mock_config, tmp_path, set_frame_interval):
         """Two publishers: Emby has a fresh BIF, Jellyfin doesn't have a
         manifest. The BIF reuse helper must unpack Emby's BIF for the
@@ -1448,7 +1419,7 @@ class TestCrossServerBifReuse:
             buf = BytesIO()
             Image.new("RGB", (320, 180), (10, 20, 30)).save(buf, "JPEG", quality=70)
             real_frames.append(buf.getvalue())
-        self._write_real_bif(existing_bif, real_frames, interval_ms=10_000)
+        write_bif(existing_bif, jpegs=real_frames)
         mock_config.plex_bif_frame_interval = 10
         set_frame_interval(10)
         # Force the source mtime to NOT be newer than the BIF; otherwise
@@ -1568,11 +1539,12 @@ class TestCrossServerBifReuse:
         plex_bif = tmp_path / "plexcfg" / "index-sd.bif"
         plex_bif.parent.mkdir(parents=True)
         frames_in_plex_bif = self._DURATION_S * 1000 // plex_bif_interval_ms
-        self._write_real_bif(
+        # 0, 1, 2… as this app numbers them; another writer counts seconds (``timestamp_step``) under a header of 0.
+        write_bif(
             plex_bif,
-            [buf.getvalue()] * frames_in_plex_bif,
-            interval_ms=plex_bif_interval_ms if header_interval_ms is None else header_interval_ms,
-            timestamp_step=timestamp_step,
+            jpegs=[buf.getvalue()] * frames_in_plex_bif,
+            multiplier_ms=plex_bif_interval_ms if header_interval_ms is None else header_interval_ms,
+            timestamps=[i * timestamp_step for i in range(frames_in_plex_bif)],
         )
         if truncate_plex_bif_to is not None:
             plex_bif.write_bytes(plex_bif.read_bytes()[:truncate_plex_bif_to])
@@ -3535,7 +3507,6 @@ class TestBifReuseHashesTheFileItself:
 
     def test_a_bif_at_the_hash_plex_still_stores_is_not_reused(self, tmp_path):
         from media_preview_generator.output.plex_hash import calculate_plex_hash
-        from tests.conftest import write_bif
 
         media_file = _seed_canonical_file(tmp_path / "media")
         stale_hash = "ab" * 20
@@ -3551,7 +3522,6 @@ class TestBifReuseHashesTheFileItself:
     def test_a_bif_at_the_files_own_hash_is_reused_with_no_note(self, tmp_path):
         from media_preview_generator.output import PlexBundleAdapter
         from media_preview_generator.output.plex_hash import calculate_plex_hash
-        from tests.conftest import write_bif
 
         media_file = _seed_canonical_file(tmp_path / "media")
         own = calculate_plex_hash(str(media_file))

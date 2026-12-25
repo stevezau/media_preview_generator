@@ -131,25 +131,6 @@ def _plex_listing(*, return_value=None, side_effect=None):
 # ---------------------------------------------------------------------------
 
 
-@contextmanager
-def loguru_lines():
-    """Capture loguru log lines as a list. Used by ``test_..._is_logged`` tests.
-
-    The codebase uses ``loguru`` (not stdlib logging), so pytest's ``caplog``
-    doesn't see anything. Add a temporary sink, yield the list, remove it
-    on exit. Plain (non-underscore-prefixed) name so pytest doesn't try to
-    auto-discover it as a fixture.
-    """
-    from loguru import logger as _loguru_logger
-
-    captured: list[str] = []
-    sink_id = _loguru_logger.add(lambda msg: captured.append(str(msg)), level="DEBUG")
-    try:
-        yield captured
-    finally:
-        _loguru_logger.remove(sink_id)
-
-
 @pytest.fixture(autouse=True)
 def _isolate(tmp_path, monkeypatch):
     """Keep the failure log and the saved settings of other tests out.
@@ -1064,7 +1045,7 @@ class TestSummaryAndWarnings:
 
         assert ("INFO", "Processing complete: 3 already existed") in records, records
 
-    def test_cancellation_noted_in_summary(self, tmp_path):
+    def test_cancellation_noted_in_summary(self, tmp_path, loguru_caplog):
         """A cancelled run's summary line says it was stopped, so it isn't read as a finished one."""
         config = _make_config(tmp_path)
         items = [("k1", "M1", "movie")]
@@ -1080,8 +1061,8 @@ class TestSummaryAndWarnings:
             MockPool.return_value.dispatch_items.side_effect = lambda *a, **k: (
                 cancelled.append(True) or _pool_result(completed=0, cancelled=True)
             )
-            with loguru_lines() as logs:
-                result = run_processing(config, selected_gpus=[], cancel_check=lambda: bool(cancelled))
+            result = run_processing(config, selected_gpus=[], cancel_check=lambda: bool(cancelled))
+            logs = [r.getMessage() for r in loguru_caplog.records]
 
         assert result is not None
         assert "outcome" in result
@@ -1106,14 +1087,15 @@ class TestErrorHandling:
     abort jobs whose paths only Emby or Jellyfin own.
     """
 
-    def test_full_scan_enumeration_error_is_logged_and_returns_a_result(self, tmp_path):
+    def test_full_scan_enumeration_error_is_logged_and_returns_a_result(self, tmp_path, loguru_caplog):
         config = _make_config(tmp_path)
-        with _plex_listing(side_effect=ConnectionError("refused")), loguru_lines() as logs:
+        with _plex_listing(side_effect=ConnectionError("refused")):
             result = run_processing(config, selected_gpus=[])
+        logs = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
 
         assert sum(result["outcome"].values()) == 0
         assert result["warning"].startswith("Couldn't list items on 1 server(s) (Plex). No items were processed.")
-        assert any("WARNING" in line and "Couldn't list items on plex server" in line for line in logs), logs
+        assert any("Couldn't list items on plex server" in line for line in logs), logs
 
     def test_keyboard_interrupt_swallowed(self, tmp_path):
         """KeyboardInterrupt during enumeration is caught and returns
@@ -1182,16 +1164,14 @@ class TestJobDispatcherPath:
 
 
 class TestSummaryBranches:
-    """Cover uncovered summary-building branches for excluded, invalid_hash, no_parts."""
+    """Summary-building branches the other classes don't reach."""
 
-    def test_excluded_and_invalid_hash_in_outcome(self, tmp_path):
-        """excluded and invalid_hash outcomes appear in result."""
+    def test_no_media_parts_in_outcome(self, tmp_path):
+        """A no-media-parts outcome appears in the result."""
         config = _make_config(tmp_path)
         items = [("k1", "M1", "movie")]
 
         outcome = {r.value: 0 for r in ProcessingResult}
-        outcome["skipped_excluded"] = 4
-        outcome["skipped_invalid_hash"] = 2
         outcome["no_media_parts"] = 1
 
         with (
@@ -1203,8 +1183,6 @@ class TestSummaryBranches:
             MockPool.return_value.dispatch_items.return_value = _pool_result(completed=0, failed=0, outcome=outcome)
             result = run_processing(config, selected_gpus=[])
 
-        assert result["outcome"]["skipped_excluded"] == 4
-        assert result["outcome"]["skipped_invalid_hash"] == 2
         assert result["outcome"]["no_media_parts"] == 1
 
 

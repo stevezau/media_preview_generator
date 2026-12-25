@@ -215,7 +215,7 @@ def test_damaged_index_reuses_only_the_bif_in_its_own_folder(
     )
     bif = folder.parent / "Indexes" / "index-sd.bif"
     bif.parent.mkdir(parents=True)
-    generate_bif(str(bif), str(frames), config)
+    generate_bif(str(bif), str(frames), frame_interval=config.plex_bif_frame_interval)
     target = ChapterTarget(
         1,
         2,

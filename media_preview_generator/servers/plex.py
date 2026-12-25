@@ -79,7 +79,7 @@ _BUNDLE_PARTS_READ_TTL_S = 300.0
 _BUNDLE_PARTS_READ_DEADLINE_S = 2.0
 
 # A section's ``METADATA_TYPE`` -> the ``type=`` id of the videos it lists. Libraries of any other type hold none.
-_PLEX_VIDEO_TYPE_IDS: dict[str, int] = {"movie": 1, "episode": 4, PHOTO_LIBRARY_KIND: 12}
+PLEX_VIDEO_TYPE_IDS: dict[str, int] = {"movie": 1, "episode": 4, PHOTO_LIBRARY_KIND: 12}
 
 _SD_FLAG = '"mi:indexes":"sd"'
 _SD_FLAG_URL_FORM = "mi%3Aindexes=sd"
@@ -1441,7 +1441,7 @@ class PlexServer(MediaServer):
             search_kwargs["sort"] = "addedAt:asc"
         if target.METADATA_TYPE == "episode":
             search_kwargs["libtype"] = "episode"
-        if target.METADATA_TYPE not in _PLEX_VIDEO_TYPE_IDS:
+        if target.METADATA_TYPE not in PLEX_VIDEO_TYPE_IDS:
             logger.info(
                 "Skipping Plex library {} (unsupported METADATA_TYPE={})",
                 target.title,
@@ -1763,7 +1763,7 @@ class PlexServer(MediaServer):
             section_key = getattr(section, "key", None)
             if section_key is None:
                 continue
-            type_id = _PLEX_VIDEO_TYPE_IDS.get(str(getattr(section, "METADATA_TYPE", "")))
+            type_id = PLEX_VIDEO_TYPE_IDS.get(str(getattr(section, "METADATA_TYPE", "")))
             if type_id is None:
                 continue
             ekey = f"/library/sections/{section_key}/all?type={type_id}&file={quote(basename)}"

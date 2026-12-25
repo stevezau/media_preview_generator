@@ -9,7 +9,7 @@ Public API consumed elsewhere:
 
 - :class:`ProcessingResult` — outcome enum used by counters/UI badges
 - :class:`CodecNotSupportedError`, :class:`CancellationError` — sentinel
-  exceptions the worker catches to drive its in-place GPU→CPU fallback
+  exceptions the worker catches (the first hands a GPU's file to another GPU or the CPU)
 - :class:`WorkingFolderError` — FFmpeg couldn't write the thumbnails (a full
   or read-only working folder, or one this user may not write to); nothing of
   that run is published
@@ -43,13 +43,14 @@ import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator, Sequence
 from enum import Enum
-from typing import Any, NamedTuple, Protocol
+from typing import Any, NamedTuple
 
 from loguru import logger
 
 from .. import bounded_process, utils
 from ..config import Config
 from ..display_rotation import display_matrix, rotation_filter
+from ..ffmpeg_text import extract_ffmpeg_error_summary
 from ..markers.probe import (
     FFPROBE_REAPER,
     NO_DECODER_HINTS,
@@ -72,7 +73,6 @@ from ..utils import (
 from .ffmpeg_runner import (
     GPU_CANT_DECODE_LINE,
     GPU_CANT_DECODE_VERDICT,
-    SAYS_NOTHING_RE,
     STALL_WATCHDOG_LINE,
 )
 from .filter_chain import (
@@ -193,9 +193,6 @@ class ProcessingResult(Enum):
     SKIPPED_FILE_NOT_FOUND = "skipped_file_not_found"
     # The webhook's file was replaced by a newer file in its folder: a finished skip, never retried.
     SKIPPED_SOURCE_GONE = "skipped_source_gone"
-    # Not produced by the unified pipeline (commit b4c3739); kept so legacy serialised job state still parses.
-    SKIPPED_EXCLUDED = "skipped_excluded"
-    SKIPPED_INVALID_HASH = "skipped_invalid_hash"
     FAILED = "failed"
     NO_MEDIA_PARTS = "no_media_parts"
 
@@ -1248,64 +1245,6 @@ def _without_metadata_tags(stderr_lines: list[str]) -> list[str]:
     return kept
 
 
-def _extract_ffmpeg_error_summary(stderr_lines: list[str]) -> str:
-    """Extract a concise, human-readable error summary from FFmpeg stderr.
-
-    Scans the last lines for the most informative error messages (e.g.
-    "Error opening input", "Invalid data found", codec errors) and
-    returns the single best line suitable for UI display.
-
-    Args:
-        stderr_lines: Full FFmpeg stderr output lines.
-
-    Returns:
-        Short error string, or empty string if nothing useful was found.
-    """
-    if not stderr_lines:
-        return ""
-
-    error_keywords = (
-        "error",
-        "invalid",
-        "permission denied",
-        "no such file",
-        "cannot",
-        "failed",
-        "unknown",
-        "unrecognized",
-        "not found",
-        "codec",
-        "corrupt",
-    )
-
-    candidates: list[str] = []
-    for line in stderr_lines[-10:]:
-        stripped = line.strip()
-        if not stripped or SAYS_NOTHING_RE.search(stripped):
-            continue
-        lower = stripped.lower()
-        if not any(kw in lower for kw in error_keywords):
-            continue
-        # Drop FFmpeg internal address prefixes like "[in#0 @ 0x...]"
-        # and demuxer tags like "[matroska,webm @ 0x...]"
-        clean = re.sub(r"\[.*?@\s*0x[0-9a-fA-F]+\]\s*", "", stripped).strip()
-        if not clean:
-            continue
-        candidates.append(clean)
-
-    if not candidates:
-        return ""
-
-    # Prefer the last line that starts with "Error" — FFmpeg puts the
-    # most user-readable summary there (e.g. "Error opening input files:
-    # Invalid data found when processing input").
-    for candidate in reversed(candidates):
-        if candidate.lower().startswith("error"):
-            return candidate
-
-    return candidates[-1]
-
-
 def _save_ffmpeg_failure_log(video_file: str, returncode: int | None, stderr_lines: list[str]) -> None:
     """Save FFmpeg stderr output to a per-file log for post-mortem debugging.
 
@@ -2302,8 +2241,8 @@ def generate_images(
     Selects hardware acceleration based on ``gpu`` / ``gpu_device_path``
     and runs the 4-tier retry cascade on failure (skip-frame →
     libplacebo → DV-safe filter → CPU fallback). On codec-level GPU
-    failure, raises :class:`CodecNotSupportedError` so the worker can
-    retry the whole item on CPU in-place.
+    failure, raises :class:`CodecNotSupportedError`; the worker gives the
+    file to another GPU or reruns it on the CPU.
 
     Args:
         video_file: Path to input video file.
@@ -2636,8 +2575,6 @@ def generate_images(
         pause_check=pause_check,
         path_kind=path_kind,
         libplacebo_vf=libplacebo_vf,
-        use_libplacebo=use_libplacebo,
-        dv5_software_fallback=dv5_software_fallback,
         base_scale=base_scale,
         fps_filter=fps_filter,
         hdr10_zscale_chain=hdr10_zscale_chain,
@@ -2988,7 +2925,7 @@ def generate_images(
         if cancel_check and cancel_check():
             raise CancellationError(f"Processing cancelled for {video_file}")
         did_sw_libplacebo_retry = True
-        cause = _extract_ffmpeg_error_summary(stderr_lines) or f"exit code {rc}"
+        cause = extract_ffmpeg_error_summary(stderr_lines) or f"exit code {rc}"
         if any("No matching devices found" in line for line in stderr_lines):
             cause += " (OpenCL found no GPU, usually a conflict between the container runtime and the GPU driver)"
         logger.warning(
@@ -3207,7 +3144,7 @@ def generate_images(
         else:
             fallback_suffix = " after retry" if did_retry else ""
         # The FFmpeg run already logged the one line for a video no device can decode; any other file gets its one here.
-        error_summary = NO_DECODER_SUMMARY if no_decoder else _extract_ffmpeg_error_summary(stderr_lines_all)
+        error_summary = NO_DECODER_SUMMARY if no_decoder else extract_ffmpeg_error_summary(stderr_lines_all)
         # A file that went away under FFmpeg isn't a failed file: the caller ends it as replaced or not found. A node
         # can't tell (its disk may differ from the app's), so it reports the failure and the app decides.
         source_gone = (
@@ -3361,13 +3298,6 @@ def _keep_owner_and_mode(new_file: str, replaced_file: str) -> None:
             os.chown(new_file, -1, replaced.st_gid)
 
 
-class BifConfig(Protocol):
-    """The config fields ``generate_bif`` reads; a full :class:`Config` or a small shim both qualify."""
-
-    plex_bif_frame_interval: int
-    server_display_name: str | None
-
-
 @contextlib.contextmanager
 def _reading_thumbnails(path: str, images_path: str) -> Iterator[None]:
     """Say once why a thumbnail, or their folder, can't be read; the error still reaches the caller."""
@@ -3387,8 +3317,9 @@ def _reading_thumbnails(path: str, images_path: str) -> Iterator[None]:
 def generate_bif(
     bif_filename: str,
     images_path: str,
-    config: BifConfig,
     *,
+    frame_interval: int,
+    server_display_name: str | None = None,
     before_publish: Callable[[], None] | None = None,
 ) -> None:
     """Build a .bif file from thumbnail images.
@@ -3396,12 +3327,13 @@ def generate_bif(
     Args:
         bif_filename: Path to output .bif file
         images_path: Directory containing .jpg thumbnail images
-        config: Configuration object
+        frame_interval: Seconds between thumbnails.
+        server_display_name: The server the preview is for, named in the log line.
         before_publish: Optional source-stability check run after packing,
             immediately before replacement. Raising preserves the old BIF.
 
     Raises:
-        PermissionError: If permission denied accessing files or directories
+        OSError: A file or folder couldn't be read or written; the publisher says which mount to change.
         ValueError: ``images_path`` holds no thumbnails; nothing is written and the old BIF is kept.
 
     """
@@ -3427,7 +3359,7 @@ def generate_bif(
             array.array("B", magic).tofile(f)
             f.write(struct.pack("<I", version))
             f.write(struct.pack("<I", len(images)))
-            f.write(struct.pack("<I", 1000 * config.plex_bif_frame_interval))
+            f.write(struct.pack("<I", 1000 * frame_interval))
             array.array("B", [0x00 for x in range(20, 64)]).tofile(f)
 
             bif_table_size = 8 + (8 * len(images))
@@ -3468,5 +3400,6 @@ def generate_bif(
         with contextlib.suppress(OSError):
             os.remove(tmp_filename)
         raise
-    prefix = server_log_prefix(getattr(config, "server_display_name", None))
-    logger.info("{}Wrote preview file {} ({} thumbnails)", prefix, bif_filename, len(images))
+    logger.info(
+        "{}Wrote preview file {} ({} thumbnails)", server_log_prefix(server_display_name), bif_filename, len(images)
+    )

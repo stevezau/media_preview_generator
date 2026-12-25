@@ -38,6 +38,12 @@ from .node_http import direct_session, serve_app
 KEY = "round-trip-key"
 
 
+def _refusal(registry, node_id):
+    """Why the registry sends the node no Plex database work now ("" when it may)."""
+    hold = registry.plex_db_hold(node_id)
+    return hold.message if hold is not None else ""
+
+
 def _frames_op(ctx, node_path, params):
     ctx.progress(10.0, step="decode")
     ctx.log("info", f"reading {os.path.basename(node_path)}")
@@ -549,12 +555,10 @@ class TestAPlexDatabaseNodeSwappedAtItsAddress:
         assert _served(machines["b"][1]) == []
         assert get_registry().plex_db_hold("n1") is not None  # its work waits while it is checked again, at once
         deadline = time.monotonic() + 5
-        hold = get_registry().plex_db_hold("n1")
-        while time.monotonic() < deadline and "reports a new id" not in hold.message:
+        while time.monotonic() < deadline and "reports a new id" not in _refusal(get_registry(), "n1"):
             time.sleep(0.02)
-            hold = get_registry().plex_db_hold("n1")
         # It has another id, and nothing ties it to the server's Plex: held until its key is typed again.
-        assert "reports a new id" in hold.message
+        assert "reports a new id" in _refusal(get_registry(), "n1")
 
     def test_the_other_machine_registers_no_chapters_and_the_app_holds_the_node(self, swapped, monkeypatch):
         from types import SimpleNamespace

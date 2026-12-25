@@ -20,6 +20,7 @@ from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
 from media_preview_generator.jobs import admission
 from media_preview_generator.web.jobs import JobManager, JobStatus
 from media_preview_generator.web.settings_manager import reset_settings_manager
+from tests.helpers.restart import boot_requeue, resume_all
 
 EPISODE = "/data/tv/Show/Season 01/Show - S01E01.mkv"
 SUBMIT = "media_preview_generator.markers.triggers.submit_follow_ups"
@@ -44,14 +45,6 @@ def _rewrite(jm: JobManager, job, **fields) -> None:
 class TestFollowUpsStayWithTheirPreviewJob:
     """The boot requeue alone, with the job starts recorded."""
 
-    @pytest.fixture(autouse=True)
-    def _reset_job_manager(self):
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
-        yield
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
-
     def _restart(self, config_dir: str, *, preview: dict, follow_up_age_h: float) -> tuple[JobManager, str, str]:
         """Persist a webhook preview job and the follow-up its first start queued, then load them after a restart."""
         os.makedirs(config_dir, exist_ok=True)
@@ -70,39 +63,19 @@ class TestFollowUpsStayWithTheirPreviewJob:
             jobs_mod._job_manager = after
         return after, job.id, follow_up.id
 
-    def _boot(self, *, paused: bool, auto_requeue: bool = True) -> list[str]:
-        from media_preview_generator.web.app import _requeue_interrupted_on_startup
-
-        settings = {"auto_requeue_on_restart": auto_requeue, "requeue_max_age_minutes": 720}
-        with (
-            patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm,
-            patch("media_preview_generator.web.routes._start_job_async") as boot_start,
-        ):
-            mock_sm.return_value.get.side_effect = lambda key, default=None: settings.get(key, default)
-            mock_sm.return_value.processing_paused = paused
-            _requeue_interrupted_on_startup("/unused")
-        return [c.args[0] for c in boot_start.call_args_list]
-
-    def _resume(self) -> list[str]:
-        from media_preview_generator.web.routes.job_runner import resume_running_and_drain_pending
-
-        with patch("media_preview_generator.web.routes.job_runner._start_job_async") as resume_start:
-            resume_running_and_drain_pending()
-        return [c.args[0] for c in resume_start.call_args_list]
-
     def test_a_follow_up_older_than_the_window_waits_with_the_preview_job_the_pause_holds(self, tmp_path):
         # Queued when the webhook's job first started during a long pause: both are 20 h old at the restart.
         jm, preview_id, follow_up_id = self._restart(
             str(tmp_path / "config"), preview={"created_at": _ago(20)}, follow_up_age_h=20
         )
 
-        started_at_boot = self._boot(paused=True)
+        started_at_boot = boot_requeue(paused=True)
 
         assert jm.get_job(preview_id).status is JobStatus.PENDING
         assert jm.get_job(follow_up_id).status is JobStatus.PENDING
         # Both watchers are restored; the preview still waits for the global hold and its follower for both.
         assert started_at_boot == [preview_id, follow_up_id]
-        assert set(self._resume()) == {preview_id, follow_up_id}
+        assert set(resume_all()) == {preview_id, follow_up_id}
 
     def test_a_follow_up_older_than_its_running_preview_jobs_start_is_revived_with_it(self, tmp_path):
         # The preview job queued for 19 h before it started and was running at the restart: its age is its start's.
@@ -112,7 +85,7 @@ class TestFollowUpsStayWithTheirPreviewJob:
             follow_up_age_h=20,
         )
 
-        started_at_boot = self._boot(paused=False)
+        started_at_boot = boot_requeue(paused=False)
 
         assert started_at_boot == [preview_id, follow_up_id]
         assert jm.get_job(follow_up_id).status is JobStatus.PENDING
@@ -123,18 +96,18 @@ class TestFollowUpsStayWithTheirPreviewJob:
             str(tmp_path / "config"), preview={"created_at": _ago(20)}, follow_up_age_h=20
         )
 
-        assert self._boot(paused=False, auto_requeue=auto_requeue) == []
+        assert boot_requeue(paused=False, auto_requeue=auto_requeue) == []
 
         assert jm.get_job(preview_id).status is JobStatus.FAILED
         assert jm.get_job(follow_up_id).status is JobStatus.FAILED
-        assert self._resume() == []
+        assert resume_all() == []
 
     def test_a_fresh_follow_up_is_revived_once(self, tmp_path):
         jm, preview_id, follow_up_id = self._restart(
             str(tmp_path / "config"), preview={"created_at": _ago(1)}, follow_up_age_h=1
         )
 
-        assert self._boot(paused=False) == [preview_id, follow_up_id]
+        assert boot_requeue(paused=False) == [preview_id, follow_up_id]
         assert jm.unrevived_interrupted_jobs() == []
 
 
@@ -238,14 +211,6 @@ class TestRestartWhilePausedThenResume:
 class TestAgedFromWhenAJobCouldRun:
     """A job that never started is as old as the moment it could first run, not its ``created_at``: a retry from its
     due time, a follow-up from its preview job's end, any job from when it began waiting for a slot."""
-
-    @pytest.fixture(autouse=True)
-    def _reset_job_manager(self):
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
-        yield
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
 
     def _restart(self, config_dir: str, jobs: list[dict]) -> tuple[JobManager, list[str]]:
         """Persist the jobs (``created_h`` hours old, ``config``, ``kind``, ``completed_h``), then restart."""

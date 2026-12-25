@@ -190,7 +190,7 @@ def test_pending_retry_is_revived_without_restarting_its_chain_head(
     try:
         revived = restored.requeue_interrupted_jobs()
         assert [entry.id for entry in revived] == [child.id]
-        assert [entry.id for entry in restored.interrupted_retry_chains()] == [parent.id]
+        assert [entry.id for entry in restored.consume_interrupted_retry_chains()] == [parent.id]
         lifecycle.manager = restored
         for module in (audio_runner, shared_runner, jobs):
             monkeypatch.setattr(module, "get_job_manager", lambda: restored)

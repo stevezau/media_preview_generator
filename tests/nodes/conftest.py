@@ -48,3 +48,11 @@ def no_container_marker(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(utils, "_CONTAINER_MARKERS", ())
     monkeypatch.delenv("DOCKER_CONTAINER", raising=False)
     monkeypatch.delenv("container", raising=False)
+
+
+@pytest.fixture
+def plex_holds_the_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stand in for Plex having its databases open through these very paths (the role's lock proof). Not autouse."""
+    from media_preview_generator.markers.publishers import plex_db
+
+    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)

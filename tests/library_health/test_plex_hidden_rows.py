@@ -6,7 +6,9 @@ import sqlite3
 
 import pytest
 
-from .plex_fixture import build_plex_db, read_rows
+from tests.helpers.plex_rows import read_rows
+
+from .plex_fixture import build_plex_db
 
 _SHORT, _LONG = 100, 900
 

@@ -19,6 +19,7 @@ from ..audio_jobs.supervise import MAX_TIMEOUT_S as MAX_TIMEOUT_S
 from ..audio_jobs.supervise import MIN_TIMEOUT_S as MIN_TIMEOUT_S
 from ..audio_jobs.supervise import POLL_S as _POLL_S
 from ..audio_jobs.supervise import timeout_for as timeout_for
+from ..ffmpeg_text import extract_ffmpeg_error_summary
 from ..markers.freeze import Freeze
 from ..markers.probe import NO_DECODER_HINTS, StalledMountError
 from ..markers.progress import read_progress
@@ -356,11 +357,7 @@ def _run_command(
         raise LoudnessError(f"Loudness analysis of {name} could not read ffmpeg's report: its output stayed open")
     text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
     if returncode != 0:
-        from ..processing.generator import (
-            _extract_ffmpeg_error_summary,  # lazy, as markers/credits/frames.py does: keeps the heavy module off this import path
-        )
-
-        error = _extract_ffmpeg_error_summary(text.splitlines()) or text.strip()[-200:]
+        error = extract_ffmpeg_error_summary(text.splitlines()) or text.strip()[-200:]
         message = f"ffmpeg exited {returncode} analyzing {name} {description}: {error}"
         if any(hint in text for hint in NO_DECODER_HINTS):
             raise LoudnessNoDecoder(message)

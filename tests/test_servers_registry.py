@@ -17,6 +17,11 @@ from media_preview_generator.servers import (
 )
 
 
+def _live(registry):
+    """The live clients, in registration order."""
+    return [server for cfg in registry.configs() if (server := registry.get(cfg.id)) is not None]
+
+
 class TestServerConfigFromDict:
     @pytest.mark.parametrize("key", ["markers", "loudness", "voice"])
     @pytest.mark.parametrize(
@@ -36,7 +41,7 @@ class TestServerConfigFromDict:
         assert getattr(server_config_from_dict(entry), key) == expected
         # The server must still load: a skipped one gets no previews, markers or webhooks.
         registry = ServerRegistry.from_settings([entry])
-        assert [server.id for server in registry.servers()] == ["s1"]
+        assert [server.id for server in _live(registry)] == ["s1"]
         assert getattr(registry.get_config("s1"), key) == expected
 
     def test_minimal_entry(self):
@@ -190,7 +195,7 @@ class TestServerRegistryFromSettings:
                 {"id": "b", "type": "jellyfin", "name": "B", "url": "http://b", "auth": {"api_key": "k"}},
             ]
         )
-        assert {s.id for s in registry.servers()} == {"a", "b"}
+        assert {s.id for s in _live(registry)} == {"a", "b"}
         assert registry.get_config("a").timeout == 30
         assert registry.get_config("a").auth == {}
 
@@ -214,14 +219,14 @@ class TestServerRegistryFromSettings:
                 },
             ],
         )
-        assert [s.id for s in registry.servers()] == ["plex-default"]
+        assert [s.id for s in _live(registry)] == ["plex-default"]
         assert {c.id for c in registry.configs()} == {"plex-default"}
         warnings = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
         assert any("kodi" in message.lower() for message in warnings), warnings
 
     def test_empty_input_yields_empty_registry(self):
         registry = ServerRegistry.from_settings([])
-        assert registry.servers() == []
+        assert _live(registry) == []
         assert registry.find_owning_servers("/anything") == []
 
     def test_plex_entry_becomes_a_plex_server_with_its_own_settings(self):
@@ -244,7 +249,7 @@ class TestServerRegistryFromSettings:
                 }
             ],
         )
-        servers = registry.servers()
+        servers = _live(registry)
         assert len(servers) == 1
         plex = servers[0]
         assert isinstance(plex, PlexServer)
@@ -278,7 +283,7 @@ class TestServerRegistryFromSettings:
                 }
             ],
         )
-        (server,) = registry.servers()
+        (server,) = _live(registry)
         assert type(server) is {"EmbyServer": EmbyServer, "JellyfinServer": JellyfinServer}[client_name]
         assert server.type is ServerType(server_type)
         assert server.id == "s-1"
@@ -296,7 +301,7 @@ class TestServerRegistryFromLegacyConfig:
 
         registry = ServerRegistry.from_legacy_config(mock_config)
 
-        (server,) = registry.servers()
+        (server,) = _live(registry)
         assert isinstance(server, PlexServer)
         cfg = registry.get_config("plex-default")
         assert cfg.url == "http://legacy-plex:32400"
@@ -309,7 +314,7 @@ class TestServerRegistryFromLegacyConfig:
         mock_config.plex_url = ""
         mock_config.plex_token = ""
         registry = ServerRegistry.from_legacy_config(mock_config)
-        assert registry.servers() == []
+        assert _live(registry) == []
 
 
 class TestServerRegistryAccessors:

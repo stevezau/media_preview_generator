@@ -8,7 +8,6 @@ import os
 import time
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -240,10 +239,12 @@ class TestPublishWriteDenied:
         exc, messages = self._publish_with_open_error(tmp_path, monkeypatch, errno.EACCES)
 
         assert exc.errno == errno.EACCES
+        # One line, and nothing about another server's folder.
         (hint,) = messages
-        assert "Emby preview next to the video" in hint and "Plex" not in hint
+        assert "Emby preview next to the video" in hint
         assert "permission denied" in hint
         assert "read-write" in hint
+        assert "Plex" not in hint
 
     def test_logs_no_mount_hint_when_error_is_unrelated(self, tmp_path, monkeypatch):
         exc, messages = self._publish_with_open_error(tmp_path, monkeypatch, errno.ENOSPC)
@@ -312,10 +313,9 @@ def _unique_temp_name(sidecar: Path, scratch: Path) -> str:
         staged.append(source)
         raise OSError("stopped before the rename")
 
-    config = SimpleNamespace(plex_bif_frame_interval=10, server_display_name=None)
     with patch.object(os, "replace", side_effect=stop_at_the_rename), pytest.raises(OSError, match="stopped"):
         # The staged name depends on the sidecar's file name only, so a scratch folder gives the same one.
-        generate_bif(str(frames / sidecar.name), str(frames), config)
+        generate_bif(str(frames / sidecar.name), str(frames), frame_interval=10)
     return os.path.basename(staged[0])
 
 

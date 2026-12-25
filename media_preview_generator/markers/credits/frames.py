@@ -28,7 +28,8 @@ from typing import Any, BinaryIO, NamedTuple
 import numpy as np
 from loguru import logger
 
-from ...processing.ffmpeg_runner import GPU_CANT_DECODE_VERDICT, SAYS_NOTHING_RE
+from ...ffmpeg_text import SAYS_NOTHING_RE, extract_ffmpeg_error_summary
+from ...processing.ffmpeg_runner import GPU_CANT_DECODE_VERDICT
 from ...processing.generator import (
     DAMAGED_VIDEO_SUMMARY,
     FALLBACK_CODEC,
@@ -39,7 +40,6 @@ from ...processing.generator import (
     GPU_LOST_COLORS,
     GPU_MISDECODES_GRAYSCALE,
     NO_DECODER_SUMMARY,
-    _extract_ffmpeg_error_summary,
     _gpu_hand_off,
     gpu_lacks_the_format,
     hwaccel_in,
@@ -1013,8 +1013,8 @@ def _video_codec(stderr_lines: list[str]) -> str | None:
 
 
 def _with_ffmpegs_error(message: str, stderr_lines: list[str]) -> str:
-    """``message`` with the error line ffmpeg ended on, whole (previews' ``_extract_ffmpeg_error_summary``)."""
-    error = _extract_ffmpeg_error_summary(stderr_lines)
+    """``message`` with the error line ffmpeg ended on, whole (previews' ``extract_ffmpeg_error_summary``)."""
+    error = extract_ffmpeg_error_summary(stderr_lines)
     return f"{message}: {error}" if error else message
 
 

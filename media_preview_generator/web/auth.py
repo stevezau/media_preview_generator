@@ -18,6 +18,8 @@ from loguru import logger
 
 from ..utils import atomic_json_save, backup_file, get_config_dir
 
+# The folder is read once, unlike every other reader of it: AUTH_FILE and the token remembered for it stay on one file
+# for the life of the process.
 AUTH_FILE = os.path.join(get_config_dir(), "auth.json")
 
 # Auth method constants (mirrors *arr ecosystem AuthenticationMethod convention)

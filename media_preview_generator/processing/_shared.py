@@ -1,7 +1,7 @@
 """Shared :class:`VendorProcessor` logic for every vendor.
 
 The pieces that only need :class:`MediaServer`'s public interface
-(``list_libraries`` / ``list_items`` / ``resolve_item_to_remote_path``)
+(``list_libraries`` / ``list_items``)
 live here. Subclasses override exactly two methods:
 
 * :meth:`_make_client` — vendor-specific :class:`MediaServer` factory.
@@ -65,7 +65,7 @@ class _MediaServerProcessor:
 
     Most of :class:`VendorProcessor` is vendor-agnostic the moment a
     :class:`MediaServer` is in hand — every adapter already exposes
-    ``list_libraries``, ``list_items``, and ``resolve_item_to_remote_path``
+    ``list_libraries`` and ``list_items``
     in the same shape. Subclasses only have to identify the vendor and
     teach the recently-added scan how the vendor sorts by added-date.
     """
@@ -87,21 +87,6 @@ class _MediaServerProcessor:
         return apply_path_mappings(remote_path, server_config.path_mappings or [])
 
     # -------------------------------------------------------- VendorProcessor
-    def list_libraries(self, server_config: ServerConfig) -> list[Library]:
-        client = self._make_client(server_config)
-        try:
-            return client.list_libraries()
-        except Exception as exc:  # protocol contract is "empty list on failure"
-            logger.warning(
-                "Could not list libraries on {} server {!r}: {}. "
-                "It is skipped until this works. "
-                "Check its URL, token and library access.",
-                self.vendor_name,
-                server_config.name or server_config.id,
-                exc,
-            )
-            return []
-
     def list_canonical_paths(
         self,
         server_config: ServerConfig,
@@ -230,36 +215,12 @@ class _MediaServerProcessor:
     ) -> Iterator[ProcessableItem]:
         """Vendor-specific recently-added query — subclasses must override.
 
-        Plex uses ``plex.library.recentlyAdded()``; Emby/Jellyfin both use
+        Plex searches each section by ``addedAt``, newest first; Emby/Jellyfin both use
         ``/Items?SortBy=DateCreated``. Implementations must filter to the
         ``lookback_hours`` window themselves and yield ProcessableItems
         with canonical_path already path-mapped.
         """
         raise NotImplementedError
-
-    def resolve_canonical_path(
-        self,
-        server_config: ServerConfig,
-        *,
-        item_id: str,
-    ) -> str | None:
-        """Vendor item-id → local canonical path. Used by webhook flows."""
-        client = self._make_client(server_config)
-        try:
-            remote_path = client.resolve_item_to_remote_path(item_id)
-        except Exception as exc:
-            logger.warning(
-                "Could not resolve {} item id {!r} on server {!r}: {}",
-                self.vendor_name,
-                item_id,
-                server_config.name or server_config.id,
-                exc,
-            )
-            return None
-        if not remote_path:
-            return None
-        candidates = self._canonical_paths_for(remote_path, server_config)
-        return candidates[0] if candidates else None
 
     # ----------------------------------------------------------------- internal
     def _yield_processable_for(

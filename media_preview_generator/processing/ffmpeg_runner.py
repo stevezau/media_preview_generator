@@ -95,14 +95,6 @@ _HEVC_PARAMETER_ERROR = re.compile(
 )
 
 
-# Lines that never say why ffmpeg failed: showinfo's per-frame lines ("color_space:unknown" reads as an error to an
-# error summary), the end-of-run stats ("video:0KiB audio:0KiB ... muxing overhead: unknown", the progress line) and
-# the "Conversion failed!" every failed run ends on, which would hide the line before it.
-SAYS_NOTHING_RE = re.compile(
-    r"\[Parsed_showinfo_\d+ @|^Conversion failed!\s*$|^frame=|muxing overhead|\bvideo:\d+\w*B\s+audio:\d+\w*B"
-)
-
-
 def is_matroska_corruption_line(line: str) -> bool:
     """Identify explicit structural errors, not optional unknown EBML elements."""
     context = _MATROSKA_CONTEXT.match(line.strip())
@@ -510,8 +502,6 @@ def create_ffmpeg_runner(
     pause_check: Callable[[], bool] | None = None,
     path_kind: str,
     libplacebo_vf: str | None,
-    use_libplacebo: bool,
-    dv5_software_fallback: bool,
     base_scale: str,
     fps_filter: str,
     hdr10_zscale_chain: str,
@@ -581,7 +571,7 @@ def create_ffmpeg_runner(
     # Set once FFmpeg refused the video for carrying its 3D layout twice (``h264_side_data_twice``).
     read_without_sei = False
 
-    def _gpu_scale_segment(effective_gpu: str | None, hw_decode_active: bool, fmt: str) -> str | None:
+    def _gpu_scale_segment(gpu: str | None, hw_decode_active: bool, fmt: str) -> str | None:
         """GPU-side scale + hwdownload segment for the active vendor,
         or None to keep CPU scale in place (software decode, DV5
         libplacebo paths, unsupported vendor).  ``fmt`` is ``nv12`` for
@@ -605,12 +595,12 @@ def create_ffmpeg_runner(
             box = "w=480:h=640"
         else:
             box = "w=640:h=480"
-        if effective_gpu == "NVIDIA":
+        if gpu == "NVIDIA":
             return (
                 f"scale_cuda={box}:force_original_aspect_ratio=decrease:"
                 f"force_divisible_by=2:format={fmt},hwdownload,format={fmt}"
             )
-        if effective_gpu in {"INTEL", "AMD"}:
+        if gpu in {"INTEL", "AMD"}:
             return (
                 f"scale_vaapi={box}:force_original_aspect_ratio=decrease:"
                 f"format={fmt},hwdownload,format={fmt},"
@@ -619,7 +609,7 @@ def create_ffmpeg_runner(
         return None
 
     def _assemble_vf(
-        effective_gpu: str | None,
+        gpu: str | None,
         hw_decode_active: bool,
         effective_kind: str,
     ) -> str:
@@ -653,11 +643,11 @@ def create_ffmpeg_runner(
             assert libplacebo_vf is not None
             return libplacebo_vf
         fmt = "p010le" if effective_kind == "hdr10_zscale" else "nv12"
-        gpu_seg = _gpu_scale_segment(effective_gpu, hw_decode_active, fmt)
+        gpu_seg = _gpu_scale_segment(gpu, hw_decode_active, fmt)
         if gpu_seg is None:
             if effective_kind == "hdr10_zscale":
                 return f"{fps_filter},{hdr10_zscale_chain},{base_scale}"
-            # SDR (also covers dv5_software_fallback — DV-safe fps+scale).
+            # SDR (also covers the software Dolby Vision fallback: DV-safe fps+scale).
             return f"{fps_filter},{base_scale}"
         vf = f"{fps_filter},{gpu_seg}"
         if effective_kind == "hdr10_zscale":
@@ -668,8 +658,6 @@ def create_ffmpeg_runner(
 
     def _run_ffmpeg(
         use_skip: bool,
-        gpu_override: str | None = None,
-        gpu_device_path_override: str | None = None,
         vf_override: str | None = None,
         init_vulkan: bool = False,
         dv5_software_decode: bool = False,
@@ -701,11 +689,10 @@ def create_ffmpeg_runner(
         # idle overhead; capping them prevents thread oversubscription when
         # running multiple workers.  CPU paths are left uncapped so software
         # decode can use all available cores.
-        effective_gpu = gpu_override if gpu_override is not None else gpu
         effective_ffmpeg_threads = (
             ffmpeg_threads_override if ffmpeg_threads_override is not None else config.ffmpeg_threads
         )
-        if (effective_gpu is not None or chapter_start_ms is not None) and effective_ffmpeg_threads > 0:
+        if (gpu is not None or chapter_start_ms is not None) and effective_ffmpeg_threads > 0:
             args += [
                 "-threads",
                 str(effective_ffmpeg_threads),
@@ -732,35 +719,30 @@ def create_ffmpeg_runner(
         # downloads the frames and uploads them to Vulkan, tonemap_cuda
         # keeps them as CUDA surfaces.  Apple keeps VideoToolbox frames on
         # the GPU for tonemap_videotoolbox.
-        effective_gpu_device_path = (
-            gpu_device_path_override if gpu_device_path_override is not None else gpu_device_path
-        )
-        use_gpu = effective_gpu is not None
+        use_gpu = gpu is not None
         use_intel_opencl_dv5 = (
             init_vulkan
             and use_gpu
-            and effective_gpu == "INTEL"
-            and effective_gpu_device_path is not None
-            and effective_gpu_device_path.startswith("/dev/dri/")
+            and gpu == "INTEL"
+            and gpu_device_path is not None
+            and gpu_device_path.startswith("/dev/dri/")
             and not dv5_software_decode
         )
         use_vaapi_dv5 = (
             init_vulkan
             and use_gpu
-            and effective_gpu not in ("NVIDIA", "INTEL")
-            and effective_gpu_device_path is not None
-            and effective_gpu_device_path.startswith("/dev/dri/")
+            and gpu not in ("NVIDIA", "INTEL")
+            and gpu_device_path is not None
+            and gpu_device_path.startswith("/dev/dri/")
             and not dv5_software_decode
         )
         # The DV5 run on tonemap_cuda: ``init_vulkan`` still marks it as a DV5 run (no keyframe skip), but the filter
         # works on the decoder's own CUDA frames, so no Vulkan device is opened and none of its env is injected. A
         # retry that overrides the kind (DV-safe "sdr", or libplacebo after tonemap_cuda failed) builds its own args.
         effective_kind = path_kind_override or path_kind
-        use_nvidia_cuda_dv5 = init_vulkan and effective_gpu == "NVIDIA" and effective_kind == DV5_PATH_NVIDIA_CUDA
+        use_nvidia_cuda_dv5 = init_vulkan and gpu == "NVIDIA" and effective_kind == DV5_PATH_NVIDIA_CUDA
         # Apple's tonemap_videotoolbox run, the same way: VideoToolbox frames stay on the GPU for the filter.
-        use_apple_videotoolbox_dv5 = (
-            init_vulkan and effective_gpu == "APPLE" and effective_kind == DV5_PATH_APPLE_VIDEOTOOLBOX
-        )
+        use_apple_videotoolbox_dv5 = init_vulkan and gpu == "APPLE" and effective_kind == DV5_PATH_APPLE_VIDEOTOOLBOX
         dv5_without_vulkan = use_nvidia_cuda_dv5 or use_apple_videotoolbox_dv5
 
         # Device init for the DV5 tone-mapping context.  Intel and non-Intel
@@ -777,7 +759,7 @@ def create_ffmpeg_runner(
             if use_intel_opencl_dv5:
                 args += [
                     "-init_hw_device",
-                    f"vaapi=va:{effective_gpu_device_path}",
+                    f"vaapi=va:{gpu_device_path}",
                     "-init_hw_device",
                     "opencl=ocl@va",
                     "-filter_hw_device",
@@ -786,7 +768,7 @@ def create_ffmpeg_runner(
             elif use_vaapi_dv5:
                 args += [
                     "-init_hw_device",
-                    f"drm=dr:{effective_gpu_device_path}",
+                    f"drm=dr:{gpu_device_path}",
                     "-init_hw_device",
                     "vaapi=va@dr",
                     "-init_hw_device",
@@ -811,13 +793,13 @@ def create_ffmpeg_runner(
                 logger.debug(
                     "Skipping HW decode for DV Profile 5 ({}) on {}: software decode + Vulkan/libplacebo retry",
                     video_file,
-                    effective_gpu,
+                    gpu,
                 )
         elif use_apple_videotoolbox_dv5:
             args += ["-hwaccel", "videotoolbox", "-hwaccel_output_format", "videotoolbox_vld"]
             hw_decode_active = True
-        elif use_gpu and effective_gpu == "NVIDIA":
-            decode = hwaccel_decode_args(effective_gpu, effective_gpu_device_path, keep_on_gpu=keep_on_gpu)
+        elif use_gpu and gpu == "NVIDIA":
+            decode = hwaccel_decode_args(gpu, gpu_device_path, keep_on_gpu=keep_on_gpu)
             args += list(decode.args)
             hw_decode_active = decode.active
         elif use_intel_opencl_dv5 or use_vaapi_dv5:
@@ -835,14 +817,14 @@ def create_ffmpeg_runner(
             ]
             hw_decode_active = True
         elif use_gpu and not init_vulkan:
-            decode = hwaccel_decode_args(effective_gpu, effective_gpu_device_path, keep_on_gpu=keep_on_gpu)
+            decode = hwaccel_decode_args(gpu, gpu_device_path, keep_on_gpu=keep_on_gpu)
             args += list(decode.args)
             hw_decode_active = decode.active
         elif use_gpu and init_vulkan:
             logger.debug(
                 "Skipping HW decode for DV Profile 5 ({}) on {}: using software decode + Vulkan/libplacebo tone mapping",
                 video_file,
-                effective_gpu,
+                gpu,
             )
 
         # Cap the video decoder to 1 thread when decode is offloaded to a
@@ -871,7 +853,7 @@ def create_ffmpeg_runner(
             if keyframes_low_delay:
                 args += ["-flags:v", "+low_delay"]
 
-        # Assemble the vf chain now that effective_gpu / hw_decode_active
+        # Assemble the vf chain now that gpu / hw_decode_active
         # are known.  Explicit vf_override (software libplacebo retry)
         # is honoured verbatim.  path_kind_override lets the DV-safe
         # retry collapse HDR10 to SDR while preserving the GPU-scale
@@ -879,7 +861,7 @@ def create_ffmpeg_runner(
         if vf_override is not None:
             effective_vf = vf_override
         else:
-            effective_vf = _assemble_vf(effective_gpu, hw_decode_active, effective_kind)
+            effective_vf = _assemble_vf(gpu, hw_decode_active, effective_kind)
 
         if read_without_sei:
             # The first video stream, the one ``h264_side_data_twice`` read the codec of. FFmpeg maps the largest one,
@@ -1209,8 +1191,6 @@ def create_ffmpeg_runner(
                 _clean_output_images(output_folder)
             return _run_ffmpeg(
                 use_skip,
-                gpu_override=gpu_override,
-                gpu_device_path_override=gpu_device_path_override,
                 vf_override=vf_override,
                 init_vulkan=init_vulkan,
                 dv5_software_decode=dv5_software_decode,

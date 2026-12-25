@@ -20,7 +20,6 @@ from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
-from loguru import logger
 from pymediainfo import MediaInfo
 
 from media_preview_generator import utils
@@ -46,6 +45,7 @@ from tests.helpers.waiting import wait_for
 from tests.markers.credits.helpers import RENDER, VERDICT, cant_decode_lines, fake_ffmpeg
 from tests.markers.fakes import process_state as _state
 from tests.markers.fakes import read_count as _progress
+from tests.markers.fakes import warnings_in
 
 # Imported before ``tests/markers/conftest.py`` fakes it for every test: these are its own tests.
 readable_video_s = frames.readable_video_s
@@ -1032,7 +1032,9 @@ class TestRunDecode:
             )
         assert time.monotonic() - started < 9
 
-    def test_a_process_holding_the_pipe_after_the_kill_never_blocks_the_worker(self, tmp_path, monkeypatch):
+    def test_a_process_holding_the_pipe_after_the_kill_never_blocks_the_worker(
+        self, tmp_path, monkeypatch, loguru_caplog
+    ):
         monkeypatch.setattr(frames, "_READER_JOIN_S", 0.3)
         # A grandchild in its own session keeps stdout open after ffmpeg's group is killed (like a read stuck on a stalled
         # mount): the decode still returns within its limit plus the bounded waits, and the pipe is left to a reaper.
@@ -1043,8 +1045,6 @@ class TestRunDecode:
             open({str(pid_file)!r}, "w").write(str(holder.pid))
             time.sleep(30)
         """)
-        warnings: list[str] = []
-        sink = logger.add(warnings.append, level="WARNING", format="{message}")
         before = _reapers()
         started = time.monotonic()
         try:
@@ -1057,11 +1057,10 @@ class TestRunDecode:
                     pause_check=_ExpiredOnce(lambda: pid_file.exists() and pid_file.read_text() != ""),
                 )
             assert time.monotonic() - started < 10
-            assert any("still holds its output" in message for message in warnings)
+            assert any("still holds its output" in message for message in warnings_in(loguru_caplog))
             handed_over = [t for t in _reapers() if t not in before]
             assert len(handed_over) == 1 and handed_over[0].is_alive()
         finally:
-            logger.remove(sink)
             if pid_file.exists():
                 os.kill(int(pid_file.read_text()), signal.SIGKILL)
         handed_over[0].join(timeout=10)
@@ -1690,20 +1689,16 @@ class TestAFirstFrameTheGpuDecodedWrong:
         assert mediainfo.parse.called is asked
 
     def test_an_nvdec_decode_of_a_file_whose_details_mediainfo_cant_read_reads_every_frame(
-        self, video_mediainfo_cant_read
+        self, video_mediainfo_cant_read, loguru_caplog
     ):
-        warnings: list[str] = []
-        sink = logger.add(lambda m: warnings.append(m.record["message"]), level="WARNING")
-        try:
-            rows = frames.run_decode(
-                fake_ffmpeg([10, 250], ["1", "2"], stderr_head=GREY_H264_LISTING)
-                + ["-hwaccel", "cuda", "-i", video_mediainfo_cant_read],
-                hw_active=True,
-                pts_offset_s=0.0,
-                detect_boxes=_detector([]),
-            )
-        finally:
-            logger.remove(sink)
+        rows = frames.run_decode(
+            fake_ffmpeg([10, 250], ["1", "2"], stderr_head=GREY_H264_LISTING)
+            + ["-hwaccel", "cuda", "-i", video_mediainfo_cant_read],
+            hw_active=True,
+            pts_offset_s=0.0,
+            detect_boxes=_detector([]),
+        )
+        warnings = warnings_in(loguru_caplog)
         assert [row[0] for row in rows] == [1.0, 2.0]
         assert len(warnings) == 1 and video_mediainfo_cant_read in warnings[0], warnings
 

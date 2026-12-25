@@ -858,7 +858,7 @@ class JobManager:
         # revived by the generic ``_requeue_interrupted_on_startup``
         # path; this list lets the app's boot phase reconcile the
         # remaining "chain head with no living child" cases. Surfaced
-        # via ``interrupted_retry_chains()``.
+        # via ``consume_interrupted_retry_chains()``.
         self._interrupted_retry_chains: list[Job] = []
 
         # Set when the saved jobs could not be read: an empty job list then says nothing about which logs are orphans.
@@ -1795,24 +1795,12 @@ class JobManager:
             logger.info("Marked interrupted job {} ({}) failed: it was not resumed", job.id[:8], job.library_name)
         return failed
 
-    def interrupted_retry_chains(self) -> list[Job]:
-        """Return chain Jobs that were in PENDING/RUNNING at load time.
-
-        The boot-phase reconciler walks this list and, for each chain,
-        checks whether a living retry child Job exists (the generic
-        requeue path revives the child if so). Chains without a living
-        child are marked FAILED so the user knows to re-trigger. The
-        accessor itself is read-only — the caller is responsible for
-        clearing the list after consuming via
-        :meth:`consume_interrupted_retry_chains`.
-        """
-        return list(self._interrupted_retry_chains)
-
     def consume_interrupted_retry_chains(self) -> list[Job]:
-        """Pop the interrupted-chains list — idempotent across boots.
+        """Pop the chain Jobs that were PENDING or RUNNING at load time; a second call returns nothing.
 
-        Returns the chains, then clears the list so a second call
-        returns nothing. The boot-phase resume code calls this once.
+        The boot-phase reconciler calls this once and, for each chain, checks whether a living retry child Job
+        exists (the generic requeue path revives the child if so). Chains without a living child are marked FAILED
+        so the user knows to re-trigger.
         """
         chains = list(self._interrupted_retry_chains)
         self._interrupted_retry_chains = []

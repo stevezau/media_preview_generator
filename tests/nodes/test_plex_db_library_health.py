@@ -31,7 +31,8 @@ from media_preview_generator.markers.publishers.plex_chapters import CHAPTER_CAP
 from media_preview_generator.markers.publishers.plex_db import LocalPlexDb, plex_db_path
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
-from tests.library_health.plex_fixture import SD_FLAG, build_plex_db, read_rows, write_bif
+from tests.helpers.plex_rows import read_rows
+from tests.library_health.plex_fixture import SD_FLAG, build_plex_db, write_bif
 from tests.library_health.test_plex import (
     _FULL_LOUDNESS,
     _THUMB,

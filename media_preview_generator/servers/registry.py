@@ -212,10 +212,6 @@ class ServerRegistry:
         """Return all server configs (including disabled) in registration order."""
         return list(self._configs.values())
 
-    def servers(self) -> list[MediaServer]:
-        """Return all live :class:`MediaServer` clients (excludes unsupported types)."""
-        return list(self._servers.values())
-
     def get(self, server_id: str) -> MediaServer | None:
         """Return the live client for ``server_id`` or ``None`` if absent."""
         return self._servers.get(server_id)

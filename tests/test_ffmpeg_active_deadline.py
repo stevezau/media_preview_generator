@@ -100,8 +100,6 @@ def managed_process(tmp_path, monkeypatch):
         pause_check=None,
         path_kind="sdr",
         libplacebo_vf=None,
-        use_libplacebo=False,
-        dv5_software_fallback=False,
         base_scale="scale=w=1280:h=-2",
         fps_filter="null",
         hdr10_zscale_chain="",

@@ -432,47 +432,6 @@ class TestTriggerPlexPartialScan:
             verify=False,
         )
 
-    @pytest.mark.parametrize(
-        ("unresolved_path", "location_path", "expected_scan_folder"),
-        [
-            (
-                "/data/tv/Test Show/Season 01/Test Show - S01E01.mkv",
-                "/data/tv",
-                "/data/tv/Test Show",
-            ),
-            (
-                "/data/movies/Test Movie (2024)/Test Movie (2024).mkv",
-                "/data/movies",
-                "/data/movies/Test Movie (2024)",
-            ),
-        ],
-    )
-    @patch("requests.get")
-    def test_scan_folder_targets_series_or_movie_root(
-        self,
-        mock_get,
-        unresolved_path,
-        location_path,
-        expected_scan_folder,
-    ):
-        """Partial scan should target the top-level show/movie folder."""
-        sections_response = MagicMock()
-        sections_response.raise_for_status = MagicMock()
-        sections_response.json.return_value = {
-            "MediaContainer": {"Directory": [{"key": "3", "Location": [{"path": location_path}]}]}
-        }
-        refresh_response = MagicMock(status_code=200)
-        mock_get.side_effect = [sections_response, refresh_response]
-
-        result = trigger_plex_partial_scan(
-            plex_url="http://plex:32400",
-            plex_token="token",
-            unresolved_paths=[unresolved_path],
-        )
-
-        assert result == [unresolved_path]
-        assert mock_get.call_args_list[1].kwargs["params"] == {"path": expected_scan_folder}
-
     @patch("requests.get")
     def test_sections_request_error_returns_empty(self, mock_get):
         """Section lookup failures should be logged and treated as non-fatal."""

@@ -5,9 +5,9 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
+from tests.helpers.media_servers import emby_server, jellyfin_server
 
 
 def _messages(caplog, level: str = "INFO") -> list[str]:
@@ -22,30 +22,8 @@ def _ok():
     return resp
 
 
-def _jelly():
-    return JellyfinServer(
-        ServerConfig(
-            id="jelly-1",
-            type=ServerType.JELLYFIN,
-            name="Test Jellyfin",
-            enabled=True,
-            url="http://jellyfin:8096",
-            auth={"method": "quick_connect", "access_token": "tok", "user_id": "u"},
-        )
-    )
-
-
-def _emby():
-    return EmbyServer(
-        ServerConfig(
-            id="emby-1",
-            type=ServerType.EMBY,
-            name="Test Emby",
-            enabled=True,
-            url="http://emby:8096",
-            auth={"method": "api_key", "api_key": "k"},
-        )
-    )
+_jelly = jellyfin_server
+_emby = emby_server
 
 
 # ---------------------------------------------------------------------------

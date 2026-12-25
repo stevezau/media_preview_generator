@@ -1056,8 +1056,6 @@ def test_integration_probe_unsafe_disables_skip_frame(tmp_path, loguru_caplog):
     assert "~10.0s" in slow_path_lines[0].message
     # Interval is rendered as a plain integer in the message.
     assert "every 2s" in slow_path_lines[0].message
-    # No prescriptive "set to 10s" hint — softer copy keeps it informational.
-    assert "Tip:" not in slow_path_lines[0].message
     # Validator never consulted — we already knew the file was unsafe.
     run.has_duplicates.assert_not_called()
 

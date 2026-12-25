@@ -29,8 +29,9 @@ from media_preview_generator.servers.base import Library, ServerConfig, ServerTy
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.voice.guard import RemoteVoiceDb
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only, change_source
+from tests.helpers.plex_rows import read_rows
 
-from .plex_fixture import SD_FLAG, FakeLocalDb, build_plex_db, read_rows, write_bif
+from .plex_fixture import SD_FLAG, FakeLocalDb, build_plex_db, write_bif
 
 _REPORT = {
     "input_i": "-23.00",

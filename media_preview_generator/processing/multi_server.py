@@ -172,10 +172,6 @@ class MultiServerResult:
     # Seconds into the file where its video really ends, when it stops well before the runtime it states; None otherwise.
     cut_short_s: float | None = None
 
-    @property
-    def published_count(self) -> int:
-        return sum(1 for p in self.publishers if p.status in _PUBLISHED_LIKE_STATUSES)
-
 
 _PUBLISHED_LIKE_STATUSES: frozenset[PublisherStatus] = frozenset(
     {

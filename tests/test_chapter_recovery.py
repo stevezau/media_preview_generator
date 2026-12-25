@@ -16,6 +16,7 @@ from media_preview_generator.bif_reader import BIF_MAGIC
 from media_preview_generator.output.plex_hash import SourceFileChangedError, calculate_plex_hash, get_source_fingerprint
 from media_preview_generator.processing import chapter_recovery as recovery
 from media_preview_generator.processing import chapters
+from tests.conftest import write_bif
 
 
 def element(eid, data):
@@ -413,18 +414,11 @@ class TestTheAttemptAfterARecovery:
         assert seeks == []
 
 
-def write_bif(bif, stamps_s):
-    """A BIF laid out as this app writes it, with a frame at each of these seconds."""
+def write_green_bif(bif, stamps_s):
+    """A BIF as this app writes it, with a real green JPEG at each of these seconds."""
     data = io.BytesIO()
     Image.new("RGB", (320, 180), "green").save(data, "JPEG")
-    jpeg = data.getvalue()
-    offset = 64 + (len(stamps_s) + 1) * 8
-    entries = []
-    for stamp in stamps_s:
-        entries.append(struct.pack("<II", stamp, offset))
-        offset += len(jpeg)
-    index = b"".join(entries) + struct.pack("<II", 0xFFFFFFFF, offset)
-    bif.write_bytes(BIF_MAGIC + struct.pack("<III", 0, len(stamps_s), 1000) + bytes(44) + index + jpeg * len(stamps_s))
+    write_bif(bif, timestamps=list(stamps_s), multiplier_ms=1000, jpegs=[data.getvalue()] * len(stamps_s))
 
 
 @pytest.mark.parametrize(
@@ -438,7 +432,7 @@ def write_bif(bif, stamps_s):
 )
 def test_the_next_frame_of_the_previews_own_interval_is_used_and_a_hole_is_refused(bound_bif, start_ms, recovered_ms):
     plan, bif, output = bound_bif
-    write_bif(bif, [0, 10, 20, 50, 60, 70])
+    write_green_bif(bif, [0, 10, 20, 50, 60, 70])
 
     result = recovery.recover_bif_frame(plan, SimpleNamespace(start_ms=start_ms, end_ms=start_ms + 60_000), output)
 

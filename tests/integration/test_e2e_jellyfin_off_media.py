@@ -33,7 +33,7 @@ import pytest
 import requests
 from loguru import logger
 
-from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.multi_server import _PUBLISHED_LIKE_STATUSES, process_canonical_path
 from media_preview_generator.servers import ServerRegistry
 from tests.integration.conftest import jellyfin_server, set_library_options
 
@@ -159,8 +159,8 @@ class TestJellyfinOffMediaEndToEnd:
                 gpu_device_path=None,
             )
             # Assert the publish SUCCEEDED for our off-media server (publishers is
-            # non-empty even on failure — published_count counts real writes).
-            assert result.published_count == 1, (
+            # non-empty even on failure — the status says whether it wrote).
+            assert sum(p.status in _PUBLISHED_LIKE_STATUSES for p in result.publishers) == 1, (
                 f"expected 1 published, got {[(p.server_id, p.status) for p in result.publishers]}"
             )
             assert result.publishers[0].server_id == "jf-offmedia"

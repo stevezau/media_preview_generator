@@ -469,11 +469,13 @@ def test_register_refuses_when_another_version_claimed_the_rows_meanwhile(backen
     assert rows(backend) == before
 
 
-@pytest.mark.parametrize("code", ["unsupported_source", "other_version", "no_chapters", "several_items"])
+@pytest.mark.parametrize(
+    "code", ["unsupported_source", "other_version", "no_chapters", "several_items", "source_changed"]
+)
 def test_new_codes_survive_the_agent_error_codec(code):
     rebuilt = error_from_json(error_to_json(ChapterError("refused", code=code)))
     assert isinstance(rebuilt, ChapterError) and rebuilt.code == code
-    assert _failure(rebuilt).status == {"no_chapters": "none"}.get(code, "skipped")
+    assert _failure(rebuilt).status == {"no_chapters": "none", "source_changed": "failed"}.get(code, "skipped")
 
 
 def test_chapterless_is_distinct_from_unindexed_and_requires_no_marker_tag(backend):
@@ -570,11 +572,6 @@ def test_wrong_size_prefix_or_path_in_bundle_hash_is_refused(backend, size, bund
     raw.update(source_size=size, bundle_hash=bundle_hash)
     with pytest.raises(ValueError):
         target_from_json(raw)
-
-
-def test_error_retry_classification_roundtrips():
-    error = error_from_json(error_to_json(ChapterError("changed", code="source_changed")))
-    assert isinstance(error, ChapterError) and error.code == "source_changed"
 
 
 @pytest.mark.parametrize("capabilities,machine", [([], MACHINE), (["chapters_v1"], "other")])

@@ -292,7 +292,7 @@ def test_restart_revives(lifecycle, monkeypatch):
         revived = restored.requeue_interrupted_jobs()
         assert [entry.id for entry in revived] == [child.id]
         assert revived[0].kind == "voice"
-        assert [entry.id for entry in restored.interrupted_retry_chains()] == [parent.id]
+        assert [entry.id for entry in restored.consume_interrupted_retry_chains()] == [parent.id]
         lifecycle.manager = restored
         for module in (audio_runner, shared_runner, jobs):
             monkeypatch.setattr(module, "get_job_manager", lambda: restored)

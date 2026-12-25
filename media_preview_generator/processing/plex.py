@@ -4,7 +4,7 @@ Library enumeration + path resolution come from the shared
 :class:`._shared._MediaServerProcessor` (via the existing
 ``PlexServer.list_libraries()`` / ``list_items()`` adapter methods).
 
-Plex's recently-added scan uses ``plex.library.recentlyAdded()``
+Plex's recently-added scan searches each section by ``addedAt``, newest first,
 through the existing plexapi-flavoured client, which differs from
 Emby/Jellyfin's REST endpoint enough that it lives directly in this
 module rather than the shared helper.
@@ -20,7 +20,7 @@ from loguru import logger
 
 from ..plex_client import _build_episode_title, _extract_item_locations, retry_plex_call
 from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig, ServerType, different_title
-from ..servers.plex import PlexServer, _listed_original_title, _plex_item_id, photo_videos_key
+from ..servers.plex import PLEX_VIDEO_TYPE_IDS, PlexServer, _listed_original_title, _plex_item_id, photo_videos_key
 from ..utils import to_utc_naive
 from ._shared import _MediaServerProcessor, previews_library_ids
 from .registry import register_processor
@@ -85,7 +85,7 @@ class PlexProcessor(_MediaServerProcessor):
                 continue
 
             metadata_type = getattr(section, "METADATA_TYPE", "")
-            if metadata_type not in {"movie", "episode", PHOTO_LIBRARY_KIND}:
+            if metadata_type not in PLEX_VIDEO_TYPE_IDS:
                 continue
             if metadata_type == PHOTO_LIBRARY_KIND and not (
                 section_id in saved and saved[section_id].enabled_as(metadata_type)

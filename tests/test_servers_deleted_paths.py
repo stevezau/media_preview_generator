@@ -17,53 +17,18 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
-from media_preview_generator.servers.plex import PlexServer
+from tests.helpers.media_servers import emby_server, jellyfin_server, plex_server
 
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
 
 
-def _jelly():
-    return JellyfinServer(
-        ServerConfig(
-            id="jelly-1",
-            type=ServerType.JELLYFIN,
-            name="Test Jellyfin",
-            enabled=True,
-            url="http://jellyfin:8096",
-            auth={"method": "quick_connect", "access_token": "tok", "user_id": "u"},
-        )
-    )
-
-
-def _emby():
-    return EmbyServer(
-        ServerConfig(
-            id="emby-1",
-            type=ServerType.EMBY,
-            name="Test Emby",
-            enabled=True,
-            url="http://emby:8096",
-            auth={"method": "api_key", "api_key": "k"},
-        )
-    )
-
-
-def _plex():
-    return PlexServer(
-        ServerConfig(
-            id="plex-1",
-            type=ServerType.PLEX,
-            name="Test Plex",
-            enabled=True,
-            url="http://plex:32400",
-            auth={"token": "tok"},
-        )
-    )
+_jelly = jellyfin_server
+_emby = emby_server
+_plex = plex_server
 
 
 def _ok():

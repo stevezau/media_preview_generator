@@ -1344,8 +1344,6 @@ def _format_outcome_summary(aggregate_outcome: dict) -> str:
         ("skipped_not_indexed", "{n} not indexed yet"),
         ("skipped_file_not_found", "{n} not found"),
         ("skipped_source_gone", "{n} gone from disk"),
-        ("skipped_excluded", "{n} excluded"),
-        ("skipped_invalid_hash", "{n} invalid hash"),
         ("failed", "{n} failed"),
         ("no_media_parts", "{n} no media parts"),
     )

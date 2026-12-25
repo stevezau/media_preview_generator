@@ -1213,7 +1213,7 @@ class JellyfinServer(EmbyishHealthClient):
         """Ensure server-wide TrickplayOptions matches our adapter's geometry.
 
         Jellyfin's adoption code
-        (``TrickplayManager.RefreshTrickplayDataInternal`` L256-261)
+        (``TrickplayManager.RefreshTrickplayDataInternal``)
         synthesises the ``TrickplayInfo`` DB row from server-wide
         ``TrickplayOptions`` verbatim — not measured from tiles. A
         mismatch (e.g. server ``TileWidth=8`` vs our adapter's 10)

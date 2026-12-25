@@ -815,8 +815,6 @@ def extract_chapter_frame(
         pause_check=pause_check,
         path_kind="hdr10_zscale" if hdr else "sdr",
         libplacebo_vf=None,
-        use_libplacebo=False,
-        dv5_software_fallback=False,
         base_scale=scale,
         fps_filter="null",
         hdr10_zscale_chain=tonemap,

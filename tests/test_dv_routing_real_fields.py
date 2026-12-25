@@ -132,41 +132,34 @@ def _run(row: Row, temp_dir: str, mock_config: MagicMock, vulkan: VulkanProbeRes
 
 class TestDvRoutingOnRealMediaInfoFields:
     @pytest.mark.parametrize("row", REAL_ROWS)
-    def test_route_when_hardware_vulkan(self, row: Row, temp_dir: str, mock_config: MagicMock) -> None:
-        args, runner_kwargs = _run(row, temp_dir, mock_config, HW_VULKAN)
+    def test_route_when_hardware_vulkan(self, row: Row, tmp_path, mock_config: MagicMock) -> None:
+        args, runner_kwargs = _run(row, str(tmp_path), mock_config, HW_VULKAN)
         vf = args[args.index("-vf") + 1]
 
         if row.route == DV5:
             assert runner_kwargs["path_kind"] == DV5_PATH_LIBPLACEBO
-            assert runner_kwargs["use_libplacebo"] is True
-            assert runner_kwargs["dv5_software_fallback"] is False
             assert runner_kwargs["libplacebo_vf"] == DV5_VF
             assert vf == DV5_VF
             assert "-skip_frame:v" not in args
         else:
             assert runner_kwargs["path_kind"] == ("hdr10_zscale" if row.route == HDR else "sdr")
-            assert runner_kwargs["use_libplacebo"] is False
-            assert runner_kwargs["dv5_software_fallback"] is False
             assert runner_kwargs["libplacebo_vf"] is None
             assert vf == (HDR_VF if row.route == HDR else SDR_VF)
             assert args[args.index("-skip_frame:v") + 1] == "nokey"
 
     @pytest.mark.parametrize("row", REAL_ROWS)
-    def test_route_when_software_vulkan(self, row: Row, temp_dir: str, mock_config: MagicMock) -> None:
+    def test_route_when_software_vulkan(self, row: Row, tmp_path, mock_config: MagicMock) -> None:
         # No hardware Vulkan: a true Profile 5 gets the untonemapped DV-safe chain; anything with an HDR10 or HLG
         # base must still be tone mapped, or its thumbnails come out grey and washed out.
-        args, runner_kwargs = _run(row, temp_dir, mock_config, SW_VULKAN)
+        args, runner_kwargs = _run(row, str(tmp_path), mock_config, SW_VULKAN)
         vf = args[args.index("-vf") + 1]
 
-        assert runner_kwargs["use_libplacebo"] is False
         assert runner_kwargs["libplacebo_vf"] is None
         if row.route == DV5:
             assert runner_kwargs["path_kind"] == "sdr"
-            assert runner_kwargs["dv5_software_fallback"] is True
             assert vf == SDR_VF
             assert "-skip_frame:v" not in args
         else:
             assert runner_kwargs["path_kind"] == ("hdr10_zscale" if row.route == HDR else "sdr")
-            assert runner_kwargs["dv5_software_fallback"] is False
             assert vf == (HDR_VF if row.route == HDR else SDR_VF)
             assert args[args.index("-skip_frame:v") + 1] == "nokey"

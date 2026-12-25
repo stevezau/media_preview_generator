@@ -573,12 +573,13 @@ class TestGetConfigDir:
         assert get_config_dir() == folder
 
     def test_every_store_in_it_reads_a_blank_variable_the_same_way(self, monkeypatch):
+        # Taken as it is, a blank value put these files in whatever folder the app was started from.
         from media_preview_generator.library_health.markers_db import markers_db_path
         from media_preview_generator.loudness import plex_db, undecodable
         from media_preview_generator.voice import written
         from media_preview_generator.web import webhooks
 
-        monkeypatch.setenv("CONFIG_DIR", "")
+        monkeypatch.setenv("CONFIG_DIR", " ")
 
         paths = [
             markers_db_path(),

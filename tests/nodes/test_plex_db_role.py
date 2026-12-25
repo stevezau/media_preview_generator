@@ -41,6 +41,8 @@ from tests.markers.test_plex_db_publisher import _make_db, _mountinfo, linux_mou
 from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app
 from tests.nodes.recording import recording
 
+pytestmark = pytest.mark.usefixtures("plex_holds_the_database")
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AGENT_DIR = REPO_ROOT / "nodes" / "plex-db"
 
@@ -79,12 +81,6 @@ def _locked_versions() -> dict[str, str]:
         specifier = Requirement(entry.split(" ", 1)[0]).specifier
         versions[name] = next(iter(specifier)).version
     return versions
-
-
-@pytest.fixture(autouse=True)
-def plex_holds_the_database(monkeypatch):
-    """Stand in for Plex having its database open through this very path (the agent's lock proof)."""
-    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
 
 
 @pytest.fixture

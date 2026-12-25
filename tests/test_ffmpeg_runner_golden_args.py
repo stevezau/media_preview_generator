@@ -5,7 +5,7 @@ The exceptions are the on-purpose changes listed below.
 The golden file was written from the runner at 7f86d3d, before the move. It covers the first run's matrix (vendor ×
 device path × path kind × Vulkan/DV5 flags × keyframe skip, plus thread caps and the DEBUG log level) and the retries
 ``generator.py`` runs on top of it: the DV-safe retry (``path_kind_override="sdr"``) and the software libplacebo retry
-(``vf_override``). The GPU, device path and thread overrides get one cell per call site.
+(``vf_override``). The thread override gets one cell.
 
 NVIDIA's tonemap_cuda Dolby Vision Profile 5 path came later: its cells (first run, DV-safe retry, and the libplacebo
 retry after it fails) were added to the fixture without changing any older entry.
@@ -79,7 +79,7 @@ NVIDIA_LIBPLACEBO_RETRY: dict = dict(
 def _case(gpu: str | None, device: str | None, kind: str, **changes: object) -> dict:
     case = dict(
         gpu=gpu, device=device, kind=kind, init_vulkan=False, use_skip=True, no_dv5=False, threads=2,
-        log_level="INFO", threads_override=None, gpu_override=None, device_override=None, kind_override=None,
+        log_level="INFO", threads_override=None, kind_override=None,
         vf_override=None, low_delay=False,
     )  # fmt: skip
     assert changes.keys() <= case.keys(), changes
@@ -113,13 +113,6 @@ def _cases() -> dict[str, dict]:
         "AMD", "/dev/dri/renderD129", DV5_PATH_VAAPI_VULKAN, init_vulkan=True, use_skip=False, no_dv5=True,
         vf_override=SW_LIBPLACEBO_VF,
     )  # fmt: skip
-    # One override cell per hwaccel call site: the NVIDIA branch, then the non-Vulkan VAAPI branch.
-    cases["INTEL|/dev/dri/renderD128|sdr|override=NVIDIA,cuda:1"] = _case(
-        "INTEL", "/dev/dri/renderD128", "sdr", gpu_override="NVIDIA", device_override="cuda:1"
-    )
-    cases["NVIDIA|cuda:0|sdr|override=AMD,/dev/dri/renderD129"] = _case(
-        "NVIDIA", "cuda:0", "sdr", gpu_override="AMD", device_override="/dev/dri/renderD129"
-    )
     cases["NVIDIA|cuda:0|sdr|ffmpeg_threads_override=4"] = _case("NVIDIA", "cuda:0", "sdr", threads_override=4)
     # NVIDIA's tonemap_cuda DV5 path. generator.py runs it as run(use_skip=False, init_vulkan=True); the DV-safe retry
     # is the same call as for the other kinds, and the libplacebo retry after it fails is NVIDIA_LIBPLACEBO_RETRY.
@@ -163,8 +156,6 @@ def _argv(case: dict, *, quality: int = 4) -> dict:
         pause_check=None,
         path_kind=case["kind"],
         libplacebo_vf="LIBPLACEBO_VF",
-        use_libplacebo=case["init_vulkan"],
-        dv5_software_fallback=False,
         base_scale="scale=w=320:h=240:force_original_aspect_ratio=decrease",
         fps_filter="fps=fps=0.1:round=up:start_time=0",
         hdr10_zscale_chain="ZSCALE_CHAIN",
@@ -182,8 +173,6 @@ def _argv(case: dict, *, quality: int = 4) -> dict:
     ):
         runner(
             use_skip=case["use_skip"],
-            gpu_override=case["gpu_override"],
-            gpu_device_path_override=case["device_override"],
             vf_override=case["vf_override"],
             init_vulkan=case["init_vulkan"],
             dv5_software_decode=case["no_dv5"],

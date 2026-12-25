@@ -23,6 +23,12 @@ from .test_undo import BEFORE, _extra, undo
 SHARED_FLASK_APP = "signed_in"
 
 
+def read_versions(path=None):
+    """Each record's results version by stream, or None when the store can't be read."""
+    records = measured.read_records(path)
+    return None if records is None else {key: version for key, (version, _) in records.items()}
+
+
 def _plex_analysed_item(db):  # noqa: F811
     plex_db.write_stream(db, 11, FIELDS, deadline=1e12)
     plex_db.write_stream(db, 12, FIELDS, deadline=1e12)
@@ -32,12 +38,6 @@ def _fingerprint_of_row(db, stream_id):  # noqa: F811
     return measured.fingerprint(decode_extra_data(_streams(db)[stream_id])[0])
 
 
-def _versions(path=None):
-    """The recorded results version of each stream, or None when the store can't be read."""
-    records = measured.read_records(path)
-    return None if records is None else {key: version for key, (version, _fingerprint) in records.items()}
-
-
 def test_record_and_count_older(tmp_path):
     store = str(tmp_path / "loudness.db")
     record_at(1, "plex1", "h1", 1, "aac", path=store, fingerprint="f")
@@ -45,7 +45,7 @@ def test_record_and_count_older(tmp_path):
     record_at(2, "plex1", "h2", 1, "aac", path=store, fingerprint="f")
     record_at(1, "plex1", "h3", 1, "aac", path=store)  # no fingerprint: no redo can reach it
     assert measured.count_older(2, store) == 2
-    assert _versions(store) == {
+    assert read_versions(store) == {
         ("plex1", "h1", 1, "aac"): 1,
         ("plex1", "h1", 2, "aac"): 1,
         ("plex1", "h2", 1, "aac"): 2,
@@ -54,7 +54,7 @@ def test_record_and_count_older(tmp_path):
     garbage = tmp_path / "garbage.db"
     garbage.write_bytes(b"not a database" * 100)
     assert measured.count_older(2, str(garbage)) is None
-    assert _versions(str(garbage)) is None
+    assert read_versions(str(garbage)) is None
     assert record_at(1, "plex1", "", 1, "aac", path=store) is False
 
 
@@ -93,7 +93,7 @@ def test_redo_older_writes_replace_stored_and_records_current_version(ctx, db, m
 
     assert outcome.outcome_key == job.WRITTEN, outcome.message
     assert decode_extra_data(_streams(db)[11])[0]["ln:loudness"] == MEASURED["ln:loudness"]
-    assert _versions()[("plex1", part_hash, 1, "aac")] == 2
+    assert read_versions()[("plex1", part_hash, 1, "aac")] == 2
     ctx._measured = None  # the next job
     assert _needed(ctx, media) == []
 
@@ -238,7 +238,7 @@ def test_a_stream_plex_measured_again_is_plexs_and_its_record_is_dropped(ctx, db
     ctx.redo_older = True
 
     assert _needed(ctx, media) == []
-    assert ("plex1", part_hash, 1, "aac") not in _versions()
+    assert ("plex1", part_hash, 1, "aac") not in read_versions()
 
 
 def test_an_older_record_of_a_stream_no_decoder_reads_is_dropped(ctx, db, media, monkeypatch):  # noqa: F811
@@ -253,7 +253,7 @@ def test_an_older_record_of_a_stream_no_decoder_reads_is_dropped(ctx, db, media,
 
     _run_with(db, ctx, media, run_many=AssertionError("one stream"), run=analyze.LoudnessNoDecoder("no decoder"))
 
-    assert ("plex1", part_hash, 1, "aac") not in _versions()
+    assert ("plex1", part_hash, 1, "aac") not in read_versions()
 
 
 def test_a_clean_loudness_redo_forgets_the_records_no_redo_can_reach(tmp_path, monkeypatch):
@@ -268,4 +268,4 @@ def test_a_clean_loudness_redo_forgets_the_records_no_redo_can_reach(tmp_path, m
 
     jm.complete_job(redo.id)
 
-    assert list(_versions()) == [("plex1", "kept", 1, "aac")]
+    assert list(read_versions()) == [("plex1", "kept", 1, "aac")]

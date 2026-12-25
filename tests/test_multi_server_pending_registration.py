@@ -8,6 +8,7 @@ Covers Plex, Emby and Jellyfin with and without an item id, on both the publish 
 
 from __future__ import annotations
 
+from functools import partial
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -22,10 +23,10 @@ from media_preview_generator.processing.multi_server import (
     _publish_one,
     _server_needs_item_registration,
 )
-from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.plex import PlexServer
+from tests.helpers.media_servers import emby_server, jellyfin_server, plex_server
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -52,43 +53,9 @@ def _adapter(
     return a
 
 
-def _jelly():
-    return JellyfinServer(
-        ServerConfig(
-            id="jelly-1",
-            type=ServerType.JELLYFIN,
-            name="JellyTest",
-            enabled=True,
-            url="http://jellyfin:8096",
-            auth={"method": "quick_connect", "access_token": "tok", "user_id": "u"},
-        )
-    )
-
-
-def _emby():
-    return EmbyServer(
-        ServerConfig(
-            id="emby-1",
-            type=ServerType.EMBY,
-            name="EmbyTest",
-            enabled=True,
-            url="http://emby:8096",
-            auth={"method": "api_key", "api_key": "k"},
-        )
-    )
-
-
-def _plex():
-    return PlexServer(
-        ServerConfig(
-            id="plex-1",
-            type=ServerType.PLEX,
-            name="PlexTest",
-            enabled=True,
-            url="http://plex:32400",
-            auth={"token": "t"},
-        )
-    )
+_jelly = partial(jellyfin_server, name="JellyTest")
+_emby = partial(emby_server, name="EmbyTest")
+_plex = partial(plex_server, name="PlexTest", token="t")
 
 
 # ---------------------------------------------------------------------------

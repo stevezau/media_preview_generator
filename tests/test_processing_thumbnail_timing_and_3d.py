@@ -267,8 +267,6 @@ class TestA3dVideoIsReadAgainWithoutItsSei:
             cancel_check=None,
             path_kind="sdr",
             libplacebo_vf=None,
-            use_libplacebo=False,
-            dv5_software_fallback=False,
             base_scale="scale=w=320:h=240:force_original_aspect_ratio=decrease",
             fps_filter="null",
             hdr10_zscale_chain="",

@@ -10,7 +10,7 @@ tests stay vendor-agnostic at the test layer too.
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -157,8 +157,6 @@ class TestEmbyishRecentlyAdded:
     embyish helper; one combined test covers the path."""
 
     def test_within_lookback_iso_with_z_suffix(self):
-        from datetime import datetime, timedelta
-
         from media_preview_generator.processing._embyish import _within_lookback
 
         now = datetime.now(UTC)
@@ -169,8 +167,6 @@ class TestEmbyishRecentlyAdded:
         assert not _within_lookback(old_iso, cutoff)
 
     def test_within_lookback_strips_subnano_precision(self):
-        from datetime import datetime, timedelta
-
         from media_preview_generator.processing._embyish import _within_lookback
 
         cutoff = datetime.now(UTC) - timedelta(hours=1)
@@ -179,8 +175,6 @@ class TestEmbyishRecentlyAdded:
         assert _within_lookback(candidate, cutoff)
 
     def test_within_lookback_rejects_garbage(self):
-        from datetime import datetime, timedelta
-
         from media_preview_generator.processing._embyish import _within_lookback
 
         cutoff = datetime.now(UTC) - timedelta(hours=1)
@@ -201,8 +195,6 @@ class TestEmbyishRecentlyAdded:
         assert _format_title(movie) == "Cool Movie"
 
     def test_scan_recently_added_filters_window_and_path_maps(self):
-        from datetime import datetime, timedelta
-
         proc = EmbyProcessor()
         cfg = _config(
             "srv-x",
@@ -238,7 +230,6 @@ class TestEmbyishRecentlyAdded:
         """A recently-added multi-version item must yield one ProcessableItem
         per version, each keyed by its own MediaSource id and path-mapped
         independently — the recently-added analog of the list_items #268 fix."""
-        from datetime import datetime
 
         proc = EmbyProcessor()
         cfg = _config(
@@ -272,8 +263,6 @@ class TestEmbyishRecentlyAdded:
         assert by_path == {"/l/Multi - 2160p.mkv": "item1", "/l/Multi - 1080p.mkv": "alt"}
 
     def test_scan_recently_added_carries_a_movies_original_title(self):
-        from datetime import datetime
-
         proc = EmbyProcessor()
         cfg = _config("srv-x", ServerType.EMBY)
         recent_iso = datetime.now(UTC).isoformat().replace("+00:00", "Z")
@@ -311,8 +300,6 @@ class TestPlexProcessorRecentlyAdded:
     """
 
     def test_item_id_is_bare_ratingkey_not_url(self):
-        from datetime import datetime
-
         proc = PlexProcessor()
         cfg = _config(
             "srv-plex",
@@ -515,8 +502,6 @@ class TestRecentlyAddedSkipsPreviewsOffLibraries:
         ids=["all", "asked-for-both", "asked-for-off-only", "no-saved-list"],
     )
     def test_plex_walks_only_previews_on_sections(self, libraries, library_ids, walked):
-        from dataclasses import replace
-
         cfg = replace(_config("srv-plex", ServerType.PLEX), libraries=libraries)
         sections = []
         for key in ("1", "2"):
@@ -560,8 +545,6 @@ class TestRecentlyAddedSkipsPreviewsOffLibraries:
     def test_embyish_queries_each_previews_on_library_separately(
         self, processor, client_path, libraries, library_ids, parent_ids
     ):
-        from dataclasses import replace
-
         server_type = ServerType.EMBY if processor is EmbyProcessor else ServerType.JELLYFIN
         cfg = replace(_config("srv-x", server_type), libraries=libraries)
         with patch(client_path) as klass:
@@ -572,9 +555,6 @@ class TestRecentlyAddedSkipsPreviewsOffLibraries:
         assert queried == parent_ids
 
     def test_embyish_yields_recent_items_from_every_library(self):
-        from dataclasses import replace
-        from datetime import datetime
-
         cfg = replace(_config("srv-x", ServerType.EMBY), libraries=self._LIBS_BOTH_ON)
         now = datetime.now(UTC).isoformat()
         rows = {
@@ -590,8 +570,6 @@ class TestRecentlyAddedSkipsPreviewsOffLibraries:
         assert sorted(i.item_id_by_server["srv-x"] for i in items) == ["ep", "film"]
 
     def test_emby_asked_only_for_a_previews_off_library_queries_nothing(self):
-        from dataclasses import replace
-
         cfg = replace(_config("srv-x", ServerType.EMBY), libraries=self._LIBS)
         with patch("media_preview_generator.processing.emby.EmbyServer") as klass:
             items = list(EmbyProcessor().scan_recently_added(cfg, lookback_hours=24, library_ids=["1"]))

@@ -409,10 +409,6 @@ class TaskTable:
         )
         self._reaper.start()
 
-    @property
-    def ops(self) -> list[str]:
-        return sorted(self._ops)
-
     def _remove_leftovers(self) -> None:
         # Tasks live in memory only, so a task dir found at start belongs to a process that died mid-task, and so does
         # an FFmpeg log: a preview's FFmpeg writes it here (utils.scratch_dir), outside the task's own dir.

@@ -18,7 +18,6 @@ from media_preview_generator.markers.source_counts import (
     stored_groups,
 )
 from media_preview_generator.markers.sources.online import LookupResult
-from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import (
@@ -145,12 +144,6 @@ class TestTally:
 
 
 class TestStoredGroups:
-    @pytest.fixture
-    def store(self, tmp_path):
-        s = MarkerStore(str(tmp_path / "markers.db"))
-        yield s
-        s.close()
-
     def test_groups_of_what_the_store_decided(self, store):
         rec = store.upsert_file(FileIdentity("/m/a.mkv", 10, 1), duration_ms=1_320_000, season_key=None, is_movie=True)
         store.save_decisions(

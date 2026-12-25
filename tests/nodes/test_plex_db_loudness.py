@@ -30,6 +30,8 @@ from tests.loudness.test_plex_db import BEFORE, FIELDS, FILE, FIX, PLEX_ANALYSED
 from tests.markers.test_plex_db_publisher import _mountinfo, linux_mount_table
 from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app, plex_server
 
+pytestmark = pytest.mark.usefixtures("plex_holds_the_database")
+
 MACHINE = "plex-a"
 VERSION = "1.43.4.12345-abc123"
 # Taken before the autouse fixture below stands in for it.
@@ -38,12 +40,6 @@ _REAL_LOCK_PROBE = plex_db.shm_lock_held_elsewhere
 
 def _deadline() -> float:
     return time.monotonic() + 10
-
-
-@pytest.fixture(autouse=True)
-def plex_holds_the_database(monkeypatch):
-    """Stand in for Plex having its database open through this very path (the role's lock proof)."""
-    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
 
 
 @pytest.fixture

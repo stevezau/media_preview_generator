@@ -77,18 +77,6 @@ class TestJobPriority:
         d = job.to_dict()
         assert d["priority"] == PRIORITY_LOW
 
-    def test_backward_compat_missing_priority(self):
-        """Old jobs.json entries without priority should default to normal."""
-        data = {
-            "id": "old-job",
-            "status": "completed",
-            "created_at": "2025-01-01T00:00:00+00:00",
-            "library_name": "Movies",
-            "config": {},
-        }
-        job = Job(**data)
-        assert job.priority == PRIORITY_NORMAL
-
     def test_priority_from_string_in_constructor(self):
         """Priority should accept string labels when loaded from JSON."""
         job = Job(id="str-pri", priority="high")

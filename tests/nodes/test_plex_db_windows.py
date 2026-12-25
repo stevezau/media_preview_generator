@@ -33,6 +33,8 @@ from tests.nodes.plex_db_harness import AUTH, FlaskSession, entry_point, node_ap
 from tests.nodes.test_plex_db_loudness import _extra, _remote
 from tests.nodes.test_plex_db_role import _publisher_through
 
+pytestmark = pytest.mark.usefixtures("plex_holds_the_database")
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MACHINE = "plex-a"
 VERSION = "1.43.4.12345-abc123"
@@ -45,12 +47,6 @@ class _Key:
 
     def __exit__(self, *exc):
         return False
-
-
-@pytest.fixture(autouse=True)
-def plex_holds_the_database(monkeypatch):
-    """Stand in for Plex having its database open (the role's lock proof)."""
-    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
 
 
 @pytest.fixture
