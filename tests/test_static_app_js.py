@@ -181,3 +181,23 @@ for (let i = 0; i < 2; i++) {{
 console.log(JSON.stringify(seen));
 """
     assert _run(snippet) == [["text", "true", "bi bi-eye-slash"], ["password", "false", "bi bi-eye"]]
+
+
+def test_a_patch_sends_its_body_and_a_callers_headers_go_with_the_request() -> None:
+    patch = re.search(r"^function apiPatch\(.*$", APP_JS.read_text(), re.MULTILINE)
+    get = re.search(r"^function apiGet\(.*$", APP_JS.read_text(), re.MULTILINE)
+    assert patch and get
+    snippet = f"""
+const sent = [];
+const fetch = async (url, options) => {{ sent.push([url, options]); return {{ ok: true, status: 200, json: async () => ({{}}) }}; }};
+{_function("apiRequest")}
+{_function("_apiCall")}
+{patch.group(0)}
+{get.group(0)}
+apiPatch('/a', {{ x: 1 }}).then(() => apiGet('/b', {{ headers: {{ 'X-Plex-Token': 't' }} }}))
+    .then(() => console.log(JSON.stringify(sent)));
+"""
+    assert _run(snippet) == [
+        ["/a", {"method": "PATCH", "headers": {"Content-Type": "application/json"}, "body": '{"x":1}'}],
+        ["/b", {"method": "GET", "headers": {"X-Plex-Token": "t"}}],
+    ]

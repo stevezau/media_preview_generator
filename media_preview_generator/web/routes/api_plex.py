@@ -128,7 +128,7 @@ def get_plex_servers():
 
     token = request.headers.get("X-Plex-Token") or settings.plex_token
     if not token:
-        return jsonify({"error": "No Plex token. Sign in to Plex first.", "servers": []}), 401
+        return jsonify({"error": "No Plex token. Sign in to Plex first.", "servers": []}), 400
 
     headers = {
         **PLEX_HEADERS,

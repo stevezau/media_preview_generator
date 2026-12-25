@@ -623,16 +623,17 @@ function getCsrfToken() {
  * Send one request to this app and return its answer. It never throws, so a caller can act on any status.
  *
  * An ended session sends the browser to the sign-in page. Pass ``signInOn401: false`` for a background check, which
- * must not move the user, and for GET /api/plex/servers, where a 401 means there is no Plex token.
+ * must not move the user.
  *
  * @param {string} method - HTTP method.
  * @param {string} url - Path on this app.
  * @param {Object|FormData} [body] - Sent as JSON, or as a form when it is a FormData.
- * @param {{signInOn401?: boolean, text?: boolean}} [options] - ``text``: the answer is plain text, not JSON.
+ * @param {{signInOn401?: boolean, text?: boolean, headers?: Object}} [options] - ``text``: the answer is plain text,
+ *     not JSON. ``headers``: sent with the request.
  * @returns {Promise<{ok: boolean, status: number, data: any}>} ``status`` is 0 when no answer came (``data.error``
  *     says so); ``data`` is the body, or null when it can't be read.
  */
-async function apiRequest(method, url, body, { signInOn401 = true, text = false } = {}) {
+async function apiRequest(method, url, body, { signInOn401 = true, text = false, headers } = {}) {
     const options = { method };
     if (body instanceof FormData) {
         options.body = body;
@@ -640,6 +641,7 @@ async function apiRequest(method, url, body, { signInOn401 = true, text = false 
         options.headers = { 'Content-Type': 'application/json' };
         options.body = JSON.stringify(body);
     }
+    if (headers) options.headers = { ...options.headers, ...headers };
     let response;
     try {
         response = await fetch(url, options);
@@ -675,6 +677,7 @@ async function _apiCall(method, url, body, options) {
 function apiGet(url, options) { return _apiCall('GET', url, undefined, options); }
 function apiPost(url, data = {}, options) { return _apiCall('POST', url, data, options); }
 function apiPut(url, data = {}, options) { return _apiCall('PUT', url, data, options); }
+function apiPatch(url, data = {}, options) { return _apiCall('PATCH', url, data, options); }
 function apiDelete(url, options) { return _apiCall('DELETE', url, undefined, options); }
 
 // Jellyfin and Emby restart to load a plugin, usually within 30 s and slower on a busy machine.

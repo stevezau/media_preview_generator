@@ -69,28 +69,17 @@ class TestSetupNotComplete:
         assert response.get_json()["success"] is False
 
     def test_unauthenticated_get_plex_servers(self, client):
-        """Test unauthenticated GET /api/plex/servers when setup incomplete.
+        """During setup the auth decorator lets the request through, and the answer says there is no Plex token.
 
-        The auth decorator should not block the request (no 401 from
-        authentication).  A downstream 401 for missing Plex token is
-        acceptable.
+        400, not 401: the pages take a 401 as an ended session and go to the sign-in page.
         """
         settings = get_settings_manager()
         assert not settings.is_setup_complete()
 
         response = client.get("/api/plex/servers")
-        # In the no-plex-token-configured fixture state, the endpoint returns
-        # 401 from its OWN body check (api_plex.py: "No Plex token. Sign in to Plex first.")
-        # — not from @setup_or_auth_required. Wrapping in `if status_code == 401`
-        # let the test pass even if the auth decorator fired its own 401, which
-        # is the exact bug class this test is supposed to guard. Pin to 401
-        # AND assert the error string proves it came from the body check.
-        assert response.status_code == 401
-        data = response.get_json()
-        assert data.get("error") != "Authentication required", (
-            "401 here MUST be the body-level 'No Plex token' error, not the auth decorator"
-        )
-        assert "token" in (data.get("error") or "").lower()
+
+        assert response.status_code == 400
+        assert response.get_json()["error"] == "No Plex token. Sign in to Plex first."
 
     def test_unauthenticated_get_system_status(self, client):
         """Test unauthenticated GET /api/system/status when setup incomplete."""
