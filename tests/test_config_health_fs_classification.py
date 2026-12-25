@@ -37,16 +37,20 @@ class TestNetworkFilesystems:
     def test_network_backed_fuse_is_network(self, fstype):
         assert _classify_fs(fstype) == "network"
 
+    @pytest.mark.parametrize("fstype", ["fuse.juicefs", "fuse.gcsfuse", "fuse.blobfuse", "fuse.seaweedfs"])
+    def test_cloud_backed_fuse_is_network(self, fstype):
+        assert _classify_fs(fstype) == "network"
+
+    @pytest.mark.parametrize("fstype", ["ceph", "lustre", "beegfs"])
+    def test_kernel_cluster_filesystems_are_network(self, fstype):
+        assert _classify_fs(fstype) == "network"
+
 
 class TestUnraidUserShare:
     """Unraid's shfs is LOCAL — it must not be reported as a network share."""
 
     def test_shfs_is_classified_as_unraid_share_not_network(self):
         assert _classify_fs("fuse.shfs") == "unraid_share"
-
-    def test_shfs_is_not_network(self):
-        # The regression: Unraid users were told they were on a network share.
-        assert _classify_fs("fuse.shfs") != "network"
 
 
 class TestLocalFilesystemsAreQuiet:
@@ -57,8 +61,7 @@ class TestLocalFilesystemsAreQuiet:
         assert _classify_fs(fstype) is None
 
     def test_mergerfs_is_quiet(self):
-        # A local union. Warning about it is pure noise — and the maintainer's
-        # own /data is mergerfs.
+        # A local union. Warning about it is pure noise.
         assert _classify_fs("fuse.mergerfs") is None
 
     @pytest.mark.parametrize("fstype", ["fuse", "fusectl", "fuse.portal", "fuse.gvfsd-fuse"])
@@ -66,14 +69,6 @@ class TestLocalFilesystemsAreQuiet:
         # The old blanket startswith("fuse") even matched fusectl, the kernel
         # control filesystem. Pin the decision so it can't regress.
         assert _classify_fs(fstype) is None
-
-    @pytest.mark.parametrize("fstype", ["fuse.juicefs", "fuse.gcsfuse", "fuse.blobfuse", "fuse.seaweedfs"])
-    def test_cloud_backed_fuse_is_network(self, fstype):
-        assert _classify_fs(fstype) == "network"
-
-    @pytest.mark.parametrize("fstype", ["ceph", "lustre", "beegfs"])
-    def test_kernel_cluster_filesystems_are_network(self, fstype):
-        assert _classify_fs(fstype) == "network"
 
     def test_unknown_fuse_is_quiet(self):
         # Default to silence: an unrecognised FUSE mount is more likely a local
