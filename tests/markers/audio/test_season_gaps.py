@@ -1,8 +1,15 @@
-"""Season audio while something it reads goes missing."""
+"""Season audio while something it reads goes missing: a sibling's record moved during the run, and a disk of the
+previous season that can't be read."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
+
+from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.audio import season
+from tests.markers.audio.helpers import Audio
 from tests.markers.audio.test_heard_openings import (
     SIX,
     _at_the_start,
@@ -28,3 +35,31 @@ def test_a_sibling_whose_row_moved_during_the_run_is_judged_as_having_no_intro(s
         shared = season._shared(ctx, rec, span, as_their_intro=True)
 
     assert shared and all(runs == [] for _episode, runs in shared)
+
+
+def test_a_previous_season_that_cant_be_read_stops_the_run_instead_of_storing_no_match(store, tmp_path, monkeypatch):
+    show = tmp_path / "media" / "tv" / "Show (2011) {tvdb-1}"
+    for name in ("Season 01/Show (2011) - S01E01.mkv", "Season 02/Show (2011) - S02E01.mkv"):
+        (show / name).parent.mkdir(parents=True, exist_ok=True)
+        (show / name).write_bytes(b"x" * 100)
+    path = str(show / "Season 02" / "Show (2011) - S02E01.mkv")
+    real = season.folder_videos
+
+    def stale(folder, unreadable=None):
+        if Path(folder).name == "Season 01":
+            assert unreadable is not None, "listed without saying it can't be read"
+            unreadable.add(folder)
+            return ()
+        return real(folder, unreadable)
+
+    monkeypatch.setattr(season, "folder_videos", stale)
+    with Audio(points=_points({1: None})):
+        ctx = _context(store, path)
+        rec = store.upsert_file(
+            pipeline.FileIdentity(path, 100, Path(path).stat().st_mtime_ns),
+            duration_ms=1_321_472,
+            season_key=str(show / "Season 02"),
+            is_movie=False,
+        )
+        with pytest.raises(pipeline.DetectorUnavailableError, match="Season 01 can't be read"):
+            season.detect_season_audio(rec, ctx=ctx)

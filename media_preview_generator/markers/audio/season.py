@@ -2823,17 +2823,24 @@ class _SeasonView:
         with self.guard("signatures:" + "\0".join(group.episodes)):
             results = self.results()
             if version != SEASON_AUDIO_VERSION:
-                return _signature(self._ctx, self._signature_paths(path, group), on_disk=results.items, version=version)
+                return _signature(self._ctx, self.signature_paths(path, group), on_disk=results.items, version=version)
             if path not in results.signatures:
                 results.signatures[path] = _signature(
-                    self._ctx, self._signature_paths(path, group), on_disk=results.items
+                    self._ctx, self.signature_paths(path, group), on_disk=results.items
                 )
             return results.signatures[path]
 
-    def _signature_paths(self, path: str, group: SeasonGroup) -> tuple[str, ...]:
+    def signature_paths(self, path: str, group: SeasonGroup) -> tuple[str, ...]:
+        """The files an answer for ``path`` is made from: its group, and the previous season's when it is alone."""
         if path == self.canonical_path and len(group.episodes) == 1:
             return group.episodes + self.previous_season()
         return _signature_paths(path, group, self.configs, self.unreadable, self._ctx.seasons)
+
+
+def _files_of_the_season_before(view: _SeasonView) -> tuple[str, ...] | None:
+    """The previous season's files for an episode alone in its season, the one case matched with them; None for one with
+    others of its own. Asking can add to ``view.unreadable``."""
+    return view.previous_season() if len(view.group().episodes) == 1 else None
 
 
 def _season_view(ctx: PipelineContext, canonical_path: str) -> _SeasonView:
@@ -3062,6 +3069,9 @@ def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:
         return True
     records = {path: member for path, (member, _) in fingerprinted.items()}
     points = {path: cached for path, (_, cached) in fingerprinted.items()}
+    previous_files = _files_of_the_season_before(view)
+    if view.unreadable:
+        return False  # not due (season_audio_due)
     try:
         matching = _matching(
             ctx,
@@ -3069,7 +3079,7 @@ def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:
             records,
             points,
             group_size=len(group.episodes),
-            previous_files=view.previous_season(),
+            previous_files=previous_files,
             retimed=functools.partial(_cached_retimed, ctx, rec),
             inline=True,
         )
@@ -3284,7 +3294,8 @@ def _matching(
         records: Record per path of the group's fingerprinted files.
         points: Their own-speed fingerprints.
         group_size: How many episodes the group has.
-        previous_files: The previous season's files (None: listed here).
+        previous_files: The previous season's files (:func:`_files_of_the_season_before`); None for an episode with
+            others of its own season.
         retimed: A file's fingerprint retimed by a factor.
         inline: On a checking thread (``needs_worker``): a pair too slow for it isn't matched.
 
@@ -3303,7 +3314,7 @@ def _matching(
     if len(audible) < 2:
         if group_size != 1:
             return None
-        previous = _previous_season_points(ctx, target, records, previous_files)
+        previous = _previous_season_points(ctx, records, previous_files or ())
         if not previous:
             return None
         audible, source = {target: points[target], **previous}, Source.SEASON_AUDIO_PREVIOUS
@@ -4156,20 +4167,12 @@ def _completed_before(ctx: PipelineContext, rec: FileRecord) -> bool:
 
 
 def _previous_season_points(
-    ctx: PipelineContext,
-    canonical_path: str,
-    records: dict[str, FileRecord],
-    previous_files: Sequence[str] | None = None,
+    ctx: PipelineContext, records: dict[str, FileRecord], previous_files: Sequence[str]
 ) -> dict[str, np.ndarray]:
     """The previous season's files a lone episode is matched with: current records with a cached fingerprint that
     isn't empty (each record is added to ``records``)."""
     previous: dict[str, np.ndarray] = {}
-    listed = (
-        previous_season_files(canonical_path, _server_configs(ctx), listings=ctx.seasons)
-        if previous_files is None
-        else previous_files
-    )
-    for path in listed:
+    for path in previous_files:
         member = _current_record(ctx, path)
         cached = _cached_points(ctx, member)
         if member is not None and cached is not None and len(cached):
@@ -4267,7 +4270,12 @@ def detect_season_audio(
     view = _season_view(ctx, rec.canonical_path)
     if view.unreadable:
         raise DetectorUnavailableError(f"{', '.join(sorted(view.unreadable))} can't be read")
-    configs, group = view.configs, view.group()
+    group = view.group()
+    # Asked here so that a disk that can't be read stops the run, as for the season's own: the episode would otherwise
+    # be stored as having nothing to be compared with.
+    previous_files = _files_of_the_season_before(view)
+    if view.unreadable:
+        raise DetectorUnavailableError(f"{', '.join(sorted(view.unreadable))} can't be read")
 
     def fingerprint_of(
         member: FileRecord, retime: float | None = None, span_s: tuple[float, float] | None = None
@@ -4318,7 +4326,7 @@ def detect_season_audio(
                 logger.info("Season audio leaves out {} this time: {}", os.path.basename(member.canonical_path), exc)
                 return None
             if not ((cancel_check and cancel_check()) or is_shutting_down()):
-                attempted = _signature(ctx, _signature_paths(rec.canonical_path, group, configs, listings=ctx.seasons))
+                attempted = _signature(ctx, view.signature_paths(rec.canonical_path, group))
                 ctx.store.set_detector_failure(rec.id, Source.SEASON_AUDIO, attempted)
             raise DetectorUnavailableError(str(exc), this_file=True) from exc
         if found is None and own_file:
@@ -4378,7 +4386,7 @@ def detect_season_audio(
         spot_unread |= fingerprint_of(member, span_s=span) is None
 
     matching = _matching(
-        ctx, rec, records, points, group_size=len(group.episodes), previous_files=None, retimed=retimed
+        ctx, rec, records, points, group_size=len(group.episodes), previous_files=previous_files, retimed=retimed
     )
     if cancel_check and cancel_check():
         # A sibling's fingerprint cancelled part way is left out like a failed one: no answer without it.
@@ -4502,9 +4510,7 @@ def detect_season_audio(
     # this answer due.
     matched = {path: member for path, member in records.items() if path not in left_out}
     rates = matching.rates if matching is not None else None
-    signature = _signature(
-        ctx, _signature_paths(rec.canonical_path, group, configs, listings=ctx.seasons), matched, rates=rates
-    )
+    signature = _signature(ctx, view.signature_paths(rec.canonical_path, group), matched, rates=rates)
     if of_the_others is not None:
         signature = _with_other_seasons(signature, of_the_others)
     run = _StoredRun(
