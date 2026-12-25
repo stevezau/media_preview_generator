@@ -83,9 +83,8 @@ publisher in `output/` writes the preview.
 - Never log or commit tokens. The Plex token comes from the web UI settings or the one-time `PLEX_TOKEN` seed.
 - Web endpoints use `@login_required` or `@api_token_required`.
 - Paths from users or webhooks go through `utils.sanitize_path()` and `_safe_resolve_within()` (`web/routes/_helpers.py`).
-- Write only preview outputs: Plex BIFs into the Plex config folder; Emby BIFs and default-layout Jellyfin trickplay
-  next to the video (so those users need a writable media mount); off-media Jellyfin trickplay into Jellyfin's
-  config folder. Never write anything else under media paths. Details: `.claude/rules/library-safety.md`.
+- Write into media libraries and server config folders only what `.claude/rules/library-safety.md` lists, at the paths
+  it lists. Never write anything else under media paths.
 
 ## Rules by area
 
