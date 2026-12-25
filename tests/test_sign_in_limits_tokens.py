@@ -101,3 +101,25 @@ def test_the_webhook_secret_gets_through_after_too_many_wrong_ones(client):
     # The access token is also a person's password: it stays held back, so it can't be guessed here without limit.
     assert _webhook(client, TOKEN, "203.0.113.1") == 429
     assert _api(client, TOKEN, "203.0.113.1") == 200
+
+
+def test_a_webhook_secret_equal_to_the_access_token_gives_no_unlimited_guesses(client):
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    get_settings_manager().set("webhook_secret", TOKEN)
+    for _ in range(CLIENT_LIMIT):
+        _webhook(client, "wrong-value", "203.0.113.1")
+
+    assert _webhook(client, TOKEN, "203.0.113.1") == 429
+
+
+def test_saving_the_access_token_as_the_webhook_secret_is_refused(client):
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    client.application.config["WTF_CSRF_ENABLED"] = False
+
+    response = client.post("/api/settings", json={"webhook_secret": f" {TOKEN} "}, headers={"X-Auth-Token": TOKEN})
+
+    assert response.status_code == 400
+    assert "different value" in response.get_json()["error"]
+    assert get_settings_manager().get("webhook_secret") == SECRET

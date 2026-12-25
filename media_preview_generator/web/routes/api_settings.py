@@ -24,7 +24,7 @@ from ...servers.base import PLEX_SECTION_KINDS
 from ...utils import _backup_max_age_days, _backup_retention, app_backups, atomic_write_bytes, is_docker_environment
 from ...worker_groups import legacy_group_view
 from .. import auth
-from ..auth import api_token_required, login_required, setup_or_auth_required
+from ..auth import api_token_required, login_required, setup_or_auth_required, validate_token
 from ..config_backup import (
     FULL_BACKUP_JSON_FILES,
     MARKERS_DB,
@@ -665,6 +665,9 @@ def _validate_and_coerce_settings_updates(
             updates["webhook_secret"] = ""
         elif secret.strip() in ("", "****"):
             del updates["webhook_secret"]
+        elif validate_token(secret):
+            error = "Couldn't save the webhook secret: it is the same as your access token. Enter a different value."
+            return None, (jsonify({"error": error}), 400)
         else:
             updates["webhook_secret"] = secret.strip()
 
