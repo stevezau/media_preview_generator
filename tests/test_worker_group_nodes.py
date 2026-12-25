@@ -270,6 +270,31 @@ class TestReconcile:
         assert (worker_node_id(local), local.group_resource, local.ffmpeg_threads) == (None, "gpu:cuda:0", 3)
         assert pool._resource_targets == {"node:tower:gpu:cuda:0": 2, "node:tower:cpu": 1, "gpu:cuda:0": 1}
 
+    def test_a_saved_ffmpeg_thread_change_reaches_the_workers_already_running(self, registry):
+        other = ("nvidia", "cuda:1", {"name": "Other RTX", "ffmpeg_threads": 3})
+        registry.put("tower")
+
+        def gpus(threads: int) -> list:
+            return [("nvidia", "cuda:0", {"name": "Local RTX", "ffmpeg_threads": threads}), other]
+
+        def groups(count: int) -> list:
+            return [
+                group("local", member("lgpu", device="cuda:0", count=count, resource="gpu")),
+                group("other", member("other", device="cuda:1", count=1, resource="gpu")),
+                group("node", member("ngpu", device="cuda:0", count=1, resource="gpu", node="tower")),
+            ]
+
+        pool = WorkerPool(0, 0, gpus(2))
+        pool.reconcile_groups(groups(2), gpus(2))
+        by_member(pool)["lgpu"][0].is_busy = True
+
+        pool.reconcile_groups(groups(3), gpus(6))
+
+        rows = by_member(pool)
+        assert [w.ffmpeg_threads for w in rows["lgpu"]] == [6, 6, 6]
+        assert [w.ffmpeg_threads for w in rows["other"]] == [3]
+        assert [w.ffmpeg_threads for w in rows["ngpu"]] == [NODE_GPU_FFMPEG_THREADS]
+
     def test_job_log_names_a_node_worker_by_its_node_and_device_and_a_local_one_by_number(self, registry):
         registry.put("tower", name="Tower box")
         pool = WorkerPool(0, 0, LOCAL_GPU)
