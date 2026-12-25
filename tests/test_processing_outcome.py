@@ -31,6 +31,7 @@ class TestProcessingResultEnum:
             "skipped_file_not_found",
             "skipped_source_gone",
             "failed",
+            "partly_failed",
             "no_media_parts",
         }
         assert {r.value for r in ProcessingResult} == expected

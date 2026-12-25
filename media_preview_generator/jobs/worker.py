@@ -300,7 +300,7 @@ class Worker:
         self.start_logged = False  # "Started processing" once per file, though a step-by-step kind restarts progress
         self.task_start_time: float = 0  # Track when task started
         # Free-form sub-phase string emitted by the multi-server
-        # processor (e.g. "Resolving item id on EmbyTest…"). Surfaced
+        # processor (e.g. "Looking up the file on EmbyTest…"). Surfaced
         # to the UI so the user sees what the worker is actually doing
         # before FFmpeg starts reporting.
         self.current_phase: str = ""
@@ -676,8 +676,9 @@ class Worker:
                     _persist(ProcessingResult.FAILED, attempt.error)
                     return
                 gpu_decoded = not self.rerunning_on_cpu and self.gpu is not None and _extracted_frames(attempt.value)
-                result = _outcome_for_multi_server_status(attempt.value.status)
-                self._count_outcome(result.value, failed=result == ProcessingResult.FAILED)
+                result = _outcome_for_multi_server_status(attempt.value.status, attempt.value.publishers)
+                failed = result in (ProcessingResult.FAILED, ProcessingResult.PARTLY_FAILED)
+                self._count_outcome(result.value, failed=failed)
                 if not self.rerunning_on_cpu:
                     _persist(result)
                     return
@@ -1045,7 +1046,7 @@ class Worker:
             self._count_outcome(outcome.outcome_key, failed=outcome.failed)
             # A kind doesn't say what the GPU decoded: a file it finished on this GPU counts as the GPU's, unless the
             # CPU reran it or decoded a step of it for a format the GPU lacks.
-            gpu_decoded = not (outcome.failed or self.rerunning_on_cpu or self.gpu_lacked_format)
+            gpu_decoded = not (outcome.outcome_key == "failed" or self.rerunning_on_cpu or self.gpu_lacked_format)
             self._record_gpu_file(gpu_decoded=gpu_decoded, cancelled=cancelled)
             try:
                 raw_rows = list(outcome.publisher_rows or [])

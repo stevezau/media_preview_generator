@@ -72,9 +72,24 @@ class PlexBundleAdapter(OutputAdapter):
         Raises:
             OSError: The source is unreadable or changes during hashing.
         """
+        if not self._plex_config_folder:
+            raise ValueError(self.destination_problem(server))
         self._validate_source(bundle)
         bundle_hash = self._server_hash(bundle, server, item_id) or calculate_plex_hash(bundle.canonical_path)
         return [self.bundle_bif_path(self._plex_config_folder, bundle_hash)]
+
+    def destination_problem(self, server: MediaServer | None) -> str:
+        """``Media/localhost`` must be there: only the folders below it are ever made."""
+        del server
+        if not self._plex_config_folder:
+            return "The Plex config folder isn't set. Set it on the server's Connection tab."
+        localhost = os.path.join(self._plex_config_folder, "Media", "localhost")
+        if os.path.isdir(localhost):
+            return ""
+        return (
+            f"The Plex config folder has no Media/localhost folder: {localhost}. Check that the folder is mounted "
+            "and matches the one on the server's Connection tab."
+        )
 
     @staticmethod
     def _server_hash(bundle: BifBundle, server: MediaServer | None, item_id: str | None) -> str | None:
@@ -106,6 +121,8 @@ class PlexBundleAdapter(OutputAdapter):
             raise ValueError("PlexBundleAdapter.publish requires at least one output path")
 
         self._validate_source(bundle)
+        if problem := self.destination_problem(None):
+            raise FileNotFoundError(problem)
         index_bif = output_paths[0]
         # Delegate the actual byte-packing to the existing helper so we keep a
         # single source of truth for the BIF header layout.

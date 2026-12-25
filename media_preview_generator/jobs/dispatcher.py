@@ -621,11 +621,11 @@ class JobTracker:
         # (orchestrator imports the dispatcher singleton lazily too).
         from .orchestrator import _outcome_for_multi_server_status, _publisher_rows_from_result
 
-        outcome = _outcome_for_multi_server_status(result.status)
+        outcome = _outcome_for_multi_server_status(result.status, result.publishers)
         # Same coarse success rule the processing path uses
-        # (Worker._process_item): only FAILED counts as a failure; SKIPPED /
+        # (Worker._process_item): only FAILED and PARTLY_FAILED count as a failure; SKIPPED /
         # NO_MEDIA_PARTS / SKIPPED_FILE_NOT_FOUND / pending all count as done.
-        success = outcome is not ProcessingResult.FAILED
+        success = outcome not in (ProcessingResult.FAILED, ProcessingResult.PARTLY_FAILED)
 
         # Publisher rows are best-effort UI attribution — never let a malformed
         # result block the count/completion below.

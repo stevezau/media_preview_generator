@@ -34,7 +34,7 @@ from ..audio_jobs.kind import (
     settle,
 )
 from ..audio_jobs.runner import audio_handlers, create_kind_job, run_kind_job, start_kind_job_async
-from ..job_kinds import JOB_KIND_LABELS, JOB_KIND_VOICE, ItemOutcome, KindHandlers
+from ..job_kinds import JOB_KIND_LABELS, JOB_KIND_VOICE, PARTLY_FAILED, ItemOutcome, KindHandlers
 from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
 from ..loudness.job import loudness_nice_level
@@ -91,6 +91,7 @@ OUTCOME_KEYS = (
     SKIPPED,
     FILE_NOT_FOUND,
     SOURCE_GONE,
+    PARTLY_FAILED,
     FAILED,
 )
 EXTRAS_NOT_ANALYSED = "Extras aren't analysed for voice activity"
@@ -558,7 +559,7 @@ def process_item(
     if not rows:
         return ItemOutcome(NO_OWNERS, "No Plex server has voice activity on for its library")
     outcome = settle(rows, VOICE_KIND)
-    if outcome.outcome_key == FAILED and unanalysable:
+    if outcome.failed and unanalysable:
         record_failure((Feature.VOICE,), path, outcome.message)
     elif outcome.outcome_key in (WRITTEN, UP_TO_DATE):
         clear_failure((Feature.VOICE,), path)

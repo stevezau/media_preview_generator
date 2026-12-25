@@ -39,25 +39,19 @@ def adapter_for_server(
         emby_sizes: ``(width, interval)`` of every Emby sidecar server, for an Emby adapter that publishes.
 
     Returns:
-        The adapter, or ``None`` (with a warning) when the format is unknown or a Plex server has no config folder, so
-        the caller can skip that server rather than crash the whole batch.
+        The adapter, or ``None`` (with a warning) when the format is unknown, so the caller can skip that server
+        rather than crash the whole batch.
     """
     output = server_config.output or {}
     name = adapter_name(server_config)
     width = resolve_preview_width(output)
-    frame_interval = resolve_frame_interval(output)
+    frame_interval = resolve_frame_interval()
 
     if name == "plex_bundle":
-        plex_config_folder = str(output.get("plex_config_folder") or "")
-        if not plex_config_folder:
-            logger.warning(
-                "Can't write Plex previews for server {!r}: its Plex config folder isn't set. "
-                "Set it on the server's Connection tab (the folder that holds 'Media/localhost'). "
-                "Other servers are not affected.",
-                server_config.name,
-            )
-            return None
-        return PlexBundleAdapter(plex_config_folder=plex_config_folder, frame_interval=frame_interval)
+        # An unset folder is the adapter's to report (``destination_problem``), on the file's own row.
+        return PlexBundleAdapter(
+            plex_config_folder=str(output.get("plex_config_folder") or ""), frame_interval=frame_interval
+        )
     if name == "emby_sidecar":
         return EmbyBifAdapter(width=width, frame_interval=frame_interval, keep_sizes=emby_sizes)
     if name == "jellyfin_trickplay":

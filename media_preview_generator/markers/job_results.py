@@ -72,14 +72,16 @@ def job_verdict(
     """
     left = left or {}
     failed = outcome.get(FileOutcome.FAILED.value, 0)
+    partly = outcome.get(FileOutcome.PARTLY_FAILED.value, 0)
+    partly_text = [f"{partly} file(s) partly failed"] if partly else []
     missing = 0 if retried else outcome.get(FileOutcome.FILE_NOT_FOUND.value, 0)
     waiting = sum(
         count
         for name, count in left.items()
-        if name not in (FileOutcome.FAILED.value, FileOutcome.FILE_NOT_FOUND.value)
+        if name not in (FileOutcome.FAILED.value, FileOutcome.PARTLY_FAILED.value, FileOutcome.FILE_NOT_FOUND.value)
     )
     successes = max(0, sum(outcome.values()) - failed - missing - waiting)
-    details = list(dict.fromkeys(warnings))
+    details = [*partly_text, *dict.fromkeys(warnings)]
     if left_text:
         other_failures = failed - left.get(FileOutcome.FAILED.value, 0)
         parts = [left_text, *([f"{other_failures} file(s) failed"] if other_failures > 0 else []), *details]

@@ -53,7 +53,7 @@ def test_one_publisher_unreachable_others_succeed_aggregate_is_published(mock_co
     media_file = seed_canonical_file(media_dir)
     media_root = str(media_dir)
     plex_config = str(tmp_path / "plex_config")
-    Path(plex_config).mkdir(parents=True)
+    (Path(plex_config) / "Media" / "localhost").mkdir(parents=True)
 
     # Three servers, all owning the same path. Plex + Jellyfin will
     # publish successfully; Emby's adapter will raise on publish.

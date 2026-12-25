@@ -51,6 +51,7 @@ from .. import bounded_process, utils
 from ..config import Config
 from ..display_rotation import display_matrix, rotation_filter
 from ..ffmpeg_text import extract_ffmpeg_error_summary
+from ..job_kinds import PARTLY_FAILED
 from ..markers.probe import (
     FFPROBE_REAPER,
     NO_DECODER_HINTS,
@@ -195,6 +196,7 @@ class ProcessingResult(Enum):
     # The webhook's file was replaced by a newer file in its folder: a finished skip, never retried.
     SKIPPED_SOURCE_GONE = "skipped_source_gone"
     FAILED = "failed"
+    PARTLY_FAILED = PARTLY_FAILED
     NO_MEDIA_PARTS = "no_media_parts"
 
 
@@ -416,6 +418,7 @@ def _io_error_places() -> str:
 
 _failure_lock = threading.Lock()
 _failures_by_job: dict[str, list[dict]] = {}
+_notes_by_job: dict[str, set[str]] = {}
 _failure_job_id_var: contextvars.ContextVar[str | None] = contextvars.ContextVar("failure_job_id", default=None)
 
 
@@ -475,6 +478,18 @@ def record_failure(file_path: str, exit_code: int, reason: str, worker_type: str
         )
 
 
+def first_in_job(note: str) -> bool:
+    """True the first time ``note`` is asked about in the current job's scope (always, outside one)."""
+    job_id = _failure_job_id_var.get()
+    if job_id is None:
+        return True
+    with _failure_lock:
+        noted = _notes_by_job.setdefault(job_id, set())
+        first = note not in noted
+        noted.add(note)
+    return first
+
+
 def get_failures() -> list[dict]:
     """Return a copy of the current scope's failure list (thread-safe)."""
     job_id = _failure_job_id_var.get()
@@ -485,7 +500,7 @@ def get_failures() -> list[dict]:
 
 
 def clear_failures() -> None:
-    """Drop the current scope's failure list.
+    """Drop the current scope's failure list, and what ``first_in_job`` remembers.
 
     Call at the start of a job to reset stale state and at the end
     once the summary has been consumed to release memory.  Calls made
@@ -496,6 +511,7 @@ def clear_failures() -> None:
         return
     with _failure_lock:
         _failures_by_job.pop(job_id, None)
+        _notes_by_job.pop(job_id, None)
 
 
 # ---------------------------------------------------------------------------
@@ -556,7 +572,7 @@ def _notify_file_result(
     server_name, server_type, status, message, adapter_name, frame_source.
     """
     key_of_outcome = outcome.value if isinstance(outcome, ProcessingResult) else outcome
-    if key_of_outcome == ProcessingResult.FAILED.value and is_shutting_down():
+    if key_of_outcome in (ProcessingResult.FAILED.value, PARTLY_FAILED) and is_shutting_down():
         # FFmpeg dies with the app on a stop; the file is redone when the job is revived on the next start.
         logger.info("Not recording {} as failed: the app is shutting down", file_path)
         return

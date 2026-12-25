@@ -1551,6 +1551,7 @@ const STATUS_META = {
 
     // Hard failures.
     failed:                 { footnote: true, label: 'Failed',        cls: 'bg-danger', tip: 'This file couldn\'t be processed.' },
+    partly_failed:          { footnote: true, label: 'Partly failed', cls: 'bg-warning text-dark', tip: 'At least one server has the result and another failed. Open the file for the reason.' },
     no_frames:              { label: 'No frames',     cls: 'bg-danger', tip: 'No frames could be read from this file. It may be damaged.' },
 
     // No server owns this file path.
@@ -2974,7 +2975,7 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     else progressWrap.setAttribute('aria-valuenow', progressPercent.toFixed(1));
 
     // Footer — when FFmpeg hasn't started yet, show the live sub-phase
-    // string the worker emitted (e.g. "Resolving item id on EmbyTest…",
+    // string the worker emitted (e.g. "Looking up the file on EmbyTest…",
     // "Reusing cached frames", "Publishing to Plex…") in place of a
     // generic "Working…", so a 30s wait on a slow reverse-lookup
     // actually reads as that, not as a hung worker. Hide speed + ETA
@@ -2983,7 +2984,7 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     //
     // Visual styling:
     // * Resolution / publishing phases — neutral text, default styling.
-    //   "Working…" or e.g. "Resolving item id on EmbyTest…".
+    //   "Working…" or e.g. "Looking up the file on EmbyTest…".
     // * Reuse phases ("Reusing sibling BIF" / "Reusing cached frames")
     //   — success-coloured + ✓ icon. These are the cases the worker
     //   short-circuits FFmpeg via cache; without distinct styling, a

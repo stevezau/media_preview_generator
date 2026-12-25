@@ -12,7 +12,7 @@ from typing import Any
 
 from loguru import logger
 
-from ..job_kinds import ItemOutcome, KindHandlers
+from ..job_kinds import PARTLY_FAILED, ItemOutcome, KindHandlers
 from ..jobs.worker import JOB_LOG_SKIP
 from ..loudness.plex_db import SourceChangedError, SourceFingerprint
 from ..loudness.settings import ServerAudioSettings, library_chosen
@@ -233,13 +233,15 @@ def not_on_disk(path: str, ctx: PlexAudioContext) -> ItemOutcome:
 
 
 def settle(rows: list[dict], spec: AudioJobKind) -> ItemOutcome:
-    """The file's outcome from its per-server rows (``AudioJobKind.precedence``): a failure anywhere fails it, a server
+    """The file's outcome from its per-server rows (``AudioJobKind.precedence``): a failure anywhere fails it (partly,
+    when another server has the result), a server
     still to try again keeps it for the retry, else written beats up to date."""
     statuses = {r["status"] for r in rows}
     key = next(k for k in spec.precedence if k in statuses)
+    partly = key == FAILED and bool(statuses & spec.success_keys)
     # Two servers saying the same thing ("Extras aren't analysed for loudness") say it once.
     message = "; ".join(dict.fromkeys(r["message"] for r in rows if r["status"] == key and r["message"]))
-    return ItemOutcome(key, message, publisher_rows=rows)
+    return ItemOutcome(PARTLY_FAILED if partly else key, message, publisher_rows=rows)
 
 
 # Sources whose jobs list a whole library (started by hand or by a schedule), not files a sender just reported.

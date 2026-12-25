@@ -54,7 +54,6 @@ _full_refresh_sent_at: dict[str, float] = {}
 _monotonic = time.monotonic
 # Jellyfin re-reads the file (ffprobe, metadata providers) inside this call before answering.
 _REFRESH_IF_CHANGED_TIMEOUT_S = 120
-_PING_TIMEOUT_S = 10
 # An unanswered ping is kept only as long as a ping can take: a hung server then holds a job up at most half the time,
 # and one that comes back is seen within seconds.
 _PING_UNANSWERED_TTL_S = 10.0
@@ -515,33 +514,18 @@ class JellyfinServer(EmbyishHealthClient):
         """
         if self._unanswered_ping is not None and _monotonic() - self._unanswered_ping[0] < _PING_UNANSWERED_TTL_S:
             return self._unknown_plugin(self._unanswered_ping[1])
-        try:
-            response = self._request("GET", "/MediaPreviewBridge/Ping", timeout=_PING_TIMEOUT_S)
-        except Exception as exc:
-            return self._remember_unanswered_ping(redact_secrets(f"{type(exc).__name__}: {exc}")[:200])
-        if response.status_code >= 500:
-            return self._remember_unanswered_ping(f"HTTP {response.status_code}")
-        if response.status_code != 200:
-            self._media_preview_bridge_installed = False
-            return {"installed": False, "version": "", "error": f"HTTP {response.status_code}"}
-        try:
-            payload = response.json()
-            installed = bool(payload.get("ok"))
-            self._media_preview_bridge_installed = installed
+        body, error = self._ping_bridge()
+        if body is None:
+            return self._remember_unanswered_ping(error)
+        installed = bool(body.get("ok"))
+        self._media_preview_bridge_installed = installed
+        if not error:
             # The off-media trickplay root the plugin reports (10.11.0.3+). Older plugins omit it → stays None and
             # the adapter uses its built-in default.
             # Kept as sent: the publisher checks it before writing, and refuses a folder outside the config folder
             # instead of writing somewhere Jellyfin never looks.
-            reported = str(payload.get("trickplayRoot") or "").strip()
-            self._offmedia_trickplay_root = reported or None
-            return {
-                "installed": installed,
-                "version": str(payload.get("version") or ""),
-                "error": "",
-            }
-        except (ValueError, AttributeError) as exc:
-            self._media_preview_bridge_installed = False
-            return {"installed": False, "version": "", "error": redact_secrets(f"bad JSON: {exc}")[:200]}
+            self._offmedia_trickplay_root = str(body.get("trickplayRoot") or "").strip() or None
+        return {"installed": installed, "version": str(body.get("version") or ""), "error": error}
 
     def _remember_unanswered_ping(self, error: str) -> dict[str, Any]:
         self._unanswered_ping = (_monotonic(), error)
@@ -1159,7 +1143,7 @@ class JellyfinServer(EmbyishHealthClient):
             "width": resolve_preview_width(output),
             "tile_w": _TILE_W,
             "tile_h": _TILE_H,
-            "interval_ms": resolve_frame_interval(output) * 1000,
+            "interval_ms": resolve_frame_interval() * 1000,
         }
 
     def fetch_trickplay_options(self) -> dict[str, Any] | None:

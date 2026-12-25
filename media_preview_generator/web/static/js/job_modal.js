@@ -164,6 +164,7 @@ const _FILES_BREAKDOWN_OUTCOMES = [
     'skipped_excluded',
     'skipped_invalid_hash',
     'no_media_parts',
+    'partly_failed',
     'failed',
 ];
 

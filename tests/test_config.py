@@ -10,7 +10,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from loguru import logger
 
 from media_preview_generator.config import (
     ConfigValidationError,
@@ -29,7 +28,6 @@ from media_preview_generator.config import (
 )
 from media_preview_generator.config.validation import (
     PlexFolderLayout,
-    _validate_plex_config,
     get_setting,
     plex_folder_layout,
 )
@@ -1039,28 +1037,17 @@ class TestLoadConfig:
         [
             ("plex_url", "The Plex URL is required. Enter it on the Servers page, Connection tab."),
             ("plex_token", "The Plex token is required. Enter it on the Servers page, Connection tab."),
-            ("plex_config_folder", "The Plex config folder is required. Enter it on the Servers page, Connection tab."),
         ],
     )
     def test_load_config_refuses_when_a_required_field_is_missing(self, plex_install, missing, message):
         assert _load_errors(plex_install, **{missing: ""}) == [message]
 
-    def test_load_config_invalid_path(self, plex_install, tmp_path):
-        folder = str(tmp_path / "nonexistent")
+    @pytest.mark.parametrize("folder", ["", "nonexistent"], ids=["unset", "missing"])
+    def test_load_config_leaves_the_plex_config_folder_to_the_publish(self, plex_install, tmp_path, folder):
+        """A broken folder fails its own server's previews, not every job of every server."""
+        folder = str(tmp_path / folder) if folder else ""
 
-        errors = _load_errors(plex_install, plex_config_folder=folder)
-
-        assert len(errors) == 1
-        assert errors[0].startswith(f"The Plex config folder ({folder}) does not exist")
-
-    def test_load_config_invalid_plex_structure(self, plex_install, tmp_path):
-        """A folder that isn't Plex's stops the load and says what was found there instead."""
-        folder = _plex_folder(tmp_path / "other", inside="random")
-
-        errors = _load_errors(plex_install, plex_config_folder=folder)
-
-        assert len(errors) == 1
-        assert "Found: ['random']" in errors[0]
+        assert _load(plex_install, plex_config_folder=folder).cpu_threads == 1
 
     def test_load_config_tmp_folder_auto_creation(self, plex_install, tmp_path):
         work = tmp_path / "work"
@@ -1282,24 +1269,18 @@ class TestResolveFrameInterval:
         yield
         reset_settings_manager()
 
-    @pytest.mark.parametrize(
-        "output",
-        [None, {}, {"adapter": "jellyfin_trickplay"}, {"frame_interval": 3}, {"frame_interval": 0}],
-        ids=["no-output", "empty", "no-interval", "another-interval-stored", "zero-stored"],
-    )
-    def test_returns_the_global_interval_whatever_the_server_stores(self, output):
+    def test_returns_the_global_interval(self):
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         get_settings_manager().update({"thumbnail_interval": 5})
 
-        assert resolve_frame_interval(output) == 5
+        assert resolve_frame_interval() == 5
 
     def test_final_fallback_to_ten_when_nothing_set(self):
         """No global setting -- documented 10s default."""
 
         # SettingsManager singleton was reset by the fixture; .get returns None.
-        assert resolve_frame_interval({}) == 10
-        assert resolve_frame_interval(None) == 10
+        assert resolve_frame_interval() == 10
 
 
 class TestWorkerGroupPeakWithinLoadConfigLimits:
@@ -1359,51 +1340,6 @@ class TestPlexFolderLayout:
             assert plex_folder_layout(folder).writable is False
 
         access.assert_called_once_with(folder, os.W_OK)
-
-
-class TestPlexConfigFolderCheck:
-    """What load_config says about a Plex config folder that exists."""
-
-    def _errors(self, folder):
-        missing: list[str] = []
-        errors: list[str] = []
-        _validate_plex_config("http://plex:32400", "token", folder, missing, errors)
-        assert missing == []
-        return errors
-
-    def test_a_used_plex_folder_passes(self, tmp_path):
-        assert self._errors(_plex_folder(tmp_path, "0", "f")) == []
-
-    @pytest.mark.parametrize(
-        ("inside", "expected"),
-        [
-            ("Metadata", "Expected a Media folder inside it\nFound: ['Metadata']"),
-            ("Media", "has no Media/localhost folder"),
-        ],
-    )
-    def test_a_missing_folder_is_named(self, tmp_path, inside, expected):
-        [error] = self._errors(_plex_folder(tmp_path, inside=inside))
-
-        assert expected in error
-
-    def test_a_new_plex_with_no_previews_yet_is_a_warning(self, tmp_path):
-        """An error here would stop Emby and Jellyfin jobs too: this runs every time the settings are loaded."""
-        warnings: list[str] = []
-        handler_id = logger.add(warnings.append, level="WARNING", format="{message}")
-        try:
-            assert self._errors(_plex_folder(tmp_path)) == []
-        finally:
-            logger.remove(handler_id)
-
-        assert ["Media/localhost is empty" in line for line in warnings] == [True]
-
-    def test_a_folder_this_app_cant_read_is_an_error(self, tmp_path):
-        folder = _plex_folder(tmp_path)
-
-        with patch("os.listdir", side_effect=PermissionError(13, "Permission denied", folder)):
-            [error] = self._errors(folder)
-
-        assert "Couldn't read the Plex config folder" in error and "Permission denied" in error
 
 
 class TestGetSettingBooleans:

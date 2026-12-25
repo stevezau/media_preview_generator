@@ -250,12 +250,11 @@ def _global_frame_interval(read: Callable[[str], Any]) -> int:
     return DEFAULT_FRAME_INTERVAL
 
 
-def resolve_frame_interval(server_output: dict | None = None) -> int:
+def resolve_frame_interval() -> int:
     """The seconds between frames, the same for every server: what ``load_config`` extracts at.
 
-    Args:
-        server_output: A server's ``output`` settings. Nothing in them changes the answer: a ``frame_interval`` an
-            older version stored there would label previews with an interval their frames weren't taken at.
+    A ``frame_interval`` an older version stored in a server's output settings is ignored: it would label previews
+    with an interval their frames weren't taken at.
 
     Returns:
         The global interval. Always at least 1: callers divide by it.
@@ -674,7 +673,7 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
     )
     if has_plex_server or not has_server_list:
         # No media_servers at all = fresh install; the Plex-first wizard wants it.
-        _validate_plex_config(plex_url, plex_token, plex_config_folder, missing_params, validation_errors)
+        _validate_plex_config(plex_url, plex_token, missing_params, validation_errors)
     _validate_processing_config(
         plex_bif_frame_interval,
         thumbnail_quality,

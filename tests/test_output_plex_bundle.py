@@ -25,7 +25,7 @@ from media_preview_generator.output.plex_hash import (
 )
 from media_preview_generator.servers import PlexServer
 from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source, plex_server_config
-from tests.helpers.multi_server import make_bif_bundle, populate_frames
+from tests.helpers.multi_server import make_bif_bundle, plex_config_folder, populate_frames
 
 
 class TestPlexBundleAdapterPathLayout:
@@ -184,13 +184,14 @@ class TestPublish:
             return real_open(file, mode, *args, **kwargs)
 
         monkeypatch.setattr(builtins, "open", replacing_open)
+        plex_config_folder(tmp_path)
         adapter = PlexBundleAdapter(str(tmp_path), frame_interval=10)
 
         with pytest.raises(SourceFileChangedError, match="changed before publishing"):
             adapter.publish(bundle, [output])
 
         assert output.read_bytes() == b"previous complete preview"
-        assert sorted(path.name for path in tmp_path.iterdir()) == ["frames", "index-sd.bif", "movie.mkv"]
+        assert sorted(path.name for path in tmp_path.iterdir()) == ["Media", "frames", "index-sd.bif", "movie.mkv"]
 
     @pytest.mark.parametrize("how", CTIME_ONLY_CHANGES)
     def test_metadata_only_source_change_before_publishing_is_not_a_change(self, tmp_path, how):
@@ -218,6 +219,7 @@ class TestPublish:
         frame_dir = tmp_path / "frames"
         populate_frames(frame_dir, 3, real_images=False)
 
+        plex_config_folder(tmp_path)
         out_dir = tmp_path / "deeply" / "nested" / "Indexes"
         out_path = out_dir / "index-sd.bif"
 
@@ -250,7 +252,7 @@ class TestPublishWriteDenied:
         frames.mkdir()
         (frames / "00000.jpg").write_bytes(b"\xff\xd8\xff")
         output = tmp_path / "plex" / "Indexes" / "index-sd.bif"
-        adapter = PlexBundleAdapter(str(tmp_path / "plex"), frame_interval=10)
+        adapter = PlexBundleAdapter(str(plex_config_folder(tmp_path / "plex")), frame_interval=10)
         bundle = make_bif_bundle("/m/foo.mkv", frames)
 
         def refuse(path):

@@ -163,6 +163,16 @@ class OutputAdapter(ABC):
         ):
             raise SourceFileChangedError(f"Media source changed before publishing: {bundle.canonical_path}")
 
+    def destination_problem(self, server: MediaServer | None) -> str:
+        """Why the folder this adapter writes into on this server can't be used, or "" when it can.
+
+        Asked before FFmpeg runs, so a broken folder fails only its own server, and again before a publish, so no
+        folder tree is ever built inside an empty mount point. An adapter that writes beside the video has nothing
+        to check.
+        """
+        del server
+        return ""
+
     def sweep_stale_write_temps(self, folder: Path) -> list[Path]:
         """Remove what interrupted writes of this adapter left in ``folder``; return the paths removed.
 
@@ -182,6 +192,14 @@ class OutputAdapter(ABC):
         """
         del artifact
         return ""
+
+    def made_here(self, artifact: Path) -> list[Path]:
+        """The parts of ``artifact``, one of :meth:`list_orphans_in_folder`'s, that carry this app's note.
+
+        Only those may be deleted: the rest may be the server's own previews. ``[artifact]`` when all of it does.
+        """
+        del artifact
+        return []
 
     def list_orphans_in_folder(self, folder: Path, live_basenames: set[str]) -> list[Path]:
         """Return adapter-owned artifact paths in ``folder`` whose source

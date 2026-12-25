@@ -35,6 +35,18 @@ def make_bif_bundle(canonical_path: str | Path, frame_dir: Path) -> BifBundle:
     return BifBundle(canonical_path=str(canonical_path), frame_dir=frame_dir)
 
 
+def plex_config_folder(path: Path) -> Path:
+    """Make ``path`` look like a Plex config folder, which a publish needs (``Media/localhost``); returns it."""
+    (path / "Media" / "localhost").mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def jellyfin_config_folder(path: Path) -> Path:
+    """Make ``path`` look like Jellyfin's config folder, which an off-media publish needs; returns it."""
+    (path / "data").mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def seed_canonical_file(media_dir: Path, *, name: str = "Test (2024).mkv") -> Path:
     """Create a fake media file so ``os.path.isfile`` passes."""
     media_dir.mkdir(parents=True, exist_ok=True)

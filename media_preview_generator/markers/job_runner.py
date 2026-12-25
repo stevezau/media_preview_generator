@@ -1983,7 +1983,8 @@ def _run_job(
     # A stop kills this run's files: no retry is queued and the job isn't finished. It stays RUNNING, with its chain
     # head open, and the next start revives it and settles them.
     # A failed file counts too: the stop's own kill makes FFmpeg fail, so it is unfinished work, not a result.
-    if is_shutting_down() and (waiting or outcome.get(FileOutcome.FAILED.value, 0)):
+    unfinished = outcome.get(FileOutcome.FAILED.value, 0) + outcome.get(FileOutcome.PARTLY_FAILED.value, 0)
+    if is_shutting_down() and (waiting or unfinished):
         jm.leave_for_revive(job_id)
         return
     # Those files stay "Up to date": a read failure mustn't rewrite them, but it mustn't go unseen either.

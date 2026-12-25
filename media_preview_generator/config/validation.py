@@ -81,16 +81,17 @@ def plex_folder_layout(folder: str) -> PlexFolderLayout:
 def _validate_plex_config(
     plex_url: str,
     plex_token: str,
-    plex_config_folder: str,
     missing_params: list,
     validation_errors: list,
 ) -> None:
-    """Validate Plex server configuration parameters.
+    """Validate the Plex connection settings.
+
+    The config folder isn't checked here: a broken one fails only its own server's previews
+    (``PlexBundleAdapter.destination_problem``), not every job of every server.
 
     Args:
         plex_url: Plex server URL
         plex_token: Plex authentication token
-        plex_config_folder: Path to Plex config folder
         missing_params: List to append missing parameter errors
         validation_errors: List to append validation errors
 
@@ -103,85 +104,6 @@ def _validate_plex_config(
 
     if not plex_token:
         missing_params.append("The Plex token is required. Enter it on the Servers page, Connection tab.")
-
-    # Check PLEX_CONFIG_FOLDER
-    if not plex_config_folder or plex_config_folder == "/path_to/plex/Library/Application Support/Plex Media Server":
-        missing_params.append("The Plex config folder is required. Enter it on the Servers page, Connection tab.")
-    else:
-        # Path is provided, validate it
-        if not os.path.exists(plex_config_folder):
-            # Enhanced debugging for path issues
-            debug_info = []
-            debug_info.append(f"The Plex config folder ({plex_config_folder}) does not exist")
-
-            # Walk back to find existing parent directories
-            current_path = plex_config_folder
-            found_existing = False
-            while current_path and current_path != "/" and current_path != os.path.dirname(current_path):
-                parent_path = os.path.dirname(current_path)
-                if os.path.exists(parent_path):
-                    if not found_existing:
-                        debug_info.append(f"The path exists up to this folder: {parent_path}")
-                        found_existing = True
-                    try:
-                        contents = os.listdir(parent_path)
-                        debug_info.append(f"Contents of {parent_path}:")
-                        if contents:
-                            for item in sorted(contents)[:10]:  # Show first 10 items
-                                item_path = os.path.join(parent_path, item)
-                                item_type = "DIR" if os.path.isdir(item_path) else "FILE"
-                                debug_info.append(f"  {item_type}: {item}")
-                            if len(contents) > 10:
-                                debug_info.append(f"  ... and {len(contents) - 10} more items")
-                        else:
-                            debug_info.append("  (empty directory)")
-                    except PermissionError:
-                        debug_info.append(f"  Permission denied reading {parent_path}")
-                    break
-                current_path = parent_path
-
-            if not found_existing:
-                debug_info.append("None of its parent folders exist")
-
-            # Show current working directory and environment
-            debug_info.append(f"Current working directory: {os.getcwd()}")
-            debug_info.append(f"User: {os.getenv('USER', 'unknown')}")
-
-            validation_errors.append("\n".join(debug_info))
-        else:
-            validation_errors.extend(_plex_structure_errors(plex_config_folder))
-
-
-def _plex_structure_errors(folder: str) -> list[str]:
-    """Why an existing folder can't be the Plex config folder; empty when it can."""
-    try:
-        layout = plex_folder_layout(folder)
-        if not layout.media:
-            found = sorted(item for item in os.listdir(folder) if os.path.isdir(os.path.join(folder, item)))
-            return [
-                "The Plex config folder exists but does not look like a Plex Media Server folder\n"
-                "Check that you mounted the right Plex folder.\n"
-                "Expected a Media folder inside it\n"
-                f"Found: {found}\n"
-                "Point it at the folder that contains Media, for example "
-                "/config/plex/Library/Application Support/Plex Media Server"
-            ]
-    except OSError as exc:
-        return [f"Couldn't read the Plex config folder: {exc}"]
-    localhost_path = os.path.join(folder, "Media", "localhost")
-    if not layout.localhost:
-        return [f"The Plex config folder has no Media/localhost folder: {localhost_path}"]
-    if not layout.hash_folders:
-        # Not an error: a new Plex has an empty Media/localhost until its first preview, the bundle adapter makes the
-        # folders it needs, and this runs on every load_config, so an error would also stop Emby and Jellyfin jobs.
-        logger.warning(
-            "Media/localhost is empty in the Plex config folder at {}. "
-            "If this Plex has been in use, check the path. If it is a new Plex, or "
-            "you only use Emby or Jellyfin, nothing is wrong: this app creates the "
-            "folders it needs.",
-            localhost_path,
-        )
-    return []
 
 
 def _validate_processing_config(

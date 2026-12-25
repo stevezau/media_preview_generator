@@ -134,7 +134,7 @@ What happens when a webhook arrives for a file:
 | The path is in an enabled library, but the server hasn't scanned the file yet | Plex and Emby previews are written from the local file. Output that needs the server's item ID waits for the retry queue below. |
 | The server is unreachable | Plex and Emby previews can still be written. Anything that needs the server fails or waits for a later scan. |
 
-One server failing does not stop the others. If Jellyfin's write fails, the Emby preview is still saved. The job log shows a result for each server.
+One server failing does not stop the others. If Jellyfin's write fails, the Emby preview is still saved. The job log shows a result for each server. A server whose preview folder is missing or not mounted fails only its own previews.
 
 ## Smart dedup: skipping work that's already done
 

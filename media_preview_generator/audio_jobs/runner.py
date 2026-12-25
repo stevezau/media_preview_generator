@@ -13,7 +13,7 @@ from typing import Any, cast
 from loguru import logger
 
 from ..config import load_config
-from ..job_kinds import ItemOutcome, KindHandlers
+from ..job_kinds import PARTLY_FAILED, ItemOutcome, KindHandlers
 from ..jobs.admission import start_job_thread
 from ..jobs.dispatcher import get_or_create_dispatcher
 from ..jobs.group_runtime import admission_options, runtime_capacity, wait_for_capacity
@@ -380,7 +380,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                 retry_lock = threading.Lock()
 
                 def on_file_result(file_path, outcome, reason, worker, servers=None):
-                    if outcome == FAILED:
+                    if outcome in (FAILED, PARTLY_FAILED):
                         logger.warning("{} of {} failed: {}", noun, display_name(file_path), reason)
                     sender_key = sender_paths.get(file_path, file_path)
                     original = cfg.get("retry_baseline", {}).get("files", {}).get(sender_key, {})
@@ -467,7 +467,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                 # A stop kills this run's files: no retry is queued and nothing is finished. The attempt stays
                 # RUNNING and the next start revives it and settles the chain.
                 # A failed file counts too: the stop's own kill makes FFmpeg fail, so it is unfinished work.
-                if is_shutting_down() and (to_retry or outcome.get(FAILED, 0)):
+                if is_shutting_down() and (to_retry or outcome.get(FAILED, 0) or outcome.get(PARTLY_FAILED, 0)):
                     jm.leave_for_revive(job_id)
                     return None
                 retried = False
@@ -812,7 +812,8 @@ def _completion(
     ``gave_up_after`` is the number of retries that ran out; the waiting and missing sentences then say so.
     """
     after = f" after {gave_up_after} {'retry' if gave_up_after == 1 else 'retries'}" if gave_up_after else ""
-    successes = outcome.get(spec.written, 0) + outcome.get(spec.up_to_date, 0)
+    partly = outcome.get(PARTLY_FAILED, 0)
+    successes = outcome.get(spec.written, 0) + outcome.get(spec.up_to_date, 0) + partly
     failed = outcome.get(FAILED, 0)
     missing = outcome.get(FILE_NOT_FOUND, 0)
     waiting = outcome.get(spec.waiting, 0) + outcome.get(spec.not_in_library, 0)
@@ -820,6 +821,8 @@ def _completion(
     # Separate counts: a library job's missing files are usually deleted files Plex still lists, not failures.
     if missing:
         details.insert(0, f"{missing:,} file(s) aren't on disk{after}. Check the Files panel.")
+    if partly:
+        details.insert(0, f"{partly:,} file(s) partly failed. Check the Files panel.")
     if failed:
         details.insert(0, f"{failed:,} file(s) failed. Check the Files panel.")
     if waiting:

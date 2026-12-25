@@ -51,6 +51,7 @@ from media_preview_generator.utils import VIDEO_EXTENSIONS
 from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source, write_bif
 from tests.helpers.ffmpeg_runs import NO_DECODER_EXIT, NO_DECODER_KEYFRAME_STDERR, NO_DECODER_STDERR
 from tests.helpers.generate_images import generate_images_result
+from tests.helpers.multi_server import jellyfin_config_folder, plex_config_folder
 from tests.helpers.multi_server import populate_frames as _populate_frames
 from tests.helpers.multi_server import seed_canonical_file as _seed_canonical_file
 from tests.helpers.multi_server import server_config as _server_config
@@ -202,7 +203,11 @@ class TestSiblingMountProbe:
                     enabled=True,
                 )
             ],
-            output={"adapter": "plex_bundle", "plex_config_folder": str(tmp_path / "plex"), "frame_interval": 10},
+            output={
+                "adapter": "plex_bundle",
+                "plex_config_folder": str(plex_config_folder(tmp_path / "plex")),
+                "frame_interval": 10,
+            },
         )
         cfg_dict["path_mappings"] = [
             {"plex_prefix": str(tmp_path / "live"), "local_prefix": str(tmp_path / "live")},
@@ -1990,7 +1995,7 @@ class TestCopiesSharingOnePlexBundle:
         copy = media_dir / "Event - S2026E94 - pt2.mkv"
         copy.write_bytes(original.read_bytes())
         os.utime(copy, (1_789_279_158, 1_789_279_158))
-        plex_config = tmp_path / "plexcfg"
+        plex_config = plex_config_folder(tmp_path / "plexcfg")
         registry = ServerRegistry.from_settings(
             [
                 _server_config(
@@ -2591,7 +2596,9 @@ class TestAdapterFactory:
         )
         assert adapter_for_server(cfg) is None
 
-    def test_plex_without_config_folder_returns_none(self):
+    def test_plex_without_config_folder_says_so(self):
+        from media_preview_generator.output import BifBundle
+
         cfg = ServerConfig(
             id="p",
             type=ServerType.PLEX,
@@ -2601,7 +2608,11 @@ class TestAdapterFactory:
             auth={},
             output={"adapter": "plex_bundle"},  # missing plex_config_folder
         )
-        assert adapter_for_server(cfg) is None
+        adapter = adapter_for_server(cfg)
+
+        assert "isn't set" in adapter.destination_problem(None)
+        with pytest.raises(ValueError, match="isn't set"):
+            adapter.compute_output_paths(BifBundle.for_lookup("/m/foo.mkv"), None, None)
 
     def test_jellyfin_defaults_to_media_adjacent(self):
         """A Jellyfin server with no off-media settings stays media-adjacent —
@@ -2899,7 +2910,7 @@ class TestPlexLocalPublishing:
         from media_preview_generator.output.plex_hash import calculate_plex_hash
 
         media_file = _seed_canonical_file(tmp_path / "media")
-        destination = tmp_path / "plex"
+        destination = plex_config_folder(tmp_path / "plex")
         registry = ServerRegistry.from_settings(
             [
                 _server_config(
@@ -2993,7 +3004,7 @@ class TestPlexLocalPublishing:
         from media_preview_generator.processing.frame_cache import get_frame_cache
 
         media_file = _seed_canonical_file(tmp_path / "media")
-        destination = tmp_path / "plex"
+        destination = plex_config_folder(tmp_path / "plex")
         registry = ServerRegistry.from_settings(
             [
                 _server_config(
@@ -3034,7 +3045,7 @@ class TestSourceChangesMidRun:
         from media_preview_generator.output.plex_bundle import PlexBundleAdapter
 
         media_file = _seed_canonical_file(tmp_path / "media")
-        destination = tmp_path / "plex"
+        destination = plex_config_folder(tmp_path / "plex")
         registry = ServerRegistry.from_settings(
             [
                 _server_config(
@@ -3165,7 +3176,7 @@ class TestReplacedWhileASidecarIsWritten:
     def test_next_run_makes_the_preview_again(self, mock_config, tmp_path, monkeypatch, server_type, output):
         media_file = _seed_canonical_file(tmp_path / "media")
         if output.get("save_with_media") is False:
-            output = {**output, "jellyfin_config_folder": str(tmp_path / "jellyfin")}
+            output = {**output, "jellyfin_config_folder": str(jellyfin_config_folder(tmp_path / "jellyfin"))}
         registry = ServerRegistry.from_settings(
             [
                 _server_config(
@@ -3396,7 +3407,7 @@ class TestPlexBundleNeedsNoNote:
         from media_preview_generator.processing.multi_server import _publish_one
 
         media_file = _seed_canonical_file(tmp_path / "media")
-        adapter = PlexBundleAdapter(str(tmp_path / "plexcfg"), 10)
+        adapter = PlexBundleAdapter(str(plex_config_folder(tmp_path / "plexcfg")), 10)
         bundle = self._bundle(media_file, tmp_path / "frames")
         (output,) = adapter.compute_output_paths(bundle, None, None)
         output.parent.mkdir(parents=True)
@@ -3415,7 +3426,7 @@ class TestPlexBundleNeedsNoNote:
         from media_preview_generator.processing.multi_server import _publish_one
 
         media_file = _seed_canonical_file(tmp_path / "media")
-        adapter = PlexBundleAdapter(str(tmp_path / "plexcfg"), 10)
+        adapter = PlexBundleAdapter(str(plex_config_folder(tmp_path / "plexcfg")), 10)
         bundle = self._bundle(media_file, tmp_path / "frames")
         (output,) = adapter.compute_output_paths(bundle, None, None)
         if existing:
@@ -3440,7 +3451,7 @@ class TestPlexBundleNeedsNoNote:
         from media_preview_generator.processing.multi_server import _publish_one
 
         media_file = _seed_canonical_file(tmp_path / "media")
-        adapter = PlexBundleAdapter(str(tmp_path / "plexcfg"), 10)
+        adapter = PlexBundleAdapter(str(plex_config_folder(tmp_path / "plexcfg")), 10)
         bundle = self._bundle(media_file, tmp_path / "frames")
         (output,) = adapter.compute_output_paths(bundle, None, None)
         output.parent.mkdir(parents=True)
@@ -3487,6 +3498,109 @@ class TestPlexBundleNeedsNoNote:
         assert result.status is PublisherStatus.PUBLISHED
         assert meta_path_for(output).exists()
         assert outputs_fresh_for_source([output], str(media_file), require_source_fingerprint=True)
+
+
+@pytest.mark.parametrize("requested", [True, False], ids=["asked", "not-asked"])
+def test_the_not_in_library_message_says_whether_a_scan_was_requested(tmp_path, requested):
+    from media_preview_generator.output import BifBundle
+    from media_preview_generator.processing.multi_server import _publish_one
+
+    server = MagicMock()
+    server.name = "Jelly"
+    server.trigger_refresh.return_value = requested
+    adapter = MagicMock()
+    adapter.needs_server_metadata.return_value = True
+    bundle = BifBundle.for_lookup(str(tmp_path / "Film.mkv"))
+
+    result = _publish_one(server, adapter, bundle, None, skip_if_exists=True)
+
+    assert result.status is PublisherStatus.SKIPPED_NOT_IN_LIBRARY
+    assert ("A scan was requested" in result.message) is requested
+    assert "will be retried" in result.message
+
+
+class TestAServersUnusableFolderFailsOnlyThatServer:
+    """A missing or unmounted preview folder fails its own server; nothing is built inside an empty mount point."""
+
+    @staticmethod
+    def _registry(tmp_path, *outputs):
+        libraries = [Library(id="1", name="Movies", remote_paths=(str(tmp_path / "media"),), enabled=True)]
+        return ServerRegistry.from_settings(
+            [
+                _server_config(server_id=f"s{index}", server_type=server_type, libraries=libraries, output=output)
+                for index, (server_type, output) in enumerate(outputs)
+            ]
+        )
+
+    def test_the_other_server_still_gets_its_preview(self, mock_config, tmp_path):
+        media_file = _seed_canonical_file(tmp_path / "media")
+        empty_mount = tmp_path / "plexcfg"
+        empty_mount.mkdir()
+        registry = self._registry(
+            tmp_path,
+            (ServerType.PLEX, {"adapter": "plex_bundle", "plex_config_folder": str(empty_mount)}),
+            (ServerType.EMBY, {"adapter": "emby_sidecar", "width": 320}),
+        )
+        mock_config.tmp_folder = str(tmp_path / "tmp")
+
+        with (
+            patch("media_preview_generator.processing.multi_server.generate_images", side_effect=_fake_extract()),
+            patch.object(EmbyServer, "trigger_refresh"),
+        ):
+            result = process_canonical_path(str(media_file), registry, mock_config)
+
+        rows = {row.server_id: row for row in result.publishers}
+        assert rows["s0"].status is PublisherStatus.FAILED
+        assert "no Media/localhost folder" in rows["s0"].message
+        assert rows["s1"].status is PublisherStatus.PUBLISHED
+        assert "s0: The Plex config folder" in result.message
+        assert list(empty_mount.iterdir()) == []
+
+    def test_a_current_preview_elsewhere_does_not_hide_it(self, mock_config, tmp_path):
+        media_file = _seed_canonical_file(tmp_path / "media")
+        (tmp_path / "media" / "Test (2024)-320-10.bif").write_bytes(b"current")
+        registry = self._registry(
+            tmp_path,
+            (ServerType.PLEX, {"adapter": "plex_bundle", "plex_config_folder": ""}),
+            (ServerType.EMBY, {"adapter": "emby_sidecar", "width": 320}),
+        )
+        mock_config.tmp_folder = str(tmp_path / "tmp")
+
+        with patch.object(EmbyServer, "trigger_refresh"):
+            result = process_canonical_path(str(media_file), registry, mock_config)
+
+        assert result.status is MultiServerStatus.FAILED
+        rows = {row.server_id: row.status for row in result.publishers}
+        assert rows == {"s0": PublisherStatus.FAILED, "s1": PublisherStatus.SKIPPED_OUTPUT_EXISTS}
+        assert "isn't set" in result.message
+
+    @pytest.mark.parametrize(
+        ("server_type", "output"),
+        [
+            (ServerType.PLEX, {"adapter": "plex_bundle", "plex_config_folder": "{empty}"}),
+            (
+                ServerType.JELLYFIN,
+                {"adapter": "jellyfin_trickplay", "save_with_media": False, "jellyfin_config_folder": "{empty}"},
+            ),
+        ],
+        ids=["plex", "off-media-jellyfin"],
+    )
+    def test_no_ffmpeg_when_no_server_can_take_the_preview(self, mock_config, tmp_path, server_type, output):
+        media_file = _seed_canonical_file(tmp_path / "media")
+        empty_mount = tmp_path / "config"
+        empty_mount.mkdir()
+        output = {key: str(empty_mount) if value == "{empty}" else value for key, value in output.items()}
+        mock_config.tmp_folder = str(tmp_path / "tmp")
+
+        with patch("media_preview_generator.processing.multi_server.generate_images") as extract:
+            result = process_canonical_path(
+                str(media_file), self._registry(tmp_path, (server_type, output)), mock_config
+            )
+
+        extract.assert_not_called()
+        assert result.status is MultiServerStatus.FAILED
+        assert [row.status for row in result.publishers] == [PublisherStatus.FAILED]
+        assert list(empty_mount.iterdir()) == []
 
 
 class TestBifReuseHashesTheFileItself:

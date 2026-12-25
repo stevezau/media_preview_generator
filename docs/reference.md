@@ -630,9 +630,10 @@ Per-file outcomes, shown in the job's Files panel and progress breakdown:
 | `skipped_file_not_found` | Not found | The file isn't on disk. |
 | `markers_skipped` | Skipped | Every server that owns this file can't take markers right now (see the [capability states](guides.md#troubleshooting-intro--credits)), or the file is a trailer or other extra (reason "Extras aren't checked for markers"). |
 | `failed` | Failed | Processing failed. |
+| `partly_failed` | Partly failed | At least one server shows the markers and another server failed. |
 
 Each server row uses the statuses `markers_written`, `markers_up_to_date`, `markers_skipped`, `markers_waiting`,
-`failed` and `markers_none`. The file's overall outcome is the first that applies: any server failed, any server waiting
+`failed` and `markers_none`. The file's overall outcome is the first that applies: any server failed (`partly_failed` when another server was written or is up to date, else `failed`), any server waiting
 with a retry queued, any written, any waiting, any up to date, any with nothing to publish, otherwise skipped.
 
 Extras are never checked: a file with a Plex extra suffix (`-trailer`, `-featurette`, `-behindthescenes`, `-deleted`,
@@ -984,6 +985,7 @@ File outcomes:
 | `skipped_file_not_found` | The file isn't on disk. A webhook's file is checked again by the retry job. |
 | `skipped_source_gone` | The file isn't on disk because a newer file replaced it, or an import webhook said it was deleted. No retry. |
 | `failed` | A track couldn't be analysed or written (the reason names the track). |
+| `partly_failed` | One Plex server has the loudness and another failed. |
 
 ### Plex loudness endpoints
 
@@ -1024,6 +1026,7 @@ File outcomes:
 | `skipped_file_not_found` | The file isn't on disk. A webhook's file is checked again by the retry job. |
 | `skipped_source_gone` | The file isn't on disk because a newer file replaced it, or an import webhook said it was deleted. No retry. |
 | `failed` | The audio couldn't be analysed or stored (the reason says why). |
+| `partly_failed` | One Plex server has the voice activity and another failed. |
 
 ### Plex voice activity endpoints
 

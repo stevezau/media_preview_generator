@@ -65,6 +65,7 @@ from PIL import Image
 from ..config import DEFAULT_PREVIEW_WIDTH
 from ..servers.base import MediaServer
 from .base import BifBundle, OutputAdapter, log_write_denied
+from .journal import meta_path_for
 from .temp_files import remove_stale_temps
 
 # Jellyfin's native format groups thumbnails into 10x10 sheets. The
@@ -223,6 +224,23 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         # live lookup + slow-backoff retry until the item is indexed).
         return not self._save_with_media
 
+    def destination_problem(self, server: MediaServer | None) -> str:
+        """Off-media, the config folder must be Jellyfin's; beside the video there is nothing to check."""
+        folder = self._jellyfin_config_folder
+        if self._save_with_media or not folder:
+            return ""  # without a folder, compute_output_paths says so
+        root = self._resolve_trickplay_root(server)
+        try:
+            normalize_trickplay_root(root)
+        except ValueError:
+            return ""  # as above: the path itself is refused, with the reason
+        if looks_like_jellyfin_config_dir(folder, root):
+            return ""
+        return (
+            f"{folder} isn't Jellyfin's config folder, or it isn't mounted. Check the folder on the server's "
+            "Connection tab and its Docker volume."
+        )
+
     def compute_output_paths(
         self,
         bundle: BifBundle,
@@ -337,6 +355,15 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         """Return ``<basename>`` of a ``<basename>.trickplay`` folder, ``""`` for any other name."""
         return artifact.stem if artifact.suffix == ".trickplay" else ""
 
+    def made_here(self, artifact: Path) -> list[Path]:
+        """The sheet folders of a ``.trickplay`` folder whose ``0.jpg.meta`` note says this app packed them."""
+        try:
+            with os.scandir(artifact) as entries:
+                folders = [Path(entry.path) for entry in entries if entry.is_dir(follow_symlinks=False)]
+        except OSError:
+            return []
+        return [folder for folder in folders if meta_path_for(folder / "0.jpg").is_file()]
+
     def list_orphans_in_folder(self, folder: Path, live_basenames: set[str]) -> list[Path]:
         """Enumerate ``<stem>.trickplay/`` directories whose source video is gone.
 
@@ -449,6 +476,8 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         if not output_paths:
             raise ValueError("JellyfinTrickplayAdapter.publish requires the sheet-0 path")
 
+        if problem := self.destination_problem(None):
+            raise FileNotFoundError(problem)
         sheets_dir = output_paths[0].parent  # <basename>.trickplay/<W> - 10x10
         final_dir = sheets_dir.parent  # <basename>.trickplay
         staging_dir = final_dir.parent / f".{final_dir.name}.staging"
