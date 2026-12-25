@@ -780,34 +780,46 @@ class EmbyApiClient(MediaServer):
     # A valid item id no library item has, per vendor: the admin-only Markers route answers it without touching an item.
     _BRIDGE_ACCESS_PROBE_ID = ""
 
+    def _ping_bridge(self) -> tuple[dict[str, Any] | None, str]:
+        """Ask the Bridge plugin's anonymous Ping, the one reader of it.
+
+        Returns:
+            ``(body, error)``. ``body`` is None when the server gave no answer to tell by: no HTTP answer, or a 5xx,
+            which Jellyfin sends on every route while it starts up. It is empty, with ``error`` saying why, when the
+            server answered that the plugin isn't there or sent something unreadable.
+        """
+        try:
+            resp = self._probe("/MediaPreviewBridge/Ping")
+        except Exception as exc:
+            logger.debug("Bridge ping failed on {}: {}", self.name, type(exc).__name__)
+            return None, redact_secrets(f"{type(exc).__name__}: {exc}")[:200]
+        if resp.status_code >= 500:
+            return None, f"HTTP {resp.status_code}"
+        if resp.status_code != 200:
+            return {}, f"HTTP {resp.status_code}"
+        try:
+            body = resp.json()
+        except ValueError as exc:
+            return {}, redact_secrets(f"bad JSON: {exc}")[:200]
+        if not isinstance(body, dict):
+            return {}, "bad JSON: not an object"
+        return body, ""
+
     def get_bridge_info(self) -> dict[str, Any] | None:
         """Bridge plugin presence, version and feature list.
 
         Returns:
             ``{"installed": bool, "version": str | None, "features": list[str]}``, or None when the server
-            can't be reached (transport error or a 5xx, which Jellyfin answers to every route while starting up).
+            gave no answer to tell by (:meth:`_ping_bridge`).
         """
-        not_installed: dict[str, Any] = {"installed": False, "version": None, "features": []}
-        try:
-            resp = self._probe("/MediaPreviewBridge/Ping")
-        except requests.RequestException as exc:
-            logger.debug("Bridge ping failed on {}: {}", self.name, type(exc).__name__)
+        body, _error = self._ping_bridge()
+        if body is None:
             return None
-        if resp.status_code >= 500:
-            return None
-        if resp.status_code != 200:
-            return not_installed
-        try:
-            payload = resp.json()
-        except ValueError:
-            return not_installed
-        if not isinstance(payload, dict):
-            return not_installed
         # Jellyfin's plugin answers camelCase, Emby keeps the C# PascalCase names.
-        features = payload.get("features", payload.get("Features"))
+        features = body.get("features", body.get("Features"))
         return {
-            "installed": bool(payload.get("ok", payload.get("Ok"))),
-            "version": payload.get("version", payload.get("Version")),
+            "installed": bool(body.get("ok", body.get("Ok"))),
+            "version": body.get("version", body.get("Version")),
             "features": [str(f) for f in features] if isinstance(features, list) else [],
         }
 

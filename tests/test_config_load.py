@@ -133,18 +133,18 @@ class TestFrameInterval:
         get_settings_manager().apply_changes(saved)
 
         assert load_config().plex_bif_frame_interval == expected
-        assert resolve_frame_interval({}) == expected
+        assert resolve_frame_interval() == expected
 
     def test_extraction_and_label_agree_when_only_the_variable_is_set(self, monkeypatch):
         monkeypatch.setenv("PLEX_BIF_FRAME_INTERVAL", "5")
 
-        assert resolve_frame_interval({}) == load_config().plex_bif_frame_interval
+        assert resolve_frame_interval() == load_config().plex_bif_frame_interval
 
     def test_the_label_is_never_zero(self):
         """load_config refuses 0, but the Inspector and Library Health divide by the label without it."""
         get_settings_manager().apply_changes({"thumbnail_interval": 0})
 
-        assert resolve_frame_interval({}) == 10
+        assert resolve_frame_interval() == 10
 
     def test_unreadable_settings_give_the_default_and_a_warning(self, monkeypatch, loguru_warnings):
         def unreadable():
@@ -152,7 +152,7 @@ class TestFrameInterval:
 
         monkeypatch.setattr("media_preview_generator.web.settings_manager.get_settings_manager", unreadable)
 
-        assert resolve_frame_interval({}) == 10
+        assert resolve_frame_interval() == 10
         assert ["disk gone" in line for line in loguru_warnings] == [True]
 
 

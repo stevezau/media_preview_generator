@@ -398,7 +398,7 @@ def server_preview(
             logger.debug("Inspector: couldn't list the trickplay sheets at {}: {}", row["path"], exc)
             row["error"] = UNREADABLE_SHEETS_NOTE
         if row["exists"] and with_facts:
-            row.update(_trickplay_facts(row["path"], resolve_frame_interval(cfg.output or {})))
+            row.update(_trickplay_facts(row["path"], resolve_frame_interval()))
     return row
 
 

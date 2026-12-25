@@ -45,7 +45,7 @@ def adapter_for_server(
     output = server_config.output or {}
     name = adapter_name(server_config)
     width = resolve_preview_width(output)
-    frame_interval = resolve_frame_interval(output)
+    frame_interval = resolve_frame_interval()
 
     if name == "plex_bundle":
         plex_config_folder = str(output.get("plex_config_folder") or "")

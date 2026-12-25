@@ -1282,24 +1282,18 @@ class TestResolveFrameInterval:
         yield
         reset_settings_manager()
 
-    @pytest.mark.parametrize(
-        "output",
-        [None, {}, {"adapter": "jellyfin_trickplay"}, {"frame_interval": 3}, {"frame_interval": 0}],
-        ids=["no-output", "empty", "no-interval", "another-interval-stored", "zero-stored"],
-    )
-    def test_returns_the_global_interval_whatever_the_server_stores(self, output):
+    def test_returns_the_global_interval(self):
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         get_settings_manager().update({"thumbnail_interval": 5})
 
-        assert resolve_frame_interval(output) == 5
+        assert resolve_frame_interval() == 5
 
     def test_final_fallback_to_ten_when_nothing_set(self):
         """No global setting -- documented 10s default."""
 
         # SettingsManager singleton was reset by the fixture; .get returns None.
-        assert resolve_frame_interval({}) == 10
-        assert resolve_frame_interval(None) == 10
+        assert resolve_frame_interval() == 10
 
 
 class TestWorkerGroupPeakWithinLoadConfigLimits:
