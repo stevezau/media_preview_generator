@@ -77,7 +77,7 @@ from ..servers.plex_scheduled_jobs import (
     window_open,
     window_text,
 )
-from ..utils import JOB_CONTINUES, sanitize_path
+from ..utils import JOB_CONTINUES, redact_secrets, sanitize_path
 from . import plex_held_rereads
 from .frame_cache import get_frame_cache
 from .generator import (
@@ -669,13 +669,16 @@ def _owners_for(
     return owners, [owner for owner in owners if _pin_includes(server_id_filter, owner[0].id)]
 
 
-def _resolve_item_id_for(server: MediaServer, canonical_path: str, hint: str | None) -> str | None:
+def _resolve_item_id_for(
+    server: MediaServer, canonical_path: str, hint: str | None, lookup_errors: dict[str, str] | None = None
+) -> str | None:
     """Get an item id for a server, preferring the dispatcher's hint.
 
     When the caller (webhook router, scan loop) already knows the
     server's item id we use it directly. Otherwise we ask the server
-    via :meth:`MediaServer.resolve_remote_path_to_item_id`; servers
-    without a reverse-lookup implementation return ``None``. The resolver
+    via :meth:`MediaServer.find_item_id`; servers
+    without a reverse-lookup implementation return ``None``, and why a server couldn't be asked is noted in
+    ``lookup_errors`` under its id. The resolver
     policy calls this only when an ID is useful for output registration.
 
     INFO logs bracket the network call so an op tailing the log can
@@ -690,14 +693,12 @@ def _resolve_item_id_for(server: MediaServer, canonical_path: str, hint: str | N
     logger.info("Looking up '{}' on {}…", basename, server.name)
     t0 = time.monotonic()
     try:
-        result = server.resolve_remote_path_to_item_id(canonical_path)
+        result = server.find_item_id(canonical_path)
     except Exception as exc:
-        logger.debug(
-            "resolve_remote_path_to_item_id failed for {} on {}: {}",
-            canonical_path,
-            server.name,
-            exc,
-        )
+        why = redact_secrets(str(exc))
+        logger.warning("Couldn't ask {} for '{}': {}", server.name, basename, why)
+        if lookup_errors is not None:
+            lookup_errors[server.id] = why
         return None
     elapsed = time.monotonic() - t0
     if result:
@@ -735,7 +736,7 @@ def _looks_up_item_id(server: MediaServer) -> bool:
     return server.type is not ServerType.JELLYFIN or _jellyfin_plugin_cached_installed(server)
 
 
-def _make_item_id_resolver(canonical_path: str, phase_callback=None):
+def _make_item_id_resolver(canonical_path: str, phase_callback=None, lookup_errors: dict[str, str] | None = None):
     """Per-dispatch memoising resolver with per-vendor lookup policy.
 
     Lookup policy depends on what each vendor's adapter actually needs
@@ -790,7 +791,7 @@ def _make_item_id_resolver(canonical_path: str, phase_callback=None):
         # indistinguishable from a hung thread.
         if phase_callback:
             phase_callback(f"Looking up the file on {server.name}…")
-        result = _resolve_item_id_for(server, canonical_path, hint)
+        result = _resolve_item_id_for(server, canonical_path, hint, lookup_errors)
         cache[server.id] = result
         return result
 
@@ -1488,6 +1489,7 @@ def _already_current_result(
     output_paths: list[Path],
     canonical_path: str,
     deleted_paths: list[str] | None,
+    lookup_error: str | None = None,
 ) -> PublisherResult:
     """The row of a server whose preview is on disk and current, telling the server only what it still needs.
 
@@ -1502,6 +1504,7 @@ def _already_current_result(
         output_paths: The current outputs.
         canonical_path: The source file.
         deleted_paths: Files an upgrade webhook reports as deleted.
+        lookup_error: Why the server couldn't be asked for the file, when it couldn't.
 
     Returns:
         ``PUBLISHED_PENDING_REGISTRATION`` when the server still has to index the file (so it is retried), else
@@ -1513,7 +1516,8 @@ def _already_current_result(
         refresh_requested = _refresh_after_publish(server, item_id, canonical_path, deleted_paths)
     if item_id is None and needs_registration:
         status = PublisherStatus.PUBLISHED_PENDING_REGISTRATION
-        message = f"{server.name} already has this preview but hasn't indexed the file yet. It will be retried."
+        why = f"couldn't be asked for the file ({lookup_error})" if lookup_error else "hasn't indexed the file yet"
+        message = f"{server.name} already has this preview but {why}. It will be retried."
     else:
         status = PublisherStatus.SKIPPED_OUTPUT_EXISTS
         message = "The preview is already up to date"
@@ -1538,6 +1542,7 @@ def _publish_one(
     skip_if_exists: bool,
     frame_source: str = "extracted",
     deleted_paths: list[str] | None = None,
+    lookup_error: str | None = None,
 ) -> PublisherResult:
     """Run one publisher; convert *expected* failures into a :class:`PublisherResult`.
 
@@ -1555,6 +1560,8 @@ def _publish_one(
     ``deleted_paths`` (Radarr/Sonarr ``deletedFiles[]`` from upgrade
     webhooks) is forwarded to ``server.trigger_refresh`` so the server
     drops its stale library row for the replaced source path.
+    ``lookup_error`` says why the server couldn't be asked for the file, so
+    a missing ``item_id`` isn't then reported as "not in the library".
     """
     # Off-media Jellyfin requires an item GUID; a missing lookup means
     # its destination cannot yet be resolved. This
@@ -1579,7 +1586,9 @@ def _publish_one(
             adapter_name=adapter.name,
             status=PublisherStatus.SKIPPED_NOT_IN_LIBRARY,
             message=(
-                f"This file isn't in {server.name}'s library yet. A scan was requested and it will "
+                f"Couldn't ask {server.name} for this file ({lookup_error}). It will be retried."
+                if lookup_error
+                else f"This file isn't in {server.name}'s library yet. A scan was requested and it will "
                 f"be retried. If it never appears, the file is probably outside every library "
                 f"folder of {server.name}."
             ),
@@ -1616,7 +1625,9 @@ def _publish_one(
     # regeneration. A missing note counts as fresh (outputs from before
     # the journal existed); a note that doesn't match falls through to publish.
     if skip_if_exists and output_paths and _outputs_fresh(adapter, output_paths, bundle.canonical_path):
-        return _already_current_result(server, adapter, item_id, output_paths, bundle.canonical_path, deleted_paths)
+        return _already_current_result(
+            server, adapter, item_id, output_paths, bundle.canonical_path, deleted_paths, lookup_error
+        )
 
     if item_id is not None:
         server.refresh_if_file_changed(item_id, bundle.canonical_path)
@@ -1683,7 +1694,11 @@ def _publish_one(
             adapter_name=adapter.name,
             status=PublisherStatus.PUBLISHED_PENDING_REGISTRATION,
             output_paths=output_paths,
-            message=f"Preview saved, waiting for {server.name} to index the file so it can be added (will retry)",
+            message=(
+                f"Preview saved. Couldn't ask {server.name} for the file ({lookup_error}), so it will be added on a retry"
+                if lookup_error
+                else f"Preview saved, waiting for {server.name} to index the file so it can be added (will retry)"
+            ),
             frame_source=frame_source,
         )
 
@@ -2002,7 +2017,8 @@ def _process_canonical_path_previews(
     # Per-dispatch memoiser for server reverse-lookups. Without this,
     # the "all_fresh" check, BIF-reuse probe, and publish loop each
     # re-burn the same Jellyfin Pass-2 enumeration (~30s cold).
-    resolve_item_id = _make_item_id_resolver(canonical_path, phase_callback=phase_callback)
+    lookup_errors: dict[str, str] = {}
+    resolve_item_id = _make_item_id_resolver(canonical_path, phase_callback=phase_callback, lookup_errors=lookup_errors)
 
     def _phase(text: str) -> None:
         if phase_callback:
@@ -2084,7 +2100,11 @@ def _process_canonical_path_previews(
             )
             results: list[PublisherResult] = []
             for server, adapter, item_id, paths in fresh_checks:
-                results.append(_already_current_result(server, adapter, item_id, paths, canonical_path, deleted_paths))
+                results.append(
+                    _already_current_result(
+                        server, adapter, item_id, paths, canonical_path, deleted_paths, lookup_errors.get(server.id)
+                    )
+                )
             # An upgrade webhook with deletedFiles[] can arrive for a file whose new outputs are
             # already on disk (duplicate fire, or a scan finished first); it must still remove the
             # old release's sidecars. Without a deletion signal, skip: the cleanup lists the media
@@ -2459,6 +2479,7 @@ def _process_canonical_path_previews(
                 skip_if_exists=not forced_regenerate and server.id not in older_server_ids,
                 frame_source=upstream_frame_source,
                 deleted_paths=deleted_paths,
+                lookup_error=lookup_errors.get(server.id),
             )
             # One line per server, naming the file, so "which server got it?" can be read off the log.
             log_fn = logger.info

@@ -51,7 +51,7 @@ def frame_cache(monkeypatch):
 def _plex_owner(folder: str, bundle_hash: str = HASH, video_path: str = "/v/Film.mkv"):
     cfg = _cfg(ServerType.PLEX, "plex", plex_config_folder=folder)
     server = MagicMock()
-    server.resolve_remote_path_to_item_id.return_value = "7"
+    server.find_item_id.return_value = "7"
     server.get_bundle_metadata.return_value = [(bundle_hash, video_path)]
     return cfg, server, []
 
@@ -154,7 +154,7 @@ def test_plex_never_asks_the_server_to_analyse(video, plex_folder):
     _run(video, [owner])
 
     called = {c[0] for c in owner[1].method_calls}
-    assert called <= {"resolve_remote_path_to_item_id", "get_bundle_metadata"}
+    assert called <= {"find_item_id", "get_bundle_metadata"}
 
 
 def _emby_owner(**output):
@@ -329,7 +329,7 @@ def _offmedia(tmp_path, video, *, with_guid: bool = True):
     config.mkdir()
     cfg = _cfg(ServerType.JELLYFIN, "jf", width=320, save_with_media=False, jellyfin_config_folder=str(config))
     server = MagicMock()
-    server.resolve_remote_path_to_item_id.return_value = GUID if with_guid else None
+    server.find_item_id.return_value = GUID if with_guid else None
     return config, (cfg, server, [])
 
 

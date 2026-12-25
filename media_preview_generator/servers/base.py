@@ -9,15 +9,17 @@ specifics live in concrete subclasses under this package.
 import os
 import threading
 from abc import ABC, abstractmethod
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from typing import Any, TypedDict
 
+import requests
 from loguru import logger
 
 from ..config.paths import expand_path_mapping_candidates
+from ..utils import redact_secrets
 
 
 class FlagTarget(TypedDict, total=False):
@@ -51,11 +53,50 @@ class LibraryNotYetIndexedError(Exception):
     """
 
 
-class ServerNoAnswerError(Exception):
+class ItemLookupError(Exception):
+    """A server couldn't be asked about a file; the message says why. This is not "the server doesn't have it"."""
+
+
+class ServerNoAnswerError(ItemLookupError):
     """A path lookup got no HTTP answer, so any further request would only wait out another timeout.
 
-    Raised by :meth:`MediaServer._resolve_one_path`; :meth:`MediaServer.resolve_remote_path_to_item_id` catches it.
+    A lookup that raises it asks nothing more, under this spelling of the path or another.
     """
+
+
+# A request that got no HTTP answer at all (refused, reset, timed out): the next request to that server would most
+# likely wait just as long.
+NO_ANSWER_ERRORS = (requests.ConnectionError, requests.Timeout)
+
+
+def first_item_found(spellings: Iterable[str], look_up: Callable[[str], str | None]) -> str | None:
+    """The first item id ``look_up`` gives for one of the ``spellings`` of a path.
+
+    Args:
+        spellings: The path as a server may write it.
+        look_up: One spelling to its item id, or None when the server doesn't have it.
+
+    Returns:
+        The id, or None when every spelling was asked and none is an item.
+
+    Raises:
+        ServerNoAnswerError: At once, from ``look_up``.
+        ItemLookupError: No spelling was found and at least one couldn't be asked.
+    """
+    unasked: ItemLookupError | None = None
+    for spelling in spellings:
+        try:
+            item_id = look_up(spelling)
+        except ServerNoAnswerError:
+            raise
+        except ItemLookupError as exc:
+            unasked = exc
+            continue
+        if item_id is not None:
+            return item_id
+    if unasked is not None:
+        raise unasked
+    return None
 
 
 # Plex's "never / scheduled / asap" choices for its own server-wide background generation prefs.
@@ -392,22 +433,13 @@ class MediaServer(ABC):
         cfg = getattr(self, "_config", None)
         return getattr(cfg, "path_mappings", None) or []
 
-    def resolve_remote_path_to_item_id(
-        self, remote_path: str, *, library_ids: Collection[str] | None = None
-    ) -> str | None:
-        """Inverse of :meth:`resolve_item_to_remote_path`.
+    def find_item_id(self, remote_path: str, *, library_ids: Collection[str] | None = None) -> str | None:
+        """Inverse of :meth:`resolve_item_to_remote_path`, telling "not there" apart from "couldn't ask".
 
-        Given a canonical absolute path, walk every server-view
-        candidate produced by ``expand_path_mapping_candidates`` (which
-        bidirectionally expands the path through the server's
-        ``path_mappings``) and return the first non-None hit from
-        :meth:`_resolve_one_path`. Returns ``None`` when no candidate
-        resolves — the dispatcher then skips publishers that need an
-        item id.
-
-        This loop is the single source of truth for path-mapping
-        translation during reverse lookup; subclasses implement only
-        the per-path API call in :meth:`_resolve_one_path`.
+        Walks every server-view candidate of ``expand_path_mapping_candidates`` (which expands the path both ways
+        through the server's ``path_mappings``) and returns the first hit of :meth:`_resolve_one_path`. This loop is
+        the single source of truth for path-mapping translation during reverse lookup; subclasses implement only the
+        per-path API call.
 
         Args:
             remote_path: Canonical absolute path of the file.
@@ -416,24 +448,30 @@ class MediaServer(ABC):
                 default scope (Plex: the preview-enabled libraries).
 
         Returns:
-            The item id, or None when no candidate resolves.
+            The item id, or None when the server doesn't have the file.
+
+        Raises:
+            ItemLookupError: No candidate was found and at least one couldn't be asked.
         """
         if not remote_path:
             return None
-        for candidate in expand_path_mapping_candidates(remote_path, self.path_mappings):
-            try:
-                item_id = self._resolve_one_path(candidate, library_ids=library_ids)
-            except ServerNoAnswerError as exc:
-                logger.warning(
-                    "{} didn't answer while looking up {}, so no other spelling of the path was tried: {}",
-                    self.name,
-                    candidate,
-                    exc,
-                )
-                return None
-            if item_id is not None:
-                return item_id
-        return None
+        return first_item_found(
+            expand_path_mapping_candidates(remote_path, self.path_mappings),
+            lambda candidate: self._resolve_one_path(candidate, library_ids=library_ids),
+        )
+
+    def resolve_remote_path_to_item_id(
+        self, remote_path: str, *, library_ids: Collection[str] | None = None
+    ) -> str | None:
+        """:meth:`find_item_id` for callers that only need an id: None also when the server couldn't be asked.
+
+        The dispatcher then skips publishers that need an item id, and the retry asks again.
+        """
+        try:
+            return self.find_item_id(remote_path, library_ids=library_ids)
+        except ItemLookupError as exc:
+            logger.warning("Couldn't ask {} for {}: {}", self.name, remote_path, redact_secrets(str(exc)))
+            return None
 
     def _resolve_one_path(self, server_view_path: str, *, library_ids: Collection[str] | None = None) -> str | None:
         """Subclass hook: server-view path → item id, or ``None`` on miss.
@@ -444,7 +482,10 @@ class MediaServer(ABC):
         ``MediaPreviewBridge/ResolvePath``) — the base class loops
         candidates so each subclass only has to handle a single
         already-translated path. ``library_ids`` is the caller's
-        library scope (see :meth:`resolve_remote_path_to_item_id`).
+        library scope (see :meth:`find_item_id`).
+
+        Raises:
+            ItemLookupError: The server couldn't be asked about this path.
         """
         del server_view_path, library_ids
         return None

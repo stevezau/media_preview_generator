@@ -12,7 +12,7 @@ Pins the contracts that the v3 preview-adoption plan depends on:
 * ``trickplay_fix_all()`` sequences steps correctly.
 * ``sync_trickplay_options()`` preserves admin-customised fields.
 
-Every mock of ``resolve_remote_path_to_item_id`` / ``trigger_refresh``
+Every mock of ``find_item_id`` / ``trigger_refresh``
 asserts kwargs (not just call count) — per ``.claude/rules/testing.md``
 Rule "Assert the kwargs the SUT controls".
 """
@@ -218,7 +218,7 @@ class TestDispatcherLookupPolicy:
         # Only apply the default fallbacks the caller didn't override.
         patches: list = []
         if lookup_mock is None:
-            patches.append(patch.object(EmbyApiClient, "resolve_remote_path_to_item_id", return_value=None))
+            patches.append(patch.object(EmbyApiClient, "find_item_id", return_value=None))
         if refresh_mock is None:
             from media_preview_generator.servers.emby import EmbyServer
 
@@ -255,13 +255,13 @@ class TestDispatcherLookupPolicy:
 
     def test_emby_skips_lookup_when_no_hint(self, tmp_path, mock_config):
         mock_config.working_tmp_folder = str(tmp_path / "tmp")
-        with patch.object(EmbyApiClient, "resolve_remote_path_to_item_id", return_value=None) as lookup_mock:
+        with patch.object(EmbyApiClient, "find_item_id", return_value=None) as lookup_mock:
             self._run(tmp_path, mock_config, ServerType.EMBY, lookup_mock=lookup_mock)
         lookup_mock.assert_not_called()
 
     def test_jellyfin_skips_lookup_when_no_plugin(self, tmp_path, mock_config):
         mock_config.working_tmp_folder = str(tmp_path / "tmp")
-        with patch.object(EmbyApiClient, "resolve_remote_path_to_item_id", return_value=None) as lookup_mock:
+        with patch.object(EmbyApiClient, "find_item_id", return_value=None) as lookup_mock:
             self._run(
                 tmp_path,
                 mock_config,
@@ -277,9 +277,7 @@ class TestDispatcherLookupPolicy:
         it even when no hint is provided."""
         mock_config.working_tmp_folder = str(tmp_path / "tmp")
 
-        with patch.object(
-            EmbyApiClient, "resolve_remote_path_to_item_id", return_value="jellyfin-item-42"
-        ) as lookup_mock:
+        with patch.object(EmbyApiClient, "find_item_id", return_value="jellyfin-item-42") as lookup_mock:
             self._run(
                 tmp_path,
                 mock_config,
@@ -312,7 +310,7 @@ class TestDispatcherLookupPolicy:
         from media_preview_generator.servers.emby import EmbyServer
 
         with (
-            patch.object(EmbyApiClient, "resolve_remote_path_to_item_id", return_value=None) as lookup_mock,
+            patch.object(EmbyApiClient, "find_item_id", return_value=None) as lookup_mock,
             patch.object(EmbyServer, "trigger_refresh", autospec=True, side_effect=capture_refresh) as refresh_mock,
         ):
             self._run(
@@ -341,7 +339,7 @@ class TestDispatcherLookupPolicy:
             refresh_args.append({"item_id": item_id, "remote_path": remote_path, "deleted_paths": deleted_paths})
 
         with (
-            patch.object(EmbyApiClient, "resolve_remote_path_to_item_id", return_value=None) as lookup_mock,
+            patch.object(EmbyApiClient, "find_item_id", return_value=None) as lookup_mock,
             patch.object(JellyfinServer, "trigger_refresh", autospec=True, side_effect=capture_refresh) as refresh_mock,
         ):
             self._run(

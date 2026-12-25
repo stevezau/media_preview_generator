@@ -33,10 +33,16 @@ from loguru import logger
 
 from ..config import resolve_frame_interval
 from ..utils import redact_secrets
-from ._embyish import NO_ANSWER_ERRORS
 from ._embyish_health import EmbyishHealthClient, LibraryRead, RecommendedSetting, library_options
 from ._readiness import has_no_critical_failure, unread_scheduled_task_section
-from .base import ServerConfig, ServerType, WebhookEvent
+from .base import (
+    NO_ANSWER_ERRORS,
+    ServerConfig,
+    ServerNoAnswerError,
+    ServerType,
+    WebhookEvent,
+    first_item_found,
+)
 from .ownership import apply_inverse_path_mappings
 
 # Floor on how often a single Jellyfin server may receive a full
@@ -412,11 +418,10 @@ class JellyfinServer(EmbyishHealthClient):
         # EVERY candidate the path_mappings produce — overlapping mounts can yield
         # more than one, and we mustn't silently drop a valid resolution. No-op
         # (single passthrough candidate) for local==remote setups.
-        for server_path in apply_inverse_path_mappings(remote_path, self._config.path_mappings or []):
-            result = self._resolve_server_path_to_item_id(server_path)
-            if result:
-                return result
-        return None
+        return first_item_found(
+            apply_inverse_path_mappings(remote_path, self._config.path_mappings or []),
+            self._resolve_server_path_to_item_id,
+        )
 
     def _resolve_server_path_to_item_id(self, remote_path: str) -> str | None:
         """Resolve ONE server-side path to an item id via the plugin's FindByPath,
@@ -428,22 +433,8 @@ class JellyfinServer(EmbyishHealthClient):
                 "/MediaPreviewBridge/ResolvePath",
                 params={"path": remote_path},
             )
-        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
-            # Server is unreachable / overloaded. Falling through to the base
-            # resolver would hit the same server with the same symptoms and
-            # waste a second full timeout per file. Return None and let the
-            # slow-backoff retry queue try again later; losing one webhook
-            # fire to an overloaded server is far cheaper.
-            logger.warning(
-                "[{}] Media Preview Bridge ResolvePath unreachable for {!r} ({}: {}): "
-                "skipping base-resolver fallback to avoid a second timeout against the "
-                "same overloaded server. Slow-backoff retry queue will pick this up.",
-                self.name,
-                remote_path,
-                type(exc).__name__,
-                exc,
-            )
-            return None
+        except NO_ANSWER_ERRORS as exc:
+            raise ServerNoAnswerError(f"{type(exc).__name__}: {exc}") from exc
         except Exception as exc:
             # Any other exception (HTTPError, JSON decode errors, etc.)
             # is plugin-specific and the base resolver may still find

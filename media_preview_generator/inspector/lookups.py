@@ -141,8 +141,12 @@ def ask_each(
 
 
 def find_item_id(server: Any, path: str, matches: list[OwnershipMatch]) -> str:
-    """A server's id of the item that holds ``path``, looked for in the libraries that own it; "" when it has none."""
-    return str(server.resolve_remote_path_to_item_id(path, library_ids=[m.library_id for m in matches]) or "")
+    """A server's id of the item that holds ``path``, looked for in the libraries that own it; "" when it has none.
+
+    Raises:
+        ItemLookupError: The server couldn't be asked; ``ask_each`` turns that into its "couldn't reach" row.
+    """
+    return str(server.find_item_id(path, library_ids=[m.library_id for m in matches]) or "")
 
 
 class PlexFileError(LookupError):

@@ -58,6 +58,8 @@ class FakeRegistry:
             server.id = sid
             server.name = sid.upper()
             server.resolve_remote_path_to_item_id.return_value = f"item-{sid}"
+            # The strict form answers as the best-effort one a test sets, so one stub covers both.
+            server.find_item_id.side_effect = server.resolve_remote_path_to_item_id
             server.get_external_ids.return_value = None
             # Every vendor reader answers "no markers there" unless a test says otherwise.
             server.get_markers.return_value = []

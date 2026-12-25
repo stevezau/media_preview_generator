@@ -1860,7 +1860,7 @@ class TestJellyfinWithoutItemLookup:
             refresh_calls.append((item_id, remote_path))
 
         with (
-            patch.object(EmbyApiClient, "resolve_remote_path_to_item_id") as lookup_mock,
+            patch.object(EmbyApiClient, "find_item_id") as lookup_mock,
             patch.object(JellyfinServer, "trigger_refresh", autospec=True, side_effect=fake_trigger_refresh),
             patch(
                 "media_preview_generator.processing.multi_server.generate_images",
@@ -2768,14 +2768,14 @@ class TestItemIdLookupMissIsNotAWarning:
 
         server = MagicMock()
         server.name = "Plex"
-        server.resolve_remote_path_to_item_id.return_value = found
+        server.find_item_id.return_value = found
         records: list[tuple[str, str]] = []
         sink = logger.add(lambda m: records.append((m.record["level"].name, m.record["message"])), level="DEBUG")
         try:
             assert _resolve_item_id_for(server, "/data/tv/Show/Show - S01E01.mkv", None) == found
         finally:
             logger.remove(sink)
-        server.resolve_remote_path_to_item_id.assert_called_once_with("/data/tv/Show/Show - S01E01.mkv")
+        server.find_item_id.assert_called_once_with("/data/tv/Show/Show - S01E01.mkv")
         return records
 
     def test_miss_is_logged_at_info_not_warning(self):
@@ -2868,7 +2868,7 @@ class TestItemIdResolverMemoisation:
         # A different id per server, so a cache shared between servers shows up as the wrong id.
         per_server = {"jelly-1": "j-1", "jelly-2": "j-2", "jelly-3": "j-3"}
         with patch.object(
-            ms, "_resolve_item_id_for", side_effect=lambda server, _path, _hint: per_server[server.id]
+            ms, "_resolve_item_id_for", side_effect=lambda server, _path, _hint, _errors: per_server[server.id]
         ) as backend:
             resolve = ms._make_item_id_resolver("/data/movies/x.mkv")
 

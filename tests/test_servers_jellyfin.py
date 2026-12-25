@@ -25,6 +25,7 @@ from media_preview_generator.servers import (
     WebhookEvent,
 )
 from media_preview_generator.servers._embyish_health import LibrarySettingsError
+from media_preview_generator.servers.base import ServerNoAnswerError
 
 _DEFAULT_AUTH = {"method": "quick_connect", "access_token": "tok", "user_id": "u"}
 _SENTINEL = object()
@@ -647,8 +648,8 @@ class TestResolveRemotePathToItemIdViaPlugin:
         slow-backoff retry queue picks the file up later.
         """
         with patch.object(JellyfinServer, "_request", side_effect=[transport_exc]) as req:
-            got = jelly._uncached_resolve_remote_path_to_item_id("/x.mkv")
-            assert got is None
+            with pytest.raises(ServerNoAnswerError):
+                jelly._uncached_resolve_remote_path_to_item_id("/x.mkv")
             # Exactly ONE _request — the plugin probe. Base resolver
             # MUST NOT fire (would be req.call_count >= 3).
             assert req.call_count == 1, (

@@ -33,7 +33,9 @@ from ..search import SearchQuery
 from ..search.rank import filter_and_rank
 from ._mediabrowser_auth import _AUTH_DEVICE_ID, mediabrowser_authorization_header
 from .base import (
+    NO_ANSWER_ERRORS,
     ConnectionResult,
+    ItemLookupError,
     Library,
     MediaItem,
     MediaServer,
@@ -74,10 +76,6 @@ _NO_BOXSET_COLLAPSE = {"CollapseBoxSetItems": "false"}
 _NO_PREVIEW_COLLECTION_TYPES: frozenset[str] = frozenset(
     {"music", "musicvideos", "photos", "books", "audiobooks", "boxsets"}
 )
-
-# A request that got no HTTP answer at all (refused, reset, timed out): the next request to that server would most
-# likely wait just as long.
-NO_ANSWER_ERRORS = (requests.ConnectionError, requests.Timeout)
 
 
 # How often a wait between retries looks for a cancel.
@@ -1451,8 +1449,8 @@ class EmbyApiClient(MediaServer):
         except NO_ANSWER_ERRORS as exc:
             raise ServerNoAnswerError(f"{type(exc).__name__}: {exc}") from exc
         except Exception as exc:
-            logger.debug("{} reverse-lookup enumerate failed for {}: {}", self.vendor_name, remote_path, exc)
-            return None
+            # The enumeration is the lookup's last and complete pass, so without it nobody knows.
+            raise ItemLookupError(f"{type(exc).__name__}: {exc}") from exc
 
     # Most shows or movies a name prefix may bring back before the search is used instead. A common first word
     # ("Black", "American") matches hundreds, and reading up to this many is still far quicker than the search.

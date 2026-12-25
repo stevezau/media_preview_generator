@@ -23,15 +23,18 @@ from ..utils import redact_secrets
 from ._flag_targets import flag_refusal
 from ._readiness import has_no_critical_failure
 from .base import (
+    NO_ANSWER_ERRORS,
     PHOTO_LIBRARY_KIND,
     ConnectionResult,
     FlagTarget,
     HealthCheckIssue,
+    ItemLookupError,
     Library,
     MediaItem,
     MediaServer,
     MediaSuggestion,
     ServerConfig,
+    ServerNoAnswerError,
     ServerType,
     WebhookEvent,
     different_title,
@@ -1679,14 +1682,16 @@ class PlexServer(MediaServer):
         form of it, wins. Without one, a file in a folder of the same name
         counts only when every such hit is one and the same file: two shows can
         both hold ``Season 01/S01E01.mkv``, and guessing would pick another
-        show's item. Yields nothing when no match exists or the API call fails;
-        the dispatcher then routes the publisher to the slow-backoff retry queue
-        (the file may not yet be indexed). A file in two libraries, or a
+        show's item. Yields nothing when no match exists. A file in two libraries, or a
         multi-episode file, yields each item.
 
         ``library_ids`` (section keys) replaces the preview-library filter
         below: Intro & Credits passes the libraries that hold the file,
         which can have previews turned off.
+
+        Raises:
+            ItemLookupError: Nothing was found, and Plex couldn't be asked about at least one library.
+            ServerNoAnswerError: The same, when Plex gave no HTTP answer; no further library was asked.
         """
         from ..config.paths import expand_path_mapping_candidates
         from ..plex_client import retry_plex_call
@@ -1703,9 +1708,10 @@ class PlexServer(MediaServer):
         try:
             plex = self._connect()
             sections = retry_plex_call(plex.library.sections)
+        except (ConnectionError, *NO_ANSWER_ERRORS) as exc:  # ``plex_server`` raises the built-in ConnectionError
+            raise ServerNoAnswerError(f"{type(exc).__name__}: {exc}") from exc
         except Exception as exc:
-            logger.debug("Plex reverse-lookup: section enumeration failed: {}", exc)
-            return
+            raise ItemLookupError(f"{type(exc).__name__}: {exc}") from exc
 
         # Respect the user's enabled-library selection. Without it, a
         # same-basename collision in a user-disabled library (e.g. a 4K mirror of a
@@ -1732,7 +1738,7 @@ class PlexServer(MediaServer):
 
         found_exactly = False
         same_tail: list[tuple[str, str]] = []
-        unread_section = False
+        unread: ItemLookupError | None = None
         # Photo libraries last, as in ``ownership._library_matches``: a file also in a movie library is that movie first.
         for section in sorted(sections, key=lambda s: getattr(s, "METADATA_TYPE", "") == PHOTO_LIBRARY_KIND):
             if not _is_selected(section):
@@ -1746,6 +1752,9 @@ class PlexServer(MediaServer):
             ekey = f"/library/sections/{section_key}/all?type={type_id}&file={quote(basename)}"
             try:
                 items = retry_plex_call(plex.fetchItems, ekey)
+            except NO_ANSWER_ERRORS as exc:
+                unread = ServerNoAnswerError(f"{type(exc).__name__}: {exc}")
+                break
             except Exception as exc:
                 logger.debug(
                     "Plex reverse-lookup: file= query failed for {!r} in section {}: {}",
@@ -1753,7 +1762,7 @@ class PlexServer(MediaServer):
                     section_key,
                     exc,
                 )
-                unread_section = True
+                unread = ItemLookupError(f"{type(exc).__name__}: {exc}")
                 continue
             for item in items:
                 rating_key = getattr(item, "ratingKey", None)
@@ -1770,8 +1779,12 @@ class PlexServer(MediaServer):
                     yield str(rating_key), exact
                     continue
                 same_tail += [(str(rating_key), file) for file in files if ends_in(file, tail)]
+        if found_exactly:
+            return
         # A section that couldn't be read may hold the exact file, or a second one with the same tail.
-        if not found_exactly and not unread_section and len({path_key(file) for _key, file in same_tail}) == 1:
+        if unread is not None:
+            raise unread
+        if len({path_key(file) for _key, file in same_tail}) == 1:
             yield from dict(same_tail).items()
 
     def _trigger_path_refresh(self, server_view_path: str) -> None:
@@ -1941,7 +1954,13 @@ class PlexServer(MediaServer):
                     return sorted(int(item) for item in flagged)
         for candidate in expand_path_mapping_candidates(canonical_path, self.path_mappings):
             exact = candidate.replace("\\", "/")
-            found = {int(key) for key, file in self._items_at_path(candidate) if key.isdecimal() and file == exact}
+            try:
+                found = {int(key) for key, file in self._items_at_path(candidate) if key.isdecimal() and file == exact}
+            except ItemLookupError as exc:
+                logger.debug("Couldn't ask {} which items hold {}: {}", self.name, candidate, redact_secrets(str(exc)))
+                if isinstance(exc, ServerNoAnswerError):
+                    break
+                continue
             if found:
                 return sorted(found)
         return []
@@ -1972,11 +1991,13 @@ class PlexServer(MediaServer):
                     items[key] = shown
         return items
 
-    def get_bundle_metadata(self, item_id: str) -> list[tuple[str, str]]:
+    def get_bundle_metadata(self, item_id: str, *, raise_errors: bool = False) -> list[tuple[str, str]]:
         """Return ``(bundle_hash, remote_path)`` for every MediaPart of an item (see :meth:`get_bundle_parts`)."""
-        return [(h, f) for h, f, _size in self.get_bundle_parts(item_id)]
+        return [(h, f) for h, f, _size in self.get_bundle_parts(item_id, raise_errors=raise_errors)]
 
-    def get_bundle_parts(self, item_id: str, *, quiet: bool = False) -> list[tuple[str, str, int]]:
+    def get_bundle_parts(
+        self, item_id: str, *, quiet: bool = False, raise_errors: bool = False
+    ) -> list[tuple[str, str, int]]:
         """Return ``(bundle_hash, remote_path, size)`` for every MediaPart of an item.
 
         Outside the abstract :class:`MediaServer` interface. The ``/tree`` endpoint
@@ -1997,8 +2018,10 @@ class PlexServer(MediaServer):
         answers an item not in that read, and every item when it can't be made.
 
         Returns an empty list when the lookup fails or the item has no parts.
-        Failures now WARN (not DEBUG) so the next time we malform a URL it
-        shows up in logs without users having to grep at debug level.
+        Failures WARN, so a malformed URL shows up in the logs without debug level.
+
+        Raises:
+            ItemLookupError: With ``raise_errors``, when Plex couldn't be asked, so "no parts" stays apart from it.
         """
         from ..plex_client import retry_plex_call
 
@@ -2024,6 +2047,8 @@ class PlexServer(MediaServer):
                 type(exc).__name__,
                 exc,
             )
+            if raise_errors:
+                raise ItemLookupError(f"{type(exc).__name__}: {exc}") from exc
             return []
 
         results: list[tuple[str, str, int]] = []

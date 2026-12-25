@@ -23,6 +23,7 @@ from media_preview_generator.servers import (
     WebhookEvent,
     plex_scheduled_jobs,
 )
+from media_preview_generator.servers.base import ItemLookupError
 from tests.conftest import tls_error
 
 
@@ -3059,7 +3060,8 @@ class TestPathLookupPicksTheRightFile:
         only = MagicMock(ratingKey="1", media=[MagicMock(parts=[MagicMock(file=self.OTHER)])])
         conn.fetchItems.side_effect = [[only], RuntimeError("busy")]
 
-        assert plex_server_under_test._resolve_one_path(self.MINE) is None
+        with pytest.raises(ItemLookupError, match="busy"):
+            plex_server_under_test._resolve_one_path(self.MINE)
 
 
 @pytest.mark.parametrize(
