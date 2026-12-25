@@ -1347,14 +1347,27 @@ class TestQueueing:
             queued = reconcile.run_markers_reconcile()
             assert (queued.job_id, queued.created) == ("r1", True)
 
-    def test_two_calls_at_once_queue_one_job(self, jm):
+    def test_two_calls_at_once_queue_one_job(self, jm, monkeypatch):
         created = []
         entered = threading.Event()
+        lock, second_waits = threading.Lock(), threading.Event()
+
+        class SaysWhenTaken:
+            def __enter__(self):
+                if not lock.acquire(blocking=False):
+                    second_waits.set()
+                    lock.acquire()
+
+            def __exit__(self, *exc):
+                lock.release()
+
+        monkeypatch.setattr(reconcile, "_queue_lock", SaysWhenTaken())
 
         def create(**kwargs):
             entered.set()
             job = MagicMock(id=f"r{len(created)}", kind=JOB_KIND_INTRO_CREDITS, config={"reconcile": True})
-            threading.Event().wait(0.1)  # the second call arrives while the first job is being created
+            # Hold the first job's creation until the second call is waiting for it; without the lock none ever waits.
+            second_waits.wait(2)
             created.append(job)
             jm.get_pending_jobs.return_value = list(created)
             return job
