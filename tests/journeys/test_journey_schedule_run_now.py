@@ -71,7 +71,7 @@ class TestScheduleRunNow:
         run_calls: list[dict] = []
 
         def fake_run_processing(config, selected_gpus, **kwargs):
-            run_calls.append({"job_id": kwargs.get("job_id")})
+            run_calls.append({"job_id": kwargs.get("job_id"), "server_id_filter": config.server_id_filter})
             return {"outcome": {"generated": 0}}
 
         client = app.test_client()
@@ -157,6 +157,8 @@ class TestScheduleRunNow:
         assert any(c["job_id"] == job.id for c in run_calls), (
             f"run_processing must be invoked with the spawned job_id={job.id!r}; got run_calls={run_calls!r}"
         )
+        # The label on the job row scopes nothing: dispatch reads the pin from the built config.
+        assert [c["server_id_filter"] for c in run_calls] == ["plex-1"]
 
         # last_run advanced past t_before_run.
         schedules_after = get_schedule_manager().get_all_schedules()
