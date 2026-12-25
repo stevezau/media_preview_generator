@@ -716,6 +716,36 @@ class TestEditModalBehaviour:
         expect(authed_page.locator("#edit-tab-paths .sm-cell-lab").first).to_be_visible()
         expect(authed_page.locator("#editPathMappingsTable thead")).to_be_hidden()
 
+    @pytest.mark.parametrize("enabled", [False, True], ids=["saved_off", "switched_off_in_the_dialog"])
+    def test_phone_sheet_stays_on_screen_when_the_server_is_off(
+        self, authed_page: Page, app_url: str, enabled: bool
+    ) -> None:
+        authed_page.set_viewport_size(PHONE)
+        server = _server("plex", enabled=enabled)
+        _mock_api(authed_page, [server])
+        _open_edit(authed_page, app_url, server["id"])
+
+        if enabled:
+            authed_page.locator("#editServerEnabled").uncheck()
+
+        expect(authed_page.locator("#editServerModal")).to_be_visible()
+        expect(authed_page.locator("#editServerSave")).to_be_visible()
+
+    def test_switching_a_server_off_shows_the_note_and_leaves_the_pane_text_alone(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        server = _server("plex")
+        _mock_api(authed_page, [server])
+        _open_edit(authed_page, app_url, server["id"])
+        panes = authed_page.locator("#editServerModal .sm-panes")
+        style = "el => { const s = getComputedStyle(el); return [s.fontSize, s.fontWeight, s.color]; }"
+        while_on = panes.evaluate(style)
+
+        authed_page.locator("#editServerEnabled").uncheck()
+
+        expect(authed_page.locator("#editServerPausedNote")).to_be_visible()
+        assert panes.evaluate(style) == while_on
+
     def test_section_select_follows_the_tab_strip_when_tabs_change_on_a_phone(
         self, authed_page: Page, app_url: str
     ) -> None:
