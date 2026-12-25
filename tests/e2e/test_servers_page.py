@@ -29,7 +29,8 @@ def _sign_in_with_plex(page: Page, app_url: str, servers: list[dict]) -> None:
         lambda route: _fulfill_json(route, {"authenticated": True, "auth_token": "plex-tok"}),
     )
     page.route("**/api/plex/servers", lambda route: _fulfill_json(route, {"servers": servers}))
-    page.add_init_script("window.open = () => null;")
+    # A popup the sign-in can close: a null answer is what a browser that blocked it gives.
+    page.add_init_script("window.open = () => ({ closed: false, close() {}, location: {} });")
     open_add_server(page, app_url)
     page.locator('.server-type-btn[data-type="plex"]').click()
     page.locator("#plexOAuthStart").click()
