@@ -373,19 +373,17 @@ class TestFindDrift:
             assert store.get_item_publish_state("jf-1", "x").status == "gone"
             assert store.published_items("jf-1") == []
 
-    @pytest.mark.parametrize("missing", ["publisher", "client"])
-    def test_a_server_without_a_client_or_publisher_is_named_in_a_warning(self, store, media, missing):
+    def test_a_server_without_a_client_is_named_in_a_warning(self, store, media):
         cfg = server_config("plex-1", ServerType.PLEX, root=media.root)
         _published(store, "plex-1", "1", media("a.mkv"))
         registry = _registry(cfg)
-        if missing == "client":
-            registry.servers_by_id["plex-1"] = None
-        with patch.object(reconcile, "publisher_for", return_value=None) as build:
+        registry.servers_by_id["plex-1"] = None
+        with patch.object(reconcile, "publisher_for") as build:
             assert reconcile.find_drift(registry=registry, store=store) == (
                 [],
                 ["Couldn't check PLEX-1: no connection to it"],
             )
-        assert build.call_count == (1 if missing == "publisher" else 0)  # no publisher is built without a client
+        build.assert_not_called()  # no publisher is built without a client
 
     def test_a_drifted_item_with_no_file_here_is_left_out(self, store, media):
         cfg = server_config("plex-1", ServerType.PLEX, root=media.root)
@@ -983,10 +981,9 @@ class TestCheckServersListing:
             {"return_value": None},
             {"return_value": False},
             {"side_effect": TimeoutError("read timed out")},
-            {"factory": None},
             {"no-server": True},
         ],
-        ids=["couldnt-ask", "item-still-there", "lookup-raises", "no-publisher", "server-not-in-registry"],
+        ids=["couldnt-ask", "item-still-there", "lookup-raises", "server-not-in-registry"],
     )
     def test_an_item_the_server_doesnt_confirm_missing_stays_and_is_listed_again(self, store, media, lookup):
         # "Not in this server's library" can come from a lookup that failed: no retry, the item is read back again.
@@ -1002,8 +999,6 @@ class TestCheckServersListing:
             pub.item_missing.side_effect = lookup["side_effect"]
         with patch.object(reconcile, "publisher_for", return_value=pub) as factory:
             listing = reconcile.check_servers_listing(registry=registry, store=store, max_files=500)
-            if "factory" in lookup:
-                factory.return_value = None
             if "no-server" in lookup:
                 registry.configs_by_id.pop("jf-1")
             gone = listing.confirmed_gone_items(

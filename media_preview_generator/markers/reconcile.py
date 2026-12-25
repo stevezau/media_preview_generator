@@ -137,20 +137,16 @@ def find_drift(
             continue
         name = cfg.name or cfg.id
         server = registry.get(cfg.id)
-        publisher = (
-            publisher_for(
-                server,
-                cfg,
-                sibling_markers=lambda path: markers_for_path(store, path),
-                item_record=functools.partial(item_record_for, store, cfg.id),
-                ui_details=False,
-            )
-            if server is not None
-            else None
-        )
-        if publisher is None:
+        if server is None:
             warnings.append(f"Couldn't check {name}: no connection to it")
             continue
+        publisher = publisher_for(
+            server,
+            cfg,
+            sibling_markers=lambda path: markers_for_path(store, path),
+            item_record=functools.partial(item_record_for, store, cfg.id),
+            ui_details=False,
+        )
         answers: dict[str, Shown | None] = {}
         live: dict[str, tuple[str, ...]] = {}
         sibling_kept: dict[str, frozenset[MarkerType]] = {}
@@ -521,8 +517,7 @@ def _confirmed_missing(registry: Any, server_id: str, item_id: str) -> bool:
     if cfg is None or server is None:
         return False
     try:
-        publisher = publisher_for(server, cfg, ui_details=False)
-        return publisher is not None and publisher.item_missing(item_id) is True
+        return publisher_for(server, cfg, ui_details=False).item_missing(item_id) is True
     except Exception as exc:
         logger.debug("Couldn't ask {} whether item {} exists: {!r}", cfg.name or server_id, item_id, exc)
         return False

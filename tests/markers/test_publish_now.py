@@ -203,12 +203,6 @@ class TestCapabilityMatrix:
         assert store.get_item_publish_state("jellyfin-1", "item-jellyfin-1").status == "failed"
         assert store.get_locked(rec.id) == {T.INTRO: (Marker(T.INTRO, 5_000, 35_000, ("user",), locked=True),)}
 
-    def test_a_server_without_a_publisher_is_skipped_not_failed(self, store, media, monkeypatch):
-        _known(store, media, [INTRO])
-        reg = _registry(media, ServerType.EMBY)
-        rows = _publish(monkeypatch, store, media, reg, {})
-        assert rows[0]["status"] == ServerStatus.SKIPPED.value
-
 
 class TestOwners:
     def test_a_server_with_intro_and_credits_off_still_gets_a_row_saying_so(self, store, media, monkeypatch):

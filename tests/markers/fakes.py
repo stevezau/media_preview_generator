@@ -100,6 +100,13 @@ class FakeClient:
         return self.result
 
 
+def unready_publisher():
+    """A publisher whose server can't take markers (no plugin): its row is skipped and nothing is written."""
+    pub = ready_publisher("emby_bridge")
+    pub.capability.return_value = CapabilityReport(Capability.NEEDS_PLUGIN, "the plugin isn't installed")
+    return pub
+
+
 def ready_publisher(name="plex_db", types=("intro", "credits"), *, atomic_writes=None):
     """A ready publisher whose ``write`` returns what it was asked to show (the per-version contract).
 

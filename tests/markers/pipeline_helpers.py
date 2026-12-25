@@ -16,7 +16,7 @@ from media_preview_generator.markers.probe import Chapter, MediaProbe
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.processing.types import ProcessableItem
-from tests.markers.fakes import FakeClient, FakeRegistry, server_config
+from tests.markers.fakes import FakeClient, FakeRegistry, server_config, unready_publisher
 
 T = MarkerType
 DUR = 1_321_472
@@ -162,10 +162,15 @@ def _item(path, hints=None):
 
 
 def _run(ctx, media, publishers, probe=None, stage="check", probe_effect=None, hints=None, **kwargs):
+    """Run one stage of ``media``; a server not named in ``publishers`` is one that can't take markers."""
     probe_kwargs = {"side_effect": probe_effect} if probe_effect else {"return_value": probe or _probe()}
     with (
         patch.object(pipeline, "probe_media", **probe_kwargs) as probe_mock,
-        patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: publishers.get(cfg.id)),
+        patch.object(
+            pipeline,
+            "publisher_for",
+            side_effect=lambda server, cfg, **kw: publishers.get(cfg.id) or unready_publisher(),
+        ),
     ):
         fn = check_item if stage == "check" else process_item
         out = fn(_item(media, hints), ctx=ctx, **kwargs)

@@ -2837,8 +2837,6 @@ def _plex_types_not_made_for_file(
                 ui_details=False,
                 db_timeout_s=STALE_READ_WAIT_S,
             )
-            if publisher is None:
-                return frozenset()
             with cancellable_waits(servers.cancel_check):
                 report = _cached_capability(ctx, cfg, publisher, wait_s=STALE_READ_WAIT_S)
                 if report is None:
@@ -3381,8 +3379,6 @@ class _ServerPublish:
             ui_details=False,  # Plex's own detection settings are for the Edit dialog: one more Plex request per check
             db_timeout_s=db_timeout_s,
         )
-        if publisher is None:
-            return self._not_written(ServerStatus.SKIPPED, "Not supported for this server type yet")
         self.publisher, self.publisher_name = publisher, publisher.name
         # Another thread's check of the same Plex server can itself wait minutes for its busy database.
         capability_wait_s = db_timeout_s if brief_db_wait and cfg.type is ServerType.PLEX else None

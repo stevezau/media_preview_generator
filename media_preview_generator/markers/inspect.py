@@ -314,8 +314,6 @@ def _checked_as_if_on(server: Any, config: ServerConfig, settings: ServerMarkers
     # stays on — Plex's own detection settings are one HTTP request, and both this tab and the Setup Health card's
     # "Plex's own detection can replace your markers" row are built from them.
     publisher = publisher_for(server, config, settings=preview, db_timeout_s=UI_DB_WAIT_S)
-    if publisher is None:
-        return _capability(Capability.NEEDS_PLUGIN, "No marker publisher for this server type")
     report = publisher.capability()
     details = dict(report.details)
     warning = ""
@@ -474,8 +472,7 @@ def _capability_state(server: Any, cfg: ServerConfig) -> str:
 def _checked_state(server: Any, cfg: ServerConfig) -> str:
     # Only the state is shown: Plex's own detection settings (one more Plex request) are the Edit tab's. Bounded like
     # the Edit tab's check — this too is a page load, not a job.
-    publisher = publisher_for(server, cfg, ui_details=False, db_timeout_s=UI_DB_WAIT_S)
-    return Capability.NEEDS_PLUGIN.value if publisher is None else publisher.capability().state.value
+    return publisher_for(server, cfg, ui_details=False, db_timeout_s=UI_DB_WAIT_S).capability().state.value
 
 
 def _item_id(
@@ -546,7 +543,7 @@ def _read_stale_types(server: Any, cfg: ServerConfig, item_id: str) -> frozenset
     try:
         # Its lock waits end with the page's wait, so a busy database frees this thread as soon as the page gives up.
         publisher = publisher_for(server, cfg, ui_details=False, db_timeout_s=UI_STALE_WAIT_S)
-        stale = publisher.types_not_made_for_file(item_id) if publisher is not None else None
+        stale = publisher.types_not_made_for_file(item_id)
     except Exception as exc:
         logger.debug("Couldn't ask {} which markers were made for an earlier file: {!r}", cfg.name, exc)
         return frozenset()

@@ -612,7 +612,7 @@ class TestTheInspectorSaysItBeforeTheSave:
     def test_the_plan_lane_says_what_a_save_will_do_to_plexs_own_markers(
         self, store, monkeypatch, locked, plan, reason
     ):
-        monkeypatch.setattr(inspect, "publisher_for", lambda *a, **kw: None)
+        monkeypatch.setattr(inspect, "publisher_for", lambda *a, **kw: ready_publisher())
         self._file(store, locked=locked)
         markers = {
             "enabled": True,

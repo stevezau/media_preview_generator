@@ -135,14 +135,6 @@ class TestOwners:
         assert store.get_file(media) is None  # nothing detected for a file without an enabled owner
         assert all(c.calls == [] for c in ctx.clients.values())
 
-    def test_owner_without_a_publisher_is_skipped_not_failed(self, store, media):
-        # A server type the factory builds no publisher for (none given here): the owner counts, its row says why.
-        reg = _registry(media, ServerType.EMBY)
-        out, _ = _run(_ctx(store, reg), media, {}, probe=_probe(CHAPTERS_BOTH))
-        assert [r["status"] for r in out.publisher_rows] == [ServerStatus.SKIPPED.value]
-        assert out.outcome_key == FileOutcome.SKIPPED.value
-        assert _state(store, media, "emby-1").status == "skipped"
-
     def test_many_owners_each_get_a_row_in_registry_order(self, store, media):
         reg = _registry(media, ServerType.PLEX, ServerType.JELLYFIN, ServerType.EMBY)
         plex = ready_publisher()
@@ -257,7 +249,7 @@ class TestItemIdLookupScope:
             Library("3", "TV (4K)", (root,), enabled=previews),
         ]
         publishers = {} if stype is ServerType.EMBY else {sid: ready_publisher()}
-        # No chapters: the evidence search reaches the server's own markers, so Emby (no publisher) is asked too.
+        # No chapters: the evidence search reaches the server's own markers, so Emby (which can't take any here) is asked too.
         _run(_ctx(store, reg), media, publishers, probe=_probe())
         calls = reg.get(sid).resolve_remote_path_to_item_id.call_args_list
         assert [(c.args, c.kwargs) for c in calls] == [((media,), {"library_ids": ["2", "3"]})]
