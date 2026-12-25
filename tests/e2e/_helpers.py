@@ -32,6 +32,10 @@ from ._mocks import (
     mock_system_status,
 )
 
+# The window sizes the layout tests use.
+DESKTOP = {"width": 1440, "height": 900}
+PHONE = {"width": 390, "height": 844}
+
 # Waits
 
 

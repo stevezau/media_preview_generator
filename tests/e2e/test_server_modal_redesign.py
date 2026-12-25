@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._helpers import _libraries, expect_modal_shown, touch_edit_form, watch_modal_shown
+from ._helpers import PHONE, _libraries, expect_modal_shown, touch_edit_form, watch_modal_shown
 from ._mocks import _fulfill_json
 
 pytestmark = pytest.mark.e2e
@@ -26,7 +26,6 @@ LETTER = {"plex": "P", "emby": "E", "jellyfin": "J"}
 CONFIRMED_AT = "2026-09-01T10:00:00+00:00"
 EDIT_TABS = ("general", "health", "processing", "libraries", "paths", "excludes", "automation")
 URLS = {"plex": "http://plex.invalid:32400", "emby": "http://emby.invalid:8096", "jellyfin": "http://jf.invalid:8096"}
-PHONE = {"width": 390, "height": 844}
 
 
 # ---------------------------------------------------------------------------

@@ -10,6 +10,8 @@ from playwright.sync_api import Page, expect
 
 from . import _inspector_fixtures as fx
 from ._helpers import (
+    DESKTOP,
+    PHONE,
     _drive_to_step3,
     _expect_landed,
     _mock_server_page,
@@ -28,7 +30,6 @@ from ._mocks import (
 )
 
 pytestmark = pytest.mark.e2e
-PHONE = {"width": 390, "height": 844}
 
 
 @pytest.fixture
@@ -130,7 +131,7 @@ def test_server_section_selector_tracks_tabs_when_viewport_changes(authed_page: 
     selector.select_option(label="Processing")
     expect(page.locator("#edit-tab-loudness")).to_be_visible()
 
-    page.set_viewport_size({"width": 1440, "height": 900})
+    page.set_viewport_size(DESKTOP)
     page.locator('#editServerModal [data-bs-target="#edit-tab-libraries"]').click()
     page.set_viewport_size(PHONE)
     expect(selector.locator("option:checked")).to_have_text("Libraries")

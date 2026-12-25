@@ -4,8 +4,7 @@ The app here runs as a ``dev`` image (``GIT_BRANCH=dev``, ``GIT_SHA=a9c8177…``
 its GitHub calls sent to a dead proxy so they fail fast. Each test then pins the cached update check through the
 test-only ``/api/__test/version-cache`` endpoint, which is what the navbar reads.
 
-The layout tests run twice: in this machine's font and in DejaVu Sans, a wide font a Linux browser falls back to
-(the CI runner's fonts wrapped a bar that fit here). One row and no sideways scroll must hold in both.
+The layout tests run in both of ``_navbar.FONTS``. One row and no sideways scroll must hold in both.
 """
 
 from __future__ import annotations
@@ -17,15 +16,13 @@ import pytest
 from playwright.sync_api import BrowserContext, Page, expect
 
 from ._backend import api
+from ._helpers import DESKTOP, PHONE, _box
+from ._navbar import FONTS, open_under_navbar, scroll_down
 from .conftest import _capture_session_cookie, _seed_settings_complete, e2e_app
 
 KOFI = "https://ko-fi.com/stevezau"
 REPO = "https://github.com/stevezau/media_preview_generator"
 RELEASES = "https://github.com/stevezau/media_preview_generator/releases/latest"
-DESKTOP = {"width": 1440, "height": 900}
-PHONE = {"width": 390, "height": 844}
-WIDE_FONT = '* { font-family: "DejaVu Sans", sans-serif !important; }'
-FONTS = ["page-font", "wide-font"]
 
 NO_UPDATE = {
     "current_version": "dev@a9c8177",
@@ -79,19 +76,7 @@ def dev_page(page: Page, context: BrowserContext, dev_cookie: dict) -> Page:
 def _open(page: Page, app: str, check: dict, viewport: dict, path: str = "/", font: str = "page-font") -> None:
     _pin_version_check(app, check)
     page.set_viewport_size(viewport)
-    page.goto(f"{app}{path}")
-    expect(page.locator("nav.navbar")).to_be_visible()
-    if font == "wide-font":
-        page.add_style_tag(content=WIDE_FONT)
-        assert "DejaVu Sans" in page.evaluate(
-            "() => getComputedStyle(document.querySelector('.navbar-brand')).fontFamily"
-        )
-
-
-def _box(page: Page, selector: str) -> dict:
-    box = page.locator(selector).bounding_box()
-    assert box is not None, f"{selector} has no box"
-    return box
+    open_under_navbar(page, f"{app}{path}", font)
 
 
 def _no_sideways_scroll(page: Page, viewport: dict) -> None:
@@ -100,15 +85,7 @@ def _no_sideways_scroll(page: Page, viewport: dict) -> None:
 
 def _stays_pinned(page: Page) -> None:
     before = _box(page, "nav.navbar")
-    page.evaluate(
-        """() => {
-            const spacer = document.createElement('div');
-            spacer.style.height = (1200 + window.innerHeight) + 'px';
-            document.querySelector('main').appendChild(spacer);
-            window.scrollTo({top: 1200, left: 0, behavior: 'instant'});
-        }"""
-    )
-    page.wait_for_function("() => window.scrollY === 1200")
+    scroll_down(page, 1200)
     assert _box(page, "nav.navbar") == before
     assert before["y"] == 0
 

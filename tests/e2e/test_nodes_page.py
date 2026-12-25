@@ -17,7 +17,9 @@ from media_preview_generator.nodes.client import unreachable_advice
 
 from ._helpers import (
     _AUDIT_JS,
+    DESKTOP,
     MORE,
+    PHONE,
     _mock_server_page,
     _open_tab,
     _plex_ready_details,
@@ -33,7 +35,6 @@ from .conftest import accept_app_confirm
 APP_VERSION = "5.2.0"
 CHANGED_ELSEWHERE = "This node was changed in another tab. Reload the page, then make your change again."
 NODE_REMOVED = "This node was removed in another tab."
-PHONE = {"width": 390, "height": 844}
 KEY_REFUSED = {
     "id": "node_key",
     "label": "The node refused this app's key",
@@ -307,7 +308,7 @@ class TestSettingsSidebar:
         expect(authed_page).to_have_url(re.compile(r"/settings#section-logging$"))
 
     def test_the_phone_picker_goes_back_to_a_settings_section(self, authed_page: Page, app_url: str) -> None:
-        authed_page.set_viewport_size({"width": 390, "height": 844})
+        authed_page.set_viewport_size(PHONE)
         _open_nodes(authed_page, app_url, _four_nodes())
         picker = authed_page.locator("#settingsMobileSection")
         expect(picker).to_have_value("/nodes")
@@ -615,7 +616,7 @@ class TestNodeList:
         expect(row.locator(".nd-mini-node")).to_have_text("Path on the node")
         expect(row.locator(".nd-mini-node")).to_be_visible()
         # On a wide screen the column headers say it once instead.
-        authed_page.set_viewport_size({"width": 1440, "height": 900})
+        authed_page.set_viewport_size(DESKTOP)
         expect(row.locator(".nd-mini-app")).to_be_hidden()
 
     def test_info_icons_follow_the_app_rule(self, authed_page: Page, app_url: str) -> None:

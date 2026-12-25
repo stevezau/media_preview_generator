@@ -5,8 +5,6 @@ sections. Tools is the same, except that its list is of pages and its word opens
 Keyboard: Enter follows the link, ArrowDown / ArrowUp / Space open the list, Escape closes it. In the phone menu a tap
 on the word expands the same list. Each section item lands on its section, under the pinned navbar, and is marked as
 current while the URL points at it.
-
-Layout runs in this machine's font and in DejaVu Sans, a wider font a Linux browser falls back to.
 """
 
 from __future__ import annotations
@@ -18,13 +16,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
-from ._helpers import _box, _expect_landed
+from ._helpers import DESKTOP, PHONE, _box, _expect_landed
+from ._navbar import FONTS, open_under_navbar
 
 ACTIVE = re.compile(r"(^|\s)active(\s|$)")
-DESKTOP = {"width": 1440, "height": 900}
-PHONE = {"width": 390, "height": 844}
-WIDE_FONT = '* { font-family: "DejaVu Sans", sans-serif !important; }'
-FONTS = ["page-font", "wide-font"]
 
 MENUS = {
     "automation": {
@@ -111,10 +106,7 @@ def nav_page(authed_page: Page) -> Generator[Page, None, None]:
 
 def _open(page: Page, app_url: str, path: str = "/", viewport: dict = DESKTOP, font: str = "page-font") -> None:
     page.set_viewport_size(viewport)
-    page.goto(f"{app_url}{path}")
-    expect(page.locator("nav.navbar")).to_be_visible()
-    if font == "wide-font":
-        page.add_style_tag(content=WIDE_FONT)
+    open_under_navbar(page, f"{app_url}{path}", font)
 
 
 def _items(page: Page, name: str) -> Locator:
