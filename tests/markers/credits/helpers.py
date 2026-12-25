@@ -7,6 +7,7 @@ import glob
 import pathlib
 import sys
 import textwrap
+import types
 
 from media_preview_generator.markers.credits import rule_j
 
@@ -15,6 +16,21 @@ RENDER = "/dev/dri/renderD128"
 VERDICT = "Your platform doesn't support hardware accelerated AV1 decoding."
 
 VAAPI_DRIVERS = {"i915": "INTEL", "xe": "INTEL", "amdgpu": "AMD", "radeon": "AMD"}
+
+
+class FakeOptions:
+    """Stands in for ``ort.SessionOptions``, which rejects a fake device."""
+
+    def __init__(self) -> None:
+        self.devices: list[tuple[list, dict]] = []
+
+    def add_provider_for_devices(self, devices: list, options: dict) -> None:
+        self.devices.append((devices, options))
+
+
+def ep_device(ep_name: str) -> types.SimpleNamespace:
+    """An ``OrtEpDevice`` as far as the session builders read it."""
+    return types.SimpleNamespace(ep_name=ep_name)
 
 
 def vaapi_node() -> tuple[str, str] | None:

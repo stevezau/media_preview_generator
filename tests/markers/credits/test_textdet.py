@@ -16,6 +16,7 @@ from shapely.geometry import Polygon
 
 from media_preview_generator.markers.credits import textdet
 from tests.markers.credits import rapidocr_reference as ref
+from tests.markers.credits.helpers import FakeOptions, ep_device
 
 SHAPES = ((192, 320), (96, 160), (64, 96))
 MODEL_BYTES = b"not a model"
@@ -246,37 +247,6 @@ class TestTextDetector:
         assert textdet.bounds(quads) == ((10, 20, 62, 45),)
 
 
-class FakeOptions:
-    """Stands in for ``ort.SessionOptions``, which rejects a fake device."""
-
-    def __init__(self) -> None:
-        self.devices: list[tuple[list, dict]] = []
-
-    def add_provider_for_devices(self, devices: list, options: dict) -> None:
-        self.devices.append((devices, options))
-
-
-def _device(ep_name: str) -> types.SimpleNamespace:
-    return types.SimpleNamespace(ep_name=ep_name)
-
-
-@pytest.fixture
-def fake_ort(monkeypatch):
-    """Records the sessions textdet builds, after a model check that always passes."""
-    record = types.SimpleNamespace(verified=[], sessions=[], providers=["CPUExecutionProvider"])
-
-    class Session:
-        def __init__(self, path, sess_options=None, providers=None):
-            record.sessions.append(types.SimpleNamespace(path=path, options=sess_options, providers=providers))
-
-        def get_providers(self):
-            return list(record.providers)
-
-    monkeypatch.setattr(textdet, "verify_model", record.verified.append)
-    monkeypatch.setattr(textdet.ort, "InferenceSession", Session)
-    return record
-
-
 def _assert_rapidocr_options(opts, intra_op_threads: int = 2) -> None:
     assert opts.graph_optimization_level == ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     assert (opts.intra_op_num_threads, opts.inter_op_num_threads) == (intra_op_threads, 1)
@@ -299,7 +269,7 @@ class TestSessions:
     def test_webgpu_session_adds_the_device_to_rapidocrs_options(self, fake_ort, monkeypatch):
         monkeypatch.setattr(textdet.ort, "SessionOptions", FakeOptions)
         fake_ort.providers = ["WebGpuExecutionProvider", "CPUExecutionProvider"]
-        gpu = _device("WebGpuExecutionProvider")
+        gpu = ep_device("WebGpuExecutionProvider")
         textdet.webgpu_session("/models/det.onnx", gpu, intra_op_threads=3)
         assert fake_ort.verified == ["/models/det.onnx"]
         [session] = fake_ort.sessions
@@ -311,7 +281,7 @@ class TestSessions:
         monkeypatch.setattr(textdet.ort, "SessionOptions", FakeOptions)
         fake_ort.providers = ["CPUExecutionProvider"]
         with pytest.raises(textdet.WebGpuSessionError, match="didn't start WebGpuExecutionProvider"):
-            textdet.webgpu_session("/models/det.onnx", _device("WebGpuExecutionProvider"))
+            textdet.webgpu_session("/models/det.onnx", ep_device("WebGpuExecutionProvider"))
 
 
 class TestWebGpuDevices:
@@ -319,13 +289,13 @@ class TestWebGpuDevices:
         plugin = types.ModuleType("onnxruntime_ep_webgpu")
         plugin.get_library_path = lambda: "/plugins/libonnxruntime_providers_webgpu.so"
         plugin.get_ep_name = lambda: "WebGpuExecutionProvider"
-        gpu = _device("WebGpuExecutionProvider")
+        gpu = ep_device("WebGpuExecutionProvider")
         registered = []
         monkeypatch.setitem(sys.modules, "onnxruntime_ep_webgpu", plugin)
         monkeypatch.setattr(textdet, "_webgpu_registered", False)
         monkeypatch.setattr(textdet.ort, "register_execution_provider_library", lambda *args: registered.append(args))
-        monkeypatch.setattr(textdet.ort, "get_ep_devices", lambda: [_device("CPUExecutionProvider"), gpu,
-                                                                     _device("CUDAExecutionProvider")])  # fmt: skip
+        monkeypatch.setattr(textdet.ort, "get_ep_devices", lambda: [ep_device("CPUExecutionProvider"), gpu,
+                                                                     ep_device("CUDAExecutionProvider")])  # fmt: skip
         assert textdet.webgpu_devices() == [gpu]
         assert textdet.webgpu_devices() == [gpu]
         assert registered == [("webgpu", "/plugins/libonnxruntime_providers_webgpu.so")]
