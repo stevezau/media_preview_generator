@@ -395,6 +395,16 @@ def _listing_failed(folder: str, exc: OSError, unreadable: set[str] | None) -> N
         _log_once_in_a_while(folder, "Season audio can't list {}: {}", folder, exc, warning=True)
 
 
+def is_utf8_name(path: str) -> bool:
+    """Whether a path can be asked of markers.db: a name in another encoding (an old Latin-1 one) can't be bound to
+    a query."""
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def folder_videos(folder: str, unreadable: set[str] | None = None) -> tuple[FolderVideo, ...]:
     """The video files of a folder that aren't extras (read once, then shared by every group of the folder).
 
@@ -403,7 +413,7 @@ def folder_videos(folder: str, unreadable: set[str] | None = None) -> tuple[Fold
         unreadable: Gains the folder when it is there but can't be read right now (``_PASSING_ERRNOS``).
 
     Returns:
-        Its videos; none when it can't be read.
+        Its videos whose names can be stored (:func:`is_utf8_name`); none when it can't be read.
     """
     try:
         with os.scandir(folder) as entries:
@@ -412,6 +422,7 @@ def folder_videos(folder: str, unreadable: set[str] | None = None) -> tuple[Fold
                 for entry in entries
                 if os.path.splitext(entry.name)[1].lower() in VIDEO_EXTENSIONS
                 and not is_extra(entry.path)
+                and is_utf8_name(entry.path)
                 and entry.is_file()
             )
     except OSError as exc:

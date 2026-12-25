@@ -44,6 +44,7 @@ from .audio.season import (
     SeasonReadAhead,
     copied_opening_unheard,
     frame_rate_of,
+    is_utf8_name,
     known_titles,
     late_listings,
     late_titles_decided,
@@ -293,6 +294,7 @@ OURS_SHOWN_DETAIL = "This server shows our markers now; what an older version re
 # type kept as Plex's own that can hold a marker of ours (``MarkerStore.published_to_item``). The reader skips it too.
 OURS_ON_ITEM_DETAIL = "This server's item may show our markers now; what an older version read from it isn't used"
 _CANCELLED = "cancelled by user"
+NAME_NOT_UTF8_MESSAGE = "Couldn't read the file: its name isn't valid UTF-8. Rename the file, then run the job again"
 # Outcomes of a file nothing was checked for: its job log line says which (``_log_closing``).
 _NOTHING_CHECKED = frozenset(
     o.value for o in (FileOutcome.FILE_NOT_FOUND, FileOutcome.NO_OWNERS, FileOutcome.SOURCE_GONE)
@@ -4071,6 +4073,8 @@ class _FileRun:
             None to go on, else the outcome that ends the run here.
         """
         ctx, path, notes = self.ctx, self.path, self.notes
+        if not is_utf8_name(path):  # before the first store lookup, which would raise a codec error
+            return ItemOutcome(FileOutcome.FAILED.value, NAME_NOT_UTF8_MESSAGE)
         try:
             st = os.stat(path)
         except (FileNotFoundError, NotADirectoryError):

@@ -32,6 +32,11 @@ OFFSETS = {
     "S02E01": 400,
     "S02E02": 900,
     "S02E03": 150,
+    "S02E04": 95,
+    "S02E05": 610,
+    "S02E06": 410,
+    "S02E07": 880,
+    "S02E08": 160,
 }
 SEASON_RAW = {"sources": [{"id": "theintrodb", "enabled": False}], "detect": {"intro": True, "credits": False}}
 SIL = season.SILENCE_POINT
