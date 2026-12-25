@@ -1037,7 +1037,8 @@ def execute_scheduled_job(
             lookback = float(cfg.get("lookback_hours", 1) or 1)
         except (TypeError, ValueError):
             lookback = 1.0
-        lookback = max(0.25, min(720.0, lookback))
+        # One hour is the scan's own minimum (run_recently_added_scan); 720 h is 30 days.
+        lookback = max(1.0, min(720.0, lookback))
         logger.info(
             "Executing scheduled recently-added scan: {} (library={}, lookback={:.2g}h, server={})",
             schedule_id,
