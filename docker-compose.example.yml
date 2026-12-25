@@ -57,7 +57,7 @@ services:
       - PUID=1000
       - PGID=1000
 
-      # Timezone — ensures log timestamps and scheduled jobs use your local time
+      # Timezone: log timestamps and scheduled jobs use your local time
       # - TZ=America/New_York
 
       # Let your reverse proxy's sign-in (Tinyauth, Authelia, Authentik) skip the token login.
@@ -72,8 +72,8 @@ services:
 
     volumes:
       # Your media files. :ro is fine for Plex (it only writes into /plex).
-      # Using Emby, or Jellyfin in its default layout? Change this to :rw —
-      # those previews are written next to each video.
+      # Using Emby, or Jellyfin in its default layout? Change this to :rw,
+      # because those previews are written next to each video.
       - /path/to/your/media:/media:ro
       # Plex application data (read-write for saving BIF files)
       - /path/to/plex/config:/plex:rw
@@ -98,7 +98,7 @@ services:
     environment:
       - PUID=1000
       - PGID=1000
-      # Timezone — ensures log timestamps and scheduled jobs use your local time
+      # Timezone: log timestamps and scheduled jobs use your local time
       # - TZ=America/New_York
     volumes:
       # :ro is fine for Plex. Use :rw for Emby, or Jellyfin in its default layout.
@@ -128,7 +128,7 @@ services:
     labels:
       - net.unraid.docker.webui=http://[IP]:[PORT:8080]/
     devices:
-      # Intel iGPU — verify with: ls -la /dev/dri
+      # Intel iGPU. Verify with: ls -la /dev/dri
       - /dev/dri:/dev/dri
     environment:
       # --- NVIDIA only (uncomment if using NVIDIA, remove devices block) ---
@@ -142,11 +142,11 @@ services:
       - PUID=99
       - PGID=100
 
-      # Timezone — ensures log timestamps and scheduled jobs use your local time
+      # Timezone: log timestamps and scheduled jobs use your local time
       # - TZ=America/New_York
 
     volumes:
-      # Media share — use the same path as your Plex container.
+      # Media share: use the same path as your Plex container.
       # :ro is fine for Plex. Use :rw for Emby, or Jellyfin in its default layout.
       - /mnt/user/data/plex:/data/plex:ro
       # Plex appdata (read-write for BIF files)
