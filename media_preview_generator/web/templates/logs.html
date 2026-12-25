@@ -70,6 +70,7 @@
             <button id="loadOlderBtn" type="button" class="log-fbtn">
                 <i class="bi bi-clock-history"></i>Load older
             </button>
+            <p id="logOldestNote" class="log-oldest" hidden>No older lines to load.</p>
             <div id="logPlaceholder" class="log-state">
                 <span class="log-tile"><i class="bi bi-terminal"></i></span>
                 <b>Loading log history</b>
@@ -102,6 +103,8 @@
 <script>
 (function() {
     const MAX_LINES = 2000;
+    // Nothing is removed from under a reader until this many lines, so a page left open still stays bounded.
+    const MAX_LINES_AWAY = 5000;
     const HISTORY_LIMIT = 500;
     const LS_KEY = 'logViewerLevel';
 
@@ -113,6 +116,7 @@
     const regexBtn = document.getElementById('logSearchRegex');
     const searchClearBtn = document.getElementById('logSearchClear');
     const loadOlderBtn = document.getElementById('loadOlderBtn');
+    const oldestNote = document.getElementById('logOldestNote');
     const copyBtn = document.getElementById('logCopyBtn');
     const followPill = document.getElementById('followPill');
     const liveIndicator = document.getElementById('liveIndicator');
@@ -182,6 +186,11 @@
     let loadingOlder = false;
     let suppressScroll = 0;
     let historyError = '';
+    let viewSeq = 0;          // goes up with every new view; history answers for an older one are dropped
+    let held = null;          // live lines that arrive while history is being drawn
+    let historyLoad = null;
+    let newestTs = '';
+    let linkState = 'Connecting';
 
     const LEVEL_CLASS = {
         DEBUG: 'log-level-debug',
@@ -267,20 +276,24 @@
         container.scrollTop = container.scrollHeight;
     }
 
+    function drawLiveState() {
+        if (socket && socket.connected) liveIndicator.innerHTML = following ? '<span class="live-dot"></span>Live' : 'Follow paused';
+        else liveIndicator.textContent = linkState;
+    }
+
     function startFollowing() {
         following = true;
         newWhileAway = 0;
         followPill.style.display = 'none';
-        liveIndicator.style.opacity = '1';
-        if (socket && socket.connected) liveIndicator.innerHTML = '<span class="live-dot"></span>Live';
+        drawLiveState();
+        if (trimToCap()) refreshView();
         scrollToBottom();
     }
 
     function stopFollowing() {
         if (!following) return;
         following = false;
-        liveIndicator.style.opacity = '0.3';
-        if (socket && socket.connected) { liveIndicator.textContent = 'Follow paused'; liveIndicator.style.opacity = '1'; }
+        drawLiveState();
     }
 
     function showFollowPill() {
@@ -302,12 +315,16 @@
     followPill.addEventListener('click', startFollowing);
 
     // --- Build a log line DOM element ---
+    // History and live lines are the same records, so these fields tell whether a line is already on screen.
+    const lineKey = data => [data.ts, data.level || 'INFO', data.mod, data.msg].join('\n');
+
     function buildLogLine(data) {
         const level = data.level || 'INFO';
         const span = document.createElement('span');
         span.className = 'log-line ' + (LEVEL_CLASS[level] || '');
         span.dataset.source = data.mod || '';
         span.dataset.ts = data.ts || '';
+        span.dataset.key = lineKey(data);
         span.dataset.raw = (data.ts || '') + ' ' + level + ' ' + (data.mod || '') + '.' + (data.func || '') + ':' + (data.line || '') + ' ' + (data.msg || '');
         span.tabIndex = 0;
         span.setAttribute('role', 'button');
@@ -346,69 +363,143 @@
         }
     }
 
+    function refreshView() {
+        countEl.textContent = lineCount.toLocaleString() + ' log lines';
+        regroupLogs();
+        applySearch();
+    }
+
+    // Removes the oldest lines over the limit, in one pass; "Load older" can fetch them again.
+    function trimToCap() {
+        const excess = lineCount - (following ? MAX_LINES : MAX_LINES_AWAY);
+        if (excess <= 0) return false;
+        const lines = Array.from(container.querySelectorAll('.log-line'));
+        // Grouped lines sit by source, so page order isn't time order there.
+        if (document.getElementById('logGroupSource').checked) lines.sort((a, b) => a.dataset.ts.localeCompare(b.dataset.ts));
+        let cut = excess;
+        // "Load older" asks for lines before oldestTs, so lines sharing a timestamp stay or go together.
+        while (cut > 0 && lines[cut - 1].dataset.ts === lines[cut].dataset.ts) cut--;
+        if (!cut) return false;
+        lines.slice(0, cut).forEach(line => line.remove());
+        lineCount -= cut;
+        oldestTs = lines[cut].dataset.ts;
+        hasMore = true;
+        loadOlderBtn.style.display = 'block';
+        oldestNote.hidden = true;
+        return true;
+    }
+
+    // Adds lines below the ones on screen.
+    function appendLines(entries) {
+        if (!entries.length) return;
+        document.getElementById('logEmpty')?.remove();
+        const frag = document.createDocumentFragment();
+        entries.forEach(entry => {
+            frag.appendChild(buildLogLine(entry));
+            lineCount++;
+            if ((entry.ts || '') > newestTs) newestTs = entry.ts;
+        });
+        container.appendChild(frag);
+        trimToCap();
+        refreshView();
+        if (following) {
+            scrollToBottom();
+        } else {
+            newWhileAway += entries.length;
+            showFollowPill();
+        }
+    }
+
+    function unseen(entries) {
+        const shown = new Set(Array.from(container.querySelectorAll('.log-line'), line => line.dataset.key));
+        return entries.filter(entry => !shown.has(lineKey(entry)));
+    }
+
+    function drawHeld() {
+        const waiting = held || [];
+        held = null;
+        appendLines(unseen(waiting));
+    }
+
     async function loadInitialHistory() {
+        const view = ++viewSeq;
+        held = [];
         const data = await loadHistory();
+        if (view !== viewSeq) return;
         if (placeholder) placeholder.remove();
         if (data.error) {
             historyError = 'Couldn\'t load log history. Retry or choose a level again. Live messages reconnect automatically.';
-            historyRetry = async () => { clearLogContent(); following = true; await loadInitialHistory(); };
+            historyRetry = () => { clearLogContent(); startFollowing(); showHistory(); };
             showFeedback(historyError);
+            drawHeld();
             return;
         }
         historyError = '';
         showFeedback('');
-
         if (data.lines.length > 0) {
-            const frag = document.createDocumentFragment();
-            data.lines.forEach(entry => {
-                frag.appendChild(buildLogLine(entry));
-                lineCount++;
-            });
-            container.appendChild(frag);
             oldestTs = data.oldest_ts || '';
             hasMore = data.has_more;
             loadOlderBtn.style.display = hasMore ? 'block' : 'none';
-            countEl.textContent = lineCount.toLocaleString() + ' log lines';
-            regroupLogs();
-            scrollToBottom();
-            applySearch();
+            appendLines(data.lines);
         } else {
             container.insertAdjacentHTML('beforeend', '<div id="logEmpty" class="log-state"><span class="log-tile"><i class="bi bi-terminal"></i></span><b>Waiting for log lines</b><p>Messages appear here as the app writes them.</p></div>');
         }
+        drawHeld();
+    }
+
+    function showHistory() {
+        historyLoad = loadInitialHistory();
+    }
+
+    // What was written while this page wasn't connected: the newest page, minus what is already shown.
+    async function catchUp() {
+        const view = viewSeq;
+        held = [];
+        const data = await loadHistory();
+        if (view !== viewSeq) return;
+        appendLines(unseen(data.lines).filter(entry => (entry.ts || '') >= newestTs));
+        drawHeld();
+    }
+
+    function resetLoadOlderBtn() {
+        loadingOlder = false;
+        loadOlderBtn.disabled = false;
+        loadOlderBtn.innerHTML = '<i class="bi bi-clock-history"></i>Load older';
     }
 
     loadOlderBtn.addEventListener('click', async () => {
         if (loadingOlder || !hasMore) return;
+        const view = viewSeq;
         loadingOlder = true;
         loadOlderBtn.disabled = true;
         loadOlderBtn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>Loading...';
 
         const scrollBefore = container.scrollHeight;
         const data = await loadHistory(oldestTs);
+        if (view !== viewSeq) return;
         historyError = data.error ? 'Couldn\'t load older messages. Try Load older again.' : '';
         historyRetry = () => loadOlderBtn.click();
 
         if (data.lines.length > 0) {
-            const refNode = loadOlderBtn.nextSibling;
             const frag = document.createDocumentFragment();
             data.lines.forEach(entry => {
                 frag.appendChild(buildLogLine(entry));
                 lineCount++;
             });
-            container.insertBefore(frag, refNode);
+            container.insertBefore(frag, oldestNote.nextSibling);
             oldestTs = data.oldest_ts || oldestTs;
-            hasMore = data.has_more;
-            countEl.textContent = lineCount.toLocaleString() + ' log lines';
+            // Following would trim these off again at the next live line.
+            if (lineCount > MAX_LINES) stopFollowing();
             suppressScroll = Date.now() + 300;
             container.scrollTop += container.scrollHeight - scrollBefore;
         }
+        // An answer without lines has nothing further to give, whatever it says about more.
+        if (!data.error) hasMore = data.lines.length > 0 && data.has_more;
 
         loadOlderBtn.style.display = hasMore ? 'block' : 'none';
-        loadOlderBtn.disabled = false;
-        loadOlderBtn.innerHTML = '<i class="bi bi-clock-history"></i>Load older';
-        loadingOlder = false;
-        regroupLogs();
-        applySearch();
+        oldestNote.hidden = hasMore || !!data.error;
+        resetLoadOlderBtn();
+        refreshView();
     });
 
     // --- SocketIO connection ---
@@ -421,23 +512,28 @@
             reconnectionDelay: 2000,
         });
 
-        socket.on('connect', () => {
+        socket.on('connect', async () => {
             connBadge.textContent = 'connected';
             connPill.className = 'log-pill ok';
-            liveIndicator.innerHTML = following ? '<span class="live-dot"></span>Live' : 'Follow paused';
+            drawLiveState();
             socket.emit('set_level', { level: currentLevel });
+            await historyLoad;
+            // A view still loading asks after this connection was made, so it misses nothing.
+            if (!held) await catchUp();
         });
 
         socket.on('disconnect', () => {
             connBadge.textContent = 'disconnected';
             connPill.className = 'log-pill bad';
-            liveIndicator.textContent = 'Reconnecting';
+            linkState = 'Reconnecting';
+            drawLiveState();
         });
 
         socket.on('connect_error', () => {
             connBadge.textContent = 'error';
             connPill.className = 'log-pill bad';
-            liveIndicator.textContent = 'Waiting for connection';
+            linkState = 'Waiting for connection';
+            drawLiveState();
         });
 
         socket.on('log_message', onLogMessage);
@@ -445,26 +541,8 @@
 
     // --- Live log message ---
     function onLogMessage(data) {
-        document.getElementById('logEmpty')?.remove();
-        container.appendChild(buildLogLine(data));
-        lineCount++;
-
-        while (lineCount > MAX_LINES) {
-            const first = Array.from(container.querySelectorAll('.log-line')).sort((a, b) => a.dataset.ts.localeCompare(b.dataset.ts))[0];
-            if (first) { first.remove(); lineCount--; }
-            else break;
-        }
-
-        countEl.textContent = lineCount.toLocaleString() + ' log lines';
-        regroupLogs();
-        applySearch();
-
-        if (following) {
-            scrollToBottom();
-        } else {
-            newWhileAway++;
-            showFollowPill();
-        }
+        if (held) held.push(data);
+        else appendLines([data]);
     }
 
     function clearLogContent() {
@@ -477,6 +555,8 @@
         newWhileAway = 0;
         followPill.style.display = 'none';
         loadOlderBtn.style.display = 'none';
+        oldestNote.hidden = true;
+        resetLoadOlderBtn();
         countEl.textContent = '0 lines';
     }
 
@@ -531,7 +611,7 @@
 
     // --- Level buttons ---
     document.querySelectorAll('.log-level-btn').forEach(btn => {
-        btn.addEventListener('click', async () => {
+        btn.addEventListener('click', () => {
             const level = btn.dataset.level;
             setLevelUI(level);
             storageSet(LS_KEY, level);
@@ -540,23 +620,27 @@
                 socket.emit('set_level', { level: level });
             }
             clearLogContent();
-            following = true;
-            await loadInitialHistory();
+            newestTs = '';
+            startFollowing();
+            showHistory();
         });
     });
 
     // --- Scroll nav buttons ---
     document.getElementById('logScrollTop').addEventListener('click', () => {
         suppressScroll = Date.now() + 600;
-        following = false;
+        stopFollowing();
         container.scrollTo({ top: 0, behavior: 'smooth' });
     });
     document.getElementById('logScrollBottom').addEventListener('click', startFollowing);
 
     // --- Clear ---
     clearBtn.addEventListener('click', () => {
+        viewSeq++;
+        held = null;
+        placeholder?.remove();
         clearLogContent();
-        following = true;
+        startFollowing();
     });
 
     // --- Copy visible logs to clipboard ---
@@ -605,7 +689,7 @@
     (async function boot() {
         currentLevel = await resolveDefaultLevel();
         setLevelUI(currentLevel);
-        await loadInitialHistory();
+        showHistory();
         connectSocket();
     })();
 })();

@@ -123,6 +123,7 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
 .log-source-heading { margin: 1rem 0 .25rem; padding: 6px 16px 2px; color: var(--log-faint); font: 600 11px var(--bs-font-sans-serif); letter-spacing: .06em; text-transform: uppercase; }
 
 #loadOlderBtn { display: none; margin: 6px auto; color: var(--log-muted); }
+.log-oldest { margin: 6px 0; text-align: center; color: var(--log-faint); font-family: var(--bs-font-sans-serif); }
 #logContainer .log-state { display: grid; justify-items: center; gap: 6px; padding: 48px 20px; text-align: center; color: var(--log-faint); font-family: var(--bs-font-sans-serif); }
 #logContainer .log-state[hidden] { display: none; }
 #logContainer .log-state b { color: var(--log-text); font-size: 15px; }
