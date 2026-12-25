@@ -22,10 +22,10 @@ from __future__ import annotations
 
 import re
 
-# ``[UHD Graphics 770]`` — the bracketed marketing name lspci-style detection
-# embeds in the middle of long Intel iGPU strings like
-# "Intel Corporation Raptor Lake-S GT1 [UHD Graphics 770] (rev 04)". Pulling
-# this out gives the user-recognisable identifier without dragging the
+# The marketing name lspci-style detection embeds in Intel and AMD strings, in their last [brackets], like
+# "Intel Corporation Raptor Lake-S GT1 [UHD Graphics 770] (rev 04)" or
+# "Advanced Micro Devices, Inc. [AMD/ATI] Navi 31 [Radeon RX 7900 XT]". Pulling
+# it out gives the user-recognisable identifier without dragging the
 # vendor / silicon revision noise into a 200px-wide card row.
 _BRACKETED = re.compile(r"\[([^\]]+)\]")
 
@@ -49,9 +49,9 @@ def friendly_device_label(gpu_info, gpu_device: str | None, gpu_type: str | None
     if not name:
         return gpu_device or (gpu_type or "GPU")
 
-    m = _BRACKETED.search(name)
-    if m:
-        bracketed = m.group(1).strip()
+    brackets = _BRACKETED.findall(name)
+    if brackets:
+        bracketed = brackets[-1].strip()
         vendor = (gpu_type or name.split()[0] or "").strip()
         v_low = vendor.lower()
         if v_low == "intel":

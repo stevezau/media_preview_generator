@@ -30,7 +30,7 @@ class TestFriendlyDeviceLabel:
         assert friendly_device_label(info, "/dev/dri/renderD128", "INTEL") == "Intel UHD Graphics 770"
 
     def test_amd_radeon_label(self):
-        info = {"name": "Advanced Micro Devices [Radeon RX 7900 XT]"}
+        info = {"name": "Advanced Micro Devices, Inc. [AMD/ATI] Navi 31 [Radeon RX 7900 XT] (rev c8)"}
         assert friendly_device_label(info, "/dev/dri/renderD129", "AMD") == "AMD Radeon RX 7900 XT"
 
     def test_missing_name_falls_back_to_device_path(self):
