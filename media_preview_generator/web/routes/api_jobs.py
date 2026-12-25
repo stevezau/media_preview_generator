@@ -15,6 +15,7 @@ from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KINDS
 from ...results_versions.registry import redo_scope
 from ...scan_filters import FILTER_CONFIG_KEYS, normalize_scan_filter_config
 from ..auth import (
+    TokenNotSavedError,
     api_token_required,
     get_auth_method,
     is_authenticated,
@@ -227,7 +228,10 @@ def api_regenerate_token():
     refused = _token_env_controlled_response()
     if refused is not None:
         return refused
-    new_token = regenerate_token()
+    try:
+        new_token = regenerate_token()
+    except TokenNotSavedError as e:
+        return jsonify({"success": False, "error": str(e)}), 400
     session.clear()
     response = jsonify({"success": True, "token": new_token})
     response.headers["Cache-Control"] = "no-store"
