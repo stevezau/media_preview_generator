@@ -13,6 +13,7 @@ from media_preview_generator.markers.probe import ProbeError, ProbeStalledError,
 from media_preview_generator.servers.base import ServerType
 from tests.markers import pipeline_helpers
 from tests.markers.fakes import ready_publisher
+from tests.markers.older_build_rows import unstamp
 from tests.markers.pipeline_helpers import (
     CHAPTERS_BOTH,
     DUR,
@@ -22,7 +23,6 @@ from tests.markers.pipeline_helpers import (
     _registry,
     _run,
 )
-from tests.markers.test_pipeline import _unstamp
 
 media = pipeline_helpers.media
 # Longer than any real video (a subtitle track's garbage length), so it is measured again.
@@ -141,7 +141,7 @@ class TestRemeasure:
         run = _jellyfin(store, media)
         run(probe=_probe(duration=OVERLONG_MS))
         file_id = store.get_file(media).id
-        _unstamp(store, file_id)  # stored by a build from before the stamp
+        unstamp(store, file_id)  # stored by a build from before the stamp
         assert not store.duration_remeasured(file_id)
 
         run(probe_effect=failure)

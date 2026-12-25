@@ -15,7 +15,7 @@ from media_preview_generator.markers.audio import gpu_decode
 from media_preview_generator.markers.audio.matcher import Hit
 from media_preview_generator.markers.credits import frames
 from media_preview_generator.markers.probe import ProbeError, ProbeStalledError, ProbeTimeoutError, StreamStarts
-from tests.markers.credits.test_frames import VENDORS, cant_decode_lines, fake_ffmpeg
+from tests.markers.credits.helpers import VENDORS, cant_decode_lines, fake_ffmpeg
 
 
 def _textured(seed: int) -> np.ndarray:

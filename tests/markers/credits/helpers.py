@@ -122,6 +122,9 @@ def captioned_tail(story_every: int, blank_s: int) -> list[rule_j.Row]:
     return rows + [dark(t, 4) for t in range(1420, 1448)]
 
 
+VENDORS = [("NVIDIA", "cuda:0", "cuda"), ("INTEL", RENDER, "vaapi"), ("AMD", "/dev/dri/renderD129", "vaapi")]
+
+
 def cant_decode_lines(hwaccel: str, packets: int = 3) -> str:
     """What ffmpeg's own AV1 decoder says, once per packet to the end of the file, on a GPU without AV1 decode
     (ffmpeg 8.0.1 on an NVIDIA GPU: 6 lines a packet, 3,756 lines in 1.5 s; "Hardware is lacking" is
