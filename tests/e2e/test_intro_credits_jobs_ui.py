@@ -88,6 +88,27 @@ def test_loudness_retry_row_explains_automatic_retry_without_preview_instruction
 
 
 @pytest.mark.e2e
+@pytest.mark.parametrize("kind", ["intro_credits", "loudness", "voice"])
+def test_retry_chip_in_job_details_has_no_preview_help_for_a_kind_with_its_own_runner(dashboard, kind):
+    chain = _job(
+        f"retry-chip-{kind}",
+        kind=kind,
+        status="pending",
+        config={"is_retry_chain": True, "retry_attempt": 1, "retry_max_attempts": 3, "max_retries": 3},
+        progress={"retry_eta": (datetime.now(UTC) + timedelta(seconds=80)).isoformat()},
+    )
+    page = dashboard([chain])
+    expect(page.locator(f"#job-row-{chain['id']}")).to_be_visible()
+
+    page.evaluate("id => _renderChainStateChip(id)", chain["id"])
+
+    chip = page.locator("#attemptsHint")
+    expect(chip).to_contain_text("retry 1 of 3")
+    expect(chip.locator("[data-explain-template]")).to_have_count(0)
+    expect(chip).to_have_attribute("title", re.compile(r"^Checks "))
+
+
+@pytest.mark.e2e
 def test_loudness_waiting_tips_do_not_promise_another_attempt(dashboard):
     # A historical result must not promise a retry after the job has exhausted its attempts.
     page = dashboard([])
