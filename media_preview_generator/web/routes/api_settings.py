@@ -88,11 +88,10 @@ def _resize_text_detection_cpu_helpers() -> None:
 
         reconcile_textdet_cpu_helpers()
     except Exception:
-        logger.warning(
+        logger.opt(exception=True).warning(
             "Could not resize credit text detection's CPU helpers to the new CPU worker count. "
             "The setting was saved and applies to the next file; idle helpers stop on their own within 10 minutes. "
-            "See the traceback below for the underlying cause.",
-            exc_info=True,
+            "The app log has the traceback.",
         )
 
 
@@ -729,17 +728,15 @@ def _reregister_plex_webhooks_after_secret_rotation(settings) -> list[str]:
                 reregistered.append(str(name))
                 logger.info("Plex webhook re-registered for {!r} after secret rotation", name)
             except Exception:
-                logger.warning(
+                logger.opt(exception=True).warning(
                     "Could not re-register Plex webhook for {!r} after secret rotation. "
                     "Plex will keep posting with the old token until you re-register from "
                     "Servers → Edit → Webhook & Scanner.",
                     name,
-                    exc_info=True,
                 )
     except Exception:
-        logger.warning(
+        logger.opt(exception=True).warning(
             "Webhook secret rotation re-registration failed unexpectedly.",
-            exc_info=True,
         )
     return reregistered
 
@@ -1131,10 +1128,9 @@ def _inspect_plex_folder(folder: str) -> _PlexFolder:
     try:
         names = os.listdir(localhost)
     except OSError:
-        logger.warning(
+        logger.opt(exception=True).warning(
             "Could not list {}, so the Plex config folder's structure is unverified. Check PUID and PGID.",
             localhost,
-            exc_info=True,
         )
         return _PlexFolder()
     return _PlexFolder(shard_count=sum(1 for name in names if len(name) == 1 and name in "0123456789abcdef"))
@@ -1494,12 +1490,11 @@ def _validate_local_media_folder(local_path: str, result: dict, *, label: str) -
     try:
         contents = os.listdir(resolved)
     except Exception:
-        logger.error(
+        logger.opt(exception=True).error(
             "Setup Wizard: cannot read {}. The wizard's validation will flag this in the UI. "
             "Check the folder exists, is readable by the app's user (Docker: PUID/PGID), "
             "and is inside the configured media root.",
             label,
-            exc_info=True,
         )
         result["errors"].append(f"{label}: cannot read folder")
         result["valid"] = False

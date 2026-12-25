@@ -1708,7 +1708,7 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
         logger.exception(
             "Webhook from {}: could not start the processing job for {!r} due to an unexpected error. "
             "Other webhooks are still being accepted. The job is marked as failed; reprocess it. "
-            "See the traceback below for the underlying cause; if it repeats, please open a GitHub issue "
+            "The app log has the traceback; if it repeats, please open a GitHub issue "
             "with the recent log lines.",
             source,
             title_label,

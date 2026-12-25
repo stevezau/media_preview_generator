@@ -172,7 +172,7 @@ def dismiss_notification_session(notification_id: str):
         try:
             dismiss_schema_migration_notice()
         except Exception:
-            logger.debug("Could not clear pending migration notice on dismiss", exc_info=True)
+            logger.opt(exception=True).debug("Could not clear pending migration notice on dismiss")
     return jsonify({"ok": True, "id": notification_id, "persisted": False})
 
 
@@ -262,7 +262,7 @@ def rescan_gpus():
         logger.exception(
             "GPU re-scan failed. "
             "The GPU list shown in Settings won't refresh: the previous list is still in effect. "
-            "The traceback above identifies the cause; if your GPU isn't visible to the container, "
+            "The app log has the traceback; if your GPU isn't visible to the container, "
             "verify the device is forwarded (Docker: --runtime=nvidia or --device /dev/dri:/dev/dri)."
         )
         return jsonify({"error": "Couldn't scan GPUs"}), 500
@@ -297,7 +297,7 @@ def get_system_status():
             "Could not load the system status panel for the dashboard. "
             "GPU info and running-job summary won't load until this is resolved: "
             "actual job processing is unaffected. "
-            "The traceback above identifies the cause."
+            "The app log has the traceback."
         )
         return jsonify({"error": "Couldn't load system status"}), 500
 
@@ -341,14 +341,14 @@ def get_config_health():
     except Exception:
         # A settings-read failure must never hide a real advisory — fall through
         # showing all of them.
-        logger.debug("Could not read dismissed config-health advisories", exc_info=True)
+        logger.opt(exception=True).debug("Could not read dismissed config-health advisories")
 
     payload = {"config": health}
     try:
         payload["media_mount_issues"] = _current_media_mount_issues()
     except Exception:
         # A settings-read failure must never break the health banner itself.
-        logger.debug("Could not probe media-mount health for the config-health banner", exc_info=True)
+        logger.opt(exception=True).debug("Could not probe media-mount health for the config-health banner")
         payload["media_mount_issues"] = []
     return jsonify(payload)
 
@@ -544,7 +544,7 @@ def get_config():
         logger.exception(
             "Could not load the runtime config for the API. "
             "The /api/system/config endpoint will return an error until this is resolved. "
-            "The traceback above identifies the cause; verify settings.json is readable and valid JSON."
+            "The app log has the traceback; verify settings.json is readable and valid JSON."
         )
         return jsonify({"error": "Couldn't load configuration"}), 500
 

@@ -1199,7 +1199,7 @@ class JobManager:
             # a sender for all of them. Left set, the flag would stop every later event from being sent.
             with self._pending_events_lock:
                 self._event_sender_running = False
-            logger.debug("Could not start the SocketIO sender thread for {}", event, exc_info=True)
+            logger.opt(exception=True).debug("Could not start the SocketIO sender thread for {}", event)
 
     def _send_pending_events(self) -> None:
         """Send queued SocketIO events in order; return once the queue is empty."""
@@ -1216,7 +1216,7 @@ class JobManager:
                 try:
                     self.socketio.emit(event, data, namespace="/jobs")
                 except Exception:
-                    logger.debug("SocketIO emit failed for {}", event, exc_info=True)
+                    logger.opt(exception=True).debug("SocketIO emit failed for {}", event)
         finally:
             if not drained:
                 # Ended some other way (an error that isn't an Exception). Left set, the flag would stop every later
@@ -1260,7 +1260,7 @@ class JobManager:
             sm = get_settings_manager()
             return max(1, min(int(sm.get("job_history_days", 30)), MAX_JOB_HISTORY_DAYS))
         except Exception:
-            logger.debug("Could not read job_history_days from settings", exc_info=True)
+            logger.opt(exception=True).debug("Could not read job_history_days from settings")
             return 30
 
     def _enforce_log_retention(self) -> None:

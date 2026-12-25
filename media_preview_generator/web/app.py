@@ -935,7 +935,7 @@ def create_app(config_dir: str | None = None) -> Flask:
             if schedule_manager.scheduler.running:
                 schedule_manager.scheduler.shutdown(wait=False)
         except Exception:
-            logger.debug("Scheduler shutdown error during exit", exc_info=True)
+            logger.opt(exception=True).debug("Scheduler shutdown error during exit")
 
     on_shutdown(_shutdown_scheduler, name="scheduler")
 

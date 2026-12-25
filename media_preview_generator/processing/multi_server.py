@@ -2367,9 +2367,7 @@ def _process_canonical_path_previews(
                 logger.exception(
                     "Could not extract preview frames from {} ({}: {}). "
                     "The file is marked failed. It may be damaged, use an unsupported codec, or hit a crash in "
-                    "FFmpeg's hardware acceleration. "
-                    + JOB_CONTINUES
-                    + " The traceback above shows the failure. If it keeps "
+                    "FFmpeg's hardware acceleration. " + JOB_CONTINUES + " The app log has the traceback. If it keeps "
                     "happening on the same file, turn hardware acceleration off in Settings → Processing options → GPU device tuning.",
                     canonical_path,
                     type(exc).__name__,

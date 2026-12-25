@@ -1604,9 +1604,8 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         try:
                             fit_pool_to_settings(pool, get_settings_manager(), config)
                         except Exception:
-                            logger.debug(
+                            logger.opt(exception=True).debug(
                                 "Could not reconcile pool on dispatch",
-                                exc_info=True,
                             )
 
                     def _tracker_wait(dispatcher, tracker):
@@ -2340,7 +2339,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
             logger.exception(
                 "Job {} failed with an unexpected error. "
                 "The job is marked failed on the Dashboard; you can re-run it from there once the cause "
-                "is fixed. The full traceback is included above; if the cause isn't obvious, please open "
+                "is fixed. The app log has the traceback; if the cause isn't obvious, please open "
                 "a GitHub issue with these lines.",
                 job_id,
             )
@@ -2363,7 +2362,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     logger.complete()
                     logger.remove(log_handler_id)
                 except (ValueError, TypeError):
-                    logger.debug("Could not remove job log handler", exc_info=True)
+                    logger.opt(exception=True).debug("Could not remove job log handler")
 
     def run_job():
         nonlocal config_overrides
