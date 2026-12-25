@@ -175,6 +175,7 @@ MAX_COMPLETED_START_S = 10.0
 # part of titles, but only clips tell: with less than this before the rest, it is the next logo.
 MIN_CLIPS_S = 5.0
 SAME_OPENING_SHARE = 0.6
+# One other season alone could share a logo or an introduction with this one. A convention.
 MIN_OTHER_SEASONS = 2
 # How many are asked where such titles end, the nearest first: a show can have dozens, and its titles change over the
 # years. :func:`opening_pieces` compares with them all: an old episode can be a later broadcast's, with its titles (Top
@@ -183,7 +184,7 @@ MAX_OTHER_SEASONS = 8
 OPENING_HEAD_S = 75.0
 # Where all that finds no intro, the show's name on screen tells titles that sound alike only in part (:func:`opening_pieces`):
 # how long such a part must be, how far its place may move against the first one's, how near two episodes' ends must
-# be, and how late the first may start.
+# be, and how late the first may start. These four have no measured range.
 PIECE_MIN_RUN_S = 2.0
 PIECE_MAX_SHIFT_CHANGE_S = 0.3
 PIECE_END_TOLERANCE_S = 1.0
@@ -210,7 +211,7 @@ MAX_SIBLINGS_ASKED = 12
 # Titles that follow a scene in this episode can be ones too few of its season play there: they open the other files, or
 # only other seasons have them (Top Gear S19E07, Amphibia S03E12). The show's name tells them from a logo or a music bed
 # (:func:`titles_after_a_scene`): how long such a stretch must be, how far into the file it is looked for, and how many
-# are read.
+# are read. The last two are cost limits.
 LATER_TITLES_MIN_RUN_S = 6.0
 LATER_TITLES_WITHIN_S = 600.0
 MAX_LATER_TITLES_READ = 2
@@ -225,13 +226,17 @@ CORE_FREE_EARLY_MIN_S = 30.0
 CORE_FREE_LATER_MIN_S = 10.0
 CORE_FREE_LATER_MIN_SUPPORT = 2
 # An opening split by a stretch that differs between episodes (a couch gag, an edit) is two clusters the matcher's gap
-# bridge can't join. Pieces that follow each other here and in the partners are judged as one block.
+# bridge can't join. Pieces that follow each other here and in the partners are judged as one block. With these limits,
+# 230 episodes labelled from frames went from 65 right, 86 wrong, 79 missed to 87, 70, 73.
 # The most a varying middle separates two pieces in this episode.
 BLOCK_MAX_GAP_S = 8.0
 # Pieces may overlap by this much at the join.
 BLOCK_MAX_OVERLAP_S = 1.0
 # How far a partner's alignment may move from one piece to the next: the varying middle runs longer or shorter there.
 BLOCK_MAX_SHIFT_CHANGE_S = 8.0
+# How many files of the previous season are asked for an episode alone in its season (their hint was right for 48 of 82
+# such episodes, wrong for 10), and the most episodes of a season compared, the nearest by number: a cost limit, as a
+# flat folder can hold hundreds.
 MAX_PREVIOUS_SEASON_FILES = 4
 MAX_GROUP_EPISODES = 40
 # A season member ffprobe couldn't read, or ffmpeg couldn't fingerprint, is left out of other episodes' season steps for
@@ -260,7 +265,7 @@ MAX_PICTURED_EPISODES = 12
 PICTURED_AROUND_S = 60.0
 # A stretch of pictures only one other episode has tells the titles with the show's or the episode's name on a card
 # (:func:`titles_to_their_card`): how soon after the stretch the card must come, how long it can stay up, and how long
-# its name may go unread in between.
+# its name may go unread in between. Conventions, with no recorded measurement.
 CARD_FOLLOWS_S = 3.0
 CARD_STAYS_S = 8.0
 CARD_UNREAD_S = 1.5

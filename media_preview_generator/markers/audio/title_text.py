@@ -27,6 +27,7 @@ FPS = 2
 SCALE = 2
 # The card can come right after the music ends (Here We Go S01E01's by half a second, Citadel S02E03's by a second).
 PAST_END_S = 2.0
+# The fewest letters a name needs to be told from part of it, or with one letter misread. A convention.
 MISREAD_MIN_CHARS = 8
 # How much of the show's name, or of the episode's, a card must read: a logo's small or slanted words are missed ("bug's
 # life" of "A Real Bug's Life"), and an episode's card can leave some out ("GHOULS" of "The Ghouls").

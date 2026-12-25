@@ -70,6 +70,9 @@ Box = tuple[int, int, int, int]
 # boxes are.
 Row = tuple[float, int, float, tuple[Box, ...]]
 
+# How the start and end are refined at 1 fps: what counts as the fade into the first card, how far around the coarse
+# answer is read, and how far apart two credit frames can be and still be one walk. None was measured on its own:
+# rule J was measured whole (on 80 files the credit text reading's version 3 was right on 66, early on 1, late on 5).
 FADE_LUMA = 12.0
 FADE_STEP_S = 4.0
 REFINE_BEFORE_S = 20.0
@@ -166,8 +169,10 @@ class RuleParams:
     """Rule J's thresholds.
 
     Attributes:
-        dense: Text boxes a bright frame needs to count as a credit frame (signage in a lit scene gave 3+ boxes for
-            minutes: Checkin' It Twice).
+        dense: Text boxes a bright frame needs to count as a credit frame. Fewer let in far more of a scene's text
+            (Checkin' It Twice was 864 s early under a looser rule). Signage can still box this many for minutes; such
+            a run is left out only because the last run is taken, and an earlier one joins it only as the same roll
+            (:func:`same_roll`).
         min_boxes: Text boxes a dark frame needs (cards on black often show only 1–2 boxes at 320 px).
         dark: Mean luma below which a frame is dark.
         gap_s: Credit frames join a run across gaps up to this long.
